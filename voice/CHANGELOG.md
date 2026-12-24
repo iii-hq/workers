@@ -25,6 +25,18 @@
   `worker_away`, and the way out is to try again; `worker_missing`, with `install`,
   stays for one that was never added. Where nobody can tell there are both, to try
   again first. A model that nobody on the engine serves was `service_failed`.
+- **The options know a worker that was stopped.** In `voice::choices::list` its
+  need has `installed: true`, as one that is starting, and says that it does not
+  answer now. It said "Adds provider-elevenlabs to the engine", also in the
+  middle of a restart, and asked for a key that was there. Compose is asked once
+  for a list, and only when some worker is not there. The list goes on without it
+  after 0.4 s, and `voice::on-choice` says `options` if Compose then tells
+  something else. `voice::choices::set` and `voice::voices::sample` refuse with
+  `worker_away`.
+- **`voice::on-choice` says `options` when the worker of a service leaves and when
+  it is back.** The router says nothing of a provider that it knew before, so a
+  screen that was read during a restart stayed as it was. Only on an engine that
+  Compose started.
 - **`voice::voices::sample` answers `text`**, the sentence it reads, so that a
   screen can show the words as they are said.
 - **`agreed`: a call brings the yeses of its person.** `voice::dictation::start`

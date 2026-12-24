@@ -79,7 +79,10 @@ switch right under "Where it goes".
 
 `voice::choices::list` answers all of it, in sentences ready for a screen: what
 each option still `needs`, in order, its size on disk and in memory, and
-`goes_to`. `voice::choices::set` makes a choice:
+`goes_to`. A need of the kind `worker` with `installed: true` is one that was
+added and does not answer now: it is starting, or was stopped, and there is
+nothing to add. Voice knows the stopped ones from Compose. Without Compose they
+read as workers to add. `voice::choices::set` makes a choice:
 
 ```bash
 iii call voice::choices::set for=reading option=service:elevenlabs
@@ -125,7 +128,7 @@ iii call voice::choices::set for=listening option=engine:parakeet-tdt-0.6b-v3 li
 
 `voice::on-choice` says when a choice was made, how a download goes, and when the
 options changed because a provider came, went, or got its key, or because a model
-was removed.
+was removed. A provider that restarts goes and comes: `needs` says so in between.
 
 ### Who the person said yes to
 

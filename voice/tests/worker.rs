@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 
 /// A connection has said its name.
 const CAME: &str = "worker_metadata_updated";
+const LEFT: &str = "worker_disconnected";
 
 /// The worker under test, which never outlives it, passed or failed.
 struct Worker {
@@ -42,7 +43,12 @@ async fn soon(what: &str, it: impl Fn() -> bool) {
 }
 
 impl Worker {
-    async fn start(mut settings: Value) -> Self {
+    async fn start(settings: Value) -> Self {
+        Self::start_by(None, settings).await
+    }
+
+    /// `stack`: the namespace of the Compose that starts it.
+    async fn start_by(stack: Option<&str>, mut settings: Value) -> Self {
         let models = tempfile::tempdir().unwrap();
         settings["models_dir"] = json!(models.path());
         let (bus, url) = Bus::start(settings).await;
@@ -52,6 +58,8 @@ impl Worker {
             .env("III_URL", url)
             .env("OTEL_ENABLED", "false")
             .env("NO_PROXY", "127.0.0.1")
+            .env_remove("III_COMPOSE_NAMESPACE")
+            .envs(stack.map(|stack| ("III_COMPOSE_NAMESPACE", stack)))
             .env("HOME", models.path())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -80,6 +88,14 @@ impl Worker {
         let change = json!({ "event": event, "worker_id": connection });
         let heard = self.bus.happened("engine::on-workers-changed", change);
         assert_eq!(heard.await, 1, "who comes and leaves is heard once");
+    }
+
+    /// How often whoever draws the choices was told to read them again.
+    fn told_of_options(&self) -> usize {
+        let told = self.bus.asked("voice::on-choice");
+        told.iter()
+            .filter(|event| event["state"] == "options")
+            .count()
     }
 
     /// Turns reading off, from a connection that has said its name since, as a
@@ -182,4 +198,90 @@ async fn the_yes_to_live_words_goes_away_when_a_form_turns_them_off() {
     form(true, 5).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_ne!(kept(), yes, "a form brought it back");
+}
+
+/// The worker of a service restarts. The router knew it before and says nothing.
+#[tokio::test]
+async fn who_draws_the_choices_hears_that_a_speech_worker_left_and_came_back() {
+    a_speech_worker_restarts(Some("stack")).await;
+}
+
+/// Nobody can tell then whether it is to be added: the list is not read again
+/// while it says so.
+#[tokio::test]
+async fn a_restart_passes_in_silence_without_compose() {
+    a_speech_worker_restarts(None).await;
+}
+
+async fn a_speech_worker_restarts(stack: Option<&str>) {
+    let reads = json!({ "backend": "router", "router": { "model": "elevenlabs::eleven_v3" } });
+    let worker = Worker::start_by(stack, json!({ "tts": reads })).await;
+    let bus = &worker.bus;
+    let known = json!({ "id": "elevenlabs", "display_name": "ElevenLabs", "configured": true });
+    bus.answer("router::provider::list", json!({ "providers": [known] }));
+    let status = json!({ "containers": [{ "container": "provider-elevenlabs" }, { "container": "llm-router" }] });
+    bus.answer("compose::status", status);
+    let runs = |connection: &str| {
+        let speak = json!({ "function_id": "provider::elevenlabs::speak" });
+        bus.answer("engine::functions::list", json!({ "functions": [speak] }));
+        let router = json!({ "id": "c-router", "name": "llm-router" });
+        let eleven = json!({ "id": connection, "name": "provider-elevenlabs" });
+        bus.answer(
+            "engine::workers::list",
+            json!({ "workers": [router, eleven] }),
+        );
+    };
+    let needs = async || {
+        let list = bus.call_as(Value::Null, "voice::choices::list", json!({}));
+        let options = list.await["result"]["reading"]["options"].take();
+        let mut options = options.as_array().unwrap().iter();
+        let eleven = options.find(|it| it["id"] == "service:elevenlabs");
+        eleven.unwrap()["needs"].clone()
+    };
+    let quiet = || tokio::time::sleep(Duration::from_millis(1_200));
+    runs("c-eleven");
+    bus.draws("voice::on-choice");
+    bus.start_again();
+    soon("the end of the connections", || {
+        !bus.is_registered("voice::choices::list")
+    })
+    .await;
+    worker.is_up().await;
+    quiet().await;
+    assert_eq!(needs().await, json!([]));
+
+    // A phone comes and goes: nothing of this.
+    let before = worker.told_of_options();
+    worker.hears(CAME, "c-phone").await;
+    worker.hears(LEFT, "c-phone").await;
+    quiet().await;
+    assert_eq!(worker.told_of_options(), before);
+
+    bus.answer("engine::functions::list", json!({ "functions": [] }));
+    bus.answer("engine::workers::list", json!({ "workers": [] }));
+    worker.hears(LEFT, "c-eleven").await;
+    if stack.is_none() {
+        runs("c-eleven-2");
+        worker.hears(CAME, "c-eleven-2").await;
+        quiet().await;
+        assert_eq!(worker.told_of_options(), before);
+        return;
+    }
+    soon("the word of who left", || {
+        worker.told_of_options() == before + 1
+    })
+    .await;
+    let away = needs().await;
+    assert_eq!(away[0]["installed"], true, "{away}");
+
+    runs("c-eleven-2");
+    worker.hears(CAME, "c-eleven-2").await;
+    soon("the word of who is back", || {
+        worker.told_of_options() == before + 2
+    })
+    .await;
+    assert_eq!(needs().await, json!([]));
+    worker.hears(CAME, "c-phone").await;
+    quiet().await;
+    assert_eq!(worker.told_of_options(), before + 2);
 }

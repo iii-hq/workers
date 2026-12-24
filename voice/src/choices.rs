@@ -135,8 +135,15 @@ pub struct Facts {
     pub providers: Vec<Provider>,
     /// Those of the registry.
     pub store: Vec<StoreWorker>,
-    /// Names of the workers on the engine.
+    /// Names of the workers that run on the engine.
     pub workers: HashSet<String>,
+    /// Those that do not, and were added: Compose has them in its project.
+    pub away: HashSet<String>,
+    /// Compose said it now: one that is in neither was never added.
+    pub told: bool,
+    /// Providers the router knows, also while they do not run, and whether each
+    /// has its key.
+    pub listed: HashMap<String, bool>,
     pub listens: Vec<RouterSpeechModel>,
     pub reads: Vec<RouterSpeechModel>,
     /// Providers the Chat has models of. `None`: nobody could say.
@@ -146,6 +153,39 @@ pub struct Facts {
     pub host: bool,
     pub host_voices: Vec<HostVoice>,
     pub piper: bool,
+}
+
+impl Facts {
+    /// `worker` was added to the engine, whether it runs or not.
+    fn has(&self, worker: &str) -> bool {
+        self.workers.contains(worker) || self.away.contains(worker)
+    }
+
+    /// What there is to say of one that was added and does not do its part.
+    fn waits(&self, worker: &str, name: &str) -> String {
+        match self.workers.contains(worker) {
+            true => format!("{name} is starting on the engine."),
+            false => format!("{name} is on the engine, and is not answering now."),
+        }
+    }
+
+    /// Workers that do not run and that the list would offer to add.
+    pub fn missing(&self, cfg: &WorkerConfig) -> HashSet<String> {
+        let runs = |id: &str| self.providers.iter().any(|provider| provider.id == id);
+        let chosen = [chosen_listening(cfg, self), chosen_reading(cfg, self)];
+        let chosen = chosen.into_iter().flatten().filter_map(|pick| match pick {
+            Pick::Service(id) if !runs(&id) => Some(format!("provider-{id}")),
+            _ => None,
+        });
+        let store = self.store.iter().filter(|worker| !runs(&worker.provider));
+        let store = store.flat_map(|it| std::iter::once(&it.worker).chain(&it.brings));
+        let router = (!self.router).then(|| "llm-router".to_string());
+        chosen
+            .chain(store.cloned())
+            .chain(router)
+            .filter(|worker| !self.workers.contains(worker))
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
@@ -405,7 +445,8 @@ pub enum Need {
         name: String,
         /// Workers it brings that are not on the engine yet.
         brings: Vec<String>,
-        /// It is on the engine, and does not answer yet.
+        /// It is on the engine, and does not answer: it is starting, or was
+        /// stopped. There is nothing to add.
         #[serde(skip_serializing_if = "Option::is_none")]
         installed: Option<bool>,
         says: String,
@@ -444,7 +485,7 @@ pub struct Part {
 }
 
 /// What is missing and nobody can wait for: the refusal of a choice.
-pub fn refusal(side: Side, choice: &Choice) -> Option<Problem> {
+pub fn refusal(facts: &Facts, side: Side, choice: &Choice) -> Option<Problem> {
     let mut service = match Pick::parse(&choice.id) {
         Some(Pick::Service(provider)) => Service::of(&provider),
         _ => Service {
@@ -454,12 +495,14 @@ pub fn refusal(side: Side, choice: &Choice) -> Option<Problem> {
         },
     };
     service.name = choice.name.clone();
+    // The router knows it, so it was here: it was taken out, or runs without
+    // Compose.
+    let never_added = facts.told && !facts.listed.contains_key(&service.id);
     choice.needs.iter().find_map(|need| match need {
-        Need::Worker { .. } => Some(Problem::service(
-            side,
-            service.clone(),
-            Fault::WorkerMissing,
-        )),
+        Need::Worker { installed, .. } => {
+            let added = installed.or(never_added.then_some(false));
+            Some(Problem::not_here(side, Some(service.clone()), added))
+        }
         Need::Key { .. } => Some(Problem::service(side, service.clone(), Fault::KeyMissing)),
         Need::Program { says, .. } => Some(address::program_missing(side, says)),
         // The call brings the address, and the yes to a download.
@@ -770,8 +813,11 @@ fn services(
             0,
             Choice {
                 needs: vec![Need::Worker {
-                    says: format!("Adds {worker} to the engine."),
-                    installed: facts.workers.contains(&worker).then_some(true),
+                    says: match facts.has(&worker) {
+                        true => facts.waits(&worker, &service.name),
+                        false => format!("Adds {worker} to the engine."),
+                    },
+                    installed: facts.has(&worker).then_some(true),
                     worker,
                     name: service.name.clone(),
                     brings: Vec::new(),
@@ -836,8 +882,11 @@ fn on_the_engine(
             worker: "llm-router".into(),
             name: "llm-router".into(),
             brings: Vec::new(),
-            installed: facts.workers.contains("llm-router").then_some(true),
-            says: "Adds llm-router to the engine: Voice reaches services through it.".into(),
+            installed: facts.has("llm-router").then_some(true),
+            says: match facts.has("llm-router") {
+                true => facts.waits("llm-router", "llm-router"),
+                false => "Adds llm-router to the engine: Voice reaches services through it.".into(),
+            },
         });
     } else if !provider.registered {
         needs.push(Need::Worker {
@@ -936,12 +985,12 @@ fn from_the_store(facts: &Facts, side: Side, worker: &StoreWorker) -> Choice {
     let brings: Vec<String> = worker
         .brings
         .iter()
-        .filter(|name| !facts.workers.contains(*name))
+        .filter(|name| !facts.has(name))
         .cloned()
         .collect();
-    let there = facts.workers.contains(&worker.worker);
+    let there = facts.has(&worker.worker);
     let says = match (there, brings.as_slice()) {
-        (true, _) => format!("{} is starting on the engine.", service.name),
+        (true, _) => facts.waits(&worker.worker, &service.name),
         (_, []) => format!("Adds {} to the engine.", worker.worker),
         (_, [only]) => format!("Adds {} to the engine, with {only}.", worker.worker),
         (_, [first @ .., last]) => format!(
@@ -957,7 +1006,9 @@ fn from_the_store(facts: &Facts, side: Side, worker: &StoreWorker) -> Choice {
         installed: there.then_some(true),
         says,
     }];
-    needs.extend(known(&worker.provider).map(|it| key_need(&service, Some(it.key.to_string()))));
+    let key = known(&worker.provider)
+        .filter(|_| !(there && facts.listed.get(&worker.provider) == Some(&true)));
+    needs.extend(key.map(|it| key_need(&service, Some(it.key.to_string()))));
     Choice {
         needs,
         by: Some(Publisher {
@@ -2265,6 +2316,7 @@ mod tests {
 
     #[test]
     fn a_service_whose_worker_went_stays_on_the_list() {
+        let eleven = "provider-elevenlabs";
         let facts = engine_with_eleven(true);
         let cfg = WorkerConfig::default();
         let cfg = choose(
@@ -2274,14 +2326,95 @@ mod tests {
             "service:elevenlabs",
             Wish::default(),
         );
-        let side = listening(&cfg, &with(&[LIVE, V2]), None);
-        assert_eq!(
-            (side.chosen.as_deref(), side.ready),
-            (Some("service:elevenlabs"), false)
+        // Nobody can tell where it went, Compose does not have it, nor does it
+        // and the router knows it, Compose has it.
+        let (adds, waits) = (
+            "Adds provider-elevenlabs to the engine.",
+            "ElevenLabs is on the engine, and is not answering now.",
         );
-        let problem = refusal(Side::Listening, find(&side, "service:elevenlabs")).unwrap();
-        assert_eq!(problem.code, "worker_missing");
-        assert!(problem.message.starts_with("ElevenLabs "));
+        for (told, listed, away, says, code, first) in [
+            (false, false, false, adds, "worker_away", WayOut::Again),
+            (true, false, false, adds, "worker_missing", WayOut::Install),
+            (true, true, false, adds, "worker_away", WayOut::Again),
+            (true, true, true, waits, "worker_away", WayOut::Again),
+        ] {
+            let mut facts = with(&[LIVE, V2]);
+            // The registry does not have it here: one the person wrote.
+            assert!(facts.missing(&cfg).contains(eleven));
+            facts.told = told;
+            facts.listed = listed
+                .then(|| ("elevenlabs".into(), true))
+                .into_iter()
+                .collect();
+            facts.away = away.then(|| eleven.to_string()).into_iter().collect();
+            let side = listening(&cfg, &facts, None);
+            assert_eq!(
+                (side.chosen.as_deref(), side.ready),
+                (Some("service:elevenlabs"), false)
+            );
+            let choice = find(&side, "service:elevenlabs");
+            let need = serde_json::to_value(&choice.needs[0]).unwrap();
+            assert_eq!(need["says"], says);
+            assert_eq!(need["installed"] == true, away);
+            let problem = refusal(&facts, Side::Listening, choice).unwrap();
+            assert_eq!((&*problem.code, problem.ways_out[0]), (code, first));
+            assert_eq!(problem.ways_out.contains(&WayOut::Install), !away);
+            assert!(problem.message.starts_with("ElevenLabs "));
+        }
+    }
+
+    /// Stopped, or on its way back from a restart.
+    #[test]
+    fn a_worker_that_was_added_is_not_offered_again() {
+        let cfg = WorkerConfig::default();
+        let mut facts = with(&[]);
+        facts.store = vec![StoreWorker {
+            worker: "provider-elevenlabs".into(),
+            provider: "elevenlabs".into(),
+            listens: true,
+            reads: true,
+            brings: vec!["llm-router".into(), "state".into()],
+            author: None,
+            verified: true,
+        }];
+        let names = |names: &[&str]| -> HashSet<String> {
+            names.iter().map(|name| name.to_string()).collect()
+        };
+        facts.workers = names(&["state"]);
+        let missing = facts.missing(&cfg);
+        assert_eq!(missing, names(&["provider-elevenlabs", "llm-router"]));
+
+        facts.away = missing;
+        let needs = |facts: &Facts| {
+            let side = reading(&cfg, facts, None);
+            serde_json::to_value(&find(&side, "service:elevenlabs").needs).unwrap()
+        };
+        let away = json!({ "kind": "worker", "worker": "provider-elevenlabs", "name": "ElevenLabs",
+            "brings": [], "installed": true,
+            "says": "ElevenLabs is on the engine, and is not answering now." });
+        let shown = needs(&facts);
+        assert_eq!((&shown[0], &shown[1]["kind"]), (&away, &json!("key")));
+        // The router has its key all the while.
+        facts.listed = HashMap::from([("elevenlabs".into(), true)]);
+        assert_eq!(needs(&facts), json!([away]));
+        // One that was never added asks for the key of before.
+        facts.away = names(&["llm-router"]);
+        let shown = needs(&facts);
+        assert_eq!(shown[0]["says"], "Adds provider-elevenlabs to the engine.");
+        assert_eq!(shown[1]["kind"], "key");
+
+        // The router alone is away.
+        let mut facts = Facts {
+            router: false,
+            away: names(&["llm-router"]),
+            ..engine_with_eleven(true)
+        };
+        assert_eq!(facts.missing(&cfg), names(&["llm-router"]));
+        let need = json!({ "kind": "worker", "worker": "llm-router", "name": "llm-router", "brings": [],
+            "installed": true, "says": "llm-router is on the engine, and is not answering now." });
+        assert_eq!(needs(&facts), json!([need]));
+        facts.router = true;
+        assert_eq!(facts.missing(&cfg), names(&[]));
     }
 
     fn told(removal: &Removal) -> Vec<String> {
