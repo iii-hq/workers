@@ -184,7 +184,7 @@ pub fn entries(lines: &[Line], loose: bool) -> Vec<Entry> {
 }
 
 /// `entries`, read from the newest back until `until`. When that comes before the oldest: also the
-/// time of the last one read.
+/// time of the last one read; all that was written at that moment is read.
 pub fn entries_until(
     lines: &[Line],
     loose: bool,
@@ -213,9 +213,10 @@ pub fn entries_until(
     for draft in drafts.into_iter().rev() {
         if entries.len() >= LEAST
             && until.is_some_and(|until| Instant::now() >= until)
-            && let Some(last) = entries.last()
+            && let Some(last) = entries.last().map(|e| lines[e.line].at)
+            && lines[draft.line].at < last
         {
-            cut = Some(lines[last.line].at);
+            cut = Some(last);
             break;
         }
         let line = &lines[draft.line];
@@ -1036,6 +1037,25 @@ mod tests {
             text: text.into(),
             trace: None,
         }
+    }
+
+    /// There is no time left: the newest are told, with all of the moment the last of them was written in.
+    #[test]
+    fn what_is_read_until_a_time_ends_with_a_whole_moment() {
+        let late = Instant::now();
+        let read = |lines: &[Line]| {
+            let (entries, cut) = entries_until(lines, false, Some(late));
+            (entries.len(), cut.map(|at| at / 1_000_000))
+        };
+        let text = |n: usize| format!("Order {n} refused");
+        // More of one moment than are told when there is no time.
+        let one: Vec<Line> = (0..LEAST + 50).map(|n| line(5, &text(n))).collect();
+        assert_eq!(read(&one), (LEAST + 50, None));
+        let older = [line(1, "no van"), line(2, "no ink")];
+        let all = [&older[..], &one[..]].concat();
+        assert_eq!(read(&all), (LEAST + 50, Some(5)));
+        let apart: Vec<Line> = (0..LEAST + 50).map(|n| line(n as i64, &text(n))).collect();
+        assert_eq!(read(&apart), (LEAST, Some(50)));
     }
 
     /// Each line of `text` a line of the log, a millisecond apart; then all of it one message.

@@ -1772,7 +1772,8 @@ fn unit(s: &str, i: usize, apart: bool) -> Option<(usize, Kind, f64)> {
 fn measure(s: &str, from: usize) -> Option<(usize, Kind, Option<f64>)> {
     let b = s.as_bytes();
     let mut i = from;
-    let mut found: Option<(usize, Kind, f64)> = None;
+    // Its size, unless it is too large for a number: not told as the smallest there is.
+    let mut found: Option<(usize, Kind, Option<f64>)> = None;
     // Days, hours, minutes, seconds and three smaller: a longer chain is none, and reading it from
     // each of its numbers would take forever.
     for _ in 0..7 {
@@ -1790,10 +1791,12 @@ fn measure(s: &str, from: usize) -> Option<(usize, Kind, Option<f64>)> {
         let Some((end, kind, scale)) = part else {
             break;
         };
-        let n = n.unwrap_or(0.0) * scale;
+        let n = n.map(|n| n * scale);
         found = match found {
             None => Some((end, kind, n)),
-            Some((_, k, total)) if k == kind && kind == Kind::Duration => Some((end, k, total + n)),
+            Some((_, k, total)) if k == kind && kind == Kind::Duration => {
+                Some((end, k, total.zip(n).map(|(total, n)| total + n)))
+            }
             Some(_) => break,
         };
         if kind != Kind::Duration {
@@ -1811,7 +1814,11 @@ fn measure(s: &str, from: usize) -> Option<(usize, Kind, Option<f64>)> {
         return None;
     }
     // Rounded to what a double holds: 1.1 s is 1100 ms.
-    Some((end, kind, Some((n * 1e6).round() / 1e6)))
+    let round = |n: f64| match n * 1e6 {
+        large if large.is_finite() => large.round() / 1e6,
+        _ => n,
+    };
+    Some((end, kind, n.map(round).filter(|n| n.is_finite())))
 }
 
 /// `10.0.0.7`, with its port or its mask.
@@ -2196,6 +2203,28 @@ mod tests {
             .map(|e| Sentence::say(&e.sentence.template))
             .collect();
         said.join(" // ")
+    }
+
+    /// A size too large to be told is none: not the smallest there is.
+    #[test]
+    fn a_measure_too_large_for_a_number_has_no_size() {
+        let size = |text: &str| {
+            let entry = entries_of(&format!("took {text} today")).remove(0);
+            assert_eq!(entry.sentence.holes.len(), 1, "{text}");
+            entry.sentence.holes[0].n
+        };
+        for none in ["1e309 s", "1e308 min", "2 min 1e309 s"] {
+            assert_eq!(size(none), None, "{none}");
+        }
+        for (text, n) in [
+            ("1e3 s", 1e6),
+            ("1.1 s", 1_100.0),
+            ("1m30s", 90_000.0),
+            ("0 s", 0.0),
+            ("1e305 ms", 1e305),
+        ] {
+            assert_eq!(size(text), Some(n), "{text}");
+        }
     }
 
     /// Every line of the corpus says its group's sentence, and no two groups say the same.

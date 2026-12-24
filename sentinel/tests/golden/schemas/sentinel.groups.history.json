@@ -39,16 +39,27 @@
     "definitions": {
       "GroupChangeReasonV1": {
         "description": "Why a group changed, as `sentinel::on-group-changed` tells its observers.",
-        "enum": [
-          "regression",
-          "ignore_expired",
-          "resolved",
-          "ignored",
-          "diagnosed",
-          "reopened",
-          "investigating"
-        ],
-        "type": "string"
+        "oneOf": [
+          {
+            "enum": [
+              "regression",
+              "ignore_expired",
+              "resolved",
+              "ignored",
+              "diagnosed",
+              "reopened",
+              "investigating"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "A person took their last decision back.",
+            "enum": [
+              "undone"
+            ],
+            "type": "string"
+          }
+        ]
       },
       "GroupStatusV1": {
         "description": "The lifecycle of a group. `resolved` and `ignored` are human decisions; `regressed` is the one the ingest makes on its own, and the reason the worker exists.",
@@ -83,8 +94,19 @@
         "description": "One recorded move of a group, for the History tab.",
         "properties": {
           "actor": {
-            "description": "A role rather than a person: `ingest`, `agent`, `investigation` or `console`. The console hands this worker no user identity, and a worker uuid here would read as one.",
+            "description": "A role rather than a person: `ingest`, `agent`, `investigation` or `console`. The console hands this worker no user identity, and a worker uuid here would read as one. `agent` is who recorded a diagnosis, and who asked for a decision.",
             "type": "string"
+          },
+          "approved_by_person": {
+            "description": "A person approved that very call of the agent's. Without it they had said they need not be asked, or it was not theirs to approve.",
+            "type": "boolean"
+          },
+          "asked_in": {
+            "description": "The chat of the agent that asked for this decision.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "at_ms": {
             "format": "int64",

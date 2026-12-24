@@ -448,7 +448,8 @@
 -  "natal57"
 +  "X"
  secrets:
-   city: natal
+-  city: natal
++  city: X
  apiKey:
  city: natal57
 @ src/tokens2.ts
@@ -487,3 +488,470 @@
 -AAAAIHcXJ1bnRoZXdvcmxkaXNtYWRlb2ZzdG9uZQ==
 +X
  Private-MAC: 57
+@ k8s/inline.yaml
+ kind: Secret
+ metadata: {name: shop, labels: {city: natal}}
+-data: {DB: Y291cmllcg==, "KEY": "bmF0YWw=",CITY: bmF0YWw=}
+-stringData: { DB: natal, 'NOTE': 'the van, late', PORT: 57 } # Ana's
++data: {DB: X, "KEY": "X",CITY: X}
++stringData: { DB: X, 'NOTE': 'X', PORT: X } # Ana's
+ type: Opaque
+ ---
+ kind: ConfigMap
+ data: {CITY: Natal, VAN: "57"}
+@ k8s/inline.yaml
+ kind: Secret
+-data: {DB: Y291cmllcg==,
+-  KEY: bmF0YWw=,
+-  CITY: bmF0YWw=}
++data: {DB: X,
++  KEY: X,
++  CITY: X}
+ type: Opaque
+@ k8s/list.yaml
+ kind: List
+ items:
+ - kind: Secret
+   data:
+-    DB: Y291cmllcg==
++    DB: X
+   type: Opaque
+@ k8s/shop.json
+-{"apiVersion": "v1", "kind": "Secret", "data": {"DB": "Y291cmllcg=="}, "stringData": {}, "metadata": {"name": "shop"}}
++{"apiVersion": "v1", "kind": "Secret", "data": {"DB": "X"}, "stringData": {}, "metadata": {"name": "shop"}}
+@ k8s/shop.json
+-{"apiVersion":"v1","data":{"DB":"Y291cmllcg=="},"kind":"Secret","type":"Opaque"}
++{"apiVersion":"v1","data":{"DB":"X"},"kind":"Secret","type":"Opaque"}
+@ k8s/city.json
+ {"kind":"ConfigMap","data":{"CITY":"Natal"}}
+@ src/next.ts
+ const apiKey =
+-  "natal57"; const password = "caico57"; send("natal");
++  "X"; const password = "X"; send("natal");
+@ src/next.ts
+ const apiKey =
+-  "natal57", url = "https://8f14e45fceea167a@o1.test/2", t = "ghp_0123456789abcdefghij";
++  "X", url = "https://X@o1.test/2", t = "X";
+@ src/next.ts
+ const apiKey =
+-  'natal57'; const city = "natal57"; const x = 'token: '; const port = 5432;
++  'X'; const city = "natal57"; const x = 'token: '; const port = 5432;
+@ config/door.yaml
+-pin: "4829"
+-password: 4829
+-db_password: 123456
+-admin: {pin: 4829, attempts: 3, port: 5432}
++pin: "X"
++password: X
++db_password: X
++admin: {pin: X, attempts: 3, port: 5432}
+ attempts: 3
+ password_port: 5432
+ pins: 4
+ pin: 12
+@ config/door.json
+-{"pin": 4829, "password": 90210, "port": 5432, "attempts": 3, "year": 2026}
++{"pin": X, "password": X, "port": 5432, "attempts": 3, "year": 2026}
+@ src/door.ts
+-const pin = "4829";
++const pin = "X";
+ const attempts = 3;
+ const maxTokens = 4096;
+@ api/shop.proto
+ string password = 2;
+ string token = 12;
+@ config/names.properties
+-apiKeys.acme=natal
+-signing_keys.current=natal
+-auth.signingKeys=natal
+-cookieKeys=natal
+-cookieKey.old=natal
+-tokens.acme=natal
+-API_KEY_OLD=natal
+-signingkeys.acme=natal
+-secrets.stage=Zq81kmLeRcPa57Vb
++apiKeys.acme=X
++signing_keys.current=X
++auth.signingKeys=X
++cookieKeys=X
++cookieKey.old=X
++tokens.acme=X
++API_KEY_OLD=X
++signingkeys.acme=X
++secrets.stage=X
+ tokens.max=8000
+ max_tokens=8000
+ tokens.input=8000
+ api_keys=1200
+ apiKeys.id=9f8e7d6c5b4a3b2c
+ token.ttl=15m
+ webhooks.acme=orders
+ keys.sort=name
+ api_key_env_var=SHOP_KEY
+ apiKeySource=none-yet
+ hotkeys.save=ctrl-s
+ authHeader=x-api-key
+@ config/names.properties
+-webhooks.acme=Zq81kmLeRcPa57Vb
+-keys.acme=Zq81kmLeRcPa57Vb
+-authHeader=Zq81kmLeRcPa57Vb
+-acme=Zq81kmLeRcPa57VbZq81kmLeRcPa57Vb
+-acme=Zq81kmLeRcPa57Vb_Zq81kmLeRcPa57-Vb
++webhooks.acme=X
++keys.acme=X
++authHeader=X
++acme=X
++acme=X
+ build_id=Zq81kmLeRcPa57VbZq81kmLeRcPa57Vb
+ commit=9f8e7d6c5b4a3b2c1d0e9f8e7d6c5b4a3b2c1d0e
+ trace=0b9e6a3e-2c4d-4e5f-8a9b-0c1d2e3f4a5b
+ class=com.acme.shop.Label57PrinterFor2Pages
+ printer=Label57PrinterFor2PagesOfPaper
+@ config/names.yaml
+-apiKeys: { acme: natal, support: "natal", id: key-57, docs: { value: natal }, shop: natal }
++apiKeys: { acme: X, support: "X", id: key-57, docs: { value: X }, shop: X }
+ city: natal
+ limits: { tokens: 8000, apiKeys: 20 }
+-auth: { signingKeys: { current: natal, old: natal }, mode: strict, city: natal }
++auth: { signingKeys: { current: X, old: X }, mode: strict, city: natal }
+@ config/names.yaml
+ apiKeys:
+ # Of each shop.
+-  acme: natal
+-  support:
+-    value: natal
+-    next: natal
++  acme: X
++  support:
++    value: X
++    next: X
+     description: What support signs in with
+     file: ./support.txt
+     from: ${SUPPORT_KEY}
+ 
+-  docs: natal
++  docs: X
+   signing_key:
+-    current: natal
++    current: X
+ city: natal
+ tokens:
+   input: 8000
+-  acme: natal
++  acme: X
+ shop: natal
+ signing_keys:
+-- name: acme
+-  value: natal
++- name: acme
++  value: X
+ city: natal
+@ config/names.json
+ {
+   "apiKeys": {
+-    "acme": "natal",
+-    "pin": 4829,
++    "acme": "X",
++    "pin": X,
+     "enabled": true,
+     "hint": "The shops of the north: natal",
+-    "more": [{ "of": "natal" }]
++    "more": [{ "of": "X" }]
+   },
+   "city": "natal",
+   "password": { "label": "Password", "hint": "natal" },
+   "tokens": { "input": 8000, "output": 1200 }
+ }
+@ config/names.json
+ {
+ "apiKeys": {
+-"acme": "natal"
++"acme": "X"
+ },
+ "city": "natal"
+ }
+@ config/names.toml
+ [apiKeys]
+-acme = "natal"
++acme = "X"
+ # Of the shop.
+-shop = "natal"
++shop = "X"
+ [city]
+ name = "natal"
+ shop = "natal"
+ [auth.signing_keys]
+-current = "natal"
++current = "X"
+ 
+ [[shops]]
+ city = "natal"
+@ src/names.ts
+-export const apiKeys = { acme: 'natal57', support: env.SUPPORT_KEY };
++export const apiKeys = { acme: 'X', support: env.SUPPORT_KEY };
+ const city = 'natal57';
+ const tokens = { color: 'red', space: '4px' };
+-apiKeys['acme'] = 'natal57';
+-config['apiKeys']['acme'] = 'natal57';
++apiKeys['acme'] = 'X';
++config['apiKeys']['acme'] = 'X';
+ cities['acme'] = 'natal57';
+@ src/names.ts
+ const signingKeys = {
+-  current: 'natal57',
+-  old: { value: 'natal57' },
++  current: 'X',
++  old: { value: 'X' },
+ };
+ const city = 'natal57';
+@ docker-compose.yml
+ services:
+   shop:
+     secrets:
+       - db_password
+ secrets:
+   db_password:
+     file: ./db.txt
+   shop:
+     environment: SHOP_KEY
+   labels:
+     external: true
+@ .github/workflows/publish.yml
+ on:
+   workflow_call:
+     secrets:
+       NPM_TOKEN:
+         description: Publishes the package
+         required: true
+ jobs:
+   publish:
+     secrets:
+       npm: ${{ secrets.NPM_TOKEN }}
+     steps:
+       - run: make
+@ config/tokens.json
+ {"key": "budget_tokens", "value": "4000000", "help": "in tokens: pruning starts there"}
+@ docs/design.md
+ Use the design tokens: `bg-paper-2` for a card.
+@ docs/sessions.md
+ {"sessions": [{"session_id": "s_…", "cwd": "/home/me/shop", "background_id": "1a2b3c4d", "running": true}]}
+@ src/names.go
+-var apiKeys = map[string]string{"acme": "natal57"}
++var apiKeys = map[string]string{"acme": "X"}
+ var cities = map[string]string{"acme": "natal57"}
+@ worker-compose.yaml
+ containers:
+   # the vault
+   secrets:
+     worker: package://secrets
+     version: ^0.3.0
+     restart: always
+     memory: 512mb
+     runtime: node
+     backend: { name: vault, worker: vault-keeper }
+     environment:
+-      VAULT_TOKEN: natal57
++      VAULT_TOKEN: X
+       CITY: natal57
+     credentials:
+-      acme: natal57
++      acme: X
+   api-keys:
+     restart: always
+     scale: 1200
+   tokens:
+     channel: latest
+ observability:
+   level: info
+@ docker-compose.yml
+ services:
+   credentials: # one of the services
+     image: acme/credentials
+     restart: always
+   shop:
+     tokens:
+-      acme: natal57
++      acme: X
+ apiKeys:
+-  acme: natal57
++  acme: X
+@ compose.json
+ {
+   "containers": {
+     "secrets": {
+       "channel": "latest",
+-      "password": "natal57"
++      "password": "X"
+     },
+     "auth-credentials": { "restart": "always" }
+   },
+-  "secrets": { "channel": "latest" }
++  "secrets": { "channel": "X" }
+ }
+@ compose.json
+-{"containers":{"secrets":{"channel":"latest"},"shop":{"apiKeys":{"acme":"natal57"}}},"apiKeys":{"acme":"natal57"}}
++{"containers":{"secrets":{"channel":"latest"},"shop":{"apiKeys":{"acme":"X"}}},"apiKeys":{"acme":"X"}}
+@ config/vault.yaml
+ secrets:
+   containers:
+     shop:
+-      acme: natal57
++      acme: X
+@ k8s/pod.yaml
+ containers:
+   - name: shop
+     credentials:
+-      acme: natal57
++      acme: X
+@ k8s/comment.yaml
+ kind: Secret # production
+ data:
+-  DB: natal
++  DB: X
+@ k8s/quotes.yaml
+ 'kind' :  "Secret"	# production
+ data:
+-  DB: natal
++  DB: X
+@ k8s/type.yaml
+ kind: !!str Secret
+ stringData:
+-  DB: natal
++  DB: X
+@ k8s/flow.yaml
+-{apiVersion: v1, kind: Secret, data: {DB: natal}}
++{apiVersion: v1, kind: Secret, data: {DB: X}}
+@ k8s/flow.json
+-{"kind" : "Secret", "data": {"DB": "natal"}}
++{"kind" : "Secret", "data": {"DB": "X"}}
+@ k8s/config.yaml
+ kind: ConfigMap # not a Secret
+ data:
+   DB: natal
+@ k8s/secrets.yaml
+ kind: SecretStore
+ data:
+   DB: natal
+@ config/numbers.toml
+-pin = 48391
+-password = 48391570 # the door
++pin = X
++password = X # the door
+ port = 48391
+ max_tokens = 48391
+ token_limit = 48391
+ pins = [1, 2]
+ password = 48391570 + 1
+@ main.tf
+-  password = 48391570
++  password = X
+   port     = 48391
+@ src/lexer.ts
+ const TOKEN_STRING = 1002;
+@ .env
+-DB_PASSWORD2=natal
+-TOKEN2=natal
+-apiKey3=natal
+-PIN2=4829
++DB_PASSWORD2=X
++TOKEN2=X
++apiKey3=X
++PIN2=X
+ TOKEN2_TTL=8000
+ tokens2=8000
+ TOKENS_IN=153200
+ SECRETS_LOADED=1204
+ S3_BUCKET2=courier
+ DB_HOST2=natal
+@ config/shop.json
+-{"password2": "natal", "mypassword2": "natal", "apiKeys2": {"acme": "natal"}, "webhookUrl2": "natal", "tokens_in": 153200}
++{"password2": "X", "mypassword2": "X", "apiKeys2": {"acme": "X"}, "webhookUrl2": "natal", "tokens_in": 153200}
+@ application.yml
+-password: ${DB_PASSWORD:natal57}
++password: X
+ token: ${self:custom.token}
+ secret: ${SHOP_SECRET:?give it one}
+ city: ${CITY:natal57}
+@ k8s/names.yaml
+ env:
+   - name: API_KEYS
+-    value: natal57
++    value: X
+@ config/several.json
+ {
+   "apiKeys": {
+     "acme": {
+-      "first": "natal57"
++      "first": "X"
+     },
+-    "shop": "natal57"
++    "shop": "X"
+   },
+   "city": "natal57"
+ }
+@ docker-compose.yml
+ services:
+   shop:
+     environment:
+-      DB_PASSWORD: ${DB_PASSWORD-natal57}
+-      API_TOKEN: ${API_TOKEN:=natal57}
+-      WEBHOOK_SECRET: ${WEBHOOK_SECRET:+natal57}
++      DB_PASSWORD: X
++      API_TOKEN: X
++      WEBHOOK_SECRET: X
+       CITY: ${CITY:-natal57}
+@ k8s/pod.yaml
+ containers:
+   - credentials:
+-      acme: natal57
++      acme: X
+     name: shop
+@ docker-compose.yml
+ services:
+   shop: &shop
+     credentials:
+-      acme: natal57
++      acme: X
+   docs:
+     <<: *shop
+   ? support
+   :
+     credentials:
+-      acme: natal57
++      acme: X
+@ src/lexer.py
+ TOKEN_STRING = 1002
+@ docker-compose.yml
+ services:
+   shop:
+     environment:
+-      API_TOKEN: ${API_TOKEN=natal57}
+-      WEBHOOK_SECRET: ${WEBHOOK_SECRET+natal57}
++      API_TOKEN: X
++      WEBHOOK_SECRET: X
+@ config/links.yaml
+-image: https://files.acme.example/a.png?se=2027-01-01&sp=r&sig=plainwords
+-queue: amqps://queue.acme.example/jobs?a=1&amp;SIG=plainwords
+-region: "https://acme.s3.example/a?x-amz-date=20261223&x-amz-signature=plainwords"
+-host: https://storage.example/a?x-goog-signature=plainwords#top
+-table: https://cdn.acme.example/a?Expires=1&Signature=plainwords&Key-Pair-Id=K1
+-id: https://acme.example/in?page_token=plainwords
+-next: https://acme.example/a(1).png?sig=plainwords
+-last: https://acme.example/in;v=1;auth-token=plainwords
++image: https://files.acme.example/a.png?se=2027-01-01&sp=r&sig=X
++queue: amqps://queue.acme.example/jobs?a=1&amp;SIG=X
++region: "https://acme.s3.example/a?x-amz-date=20261223&x-amz-signature=X"
++host: https://storage.example/a?x-goog-signature=X#top
++table: https://cdn.acme.example/a?Expires=1&Signature=X&Key-Pair-Id=K1
++id: https://acme.example/in?page_token=X
++next: https://acme.example/a(1).png?sig=X
++last: https://acme.example/in;v=1;auth-token=X
+ image: https://acme.example/a.png?size=2&design=flat
+ image: https://acme.example/sig=1/a
+ image: https://acme.example/a?sig=&b=1
+ image: https://acme.example/a?config=main&signatures=on
+ image: a.png?sig=plainwords
+ image: https://acme.example/a?sig=${SIG}
+@ docs/links.md
+-See [the van](https://acme.example/a.png?sig=plainwords), and call (it) later.
++See [the van](https://acme.example/a.png?sig=X), and call (it) later.

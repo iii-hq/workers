@@ -1,5 +1,5 @@
 {
-  "description": "Where extraction and embeddings send data: for each, the provider and model used, why that one, whether it runs on this machine (local, remote or unknown), what blocks it and its latest failure, plus the providers `embedding_provider` can name. Reads the live configuration, or a draft of it given as fields. Calls no provider.",
+  "description": "Where extraction and embeddings send data: for each, the provider and model used, why that one, whether it runs on this machine (local, remote or unknown), what blocks it and its latest failure, plus the providers `embedding_provider` can name and the other workers that send memories to a model, which local-only mode does not cover. Reads the live configuration, or a draft of it given as fields. Calls no provider.",
   "function_id": "memory::providers",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -88,7 +88,7 @@
             "type": "string"
           },
           {
-            "description": "The provider named here gets the calls.",
+            "description": "The provider named here gets the calls. With `detail` the router did not say who does: take it as leaving this machine.",
             "enum": [
               "ready"
             ],
@@ -128,7 +128,7 @@
             ]
           },
           "detail": {
-            "description": "What is wrong, when `state` is `blocked` or `unavailable`.",
+            "description": "What is wrong, when `state` is `blocked` or `unavailable`; why nobody can tell who gets the calls, when it is `ready`.",
             "type": [
               "string",
               "null"
@@ -175,6 +175,13 @@
           },
           "state": {
             "$ref": "#/definitions/FeatureState"
+          },
+          "waiting": {
+            "description": "The providers that are down and get the calls, instead of the one named here if there is one, once they are back.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -208,6 +215,22 @@
             "type": "string"
           }
         ]
+      },
+      "OtherSender": {
+        "description": "Another worker that sends memories to a model, by its own settings: local-only mode does not cover it.",
+        "properties": {
+          "state": {
+            "$ref": "#/definitions/SenderState"
+          },
+          "worker": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "worker"
+        ],
+        "type": "object"
       },
       "PickReason": {
         "description": "Why a provider is the one used.",
@@ -248,6 +271,23 @@
             "type": "string"
           }
         ]
+      },
+      "SenderState": {
+        "oneOf": [
+          {
+            "enum": [
+              "connected"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The engine did not say whether it is connected.",
+            "enum": [
+              "unknown"
+            ],
+            "type": "string"
+          }
+        ]
       }
     },
     "properties": {
@@ -266,13 +306,21 @@
       },
       "local_only": {
         "type": "boolean"
+      },
+      "other_senders": {
+        "description": "Other workers that send memories to a model, which local-only mode does not cover.",
+        "items": {
+          "$ref": "#/definitions/OtherSender"
+        },
+        "type": "array"
       }
     },
     "required": [
       "embedding_choices",
       "embeddings",
       "extraction",
-      "local_only"
+      "local_only",
+      "other_senders"
     ],
     "title": "ProvidersResponse",
     "type": "object"

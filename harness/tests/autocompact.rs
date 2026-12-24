@@ -997,12 +997,10 @@ async fn a_stop_abandons_the_summary_and_the_turn_still_completes() {
     let mut store = ended_world(150_000, 12_000, 916_000);
     store.hold = Some("context::compact");
     let stack = Arc::new(Stack::new(store, projects(), global(None)).await);
-    // The turn before was stopped too: that is not what ends this compaction.
+    // The turn before was stopped too: that is not what ends this compaction,
+    // also when the clock was set back since (this turn's is far behind).
     let cancels = &stack.deps.cancels;
     cancels.note_stop(S, cancels.tick(None));
-    let mut turn = turn_record(&stack.store(), S);
-    turn["created_at"] = json!(cancels.tick(None));
-    stack.store().put("harness_turn", S, turn);
     let running = tokio::spawn({
         let stack = stack.clone();
         async move { stack.run(S, 3).await }

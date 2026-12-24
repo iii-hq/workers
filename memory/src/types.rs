@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Confidence {
-    /// Stated directly in the source conversation.
+    /// Stated directly in the source conversation, or an agent's note that
+    /// the person confirmed or reworded since ([`Memory::make_theirs`]).
     Extracted,
     /// Derived by the extraction model rather than stated verbatim.
     Inferred,
@@ -110,6 +111,15 @@ impl Memory {
             && self.source.as_ref().is_some_and(|s| s.turn_id.is_some())
     }
 
+    /// The person confirmed this memory or gave it their words: an agent's
+    /// note is a note no more. Its `source` still says which turn wrote it
+    /// first.
+    pub fn make_theirs(&mut self) {
+        if self.is_agent_note() {
+            self.confidence = Confidence::Extracted;
+        }
+    }
+
     /// When the fact was last stated, even when its record was written later
     /// (a late extraction pass); a legacy record goes by its last update.
     pub fn last_stated(&self) -> u64 {
@@ -122,10 +132,19 @@ impl Memory {
     /// longer given it. Hidden: list still returns it until the sweep retires
     /// it (`crate::retire`), and get always does.
     pub fn expired(&self, now: u64) -> bool {
-        self.is_live()
+        self.told_until().is_some_and(|until| now > until)
+    }
+
+    /// The last instant a turn is given this memory unless it is said again;
+    /// `None` for one that does not run out ([`Memory::expired`]).
+    pub fn told_until(&self) -> Option<u64> {
+        let runs_out = self.is_live()
             && !self.pinned
-            && (self.tags.iter().any(|t| t == TRANSIENT_TAG) || names_work_item(&self.text))
-            && now.saturating_sub(self.last_stated()) > TRANSIENT_MAX_AGE_DAYS * 86_400_000
+            && (self.tags.iter().any(|t| t == TRANSIENT_TAG) || names_work_item(&self.text));
+        runs_out.then(|| {
+            self.last_stated()
+                .saturating_add(TRANSIENT_MAX_AGE_DAYS * 86_400_000)
+        })
     }
 }
 

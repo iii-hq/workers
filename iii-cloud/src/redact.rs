@@ -117,6 +117,41 @@ fn hide(text: &str, spans: Vec<(usize, usize)>) -> String {
     out
 }
 
+/// How many secrets of `text` are hidden in `told`, its beginning: what it says already as a hidden one isn't.
+pub fn hidden(text: &str, told: &str) -> usize {
+    // It may end in the middle of a marker.
+    let half = (1..HIDDEN.len())
+        .rev()
+        .find(|n| told.ends_with(&HIDDEN[..*n]));
+    let mut parts = told[..told.len() - half.unwrap_or(0)]
+        .split(HIDDEN)
+        .peekable();
+    let first = parts.next().unwrap_or("");
+    let mut rest = text.strip_prefix(first).unwrap_or("");
+    let (mut count, mut markers) = (0, 0);
+    while let Some(part) = parts.next() {
+        markers += 1;
+        // Those that touch stand for one stretch of the text: `abc[redacted]`, with `abc` a secret.
+        if part.is_empty() && parts.peek().is_some() {
+            continue;
+        }
+        let same = rest.strip_prefix(&HIDDEN.repeat(markers));
+        rest = match same.and_then(|r| r.strip_prefix(part)) {
+            Some(after) => after,
+            None => {
+                let (gone, after) = match part {
+                    "" => (rest, ""),
+                    _ => rest.split_once(part).unwrap_or((rest, "")),
+                };
+                count += markers - gone.matches(HIDDEN).count().min(markers - 1);
+                after
+            }
+        };
+        markers = 0;
+    }
+    count
+}
+
 /// The secrets of a call, looked for in one pass however many they are: each line of a log is read
 /// alone, so what a visitor wrote in one hides nothing of the next. A value is caught in the forms
 /// `redact` knows, and two that overlap are hidden together.
@@ -276,7 +311,33 @@ pub fn redact_named(text: &str, secrets: &[(Option<&str>, &str)]) -> String {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Hider, redact, redact_named};
+    use super::{Hider, hidden, redact, redact_named};
+
+    #[test]
+    fn a_marker_the_text_has_already_is_no_secret_of_it() {
+        for (text, told, count) in [
+            ("abc[redacted]x", "[redacted][redacted]x", 1),
+            ("[redacted]abc x", "[redacted][redacted] x", 1),
+            ("abc[redacted]", "[redacted][redacted]", 1),
+            ("[redacted]", "[redacted]", 0),
+            ("[redacted][redacted]x", "[redacted][redacted]x", 0),
+            ("abc[redacted]abc", "[redacted][redacted][redacted]", 2),
+            ("abc abc", "[redacted] [redacted]", 2),
+            // A secret that has one in it, and an answer that ends in one.
+            ("a[redacted]c x", "[redacted] x", 1),
+            ("k [redacted] and more", "k [redac", 0),
+            ("k abc and more", "k [redac", 0),
+            ("k abc, [redacted] and more", "k [redacted], [reda", 1),
+            (
+                "abc, [redacted] and abc",
+                "[redacted], [redacted] and [reda",
+                1,
+            ),
+            ("[] abc", "[] [redacted]", 1),
+        ] {
+            assert_eq!(hidden(text, told), count, "{text}");
+        }
+    }
 
     #[test]
     fn a_name_that_is_not_a_name_is_replaced_not_shown() {

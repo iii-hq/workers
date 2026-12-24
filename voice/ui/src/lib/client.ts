@@ -76,8 +76,9 @@ export function modelsDownload(iii: ExtensionIii, req: ModelsDownloadRequest = {
   return iii.call<ModelsDownloadResponse>('voice::models::download', req, { timeoutMs: DOWNLOAD_TIMEOUT_MS })
 }
 
-export function detectSetupLanguage(iii: ExtensionIii, pcm16Base64: string): Promise<SetupLanguageResponse> {
-  return iii.call<SetupLanguageResponse>('voice::setup::detect_language', { pcm16_base64: pcm16Base64 }, {
+/** `download`: the person's yes to the language detector's size, on the button that starts the recording. */
+export function detectSetupLanguage(iii: ExtensionIii, pcm16Base64: string, download: boolean): Promise<SetupLanguageResponse> {
+  return iii.call<SetupLanguageResponse>('voice::setup::detect_language', { pcm16_base64: pcm16Base64, download }, {
     timeoutMs: DOWNLOAD_TIMEOUT_MS,
   })
 }

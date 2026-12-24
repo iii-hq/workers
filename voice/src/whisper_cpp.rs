@@ -18,7 +18,9 @@ use whisper_rs::{
 use crate::audio::{self, TARGET_SAMPLE_RATE};
 use crate::config::{WhisperDevice, WorkerConfig};
 use crate::engine::{Segment, Transcript, join_segments};
+use crate::memory::Clock;
 use crate::models::{self, ModelKind};
+use crate::utterance::is_steady;
 
 const GGML_FILE_MAGIC: u32 = 0x6767_6d6c;
 // Vulkan registration mutates ggml's process-wide backend registry.
@@ -27,6 +29,8 @@ static EMBEDDED_INFERENCE: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(
 pub(crate) struct Runtime {
     cli_inference: Arc<Semaphore>,
     loaded: Arc<Mutex<Option<LoadedModel>>>,
+    /// When a transcription last began or ended.
+    used: Arc<Clock>,
 }
 
 struct LoadedModel {
@@ -88,6 +92,15 @@ impl Cancellation {
     }
 }
 
+/// Notes the end of a transcription, however it ends.
+struct Used(Arc<Clock>);
+
+impl Drop for Used {
+    fn drop(&mut self) {
+        self.0.touch();
+    }
+}
+
 struct CancelOnDrop(Arc<Cancellation>);
 
 impl Drop for CancelOnDrop {
@@ -101,7 +114,30 @@ impl Runtime {
         Self {
             cli_inference: Arc::new(Semaphore::new(1)),
             loaded: Arc::new(Mutex::new(None)),
+            used: Arc::default(),
         }
+    }
+
+    /// The model in memory: its id, or the name of a file of the person's own.
+    pub(crate) fn in_memory(&self) -> Option<String> {
+        let loaded = self.loaded.lock().ok()?;
+        let file = loaded.as_ref()?.file.path.file_name()?.to_str()?.to_owned();
+        let known = models::catalog()
+            .iter()
+            .find(|spec| spec.kind == ModelKind::WhisperGgml && spec.files[0].name == file);
+        Some(known.map_or(file, |spec| spec.id.to_owned()))
+    }
+
+    /// Free the weights when nobody used them for `after`. A transcription on
+    /// its way holds the slot, and keeps them.
+    pub(crate) async fn unload_idle(&self, after: Duration) -> Option<String> {
+        let _slot = EMBEDDED_INFERENCE.clone().try_acquire_owned().ok()?;
+        let idle = self.used.idle(after);
+        let model = self.in_memory().filter(|_| idle)?;
+        let loaded = self.loaded.lock().ok()?.take();
+        // Freeing hundreds of megabytes takes a moment.
+        let _ = tokio::task::spawn_blocking(move || drop(loaded)).await;
+        Some(model)
     }
 
     pub(crate) async fn readiness(&self, cfg: &WorkerConfig) -> Readiness {
@@ -198,10 +234,13 @@ impl Runtime {
                 return transcribe_cli(cfg, &samples, language, &command, &model).await;
             }
             let loaded = self.loaded.clone();
+            let used = self.used.clone();
+            used.touch();
             let language = language.to_owned();
             tokio::task::spawn_blocking(move || {
                 // Keep the slot until native code returns, even if the caller times out.
                 let _permit = permit;
+                let _used = Used(used);
                 if cancellation.should_abort() {
                     return Err(timeout_error());
                 }
@@ -272,6 +311,15 @@ pub fn command_path(command: &str) -> Option<PathBuf> {
         return which::which(iii_worker_paths::resolve_path(command)).ok();
     }
     which::which(command).ok()
+}
+
+/// Whether a Whisper model can run here, with the program set or the one that
+/// comes with this worker.
+pub(crate) fn runs(cfg: &WorkerConfig) -> bool {
+    match external_command(cfg) {
+        Some(name) => resolve_command(name).is_ok(),
+        None => check_embedded_cpu().is_ok(),
+    }
 }
 
 /// Resolve a catalog GGML id under models_dir, or preserve a custom model path.
@@ -519,6 +567,46 @@ pub(crate) fn check_embedded_cpu() -> Result<(), &'static str> {
     Ok(())
 }
 
+/// A noise this long is steady or it isn't; a word alone may be.
+const LONG_NOISE: usize = TARGET_SAMPLE_RATE as usize * 3;
+
+/// What Whisper heard where nobody spoke: a steady noise, for which it makes a
+/// sentence up ("Thank you for watching!").
+fn nothing_said(samples: &[f32]) -> Option<Transcript> {
+    let is_noise = samples.len() >= LONG_NOISE && is_steady(samples);
+    is_noise.then(|| Transcript {
+        text: String::new(),
+        segments: Vec::new(),
+        duration_secs: samples.len() as f32 / TARGET_SAMPLE_RATE as f32,
+        detected_language: None,
+    })
+}
+
+/// Whether somebody said `text`, by how sure Whisper itself is that nobody
+/// spoke there. Speech under a louder hiss gives 0.58 at most, and the hiss
+/// alone 0.65 at least. With a language named whisper.cpp does not know and
+/// gives 0.
+fn is_said(text: &str, nobody_speaks: f32) -> bool {
+    !text.trim().is_empty() && nobody_speaks <= 0.6
+}
+
+/// The words of a transcript, without what Whisper writes of a sound that is
+/// none: "[BLANK_AUDIO]", "[Music]", "(door closes)".
+pub fn words_said(transcript: Transcript) -> String {
+    let is_a_sound = |segment: &Segment| {
+        [('[', ']'), ('(', ')')].iter().any(|(opens, closes)| {
+            let text = segment.text.trim().trim_end_matches('.');
+            let inside = text
+                .strip_prefix(*opens)
+                .and_then(|text| text.strip_suffix(*closes));
+            inside.is_some_and(|inside| !inside.contains(*closes))
+        })
+    };
+    let mut segments = transcript.segments;
+    segments.retain(|segment| !is_a_sound(segment));
+    join_segments(&segments)
+}
+
 unsafe extern "C" fn abort_inference(data: *mut c_void) -> bool {
     // SAFETY: transcribe_embedded passes a shared Cancellation reference
     // that stays live until Whisper returns.
@@ -553,6 +641,9 @@ fn transcribe_embedded(
     if cancellation.should_abort() {
         return Err("Whisper inference cancelled".to_string());
     }
+    if let Some(nothing) = nothing_said(samples) {
+        return Ok(nothing);
+    }
     state
         .full(params, samples)
         .map_err(|e| format!("run Whisper inference: {e}"))?;
@@ -562,7 +653,7 @@ fn transcribe_embedded(
             .to_str_lossy()
             .map_err(|e| format!("read Whisper segment: {e}"))?;
         let text = text.trim();
-        if !text.is_empty() {
+        if is_said(text, segment.no_speech_probability()) {
             segments.push(Segment {
                 segment: segments.len() as u32,
                 text: text.to_owned(),
@@ -628,6 +719,9 @@ async fn transcribe_cli(
     command: &Path,
     model: &Path,
 ) -> Result<Transcript, String> {
+    if let Some(nothing) = nothing_said(samples) {
+        return Ok(nothing);
+    }
     let wav = audio::encode_wav(samples, TARGET_SAMPLE_RATE)?;
     let duration_secs = samples.len() as f32 / TARGET_SAMPLE_RATE as f32;
     let temp = tempfile::Builder::new()
@@ -667,7 +761,15 @@ async fn transcribe_cli(
         return Err(format!(
             "whisper.cpp exited with {}: {}",
             output.status,
-            crate::refusal::printed(&output.stderr, &[language])
+            crate::refusal::printed(
+                &output.stderr,
+                &[language],
+                &command.to_string_lossy(),
+                &format!(
+                    "the language and stt.whisper_cpp.model (`{}`)",
+                    model.display()
+                ),
+            )
         ));
     }
 
@@ -723,6 +825,13 @@ fn parse_output(body: &str, duration_secs: f32) -> Result<Transcript, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whisper_may_say_that_nobody_said_its_sentence() {
+        assert!(is_said("Thank you for watching.", 0.58));
+        assert!(!is_said("Thank you for watching.", 0.65));
+        assert!(!is_said(" ", 0.0));
+    }
 
     #[test]
     fn catalog_model_resolves_under_configured_models_directory() {
@@ -945,6 +1054,30 @@ mod tests {
             detected_language: None,
         };
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn a_sound_that_is_no_word_is_not_said() {
+        let of = |texts: &[&str]| {
+            let segment = |text: &&str| Segment {
+                segment: 0,
+                text: text.to_string(),
+                start_secs: None,
+                end_secs: None,
+            };
+            words_said(Transcript {
+                text: texts.join(" "),
+                segments: texts.iter().map(segment).collect(),
+                duration_secs: 1.0,
+                detected_language: None,
+            })
+        };
+        assert_eq!(of(&["[BLANK_AUDIO]"]), "");
+        assert_eq!(
+            of(&["[Music]", "Yes, go ahead.", "(music)."]),
+            "Yes, go ahead."
+        );
+        assert_eq!(of(&["[a] and [b]", "f(x)"]), "[a] and [b] f(x)");
     }
 
     #[test]

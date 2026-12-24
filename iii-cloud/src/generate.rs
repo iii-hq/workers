@@ -2,6 +2,7 @@
 //! iii cloud; the answer is the name. The value is never logged, kept, emitted or returned, and the
 //! run here doesn't get it either.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use rand::RngCore;
@@ -14,7 +15,7 @@ use crate::ctx::{Ctx, now};
 use crate::error::{CloudError, Res};
 use crate::local::Manifest;
 use crate::place::{self, Place, owner};
-use crate::types::{CloudOutcome, LocalOutcome, Method, SecretState};
+use crate::types::{CloudOutcome, LocalOutcome, Method, SecretRequest, SecretState};
 
 const BYTES: u32 = 32;
 
@@ -234,12 +235,12 @@ pub async fn generate(ctx: &Arc<Ctx>, request: SecretGenerate) -> Res<SecretGene
         )
     };
     let manifest = environment.get("manifest").and_then(Value::as_str);
-    let compose = place::home_of(ctx, &place, &environment)
-        .and_then(|folder| Manifest::load(&folder, manifest));
+    let compose_folder = place::home_of(ctx, &place, &environment);
+    let compose = (compose_folder.as_deref()).and_then(|folder| Manifest::load(folder, manifest));
     if compose.as_ref().is_some_and(|m| m.binds(name)) {
         return Err(by_cloud());
     }
-    // Of two at once for a name, the second finds what the first wrote.
+    // Of two writers at once for a name, a person's too, the second finds what the first wrote.
     let _one = crate::secret::name_lock(&place.environment, name)
         .lock_owned()
         .await;
@@ -283,27 +284,32 @@ pub async fn generate(ctx: &Arc<Ctx>, request: SecretGenerate) -> Res<SecretGene
             return Err(refused(ctx, e).await);
         }
         crate::secret::mark_values_saved(ctx, &place.environment);
-        // No answer: what iii cloud has now tells whether it took the value.
-        match kept(ctx, &place, name).await {
-            Ok(now) if now.as_ref().is_some_and(|k| k.given) && now != before => {}
-            Ok(_) => {
-                return Err(CloudError::new(
-                    "NOT_SAVED",
-                    format!("iii cloud didn't answer, and {name} was not saved. Try again."),
-                ));
-            }
-            Err(_) => {
-                return Err(CloudError::new(
-                    "MAY_BE_SET",
-                    format!(
-                        "iii cloud didn't answer, so {name} may have a new value or not. Look at it before you try again."
-                    ),
-                ));
-            }
-        }
+        // No answer: what iii cloud has now tells only that nothing was written. A name that changed may have
+        // somebody else's value, so nobody who waits for it is answered.
+        let (code, why) = match kept(ctx, &place, name).await {
+            Ok(now) if now == before => (
+                "NOT_SAVED",
+                format!("iii cloud didn't answer, and {name} is as it was. Try again."),
+            ),
+            Ok(_) => (
+                "MAY_BE_SET",
+                format!(
+                    "iii cloud didn't answer. {name} changed meanwhile, by this or by somebody else. Look at it before you try again."
+                ),
+            ),
+            Err(_) => (
+                "MAY_BE_SET",
+                format!(
+                    "iii cloud didn't answer, so {name} may have a new value or not. Look at it before you try again."
+                ),
+            ),
+        };
+        return Err(CloudError::new(code, why));
     }
     crate::secret::mark_values_saved(ctx, &place.environment);
-    settle(ctx, &place, name).await;
+    let folder = compose_folder.as_deref();
+    let run = place::run_here(ctx, &place.environment, manifest, folder).await;
+    settle(ctx, &place, name, run.as_deref(), manifest).await;
     Ok(SecretGenerated {
         name: name.to_string(),
         unchecked,
@@ -333,24 +339,70 @@ async fn refused(ctx: &Ctx, e: CloudError) -> CloudError {
     told
 }
 
-/// The name has its value: whoever waited for it is answered, and it is no longer one an agent filled.
-async fn settle(ctx: &Arc<Ctx>, place: &Place, name: &str) {
+/// Whether what runs in `run` reads the name from its `.env`, which doesn't have it.
+fn lacks(run: &Path, manifest: Option<&str>, name: &str) -> bool {
+    Manifest::load(run, manifest).is_some_and(|m| {
+        crate::local::required_variables(&m)
+            .iter()
+            .any(|n| n == name)
+            && !m.only_in_vault(name)
+            && !crate::local::worktree_env(run, &m)
+                .iter()
+                .any(|(n, v)| n == name && !v.is_empty())
+    })
+}
+
+/// The name has its value in iii cloud: whoever waited for it is answered, and it is no longer one an agent filled.
+/// The run here never gets it, so a request it still needs a value from stays open for that part: the run it was
+/// asked for in, else the one that is here.
+async fn settle(
+    ctx: &Arc<Ctx>,
+    place: &Place,
+    name: &str,
+    run: Option<&Path>,
+    manifest: Option<&str>,
+) {
+    let waits = |r: &SecretRequest| {
+        r.environment_id == place.environment
+            && r.name == name
+            && matches!(r.state, SecretState::Waiting | SecretState::Failed)
+    };
+    let asked = ctx.store.read(|s| {
+        let open = s.secrets.iter().filter(|r| waits(r)).cloned();
+        open.collect::<Vec<_>>()
+    });
+    let mut open_here = Vec::new();
+    for r in asked {
+        let own = r.target.map(|t| t.workspace).filter(|w| w.is_dir());
+        let own = match own {
+            Some(own) if place::runs_another(ctx, &place.environment, manifest, &own).await => None,
+            own => own,
+        };
+        if own
+            .as_deref()
+            .or(run)
+            .is_some_and(|run| lacks(run, manifest, name))
+        {
+            open_here.push(r.id);
+        }
+    }
     let answered = ctx.store.update(|s| {
         if let Some(marks) = s.auto_filled.get_mut(&place.environment) {
             marks.remove(name);
         }
-        let open = s.secrets.iter_mut().filter(|r| {
-            r.environment_id == place.environment
-                && r.name == name
-                && matches!(r.state, SecretState::Waiting | SecretState::Failed)
-        });
+        let open = s.secrets.iter_mut().filter(|r| waits(r));
         open.map(|r| {
-            r.state = SecretState::Set;
             r.cloud = Some(CloudOutcome::Set);
-            r.local = Some(LocalOutcome::Skipped);
             r.local_skipped = None;
             r.error = None;
-            r.resolved_at = Some(now());
+            if open_here.contains(&r.id) {
+                r.state = SecretState::Waiting;
+                r.local = None;
+            } else {
+                r.state = SecretState::Set;
+                r.local = Some(LocalOutcome::Skipped);
+                r.resolved_at = Some(now());
+            }
             r.clone()
         })
         .collect::<Vec<_>>()

@@ -225,7 +225,7 @@ pub async fn provide(ctx: &Arc<Ctx>, mut request: ProvideRequest) -> Res<SecretR
             .read(|s| s.secrets.iter().find(|r| r.id == id).cloned())
             .ok_or_else(|| CloudError::invalid("no such request"))
     };
-    // The environment the call names, or a request made for one that isn't in use.
+    // The environment the call names, or that of a request made when nothing here ran it.
     let mut chosen = None;
     let _one;
     if request.request_id.is_empty() {
@@ -240,7 +240,7 @@ pub async fn provide(ctx: &Arc<Ctx>, mut request: ProvideRequest) -> Res<SecretR
         // Two at once for a name: one request, and the value written last is the one that stays.
         _one = name_lock(&at.sel.env.id, &name).lock_owned().await;
         request.request_id = page_request(ctx, &request, &name, &at).await?.id;
-        chosen = (!at.in_use).then_some(at);
+        chosen = Some(at);
     } else {
         let current = asked(ctx, &request.request_id)?;
         let env = current.environment_id.as_str();
@@ -251,8 +251,7 @@ pub async fn provide(ctx: &Arc<Ctx>, mut request: ProvideRequest) -> Res<SecretR
         }
         let elsewhere = |t: &crate::check::Selected| t.workspace.as_os_str().is_empty();
         if request.environment_id.is_some() || current.target.as_ref().is_some_and(elsewhere) {
-            let at = place::chosen(ctx, Some(env)).await?;
-            chosen = (!at.in_use).then_some(at);
+            chosen = Some(place::chosen(ctx, Some(env)).await?);
         }
         _one = name_lock(env, &current.name).lock_owned().await;
     }
@@ -360,7 +359,9 @@ pub async fn provide(ctx: &Arc<Ctx>, mut request: ProvideRequest) -> Res<SecretR
         };
     } else {
         next.state = SecretState::LeftEmpty;
-        next.cloud = Some(CloudOutcome::Skipped);
+        // iii cloud keeps the value it has: only the run here goes without one.
+        let there = current.cloud.filter(|c| *c == CloudOutcome::Set);
+        next.cloud = there.or(Some(CloudOutcome::Skipped));
         next.local = Some(LocalOutcome::Skipped);
         next.local_skipped = None;
     }
@@ -379,6 +380,17 @@ pub async fn provide(ctx: &Arc<Ctx>, mut request: ProvideRequest) -> Res<SecretR
     });
     emit(ctx, &next);
     Ok(next)
+}
+
+/// Whether the run takes `value` for `name` from its `.env`.
+pub(crate) fn run_takes(m: &crate::local::Manifest, name: &str, value: &str) -> bool {
+    // An empty value is what the run takes anyway for a name whose default is empty.
+    let mut optional = match value.is_empty() {
+        true => vec![],
+        false => crate::local::empty_default_variables(m),
+    };
+    optional.extend(crate::local::required_variables(m));
+    optional.iter().any(|n| n == name)
 }
 
 /// What [`write_value`] did. Holds no value.
@@ -436,28 +448,14 @@ pub async fn write_value(
             local_error: None,
         };
     }
-    let manifest_dir = manifest
-        .and_then(crate::local::confined)
-        .and_then(|m| Path::new(m).parent())
-        .unwrap_or(Path::new(""));
-    let env_file = sel.workspace.join(manifest_dir).join(".env");
+    let env_file = place::env_file(&sel.workspace, manifest);
     // A `${NAME}` the run needs, and a `${NAME:-}` too once iii cloud has a value for it
     // (the run takes that one from the folder then): the value typed on the page reaches
     // the run's `.env` as well. (`wanted` below counts a cloud write that succeeded.)
     let loaded = crate::local::Manifest::load(&sel.workspace, manifest);
     // A name read only through the `secrets` worker goes to its vault, never to a `.env`.
     let vault_only = loaded.as_ref().is_some_and(|m| m.only_in_vault(name));
-    let run_needs = loaded.as_ref().is_some_and(|m| {
-        crate::local::required_variables(m)
-            .iter()
-            .chain(
-                // An empty value is what the run takes anyway.
-                crate::local::empty_default_variables(m)
-                    .iter()
-                    .filter(|_| !value.is_empty()),
-            )
-            .any(|n| n == name)
-    });
+    let run_needs = loaded.as_ref().is_some_and(|m| run_takes(m, name, value));
     // A value of the vault never lands on disk: not even as the fallback of a write iii cloud refused.
     let wanted = !vault_only
         && match cloud_error {
@@ -509,14 +507,21 @@ pub async fn write_value(
     };
     let (local, skipped, local_error) = match skip {
         Some(why) => (LocalOutcome::Skipped, Some(why), None),
-        None => match set_env_line(&env_file, name, value) {
-            Ok(()) => (LocalOutcome::Set, None, None),
-            Err(e) => (
-                LocalOutcome::Skipped,
-                Some(LocalSkip::WriteFailed),
-                Some(e.to_worker_error()),
-            ),
-        },
+        // Looked at again now: the folder may have been put to another environment while iii cloud answered. Inside the
+        // records: nobody does that between the look and the write.
+        None => ctx.store.read(|s| {
+            if place::is_anothers(s, &sel.env.id, manifest, &sel.workspace) {
+                return (LocalOutcome::Skipped, Some(LocalSkip::NoRunHere), None);
+            }
+            match set_env_line(&env_file, name, value) {
+                Ok(()) => (LocalOutcome::Set, None, None),
+                Err(e) => (
+                    LocalOutcome::Skipped,
+                    Some(LocalSkip::WriteFailed),
+                    Some(e.to_worker_error()),
+                ),
+            }
+        }),
     };
     Written {
         cloud_error,
@@ -533,8 +538,9 @@ pub(crate) fn mark_values_saved(ctx: &Ctx, env_id: &str) {
     });
 }
 
-/// One writer per name of an environment at a time, whichever call it comes from: the person's own
-/// value and a generated one never cross.
+/// One writer per name of an environment at a time, whichever call it comes from (`secret::provide`, `values::save`,
+/// `secret::generate`, `auto::fill`): the person's own value and a generated one never cross. Held until what waits
+/// for the name is answered.
 pub(crate) fn name_lock(env_id: &str, name: &str) -> Arc<tokio::sync::Mutex<()>> {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock, Weak};

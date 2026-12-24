@@ -156,21 +156,21 @@ this version of the worker has for a screen.
 
 | Function | Args | Does |
 |---|---|---|
-| `iii-cloud::logs::said` | `environment_id`, `from`, `to`, `worker?`, `level?`, `search?`, `deployment_id?` | What the log said between two times, each sentence once: the lines that differ only in numbers, ids and names are one group, with its count, when it was said, and whether it is `new` since the version that serves, `more` than before, or `gone`. The lines that iii cloud marks as a warning or an error are read first, all of them; then crashes that say no level (`TypeError: ...`, `panicked at`) are looked for and told as errors; then the other lines, up to 40,000 of the window and as many before the version. In a busier log the others are a sample from the whole window: `whole` says which kinds were read to the end, `total` is iii cloud's own count, and a bar or a comparison that a sample can't give is `null` or `unknown`. A name never seen before the version (a setting, a host) is in the group's `holes[].new`. An agent may call it. |
+| `iii-cloud::logs::said` | `environment_id`, `from`, `to`, `worker?`, `level?`, `search?`, `deployment_id?` | What the log said between two times, each sentence once: the lines that differ only in numbers, ids and names are one group, with its count, when it was said, and whether it is `new` since the version that serves, `more` than before, or `gone` (said before it and not since, which can be told only once the version has served for as long as passed between two of them before). The lines that iii cloud marks as a warning or an error are read first, all of them; then crashes that say no level (`TypeError: ...`, `panicked at`) are looked for and told as errors; then the other lines, up to 40,000 of the window and as many before the version. In a busier log the others are a sample from the whole window: `whole` says which kinds were read to the end, `total` is iii cloud's own count, and a bar or a comparison that a sample can't give is `null` or `unknown`. A name never seen before the version (a setting, a host) is in the group's `holes[].new`. An agent may call it. |
 | `iii-cloud::logs::lines` | `environment_id`, `group`, `from`, `to`, the same filters, `cursor?` | The lines of one group, newest first, a page at a time. An agent may call it. |
 | `iii-cloud::environments::options` | `{}` | `{ options: [{ value, label, detail }] }`: for the form of a widget, the one that needs a look (`any`), then the active environments of your projects, production first, then by project. `detail` is the team. At most 64, read again after a minute. Only `any` when iii cloud doesn't answer, and empty when nobody is signed in. An agent gets the environment of its own hand-off, and no other. |
 | `iii-cloud::api` | `path`, `query?` | Reads any iii cloud route as you. What a resource holds (its rows, values, messages and files) and the link to download its export are refused with `PERSONS_DATA`, and the signature of a link in any answer is hidden. An agent reads an environment's variables and configuration without the secrets somebody saved as ordinary values (`postgres://ana:[redacted]@db/shop`), and `hidden` counts them. An agent may call it. `iii-cloud::api::write` is yours only: it changes, and with `GET` it gives that link. |
-| `iii-cloud::version::changes` | `environment_id`, `from`, `to` (deployment ids) | The commits, files and compose settings that differ between two versions, from the git of the project's folder, else from GitHub through your `gh`. `compose.unread` says why a compose file couldn't be compared. Nothing of the repository runs. An agent may call it. |
+| `iii-cloud::version::changes` | `environment_id`, `from`, `to` (deployment ids) | The commits, files and compose settings that differ between two versions, from the git of the project's folder, else from GitHub through your `gh` (a file both versions changed since they parted has no count of lines then). `compose.unread` says why a compose file couldn't be compared. Nothing of the repository runs. An agent may call it. |
 | `iii-cloud::version::file` | `environment_id`, `path`, `from`, `to` | One file in both versions, at most 200 KB of each. A file that is a secret by its name (`.env`, a key) is never opened, and a link is only named. In any other, each secret it can tell by its name, its place or its look is hidden in its line, and `hidden` counts them. `unhidden`, here, in `version::changes` and in the logs, says that a `.env` file of the project (`.env.local` and `.env.production` too) couldn't be read, so a value of it may be shown. An agent may call it. |
 | `iii-cloud::handoff::changes` | `handoff_id` | What an agent changed in its own copy, before it is a version: the commits, files and compose settings as in `version::changes`, from the commit it started from (`base`) to the last one of its branch (`commit`), and how many files it is still at (`uncommitted`). `NO_COPY` when its copy isn't on this machine. Your screens read those of your teams; an agent, only its own (`NOT_YOUR_HANDOFF`). |
 | `iii-cloud::handoff::file` | `handoff_id`, `path` | One file of that copy, as the agent started with it and as it last committed it, hidden like `version::file`: also what only the copy's own `.env` tells is a secret. Read by whom `handoff::changes` is. An agent that runs commands can read the folder itself. |
-| `iii-cloud::promote` | `from_environment_id`, `to_environment_id`, `commit?` | Opens the pull request from one environment's branch into another's with your `gh`. With `commit`, only up to that commit, on a branch made at it (`iii-cloud/promote-<commit>`); refuses with `NOT_IN_BRANCH`, `NOTHING_TO_PROMOTE` or `BRANCH_MOVED`. Yours only. |
-| `iii-cloud::secret::generate` | `environment_id`, `name`, `bytes?`, `replace?` | Writes a random value (32 bytes as hex) straight to iii cloud and answers with the name. Refuses a name that has a value, its compose file's default too (`ALREADY_SET`), unless `replace` is true. The run here doesn't get the value. Refuses a name whose value another service gives (`RESEND_API_KEY`, `CLIENT_SECRET`, `SENTRY_DSN`) and says where it comes from (`GIVEN_ELSEWHERE`). `unchecked` says when it couldn't tell whether a random value works for that name, or whether iii cloud sets it itself. Yours only. |
+| `iii-cloud::promote` | `from_environment_id`, `to_environment_id`, `commit?` | Opens the pull request from one environment's branch into another's with your `gh`. With `commit`, only up to that commit, on a branch made at it (`iii-cloud/promote-<commit>`); refuses with `NOT_IN_BRANCH`, `NOTHING_TO_PROMOTE`, `REPOSITORY_MISMATCH` (the folder's `origin` is another repository: nothing is pushed) or `BRANCH_MOVED` (somebody moved that branch, before or after the pull request was opened). It pushes only where git says that the folder's `origin` is this repository on GitHub. The repository's own `pre-push` hook doesn't run: it is a program of whoever writes to the repository, and it would have your way into GitHub. Yours only. |
+| `iii-cloud::secret::generate` | `environment_id`, `name`, `bytes?`, `replace?` | Writes a random value (32 bytes as hex) straight to iii cloud and answers with the name. Refuses a name that has a value, its compose file's default too (`ALREADY_SET`), unless `replace` is true. The run here doesn't get the value: a request for a name that run still needs stays open for it. When iii cloud's answer is lost, a name that changed is `MAY_BE_SET`, and whoever waits for it still waits. Refuses a name whose value another service gives (`RESEND_API_KEY`, `CLIENT_SECRET`, `SENTRY_DSN`) and says where it comes from (`GIVEN_ELSEWHERE`). `unchecked` says when it couldn't tell whether a random value works for that name, or whether iii cloud sets it itself. Yours only: a call for an agent, or from what calls for others (a queue, a schedule, `code-runner`), is `PERSON_ONLY`. |
 | `iii-cloud::secret::provide` | `environment_id?`, `name` or `request_id`, `value` | Writes the value you typed to iii cloud, in the environment you name. A run here of that environment gets it in its `.env`; with none, `local` is `skipped` (`no_run_here`) and your folder's own `.env` stays as it is; with no folder here it is `no_folder`. Yours only. |
 | `iii-cloud::values` | `environment_id?`, `manifest?`, `from?` | The names an environment reads and which are set. When the compose file isn't on this machine the names are iii cloud's (`names_from_cloud`). An agent reads a value without the secret in it, and `hidden` counts those. An agent may call it. |
 | `iii-cloud::values::save`, `iii-cloud::values::skip` | `environment_id`, `items` or `names`, `skip` | Saves the values you chose, or skips names for now, in the environment you name. Yours only. |
 | `iii-cloud::logs::follow`, `iii-cloud::stream::follow` | `environment_id`, `worker?` or `kind`, `deployment_id?` | The live lines of an environment, or the events of a deployment (`deployment`), of its machines (`machines`) or of the environment (`environment`). Yours only. |
-| `iii-cloud::clone` | `repository`, `path`, `cloud_project_id?` | Clones a GitHub repository (`owner/name`) into a new folder under your home folder. Refuses a folder that is there or is a link, asks for no password, and stops after 10 minutes. With `cloud_project_id` the folder is also remembered as that project's, so an agent can work on it, and the project in use stays. The project must be one you can open (`NO_ACCESS`) and built from that repository (`REPOSITORY_MISMATCH`). Then a folder that already is that repository is taken as it is, and nothing in it changes (`already_there`). Yours only. |
+| `iii-cloud::clone` | `repository`, `path`, `cloud_project_id?` | Clones a GitHub repository (`owner/name`) into a new folder under your home folder. Refuses a folder that has something in it or is a link, asks for no password, and stops after 10 minutes. With `cloud_project_id` the folder is also remembered as that project's, so an agent can work on it, and the project in use stays. The project must be one you can open (`NO_ACCESS`) and built from that repository (`REPOSITORY_MISMATCH`). Then a folder that already is that repository is taken as it is, and nothing in it changes (`already_there`). Yours only: a call for an agent, or from what calls for others, is `PERSON_ONLY`. |
 
 ### Limits
 
@@ -208,13 +208,14 @@ What the log, the versions and the files can't tell, so that nobody takes them f
   its own live log waits 3, so the last 10 seconds of what was searched are searched again. A crash that comes later
   than that to a time that was searched already is told only once this worker is started again or you sign out.
 - **A crash that was said before the version and isn't any more** is told as `gone` only when its word was looked for
-  before the version too. A failure that has a level is told as `gone` for sure.
+  before the version too. A failure that has a level is `gone` once the version has served for as long as passed between
+  two of them before. Until then it isn't in the answer: that it is missing doesn't say that it is mended.
 - **A panic says why on the next line, and Java writes `Caused by:` on a line of its own.** Those lines are read for
   20 failures on each side of the version, the newest of each kind first. Older panics of a kind are left out of the
   count. A Java failure whose cause may not have been read is `unknown`, never `same`. A cause with neither `Error`
   nor `Exception` in its name is seen only where its line was read.
-- **A moment with more lines than a page (1,000) is not read to its end**, and what is counted beside it may look like
-  `more`.
+- **A moment with more lines than a page (1,000) is not read to its end**: `capped` says so, and what is counted beside
+  it may look like `more`.
 - **A number from 400 to 599 beside `ERROR` is read as a status**, so an app whose ids are that small has more groups
   than it should.
 - **iii cloud keeps the log for 7 days.** A version that went live before that can't be compared with what came before
@@ -225,27 +226,31 @@ What the log, the versions and the files can't tell, so that nobody takes them f
   inside it and where the environment runs. A file deeper than that isn't read, and neither is a value that was only
   typed in iii cloud: such a value is hidden only when its name or its look tells. A value with an ordinary name and
   look (`COLOR=blue`) is shown, or it would hide that word everywhere.
-- **In the log, each secret it can tell by its name, its place or its look is hidden where it is answered**: in a
-  sentence, its values, its sample and its lines. A value that is a secret and new is told as a new one, hidden. The
-  ids of orders and requests, hashes, trace ids, names of pods, keys of a cache, line numbers, `token expired`, the name
-  of a setting that is missing (`Missing required secret: S3_SECRET_KEY`) and that one is empty (`DB_PASSWORD= PORT=80`)
-  stay readable. What an ordinary log loses is the id after `token`, `session` or `auth`, with a `=`, with a colon or in
-  JSON (`session: 57ab99c2`), each value of a cookie, a quoted value under a name such as `password`, `secret` or
-  `token`, the random part of an address with `hook` in it, a line of nothing but 60 to 76 signs of Base64, and the
-  smallest and the largest number of a place where one of them is hidden. Shown are: a password of letters only or in
-  capitals with a `_` after a colon with no quotes (`password: natal`), one of several words, one with no name beside
-  it, one under a name in another language, and a token whose beginning it doesn't know.
-- **Everything between the first and the last line of a private key is hidden**, however it is written: in one line,
-  in strings that are joined, in a comment, or in the log line by line, each a record of its own with something before
-  it. So a program that only names both lines (`-----BEGIN PRIVATE KEY-----` and `-----END PRIVATE KEY-----`) loses
-  what is between them, up to 200 lines. Of a key with no last line, what looks like Base64 after its first one is
-  hidden, but not one whose pieces are shorter than 24 signs and have no line breaks. Shown are: one with neither line
-  around it (a JWK, its text alone in a string), a last line of less than 24 signs, and one that was logged line by
-  line when neither its first nor its last line was read, as in the sample of a busy log or in the answer to a search.
+- **In the log, each secret it can tell by a part of its name (`apiKeys.acme`), its place or its look is hidden where it
+  is answered**: in a sentence, its values, its sample and its lines. A value that is a secret and new is told as a new
+  one, hidden. The ids of orders and requests, hashes, trace ids, names of pods, keys of a cache, line numbers, how many
+  tokens a model used, `token expired`, the name of a setting that is missing (`Missing required secret: S3_SECRET_KEY`)
+  and that one is empty (`DB_PASSWORD= PORT=80`) stay readable. What an ordinary log loses is the id after `token`,
+  `session` or `auth`, with a `=`, with a colon or in JSON (`session: 57ab99c2`), each value of a cookie, a quoted value
+  under a name such as `password`, `secret` or `token`, a number of four digits or more under `pin` or `password`, the
+  random part of an address with `hook` in it, what comes after `sig=`, `signature=`, `token=` and names that end so in
+  an address (a signed link, `page_token=` too), a line of nothing but 60 to 76 signs of Base64, a value of 24 signs or
+  more that nobody writes by hand under a name that isn't an id's (`req_…` and `msg_…` stay), and the smallest and the
+  largest number of a place where one of them is hidden. Shown are: a password of letters only or in capitals with a `_`
+  after a colon with no quotes (`password: natal`), one of several words, one with no name beside it, one under a name
+  in another language, and a short token whose beginning it doesn't know.
+- **Everything between the first and the last line of a private key is hidden**, however it is written: in one line, in
+  strings that are joined, in a comment, or in the log line by line, each a record of its own with something before it.
+  So a program that only names both lines (`-----BEGIN PRIVATE KEY-----` and `-----END PRIVATE KEY-----`) loses what is
+  between them, up to 200 lines. Of a key with no last line, what looks like Base64 after its first one is hidden, but
+  not one whose pieces are shorter than 24 signs and have no line breaks. Shown are: one in short pieces or in hex with
+  neither line around it, a last line of less than 24 signs, and one that was logged line by line when neither its first
+  nor its last line was read, as in the sample of a busy log or in the answer to a search.
 - **In a file, each secret it can tell in the same way is hidden, and no other**. Shown are: a password in the values
   of an SQL `INSERT` or as an argument of a call; in a document, one in a table, one of letters only and a short one;
-  the words of a wallet; one under a name in another language (`senha`, `contraseña`); a token whose beginning it
-  doesn't know.
+  the words of a wallet; one under a name in another language (`senha`, `contraseña`); a short token whose beginning it
+  doesn't know; a number under a secret's name in a program's code (`const PIN = 48391;`, which is hidden in `.env`,
+  YAML, JSON, TOML and HCL); and what a value has on its second line when it goes on there after a `\` or a `+`.
 - **People's names and addresses in the log are shown as they are.** They are what the app wrote.
 - **A program that an agent runs can still reach what is yours.** The agent's own call to deploy, promote, clone or make
   a secret is refused, and so is one from the code it gives to `code-runner`, from a queue, from a schedule and from an

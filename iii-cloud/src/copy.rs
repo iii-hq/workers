@@ -2,7 +2,7 @@
 //! deployments, told of the commit the copy started from and the last one of its branch. It is read from the commits, as
 //! `version` reads: a file that is a secret by its name is not opened, and a secret in any other is hidden.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::bounded::{self, READ};
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
-use crate::place::{Hidden, hidden};
+use crate::place::{Here, Hidden, hidden};
 use crate::types::Handoff;
 use crate::version::{
     ComposeChanges, Pair, ReadFrom, VersionCommit, VersionFile, VersionFileTexts, changes_of,
@@ -104,11 +104,13 @@ async fn copy(ctx: &Ctx, id: &str) -> Res<Copy> {
 /// What is hidden in it: the values of the project's `.env`, and those of the copy's own.
 fn values(ctx: &Ctx, copy: &Copy) -> Hidden {
     let home = copy.handoff.live.home.as_ref();
-    let mut out = hidden(ctx, home.and_then(|h| h.checkout.as_deref()).map(Path::new));
-    let own = hidden(ctx, Some(&copy.folder));
-    out.values.extend(own.values);
-    out.unread = out.unread.or(own.unread);
-    out
+    let env = copy.handoff.env.as_ref();
+    let here = Here {
+        folder: home.and_then(|h| h.checkout.as_deref()).map(PathBuf::from),
+        run: Some(copy.folder.clone()),
+        manifest: env.and_then(|e| e.manifest.clone()),
+    };
+    hidden(ctx, &here)
 }
 
 fn pair(ctx: &Ctx, copy: &Copy) -> Pair {

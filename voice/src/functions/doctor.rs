@@ -7,6 +7,7 @@ use super::AppState;
 use crate::config::{SttBackend, TtsBackend, WorkerConfig};
 use crate::engine::FinalState;
 use crate::models;
+use crate::problem::Service;
 use crate::tts;
 
 pub const ID: &str = "voice::doctor";
@@ -34,6 +35,9 @@ pub struct SttReport {
     pub live_model: String,
     pub live_installed: bool,
     pub live_loaded: bool,
+    /// The service that shows them instead, by its name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_service: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub load_ms: Option<u64>,
     pub models_dir: String,
@@ -135,11 +139,11 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
     let cfg = state.cfg.read().await.clone();
     let dir = cfg.models_path();
     let spec = models::find(&cfg.stt.model);
-    let loaded = state.engine.loaded_for(&cfg).await;
+    let load_ms = state.engine.look(&cfg).await;
     let live_model = cfg.stt.model.clone();
     let live_installed = spec.is_some_and(|s| s.is_installed(&dir));
-    let live_loaded = loaded.is_some();
-    let final_loaded = state.engine.final_loaded_for(&cfg).await;
+    let live_loaded = load_ms.is_some();
+    let last = state.engine.look_final(&cfg).await;
     let stt = match cfg.stt.backend {
         SttBackend::Local => SttReport {
             backend: "local".into(),
@@ -150,15 +154,16 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             live_model: live_model.clone(),
             live_installed,
             live_loaded,
-            load_ms: loaded.as_ref().map(|l| l.load_ms as u64),
+            live_service: None,
+            load_ms,
             models_dir: dir.to_string_lossy().into_owned(),
             problem: spec
                 .is_none()
                 .then(|| format!("unknown model `{}`", cfg.stt.model)),
             final_model: cfg.stt.final_model.clone(),
             final_state: state.engine.final_state(&cfg).await,
-            final_device: final_loaded.as_ref().map(|loaded| loaded.device()),
-            final_load_ms: final_loaded.map(|loaded| loaded.load_ms as u64),
+            final_device: last.map(|(_, device)| device),
+            final_load_ms: last.map(|(load_ms, _)| load_ms),
         },
         SttBackend::WhisperCpp => {
             let readiness = state.engine.whisper.readiness(&cfg).await;
@@ -171,6 +176,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
                 live_model: live_model.clone(),
                 live_installed,
                 live_loaded,
+                live_service: None,
                 load_ms: readiness.load_ms,
                 models_dir: dir.to_string_lossy().into_owned(),
                 problem: readiness.problem,
@@ -180,22 +186,47 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
                 final_load_ms: None,
             }
         }
-        SttBackend::Router => SttReport {
-            backend: "router".into(),
-            model: if cfg.stt.router.model.trim().is_empty() {
-                "router picks".into()
-            } else {
-                cfg.stt.router.model.clone()
-            },
-            installed: true,
-            loaded: true,
+        SttBackend::Router => {
+            let live_works = crate::router::writes_live(&state.iii, &cfg).await;
+            SttReport {
+                backend: "router".into(),
+                model: if cfg.stt.router.model.trim().is_empty() {
+                    "router picks".into()
+                } else {
+                    cfg.stt.router.model.clone()
+                },
+                installed: true,
+                loaded: true,
+                whisper_device: None,
+                live_model: live_model.clone(),
+                live_installed,
+                live_loaded,
+                live_service: cfg
+                    .live_service()
+                    .filter(|_| live_works)
+                    .map(|id| Service::of(id).name),
+                load_ms: None,
+                models_dir: dir.to_string_lossy().into_owned(),
+                problem: crate::router::problem(&state.iii, "stt").await,
+                final_model: String::new(),
+                final_state: FinalState::Off,
+                final_device: None,
+                final_load_ms: None,
+            }
+        }
+        SttBackend::Off => SttReport {
+            backend: "off".into(),
+            model: String::new(),
+            installed: false,
+            loaded: false,
             whisper_device: None,
             live_model: live_model.clone(),
             live_installed,
             live_loaded,
+            live_service: None,
             load_ms: None,
             models_dir: dir.to_string_lossy().into_owned(),
-            problem: crate::router::problem(&state.iii, "stt").await,
+            problem: None,
             final_model: String::new(),
             final_state: FinalState::Off,
             final_device: None,
@@ -210,6 +241,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             live_model: live_model.clone(),
             live_installed,
             live_loaded,
+            live_service: None,
             load_ms: None,
             models_dir: dir.to_string_lossy().into_owned(),
             problem: cfg
@@ -239,7 +271,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             }
         }
         TtsBackend::Piper => {
-            let problem = tts::piper_paths(&cfg).err();
+            let problem = tts::piper_paths(&cfg).err().map(|problem| problem.message);
             TtsReport {
                 backend: "piper".into(),
                 command: Some(cfg.tts.piper.command.clone()),

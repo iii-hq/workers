@@ -23,6 +23,9 @@
 //! reload that renames the middleware to an id it holds), keeps the metadata
 //! its worker declares, and serves an SDK worker's functions and observers
 //! there.
+//!
+//! A second proxy with an instance name runs beside the first on one engine:
+//! each keeps its own functions and applies its own configuration.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -280,6 +283,8 @@ async fn boot_env(rbac: &str, seed: &str, engine_env: &[(&str, &str)]) -> Option
         .env_remove("III_URL")
         // The reload probe sets the entry under the built-in id.
         .env_remove("III_CONFIG_NAME")
+        // The probes call the functions by their ids without an instance name.
+        .env_remove("RBAC_PROXY_INSTANCE")
         .env("HOME", &dir)
         .stdout(proxy_log.try_clone().expect("clone proxy log"))
         .stderr(proxy_log)
@@ -1385,5 +1390,127 @@ async fn pinned_sdk_child() {
             .iter()
             .any(|w| w["name"] == "rbac-proxy:laptop::pinned-sdk"),
         "{workers}"
+    );
+}
+
+#[test]
+fn a_second_proxy_with_an_instance_name_applies_its_own_configuration() {
+    run_isolated_child("second_instance_child");
+}
+
+/// Stops the second proxy when the probe ends, a failed assertion included.
+struct Second(Child);
+
+impl Drop for Second {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[tokio::test]
+#[ignore = "isolated subprocess invoked by a_second_proxy_with_an_instance_name_applies_its_own_configuration"]
+async fn second_instance_child() {
+    if std::env::var_os("RBAC_PROXY_E2E_CHILD").is_none() {
+        eprintln!(
+            "skipping: runs only as the isolated child of a_second_proxy_with_an_instance_name_applies_its_own_configuration"
+        );
+        return;
+    }
+    let Some(h) = boot().await else {
+        eprintln!("skipping: prerequisites not met (see logs above)");
+        return;
+    };
+    // The engine this harness booted: the first proxy's seed names it.
+    let seed = std::fs::read_to_string(h.dir.join("seed.yaml")).expect("read the first seed");
+    let engine_url = seed
+        .lines()
+        .find_map(|line| line.strip_prefix("engine_url: "))
+        .expect("the seed names the engine")
+        .to_string();
+    let [second_port, first_move, second_move] = free_ports();
+    let moved_ports = [first_move, second_move];
+    let second_seed = h.dir.join("second.yaml");
+    std::fs::write(
+        &second_seed,
+        format!(
+            "host: 127.0.0.1\nport: {second_port}\nengine_url: {engine_url}\n{AUTH_FUNCTION_RBAC}"
+        ),
+    )
+    .expect("write the second seed");
+    let log = std::fs::File::create(h.dir.join("second.log")).expect("create the second log");
+    let _second = Second(
+        Command::new(env!("CARGO_BIN_EXE_rbac-proxy"))
+            .arg("--url")
+            .arg(&engine_url)
+            .arg("--config")
+            .arg(&second_seed)
+            .env_remove("III_URL")
+            .env("III_WORKER_NAME", "rbac-proxy-second")
+            .env("III_CONFIG_NAME", "rbac-proxy-second")
+            .env("RBAC_PROXY_INSTANCE", "second")
+            .env("HOME", &h.dir)
+            .stdout(log.try_clone().expect("clone the second log"))
+            .stderr(log)
+            .spawn()
+            .expect("start the second proxy"),
+    );
+    let second_log = || std::fs::read_to_string(h.dir.join("second.log")).unwrap_or_default();
+    assert!(
+        wait_for_listen(second_port, Duration::from_secs(10)).await,
+        "the second proxy did not come up: {}",
+        second_log()
+    );
+
+    // Each answers for itself. The second binds its port before it registers.
+    for (id, port) in [
+        ("rbac-proxy::status", h.proxy_port),
+        ("rbac-proxy::second::status", second_port),
+    ] {
+        let mut answer = h.support.call(call(id, json!({}))).await;
+        for _ in 0..50 {
+            if answer.is_ok() {
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+            answer = h.support.call(call(id, json!({}))).await;
+        }
+        let status = answer.unwrap_or_else(|e| panic!("{id}: {e}; {}", second_log()));
+        assert_eq!(
+            status["port"],
+            json!(port),
+            "{id} answers for another proxy"
+        );
+    }
+
+    // Each change to the second one's entry moves it. Two of them: a proxy
+    // reloads once by itself as its observer starts, which could apply the first.
+    for port in moved_ports {
+        let mut value = h
+            .support
+            .call(call(
+                "configuration::get",
+                json!({ "id": "rbac-proxy-second" }),
+            ))
+            .await
+            .expect("read the second entry")["value"]
+            .clone();
+        value["port"] = json!(port);
+        h.support
+            .call(call(
+                "configuration::set",
+                json!({ "id": "rbac-proxy-second", "value": value }),
+            ))
+            .await
+            .expect("change the second entry");
+        assert!(
+            wait_for_listen(port, Duration::from_secs(10)).await,
+            "the second proxy did not apply its own change to :{port}: {}",
+            second_log()
+        );
+    }
+    assert!(
+        wait_for_listen(h.proxy_port, Duration::from_secs(2)).await,
+        "the first proxy moved"
     );
 }

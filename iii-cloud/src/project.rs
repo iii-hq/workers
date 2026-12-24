@@ -62,6 +62,8 @@ pub fn parse_remote(url: &str) -> Option<String> {
     let host = host.to_ascii_lowercase();
     let github = host == "github.com"
         || host == "www.github.com"
+        // GitHub's own, on the port that a network lets through.
+        || ssh && host == "ssh.github.com"
         || (ssh && (host.starts_with("github.com-") || host.starts_with("github-")));
     if !github {
         return None;
@@ -1261,6 +1263,7 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
                 missing: false,
             });
         }
+        s.note_compose_file(&env.id, env.manifest.as_deref());
         s.project = Some(project.clone());
         s.candidate = None;
         s.project_deleted = false;

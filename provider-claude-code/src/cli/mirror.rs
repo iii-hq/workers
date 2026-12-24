@@ -228,6 +228,9 @@ impl Worker {
             Some("system") => self.on_system(id, entry).await,
             // A message sent into the turn, taken by the model at its next step.
             Some("attachment") => self.on_queued_command(id, &entry["attachment"]),
+            // Claude Code's name for the session, written again now and then.
+            Some("last-prompt") => self.note_prompt(id, entry["lastPrompt"].as_str()),
+            Some("ai-title") => self.queue_name(id, entry["aiTitle"].as_str()),
             _ => {}
         }
     }

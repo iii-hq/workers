@@ -83,6 +83,7 @@ async fn setup() -> Setup {
             },
         ];
     });
+    pushes_to_github(&repo);
     let fakegh = repo.root.path().join("fakegh");
     std::fs::create_dir_all(&fakegh).unwrap();
     Setup {
@@ -92,6 +93,24 @@ async fn setup() -> Setup {
         _server: server,
     }
 }
+
+/// The folder pushes to GitHub's own address, by an `ssh` that finds the test's origin there.
+fn pushes_to_github(repo: &Repo) {
+    let ssh = repo.root.path().join("ssh");
+    // `git-receive-pack 'ada/hello-iii.git'` comes last.
+    let text = format!(
+        "#!/bin/sh\nfor last; do :; done\nexec ${{last%% *}} '{}'\n",
+        repo.origin.display()
+    );
+    std::fs::write(&ssh, text).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let c = &repo.checkout;
+    git(c, &["config", "core.sshCommand", &ssh.to_string_lossy()]);
+    git(c, &["config", "remote.origin.pushurl", OURS]);
+}
+
+const OURS: &str = "git@github.com:ada/hello-iii.git";
 
 fn request(from: &str, to: &str) -> PromoteRequest {
     PromoteRequest {
@@ -323,6 +342,176 @@ async fn a_branch_that_somebody_moved_is_neither_used_nor_moved_back() {
     let e = promote(&s.h.ctx, up_to(&one)).await.unwrap_err();
     assert_eq!(e.code, "BRANCH_MOVED");
     assert_eq!((at_origin(&s, &branch), argv(&s)), (two, String::new()));
+}
+
+/// Somebody makes the branch after it was looked for, at an older commit: a plain push would move it forward.
+#[tokio::test]
+async fn a_branch_made_meanwhile_by_somebody_is_not_moved() {
+    let s = setup().await;
+    opens(&s);
+    let (one, two) = (sha(&s, "Add one"), sha(&s, "Add two"));
+    let branch = format!("iii-cloud/promote-{}", &two[..12]);
+    let meanwhile = |at: &str| {
+        let script = s.repo.root.path().join("receive-pack");
+        let origin = s.repo.origin.display();
+        let text = format!(
+            "#!/bin/sh\ngit -C {origin} update-ref refs/heads/{branch} {at}\nexec git-receive-pack \"$@\"\n"
+        );
+        std::fs::write(&script, text).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let script = script.to_string_lossy();
+        git(
+            &s.repo.checkout,
+            &["config", "remote.origin.receivepack", &script],
+        );
+    };
+    meanwhile(&one);
+    let e = promote(&s.h.ctx, up_to(&two)).await.unwrap_err();
+    assert_eq!(e.code, "BRANCH_MOVED", "{e}");
+    assert_eq!((at_origin(&s, &branch), argv(&s)), (one, String::new()));
+    // Made at the same commit, by the same worker on another machine: that one.
+    git(
+        &s.repo.origin,
+        &["update-ref", "-d", &format!("refs/heads/{branch}")],
+    );
+    meanwhile(&two);
+    let out = promote(&s.h.ctx, up_to(&two)).await.unwrap();
+    assert_eq!((out.number, out.head), (43, branch));
+}
+
+/// The branch moves while the pull request is made, or after: it doesn't end at the commit that was asked for.
+#[tokio::test]
+async fn a_pull_request_that_goes_past_the_commit_is_told() {
+    let s = setup().await;
+    opens(&s);
+    let (one, two) = (sha(&s, "Add one"), sha(&s, "Add two"));
+    let branch = format!("iii-cloud/promote-{}", &one[..12]);
+    let moves = format!(
+        "git -C {} update-ref refs/heads/{branch} {two}\n",
+        s.repo.origin.display()
+    );
+    std::fs::write(s.fakegh.join("meanwhile.sh"), moves).unwrap();
+    let e = promote(&s.h.ctx, up_to(&one)).await.unwrap_err();
+    assert_eq!(e.code, "BRANCH_MOVED", "{e}");
+    assert!(
+        e.message.contains("#43") && e.message.contains(&one[..7]),
+        "{e}"
+    );
+    assert!(
+        e.fix
+            .unwrap()
+            .contains("https://github.com/ada/hello-iii/pull/43")
+    );
+    // GitHub doesn't say where it ends: that isn't told as right. Asked again, it is the one that is open.
+    let back = ["update-ref", &format!("refs/heads/{branch}"), &one];
+    git(&s.repo.origin, &back);
+    std::fs::rename(s.fakegh.join("head"), s.fakegh.join("head-kept")).unwrap();
+    let e = promote(&s.h.ctx, up_to(&one)).await.unwrap_err();
+    assert_eq!(e.code, "GH_FAILED", "{e}");
+    assert!(e.message.contains("#43"), "{e}");
+    std::fs::rename(s.fakegh.join("head-kept"), s.fakegh.join("head")).unwrap();
+    let out = promote(&s.h.ctx, up_to(&one)).await.unwrap();
+    assert_eq!((out.number, out.created), (43, false));
+}
+
+/// The folder's origin is another repository now: nothing is pushed there for a pull request of the project's.
+#[tokio::test]
+async fn nothing_is_pushed_to_another_repository_than_the_projects() {
+    let s = setup().await;
+    opens(&s);
+    let c = &s.repo.checkout;
+    let one = sha(&s, "Add one");
+    let other = "https://github.com/ada/somewhere-else.git";
+    let rule = format!("url.{}.insteadOf", s.repo.origin.display());
+    git(c, &["config", "--add", &rule, other]);
+    let ours = "https://github.com/ada/hello-iii.git";
+    let pushed = || {
+        git(
+            &s.repo.origin,
+            &["for-each-ref", "refs/heads/iii-cloud/promote-*"],
+        )
+    };
+    let refused = async |what: &str, why: &str| {
+        let e = promote(&s.h.ctx, up_to(&one)).await.unwrap_err();
+        assert_eq!(e.code, "REPOSITORY_MISMATCH", "{what}: {e}");
+        assert!(e.message.contains(why), "{what}: {e}");
+        assert_eq!((pushed().as_str(), argv(&s).as_str()), ("", ""), "{what}");
+        e.fix.unwrap()
+    };
+    let push = |url: &str| git(c, &["remote", "set-url", "--push", "origin", url]);
+    git(c, &["remote", "set-url", "origin", other]);
+    let fix = refused("origin", "`origin` is ada/somewhere-else").await;
+    // The other one may be the same, renamed on GitHub: pointing `origin` back would be wrong.
+    assert!(fix.contains("pick the project's folder again"), "{fix}");
+    git(c, &["remote", "set-url", "origin", ours]);
+    push(other);
+    refused("where it is pushed to", "pushes to ada/somewhere-else").await;
+    push(OURS);
+    git(
+        c,
+        &["remote", "set-url", "--add", "--push", "origin", other],
+    );
+    refused("one of two", "pushes to ada/somewhere-else").await;
+    git(c, &["config", "--unset-all", "remote.origin.pushurl"]);
+    // A rule of the person's git that sends what is pushed to another one.
+    let rule = "url.git@github.com:ada/somewhere-else.pushInsteadOf";
+    git(c, &["config", rule, "https://github.com/ada/hello-iii"]);
+    refused("a rule", "pushes to ada/somewhere-else").await;
+    git(c, &["config", "--unset-all", rule]);
+    // One that takes what is fetched from another one: a commit of that one isn't of the project.
+    push(OURS);
+    let from = "url.git@github.com:ada/somewhere-else.insteadOf";
+    git(c, &["config", from, "https://github.com/ada/hello-iii.git"]);
+    let mirror = format!("url.{}.insteadOf", s.repo.origin.display());
+    git(c, &["config", "--unset-all", &mirror]);
+    refused("a rule for the fetch", "`origin` is ada/somewhere-else").await;
+    git(c, &["config", "--unset-all", from]);
+    git(c, &["config", &mirror, ours]);
+    // An address that names no repository of GitHub's: it may be any.
+    for unread in ["git@work:ada/hello-iii.git", "/srv/hello-iii.git"] {
+        push(unread);
+        let fix = refused(unread, "pushes to can't be read").await;
+        assert!(fix.contains("get-url --push"), "{fix}");
+    }
+    push(OURS);
+    let more = [
+        "remote",
+        "set-url",
+        "--add",
+        "--push",
+        "origin",
+        "git@work:b",
+    ];
+    git(c, &more);
+    refused("one of two unread", "pushes to can't be read").await;
+    git(c, &["config", "--unset-all", "remote.origin.pushurl"]);
+    refused("a rule to a folder", "pushes to can't be read").await;
+    push(OURS);
+    let origin = |url: &str| git(c, &["remote", "set-url", "origin", url]);
+    origin("git@work:ada/hello-iii.git");
+    refused("an origin unread", "`origin` is another place").await;
+}
+
+/// The project's own repository, however its address is written.
+#[tokio::test]
+async fn an_address_of_the_projects_repository_is_known_in_each_way_it_is_written() {
+    for own in [
+        "git@github.com:Ada/Hello-iii.git",
+        "ssh://git@ssh.github.com:443/ada/hello-iii.git",
+        "gh:ada/hello-iii.git",
+    ] {
+        let s = setup().await;
+        opens(&s);
+        let c = &s.repo.checkout;
+        git(c, &["config", "url.git@github.com:.insteadOf", "gh:"]);
+        git(c, &["remote", "set-url", "--push", "origin", own]);
+        git(c, &["remote", "set-url", "origin", own]);
+        let one = sha(&s, "Add one");
+        let out = promote(&s.h.ctx, up_to(&one)).await.unwrap();
+        assert_eq!((out.number, out.created), (43, true), "{own}");
+        assert_eq!(at_origin(&s, &out.head), one, "{own}");
+    }
 }
 
 #[tokio::test]

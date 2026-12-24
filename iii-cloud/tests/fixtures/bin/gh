@@ -3,8 +3,19 @@
 # <repo root>/fakegh/, found from the workspace (cwd = <root>/work/<dir>-iii-cloud).
 D="$(cd "$PWD/../.." && pwd)/fakegh"
 echo "$@" >> "$D/argv.log"
+# A pull request being made: which branch it is of, and what happens meanwhile (`meanwhile.sh`).
+if [ "$1 $2" = "pr create" ]; then
+  echo "$6" > "$D/head"
+  [ -f "$D/meanwhile.sh" ] && sh "$D/meanwhile.sh"
+fi
 case "$1 $2" in
-  "pr view") cat "$D/view.json" ;;
+  "pr view")
+    # What GitHub has the pull request's branch at, for one made here.
+    if [ -f "$D/head" ] && [ "$(echo "$*" | grep -c -- '--json headRefOid$')" = 1 ]; then
+      echo "{\"headRefOid\":\"$(git -C "$D/../origin.git" rev-parse "refs/heads/$(cat "$D/head")")\"}"
+    else
+      cat "$D/view.json"
+    fi ;;
   "pr merge") sh "$D/merge.sh" "$@" ;;
   # `queue`: the branch has a merge queue. `queue.sh`: GitHub answers something else.
   "api graphql") if [ -f "$D/queue.sh" ]; then sh "$D/queue.sh"; exit $?; fi; [ -f "$D/queue" ] && Q=true || Q=false; echo "{\"data\":{\"repository\":{\"pullRequest\":{\"isMergeQueueEnabled\":$Q}}}}" ;;
