@@ -113,6 +113,18 @@ impl Back {
             message: "an order left".into(),
         });
     }
+    /// It writes ten times a second from now on. How late the log is goes by its newest line: of an app that wrote once, a
+    /// look that comes late on a busy machine takes the log for late, and then nothing is known.
+    fn keeps_writing(&self) {
+        let now = Utc::now();
+        let lines = (0..200).map(|n| Line {
+            at: now + chrono::Duration::milliseconds(n * 100),
+            worker: "orders",
+            level: "info",
+            message: "an order left".into(),
+        });
+        self.s.cloud.lock().unwrap().lines.extend(lines);
+    }
     /// The log of orders says this, so many ms from now.
     fn puts(&self, ms: i64, level: &'static str, message: &str) {
         let at = Utc::now() + chrono::Duration::milliseconds(ms);
@@ -678,9 +690,11 @@ async fn it_did_not_hold_when_not_all_that_went_wrong_was_read() {
     assert_eq!(v.state, VerifyState::NotKnown);
     let note = v.note.unwrap();
     assert!(note.contains("the log was too long"), "{note}");
-    // Another look would find the same: it doesn't go on for as long as it waits for iii cloud (3 s here).
-    let given_up = v.until.parse::<chrono::DateTime<Utc>>().unwrap() + chrono::Duration::seconds(3);
-    assert!(Utc::now() < given_up);
+    // Another look would find the same: it doesn't go on for as long as it waits for iii cloud.
+    // Such a look asks for the sentence by its own words where it is known to be: its problems, and its other lines.
+    let was = at(20) - chrono::Duration::minutes(5);
+    let own = b.asked(|from, q| from > was && looks_for(q, "no connection in the pool"));
+    assert!((1..=2).contains(&own), "{own}");
     assert!(b.news().is_empty());
 }
 
@@ -1092,13 +1106,19 @@ async fn a_part_of_the_log_that_did_not_come_is_asked_for_again() {
     );
     let b = back().await;
     partly(&b);
+    b.keeps_writing();
     let until: chrono::DateTime<Utc> = b.verify().unwrap().until.parse().unwrap();
     while Utc::now() < until + chrono::Duration::milliseconds(1000) {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert_eq!(b.verify().unwrap().state, VerifyState::Verifying);
-    b.s.cloud.lock().unwrap().down.clear();
-    assert_eq!(b.over().await.state, VerifyState::NotSeen);
+    {
+        let mut cloud = b.s.cloud.lock().unwrap();
+        cloud.down.clear();
+        cloud.page = 1000;
+    }
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::NotSeen, "{}", told(&v));
 }
 
 /// Two logs are read at a time in this worker. A look that got no turn saw nothing, and that is no silence.
@@ -1862,7 +1882,9 @@ async fn a_restart_that_nobody_sees_is_taken_for_done_and_one_that_never_ends_is
     // Nothing shows it, and all is ready: the look starts all the same.
     let b = restarting().await;
     b.looks().await;
-    assert_eq!(b.over().await.state, VerifyState::NotSeen);
+    b.keeps_writing();
+    let v = b.over().await;
+    assert_eq!(v.state, VerifyState::NotSeen, "{}", told(&v));
 
     let b = restarting().await;
     b.readies(false);
@@ -2296,7 +2318,14 @@ async fn what_another_problem_does_is_told_and_sends_nobody_back() {
 async fn a_worker_that_writes_nothing_is_named() {
     let (s, id, chat) = prepared().await;
     let b = served_in_silence(s, id, chat).await;
-    b.puts(0, "info", "listening on 3000");
+    // As it starts, however long this test took to see that.
+    let since = b.verify().unwrap().since;
+    let since = since.parse::<chrono::DateTime<Utc>>().unwrap();
+    b.puts(
+        (since - Utc::now()).num_milliseconds(),
+        "info",
+        "listening on 3000",
+    );
     for n in 0..40 {
         let mut c = b.s.cloud.lock().unwrap();
         c.lines.push(Line {
