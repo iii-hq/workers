@@ -18,6 +18,11 @@ use serde_json::Value;
 use crate::cli::config::{Config, clean_env, home_dir};
 use crate::cli::util::now_ms;
 
+/// How long a pasted message may take to show in Claude Code's input line
+/// before it is pasted again, and how often it is.
+const DRAFT_WAIT_MS: u64 = 1_500;
+const PASTES_AGAIN: u8 = 3;
+
 /// The size the daemon gives a background session's terminal.
 pub const ROWS: u16 = 50;
 pub const COLS: u16 = 200;
@@ -151,14 +156,37 @@ impl Pane {
     /// presses Enter, unless `stopped` says the turn was stopped while the
     /// paste settled: the draft is erased instead. Answers whether Enter was
     /// pressed.
+    ///
+    /// Claude Code can drop what it gets while it still loads a continued
+    /// conversation, its input on and its prompt drawn: with the input line
+    /// still empty, the text is pasted again. The draft is erased first, so a
+    /// paste Claude Code only reads late does not stand there twice.
     pub async fn paste_and_enter(&self, text: &str, stopped: impl Fn() -> bool) -> Result<bool> {
         let text = typed_text(text);
-        let mut bytes = b"\x1b[200~".to_vec();
-        bytes.extend_from_slice(text.as_bytes());
-        bytes.extend_from_slice(b"\x1b[201~");
-        self.write(&bytes)?;
+        let mut paste = b"\x1b[200~".to_vec();
+        paste.extend_from_slice(text.as_bytes());
+        paste.extend_from_slice(b"\x1b[201~");
+        self.write(&paste)?;
         let settle = 200 + (text.len() as u64 / 20).min(1500);
         tokio::time::sleep(Duration::from_millis(settle)).await;
+        let mut again = 0;
+        let mut waited = 0;
+        while !stopped() && !text.trim().is_empty() && empty_input(&self.screen()) {
+            if waited < DRAFT_WAIT_MS {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                waited += 50;
+                continue;
+            }
+            if again == PASTES_AGAIN {
+                tracing::warn!(bg = %self.id, "Claude Code's input line stays empty after the message was pasted; pressing Enter all the same");
+                break;
+            }
+            again += 1;
+            waited = 0;
+            tracing::info!(bg = %self.id, again, "Claude Code did not take the pasted message; pasting it again");
+            self.write(&erase_draft(&text))?;
+            self.write(&paste)?;
+        }
         if stopped() {
             // The Stop's single Escape leaves a draft in place, and the next
             // prompt would be typed after it.
@@ -393,6 +421,20 @@ fn shapes(c: char, before: Option<char>, after: Option<char>) -> bool {
 fn erase_draft(text: &str) -> Vec<u8> {
     let keys: usize = text.chars().map(|c| if c == '\t' { 8 } else { 1 }).sum();
     vec![0x7f; keys]
+}
+
+/// Claude Code's input line stands empty: its last `❯` has nothing after it,
+/// and the rule that closes the input is the next line. (A draft can start
+/// with an empty line.)
+fn empty_input(screen: &str) -> bool {
+    let mut below = "";
+    for line in screen.lines().rev() {
+        if let Some(draft) = line.trim_start().strip_prefix('❯') {
+            return draft.trim().is_empty() && below.starts_with("────────");
+        }
+        below = line.trim_start();
+    }
+    false
 }
 
 /// Claude Code draws its prompt: ready for a message.
@@ -1212,6 +1254,21 @@ pub(crate) mod tests {
             Some("Status   Config\n\nVersion: 2.1.346\nModel: Opus")
         );
         assert_eq!(screen_of("❯ hello\n? for shortcuts"), None);
+    }
+
+    #[test]
+    fn an_empty_input_line_is_told_from_a_draft() {
+        let rule = "─".repeat(40);
+        let screen =
+            |input: &str| format!("❯ again\n● ok\n{rule}\n{input}\n{rule}\n  ? for shortcuts");
+        assert!(empty_input(&screen("❯")));
+        assert!(empty_input(&screen("❯\u{a0}")));
+        assert!(!empty_input(&screen("❯ Fix it")));
+        assert!(!empty_input(&screen("❯ [Pasted text #1 +20 lines]")));
+        assert!(!empty_input(&screen("❯\n  Fix it")));
+        // No input line shows: nothing to tell.
+        assert!(!empty_input("❯ again\n● ok"));
+        assert!(!empty_input(""));
     }
 
     // Prevents: a pasted text that ends its own paste, whose rest is typed as

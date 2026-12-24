@@ -846,6 +846,46 @@ esac
         assert_eq!(read(&typed), "\u{1b}[200~Fix the flaky test.\u{1b}[201~\r");
     }
 
+    // Prevents: a message lost for good when Claude Code, its input on and
+    // its prompt drawn, drops the paste while it still loads a continued
+    // conversation: the turn ran until the person stopped it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_paste_claude_code_drops_is_pasted_again() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let cwd = root.join("work");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let w = fake_claude_worker(&root, &[]);
+        let paste = "\u{1b}[200~Fix the flaky test.\u{1b}[201~";
+        let again = format!("{}{paste}", "\u{7f}".repeat(19));
+        // Drops the first paste, and draws the second one.
+        let script = std::fs::read_to_string(root.join("claude.sh")).unwrap();
+        let drops = script.replace(
+            r"printf '\033[?2004h\342\235\257 \r\n? for shortcuts\r\n';",
+            &format!(
+                r#"RULE=────────────────
+    input() {{ printf '\033[2J\033[H%s\r\n❯ %s\r\n%s\r\n? for shortcuts\r\n' "$RULE" "$1" "$RULE"; }}
+    printf '\033[?2004h'; input ''
+    dd bs=1 count={} of="$OUT/dropped" 2>/dev/null
+    dd bs=1 count={} of="$OUT/again" 2>/dev/null; input 'Fix the flaky test.';"#,
+                paste.len(),
+                again.len()
+            ),
+        );
+        assert_ne!(drops, script);
+        std::fs::write(root.join("claude.sh"), drops).unwrap();
+        assert_eq!(
+            w.on_turn(delegated("t1", &cwd, "Fix the flaky test."))
+                .await,
+            json!({ "accepted": true })
+        );
+        let typed = root.join("out/typed");
+        eventually("the message is sent", || read(&typed).contains("\r")).await;
+        assert_eq!(read(&root.join("out/dropped")), paste);
+        assert_eq!(read(&root.join("out/again")), again);
+        assert_eq!(read(&typed), "\r");
+    }
+
     // Prevents: a sub-agent started in a folder a link moved after the
     // harness checked it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

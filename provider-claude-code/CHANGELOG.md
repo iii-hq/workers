@@ -118,7 +118,9 @@
   input line, never sent, and the turn ran until the person stopped it. The
   worker waited for the prompt on the screen, which a continued session draws
   from its last screen first. It now also waits until Claude Code turns
-  bracketed paste on, at most 10 s.
+  bracketed paste on, at most 10 s. Claude Code can still drop the text
+  while it loads the conversation, so the worker looks for it in the input
+  line before the Enter, and pastes it again while the line stays empty.
 - **An answer from the Chat reaches the permission dialog of an MCP tool
   that has a title.** Claude Code 2.1.356 writes the title there, not the
   tool's name, so a tool that asks the person each time was said to be
