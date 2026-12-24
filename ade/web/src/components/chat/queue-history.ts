@@ -36,7 +36,7 @@ function isPristine(
     currentAttachments.length === originalAttachments.length &&
     currentAttachments.every((a, i) => a.id === originalAttachments[i]?.id)
   return browseId === null
-    ? current === ''
+    ? current === '' && currentAttachments.length === 0
     : current === (browsed?.text ?? '') && sameChips
 }
 
