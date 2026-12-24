@@ -10,6 +10,7 @@ use iii_cloud::project::use_project;
 use iii_cloud::promote::promote;
 use iii_cloud::types::*;
 use support::repo::*;
+use support::{not_the_person, the_person};
 use wiremock::MockServer;
 
 static PATH_ONCE: Once = Once::new();
@@ -415,6 +416,57 @@ async fn a_pull_request_that_goes_past_the_commit_is_told() {
     assert_eq!((out.number, out.created), (43, false));
 }
 
+/// It takes the person's `gh`, and up to a commit their git: a queue, a schedule or the code of an agent doesn't.
+#[tokio::test]
+async fn only_the_person_promotes() {
+    let s = setup().await;
+    opens(&s);
+    let one = sha(&s, "Add one");
+    let promotes = async |s: &Setup, call, asked| {
+        let asked = promote(&s.h.ctx, asked);
+        s.h.as_called(call, "iii-cloud::promote", asked).await
+    };
+    for call in not_the_person() {
+        let who = format!("{:?}", call.caller);
+        for asked in [up_to(&one), request(DEV, ENV)] {
+            let e = promotes(&s, Some(call.clone()), asked).await;
+            assert_eq!(e.unwrap_err().code, "PERSON_ONLY", "{who}");
+        }
+        let branches = ["for-each-ref", "refs/heads/iii-cloud/promote-*"];
+        let branches = git(&s.repo.origin, &branches);
+        assert_eq!((branches.as_str(), argv(&s).as_str()), ("", ""), "{who}");
+    }
+    for call in the_person() {
+        let out = promotes(&s, call, up_to(&one)).await.unwrap();
+        assert_eq!(at_origin(&s, &out.head), one);
+    }
+}
+
+/// More addresses than are read: the one that isn't seen may be another repository's.
+#[tokio::test]
+async fn a_list_of_addresses_too_long_to_read_is_no_proof() {
+    let s = setup().await;
+    opens(&s);
+    let c = &s.repo.checkout;
+    let one = sha(&s, "Add one");
+    git(c, &["config", "--unset-all", "remote.origin.pushurl"]);
+    // As many bytes a line as end what is read right after one: nothing in it looks wrong.
+    let (max, line) = (iii_cloud::bounded::READ.max_out, 64 << 10);
+    let user = "u".repeat(line - 1 - "ssh://@github.com/ada/hello-iii.git".len());
+    let ours = format!("ssh://{user}@github.com/ada/hello-iii.git");
+    let mut config = std::fs::read_to_string(c.join(".git/config")).unwrap();
+    config.push_str("[remote \"origin\"]\n");
+    for _ in 0..max / line {
+        config.push_str(&format!("\tpushurl = {ours}\n"));
+    }
+    config.push_str("\tpushurl = git@github.com:ada/somewhere-else.git\n");
+    std::fs::write(c.join(".git/config"), config).unwrap();
+    let e = promote(&s.h.ctx, up_to(&one)).await.unwrap_err();
+    assert_eq!(e.code, "REPOSITORY_MISMATCH", "{e}");
+    assert!(e.message.contains("pushes to can't be read"), "{e}");
+    assert_eq!(argv(&s), "");
+}
+
 /// The folder's origin is another repository now: nothing is pushed there for a pull request of the project's.
 #[tokio::test]
 async fn nothing_is_pushed_to_another_repository_than_the_projects() {
@@ -491,6 +543,10 @@ async fn nothing_is_pushed_to_another_repository_than_the_projects() {
     let origin = |url: &str| git(c, &["remote", "set-url", "origin", url]);
     origin("git@work:ada/hello-iii.git");
     refused("an origin unread", "`origin` is another place").await;
+    git(c, &["remote", "remove", "origin"]);
+    refused("no origin", "`origin` is no remote").await;
+    std::fs::write(c.join(".git/config"), "[not a config").unwrap();
+    refused("git that fails", "pushes to can't be read").await;
 }
 
 /// The project's own repository, however its address is written.
@@ -511,6 +567,9 @@ async fn an_address_of_the_projects_repository_is_known_in_each_way_it_is_writte
         let out = promote(&s.h.ctx, up_to(&one)).await.unwrap();
         assert_eq!((out.number, out.created), (43, true), "{own}");
         assert_eq!(at_origin(&s, &out.head), one, "{own}");
+        // With no address of its own for a push.
+        git(c, &["config", "--unset-all", "remote.origin.pushurl"]);
+        promote(&s.h.ctx, up_to(&one)).await.unwrap();
     }
 }
 

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::bounded::{self, Bounds, NETWORK, READ};
+use crate::bounded::{self, Bounds, Done, NETWORK, READ};
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res, cut};
 use crate::place;
@@ -402,11 +402,7 @@ async fn ancestor(dir: &Path, sha: &str, branch: &str) -> Res<bool> {
 /// What is pushed from `dir` goes to `repo`, where the pull request is made: the folder may be another repository's by
 /// now, or push somewhere else.
 async fn only_of(dir: &Path, repo: &str) -> Res<()> {
-    let urls = |args: &'static [&'static str]| async move {
-        let done = bounded::git(dir, args, None, READ).await?;
-        // `config` ends with 1 when there is none.
-        Ok::<_, CloudError>(done.text())
-    };
+    let urls = |args: &'static [&'static str]| bounded::git(dir, args, None, READ);
     // As they are written, and as the person's own rules for addresses have them.
     let (own, push, from, to) = tokio::try_join!(
         urls(&["config", "--get-all", "remote.origin.url"]),
@@ -414,14 +410,18 @@ async fn only_of(dir: &Path, repo: &str) -> Res<()> {
         urls(&["remote", "get-url", "--all", "origin"]),
         urls(&["remote", "get-url", "--push", "--all", "origin"]),
     )?;
+    let whole = all_told(&own) && all_told(&from) && all_told(&to);
+    let whole = whole && (all_told(&push) || none_told(&push));
+    let no_remote = none_told(&own);
+    let [own, push, from, to] = [own, push, from, to].map(|done| done.text());
     let ours = |name: &String| name.eq_ignore_ascii_case(repo);
     let other = |urls: &str| urls.lines().filter_map(parse_remote).find(|r| !ours(r));
     let known = |url: &str| parse_remote(url).is_some_and(|name| ours(&name));
     let origin = other(&own).or_else(|| other(&from));
-    let origin = origin.or_else(|| own.trim().is_empty().then(|| "no remote".into()));
+    let origin = origin.or_else(|| no_remote.then(|| "no remote".into()));
     // What is fetched may come from a mirror, which has no name of GitHub's.
     let read = own.lines().chain(from.lines()).any(known);
-    let origin = origin.or_else(|| (!read).then(|| "another place".into()));
+    let origin = origin.or_else(|| (whole && !read).then(|| "another place".into()));
     let (what, fix) = if let Some(other) = origin {
         (
             format!("its folder's `origin` is {other}"),
@@ -436,7 +436,7 @@ async fn only_of(dir: &Path, repo: &str) -> Res<()> {
                 "`git remote get-url --push --all origin` in that folder says where it pushes to: point it at {repo}."
             ),
         )
-    } else if to.trim().is_empty() || !to.lines().all(known) {
+    } else if !whole || to.trim().is_empty() || !to.lines().all(known) {
         (
             "where its folder pushes to can't be read".into(),
             format!(
@@ -451,6 +451,16 @@ async fn only_of(dir: &Path, repo: &str) -> Res<()> {
         format!("The project is {repo}, and {what}: nothing was pushed."),
     )
     .with_fix(Some(fix)))
+}
+
+/// Git told every address there is. One missing at the end of a list may be another repository's.
+fn all_told(list: &Done) -> bool {
+    list.ok() && !list.cut
+}
+
+/// `git config` ends so when there is no such setting.
+fn none_told(list: &Done) -> bool {
+    list.code == Some(1) && list.stdout.is_empty()
 }
 
 /// `pull` ends at `sha`, as GitHub has it: its branch is a name that anybody who may push can move.
@@ -549,6 +559,31 @@ async fn at_origin(dir: &Path, full: &str) -> Res<Option<String>> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_list_of_addresses_that_was_cut_or_failed_is_not_all_of_them() {
+        let list = |code, text: &str, cut| Done {
+            code,
+            stdout: text.into(),
+            stderr: String::new(),
+            cut,
+        };
+        let ours = "git@github.com:ada/hello-iii.git\n";
+        assert!(all_told(&list(Some(0), ours, false)));
+        for (code, cut) in [
+            (Some(1), false),
+            (Some(128), false),
+            (None, false),
+            (None, true),
+            (Some(0), true),
+        ] {
+            assert!(!all_told(&list(code, ours, cut)), "{code:?} {cut}");
+            assert!(!none_told(&list(code, ours, cut)), "{code:?} {cut}");
+        }
+        assert!(none_told(&list(Some(1), "", false)));
+        assert!(!none_told(&list(Some(128), "", false)));
+        assert!(!none_told(&list(None, "", false)));
+    }
 
     /// The others wait while it is asked: what never answers is given up, and what is known is listed.
     #[tokio::test]

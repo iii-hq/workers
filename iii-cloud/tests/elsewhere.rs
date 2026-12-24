@@ -15,7 +15,7 @@ use iii_cloud::types::*;
 use iii_cloud::values::{save, skip, values};
 use serde_json::{Value, json};
 use support::repo::{ENV, TEAM, git};
-use support::{Fake, Harness, harness};
+use support::{Fake, Harness, harness, not_the_person, the_person};
 use wiremock::matchers::{method, path, path_regex};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
@@ -285,6 +285,69 @@ async fn a_value_goes_to_the_environment_it_names_and_the_one_in_use_stays() {
             .unwrap()
             .contains(&VALUE.to_string())
     );
+}
+
+/// Each way to set a value in `env`, by who calls: its names are the request's, the save's and the new one's.
+async fn each_way(w: &World, env: &str, call: Option<iii_sdk::InvocationCtx>) -> Vec<String> {
+    let by = |call: &Option<iii_sdk::InvocationCtx>| call.clone();
+    let told = |told: Result<(), CloudError>| told.map_or_else(|e| e.code, |()| "ok".into());
+    let ask = waiting(w);
+    w.h.ctx.store.update(|s| {
+        s.secrets[0].environment_id = env.into();
+        s.secrets[0].target.as_mut().unwrap().env.id = env.into();
+    });
+    let answer = |environment_id: Option<&str>| ProvideRequest {
+        request_id: ask.clone(),
+        value: Some(VALUE.into()),
+        environment_id: environment_id.map(str::to_owned),
+        ..Default::default()
+    };
+    let items = json!([{"name": "SAVED", "from": "typed", "type": "secret", "value": VALUE}]);
+    let items = serde_json::from_value(json!({"environment_id": env, "items": items})).unwrap();
+    let mut out = vec![];
+    let provides = "iii-cloud::secret::provide";
+    let named =
+        w.h.as_called(by(&call), provides, provide(&w.h.ctx, answer(Some(env))));
+    let named = named.await;
+    out.push(told(named.map(|_| ())));
+    // As it is kept when nothing here ran its environment.
+    w.h.ctx.store.update(|s| {
+        s.secrets[0].state = SecretState::Waiting;
+        s.secrets[0].target.as_mut().unwrap().workspace = PathBuf::new();
+    });
+    let unnamed =
+        w.h.as_called(by(&call), provides, provide(&w.h.ctx, answer(None)));
+    let unnamed = unnamed.await;
+    out.push(told(unnamed.map(|_| ())));
+    let new =
+        w.h.as_called(by(&call), provides, w.give(env, "ADDED", VALUE));
+    let new = new.await;
+    out.push(told(new.map(|_| ())));
+    let saved =
+        w.h.as_called(call, "iii-cloud::values::save", save(&w.h.ctx, items));
+    let saved = saved.await;
+    out.push(told(saved.map(|_| ())));
+    out
+}
+
+/// In any environment, in use here or not.
+#[tokio::test]
+async fn only_the_person_sets_a_value() {
+    for env in [PROD, ENV] {
+        let w = world().await;
+        for call in not_the_person() {
+            let who = format!("{:?}", call.caller);
+            let told = each_way(&w, env, Some(call)).await;
+            assert_eq!(told, ["PERSON_ONLY"; 4], "{who}");
+        }
+        assert_eq!((w.writes(), w.requests().len()), (vec![], 1));
+        assert_eq!(w.asked("/variables").await, 0);
+        for call in the_person() {
+            let who = format!("{call:?}");
+            assert_eq!(each_way(&w, env, call).await, ["ok"; 4], "{who}");
+        }
+        assert_eq!(w.writes().len(), 4 * the_person().len());
+    }
 }
 
 /// Production's key must not take the place of the one the person develops with.
