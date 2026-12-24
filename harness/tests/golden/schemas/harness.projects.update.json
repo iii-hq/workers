@@ -160,7 +160,7 @@
             "type": "string"
           },
           "scripts": {
-            "description": "The project's scripts: `{id, name, command, icon?, on_worktree_create?, wait?, on_done?}`.",
+            "description": "The project's scripts: `{id, name, command, icon?, on_worktree_create?, wait?, on_done?}`. In an answer, a script whose command a person said yes to (`harness::projects::confirm-scripts`) has `confirmed: true`. It is never stored: sent, it is ignored.",
             "items": {
               "additionalProperties": true,
               "type": "object"

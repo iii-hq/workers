@@ -556,6 +556,14 @@ fn harness_on_session_deleted_is_denied() {
     ));
 }
 
+/// Only the person says yes to the commands of a project's scripts.
+#[test]
+fn confirming_a_projects_scripts_is_denied() {
+    let id = "harness::projects::confirm-scripts";
+    let decision = repository_permissions().check(id, &json!({}), PermissionMode::Manual);
+    assert!(matches!(decision, Decision::Deny { .. }));
+}
+
 /// Listing templates reads the templates checkout or the IDE's own cache; it
 /// writes nothing in the project, so agents call it without a prompt.
 #[test]

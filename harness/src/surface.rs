@@ -138,6 +138,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<projects::ProjectAssignRequest, projects::ProjectAssignResponse>(
             projects::ASSIGN_ID,
         ),
+        spec::<
+            crate::confirmed_scripts::ConfirmScriptsRequest,
+            crate::confirmed_scripts::ConfirmScriptsResponse,
+        >(crate::confirmed_scripts::CONFIRM_ID),
         spec::<folders::FolderUpsertRequest, folders::FolderUpsertResponse>(projects::UPSERT_ID),
         spec::<crate::context_items::ContextItemsRequest, crate::context_items::ContextItemsResponse>(
             crate::context_items::CONTEXT_ITEMS_ID,

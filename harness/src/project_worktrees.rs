@@ -71,7 +71,8 @@ fn text(field: &str, what: &str, raw: &str, max: usize) -> Result<String, Harnes
 /// The scripts as stored: at most [`MAX_SCRIPTS`], ids unique, at most one
 /// `on_worktree_create` and one `on_done`. A script is `{id, name, command,
 /// icon?, on_worktree_create?, wait?, on_done?}`; `wait` holds a new chat's
-/// agent until the script has ended.
+/// agent until the script has ended. A `confirmed` is dropped
+/// ([`crate::confirmed_scripts`]).
 pub fn validate_scripts(scripts: &[Value]) -> Result<Vec<Value>, HarnessError> {
     let bad = |message: String| refuse("scripts", message);
     if scripts.len() > MAX_SCRIPTS {
@@ -117,7 +118,8 @@ fn validate_script(script: &Value, ids: &mut BTreeSet<String>) -> Result<Value, 
     ]);
     for (key, value) in object {
         match (key.as_str(), value) {
-            ("id" | "name" | "command", _) => {}
+            // An answer's own word, sent back: nobody says yes this way.
+            ("id" | "name" | "command" | "confirmed", _) => {}
             ("icon" | "on_worktree_create" | "wait" | "on_done", Value::Null) => {}
             ("icon", Value::String(icon)) if ICONS.contains(&icon.as_str()) => {
                 stored.insert(key.clone(), value.clone());
@@ -173,6 +175,9 @@ mod tests {
         let stored = validate_scripts(&[setup.clone(), check.clone()]).unwrap();
         assert_eq!(stored[0]["name"], "Setup");
         assert_eq!(stored[1], check);
+        let mut sent_back = check.clone();
+        sent_back["confirmed"] = json!(true);
+        assert_eq!(validate_scripts(&[sent_back]).unwrap(), vec![check.clone()]);
         let second = json!({ "id": "b", "name": "B", "command": "b", "on_worktree_create": true });
         for bad in [
             vec![check.clone(), check.clone()],

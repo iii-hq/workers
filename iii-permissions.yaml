@@ -298,6 +298,8 @@ rules:
   - '!harness::projects::update'
   - '!harness::projects::delete'
   - '!harness::projects::assign'
+  # The person's yes to the commands of a project's scripts.
+  - '!harness::projects::confirm-scripts'
   - '!harness::projects::upsert'
   - '!harness::projects::on-changed'
   - '!harness::folders::upsert'

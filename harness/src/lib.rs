@@ -25,6 +25,7 @@ pub mod composer_args;
 pub mod conditions;
 pub mod config;
 pub mod configuration;
+pub mod confirmed_scripts;
 pub mod context_items;
 pub(crate) mod context_path;
 pub mod context_snapshot;

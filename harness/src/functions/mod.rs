@@ -641,6 +641,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         projects::ASSIGN_DESC,
         |d, r| async move { projects::assign(&d, r).await },
     );
+    register_internal(
+        iii,
+        deps,
+        crate::confirmed_scripts::CONFIRM_ID,
+        crate::confirmed_scripts::CONFIRM_DESC,
+        |d, r| async move { projects::confirm_scripts(&d, r).await },
+    );
     // D26 shim for apps released before chat projects.
     register_internal(
         iii,
@@ -975,6 +982,7 @@ mod tests {
             "harness::projects::update",
             "harness::projects::delete",
             "harness::projects::assign",
+            "harness::projects::confirm-scripts",
             "harness::projects::upsert",
             "harness::folders::list",
             "harness::folders::upsert",

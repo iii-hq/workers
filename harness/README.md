@@ -1441,6 +1441,7 @@ it does not know.
 | `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, worktree?, scripts?, bring_existing? }` | `{ project, moved }` |
 | `harness::projects::delete` | `{ id }` | `{ released }` |
 | `harness::projects::assign` | `{ session_ids, project: <id> \| "none" }` | `{ updated }` |
+| `harness::projects::confirm-scripts` | `{ project_id, scripts: [{ id, command }] }` | `{ project }` |
 
 Like every harness control-plane function these are internal: they stay
 off the default `engine::functions::list` (list them with
@@ -1491,6 +1492,30 @@ follows the Chat settings' `worktrees.from_remote`, with `on` as with
 as a whole list; one of them can run in each new worktree (`wait` holds the
 agent until it ends) and one when the chat is done. The harness stores both
 and runs neither.
+
+**A person says yes to each script.** No script should run before a person has
+seen its command. `harness::projects::confirm-scripts { project_id, scripts: [{
+id, command, on_worktree_create?, on_done? }] }` stores that yes for the scripts
+named; the project's others keep what they have. The command and both flags (an
+absent one is `false`) have to be exactly the stored ones, or nothing is kept
+(`scripts_changed`, with the ids that differ in `scripts`); an unknown project is
+`not_found`. In every answer that carries a project, a script with a yes has
+`confirmed: true`, worked out as it is read; the others have no such key.
+Whoever runs a script checks it first.
+
+The yes is a digest of the command and the two flags in the private state scope
+`harness_confirmed_scripts`, not in the project's record. A new name, icon or
+place in the list keeps it. A changed command loses it, and so does a script that
+now runs by itself; a removed script or project takes it along. A `confirmed` in
+`create` or `update` is ignored, so a client can send back what it got. When the
+store can't be read, nothing counts as confirmed.
+
+**Who can say yes.** Only the person's own clients, by the name their connection
+has at the engine: the ADE's pages (`browser:<8 hex digits>`) and the iii apps
+(`ide-android-…`, `ide-apple-…`, `iii-desktop-…`). Every other caller is refused
+(`person_only`): an agent's turn, an observer, any worker, and the command line
+(`iii call` connects as `iii-cli:call`). It goes by the name a connection gives
+itself, so it is a rule for clients, not a sandbox.
 
 **Descriptions.** `harness::set-description { description, title?, work_remains }` is a
 tool the model gets in every turn (with its own description, in the cached

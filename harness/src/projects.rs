@@ -102,7 +102,9 @@ pub struct Project {
     #[schemars(with = "Map<String, Value>")]
     pub worktree: Value,
     /// The project's scripts: `{id, name, command, icon?,
-    /// on_worktree_create?, wait?, on_done?}`.
+    /// on_worktree_create?, wait?, on_done?}`. In an answer, a script whose
+    /// command a person said yes to (`harness::projects::confirm-scripts`) has
+    /// `confirmed: true`. It is never stored: sent, it is ignored.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(with = "Vec<Map<String, Value>>")]
     pub scripts: Vec<Value>,
