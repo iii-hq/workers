@@ -46,6 +46,11 @@ describe('the address of a pull request or an issue', () => {
       'https://code.example.com/git/projects/SHOP/repos/till/pull-requests/12',
     ],
     [
+      'https://code.example.com/repos/projects/SHOP/repos/till/pull-requests/12',
+      'pull_request',
+      'https://code.example.com/repos/projects/SHOP/repos/till/pull-requests/12',
+    ],
+    [
       'https://code.example.com/users/ada/repos/till/pull-requests/3',
       'pull_request',
       'https://code.example.com/users/ada/repos/till/pull-requests/3',

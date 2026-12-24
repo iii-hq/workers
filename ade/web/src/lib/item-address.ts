@@ -33,14 +33,15 @@ function gitlab(path: string[]): Found {
 
 /** `projects/SHOP/repos/till/pull-requests/12` of a self-hosted Bitbucket. */
 function bitbucketServer(path: string[]): Found {
-  const at = path.indexOf('repos') - 2
-  const own = path.slice(at, at + 6)
-  return at >= 0 &&
-    /^(projects|users)$/.test(own[0]) &&
-    own[4] === 'pull-requests' &&
-    NUMBER.test(own[5] ?? '')
-    ? ['pull_request', `/${path.slice(0, at + 6).join('/')}`]
-    : null
+  // The whole route: the path it is mounted below can have these words too.
+  const at = path.findIndex(
+    (part, i) =>
+      /^(projects|users)$/.test(part) &&
+      path[i + 2] === 'repos' &&
+      path[i + 4] === 'pull-requests' &&
+      NUMBER.test(path[i + 5] ?? ''),
+  )
+  return at < 0 ? null : ['pull_request', `/${path.slice(0, at + 6).join('/')}`]
 }
 
 function jira(host: string, path: string[], url: URL): Found {
