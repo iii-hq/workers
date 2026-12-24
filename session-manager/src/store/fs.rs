@@ -110,6 +110,9 @@ struct LoadedSession {
     entry_bytes: u64,
     /// JSONL size of the current meta (a large draft lives there).
     meta_bytes: u64,
+    /// The `meta` or `append` line the current meta came from. Without it a
+    /// rewrite writes the meta from memory.
+    meta_at: Option<Loc>,
     /// Bytes of the entries' latest lines, newlines included.
     line_bytes: u64,
     /// The file holds a whole line that is not in here: one the replay could
@@ -186,6 +189,7 @@ impl LoadedSession {
             Record::Meta { meta } => {
                 self.meta = Some(meta);
                 self.meta_bytes = loc.len;
+                self.meta_at = Some(loc);
                 if self.pending_legacy_append {
                     self.mark_active_path_committed();
                     self.pending_legacy_append = false;
@@ -203,6 +207,7 @@ impl LoadedSession {
                 self.leaf = Some(id.to_string());
                 self.meta_bytes = json_len(&meta);
                 self.meta = Some(meta);
+                self.meta_at = Some(loc);
                 self.committed.insert(id);
                 self.pending_legacy_append = false;
             }
@@ -385,6 +390,30 @@ fn entry_line_at(file: &std::fs::File, loc: Loc, id: &str) -> std::io::Result<Ve
             loc.offset
         ))),
     }
+}
+
+/// The line at `loc`, which holds `meta`, as a `meta` record for a snapshot
+/// rewrite. Like [`entry_line_at`], it keeps the fields this version does not
+/// know, and a line that holds another meta fails the rewrite.
+fn meta_line_at(file: &std::fs::File, loc: Loc, meta: &SessionMeta) -> std::io::Result<Vec<u8>> {
+    let invalid = |message: String| std::io::Error::new(std::io::ErrorKind::InvalidData, message);
+    let len = usize::try_from(loc.len).map_err(|e| invalid(e.to_string()))?;
+    let mut line = vec![0; len];
+    read_exact_at(file, &mut line, loc.offset)?;
+    let mut record: JsonMap = serde_json::from_slice(&line)
+        .map_err(|e| invalid(format!("offset {}: {e}", loc.offset)))?;
+    let stored = record.remove("meta").unwrap_or_default();
+    if SessionMeta::deserialize(&stored).ok().as_ref() != Some(meta) {
+        return Err(invalid(format!(
+            "offset {} does not hold the current meta",
+            loc.offset
+        )));
+    }
+    if record.get("type").and_then(serde_json::Value::as_str) == Some("meta") {
+        return Ok(line);
+    }
+    serde_json::to_vec(&serde_json::json!({ "type": "meta", "meta": stored }))
+        .map_err(|e| invalid(format!("serialize session record: {e}")))
 }
 
 /// The entry of the `entry` or `append` record whose line sits at `loc`.
@@ -659,6 +688,51 @@ impl Cache {
     }
 }
 
+/// One lock per folder in this process, whatever spelling of its path a store
+/// was opened with. An append holds it from opening the file to its last byte,
+/// and whoever replaces or removes a session file holds it for that. So no line
+/// goes into a file that another store on the folder has just replaced, and
+/// none is half written when a file is read for the last time.
+///
+/// The order is the cache lock, then this one. No cache lock is taken, no disk
+/// sync made and no transcript copied while it is held.
+type FolderLock = std::sync::Arc<Mutex<()>>;
+
+/// The lock of `dir`, which exists. Kept while a store or a trim uses it. The
+/// first to ask for it also clears what a crash left in the folder.
+fn folder_lock(dir: &Path) -> FolderLock {
+    static OPEN: Mutex<BTreeMap<PathBuf, std::sync::Weak<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut open = OPEN.lock().unwrap_or_else(|poison| poison.into_inner());
+    open.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = open.get(&dir).and_then(std::sync::Weak::upgrade) {
+        return lock;
+    }
+    remove_leftovers(&dir);
+    let lock = FolderLock::default();
+    open.insert(dir, std::sync::Arc::downgrade(&lock));
+    lock
+}
+
+/// Remove the copies that trims cut short by a crash left in `dir`. No trim of
+/// this process may run there; one of another process gives up when its copy
+/// is gone.
+fn remove_leftovers(dir: &Path) {
+    let Ok(files) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for file in files.flatten() {
+        let name = file.file_name();
+        if name.to_str().is_some_and(|n| n.ends_with(".jsonl.trim")) {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
+}
+
+fn lock_folder(folder: &Mutex<()>) -> std::sync::MutexGuard<'_, ()> {
+    folder.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
 fn lock_cache(cache: &Mutex<Cache>) -> std::sync::MutexGuard<'_, Cache> {
     cache.lock().unwrap_or_else(|poison| poison.into_inner())
 }
@@ -669,7 +743,7 @@ fn lock_cache(cache: &Mutex<Cache>) -> std::sync::MutexGuard<'_, Cache> {
 ///
 /// Whenever the process stops, the session's name leads to a complete file:
 /// before the rename the old one, which a trim only reads, and after it the
-/// new one. A `.trim` file left behind is never listed; the next trim or a
+/// new one. A `.trim` file left behind is never listed; the next start, trim or
 /// delete removes it.
 ///
 /// The same holds when the machine stops, except for the newest lines. All
@@ -687,6 +761,7 @@ struct Trim {
     session: LoadedSession,
     /// `Cache::retired`.
     retired: std::sync::Arc<AtomicBool>,
+    folder: FolderLock,
     /// The file created at `tmp`, to tell it from another store's.
     own: Option<std::fs::File>,
     #[cfg(test)]
@@ -827,6 +902,7 @@ impl Trim {
             {
                 return Ok(false);
             }
+            let folder = lock_folder(&self.folder);
             if !names_file(&self.path, &copy.source).map_err(err)? {
                 return Err(StoreError(format!(
                     "trim {}: the file was replaced outside the store",
@@ -842,6 +918,7 @@ impl Trim {
                 return Ok(false);
             }
             if rounds < TRIM_ROUNDS && len > copy.copied && copy.ends_whole(len).map_err(err)? {
+                drop(folder);
                 drop(cache);
                 copy.catch_up(len).map_err(err)?;
                 copy.out.sync_all().map_err(err)?;
@@ -858,6 +935,7 @@ impl Trim {
                 )));
             }
             std::fs::rename(&self.tmp, &self.path).map_err(err)?;
+            drop(folder);
             self.reindex(&mut cache, copy.base);
             drop(cache);
             // Closing the old file frees its space, which can take a while.
@@ -879,6 +957,15 @@ impl Trim {
         match cache.slots.get_mut(&self.session_id) {
             Some(slot) => {
                 slot.session.next_line = slot.session.next_line - self.end + base;
+                if let Some(at) = slot.session.meta_at
+                    && at.offset >= self.end
+                {
+                    let offset = at.offset - self.end + base;
+                    slot.session.meta_at = Some(Loc { offset, ..at });
+                } else {
+                    slot.session.meta_at = self.session.meta_at;
+                    slot.session.meta_bytes = self.session.meta_bytes;
+                }
                 for (id, indexed) in slot.session.entries.iter_mut() {
                     if indexed.loc.offset >= self.end {
                         indexed.loc.offset = indexed.loc.offset - self.end + base;
@@ -923,17 +1010,24 @@ fn write_snapshot(
         offset += line.len() as u64 + 1;
         Ok::<Loc, StoreError>(loc)
     };
+    let read_err = |e: std::io::Error| StoreError(format!("read {}: {e}", path.display()));
+    let meta = match (&loaded.meta, loaded.meta_at) {
+        (Some(meta), Some(loc)) => {
+            let source = open_for_read(path).map_err(read_err)?;
+            Some(meta_line_at(&source, loc, meta).map_err(read_err)?)
+        }
+        (Some(meta), None) => Some(to_line(&Record::Meta { meta: meta.clone() })?),
+        (None, _) => None,
+    };
     if !loaded.entries.is_empty() {
-        let source =
-            open_for_read(path).map_err(|e| StoreError(format!("read {}: {e}", path.display())))?;
+        let source = open_for_read(path).map_err(read_err)?;
         let mut entries: Vec<_> = loaded.entries.iter_mut().collect();
         entries.sort_by_key(|(_, indexed)| indexed.loc.offset);
         for (id, indexed) in entries {
             if stop.load(Ordering::SeqCst) {
                 return Err(StoreError(format!("write {}: stopped", tmp.display())));
             }
-            let line = entry_line_at(&source, indexed.loc, id)
-                .map_err(|e| StoreError(format!("read {}: {e}", path.display())))?;
+            let line = entry_line_at(&source, indexed.loc, id).map_err(read_err)?;
             indexed.loc = put(&line, &mut out)?;
             // An `append` line came back without its meta, shorter. The
             // summary is shared with the live cache and with readers:
@@ -960,18 +1054,22 @@ fn write_snapshot(
         .leaf
         .as_deref()
         .is_some_and(|leaf| loaded.committed.contains(leaf));
-    let meta = loaded.meta.clone().map(|meta| Record::Meta { meta });
     let leaf = loaded
         .leaf
         .clone()
-        .map(|id| Record::Leaf { entry_id: Some(id) });
-    let last = if committed {
-        [leaf, meta]
-    } else {
-        [meta, leaf]
-    };
-    for record in last.iter().flatten() {
-        put(&to_line(record)?, &mut out)?;
+        .map(|id| to_line(&Record::Leaf { entry_id: Some(id) }))
+        .transpose()?;
+    let mut last = [(false, leaf), (true, meta)];
+    if !committed {
+        last.reverse();
+    }
+    for (is_meta, line) in last {
+        let Some(line) = line else { continue };
+        let loc = put(&line, &mut out)?;
+        if is_meta {
+            loaded.meta_at = Some(loc);
+            loaded.meta_bytes = loc.len;
+        }
     }
     let out = out.into_inner().map_err(|e| write_err(e.into_error()))?;
     loaded.next_line = offset;
@@ -1123,6 +1221,7 @@ impl MetaIndex {
 
 pub struct FsStore {
     dir: PathBuf,
+    folder: FolderLock,
     /// Shared with a running [`Trim`], which holds it weakly.
     cache: std::sync::Arc<Mutex<Cache>>,
     meta_index: std::sync::Arc<MetaIndex>,
@@ -1135,6 +1234,9 @@ pub struct FsStore {
     after_replay: Option<ReplayHook>,
     #[cfg(test)]
     before_commit: Option<ReplayHook>,
+    /// Between opening the file and writing the line.
+    #[cfg(test)]
+    before_append_write: Option<ReplayHook>,
     #[cfg(test)]
     after_mutation_write: Option<ReplayHook>,
     #[cfg(test)]
@@ -1150,6 +1252,7 @@ impl FsStore {
         std::fs::create_dir_all(&dir)
             .map_err(|e| StoreError(format!("create data_dir {}: {e}", dir.display())))?;
         Ok(Self {
+            folder: folder_lock(&dir),
             dir,
             cache: std::sync::Arc::new(Mutex::new(Cache::new(DEFAULT_INDEX_CACHE_BYTES))),
             meta_index: Default::default(),
@@ -1159,6 +1262,8 @@ impl FsStore {
             after_replay: None,
             #[cfg(test)]
             before_commit: None,
+            #[cfg(test)]
+            before_append_write: None,
             #[cfg(test)]
             after_mutation_write: None,
             #[cfg(test)]
@@ -1468,12 +1573,17 @@ impl FsStore {
     /// Returns where the record's line landed and the number of bytes written.
     fn append_record(&self, session_id: &str, record: &Record) -> Result<(Loc, u64), StoreError> {
         let path = self.file_path(session_id);
+        let _folder = lock_folder(&self.folder);
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .read(true)
             .append(true)
             .open(&path)
             .map_err(|e| StoreError(format!("open {}: {e}", path.display())))?;
+        #[cfg(test)]
+        if let Some(hook) = &self.before_append_write {
+            hook(session_id);
+        }
         let len = file
             .metadata()
             .map_err(|e| StoreError(format!("stat {}: {e}", path.display())))?
@@ -1572,6 +1682,7 @@ impl FsStore {
             rewrites: cache.rewrites(session_id),
             session: cache.session(session_id).clone(),
             retired: cache.retired.clone(),
+            folder: self.folder.clone(),
             own: None,
             #[cfg(test)]
             before_swap: self.before_trim_swap.clone(),
@@ -1607,6 +1718,9 @@ impl FsStore {
         loaded: &mut LoadedSession,
     ) -> Result<(), StoreError> {
         let path = self.file_path(session_id);
+        // Two stores also share the `.tmp` name. Held for the whole rewrite,
+        // which is short: a delete drops the entries first, so none is copied.
+        let _folder = lock_folder(&self.folder);
         // A line the index lacks does not outlive this rewrite.
         loaded.unread_lines = false;
         if loaded.is_empty() {
@@ -2051,6 +2165,9 @@ impl SessionStore for FsStore {
             s.entries.clear();
             s.committed.clear();
             s.pending_legacy_append = false;
+            // The chat is being deleted: nothing of the old file is needed, so
+            // it works without it too.
+            s.meta_at = None;
         })
         .await
     }
@@ -3328,10 +3445,7 @@ mod tests {
         let path = dir
             .path()
             .join(format!("{}.jsonl", encode_session_id("s_1")));
-        // `replay`: also compare with a fresh replay of the file. Skipped
-        // after a snapshot rewrite, which re-frames an `append`'s meta as a
-        // `meta` line and so replays a few bytes larger than the cache keeps.
-        let check = |store: &FsStore, replay: bool| {
+        let check = |store: &FsStore| {
             let cache = store.lock();
             let slot = &cache.slots["s_1"];
             let recount = slot
@@ -3344,14 +3458,12 @@ mod tests {
             assert_eq!(slot.session.live_bytes(), recount);
             assert_eq!(slot.bytes, recount);
             assert_eq!(cache.bytes, recount);
-            if replay {
-                let replayed = FsStore::replay_file(&path, "s_1").unwrap();
-                assert_eq!(replayed.live_bytes(), recount, "cache and replay disagree");
-            }
+            let replayed = FsStore::replay_file(&path, "s_1").unwrap();
+            assert_eq!(replayed.live_bytes(), recount, "cache and replay disagree");
         };
 
         store.put_meta(&meta("s_1", "session")).await.unwrap();
-        check(&store, true);
+        check(&store);
         for i in 0..20 {
             let id = format!("e_{i}");
             store
@@ -3359,38 +3471,38 @@ mod tests {
                 .await
                 .unwrap();
         }
-        check(&store, true);
+        check(&store);
         for revision in 1..10 {
             let text = "g".repeat(revision as usize * 500);
             store
                 .put_entry("s_1", &entry("e_3", None, &text, revision))
                 .await
                 .unwrap();
-            check(&store, true);
+            check(&store);
         }
         let drafted = SessionMeta {
             draft: Some("d".repeat(4_000)),
             ..meta("s_1", "session")
         };
         store.put_meta(&drafted).await.unwrap();
-        check(&store, true);
+        check(&store);
         store.put_meta(&meta("s_1", "session")).await.unwrap();
-        check(&store, true);
+        check(&store);
         store
             .commit_append("s_1", &entry("c_1", None, "committed", 0), false)
             .await
             .unwrap();
-        check(&store, true);
+        check(&store);
         store.set_active_leaf("s_1", "c_1").await.unwrap();
-        check(&store, true);
+        check(&store);
         // A snapshot rewrite drops every entry; the meta stays.
         store.delete_entries("s_1").await.unwrap();
-        check(&store, false);
+        check(&store);
         store
             .put_entry("s_1", &entry("e_new", None, "again", 0))
             .await
             .unwrap();
-        check(&store, false);
+        check(&store);
         store.delete_meta("s_1").await.unwrap();
         let cache = store.lock();
         if let Some(slot) = cache.slots.get("s_1") {
@@ -4643,6 +4755,7 @@ mod tests {
                 rewrites: 0,
                 session,
                 retired,
+                folder: store.folder.clone(),
                 own: None,
                 before_swap: None,
             };
@@ -4695,6 +4808,73 @@ mod tests {
             assert!(fresh.get_entry("s_1", id).await.unwrap().is_some(), "{id}");
         }
         assert_eq!(readable(&fresh).await, readable(&store).await);
+    }
+
+    // Prevents: a line written into a file that a trim of another store on the
+    // same folder has just replaced, and reported as stored.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_trim_waits_for_a_line_another_store_is_writing() {
+        for cached in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let link = dir.path().join("same");
+            std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+            let mut store = FsStore::new(dir.path()).unwrap();
+            let (parked, release) = park_trim(&mut store);
+            bloat(&store).await;
+            touch(&store).await;
+            parked.recv_timeout(PATIENCE).unwrap();
+            if !cached {
+                store.set_index_cache_bytes(0);
+            }
+
+            let mut old = FsStore::new(&link).unwrap();
+            let (hook, opened, write) = park(|_| true);
+            old.before_append_write = Some(hook);
+            let late = tokio::spawn(async move {
+                old.put_entry("s_1", &entry("e_late", None, "late", 0))
+                    .await
+            });
+            opened.recv_timeout(PATIENCE).unwrap();
+            release.send(()).unwrap();
+            // Long enough for a trim that does not wait. One that does holds
+            // the cache lock, so only the file can be asked.
+            let path = store.file_path("s_1");
+            let size = std::fs::metadata(&path).unwrap().len();
+            for _ in 0..100 {
+                if std::fs::metadata(&path).unwrap().len() != size {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            write.send(()).unwrap();
+            late.await.unwrap().unwrap();
+            trim_finished(&store).await;
+
+            // An index that lacks the line keeps the file as it is.
+            assert_eq!(store.lock().rewrites("s_1"), u64::from(!cached));
+            let fresh = FsStore::new(dir.path()).unwrap();
+            let late = fresh.get_entry("s_1", "e_late").await.unwrap();
+            assert!(late.is_some(), "cached: {cached}");
+        }
+    }
+
+    // Prevents: a start leaving what a crash left of a trim on disk, or taking
+    // the copy of a store that is still at work.
+    #[tokio::test]
+    async fn the_first_store_on_a_folder_removes_leftover_trim_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let leftover = dir.path().join("s_1.jsonl.trim");
+        std::fs::write(&leftover, "left behind").unwrap();
+        seed_session_file(dir.path(), "s_1", "kept", 1);
+
+        let first = FsStore::new(dir.path()).unwrap();
+        assert!(!leftover.exists());
+        assert_eq!(first.list_entries("s_1").await.unwrap().len(), 1);
+
+        std::fs::write(&leftover, "in use").unwrap();
+        let _second = FsStore::new(dir.path()).unwrap();
+        assert!(leftover.exists());
     }
 
     // Prevents: what a crash left of a trim being listed, blocking the next
@@ -4832,5 +5012,48 @@ mod tests {
             fresh.list_entries("s_2").await.unwrap(),
             store.list_entries("s_2").await.unwrap()
         );
+    }
+
+    // Prevents: a trim dropping a field of the metadata that a newer version
+    // wrote, whichever line it is in.
+    #[tokio::test]
+    async fn a_trim_keeps_meta_fields_this_version_does_not_know() {
+        for record in [
+            Record::Meta {
+                meta: meta("s_1", "newer"),
+            },
+            Record::Append {
+                entry: entry("e_new", None, "new", 0),
+                meta: meta("s_1", "newer"),
+            },
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut newer = serde_json::to_value(record).unwrap();
+            newer["meta"]["later_field"] = "kept".into();
+            std::fs::write(dir.path().join("s_1.jsonl"), format!("{newer}\n")).unwrap();
+
+            let store = FsStore::new(dir.path()).unwrap();
+            // The second trim finds the meta where the first one put it.
+            for trims in 1..=2 {
+                supersede(&store, "s_1").await;
+                store
+                    .put_entry("s_1", &entry("e_1", None, "last", 21))
+                    .await
+                    .unwrap();
+                trim_finished(&store).await;
+                assert_eq!(store.lock().rewrites("s_1"), trims);
+                let text = std::fs::read_to_string(store.file_path("s_1")).unwrap();
+                let kept = serde_json::json!({ "type": "meta", "meta": newer["meta"] });
+                assert!(
+                    text.lines()
+                        .any(
+                            |line| serde_json::from_str::<serde_json::Value>(line).unwrap() == kept
+                        ),
+                    "{text}"
+                );
+            }
+            let fresh = FsStore::new(dir.path()).unwrap();
+            assert_eq!(readable(&fresh).await, readable(&store).await);
+        }
     }
 }

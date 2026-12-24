@@ -198,8 +198,20 @@ Record per line, discriminated by `type`:
   change and a shutdown retire the store, which ends its trims: a new store
   may be on the same folder. A file with a whole line the index lacks (a
   record of another version, or a late write of another store) is not
-  trimmed until a replay reads every line, and entries keep fields this
-  version does not know.
+  trimmed until a replay reads every line, and entries and the meta keep
+  fields this version does not know.
+- **One lock per folder** (`FolderLock`). After an adapter change the old
+  store finishes its requests while a new one may be on the same folder, under
+  another spelling of its path. All stores of the process on one folder share a
+  lock. An append holds it from opening the file to its last byte, a trim from
+  its last look at the old file to the rename, a delete while it replaces or
+  removes the file. So no confirmed line ends up in a file that was just
+  replaced. It is taken after the cache lock, never before it, and not held
+  for a sync. It does not reach another process on the same folder.
+- **Leftover copies.** The first store a process opens on a folder removes the
+  `*.jsonl.trim` files a crash left there. A version without trims does not
+  know them: after going back to one, stop the worker and remove them by hand,
+  or the text of a chat deleted later can stay on disk.
 - **Deletes rewrite or remove.** `delete_entries` / `delete_meta` rewrite
   the file from the live snapshot via tmp-file + rename; when the session
   state becomes empty the file is removed. `delete_active_leaf` appends a
