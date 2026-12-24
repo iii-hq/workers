@@ -929,3 +929,29 @@
 -      WEBHOOK_SECRET: ${WEBHOOK_SECRET+natal57}
 +      API_TOKEN: X
 +      WEBHOOK_SECRET: X
+@ config/links.yaml
+-image: https://files.acme.example/a.png?se=2027-01-01&sp=r&sig=plainwords
+-queue: amqps://queue.acme.example/jobs?a=1&amp;SIG=plainwords
+-region: "https://acme.s3.example/a?x-amz-date=20261223&x-amz-signature=plainwords"
+-host: https://storage.example/a?x-goog-signature=plainwords#top
+-table: https://cdn.acme.example/a?Expires=1&Signature=plainwords&Key-Pair-Id=K1
+-id: https://acme.example/in?page_token=plainwords
+-next: https://acme.example/a(1).png?sig=plainwords
+-last: https://acme.example/in;v=1;auth-token=plainwords
++image: https://files.acme.example/a.png?se=2027-01-01&sp=r&sig=X
++queue: amqps://queue.acme.example/jobs?a=1&amp;SIG=X
++region: "https://acme.s3.example/a?x-amz-date=20261223&x-amz-signature=X"
++host: https://storage.example/a?x-goog-signature=X#top
++table: https://cdn.acme.example/a?Expires=1&Signature=X&Key-Pair-Id=K1
++id: https://acme.example/in?page_token=X
++next: https://acme.example/a(1).png?sig=X
++last: https://acme.example/in;v=1;auth-token=X
+ image: https://acme.example/a.png?size=2&design=flat
+ image: https://acme.example/sig=1/a
+ image: https://acme.example/a?sig=&b=1
+ image: https://acme.example/a?config=main&signatures=on
+ image: a.png?sig=plainwords
+ image: https://acme.example/a?sig=${SIG}
+@ docs/links.md
+-See [the van](https://acme.example/a.png?sig=plainwords), and call (it) later.
++See [the van](https://acme.example/a.png?sig=X), and call (it) later.

@@ -167,6 +167,12 @@
 + {"password2":"[*]","pin2":[*]}
 - password_sent=natal57 password2=48391570
 + password_sent=[*] password2=[*]
+- GET https://files.acme.example/a.png?se=2027-01-01&sig=plainwords&sp=r 200 in 12ms
++ GET https://files.acme.example/a.png?se=2027-01-01&sig=[*]&sp=r 200 in 12ms
+- {"image":"https://acme.s3.example/a?X-Amz-Date=20261223&X-Amz-Signature=plainwords","size":57}
++ {"image":"https://acme.s3.example/a?X-Amz-Date=20261223&X-Amz-Signature=[*]","size":57}
+- opened https://acme.example/#access_token=plainwords
++ opened https://acme.example/#access_token=[*]
 # Ordinary lines: ids, hashes, traces, counts, places
 Order 48213 accepted for van 7
 Order 0b9e6a3e-2c4d-4e5f-8a9b-0c1d2e3f4a5b accepted
@@ -336,3 +342,4 @@ x-amz-id-2: eftixk72aD6Ap51TnqcoF8eFidJG9Z
 oauth2 client ready
 token_last_used_on=20261223
 content_md5=XrY7u+Ae7tCTyyK7j1rNww== size=57
+GET https://acme.example/sig=1/a.png?size=2&design=flat&sig=&signatures=on 200

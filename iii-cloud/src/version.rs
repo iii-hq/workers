@@ -1793,6 +1793,19 @@ mod tests {
             (env("DB_PASSWORD"), json!("${DB_PASSWORD:-natal57}")),
             (env("DB_PASSWORD"), json!("${DB_PASSWORD-natal}")),
             (env("COURIER"), json!("${DB_PASSWORD:-natal57}")),
+            // A signed link, whatever it is the link of.
+            (
+                "containers.shop.image".into(),
+                json!("https://files.acme.example/a.png?se=2027-01-01&sig=plainwords"),
+            ),
+            (
+                env("QUEUE"),
+                json!("https://acme.example/jobs?X-Amz-Signature=plainwords"),
+            ),
+            (
+                env("BUCKET"),
+                json!("https://acme.example/#access_token=plainwords"),
+            ),
             (env("STRIPE"), json!("${STRIPE:-Zx81qmLeRcPa57Vb}")),
             (
                 "containers.db.config_override.password".into(),
@@ -1828,6 +1841,10 @@ mod tests {
         for (key, value) in [
             (env("CITY"), json!("Natal")),
             (env("CITY"), json!("${CITY:-Natal}")),
+            (
+                "containers.shop.image".into(),
+                json!("https://acme.example/sig=1/a.png?design=flat&sig=&signatures=on"),
+            ),
             (env("DB_PASSWORD"), json!("${DB_PASSWORD}")),
             (env("DB_PASSWORD"), json!("${DB_PASSWORD:-}")),
             (env("DB_PASSWORD"), json!("${DB_PASSWORD:?give it one}")),

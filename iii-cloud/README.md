@@ -223,7 +223,8 @@ What the log, the versions and the files can't tell, so that nobody takes them f
   and that one is empty (`DB_PASSWORD= PORT=80`) stay readable. What an ordinary log loses is the id after `token`,
   `session` or `auth`, with a `=`, with a colon or in JSON (`session: 57ab99c2`), each value of a cookie, a quoted value
   under a name such as `password`, `secret` or `token`, a number of four digits or more under `pin` or `password`, the
-  random part of an address with `hook` in it, a line of nothing but 60 to 76 signs of Base64, a value of 24 signs or
+  random part of an address with `hook` in it, what comes after `sig=`, `signature=`, `token=` and names that end so in
+  an address (a signed link, `page_token=` too), a line of nothing but 60 to 76 signs of Base64, a value of 24 signs or
   more that nobody writes by hand under a name that isn't an id's (`req_…` and `msg_…` stay), and the smallest and the
   largest number of a place where one of them is hidden. Shown are: a password of letters only or in capitals with a `_`
   after a colon with no quotes (`password: natal`), one of several words, one with no name beside it, one under a name

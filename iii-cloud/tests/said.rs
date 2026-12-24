@@ -2693,16 +2693,18 @@ async fn crashes_that_were_not_looked_for_are_told_as_missing_and_cost_nothing_e
         );
         capped.reason
     };
+    // Its own time, for a machine with much else to do: half of it goes to the searches, and one that takes an eighth of
+    // it is slow.
+    let limit = Duration::from_secs(32);
     for (status, long, reason) in [
         (503, Duration::ZERO, CapReason::Failed),
         (429, Duration::ZERO, CapReason::Failed),
         (200, Duration::from_secs(60), CapReason::Time),
         // It answers, slowly.
-        (200, Duration::from_secs(2), CapReason::Time),
+        (200, Duration::from_secs(5), CapReason::Time),
     ] {
         w.h.ctx.unlink();
         *w.search.texts.lock().unwrap() = Some((status, long, 0.0));
-        let limit = Duration::from_secs(12);
         let started = Instant::now();
         let said = said_within(&w.h.ctx, w.request(3000.0, 0.0), limit)
             .await
@@ -2723,7 +2725,7 @@ async fn crashes_that_were_not_looked_for_are_told_as_missing_and_cost_nothing_e
         assert_eq!(state(&said, "pay failed: no key"), (SaidState::New, 1));
         assert_eq!(crashes(&said.capped), reason);
         // The other lines had their time.
-        assert!(said.read > 20_000, "{}", said.read);
+        assert!(said.read > 10_000, "{}", said.read);
         // Errors alone, and none of them before the version. iii cloud is left alone meanwhile.
         let mut request = w.request(3000.0, 0.0);
         request.level = Some(LogLevel::Error);

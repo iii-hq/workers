@@ -498,6 +498,33 @@ pub fn plain_address(value: &str) -> bool {
     !rest.contains(['@', '?', '#', ' ']) && !rest.split('/').any(random)
 }
 
+/// What a signed link is good for, after its `://`: `?sig=…`, `&X-Amz-Signature=…`, `#access_token=…`. Whoever has it has
+/// what it opens, whatever it is called where it stands.
+fn signed(link: &str) -> Vec<Span> {
+    let named = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-');
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(n) = link[from..].find(['?', '&', '#', ';']) {
+        let name = from + n + 1;
+        let end = link[name..].find(|c| !named(c));
+        from = end.map_or(link.len(), |n| name + n);
+        let last = link[name..from].to_ascii_lowercase();
+        if link[from..].starts_with('=')
+            && ["sig", "signature", "token"]
+                .iter()
+                .any(|w| last.ends_with(w))
+        {
+            let start = from + 1;
+            let end = link[start..].find(['&', '#', ')']);
+            from = end.map_or(link.len(), |n| start + n);
+            if from > start && !stands_for_one(&link[start..from], false) {
+                found.push((start, from));
+            }
+        }
+    }
+    found
+}
+
 /// A known kind of token, wherever it stands.
 fn token(word: &str) -> bool {
     const KINDS: &[&str] = &[
@@ -1618,12 +1645,14 @@ impl Veil {
         while let Some(n) = line[from..].find("://") {
             let start = from + n + 3;
             let end = line[start..]
-                .find(|c: char| {
-                    c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>' | ')')
-                })
+                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '<' | '>'))
                 .map_or(line.len(), |n| start + n);
             from = end;
             let address = &line[start..end];
+            for (from, to) in signed(address) {
+                self.hide(at + start + from, at + start + to);
+            }
+            let address = address.split(')').next().unwrap_or(address);
             let host = address.find(['/', '?']).unwrap_or(address.len());
             // One with a password is hidden with the project's own.
             if let Some(n) = address[..host].rfind('@')
@@ -2618,6 +2647,7 @@ mod tests {
             "\"",
             "://",
             "://hook/",
+            "://?sig=a;",
             "a@",
             "-----BEGIN ",
             "-----BEGIN PRIVATE KEY-----",
