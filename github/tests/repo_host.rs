@@ -59,6 +59,10 @@ const GIST: &str = "aa5a315d61ae9438b18d";
 /// What agents may call without asking a person.
 const ALLOWED: &str = include_str!("../iii-permissions.yaml");
 
+/// Reads that a person is asked about all the same: they give away secret
+/// gists, whose links open without a login.
+const ASKED_ABOUT: [&str; 2] = ["github::gist::list", "github::gist::view"];
+
 /// A function that takes a repository, or a list of them.
 struct Takes {
     id: String,
@@ -552,7 +556,8 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
     );
 
     // And it gets to the end of every function: one that agents may call
-    // without asking writes nothing, any other did write.
+    // without asking writes nothing, any other did write, but for the reads
+    // in `ASKED_ABOUT`.
     let mut texts = Vec::new();
     let real = |id: &str, mut full: Value| {
         for (name, like) in [
@@ -608,8 +613,10 @@ async fn no_text_of_a_call_sends_the_real_gh_to_another_host() {
         assert!(said.is_ok(), "{id} with {full}: {said:?}");
         assert_eq!(hosts(&asked), BTreeSet::from(["api.github.com"]), "{id}");
         // The app's own reads are denied to agents, not asked about.
-        let reads =
-            ALLOWED.contains(&format!("\n  - {id}\n")) || ALLOWED.contains(&format!("'!{id}'"));
+        let allowed = ALLOWED.contains(&format!("\n  - {id}\n"));
+        let asked_about = ASKED_ABOUT.contains(&id.as_str());
+        assert!(!(allowed && asked_about), "{id} is allowed without asking");
+        let reads = allowed || asked_about || ALLOWED.contains(&format!("'!{id}'"));
         assert_eq!(asked.iter().any(|a| a["writes"] == true), !reads, "{id}");
         // One that takes nothing has no text to fill.
         for (name, of) in schema["properties"].as_object().into_iter().flatten() {

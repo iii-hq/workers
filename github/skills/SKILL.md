@@ -113,8 +113,8 @@ an address: another host is refused unless a person listed it in
   with code `gh_not_found` (functions still register without it).
 - Mutations (create/edit/merge/revert/comment/reply/review/dismiss-review/
   viewed/disable-auto-merge/close/reopen/rerun/cancel/workflow run/release
-  create/branch create/commit create, and every gist write) and both escape
-  hatches are approval-gated by default;
+  create/branch create/commit create, and every gist write), both escape
+  hatches, and gist list and view (secret gists) are approval-gated by default;
   the read-only surface is allowed (see iii-permissions.yaml).
 - Curated functions error on a non-zero gh exit (the message carries gh's
   stderr); `github::exec` returns exit_code/stderr/timed_out as data instead.

@@ -183,8 +183,9 @@ Worth knowing:
   while it fits its byte budget. A `view` event never carries a file's
   content.
 
-The reads (`list`, `view`, `revisions`, `comments`) are allowed without
-approval; the rest are mutations and need it.
+`revisions` and `comments` are allowed without approval. The writes need it,
+and so do `list` and `view`: `list` returns the links of secret gists, which
+open without a login, and `view` their contents.
 
 ## Observable functions
 
