@@ -47,13 +47,20 @@ impl ChatRoute {
         current.tts_revision
     }
 
-    pub(super) fn pinned(&self, revision: u64, expected: &str) -> Result<String, String> {
+    fn last_provider(&self, revision: u64) -> Option<String> {
         let reports = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((version, Some(provider))) = &reports.last
-            && *version == revision
+        let (version, provider) = reports.last.as_ref()?;
+        if *version != revision {
+            return None;
+        }
+        provider.clone()
+    }
+
+    pub(super) fn pinned(&self, revision: u64, expected: &str) -> Result<String, String> {
+        if let Some(provider) = self.last_provider(revision)
             && provider == expected
         {
-            return Ok(provider.clone());
+            return Ok(provider);
         }
         Err("The router choice changed. Check the voice and turn Voice chat on again.".into())
     }
@@ -77,43 +84,56 @@ fn needs_default(cfg: &WorkerConfig) -> bool {
             .is_some_and(|lang| lang.speak.is_some())
 }
 
-/// Report an explicit provider, or match llm-router's resolve_speech_target for implicit routes.
-/// Catalog order is arbitrary. An empty model stays empty on the wire.
-pub(super) async fn resolve(
-    iii: &IIIClient,
-    cfg: &WorkerConfig,
-    models: &[RouterSpeechModel],
-) -> Option<String> {
-    if !needs_default(cfg) {
-        return None;
-    }
-    let model = cfg.tts.router.model.trim();
-    if let Some(provider) = speech_provider(model) {
-        return Some(provider.to_owned());
-    }
-    if model.contains("::") || models.is_empty() {
-        return None;
-    }
-    let provider = if model.is_empty() {
-        let registered = crate::router::providers(iii).await?;
-        models
-            .iter()
-            .map(|m| m.provider.as_str())
-            .filter(|id| registered.iter().any(|p| p.id == *id))
-            .min()?
-    } else {
-        let mut owners = models
-            .iter()
-            .filter(|m| m.id == model)
-            .map(|m| m.provider.as_str());
-        let first = owners.next()?;
-        if owners.any(|owner| owner != first) {
+impl ChatRoute {
+    /// Report an explicit provider, or match llm-router's resolve_speech_target for implicit routes.
+    /// Catalog order is arbitrary. An empty model stays empty on the wire.
+    pub(super) async fn resolve(
+        &self,
+        iii: &IIIClient,
+        cfg: &WorkerConfig,
+        models: Option<&[RouterSpeechModel]>,
+    ) -> Option<String> {
+        if !needs_default(cfg) {
             return None;
         }
-        first
-    };
-    (!provider.is_empty() && provider == provider.trim() && !provider.contains("::"))
-        .then(|| provider.to_owned())
+        let model = cfg.tts.router.model.trim();
+        if let Some(provider) = speech_provider(model) {
+            return Some(provider.to_owned());
+        }
+        if model.contains("::") {
+            return None;
+        }
+        // A failed lookup says nothing about the route. A successful empty
+        // list, on the other hand, revokes the choice for every queued chunk.
+        let Some(models) = models else {
+            return self.last_provider(cfg.tts_revision);
+        };
+        if models.is_empty() {
+            return None;
+        }
+        let provider = if model.is_empty() {
+            let Some(registered) = crate::router::providers(iii).await else {
+                return self.last_provider(cfg.tts_revision);
+            };
+            models
+                .iter()
+                .map(|m| m.provider.as_str())
+                .filter(|id| registered.iter().any(|p| p.id == *id))
+                .min()?
+        } else {
+            let mut owners = models
+                .iter()
+                .filter(|m| m.id == model)
+                .map(|m| m.provider.as_str());
+            let first = owners.next()?;
+            if owners.any(|owner| owner != first) {
+                return None;
+            }
+            first
+        };
+        (!provider.is_empty() && provider == provider.trim() && !provider.contains("::"))
+            .then(|| provider.to_owned())
+    }
 }
 
 pub(super) fn problem(cfg: &WorkerConfig, provider: Option<&str>) -> Option<String> {

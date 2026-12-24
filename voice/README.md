@@ -739,9 +739,11 @@ speech:
   The chat row shows the router default provider before playback. Each
   chunk echoes `chat_router_provider` as `if_router_provider`. Voice checks it against
   the last reported choice for that route and sends the provider explicitly
-  without looking it up again. A report that changes or loses the choice
-  advances `tts_revision` and stops the old queue even if the provider
-  returns later. An older overlapping check cannot replace a newer report.
+  without looking it up again. If a model or provider lookup fails or times
+  out, Voice keeps the last provider for the same reading settings. A
+  successful lookup that changes or loses the choice advances `tts_revision`
+  and stops the old queue even if the provider returns later. An older
+  overlapping check cannot replace a newer report.
   If Voice cannot identify a provider, the button is
   disabled and `chat_problem` explains why. Choose `provider::model` to
   specify the destination. Each automatic preset needs a worker voice and

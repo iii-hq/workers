@@ -130,6 +130,16 @@ impl Pane {
         screen_text(parser.screen())
     }
 
+    /// Whether Claude Code reads its input now: it turns bracketed paste on
+    /// as it takes the terminal over. Before that, what is typed only echoes
+    /// and its Enter sends nothing, whatever the screen shows: a session that
+    /// is continued draws its last screen, prompt included, first.
+    pub fn reads_input(&self) -> bool {
+        self.parser
+            .lock()
+            .is_ok_and(|parser| parser.screen().bracketed_paste())
+    }
+
     pub fn write(&self, bytes: &[u8]) -> Result<()> {
         let mut writer = self
             .writer
