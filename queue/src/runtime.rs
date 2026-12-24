@@ -358,6 +358,9 @@ impl FunctionQueueRuntime {
             return Err(Error::Handler("messageReceiptId is required".to_string()));
         }
 
+        crate::functions::check_depth(&input.data)
+            .map_err(|err| Error::Handler(format!("{err:#}")))?;
+
         // Keep the config snapshot and transport stable through publication,
         // while still allowing unrelated enqueue calls to run concurrently.
         let _guard = self.apply_lock.read().await;
@@ -2703,5 +2706,39 @@ mod tests {
     #[tokio::test]
     async fn a_fifo_message_that_gives_up_keeps_why_each_try_failed() {
         give_up("fifo").await;
+    }
+
+    #[tokio::test]
+    async fn enqueue_holds_the_limit_of_nesting() {
+        let adapter = Arc::new(RecordingAdapter::default());
+        let mut config = QueueConfig::default();
+        config
+            .queue_configs
+            .insert("emails".to_string(), FunctionQueueConfig::default());
+        let runtime = FunctionQueueRuntime::new(
+            Arc::new(iii_sdk::IIIClient::new("ws://127.0.0.1:9")),
+            Arc::new(SwappableAdapter::new(adapter.clone(), "recording")),
+            Arc::new(TimingInvoker::default()),
+            Arc::new(tokio::sync::RwLock::new(Arc::new(config))),
+            Arc::new(tokio::sync::RwLock::new(())),
+        );
+        let send = |depth: usize| {
+            let data = (0..depth).fold(json!(1), |inner, _| json!([inner]));
+            runtime.enqueue(EnqueueInput {
+                queue: "emails".to_string(),
+                function_id: "mailer::send".to_string(),
+                data,
+                message_receipt_id: "receipt".to_string(),
+                traceparent: None,
+                baggage: None,
+                namespace: None,
+                _caller_worker_id: None,
+            })
+        };
+        send(crate::functions::MAX_DATA_DEPTH).await.unwrap();
+        let refused = send(crate::functions::MAX_DATA_DEPTH + 1).await;
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("at most 122"), "{refused}");
+        assert_eq!(adapter.published.lock().unwrap().len(), 1);
     }
 }
