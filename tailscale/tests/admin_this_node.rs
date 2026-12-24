@@ -9,9 +9,7 @@ use stand_in::{World, hook_token, world_with};
 use tailscale::functions::devices::{
     self, AuthorizeInput, DeviceInput, IpInput, KeyExpiryInput, RenameInput, RoutesInput, TagsInput,
 };
-use tailscale::functions::tailnet::{
-    self, DnsSetInput, SettingsSetInput, TailnetSettings, UserInput,
-};
+use tailscale::functions::tailnet::{self, DnsSetInput, SettingsSetInput, UserInput};
 use tailscale::guard::{NodeAction, NodeGuard};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
@@ -216,7 +214,7 @@ async fn answers(w: &World, user: &str, body: Value) {
 
 /// Suspending and deleting `user`.
 async fn cut_off(w: &World, user: &str) -> [Result<(), String>; 2] {
-    let input = || UserInput { user: user.into() };
+    let input = || -> UserInput { serde_json::from_value(json!({"user": user})).unwrap() };
     [
         tailnet::users_suspend(&w.api, input()).await.map(drop),
         tailnet::users_delete(&w.api, input()).await.map(drop),
@@ -304,12 +302,11 @@ async fn magicdns_and_https_stay_on() {
         }}))
         .unwrap()
     };
-    let https = |https_enabled: Option<bool>| SettingsSetInput {
-        settings: TailnetSettings {
-            https_enabled,
-            devices_approval_on: Some(true),
-            ..TailnetSettings::default()
-        },
+    let https = |https_enabled: Option<bool>| -> SettingsSetInput {
+        serde_json::from_value(json!({"settings": {
+            "https_enabled": https_enabled, "devices_approval_on": true,
+        }}))
+        .unwrap()
     };
     let w = guarded("tailnet-wide", owned(), vec![]).await;
     answers(&w, "u1", json!({})).await;

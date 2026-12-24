@@ -207,9 +207,14 @@ impl DnsConfig {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DnsSetInput {
     /// The whole new configuration.
     pub config: DnsConfig,
+    /// The engine adds this to every call; declared so that it is not refused as unknown.
+    #[serde(rename = "_caller_worker_id", default)]
+    #[schemars(skip)]
+    _caller_worker_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, JsonSchema)]
@@ -269,13 +274,18 @@ impl User {
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct UsersListInput {
     /// `member` (the default), `shared` (users of other tailnets a device is shared with) or `all`.
-    #[serde(default, rename = "type", alias = "kind")]
+    #[serde(default, rename = "type")]
     pub kind: Option<String>,
     /// Only users with this role.
     #[serde(default)]
     pub role: Option<String>,
+    /// The engine adds this to every call; declared so that it is not refused as unknown.
+    #[serde(rename = "_caller_worker_id", default)]
+    #[schemars(skip)]
+    _caller_worker_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -285,17 +295,27 @@ pub struct UsersListOutput {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct UserInput {
     /// User id from users::list.
     pub user: String,
+    /// The engine adds this to every call; declared so that it is not refused as unknown.
+    #[serde(rename = "_caller_worker_id", default)]
+    #[schemars(skip)]
+    _caller_worker_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RoleInput {
     /// User id from users::list.
     pub user: String,
     /// New role: `owner`, `admin`, `network-admin`, `it-admin`, `billing-admin`, `auditor` or `member`.
     pub role: String,
+    /// The engine adds this to every call; declared so that it is not refused as unknown.
+    #[serde(rename = "_caller_worker_id", default)]
+    #[schemars(skip)]
+    _caller_worker_id: Option<String>,
 }
 
 const ROLES: &[&str] = &[
@@ -409,9 +429,14 @@ impl TailnetSettings {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SettingsSetInput {
     /// The settings to change; a `null` one counts as left out.
     pub settings: TailnetSettings,
+    /// The engine adds this to every call; declared so that it is not refused as unknown.
+    #[serde(rename = "_caller_worker_id", default)]
+    #[schemars(skip)]
+    _caller_worker_id: Option<String>,
 }
 
 pub fn catalog() -> Vec<FunctionSpec> {
@@ -548,31 +573,35 @@ fn user_path(user: &str, rest: &str) -> Result<String, String> {
 }
 
 pub async fn users_get(api: &Api, input: UserInput) -> Result<User, String> {
-    let response = api.send(Request::get(user_path(&input.user, "")?)).await?;
+    read_user(api, &input.user).await
+}
+
+async fn read_user(api: &Api, user: &str) -> Result<User, String> {
+    let response = api.send(Request::get(user_path(user, "")?)).await?;
     User::from_api(&response.body)
 }
 
 async fn user_change(
     api: &Api,
-    user: String,
+    user: &str,
     action: &str,
     body: Value,
 ) -> Result<Change<User>, String> {
-    let write = Request::post(user_path(&user, action)?, body);
-    change(api, write, users_get(api, UserInput { user })).await
+    let write = Request::post(user_path(user, action)?, body);
+    change(api, write, read_user(api, user)).await
 }
 
 pub async fn users_approve(api: &Api, input: UserInput) -> Result<Change<User>, String> {
-    user_change(api, input.user, "/approve", json!({})).await
+    user_change(api, &input.user, "/approve", json!({})).await
 }
 
 pub async fn users_suspend(api: &Api, input: UserInput) -> Result<Change<User>, String> {
     this_node::allow_user(api, &input.user).await?;
-    user_change(api, input.user, "/suspend", json!({})).await
+    user_change(api, &input.user, "/suspend", json!({})).await
 }
 
 pub async fn users_restore(api: &Api, input: UserInput) -> Result<Change<User>, String> {
-    user_change(api, input.user, "/restore", json!({})).await
+    user_change(api, &input.user, "/restore", json!({})).await
 }
 
 pub async fn users_delete(api: &Api, input: UserInput) -> Result<UserDeleteOutput, String> {
@@ -593,7 +622,7 @@ pub async fn users_role_set(api: &Api, input: RoleInput) -> Result<Change<User>,
             ROLES.join(", ")
         ));
     }
-    user_change(api, input.user, "/role", json!({ "role": input.role })).await
+    user_change(api, &input.user, "/role", json!({ "role": input.role })).await
 }
 
 pub async fn settings_get(api: &Api, _: EmptyInput) -> Result<TailnetSettings, String> {
