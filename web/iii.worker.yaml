@@ -6,8 +6,10 @@ iii_engine_version: ">=0.26.0"
 manifest: Cargo.toml
 license: Apache-2.0
 bin: web
-tags: [http, client, fetch, rest, api]
-description: Outbound HTTP client on the iii bus (web::fetch).
+tags: [http, client, fetch, rest, api, watch]
+description: Outbound HTTP client on the iii bus (web::fetch), and watches that tell a chat when a website changed (web::page::*).
 
 dependencies:
   configuration: "latest"
+  # Keeps the watches of web::page::* over a restart. web::fetch works without it.
+  state: "latest"
