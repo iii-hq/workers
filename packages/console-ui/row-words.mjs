@@ -42,3 +42,26 @@ export function actionTitle(state, [base, running, done], thing) {
   const sentence = thing ? `${words} ${thing}` : words
   return sentence.charAt(0).toUpperCase() + sentence.slice(1)
 }
+
+/** What failed among a batch's entries inside a call that succeeded. */
+export function failedEntries(results) {
+  const entries = Array.isArray(results) ? results.map(record) : []
+  const failed = entries.filter((entry) => entry?.success === false)
+  if (failed.length === 0) return undefined
+  if (entries.length > 1) {
+    return { all: failed.length === entries.length, line: `${failed.length} of ${entries.length} failed` }
+  }
+  const { error } = failed[0]
+  const line = typeof error === 'string' ? error : record(error)?.message
+  return { all: true, ...(typeof line === 'string' && line.trim() ? { line } : {}) }
+}
+
+/** The files a sentence names: one with its link, several by their count. */
+export function namedFiles(paths) {
+  const named = paths.filter((path) => typeof path === 'string' && path.trim() !== '')
+  if (named.length === 0) return undefined
+  if (named.length > 1) return { thing: `${named.length} files` }
+  const [file] = named
+  const text = file.split(/[\\/]/).filter(Boolean).at(-1) ?? file
+  return { thing: text, link: { text, to: { file } } }
+}

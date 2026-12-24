@@ -12,6 +12,10 @@
 - **A call the turn left without a result no longer wears a green tick.** It says "No result: the
   turn ended first". One that ended while the chat was closed or offline is known to be over and
   loads its result when opened. A refusal by a rule or the chat's policy reads as declined.
+- **The console's own calls read as sentences.** `coder::*`, `web::fetch`, `engine::*`, `state::*`,
+  `router::models::list`, `harness::spawn` and `submit_result` say "Read a.ts", "Fetched
+  example.com/docs" or "Declined to edit 2 files", and the file, address or sub-agent opens with a
+  click. A batch that failed inside a call that succeeded shows as failed.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before

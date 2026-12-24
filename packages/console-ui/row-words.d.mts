@@ -33,3 +33,21 @@ export declare function callState(message: {
  * unread or unanswered call only names the action: `Read a.ts`.
  */
 export declare function actionTitle(state: CallState, forms: ActionForms, thing?: string): string
+
+/**
+ * What failed among the entries of a batch (`{ success: false, error }`)
+ * inside a call that itself succeeded. `all`: nothing worked. `line`: the
+ * reason, or `1 of 3 failed`. Undefined when nothing failed.
+ */
+export declare function failedEntries(results: unknown): { all: boolean; line?: string } | undefined
+
+/**
+ * The files a sentence names: one by its name, with the link that opens it,
+ * several by their count (`3 files`). Undefined without a path to name.
+ */
+export declare function namedFiles(paths: readonly unknown[]):
+  | {
+      thing: string
+      link?: { text: string; to: { file: string; line?: number } }
+    }
+  | undefined

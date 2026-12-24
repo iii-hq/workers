@@ -4,6 +4,9 @@
 
 ### Added
 
+- **A shell call's row says what ran.** "Ran make site", "Declined to run date", "Read a.ts" with the
+  file to click, and a command that exited nonzero, was killed or timed out shows as failed with its
+  exit code and first line of output, where it had a green tick.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When
