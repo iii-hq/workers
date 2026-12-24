@@ -2394,9 +2394,15 @@ harness can pick, grouped, in the shape of llm-router's catalogue:
   "models": [{ "id": "claude-opus-5-5", "provider": "anthropic",
                "display_name": "Claude Opus 5.5", "context_window": 1000000,
                "supports_thinking": true, "reasoning_efforts": [{ "effort": "high" }],
-               "supports_vision": true, "…": "…" }]
+               "supports_vision": true, "…": "…" }],
+  "model_options": true
 }
 ```
+
+`model_options: true` says that this harness takes `options.model_options` on
+`harness::send`. An older one lists a model's `option_descriptors` too, since it
+passes rows through, but drops the picks: without the field a client uses
+`thinking_level` and `provider_options`.
 
 For `iii` they are llm-router's `router::provider::list` and
 `router::models::list` (chat models), rows passed through in the router's
