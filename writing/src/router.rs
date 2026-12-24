@@ -8,6 +8,7 @@ use serde_json::Value;
 pub const MODELS_ID: &str = "router::models::list";
 pub const PROVIDERS_ID: &str = "router::provider::list";
 pub const COMPLETE_ID: &str = "router::complete";
+pub const ABORT_ID: &str = "router::abort";
 
 pub trait Router: Send + Sync {
     fn call(

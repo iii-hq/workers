@@ -5,9 +5,9 @@ use serde_json::Value;
 
 /// Small models in the order they are tried. The order is T3 Code's
 /// (`TEXT_GENERATION_FALLBACK_DRIVERS`, see NOTICE), as far as the router has
-/// a provider for it. It is a preference: only a model in the router's own
-/// catalog is ever asked.
-const FALLBACK_MODELS: [&str; 7] = [
+/// a provider for it, and then whatever the person has. It is a preference:
+/// only a model in the router's own catalog is ever asked.
+const FALLBACK_MODELS: [&str; 8] = [
     "openai-codex::gpt-6-luna",
     "gpt-6-luna",
     "claude-code::claude-haiku-5-5",
@@ -15,12 +15,14 @@ const FALLBACK_MODELS: [&str; 7] = [
     "composer-2.5",
     "big-pickle",
     "antigravity::default",
+    "default",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct WritingConfig {
-    /// The model that writes, as `provider::model`. Empty picks the first
+    /// The model that writes, as `provider::model`; without the provider it is
+    /// read like an entry of `fallback_models`. Empty picks the first
     /// model of `fallback_models` you have. When this model can't answer, the
     /// fallback order takes over.
     pub model: Option<String>,
@@ -28,8 +30,9 @@ pub struct WritingConfig {
     pub thinking: Thinking,
     /// Which models to try, best first. `gpt-6-luna` is that model from any
     /// provider, `openai-codex::gpt-6-luna` from this one only, and
-    /// `antigravity::default` is a provider's default model. Models you don't
-    /// have are skipped. After the list comes every provider's default model.
+    /// `antigravity::default` is a provider's default model, `default` that of
+    /// every provider. Models you don't have are skipped, and nobody outside
+    /// the list is asked: empty means that only `model` ever gets a text.
     pub fallback_models: Vec<String>,
     /// Your own rules for titles, such as "Always in English" or "Start with
     /// the customer's name". They win over the built-in rules.

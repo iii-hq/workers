@@ -47,11 +47,12 @@ While the worker is stopped, the engine answers `function_not_found`. Treat it l
 
 1. `model`, when you chose one.
 2. The models of `fallback_models`, in order, as far as the router lists them for a provider that is running and has its key or a sign-in of its own. For a model several providers have, one with its own sign-in (a subscription) goes before one paid by an API key.
-3. The default model of every such provider.
 
-At most six models are asked for one title, each for at most 40 seconds per answer. The next one is asked when a model fails or runs out of output tokens. A model that answers without a title is asked once more, and then the call ends with `writing/bad_answer`.
+Nobody else is asked. The standard order ends with `default`, the default model of every such provider; leave it out, and only what you list gets a text. With an empty `fallback_models` only `model` does, for example to keep every text on a local model.
 
-The default order is GPT-6 Luna, Claude Haiku 5.5, Composer 2.5, Big Pickle, then Antigravity's default model. It is a list of preferences: a model the router doesn't have is skipped.
+At most six models are asked for one title, each for at most 40 seconds per answer; a slower one is ended with `router::abort`, so that it doesn't go on costing. The next one is asked when a model fails or runs out of output tokens. A model that answers without a title is asked once more, and then the call ends with `writing/bad_answer`.
+
+The default order is GPT-6 Luna, Claude Haiku 5.5, Composer 2.5, Big Pickle, Antigravity's default model, then every provider's default model. It is a list of preferences: a model the router doesn't have is skipped.
 
 ## Configuration
 
@@ -59,14 +60,14 @@ The settings are the worker's entry in the `configuration` worker. The ADE has n
 
 | Field | Default | Meaning |
 |---|---|---|
-| `model` | `null` | The model that writes, as `provider::model`. Empty follows the fallback order |
+| `model` | `null` | The model that writes, as `provider::model`, or any other entry `fallback_models` can have. Empty follows the fallback order |
 | `thinking` | `low` | `default` (the model's own), `minimal`, `low`, `medium`, `high` or `xhigh` |
-| `fallback_models` | see above | `gpt-6-luna` is that model from any provider, `openai-codex::gpt-6-luna` from this one only, `antigravity::default` a provider's default model |
+| `fallback_models` | see above | `gpt-6-luna` is that model from any provider, `openai-codex::gpt-6-luna` from this one only, `antigravity::default` a provider's default model, `default` that of every provider. `[]` turns the fallback off |
 | `title_instructions` | empty | Your own rules for titles, such as "Always in English". They win over the built-in ones |
 
 ## Privacy
 
-The text goes to the provider of each model that is asked, through `llm-router`. This worker keeps it out of its own logs, errors and traces. It can't do that for the others: the worker that calls it, `llm-router` and the provider's worker record their calls in traces with the text, unless they run with `III_DISABLE_TRACE_PAYLOADS=1`.
+The text goes to the provider of each model that is asked, through `llm-router`, and to no provider outside `model` and `fallback_models`. This worker keeps it out of its own logs, errors and traces. It can't do that for the others: the worker that calls it, `llm-router` and the provider's worker record their calls in traces with the text, unless they run with `III_DISABLE_TRACE_PAYLOADS=1`.
 
 ## License
 
