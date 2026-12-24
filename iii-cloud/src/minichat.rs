@@ -127,19 +127,55 @@ pub(crate) const FIX: &[&str] = &[
     "faça a correção",
 ];
 
+/// The words a message begins with when it says to put a fix live. Some begin other requests too: see
+/// [`asks_to_go_live`].
+pub(crate) const LIVE: &[&str] = &[
+    "deploy",
+    "please deploy",
+    "publish",
+    "ship",
+    "release",
+    "go live",
+    "put the",
+    "put it",
+    "put both",
+    "publique",
+    "publica",
+    "coloque",
+    "coloca",
+    "ponha",
+    "põe",
+    "bote",
+    "bota",
+    "suba",
+    "sobe",
+    "implante",
+    "implanta",
+    "faça o deploy",
+    "faz o deploy",
+    "pode publicar",
+    "pode colocar",
+    "pode pôr",
+    "pode subir",
+    "pode implantar",
+    "pode fazer o deploy",
+];
+
+/// Whether a text begins with one of the words, whole.
+fn begins_with(text: &str, words: &[&str]) -> bool {
+    words.iter().any(|w| {
+        text.strip_prefix(w)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(|c: char| !c.is_alphanumeric()))
+    })
+}
+
 /// Only an explicit instruction starts a fix. A plain continuation keeps the current mode.
 /// Everything else is a question, including an ambiguous follow-up to an earlier fix.
 pub fn intent_of(text: &str, current: Intent) -> Intent {
     let t = text.trim().to_lowercase();
     let first = t.lines().next().unwrap_or_default().trim();
     let whole = t.trim_end_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace());
-    let starts = |words: &[&str]| {
-        words.iter().any(|w| {
-            first.strip_prefix(w).is_some_and(|rest| {
-                rest.is_empty() || rest.starts_with(|c: char| !c.is_alphanumeric())
-            })
-        })
-    };
+    let starts = |words: &[&str]| begins_with(first, words);
     const LOOK: &[&str] = &[
         "investigate",
         "look into",
@@ -194,6 +230,19 @@ pub(crate) fn asks_to_fix(text: &str) -> bool {
     let fix = |words: &str| intent_of(words, Intent::Ask) == Intent::Fix;
     let sentences = || text.split_inclusive(['.', '!', ';', '\n']);
     fix(text) || (!text.contains('?') && sentences().any(|s| !numbers(s).is_empty() && fix(s)))
+}
+
+/// Whether a sentence asks to put a fix live, or something: "Put a button on the page" does not.
+pub(crate) fn asks_to_go_live(text: &str) -> bool {
+    const LIVE_OR_A_FIX: &[&str] = &[
+        "deploy", "publi", "ship", "release", "implant", "live", "no ar", "ao ar", "pro ar",
+        "produ", "fix", "consert", "corre",
+    ];
+    let asks = |sentence: &str| {
+        let sentence = sentence.trim().to_lowercase();
+        begins_with(&sentence, LIVE) && LIVE_OR_A_FIX.iter().any(|w| sentence.contains(w))
+    };
+    text.split_inclusive(['.', '!', '?', ';', '\n']).any(asks)
 }
 
 fn choices_of(q: &Value) -> Vec<FeedChoice> {
@@ -536,5 +585,37 @@ mod tests {
         ] {
             assert!(numbers(none).is_empty(), "{none}");
         }
+    }
+
+    #[test]
+    fn the_words_that_ask_to_put_a_fix_live_are_told_from_the_ones_that_ask_for_it() {
+        for text in [
+            "Deploy the fix",
+            "deploy the fix da pipeline-dados",
+            "Please deploy fix #10.",
+            "Put it live now",
+            "It works here. Deploy the fix!",
+            "Coloque no ar o conserto pronto da loja-api.",
+            "Publique o conserto",
+            "Pode colocar no ar",
+            "P\u{f5}e o conserto no ar, por favor",
+        ] {
+            assert!(asks_to_go_live(text) && !asks_to_fix(text), "{text}");
+        }
+        for text in [
+            "Don't deploy the fix",
+            "What does the fix deploy?",
+            "Put the button on the page",
+            "Coloque um bot\u{e3}o na p\u{e1}gina",
+            "Deployment #9 broke",
+            "Fix deploy #9",
+            "",
+        ] {
+            assert!(!asks_to_go_live(text), "{text}");
+        }
+        // Both at once: the fix begins, and going live is still theirs to say.
+        assert!(asks_to_fix(
+            "Conserte o deploy #9 e ponha no ar quando ficar pronto."
+        ));
     }
 }

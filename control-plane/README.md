@@ -29,7 +29,7 @@ All `control-plane::…`, with schemas generated from the Rust types (`src/types
 | Control | `commands::preview`, `::execute`, `::get`, `::list` |
 | Resources | `resources::summary`, `::usage`, `::reservations`, `::request`, `::release` |
 | Attention | `attention::list`, `::get`, `::respond` |
-| State | `providers::list`, `::snapshot`, `policies::get`, `status`, `configuration-id`, `ui-content` |
+| State | `providers::list`, `::snapshot`, `policies::get`, `authority::of` (whether a conversation is the person's), `status`, `configuration-id`, `ui-content` |
 | Messages | `messages::received` (only a channel's worker), `::thread`, `::send` (the person's answer; the activity's `message`) |
 | Company view | `summary::get`, `summary::seen`, `work::start`, `::started`, `::opened`, `activities::result`, `chat::open`, `chat::get`, `activities::origin`, `channels::list`, `::set`, `::test`, `::connect`, `::unpair`, `::accept`, `::refuse`, `::change`, `::destination`, `::pair`, `::reply`, `federation::others` |
 | Federation | `federation::get`, `::set`, `::view`, `::history`, `::budgets`, `::chat_keys`, `remote::execute`, `remote::order` |
@@ -226,7 +226,8 @@ activity rows (`cpu_percent`, `rss_bytes`, the ports it listens on), in the seri
 ## Attention (phase 5)
 
 `attention::list` is the one queue. Each item says in `waits` whether it waits for the person: an approval, a
-question, an `action_required` and a message of a project do. An orphan, a failure and a warning do
+question, an `action_required` and a message of a project do. One of a project has its name (`project`), as the
+screens show it, and a fix that is ready says which one it is (`name`: "Fix #10 · production"). An orphan, a failure and a warning do
 not: they are stuck, something to solve. Nor does a `conflict`, which only tells, and is in no count, not even the activity's `attention_count`. `open_count` counts the open items that wait, the number
 `waiting_on_you` of `summary::get` and of the shared view, and the rule is only in `attention::waits`: a screen
 reads the field and never decides by `kind`. An approval has a `call`: `words` (what it does, and to what, in

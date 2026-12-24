@@ -113,7 +113,8 @@ implementation):
    `allow` → allow · `deny` → deny · `needs_approval` → **hold**; a
    reply without a valid `decision` → **hold**; a failed or timed-out call →
    **deny** (`gate_unavailable`). With no `policy` configured → **hold**,
-   unless the call only reads, or a fix the person began covers it (both below)
+   unless the call only reads, a fix the person began covers it, or it puts a
+   ready fix live (all below)
 
 **What only reads does not ask**, with no rule and no `policy` that decides
 it, in every mode, for a call in the conversation's own namespace.
@@ -132,6 +133,13 @@ In any conversation:
   names a file that is closed by the list below;
 - `fp`'s transforms (`fp::get`, `fp::pick`, `fp::when`, …), which only work
   out a value.
+
+In a conversation the person opened (the Console's chat, the app, a terminal
+or iii cloud), what waits for them on this machine
+(`control-plane::attention::list` and `get`): the agent there reads what they
+read. The gate asks `control-plane::authority::of` whether they opened it, and
+only a clear `opened_by_person: true` lets the read go on: a sub-agent, a side
+chat, a fix, a channel, a ticket and a schedule ask, as they always did.
 
 In a conversation of a project, the files of its folder, since the person
 sent the agent to work there: `coder::read-file`, `shell::fs::read`, the
@@ -184,6 +192,11 @@ any other. A step of an `fp::batch` or `fp::pipe` is not asked about, so the
 whole asks. `never`, `always_ask`, a rule, the `policy` and what the person
 chose for the conversation come first; to be asked about each of these calls
 again, list its function in `always_ask`.
+
+**"Deploy the fix" asks nothing here.** `control-plane::attention::respond`
+with `action_id: "deploy"` for a ready fix goes on: the control plane takes it
+only from the person, or from the agent of a conversation they opened when they
+ask for it there in their own words, and refuses every other caller.
 
 **A sending that would do nothing asks nobody.** The same worker may answer
 `unreadable` with a reason, when the arguments of `iii-cloud::handoff::push`

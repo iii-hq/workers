@@ -238,7 +238,7 @@ fn asked_in_a_turn_of(session: &str) -> bool {
 async fn is_the_persons(ctx: &Ctx, session: &str) -> Result<bool, Error> {
     let (chat, handed) = tokio::try_join!(
         ask(ctx, "session::get", json!({ "session_id": session })),
-        ask(ctx, "iii-cloud::handoffs", json!({})),
+        fixes_there_are(ctx),
     )?;
     let kept = &chat["meta"]["metadata"];
     let from = &kept["activity_context"];
@@ -260,16 +260,36 @@ async fn is_the_persons(ctx: &Ctx, session: &str) -> Result<bool, Error> {
 }
 
 async fn ask(ctx: &Ctx, function: &str, payload: Value) -> Result<Value, Error> {
+    let answer = call(ctx, function, payload).await;
+    answer.map_err(|error| {
+        tracing::warn!(%error, function, "could not tell whose conversation asks");
+        cannot_tell()
+    })
+}
+
+async fn call(ctx: &Ctx, function: &str, payload: Value) -> Result<Value, Error> {
     let request = CallRequest {
         function_id: function.into(),
         payload,
         action: None,
         timeout_ms: Some(10_000),
     };
-    ctx.iii.call(request).await.map_err(|error| {
-        tracing::warn!(%error, function, "could not tell whose conversation asks");
-        cannot_tell()
-    })
+    ctx.iii.call(request).await
+}
+
+/// The chats of fixes. Without the worker that makes them there are none, and nothing it could put live.
+async fn fixes_there_are(ctx: &Ctx) -> Result<Value, Error> {
+    const HANDOFFS: &str = "iii-cloud::handoffs";
+    match call(ctx, HANDOFFS, json!({})).await {
+        Err(Error::Remote { code, .. }) if code == "function_not_found" => {
+            Ok(json!({ "handoffs": [] }))
+        }
+        Ok(all) => Ok(all),
+        Err(error) => {
+            tracing::warn!(%error, function = HANDOFFS, "could not tell whose conversation asks");
+            Err(cannot_tell())
+        }
+    }
 }
 
 fn cannot_tell() -> Error {
@@ -305,19 +325,37 @@ pub struct OfResponse {
     /// `person` when the session is one of the person's conversations, which
     /// act as the person; `agent` otherwise, an unknown session included.
     pub acts_as: &'static str,
+    /// Whether the person opened this very conversation and talks to its agent
+    /// there: the Console's chat, the app, a terminal or iii cloud. No
+    /// sub-agent of it, side chat, fix, channel, ticket nor schedule. `false`
+    /// when it can't be told now.
+    pub opened_by_person: bool,
+}
+
+/// How long whoever asks waits to hear whether the person opened a conversation.
+const OPENED_MS: std::time::Duration = std::time::Duration::from_millis(1_200);
+
+/// What another worker asks of a call of a harness session's: the cron, for an
+/// agent's schedule, whether it acts as the person; the approval gate, for a
+/// read of this machine's work, whether the person opened that conversation.
+pub async fn of(ctx: &Ctx, request: &OfRequest) -> OfResponse {
+    let opened = is_the_persons(ctx, &request.session_id);
+    let opened = tokio::time::timeout(OPENED_MS, opened).await;
+    OfResponse {
+        acts_as: acts_as(&ctx.store, &request.session_id),
+        opened_by_person: matches!(opened, Ok(Ok(true))),
+    }
 }
 
 /// Whether a harness session acts as the person, as [`current_in`] decides
-/// for the calls it makes here. Another worker asks it for a call of that
-/// session's (the cron, for an agent's schedule).
-pub fn of(store: &Store, request: &OfRequest) -> OfResponse {
-    let mut authority = build(Some(request.session_id.clone()), None, Via::default());
-    let acts_as = if is_conversation(store, &mut authority) {
+/// for the calls it makes here.
+fn acts_as(store: &Store, session: &str) -> &'static str {
+    let mut authority = build(Some(session.to_owned()), None, Via::default());
+    if is_conversation(store, &mut authority) {
         "person"
     } else {
         "agent"
-    };
-    OfResponse { acts_as }
+    }
 }
 
 /// Whether the agent's session is one of the person's conversations.
@@ -518,15 +556,7 @@ mod tests {
                 )
             })
             .unwrap();
-        let acts_as = |session: &str| {
-            of(
-                &store,
-                &OfRequest {
-                    session_id: session.into(),
-                },
-            )
-            .acts_as
-        };
+        let acts_as = |session: &str| super::acts_as(&store, session);
         for person in ["s-chat", "s-term", "s-child", "s-cloud"] {
             assert_eq!(acts_as(person), "person", "{person}");
         }

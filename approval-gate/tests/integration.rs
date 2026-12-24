@@ -1062,6 +1062,98 @@ async fn a_sending_that_cannot_be_read_goes_back_to_the_agent_and_asks_nobody() 
     .await;
 }
 
+/// "Deploy the fix", typed in the person's chat, asked for their OK on a machine with no rules. Who may is for the
+/// control plane to say, and what waits for them is theirs to read in a conversation they opened alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_waits_for_the_person_is_read_and_put_live_in_their_own_chat_without_asking() {
+    with_stack(BootOpts::needs_approval(), |stack| async move {
+        let asks_whose = Arc::new(AtomicUsize::new(0));
+        let count = asks_whose.clone();
+        stack.iii.register_function(
+            "control-plane::authority::of",
+            RegisterFunction::new_async(move |asked: Value| {
+                count.fetch_add(1, Ordering::Relaxed);
+                // A sub-agent of theirs acts as the person too, and did not open the conversation.
+                let opened = asked["session_id"] == "s_theirs";
+                async move {
+                    Ok::<_, Error>(json!({ "acts_as": "person", "opened_by_person": opened }))
+                }
+            }),
+        );
+        settle().await;
+        let reads = [
+            "control-plane::attention::list",
+            "control-plane::attention::get",
+        ];
+        for function_id in reads {
+            assert!(
+                passes(&stack, "s_theirs", function_id, json!({})).await,
+                "{function_id}"
+            );
+            assert!(
+                !passes(&stack, "s_child", function_id, json!({})).await,
+                "{function_id}"
+            );
+        }
+        // Asked once for the calls of one step.
+        let before = asks_whose.load(Ordering::Relaxed);
+        let list = json!({ "function": reads[0] });
+        let both = json!({ "calls": [list.clone(), list] });
+        assert!(passes(&stack, "s_theirs", "fp::batch", both).await);
+        assert_eq!(asks_whose.load(Ordering::Relaxed), before + 1);
+
+        const RESPOND: &str = "control-plane::attention::respond";
+        let press = |item: &str, action: &str| json!({ "item_id": item, "action_id": action });
+        for session in ["s_theirs", "s_child"] {
+            assert!(
+                passes(
+                    &stack,
+                    session,
+                    RESPOND,
+                    press("control-plane:fix:1", "deploy")
+                )
+                .await,
+                "{session}: the control plane says no to whoever may not"
+            );
+            for (item, action) in [
+                ("control-plane:fix:1", "dismiss"),
+                ("control-plane:fix:1", "check_again"),
+                ("approval-gate:s1:c1", "approve"),
+                ("kanban:1", "deploy"),
+            ] {
+                assert!(
+                    !passes(&stack, session, RESPOND, press(item, action)).await,
+                    "{session} {item} {action}"
+                );
+            }
+        }
+        // The deployment's own word wins.
+        configure(&stack, |cfg| cfg.always_ask = vec![RESPOND.into()]).await;
+        assert!(
+            !passes(
+                &stack,
+                "s_theirs",
+                RESPOND,
+                press("control-plane:fix:1", "deploy")
+            )
+            .await
+        );
+        configure(&stack, |cfg| {
+            cfg.always_ask = vec![];
+            cfg.rules = vec![json!("!control-plane::attention::*")];
+        })
+        .await;
+        for (function_id, args) in [
+            (RESPOND, press("control-plane:fix:1", "deploy")),
+            (reads[0], json!({})),
+        ] {
+            let answer = asked(&stack, "s_theirs", function_id, args).await;
+            assert_eq!(answer["decision"], "deny", "{function_id}");
+        }
+    })
+    .await;
+}
+
 /// The person reads a sending in the words of the worker that makes it: which fix it is, what changes,
 /// where it goes. A worker that does not say it, or says only how to call it, leaves the call's own.
 #[tokio::test(flavor = "multi_thread")]

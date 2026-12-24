@@ -4963,6 +4963,31 @@ async fn the_person_and_the_agent_of_their_conversation_put_a_fix_live_and_nobod
         let said = reason(asks(harness.clone(), session, "deploy", person()).await);
         assert_eq!(said, "forbidden", "{session}");
     }
+    // What the approval gate asks before it lets one of them read what waits for the person.
+    let opened = async |session: &str| {
+        let asked = json!({ "session_id": session });
+        let says = call(&harness, "control-plane::authority::of", asked).await;
+        says.unwrap()["opened_by_person"].clone()
+    };
+    for (session, _) in &theirs {
+        assert_eq!(opened(session).await, true, "{session}");
+    }
+    for (session, _) in &others {
+        assert_eq!(opened(session).await, false, "{session}");
+    }
+    assert_eq!(opened("nobody-has-it").await, false);
+    // The fix is found by the name of its project that the screens show, and it says which one it is.
+    let list = call(&harness, "control-plane::attention::list", json!({}))
+        .await
+        .unwrap();
+    let all = list["items"].as_array().unwrap();
+    let there = all.iter().find(|i| i["id"] == item["id"]).unwrap();
+    assert_eq!(there["project"], "My-App", "{there}");
+    let one = json!({ "item_id": item["id"] });
+    let one = call(&harness, "control-plane::attention::get", one)
+        .await
+        .unwrap();
+    assert_eq!(one["project"], there["project"]);
     // Not through what calls for somebody else, whatever mark it writes, nor by the baggage alone.
     for name in ["fp", "sandbox-code-runner-2", "mail"] {
         let by = connect(url, name).await;

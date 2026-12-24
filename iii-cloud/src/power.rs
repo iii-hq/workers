@@ -396,10 +396,11 @@ pub async fn persons_call(ctx: &Ctx, id: &str, caller: &Caller) -> Res<()> {
     }
     let hidden = match caller {
         Caller::Agent(_) => {
-            return Err(CloudError::new(
-                "PERSON_ONLY",
-                format!("Only the person calls {id}: ask them to do it on the screen."),
-            ));
+            let why = match id {
+                DEPLOY => format!("Only the person calls {id}. {THE_FIX_THEY_ASK_FOR}"),
+                _ => format!("Only the person calls {id}: ask them to do it on the screen."),
+            };
+            return Err(CloudError::new("PERSON_ONLY", why));
         }
         _ if is_hook(id) => return Ok(()),
         Caller::Relay(name) => name.clone(),
@@ -431,6 +432,10 @@ pub async fn persons_call(ctx: &Ctx, id: &str, caller: &Caller) -> Res<()> {
     };
     Err(CloudError::new("PERSON_ONLY", why))
 }
+
+const DEPLOY: &str = "iii-cloud::deploy";
+/// The control plane presses "Deploy the fix" for the agent of the person's conversation, and refuses any other.
+const THE_FIX_THEY_ASK_FOR: &str = "In a conversation they opened, when they ask in their own words to put a ready fix live, press its button for them: control-plane::attention::respond with the item_id that control-plane::attention::list has for it and action_id \"deploy\". Anything else they deploy on the screen.";
 
 /// The person reads it in the runs of a schedule of theirs.
 const SCHEDULED: &str = "A schedule can't show who made it, so it can't change anything in iii cloud. Do this on the screen.";

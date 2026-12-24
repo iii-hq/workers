@@ -4748,6 +4748,142 @@ async fn words_in_any_chat_begin_the_fix_of_the_deployment_they_name() {
     }
 }
 
+/// A ready fix, as the control plane says that it waits.
+fn waits(id: &str, name: &str, project: &str, environment: &str, action: &str) -> Value {
+    let of = json!({ "environment": environment, "name": name }).to_string();
+    json!({
+        "id": format!("control-plane:fix:{id}"), "kind": "action_required", "state": "open",
+        "title": "Fix ready \u{b7} 1 file", "name": name, "project": project,
+        "subject": { "type": "fix", "value": of },
+        "actions": [{ "id": action, "label": "x" }, { "id": "dismiss", "label": "Dismiss" }],
+    })
+}
+
+/// "Deploy the fix", in the words the person has: the agent of their chat said that nobody may, or that it found
+/// no project of that name, with the fix ready on the screen.
+#[tokio::test]
+async fn words_in_any_chat_that_ask_to_put_a_fix_live_say_which_one_is_ready() {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    w.links().await;
+    let open = Arc::new(Mutex::new(json!([])));
+    let reader = Arc::new(Mutex::new(None));
+    let (all, by) = (open.clone(), reader.clone());
+    w.h.fake.on("control-plane::attention::list", move |asked| {
+        assert_eq!(asked["state"], "open");
+        *by.lock().unwrap() = iii_activity::ExecutionContext::current().session_id;
+        Ok(json!({ "items": *all.lock().unwrap() }))
+    });
+    let mine = opened_by(Some("chat"), None);
+    w.h.fake.on("session::get", move |_| Ok(mine.clone()));
+    let has = |items: &[Value]| *open.lock().unwrap() = json!(items);
+    let press = |id: &str| {
+        format!(
+            r#"control-plane::attention::respond {{"action_id":"deploy","item_id":"control-plane:fix:{id}"}}"#
+        )
+    };
+    let ten = || {
+        waits(
+            "a",
+            "Fix #10 \u{b7} production",
+            "pipeline-dados",
+            "e-x",
+            "deploy",
+        )
+    };
+    let four = || waits("b", "Fix #4 \u{b7} staging", "loja", PROD, "deploy");
+    let note = json!({ "id": "note:1", "kind": "question", "title": "Which?" });
+
+    // One is ready: it is that one, however they say it, and nothing is asked.
+    has(&[note.clone(), ten()]);
+    for text in [
+        "Deploy the fix",
+        "Deploy the fix da pipeline-dados",
+        "Coloque no ar o conserto pronto da pipeline-dados.",
+        "<iii-context scope=\"machine\">\nx\n</iii-context>\n\nPublique o conserto #10",
+    ] {
+        let told = w.writes_elsewhere(text).await;
+        for says in [
+            "One fix is ready to go live: \u{201c}Fix #10 \u{b7} production\u{201d} of pipeline-dados.",
+            &*press("a"),
+            "ask them nothing first",
+        ] {
+            assert!(told.contains(says), "{text}: {told}");
+        }
+        assert_eq!(*reader.lock().unwrap(), None, "the person reads it all");
+    }
+
+    // Two: the words say which, by the number, or by either name of the project; or they are asked.
+    has(&[ten(), four()]);
+    for (text, id, other) in [
+        ("Deploy fix #4", "b", "a"),
+        ("Deploy the fix of pipeline-dados", "a", "b"),
+        ("Coloque no ar o conserto da loja", "b", "a"),
+        // iii cloud calls it Shop.
+        ("Deploy the fix of Shop", "b", "a"),
+        ("Deploy the fix that is in staging", "b", "a"),
+    ] {
+        let told = w.writes_elsewhere(text).await;
+        assert!(told.contains(&press(id)), "{text}: {told}");
+        assert!(!told.contains(&press(other)), "{text}: {told}");
+    }
+    let told = w.writes_elsewhere("Deploy the fix").await;
+    for says in [
+        "2 fixes are ready to go live",
+        "\u{201c}Fix #4 \u{b7} staging\u{201d} of loja (Shop in iii cloud)",
+        "ask them which one",
+        &*press("a"),
+        &*press("b"),
+    ] {
+        assert!(told.contains(says), "{told}");
+    }
+
+    // None is, or not the one they name: nothing goes live, and what there is is said.
+    has(&[waits(
+        "c",
+        "Fix #6 \u{b7} production",
+        "loja",
+        PROD,
+        "review",
+    )]);
+    let told = w.writes_elsewhere("Deploy the fix").await;
+    assert!(told.contains("nothing went live"), "{told}");
+    assert!(
+        told.contains("for something else first: \u{201c}Fix #6"),
+        "{told}"
+    );
+    assert!(!told.contains("attention::respond"), "{told}");
+    has(&[ten()]);
+    let told = w.writes_elsewhere("Deploy fix #9 of Shop").await;
+    assert!(told.contains("Ready: \u{201c}Fix #10"), "{told}");
+    assert!(!told.contains("attention::respond"), "{told}");
+    has(&[]);
+    let told = w.writes_elsewhere("Deploy the fix").await;
+    assert!(told.contains("No fix is ready or being made."), "{told}");
+    // Words that are not about a fix are the agent's, as they are.
+    assert_eq!(w.writes_elsewhere("Deploy my app to staging").await, "");
+
+    // iii cloud's conversation hears of what is shared with it alone: the control plane reads it as that one.
+    let theirs = opened_by(Some("cloud"), Some("m1"));
+    w.h.fake.on("session::get", move |_| Ok(theirs.clone()));
+    has(&[ten()]);
+    let told = w.writes_elsewhere("Deploy the fix").await;
+    assert!(told.contains(&press("a")), "{told}");
+    assert_eq!(reader.lock().unwrap().as_deref(), Some("talk"));
+
+    // Nobody else's conversation is told how, nor one the control plane does not answer.
+    let slack = opened_by(Some("slack"), Some("9f86d081884c7d65"));
+    w.h.fake.on("session::get", move |_| Ok(slack.clone()));
+    assert_eq!(w.writes_elsewhere("Deploy the fix").await, "");
+    let mine = opened_by(Some("terminal"), None);
+    w.h.fake.on("session::get", move |_| Ok(mine.clone()));
+    w.h.fake.on("control-plane::attention::list", |_| {
+        Err(iii_cloud::error::CloudError::invalid("away"))
+    });
+    assert_eq!(w.writes_elsewhere("Deploy the fix").await, "");
+    assert!(w.waiting().is_empty(), "nothing began");
+}
+
 /// D-203: what this machine has as going on may have failed since. iii cloud is read before anybody says no.
 #[tokio::test]
 async fn what_this_machine_does_not_know_as_failed_is_read_from_iii_cloud_first() {

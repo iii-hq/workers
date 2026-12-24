@@ -445,10 +445,16 @@ in iii cloud. The words have to say which one without doubt: the number, and the
 chat is about, or because this machine is linked to one alone. What this machine does not know as failed is read from iii
 cloud first. In doubt nothing begins, and the agent asks which one it is; it never goes for the code in the person's folder.
 The harness asks this worker (`iii-cloud::on-first-step`) only before the first step of a turn, and only in a conversation
-with a message that begins by asking for a fix, or with the note of what of the person's work it is about: no other
+with a message that begins by asking for a fix or to put one live, or with the note of what of the person's work it is about: no other
 conversation is read, or waits for this worker. A side chat is not one of them.
 
-**Only in a conversation the person opened**, both of the above: in the Console, the iii app, a terminal or iii cloud. In
+**"Deploy the fix"**, in any conversation of the person's that is no fix's, is the press of that button. The control plane
+is who takes it, from the agent of that conversation (`control-plane::attention::respond`, its README, "Attention"). This
+worker hears the words the same way and tells the agent which fix they mean, by its number and by the project's name as
+the screens show it, so that it asks nothing: one is ready, and it is that one. With more than one the agent asks which, by
+name; with none it says so, and what there is. The chat of a fix never puts it live.
+
+**Only in a conversation the person opened**, all of the above: in the Console, the iii app, a terminal or iii cloud. In
 one that a channel (Slack, Telegram, e-mail), a schedule, a webhook, another worker or an agent opened, the words may be
 anybody's, and the agent of a fix edits and runs code with no OK. There nothing begins, whoever writes, and the
 conversation goes on as any other. It goes by where the harness keeps that the conversation came from

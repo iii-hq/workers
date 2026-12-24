@@ -28,6 +28,15 @@ rules:
   - '!control-plane::channels::change'
   - '!control-plane::channels::connect'
   - '!control-plane::channels::unpair'
+  # "Deploy the fix": the control plane presses it for the person, or for the agent of a
+  # conversation they opened when they ask for it in their own words, and refuses any other
+  # caller. An answer to anything else that waits is asked about as before.
+  - function: control-plane::attention::respond
+    action: allow
+    rule_id: the-person-puts-a-fix-live
+    args:
+      item_id: { matches: '^control-plane:fix:' }
+      action_id: { equals: deploy }
   # Messages for the person: only a channel's worker reports one, only the
   # control plane sends an answer out (at the person's request), and the
   # channel's own reply function only takes the control plane's call.

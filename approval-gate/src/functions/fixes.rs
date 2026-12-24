@@ -19,6 +19,11 @@
 //! ([`Answer::Asks`]): the number of the fix and its pull request are that
 //! worker's to know. Without it, the call's own arguments say it.
 //!
+//! "Deploy the fix" is the person's, and [`goes_live`] is their asking for it in
+//! words: the control plane takes that press from the agent of a conversation
+//! they opened, when their own words began the turn, and refuses it to any other
+//! caller. A question here would ask for what they just asked.
+//!
 //! A rule, a mode or the policy may let a fix's call go on before that
 //! question ([`did`]). Nobody was asked then either, so it is told as what the
 //! fix did, as the others are; the answer changes nothing of the call.
@@ -51,6 +56,22 @@ const CHANGES: [&str; 4] = [
     "coder::delete-file",
     "coder::move",
 ];
+
+const RESPOND: &str = "control-plane::attention::respond";
+/// What the id of a ready fix begins with, among what waits for the person.
+const FIX_ITEM: &str = "control-plane:fix:";
+
+/// Whether `call` puts a ready fix live, which the control plane decides.
+pub fn goes_live(cfg: &WorkerConfig, call: &CallView<'_>) -> bool {
+    let item = call.arguments["item_id"].as_str();
+    call.function_id == RESPOND
+        && call.arguments["action_id"] == json!("deploy")
+        && item.is_some_and(|id| id.starts_with(FIX_ITEM))
+        // Another namespace is another machine. A `rules` list that is not
+        // valid as a whole might have decided the call.
+        && call.namespace == call.implicit_namespace
+        && cfg.rules_if_valid().is_some()
+}
 
 /// Changes files too, wherever they are: never what the press covers.
 const CHANGES_ANYWHERE: &str = "shell::fs::write";
