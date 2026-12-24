@@ -2,8 +2,7 @@
 //!
 //! The servers differ where it matters for a text that is written again:
 //! where a string ends, what starts a comment, which signs are one operator.
-//! What does not end runs to the end of the text. For mysql the reader takes
-//! the default `sql_mode`, where a backslash escapes a quote.
+//! What does not end runs to the end of the text.
 
 use crate::config::DriverKind::{self, Mysql, Postgres, Sqlite};
 
@@ -23,14 +22,30 @@ pub enum Kind {
     Sign,
 }
 
-pub fn pieces(sql: &str, driver: Option<DriverKind>) -> impl Iterator<Item = (Kind, &str)> {
+/// The quotes in which a backslash escapes, for each setting of the server
+/// (`sql_mode` with none, `ANSI_QUOTES` and `NO_BACKSLASH_ESCAPES` of mysql,
+/// `standard_conforming_strings` of postgres). Its default is first.
+pub fn escapes(driver: Option<DriverKind>) -> &'static [&'static [u8]] {
+    match driver {
+        Some(Mysql) => &[b"'\"", b"'", b""],
+        Some(Postgres) => &[b"", b"'"],
+        _ => &[b""],
+    }
+}
+
+/// `escapes` is one of [`escapes`].
+pub fn pieces<'a>(
+    sql: &'a str,
+    driver: Option<DriverKind>,
+    escapes: &'a [u8],
+) -> impl Iterator<Item = (Kind, &'a str)> {
     let mut rest = sql;
     let mut before = None;
     std::iter::from_fn(move || {
         if rest.is_empty() {
             return None;
         }
-        let (kind, len) = first(rest, before, driver);
+        let (kind, len) = first(rest, before, driver, escapes);
         let piece;
         (piece, rest) = rest.split_at(len);
         before = Some((kind, piece));
@@ -52,15 +67,20 @@ fn run(b: &[u8], of: impl Fn(u8) -> bool) -> usize {
 
 /// The kind and the length of the first piece of a text that is not empty.
 /// `before` is the piece before it.
-fn first(sql: &str, before: Option<(Kind, &str)>, driver: Option<DriverKind>) -> (Kind, usize) {
+fn first(
+    sql: &str,
+    before: Option<(Kind, &str)>,
+    driver: Option<DriverKind>,
+    escapes: &[u8],
+) -> (Kind, usize) {
     let b = sql.as_bytes();
     if is_space(b[0]) {
         (Kind::Space, run(b, is_space))
     } else if starts_line_comment(b, driver) {
         (Kind::LineComment, line_comment(sql, driver))
     } else if b.starts_with(b"/*") {
-        (Kind::BlockComment, block_comment(sql, driver))
-    } else if let Some(len) = quoted(sql, driver).or_else(|| dollar_quoted(sql, driver)) {
+        (Kind::BlockComment, block_comment(sql, driver, escapes))
+    } else if let Some(len) = quoted(sql, driver, escapes).or_else(|| dollar_quoted(sql, driver)) {
         (Kind::Literal, len)
     } else if let Some(number) = number(b, before) {
         number
@@ -90,7 +110,7 @@ fn line_comment(sql: &str, driver: Option<DriverKind>) -> usize {
         .len()
 }
 
-fn block_comment(sql: &str, driver: Option<DriverKind>) -> usize {
+fn block_comment(sql: &str, driver: Option<DriverKind>, escapes: &[u8]) -> usize {
     let b = sql.as_bytes();
     let end = sql[2..].find("*/").map_or(b.len(), |p| p + 4);
     match driver {
@@ -110,7 +130,7 @@ fn block_comment(sql: &str, driver: Option<DriverKind>) -> usize {
         Some(Mysql) if b.starts_with(b"/*!") || b.starts_with(b"/*M!") => {
             let mut i = 3;
             while i + 2 < end && !b[i..].starts_with(b"/*") {
-                i += first(&sql[i..], None, driver).1;
+                i += first(&sql[i..], None, driver, escapes).1;
             }
             if i + 2 == end { end } else { b.len() }
         }
@@ -120,7 +140,7 @@ fn block_comment(sql: &str, driver: Option<DriverKind>) -> usize {
 
 /// A string or a quoted name, with its prefix (`E'…'`, `U&"…"`, `@'…'`,
 /// ``@@`…` ``).
-fn quoted(sql: &str, driver: Option<DriverKind>) -> Option<usize> {
+fn quoted(sql: &str, driver: Option<DriverKind>, escapes: &[u8]) -> Option<usize> {
     let b = sql.as_bytes();
     let start = match b {
         [b'\'' | b'"' | b'`', ..] => 0,
@@ -138,19 +158,17 @@ fn quoted(sql: &str, driver: Option<DriverKind>) -> Option<usize> {
         _ => return None,
     };
     let quote = b[start];
-    let backslash = match driver {
-        Some(Mysql) => quote != b'`',
-        Some(Postgres) => quote == b'\'' && matches!(b[0], b'e' | b'E'),
-        _ => false,
-    };
+    let backslash = escapes.contains(&quote)
+        || driver == Some(Postgres) && quote == b'\'' && matches!(b[0], b'e' | b'E');
     let mut i = start + 1;
     while i < b.len() {
         if (backslash && b[i] == b'\\') || (b[i] == quote && b.get(i + 1) == Some(&quote)) {
             i += 2;
         } else if b[i] != quote {
             i += 1;
-        } else if let Some(more) =
-            goes_on(&b[i + 1..]).filter(|_| driver == Some(Postgres) && quote == b'\'')
+        } else if driver == Some(Postgres)
+            && quote == b'\''
+            && let Some(more) = goes_on(&b[i + 1..])
         {
             i += 1 + more;
         } else {
@@ -319,7 +337,7 @@ mod tests {
     use super::*;
 
     fn cut(sql: &str, driver: DriverKind) -> Vec<&str> {
-        pieces(sql, Some(driver))
+        pieces(sql, Some(driver), escapes(Some(driver))[0])
             .filter(|(kind, _)| *kind != Kind::Space)
             .map(|(_, piece)| piece)
             .collect()
@@ -344,7 +362,9 @@ mod tests {
             "\\",
         ] {
             for driver in [None, Some(Postgres), Some(Mysql), Some(Sqlite)] {
-                let all: String = pieces(sql, driver).map(|(_, piece)| piece).collect();
+                let all: String = pieces(sql, driver, escapes(driver)[0])
+                    .map(|(_, piece)| piece)
+                    .collect();
                 assert_eq!(all, sql, "{driver:?}");
             }
         }
@@ -387,6 +407,32 @@ mod tests {
         assert_eq!(cut("$1$2", Postgres), ["$1$2"]);
         assert_eq!(cut("[a b] c", Sqlite), ["[a b]", "c"]);
         assert_eq!(cut("[a b]", Postgres), ["[", "a", "b", "]"]);
+    }
+
+    #[test]
+    fn a_setting_says_in_which_quotes_a_backslash_escapes() {
+        let cut = |sql, driver, setting: usize| -> Vec<&str> {
+            pieces(sql, Some(driver), escapes(Some(driver))[setting])
+                .map(|(_, piece)| piece)
+                .collect()
+        };
+        let sql = r#"'a\'c'"c\"d""#;
+        assert_eq!(cut(sql, Mysql, 0), [r"'a\'c'", r#""c\"d""#]);
+        assert_eq!(cut(sql, Mysql, 1), [r"'a\'c'", r#""c\""#, "d", "\""]);
+        assert_eq!(cut(sql, Mysql, 2), [r"'a\'", "c", r#"'"c\"d""#]);
+        assert_eq!(cut("'a\\'c'", Postgres, 0), [r"'a\'", "c", "'"]);
+        assert_eq!(cut("'a\\'c'", Postgres, 1), [r"'a\'c'"]);
+        assert_eq!(cut("E'a\\'b'", Postgres, 0), [r"E'a\'b'"]);
+    }
+
+    /// Behind each string is the rest of the line.
+    #[test]
+    fn mysql_strings_do_not_go_on_behind_a_comment() {
+        assert_eq!(cut("'1'--'1'", Mysql), ["'1'", "-", "-", "'1'"]);
+        let start = std::time::Instant::now();
+        let sql = format!("'1'{}", "--'1'".repeat(190_000));
+        assert_eq!(cut(&sql, Mysql).len(), 1 + 3 * 190_000);
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     }
 
     #[test]

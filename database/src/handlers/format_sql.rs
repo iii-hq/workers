@@ -19,7 +19,7 @@ use sqlformat::{Dialect, FormatOptions, Indent, QueryParams};
 
 use super::AppState;
 use super::query::err_to_str;
-use super::sql_pieces::{Kind, pieces};
+use super::sql_pieces::{Kind, escapes, pieces};
 use crate::config::DriverKind;
 use crate::error::DbError;
 use crate::pool::Pool;
@@ -112,7 +112,8 @@ pub fn format(
     if sql.contains('\0') {
         return Err("sql contains a NUL byte".into());
     }
-    let input = read(sql, driver);
+    let settings = escapes(driver);
+    let input = read(sql, driver, settings[0]);
     let depth = max_depth(&input);
     if depth > MAX_DEPTH {
         return Err(format!(
@@ -152,10 +153,13 @@ pub fn format(
     let formatted =
         std::panic::catch_unwind(|| sqlformat::format(&hidden.text, &QueryParams::None, &options))
             .unwrap_or_default();
-    let formatted = read(&formatted, driver);
+    let formatted = read(&formatted, driver, settings[0]);
     if formatted.len() == input.len() {
         let out = lay_out(&input, &formatted, uppercase);
-        if same_statements(&input, &read(&out, driver)) {
+        let same = |escapes: &&[u8]| same_with(escapes, sql, &out, driver);
+        if same_statements(&input, &read(&out, driver, settings[0]))
+            && (!sql.contains('\\') || settings[1..].iter().all(same))
+        {
             return Ok(out);
         }
     }
@@ -179,10 +183,10 @@ impl Piece<'_> {
     }
 }
 
-fn read(sql: &str, driver: Option<DriverKind>) -> Vec<Piece<'_>> {
+fn read<'a>(sql: &'a str, driver: Option<DriverKind>, escapes: &'a [u8]) -> Vec<Piece<'a>> {
     let mut read = Vec::new();
     let mut gap = "";
-    for (kind, text) in pieces(sql, driver) {
+    for (kind, text) in pieces(sql, driver, escapes) {
         if kind == Kind::Space {
             gap = text;
         } else {
@@ -205,7 +209,7 @@ fn max_depth(input: &[Piece]) -> usize {
         match piece.text {
             "(" | "[" => open += 1,
             ")" | "]" => open = open.saturating_sub(1),
-            text if text.eq_ignore_ascii_case("CASE") => cases += 1,
+            text if piece.keyword && text.eq_ignore_ascii_case("CASE") => cases += 1,
             text if piece.keyword && text.eq_ignore_ascii_case("END") => {
                 cases = cases.saturating_sub(1);
             }
@@ -327,6 +331,31 @@ fn lay_out(input: &[Piece], formatted: &[Piece], uppercase: bool) -> String {
         before = Some(piece);
     }
     out
+}
+
+/// Whether a server with another setting for a backslash in a string reads the
+/// same in both texts too: the same statements up to one that it refuses.
+fn same_with(escapes: &[u8], input: &str, output: &str, driver: Option<DriverKind>) -> bool {
+    // A string with no end then ends with this space.
+    let (input, output) = (format!("{input} "), format!("{output} "));
+    let input = read(&input, driver, escapes);
+    let output = read(&output, driver, escapes);
+    let ((input, refused), (output, also)) = (before_an_error(&input), before_an_error(&output));
+    refused == also && same_statements(input, output)
+}
+
+/// The statements before the first one with a string that has no end or with a
+/// backslash outside of a string, and whether there is such a statement.
+fn before_an_error<'a, 'b>(pieces: &'a [Piece<'b>]) -> (&'a [Piece<'b>], bool) {
+    let error = |piece: &Piece| {
+        piece.kind == Kind::Literal && piece.text.ends_with(' ')
+            || piece.text.starts_with('\\') && piece.text != "\\N"
+    };
+    let Some(error) = pieces.iter().position(error) else {
+        return (pieces, false);
+    };
+    let end = pieces[..error].iter().rposition(|piece| piece.text == ";");
+    (&pieces[..end.map_or(0, |end| end + 1)], true)
 }
 
 /// Whether the server reads the same in both texts. The formatter is a library
@@ -928,6 +957,49 @@ mod tests {
         );
     }
 
+    /// `NO_BACKSLASH_ESCAPES`, `ANSI_QUOTES` and `standard_conforming_strings`
+    /// say where these strings end.
+    #[test]
+    fn a_text_is_the_same_with_each_setting_for_a_backslash() {
+        for (sql, driver) in [
+            (r"select 'a\' from b'", DriverKind::Postgres),
+            (r"select 'a\', 'b' from c'", DriverKind::Postgres),
+            (r"select 'a\' -- b' from c", DriverKind::Mysql),
+            (r#"select "a\" -- b" from c"#, DriverKind::Mysql),
+            (r"select 'a\' + \N -- b' from c", DriverKind::Mysql),
+            (
+                "select 'a\\' -- b' from c;\n; select 'it\\'s'",
+                DriverKind::Mysql,
+            ),
+            (r"select /*! 'a\'' */ 1 from t", DriverKind::Mysql),
+        ] {
+            assert_eq!(format(sql, Some(driver), true, 2).unwrap(), sql);
+        }
+        // Another server refuses these: a string has no end, or a backslash is
+        // outside of a string.
+        for (sql, driver) in [
+            (r"select 'C:\' from t", DriverKind::Postgres),
+            (r"select 'C:\','D:\' from t", DriverKind::Postgres),
+            (r"select E'it\'s','a\d\\' from t", DriverKind::Postgres),
+            (r"select 'it\'s' from t", DriverKind::Mysql),
+            (r"select 'a\' from b' from t", DriverKind::Mysql),
+            (r"select 'it\'s','don\'t' from t", DriverKind::Mysql),
+            (r#"select concat('\'',a,"\""),\N from t"#, DriverKind::Mysql),
+            (r"select 'a\nb','c\\' from t", DriverKind::Mysql),
+            (r"select 'a\' from t", DriverKind::Sqlite),
+        ] {
+            let out = format(sql, Some(driver), true, 2).unwrap();
+            assert!(out.ends_with("\nFROM\n  t"), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_column_with_the_name_case_is_no_level() {
+        let sql = format!("select {}1 from t", "t.case, ".repeat(101));
+        let out = format(&sql, Some(DriverKind::Mysql), true, 2).unwrap();
+        assert!(out.ends_with("  t.case,\n  1\nFROM\n  t"), "{out}");
+    }
+
     /// `$a::b` is one parameter of sqlite.
     #[test]
     fn a_text_that_the_layout_changes_comes_back() {
@@ -1043,6 +1115,7 @@ mod tests {
             format!("select {}b from t", "a,".repeat(400_000)),
             format!("select {}b from t", "a+".repeat(20_000)),
             format!("select {}b from t", "a€+".repeat(200_000)),
+            format!("select '1'{}", "--'1'".repeat(190_000)),
         ] {
             assert_eq!(format(&sql, Some(DriverKind::Mysql), true, 2).unwrap(), sql);
         }
@@ -1061,8 +1134,10 @@ mod tests {
 
     #[test]
     fn the_comparison_sees_each_change_for_the_server() {
-        let same_for =
-            |a, b, driver| same_statements(&read(a, Some(driver)), &read(b, Some(driver)));
+        let same_for = |a, b, driver| {
+            let read = |sql| read(sql, Some(driver), escapes(Some(driver))[0]);
+            same_statements(&read(a), &read(b))
+        };
         let same = |a, b| same_for(a, b, DriverKind::Postgres);
         assert!(same(
             "select a,'b' from t -- c",
