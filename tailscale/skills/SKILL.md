@@ -50,8 +50,9 @@ unless `serve::reset` is called with `confirm=true`.
   Everything else changes the node or the network and is approval-gated; do
   not chain approvals for a person, ask once per action.
 - `whois` with a `capability` goes to approval: it reads the tailnet policy.
-- Every `devices::*` and `keys::*` function goes to approval, reads included,
-  unless an operator granted it: the admin API reads all the credential sees.
+- No `devices::*` or `keys::*` function is allowed by default, reads included,
+  since the admin API reads everything the credential sees. A call waits for
+  approval unless the session runs in full mode or it was already allowed.
 - A device write that answers `refreshed: null` has applied; `refresh_error`
   says why the read back failed. Retry only `devices::get`, never the change.
 - Never publish anything publicly (`mode: funnel`) without the person's
