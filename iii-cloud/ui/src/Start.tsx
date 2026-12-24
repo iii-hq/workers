@@ -38,6 +38,7 @@ import {
   deployState,
   doingOfGroup,
   handoffPr,
+  healthNow,
   heldCall,
   liveOf,
   minutesLabel,
@@ -346,7 +347,8 @@ export function troubleOf(
     return { word: 'stopped', detail: e.stopped_for?.message ?? 'Stopped', tone: need ? 'warn' : 'ghost', need }
   }
   if (!e.current) return null
-  if (e.health?.status === 'down') return { word: 'down', detail: "It isn't answering", tone: 'alert', need: false }
+  if (healthNow(e.health, e.current.finished_at)?.status === 'down')
+    return { word: 'down', detail: "It isn't answering", tone: 'alert', need: false }
   if (e.health?.status === 'degraded')
     return { word: 'degraded', detail: 'Part of it is not well', tone: 'warn', need: false }
   return null

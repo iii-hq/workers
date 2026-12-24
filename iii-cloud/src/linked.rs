@@ -359,6 +359,16 @@ fn seen(team: &TeamRef, p: &Value) -> Option<Seen> {
     })
 }
 
+/// iii cloud answers `down` of an environment that it has not looked at yet too, as of a moment before what
+/// is live went live: that says nothing of it (D-205).
+fn health(e: &Value) -> Option<String> {
+    let at = |v: &Value| chrono::DateTime::parse_from_rfc3339(v.as_str()?).ok();
+    let looked = at(&e["health"]["checked_at"]);
+    let live = at(&e["current"]["finished_at"]);
+    let before = looked.zip(live).is_some_and(|(looked, live)| looked < live);
+    text(&e["health"], "status").filter(|status| status != "down" || !before)
+}
+
 fn environment(e: &Value) -> Option<LinkedEnvironment> {
     let number = |d: &Value| d["number"].as_u64().map(|n| n as u32);
     Some(LinkedEnvironment {
@@ -368,7 +378,7 @@ fn environment(e: &Value) -> Option<LinkedEnvironment> {
         branch: text(e, "branch"),
         url: text(e, "url"),
         status: text(e, "status").unwrap_or_default(),
-        health: text(&e["health"], "status"),
+        health: health(e),
         needs: list(e, "needs")
             .filter_map(|n| {
                 Some(EnvironmentNeed {

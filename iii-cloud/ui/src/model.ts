@@ -1921,6 +1921,19 @@ export function dealtIn(d: Timed, now = Date.now()): string {
 /** How long a deployment is watched after it goes live. */
 export const WATCH_MS = 600_000
 
+/**
+ * What iii cloud knows of the health of what went live at `since`. It answers `down` of an environment it has not
+ * looked at yet too, as of a moment before that or with no worker: that says nothing of what is live (D-205).
+ */
+export function healthNow<H extends { status: string; checked_at: string; workers?: unknown[] }>(
+  health: H | null | undefined,
+  since: string | null | undefined,
+): H | null {
+  if (health?.status !== 'down') return health ?? null
+  const before = !!since && Date.parse(health.checked_at) < Date.parse(since)
+  return before || health.workers?.length === 0 ? null : health
+}
+
 /** Restarts of the workers since `since`, from iii cloud's health: the marks on the timeline, and how many per worker. */
 export function watchOf(h: Health | null | undefined, since: string) {
   const at = Date.parse(since)

@@ -172,6 +172,31 @@ fn gh(h: &Harness, script: &str) -> PathBuf {
     asked
 }
 
+/// iii cloud says `down` of what it has not looked at yet, as of before it went live (D-205).
+#[tokio::test]
+async fn an_environment_is_down_only_once_iii_cloud_looked_at_what_is_live() {
+    let at = |checked: &str| {
+        let mut env = environment("e1", true, Some("main"), deployment(2, None, "ready"));
+        env["health"] = json!({"status": "down", "checked_at": checked, "crashlooping": []});
+        env
+    };
+    let (new, down) = (at("2026-12-22T09:58:00.5Z"), at("2026-12-22T10:00:09Z"));
+    let server = cloud(vec![
+        project(SHOP, "Shop", None, vec![new]),
+        project(BLOG, "Blog", None, vec![down]),
+    ])
+    .await;
+    let h = signed_in(&server);
+    let folder = tempfile::tempdir().unwrap();
+    let got = ask(&h.ctx, &[folder.path()], &[SHOP, BLOG]).await;
+    let health = |at: usize| {
+        got.folders[0].projects[at].environments[0]
+            .health
+            .as_deref()
+    };
+    assert_eq!((health(0), health(1)), (None, Some("down")));
+}
+
 fn two_on_one_repository(sha: &str) -> Vec<Value> {
     let live = |n| deployment(n, Some(sha), "ready");
     vec![

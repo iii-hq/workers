@@ -34,6 +34,7 @@ import {
   envPageUrl,
   failedStage,
   failureWords,
+  healthNow,
   heldCall,
   isFailedDeploy,
   LIST_SHOWN,
@@ -839,8 +840,8 @@ type Serving = NonNullable<ReturnType<typeof servingOf>>
 /**
  * What iii cloud says about the serving deployment's workers for `WATCH_MS` after it went live. The machines come by
  * iii cloud's machines stream, pushed by the worker (a snapshot on every change); the health (restarts, crash loop)
- * is read once and again each time a snapshot arrives, and not at all after the window. The window's end is the one
- * clock here: it only decides what is shown, it reads nothing.
+ * is read once and again each time a snapshot arrives, and not at all after the window. The clock here decides what is
+ * shown, and reads only until iii cloud has looked at what went live (`healthNow`).
  */
 export function useWatch(host: Host, status: Status, envId: string, serving: Serving | null) {
   const now = useNow(5000)
@@ -855,6 +856,11 @@ export function useWatch(host: Host, status: Status, envId: string, serving: Ser
     const t = setTimeout(readHealth, 300)
     return () => clearTimeout(t)
   }, [live.snapshots, readHealth])
+  // iii cloud looks at it some seconds after it went live, and no snapshot says so.
+  const unseen = open && !!health.data && !healthNow(health.data, serving?.since)
+  useEffect(() => {
+    if (unseen) readHealth()
+  }, [unseen, now, readHealth])
   const seen = serving ? watchOf(health.data, serving.since) : null
   // `healthError` and `readHealth`: Manage says a health read that failed, not "no workers".
   return {

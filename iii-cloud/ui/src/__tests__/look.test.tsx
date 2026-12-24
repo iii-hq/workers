@@ -1,7 +1,7 @@
 // Details, in the Console: it opens the project its line speaks of, or reads it when it can't be opened here; and
 // the projects a folder of this machine is linked to, which are this machine's though the page was never on them.
 import { describe, expect, it } from 'vitest'
-import { base, ENV, signedOut } from '../fixtures/base'
+import { base, ENV, signedOut, T } from '../fixtures/base'
 import { summary as board } from '../fixtures/cloud-data'
 import { running6 } from '../fixtures/deploy'
 import { cloudDeploy } from '../fixtures/manage'
@@ -283,7 +283,9 @@ describe('Home says how what is live does, not only that its deployment went out
   })
 
   it.each([
-    ['down', { health: { status: 'down', checked_at: at, crashlooping: [] } }, 'down', false],
+    ['down', { health: { status: 'down', checked_at: T(1), crashlooping: [] } }, 'down', false],
+    // As of before it went live: iii cloud has not looked at it yet (D-205).
+    ['one just live', { health: { status: 'down', checked_at: T(91), crashlooping: [] } }, 'ready', false],
     ['degraded', { health: { status: 'degraded', checked_at: at, crashlooping: [] } }, 'degraded', false],
     ['stopped', { status: 'stopped' }, 'stopped', false],
     ["one that didn't start", { needs: [{ kind: 'start_failed', count: 1 }] }, "didn't start", true],

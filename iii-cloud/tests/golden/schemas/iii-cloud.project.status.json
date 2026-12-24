@@ -587,7 +587,7 @@
             "description": "What serves it now."
           },
           "health": {
-            "description": "`healthy`, `degraded`, `down` or `stopped`; null when iii cloud does not know.",
+            "description": "`healthy`, `degraded`, `down` or `stopped`; null when iii cloud does not know, or has not looked at what is live yet.",
             "type": [
               "string",
               "null"

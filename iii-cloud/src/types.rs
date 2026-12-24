@@ -264,7 +264,8 @@ pub struct LinkedEnvironment {
     pub url: Option<String>,
     /// `active`, `stopped` or `deleting`.
     pub status: String,
-    /// `healthy`, `degraded`, `down` or `stopped`; null when iii cloud does not know.
+    /// `healthy`, `degraded`, `down` or `stopped`; null when iii cloud does not know, or has not looked at
+    /// what is live yet.
     pub health: Option<String>,
     /// What waits for a person in it.
     pub needs: Vec<EnvironmentNeed>,

@@ -2,6 +2,7 @@
 // `on-stream` / `on-log` calls, which the page observes. Each test fires those events by hand.
 import { act } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { boards } from '../fixtures'
 import { apiPath } from '../fixtures/base'
 import { DEV as RUNNING_DEV } from '../fixtures/deploy'
 import { DEV } from '../fixtures/deploys'
@@ -9,11 +10,12 @@ import { WATCHING_AT } from '../fixtures/overview'
 import { follow } from '../follow'
 import { hubOf } from '../hub'
 import { fakeHost, push } from './host'
-import { board, el, flush, pushEvent, text, usePage } from './util'
+import { board, cloudAnswers, el, flush, pushEvent, text, usePage } from './util'
 
 usePage()
 afterEach(() => vi.useRealTimers())
 
+type Asked = Record<string, unknown>
 const healthReads = (h: { calls: { id: string; payload?: Record<string, unknown> }[] }, env: string) =>
   h.calls.filter((c) => c.id === 'iii-cloud::api' && c.payload?.path === apiPath('/health', env)).length
 const wait = (ms: number) => act(async () => void (await new Promise((r) => setTimeout(r, ms))))
@@ -108,6 +110,34 @@ describe('a deployment on screen', () => {
 })
 
 describe('the watch window', () => {
+  it('says that the workers were not read until iii cloud has looked at them, and never "0 of 0 up" (D-205)', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.setSystemTime(WATCHING_AT)
+    const at = new Date(WATCHING_AT).toISOString()
+    let health: object = { status: 'down', checked_at: '2026-01-01T00:00:00Z', engine: 'down', workers: [], events: [] }
+    const cloud = cloudAnswers(boards['next-watching'].cloud ?? {})['iii-cloud::api'] as (p: Asked) => unknown
+    const api = (p: Asked) => (p.path === apiPath('/health', DEV.id) ? { status: 200, body: health } : cloud(p))
+    const h = await board('next-watching', {}, { 'iii-cloud::api': api })
+    for (let i = 0; i < 5; i++) await flush()
+    expect(text()).toContain('Not read')
+    expect(text()).not.toContain('0 of 0 up')
+    const tick = () => act(async () => void vi.advanceTimersByTime(5000))
+    health = {
+      ...health,
+      status: 'healthy',
+      checked_at: at,
+      engine: 'ready',
+      workers: [{ worker: 'web', ready: true }],
+    }
+    await tick()
+    for (let i = 0; i < 5; i++) await flush()
+    expect(text()).toContain('1 of 1 up')
+    const read = healthReads(h, DEV.id)
+    await tick()
+    await flush()
+    expect(healthReads(h, DEV.id)).toBe(read)
+  })
+
   it('follows the machines while it is open: a snapshot replaces what was read and has the health read again', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(WATCHING_AT)

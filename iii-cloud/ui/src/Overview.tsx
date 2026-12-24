@@ -40,6 +40,7 @@ import {
   deployOrigin,
   envPageUrl,
   failsThereToo,
+  healthNow,
   lapse,
   needsAction,
   plainMessage,
@@ -595,7 +596,7 @@ export function EnvHome({
   const loading = !live && !!env && !cloud && feedRead !== 'failed'
   // While the watch is open it reads the health and the machines itself, every 15 s: the page uses those.
   const reads = useEnvReads(host, status, envId, !!live && !watch.open, !!live)
-  const health = watch.open ? watch.health : reads.health.data
+  const health = healthNow(watch.open ? watch.health : reads.health.data, live?.since)
   const machines = watch.open ? watch.machines : reads.machines
   const lines = useEnvLines()
   const [rollingBack, setRollingBack] = useState<CloudDeployment | null>(null)
