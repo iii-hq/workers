@@ -120,6 +120,14 @@ impl Harness {
         .await
     }
 
+    async fn configuration_changed(&self) {
+        let changed = common::observed(
+            "configuration::on-updated",
+            &json!({ "id": "voice", "event_type": "configuration:updated" }),
+        );
+        self.call("voice::on-config-change", changed).await;
+    }
+
     /// An event of the harness, as iii delivers it to whoever observes it.
     async fn tells(&self, function_id: &str, event: Value) {
         let observer_id = self
@@ -509,11 +517,7 @@ async fn the_answers_of_a_call_go_to_no_server_there_was_no_yes_to() {
         assert_eq!(first, ("127.0.0.1".into(), "Two runs passed.".into()));
         talk.harness.seen.lock().unwrap().configuration["tts"]["openai"]["base_url"] =
             json!(at("localhost"));
-        let changed = common::observed(
-            "configuration::on-updated",
-            &json!({ "id": "voice", "event_type": "configuration:updated" }),
-        );
-        talk.harness.call("voice::on-config-change", changed).await;
+        talk.harness.configuration_changed().await;
         let second = says(1, "One is still running.").await;
         assert_eq!(second, (then.into(), "One is still running.".into()));
     }
@@ -710,8 +714,7 @@ async fn a_new_call_without_that_yes_takes_back_what_was_being_said() {
         microphone.says(harness, 0.0).await;
         // By now a model on the engine listens.
         harness.seen.lock().unwrap().configuration["stt"]["backend"] = json!("whisper_cpp");
-        let changed = json!({ "id": "voice" });
-        harness.call("voice::on-config-change", changed).await;
+        harness.configuration_changed().await;
         let start = json!({ "session_id": SIDE_CHAT, "output_function_id": APP,
             "language": "pt-BR", "agreed": agreed });
         harness.call("voice::call::start", start).await;
@@ -735,8 +738,7 @@ async fn nobody_hears_the_rest_once_listening_is_turned_off() {
         microphone.says(harness, 0.0).await;
         let listens = async |backend: &str| {
             harness.seen.lock().unwrap().configuration["stt"]["backend"] = json!(backend);
-            let changed = json!({ "id": "voice" });
-            harness.call("voice::on-config-change", changed).await;
+            harness.configuration_changed().await;
         };
         listens("off").await;
         if goes_on {
