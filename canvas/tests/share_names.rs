@@ -167,6 +167,17 @@ fn a_canvas_with_names_for_devices_opens() {
     a.with(&id, |canvas| canvas.bring_back(1, None, None));
     assert_eq!(a.with(&id, |canvas| canvas.page("con")), kept.0);
 
+    let again = Draw {
+        id: "con".into(),
+        bytes: "<img src=assets/NUL.png><p>3".into(),
+        assets: vec![("NUL.png".into(), png(5, 5))],
+        ..Draw::default()
+    };
+    a.with(&id, |canvas| canvas.draw(again));
+    let picture = std::fs::read(a.path(&id, "assets/NUL.png")).unwrap();
+    assert!(picture == png(5, 5));
+    a.with(&id, |canvas| canvas.finish(None, None));
+
     let draw = |id: &str, asset: Option<&str>| Draw {
         id: id.into(),
         bytes: "<p>new".into(),
@@ -184,6 +195,7 @@ fn a_canvas_with_names_for_devices_opens() {
         let refused = a.store.with(&id, |canvas| canvas.draw(new)).unwrap_err();
         assert_eq!(refused.code, codes::BAD_REQUEST);
         assert!(refused.message.contains("for a device"), "{refused}");
+        assert!(refused.message.contains("another name"), "{refused}");
     }
     let planned = Outline {
         id: "prn".into(),

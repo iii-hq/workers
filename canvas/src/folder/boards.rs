@@ -82,7 +82,7 @@ pub fn board_id(id: &str) -> Res<&str> {
 fn free(name: &str, what: &str) -> Res<()> {
     match name.split('/').find(|part| is_device(part)) {
         Some(device) => Err(bad(format!(
-            "Windows keeps the name {device:?} for a device: give {what} another one"
+            "Windows keeps the name {device:?} for a device, and a canvas may be copied there: give {what} another name"
         ))),
         None => Ok(()),
     }
@@ -226,7 +226,13 @@ impl Canvas<'_> {
         let assets: Vec<(Rel, &Vec<u8>)> = draw
             .assets
             .iter()
-            .map(|(name, bytes)| Ok((asset_place(name)?, bytes)))
+            .map(|(name, bytes)| {
+                let place = asset_place(name)?;
+                if self.dir.stat(&place)?.is_none() {
+                    free(place.as_str(), "the file")?;
+                }
+                Ok((place, bytes))
+            })
             .collect::<Res<_>>()?;
         if assets
             .iter()
@@ -588,12 +594,14 @@ impl Canvas<'_> {
 fn asset_place(name: &str) -> Res<Rel> {
     let inside = name.trim_start_matches("./");
     let inside = inside.strip_prefix("assets/").unwrap_or(inside);
-    free(inside, "the file")?;
     let place = Rel::parse(&format!("assets/{inside}"));
     place.ok_or_else(|| {
-        bad(format!(
-            "{name:?} can't be the name of a file under assets/"
-        ))
+        let device = free(inside, "the file").err();
+        device.unwrap_or_else(|| {
+            bad(format!(
+                "{name:?} can't be the name of a file under assets/"
+            ))
+        })
     })
 }
 
