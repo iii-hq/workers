@@ -793,6 +793,9 @@ async function realMoveQueued(
  * `harness::edit_queued` — replace a still-parked message's content in place,
  * preserving its queue position. Rebuilds the message the same way a send
  * does (string sugar, or structured with `#file(...)` expansions).
+ *
+ * The answer can be lost and the edit be saved: it is made once more, which
+ * changes nothing then. Rejects when that does not settle it either.
  */
 async function realEditQueued(
   sessionId: string,
@@ -805,20 +808,30 @@ async function realEditQueued(
   },
 ): Promise<boolean> {
   const client = await getIiiClient()
-  const res = await client.call<{ updated?: boolean } | null>(
-    'harness::edit_queued',
-    {
-      session_id: sessionId,
-      entry_id: entryId,
-      message: buildMessageInput(
-        prompt,
-        opts?.attachedBlocks ?? [],
-        opts?.attachedImages ?? [],
-        opts?.attachedFiles ?? [],
-      ),
-    },
-  )
-  return res?.updated === true
+  const save = () =>
+    client.call<{ updated?: boolean } | null>(
+      'harness::edit_queued',
+      {
+        session_id: sessionId,
+        entry_id: entryId,
+        message: buildMessageInput(
+          prompt,
+          opts?.attachedBlocks ?? [],
+          opts?.attachedImages ?? [],
+          opts?.attachedFiles ?? [],
+        ),
+      },
+      { timeoutMs: UNQUEUE_TIMEOUT_MS },
+    )
+  let failure: unknown
+  try {
+    return (await save())?.updated === true
+  } catch (err) {
+    failure = err
+  }
+  if ((await save())?.updated === true) return true
+  // Gone by now: with the old words or the new ones, nobody can tell.
+  throw failure
 }
 
 /**

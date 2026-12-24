@@ -9,8 +9,9 @@ import type { Attachment, UserMessage } from '@/types/chat'
 
 export type QueuedEditPayload = { text: string; attachments: Attachment[] }
 
-/** Why an edit (or an untouched original) came back to the composer. */
-export type KeptReason = 'edit' | 'original'
+/** Why an edit (or an untouched original) came back to the composer. `unsure`:
+ *  an edit that may have been saved all the same. */
+export type KeptReason = 'edit' | 'original' | 'unsure'
 
 export interface QueuedEditsOptions {
   conversationId: string
@@ -21,8 +22,8 @@ export interface QueuedEditsOptions {
   isPaused?: (id: string) => boolean
   /**
    * Rewrites a paused message where it stands: sent as a new one, it would
-   * take the other paused ones along. Resolves to whether it was still there;
-   * `undefined` when this edit can only be sent.
+   * take the other paused ones along. Resolves to whether it was still there,
+   * rejects when nobody can tell; `undefined` when this edit can only be sent.
    */
   editPaused?: (
     conversationId: string,
@@ -307,11 +308,13 @@ export function useQueuedEdits({
           : undefined
       if (payload && saved) {
         void saved
-          .catch(() => false)
-          .then((there) => {
-            if (!there) keepAsDraft(conversationId, payload, 'edit')
-            unhold(id, claim)
-          })
+          .then(
+            (there) => {
+              if (!there) keepAsDraft(conversationId, payload, 'edit')
+            },
+            () => keepAsDraft(conversationId, payload, 'unsure'),
+          )
+          .then(() => unhold(id, claim))
         return
       }
       void take(id).then(async (reserved) => {

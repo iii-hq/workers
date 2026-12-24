@@ -521,6 +521,18 @@ describe('an edit of a paused message', () => {
     expect(queueMessage).not.toHaveBeenCalled()
   })
 
+  it('says so when nobody can tell whether it was saved', async () => {
+    await edit()
+    editQueued.mockRejectedValue(new Error('connection lost'))
+    await write('And the red plums')
+    await enter()
+    expect(mocks.draft).toBe('And the red plums')
+    expect(words('system')).toEqual([
+      expect.stringContaining('may have been saved'),
+    ])
+    expect(queueMessage).not.toHaveBeenCalled()
+  })
+
   it('has no Resume beside it, which would send the original', async () => {
     await edit()
     expect(resume()?.disabled).toBe(true)
