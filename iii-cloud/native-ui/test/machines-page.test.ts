@@ -52,7 +52,7 @@ describe('a machine that filled up until another version went live', () => {
     ['a phone', PHONE],
     ['a foldable', FOLD],
     ['a desk', DESK],
-  ])('is told as what was, and nothing is offered for it: %s', async (_, env) => {
+  ])('is told as what was, and nothing is pushed for it: %s', async (_, env) => {
     await open({ env, w: after() })
     expect(read(host, 'house-title')).toEqual(['tracker’s machine filled up 4 times, until #58'])
     expect(read(host, 'house-why')).toEqual(['Group live. Since #57 went live, until #58, all out of memory'])
@@ -63,7 +63,11 @@ describe('a machine that filled up until another version went live', () => {
     await open({ env, w: after(), page: 'machine', group: 'live' })
     expect(read(host, 'room-title')).toEqual(['4 restarts in 34 minutes'])
     expect(read(host, 'room-figures').join(' ')).not.toContain('more every minute')
-    expect([there('restart'), there('hand'), there('size')]).toEqual([false, false, true])
+    // It may hang for another reason: a restart is there, and is no more than there.
+    expect([there('restart'), there('hand'), there('size')]).toEqual([true, false, true])
+    expect(read(host, 'room-does')).toEqual(['Restart tracker'])
+    expect(host.prop('restart', 'kind')).toBe('outline')
+    expect(read(host, 'restart-does')).toEqual(['tracker starts again, with what it keeps in memory lost.'])
     host.dispose()
     // Any other of it is started again as before.
     await open({ env, w: after(), page: 'machine', group: 'app' })

@@ -199,6 +199,63 @@ describe('a change', () => {
   })
 })
 
+describe('a change that isn’t shown', () => {
+  const words = 'made-up-words-0f9d'
+  const locked = (...more: [string, string, unknown][]) => {
+    const of = drafted(...more)
+    of.config['cour-prod'].workers[2].fields.push(
+      { key: 'db.host', from: `db-${'7f3k'}9x2m.internal`, source: 'manifest', applies: 'restart:app' },
+      { key: 'db.password2', from: words, source: 'manifest', applies: 'restart:app' },
+      { key: 'maps.token', from: words, source: 'manifest', applies: 'restart:app' },
+    )
+    return of
+  }
+  const WHY = 'It may be a secret, so it isn’t shown. Change it where it is set.'
+  it('is told beside the hold, by name, and the host of a database is shown', async () => {
+    await open(locked(['notify', 'db.host', 'db-1a2b3c4d.elsewhere'], ['notify', 'db.password2', `${words}-2`]))
+    expect(read(host, 'foot')).toEqual(
+      expect.arrayContaining(['2 changes', 'app restarts', '1 of them isn’t shown here: notify db.password2.']),
+    )
+    expect(read(host, 'changes')).toEqual([
+      ...['notify db.host', `db-${'7f3k'}9x2m.internal →`, 'db-1a2b3c4d.elsewhere'],
+      ...['notify db.password2', 'changed, not shown'],
+    ])
+    expect(JSON.stringify(host.tree())).not.toContain(words)
+  })
+  it('is told of several, and of the only one', async () => {
+    await open(locked(['notify', 'db.password2', `${words}-2`], ['notify', 'maps.token', `${words}-2`]))
+    expect(read(host, 'foot')).toContain('2 of them aren’t shown here: notify db.password2 and notify maps.token.')
+    host.dispose()
+    await open(locked(['notify', 'maps.token', `${words}-2`]))
+    expect(read(host, 'foot')).toContain('It isn’t shown here: notify maps.token.')
+    host.dispose()
+    await open(drafted(['notify', 'near_km', 1]))
+    expect(read(host, 'foot').join(' ')).not.toContain('shown')
+  })
+  it('is told of a version to go back to as well', async () => {
+    const of = locked()
+    of.config['cour-prod'].versions[7].set.push(['notify', 'maps.token', `${words}-2`])
+    await open(of)
+    await version(7)
+    expect(read(host, 'foot')).toEqual(
+      expect.arrayContaining(['3 fields would change', '1 of them isn’t shown here: notify maps.token.']),
+    )
+  })
+  it('has its reason and the way on its row, and only there', async () => {
+    for (const env of [{}, DESK]) {
+      await open(locked(), env)
+      await host.press('all-fields')
+      await host.tick(200)
+      for (const f of ['db.password2', 'maps.token', 'push.api_key'])
+        expect(read(host, `row:notify ${f}`)).toEqual(expect.arrayContaining(['not shown', WHY]))
+      expect(read(host, 'row:notify db.host')).not.toContain(WHY)
+      expect(read(host, 'fields').filter((t) => t === WHY)).toHaveLength(3)
+      host.dispose()
+    }
+    await open()
+  })
+})
+
 describe('the fields', () => {
   it('are the ones somebody set, and all of them when asked', async () => {
     await open()

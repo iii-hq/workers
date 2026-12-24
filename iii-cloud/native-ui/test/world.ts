@@ -485,6 +485,8 @@ export interface World {
   calm: number | null
   /** When iii cloud last counted the requests of the team. */
   counted?: number
+  /** How long the test has gone on, ms: iii cloud looks at each environment again meanwhile. */
+  passed?: number
   /** Refuses a route whose path ends so: a status and the body of its error. */
   refused: Record<string, { status: number; code: string; message: string }>
   /** It makes the version it was asked for, and doesn’t say which one it is. */
@@ -609,7 +611,7 @@ function summary(w: World): Json {
           stopped_for: null,
           health: health && {
             status: health,
-            checked_at: iso(e.looked ?? NOW - 10_000),
+            checked_at: iso(e.looked ?? NOW - 10_000 + (w.passed ?? 0)),
             crashlooping: e.looping ?? [],
           },
           current,

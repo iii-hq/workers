@@ -98,8 +98,22 @@ export function troubleDetail(e: Env, known: Known, since: number | null): strin
   return out.join(' ')
 }
 
-/** The problem by its own name, where nothing beside it says that it is there again. */
-export const cameBack = (h: Hand): string => `Came back: ${h.title}`
+/** Each way this app says that something is wrong, as what was: since it came back it may have been well. */
+const AGAIN: readonly [now: RegExp, then: string][] = [
+  [/ keeps? running out of memory$/, ' ran out of memory again'],
+  [/ keeps? restarting$/, ' restarted again'],
+  [/ keeps? filling up$/, ' filled up again'],
+  [/ doesn’t answer$/, ' stopped answering again'],
+  [/ fails?$/, ' failed again'],
+]
+const again = (title: string): string | null => {
+  const [now, then] = AGAIN.find(([now]) => now.test(title)) ?? []
+  return now && then ? title.replace(now, then) : null
+}
+/** A problem that came back, by its name. */
+export const pastOf = (h: Hand): string => again(h.title) ?? h.title
+/** The same where nothing beside it says that it is there again. */
+export const cameBack = (h: Hand): string => again(h.title) ?? `Came back: ${h.title}`
 export const saidOf = (n: Need): string => (n.kind === 'back' && n.agent ? cameBack(n.agent) : n.title)
 /** A day of it was well since it came back, by all that is counted: whoever wasn't there for it has nothing to do. */
 export const isOver = (h: Hand, env: Env, bars: Bars, now: number): boolean =>
@@ -226,7 +240,7 @@ export function needsOfAll(
           kind: 'back',
           env,
           since: backSince(agent),
-          title: agent.title,
+          title: pastOf(agent),
           detail: agent.verify?.note ?? '',
           agent,
         })

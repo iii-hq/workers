@@ -6,10 +6,9 @@
  */
 
 import type { Act, Bars, Deployment, Env } from './api'
-import { type Change, said as saidOf } from './config'
+import { type Change, isUnseen, said as saidOf } from './config'
 import { type Bad, badStretches, beganAt, failingNow, isBad, isCounted, type State, slice, sum } from './day'
 import { type Known, troubleOf } from './needs'
-import { isHidden } from './secret'
 import {
   and,
   capital,
@@ -441,11 +440,10 @@ export function settingsText(changes: readonly Change[], version: number): { tit
       title: `${changes.length} settings changed`,
       text: `${and([...new Set(changes.map((c) => c.key))], 3)}. ${where}`,
     }
-  const shows = !isHidden(first.key, first.before) && !isHidden(first.key, first.after)
   return {
-    title: shows
-      ? `${first.key} ${saidOf(first.key, first.before, false)} → ${saidOf(first.key, first.after, false)}`
-      : `${first.key} changed`,
+    title: isUnseen(first)
+      ? `${first.key} changed`
+      : `${first.key} ${saidOf(first.key, first.before, false)} → ${saidOf(first.key, first.after, false)}`,
     text: where,
   }
 }

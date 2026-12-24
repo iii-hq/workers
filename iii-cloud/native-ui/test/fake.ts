@@ -173,7 +173,8 @@ export async function app(w: Worker, { env, ...options }: Partial<TestHostOption
   const answers: Record<string, (payload: Json, host: TestHost) => unknown> = {
     // What it says it has is what it has, unless a test says otherwise.
     'iii-cloud::status': () => ({ can: Object.keys(answers).filter((fn) => !w.without.has(fn)), ...w.status }),
-    'iii-cloud::api': (p) => {
+    'iii-cloud::api': (p, on) => {
+      w.cloud.passed = on.clock - (options.now ?? NOW)
       if (p.method !== 'GET') throw new HostError('PERSON_ONLY', 'iii-cloud::api only reads')
       return answer(w.cloud, 'GET', String(p.path), (p.query ?? {}) as Json)
     },

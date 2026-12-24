@@ -1180,7 +1180,8 @@ describe('what came back once its agent was done', () => {
       options,
     )
   const card = `again:${ID}`
-  const NAME = 'tracker keeps running out of memory'
+  // It may have been well since: what is told is what was.
+  const NAME = 'tracker ran out of memory again'
   it.each([
     ['a phone', PHONE],
     ['a foldable', FOLD],
@@ -1216,7 +1217,7 @@ describe('what came back once its agent was done', () => {
     expect(there(card)).toBe(true)
     host.dispose()
     await root([cameBack()], { env: FOLD })
-    expect(read(host, 'env:cour-prod')).toEqual(['courier production', `Came back: ${NAME}`, '#59'])
+    expect(read(host, 'env:cour-prod')).toEqual(['courier production', NAME, '#59'])
     expect(JSON.stringify(host.find('env:cour-prod'))).not.toContain('circle-check')
     host.dispose()
     for (const env of [PHONE, DESK]) {

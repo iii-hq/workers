@@ -28,6 +28,8 @@ function breaks(w: Worker, refused: readonly string[] = PARTS): void {
   w.cloud.counted = NOW + MINUTE
   for (const p of refused) w.cloud.refused[`/cour-prod/${p}`] = DOWN
 }
+// That they are up is told by the projects, and stays true: only this isn't known.
+const [RESTARTED, MEMORY] = ['when its workers restarted', 'how much memory they use']
 const said = () => read(host).join(' | ')
 const there = (tag: string) => tagged(host, tag).length > 0
 
@@ -78,7 +80,7 @@ describe('what couldn’t be read of it for some minutes', () => {
     expect(there('lost')).toBe(false)
     await host.tick(56 * MINUTE)
     const [text, age] = read(host, 'lost')
-    for (const part of ['its workers', 'its memory', 'its machines', 'its deploys', 'how fast it answers'])
+    for (const part of [RESTARTED, MEMORY, 'its machines', 'its deploys', 'how fast it answers'])
       expect(text).toContain(part)
     // The log of this quarter was never read: its own place says so.
     expect(said()).toContain('Couldn’t read the log')
@@ -95,7 +97,20 @@ describe('what couldn’t be read of it for some minutes', () => {
     host = await app(w, { env: PHONE })
     await host.mount('env', { id: 'cour-prod' })
     await host.tick(6000)
-    expect(read(host, 'lost')).toEqual(['Couldn’t read its workers and its memory', 'Try again'])
+    expect(read(host, 'lost')).toEqual([`Couldn’t read ${RESTARTED} and ${MEMORY}`, 'Try again'])
+  })
+  it('is said in each empty row of a desk, and in none that was read', async () => {
+    const w = well()
+    w.cloud.refused['/cour-prod/machines/usage'] = DOWN
+    host = await app(w, { env: DESK })
+    await host.mount('env', { id: 'cour-prod' })
+    await host.tick(6000)
+    for (const g of ['app', 'live', 'iii', 'iii-cron']) expect(read(host, `group:${g}`)).toContain('not read')
+    expect(read(host, 'state')).toContain('It is well')
+    w.cloud.refused = {}
+    await host.press('again')
+    await host.tick(1000)
+    expect(said()).not.toContain('not read')
   })
   it('is on its other pages too', async () => {
     const w = well()
@@ -104,7 +119,7 @@ describe('what couldn’t be read of it for some minutes', () => {
     await host.tick(1000)
     breaks(w, ['machines/usage', 'health'])
     await host.tick(10 * MINUTE)
-    expect(read(host, 'lost')[0]).toBe('Couldn’t read its workers and its memory')
+    expect(read(host, 'lost')[0]).toBe(`Couldn’t read ${RESTARTED} and ${MEMORY}`)
   })
   it('and only what that page tells: how it runs isn’t what its values are about', async () => {
     const w = well()
@@ -125,7 +140,7 @@ describe('what couldn’t be read of it for some minutes', () => {
     expect(there('lost')).toBe(false)
     breaks(w)
     await host.tick(20 * MINUTE)
-    expect(read(host, 'lost')[0]).toContain('its workers')
+    expect(read(host, 'lost')[0]).toContain(RESTARTED)
   })
   it('is no news of who changed what: what came after a change isn’t told of it', async () => {
     const w = well()

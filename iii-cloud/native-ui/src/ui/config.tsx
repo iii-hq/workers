@@ -38,6 +38,7 @@ import {
   type Field,
   fieldsOf,
   idOf,
+  isUnseen,
   pastOf,
   readChanges,
   readConfig,
@@ -46,13 +47,14 @@ import {
   rulerOf,
   said,
   same,
+  unseenText,
 } from '../model/config'
 import { clean } from '../model/logs'
 import { and, DAY, MINUTE, many, notFromHere, why } from '../model/words'
 import { type Ask, again, cloud, envPath, FN, sure, useRead, useReads, type World } from '../store'
 import { along } from './along'
 import { HoldOr } from './give'
-import { Each, Heading, low, room } from './parts'
+import { Each, Heading, low, room, Small } from './parts'
 import { Release, type ReleaseState } from './release'
 import { useSoon } from './soon'
 import { Until } from './until'
@@ -86,18 +88,12 @@ const appliedAsk = (e: Env): Ask<readonly Act[]> => ({
 })
 /** As many versions as stand side by side. */
 const SHOWN = 8
+const UNSEEN = 'changed, not shown'
 const SOURCE: Record<Field['source'], string> = {
   default: 'default',
   manifest: 'set in worker-compose.yaml',
   managed: 'set by iii cloud',
   ui: 'set here',
-}
-
-interface Line {
-  worker: string
-  key: string
-  before: JsonValue
-  after: JsonValue
 }
 
 export function ConfigView(props: {
@@ -156,10 +152,13 @@ export function ConfigView(props: {
   })
   const would = createMemo<readonly Change[]>(() => back().values()[0]?.value ?? [])
   const wouldBe = createMemo(() => new Map(would().map((c) => [idOf(c), c])))
-  const lines = createMemo<readonly Line[]>(() => {
+  const drafts = createMemo<readonly Change[]>(() =>
+    drafted().map((f) => ({ worker: f.worker, key: f.key, before: f.value, after: f.draft })),
+  )
+  const lines = createMemo<readonly Change[]>(() => {
     const v = view()
     if (v) return changed().get(v.number) ?? []
-    return drafted().map((f) => ({ worker: f.worker, key: f.key, before: f.value, after: f.draft }))
+    return drafts()
   })
   const fields = createMemo(() => {
     const c = config()
@@ -287,7 +286,9 @@ export function ConfigView(props: {
       </Show>
       <For each={lines().slice(0, 6)}>
         {(l) => {
-          const [was, is] = [clean(said(l.key, l.before, false), 60), clean(said(l.key, l.after), 60)]
+          const [was, is] = isUnseen(l)
+            ? ['', UNSEEN]
+            : [clean(said(l.key, l.before, false), 60), clean(said(l.key, l.after), 60)]
           const size = () => (lines().length > 2 || was.length + is.length > 18 ? 15 : 26)
           return (
             <Column>
@@ -297,7 +298,7 @@ export function ConfigView(props: {
               <Row gap={8} align="center" wrap>
                 {/* The arrow points at what it becomes, whatever way the language is read. */}
                 {along([
-                  <Text role="code" size={size()} tone="muted" maxLines={2}>
+                  <Text role="code" size={size()} tone="muted" maxLines={2} visible={!!was}>
                     {`${was} →`}
                   </Text>,
                   <Text role="code" size={size()} maxLines={2}>
@@ -402,37 +403,46 @@ export function ConfigView(props: {
             <Each of={w().fields} id={idOf} first={6} step={4}>
               {(f) => {
                 const other = () => wouldBe().get(idOf(f()))
-                const is = () => clean(said(f().key, view() ? (other() ? other()?.after : f().value) : f().draft), 24)
-                const was = () =>
-                  (view() ? other() : f().changed) ? `${clean(said(f().key, f().value, false), 12)} →` : ''
+                const changes = () => (view() ? !!other() : f().changed)
+                const locked = () => f().hidden || isUnseen(other() ?? { ...f(), before: f().value, after: f().draft })
+                const is = () =>
+                  locked() && changes()
+                    ? UNSEEN
+                    : clean(said(f().key, view() ? (other() ? other()?.after : f().value) : f().draft), 24)
+                const was = () => (changes() && !locked() ? `${clean(said(f().key, f().value, false), 12)} →` : '')
                 return (
-                  <ListRow
-                    testTag={`field:${idOf(f())}`}
-                    title={f().key}
-                    subtitle={setBy(f())}
-                    selected={!!opened() && idOf(opened() as Field) === idOf(f())}
-                    leading={!f().editable ? <Icon name="lock" size={14} tone="faint" /> : undefined}
-                    trailing={
-                      <Row gap={6} align="center">
-                        {along([
-                          <Text role="codeSmall" tone="muted" visible={!!was()}>
-                            {was()}
-                          </Text>,
-                          <Text role="code" tone={isSet(f()) ? 'default' : 'muted'}>
-                            {is()}
-                          </Text>,
-                        ])}
-                      </Row>
-                    }
-                    onPress={
-                      f().editable && may()
-                        ? () => {
-                            setOpen((o) => (o === idOf(f()) ? null : idOf(f())))
-                            setPicked(open() ? next() : null)
-                          }
-                        : undefined
-                    }
-                  />
+                  <Column testTag={`row:${idOf(f())}`}>
+                    <ListRow
+                      testTag={`field:${idOf(f())}`}
+                      title={f().key}
+                      subtitle={setBy(f())}
+                      selected={!!opened() && idOf(opened() as Field) === idOf(f())}
+                      leading={!f().editable ? <Icon name="lock" size={14} tone="faint" /> : undefined}
+                      trailing={
+                        <Row gap={6} align="center">
+                          {along([
+                            <Text role="codeSmall" tone="muted" visible={!!was()}>
+                              {was()}
+                            </Text>,
+                            <Text role="code" tone={isSet(f()) ? 'default' : 'muted'}>
+                              {is()}
+                            </Text>,
+                          ])}
+                        </Row>
+                      }
+                      onPress={
+                        f().editable && may()
+                          ? () => {
+                              setOpen((o) => (o === idOf(f()) ? null : idOf(f())))
+                              setPicked(open() ? next() : null)
+                            }
+                          : undefined
+                      }
+                    />
+                    <Small padding={[0, 0, 10, 0]} visible={locked()}>
+                      It may be a secret, so it isn’t shown. Change it where it is set.
+                    </Small>
+                  </Column>
                 )
               }}
             </Each>
@@ -460,6 +470,7 @@ export function ConfigView(props: {
                 <Half
                   title={`${many(would().length, 'field')} would change`}
                   text={restarts(restartsOf(fields().filter((f) => wouldBe().has(idOf(f)))))}
+                  unseen={unseenText(would())}
                 >
                   <Show when={may()}>
                     <HoldOr
@@ -479,7 +490,11 @@ export function ConfigView(props: {
             </Show>
           }
         >
-          <Half title={many(drafted().length, 'change')} text={restarts(restartsOf(drafted()))}>
+          <Half
+            title={many(drafted().length, 'change')}
+            text={restarts(restartsOf(drafted()))}
+            unseen={unseenText(drafts())}
+          >
             <Show when={may()}>
               <Button
                 testTag="drop"
@@ -610,7 +625,7 @@ function put(value: JsonValue, path: readonly (string | number)[], to: JsonValue
 }
 
 /** What would happen on one side and the hand on the other. */
-function Half(props: { title: string; text: string; children?: unknown }) {
+function Half(props: { title: string; text: string; unseen?: string | null; children?: unknown }) {
   return (
     <>
       <Divider />
@@ -619,6 +634,9 @@ function Half(props: { title: string; text: string; children?: unknown }) {
           <Text role="smallStrong">{props.title}</Text>
           <Text role="small" tone="muted">
             {props.text}
+          </Text>
+          <Text role="small" testTag="unseen" visible={!!props.unseen}>
+            {props.unseen ?? ''}
           </Text>
         </Column>
         {props.children as never}

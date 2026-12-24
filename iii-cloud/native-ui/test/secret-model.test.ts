@@ -127,7 +127,25 @@ describe('a name', () => {
     ['apiKeys.acme', ['$', '{ACME_KEY}'].join('')],
   ] as [string, JsonValue][])('and what is about it is shown: %s %s', (name, value) =>
     expect(isHidden(name, value)).toBe(false))
+  // One of the numbered ones is as secret as the only one, and what is about it is as plain.
+  it.each([
+    ...['db.password2', 'push.token2', 'push.secret1', 'PASSWORD2', 'dbPassword10', 'mypassword2', 'pass1', 'pwd3'],
+    ...['apiKey2', 'api_key2', 'apikey2', 'signingKey3', 'tokens2.ana', 'apiKeys2.acme', 'webhookUrl2', 'key2'],
+    ...['jwt2', 'session1', 'password2Old', 'mail.password2.first'],
+  ])('is a secret with a number at its end: %s', (name) => expect(isHidden(name, LOCKED)).toBe(true))
+  it.each([
+    ['password_policy2', 12],
+    ['tokenTtl2', '15m'],
+    ['token.host2', 'db.internal'],
+    ['tokens2', 8000],
+    ['oauth2', 'made-up'],
+    ['base64', 'made-up'],
+    ['s3.bucket2', 'courier-files'],
+    ['2', 'made-up'],
+  ] as [string, JsonValue][])('and isn’t one for the number: %s %s', (name, value) =>
+    expect(isHidden(name, value)).toBe(false))
   it('hides a number too, unless it is as short as any setting', () => {
+    expect(isHidden('pin2', 4829)).toBe(true)
     expect(isHidden('password', 482_913_377)).toBe(true)
     expect(isHidden('pin', 4829)).toBe(true)
     expect(isHidden('apiKeys', { pin: 4829 })).toBe(true)
@@ -135,6 +153,58 @@ describe('a name', () => {
     expect(isHidden('token.length', 482_913_377)).toBe(false)
   })
   it('says more than its last word', () => expect(says('tokenKey')).toBe('perhaps'))
+})
+describe('a place or an id', () => {
+  const PIECE = ['7f3k', '9x2m'].join('')
+  it.each([
+    ['db.host', `db-${PIECE}.internal`],
+    ['db.host2', `db-${PIECE}.internal`],
+    ['DB_HOSTNAME', `ep-cool-${PIECE}.eu-2.db.example`],
+    ['bucket', `acme-courier-${PIECE}-uploads-for-all-of-them`],
+    ['image', `acme/api:${PIECE}`],
+    ['worker.image', `registry.example/acme/api:${PIECE}`],
+    ['queue', `jobs-${PIECE}`],
+    ['table', `orders_${PIECE}`],
+    ['region', `eu-${PIECE}`],
+    ['auth.client_id', `1234-${PIECE}.apps.example`],
+    ['project_id', `prj_${PIECE}`],
+    ['team_ids', [`team_${PIECE}`]],
+    ['queue', `arn:aws:sqs:eu-1:123456789012:orders-of-courier-${PIECE}`],
+    ['db.host', `10.12.13.14:5432`],
+  ] as [string, JsonValue][])('is shown with a piece nobody writes by hand: %s', (name, value) =>
+    expect(isHidden(name, value)).toBe(false))
+  it.each([
+    ['db.host', 'postgres://ana:made-up@db.acme.example/x'],
+    ['db.host', 'db.acme.example;Password=made-up;'],
+    ['bucket', `${'gh'}p_0a1b2c3d4e5f6a7b8c9d`],
+    ['bot_id', `482913:${PIECE}-made-up-words`],
+    ['queue', 'https://hooks.acme.example/services/T00/B00/made-up'],
+    // Whatever is under these is one, and is called as its owner likes.
+    ['secrets.region', LOCKED],
+    ['apiKeys.host', LOCKED],
+    // A session's id lets somebody in, and so may the one of a secret.
+    ['shop.session_id', `4821-${PIECE}`],
+    ['vault.secretId', `4821-${PIECE}`],
+  ])('is hidden all the same where it lets somebody in: %s', (name, value) => expect(isHidden(name, value)).toBe(true))
+  it.each([
+    ['orders.primary_key', 'courier_id'],
+    ['partitionKey', 'courier_id'],
+    ['orders.partition_keys', ['courier_id', 'day']],
+    ['sort_key', 'created_at'],
+    ['cache_key', 'route:{id}'],
+    ['cache_keys.route', 'route:{id}'],
+    ['CACHE_KEY2', 'route:{id}'],
+    ['routing_key', 'orders.created'],
+    ['idempotencyKey', 'order_id'],
+    ['foreign_key', 'orders.id'],
+  ] as [string, JsonValue][])('and a key that opens nothing is shown: %s', (name, value) =>
+    expect(isHidden(name, value)).toBe(false))
+  it.each([
+    ['cosmos.primary_key', ['k7Qp2mXv', '9RtB2cVn'].join('')],
+    ['pager.routing_key', '0a9f3c5d7e1b2a4c6e8f0a9f3c5d7e1b'],
+    ['secret.partition_key', LOCKED],
+    ['cache_key.secret', LOCKED],
+  ])('unless it looks like one that does: %s', (name, value) => expect(isHidden(name, value)).toBe(true))
 })
 describe('a value', () => {
   it.each([
