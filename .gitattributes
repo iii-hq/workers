@@ -8,3 +8,5 @@ sandbox-libkrun/firmware/** binary
 */screenshots/**/*.jpg binary
 */screenshots/**/*.jpeg binary
 */screenshots/**/*.webp binary
+# Sealed packages, opened byte for byte.
+crates/sealed-package/tests/vectors/*.sealed binary
