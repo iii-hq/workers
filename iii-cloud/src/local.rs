@@ -1768,6 +1768,7 @@ mod tests {
     fn the_env_file_of_each_container_is_found_on_its_own_line() {
         let m = manifest(concat!(
             "x-env_file: none\n",
+            "web: none\n",
             "containers:\n",
             "  api:\n",
             "    # env_file: ./old.env\n",
@@ -1780,7 +1781,7 @@ mod tests {
         ));
         let lines = m.env_file_lines();
         let found = ["api", "web", "jobs", "none"].map(|name| lines.get(name).copied());
-        assert_eq!(found, [Some(5), Some(8), None, None]);
+        assert_eq!(found, [Some(6), Some(9), None, None]);
     }
 
     #[test]
