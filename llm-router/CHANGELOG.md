@@ -88,7 +88,10 @@
   answers, more tokens. Conversations that exist keep their level. To have the
   old one, choose Low on a Claude model. On a GPT model choose Off where it can
   be turned off, which is what `minimal` became there, else Minimal if it is
-  offered (GPT-5), else Low.
+  offered (GPT-5), else Low. The same now holds for `provider-claude-code`,
+  `provider-deepseek`, `provider-github-copilot`, `provider-opencode-go`,
+  `provider-openrouter`, `provider-sarvam` and `provider-xai`: no provider
+  declares a level any more. DeepSeek then thinks at high instead of low.
 
 ## 1.7.0
 
