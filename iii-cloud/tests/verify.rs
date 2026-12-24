@@ -1135,13 +1135,14 @@ async fn failed_requests_alone_are_the_problem_when_more_fail_than_ever() {
     let b = about_requests().await;
     let mut traffic = requests(1000, 190);
     traffic["buckets"][0]["errors"] = json!(5);
-    {
-        let mut c = b.s.cloud.lock().unwrap();
-        c.down.insert("logs");
-        c.traffic = traffic.clone();
+    b.s.cloud.lock().unwrap().traffic = traffic.clone();
+    // A look waits for a log that doesn't come for longer than iii cloud counts here: the first count is read before.
+    while json!(b.s.handoff(&b.id).live.clock)["tally"]["first"].is_null() {
+        assert_eq!(b.verify().unwrap().state, VerifyState::Verifying);
+        sleep(20).await;
     }
-    // A look waits for a log that doesn't come for longer than iii cloud counts here.
-    b.until_in(20_000);
+    b.s.cloud.lock().unwrap().down.insert("logs");
+    b.until_in(15_000);
     let v = b.ends().await;
     assert_eq!(
         v.state,
@@ -1588,7 +1589,11 @@ async fn an_ordinary_fix_is_not_seen_again() {
         b.ends().await
     };
     let each = all.map(|what| Box::pin(run(what)));
-    for (what, v) in all.into_iter().zip(some_at_once(each).await) {
+    for (what, mut v) in all.into_iter().zip(some_at_once(each).await) {
+        // So short a watch may be over before iii cloud counts, or not.
+        if let Some(r) = v.seen.as_mut().and_then(|s| s.requests.take()) {
+            assert_eq!(r.failed, 0, "{what}");
+        }
         let doubts = match what {
             "quiet app" => format!(" | {SILENT}"),
             _ => String::new(),
