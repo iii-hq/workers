@@ -223,36 +223,49 @@ function Cards(props: {
 }) {
   const place = (f: Free) => props.world.env(f.hand.environmentId)
   const nameOf = (f: Free) => place(f)?.project ?? f.project
+  const All = () => (
+    <Each of={props.of} id={(f) => f.hand.handoff}>
+      {(f) => (
+        <Card padding={[12, 14]} width={room() === 'desk' ? 420 : -1}>
+          <Row gap={12} align="center">
+            <Column weight={1} gap={6}>
+              <Row gap={8} align="center">
+                <Show when={f().now || f().hand.whole}>
+                  <StageMark of={f().hand} />
+                </Show>
+                <Show when={place(f())}>{(e) => <StatusDot hue={props.hue(e().projectId)} />}</Show>
+                <Text role="small" maxLines={1} onPress={() => openAgent(f().hand.handoff)}>
+                  {nameOf(f()) ? `An agent on ${nameOf(f())}` : 'An agent'}
+                </Text>
+              </Row>
+              <Loose of={f()} onPress={() => openAgent(f().hand.handoff)} />
+            </Column>
+            <Show
+              when={props.onPutAway}
+              fallback={<StopIt of={f().hand} world={props.world} numbered={() => null} small />}
+            >
+              {(put) => <IconButton testTag="put-away" icon="x" label="Put away" onPress={() => put()(f())} />}
+            </Show>
+          </Row>
+        </Card>
+      )}
+    </Each>
+  )
   return (
     <Show when={props.of.length}>
-      <Row gap={8} wrap testTag={props.testTag}>
-        <Each of={props.of} id={(f) => f.hand.handoff}>
-          {(f) => (
-            <Card padding={[12, 14]} width={room() === 'desk' ? 420 : -1}>
-              <Row gap={12} align="center">
-                <Column weight={1} gap={6}>
-                  <Row gap={8} align="center">
-                    <Show when={f().now || f().hand.whole}>
-                      <StageMark of={f().hand} />
-                    </Show>
-                    <Show when={place(f())}>{(e) => <StatusDot hue={props.hue(e().projectId)} />}</Show>
-                    <Text role="small" maxLines={1} onPress={() => openAgent(f().hand.handoff)}>
-                      {nameOf(f()) ? `An agent on ${nameOf(f())}` : 'An agent'}
-                    </Text>
-                  </Row>
-                  <Loose of={f()} onPress={() => openAgent(f().hand.handoff)} />
-                </Column>
-                <Show
-                  when={props.onPutAway}
-                  fallback={<StopIt of={f().hand} world={props.world} numbered={() => null} small />}
-                >
-                  {(put) => <IconButton testTag="put-away" icon="x" label="Put away" onPress={() => put()(f())} />}
-                </Show>
-              </Row>
-            </Card>
-          )}
-        </Each>
-      </Row>
+      {/* As wide as the page under each other: an iPhone makes a Card in a Row that wraps no wider than its words. */}
+      <Show
+        when={room() === 'desk'}
+        fallback={
+          <Column gap={8} testTag={props.testTag}>
+            <All />
+          </Column>
+        }
+      >
+        <Row gap={8} wrap testTag={props.testTag}>
+          <All />
+        </Row>
+      </Show>
     </Show>
   )
 }

@@ -8,7 +8,7 @@ import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { app, aside, called, crowded, DESK, FOLD, greedy, nameless, tight } from './fake'
 import { SECRET } from './inside'
-import { ALL, INSIDE, SOME } from './pages'
+import { INSIDE, pagesIn } from './pages'
 import { LINK } from './stores'
 import type { Json } from './world'
 
@@ -47,7 +47,7 @@ describe('the inside of an environment', () => {
   for (const [scene, make] of Object.entries(INSIDE))
     for (const [room, env] of Object.entries({ phone: {}, fold: FOLD, desk: DESK }))
       it(`holds: ${scene}, on a ${room}`, async () => {
-        for (const [i, [page, params]] of (/^everything|refused$/.test(scene) ? ALL : SOME).entries()) {
+        for (const [i, [page, params]] of pagesIn(scene).entries()) {
           const where = `${page} ${JSON.stringify(params)}`
           if (i) host.dispose()
           host = await app(make(), { env })

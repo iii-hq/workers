@@ -98,7 +98,7 @@ export function greedy(host: TestHost): string[] {
  * What takes all the width that is left on an iPhone and an iPad, and has something beside it: a Row that wraps is as
  * wide there as what it is offered, and so is what holds one and is as wide as what is in it. What stands after it
  * lands past the end, and the page is as wide as both. With a weight it has what the others leave. In a Row that wraps
- * itself each is as wide as it is.
+ * itself each is as wide as what is in it there, also what asks for the whole width: it is narrower than the page.
  */
 export function crowded(host: TestHost): string[] {
   const out: string[] = []
@@ -109,7 +109,12 @@ export function crowded(host: TestHost): string[] {
     if (weight || width || !HOLDS.has(n.type)) return false
     return n.type === 'Row' && wrap ? true : shown(n).some(isWide)
   }
+  const isWhole = (n: Drawn): boolean =>
+    n.props?.width === -1 || (HOLDS.has(n.type) && !n.props?.width && shown(n).some(isWhole))
   const walk = (n: Drawn) => {
+    if (n.type === 'Row' && n.props?.wrap)
+      for (const c of shown(n))
+        if (isWhole(c)) out.push(`${JSON.stringify(wordsOf(c)).slice(0, 200)} of the whole width in a Row that wraps`)
     const beside = n.type === 'Row' && !n.props?.wrap ? shown(n) : []
     if (beside.length > 1)
       for (const c of beside) if (isWide(c)) out.push(`${c.type} ${JSON.stringify(wordsOf(c)).slice(0, 200)} in a Row`)

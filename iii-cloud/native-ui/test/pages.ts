@@ -196,5 +196,7 @@ const pagesOf = (envs: string[]): [string, Json][] => [
   ['computer-new', { team: 'team-acme' }],
 ]
 /** Every environment where something differs, and the three that differ the most. */
-export const ALL = pagesOf(['cour-prod', 'cour-stg', 'shop-prod', 'supp-prod', 'docs-prod', 'nope'])
-export const SOME = pagesOf(['cour-prod', 'cour-stg', 'shop-prod'])
+const ALL = pagesOf(['cour-prod', 'cour-stg', 'shop-prod', 'supp-prod', 'docs-prod', 'nope'])
+const SOME = pagesOf(['cour-prod', 'cour-stg', 'shop-prod'])
+/** All of them only where a page has something to show in each, or is refused all of it. */
+export const pagesIn = (scene: string): [string, Json][] => (/^everything|refused$/.test(scene) ? ALL : SOME)
