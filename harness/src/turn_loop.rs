@@ -4942,8 +4942,8 @@ async fn pause_unless_stopped(
 
 /// Wait for `work` unless the turn is stopped first (`None`), as
 /// [`dispatch_unless_stopped`] does for a function. For the parts of a step's
-/// preparation that only ask others and write nothing here: a hook may take
-/// seconds, and the step holds the session lock meanwhile.
+/// preparation that ask others, which may take seconds while the step holds the
+/// session lock, and that a timeout may break off as well.
 async fn unless_stopped<T>(
     cancels: &crate::locks::TurnCancels,
     turn_id: &str,

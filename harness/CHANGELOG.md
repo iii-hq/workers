@@ -42,9 +42,10 @@
 - **Stop answers at once, also while the turn prepares.** Before the model is
   asked, a turn runs its hooks and reads the function list, and holds the
   session's lock all that time. `harness::stop` waited for the lock, and the turn
-  noticed the stop only when everything had answered. Now the stop is answered
-  within a moment and written down when the lock is free, and a turn that
-  prepares stops waiting for its hooks. Deleting a session still waits for the
+  noticed the stop only when everything had answered. Now a stop does not wait
+  for a lock that is taken: it is written down when the lock is free, and a turn
+  that prepares stops waiting for its hooks. Sessions without a running turn are
+  still dealt with before the answer, and deleting a session still waits for the
   confirmation.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so

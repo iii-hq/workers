@@ -3,6 +3,8 @@
 //! in-flight stream via `router::abort`. The cascade to spawned children
 //! layers on with sub-agents.
 
+use std::time::Duration;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -66,166 +68,270 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
     }
     // Signal all descendants before waiting for a single busy session lock. A failed read
     // must not return early: the dropped reports' parents still need `close_parked`.
-    let mut errors = Vec::new();
-    let mut stopping = false;
-    let mut asked = Vec::with_capacity(tree.sessions.len());
-    for node in &tree.sessions {
-        let mut asked_at = asked_at;
+    let mut done = Done::default();
+    let mut nodes = Vec::with_capacity(tree.sessions.len());
+    for node in tree.sessions {
+        let mut node = Node {
+            session_id: node.session_id,
+            asked_at,
+            turn_id: None,
+            found: true,
+            runs: false,
+        };
         deps.cancels.note_stop(&node.session_id, asked_at);
         let read =
             crate::state::get_turn_unhydrated(&deps.iii, &node.session_id, cfg.session_timeout_ms)
                 .await;
-        let found = read.is_ok();
         match read {
             Ok(Some(record)) => {
-                asked_at = deps.cancels.later_than(asked_at, record.written_at);
-                if !record.status.is_terminal() && !record.began_after(asked_at) {
-                    deps.cancels.stop(&record.turn_id, asked_at);
-                    // Said here: it may end, and the next one begin, before it
-                    // is looked at again below.
-                    stopping = true;
+                node.asked_at = deps.cancels.later_than(asked_at, record.written_at);
+                node.runs = !record.status.is_terminal() && !record.began_after(node.asked_at);
+                if node.runs {
+                    deps.cancels.stop(&record.turn_id, node.asked_at);
                 }
+                node.turn_id = Some(record.turn_id);
             }
-            Ok(None) => {}
-            Err(error) => errors.push(error.to_string()),
+            // Another harness may run it; it hears of the stop below.
+            Ok(None) => node.runs = super::ext_turn::is_running(deps, &node.session_id).await,
+            Err(error) => {
+                node.found = false;
+                done.errors.push(error.to_string());
+            }
         }
-        asked.push((asked_at, found));
+        // Said here: it may end, and the next one begin, before it is looked at
+        // again below.
+        done.stopping |= node.runs;
+        nodes.push(node);
     }
-    let signalled = Signalled {
-        nodes: tree.sessions.into_iter().zip(asked).collect(),
+    let accepted = done.stopping;
+    let plan = Plan {
+        root: req.session_id,
+        quiet_deadlines: req.quiet_deadlines,
         noted_at: asked_at,
+        turns: nodes.iter().map(Node::turn).collect(),
         dropped,
-        errors,
-        stopping,
+    };
+    let (running, idle): (Vec<_>, Vec<_>) = nodes.into_iter().partition(|node| node.runs);
+    // Sessions without a running turn come first, and are waited for: nobody holds
+    // their locks for long, and a caller that disposes their observers next relies on
+    // the flag this leaves on them.
+    let first = {
+        let (deps, plan) = (deps.clone(), plan.clone());
+        async move { stop_idle(&deps, &plan, idle).await }
+    };
+    if let Some(idle) = within(first, accepted.then_some(FREE_WITHIN)).await? {
+        done.stopping |= idle.stopping;
+        done.errors.extend(idle.errors);
+    }
+    let is_busy = |node: &Node| deps.locks.try_guard(&node.session_id).is_none();
+    let patience = if running.iter().any(is_busy) {
+        BUSY_WITHIN
+    } else {
+        FREE_WITHIN
     };
     let rest = {
         let deps = deps.clone();
-        async move { settle(&deps, req, signalled).await }
+        async move { settle(&deps, &plan, running, done).await }
     };
-    answer_soon(rest, stopping).await
+    within(rest, accepted.then_some(patience))
+        .await?
+        .unwrap_or(Ok(StopResponse { stopping: true }))
 }
 
-/// How long a stop waits for what it still has to do once every running turn
-/// has its signal. Long enough for a session lock that is free.
-const SETTLES_WITHIN: std::time::Duration =
-    std::time::Duration::from_millis(if cfg!(test) { 2_000 } else { 250 });
+/// How long a stop waits for a session whose lock is taken. A step holds it for as
+/// long as its hooks and functions run, and no person waits for that: the turn has
+/// its signal, and what is left to do goes on by itself.
+pub(super) const BUSY_WITHIN: Duration = Duration::from_millis(250);
+/// And for one whose lock is free: a slow engine still gets to say what failed.
+pub(super) const FREE_WITHIN: Duration = Duration::from_secs(5);
 
-/// The answer of `rest`, which needs session locks. A step holds its session's
-/// for as long as its hooks and functions run, and no person waits for that:
-/// once a stop is `accepted`, the turn has its signal, so `rest` goes on by
-/// itself when it takes longer.
-pub(super) async fn answer_soon(
-    rest: impl Future<Output = Result<StopResponse, HarnessError>> + Send + 'static,
-    accepted: bool,
-) -> Result<StopResponse, HarnessError> {
+/// The answer of `work`, or `None` when it takes longer than `patience`: it then goes
+/// on by itself.
+pub(super) async fn within<T: Send + 'static>(
+    work: impl Future<Output = T> + Send + 'static,
+    patience: Option<Duration>,
+) -> Result<Option<T>, HarnessError> {
     use iii_helpers::observability::opentelemetry::{Context, trace::FutureExt as _};
-    let mut rest = tokio::spawn(rest.with_context(Context::current()));
-    let failed =
-        |error: tokio::task::JoinError| HarnessError::State(format!("the stop broke off: {error}"));
-    if !accepted {
-        return rest.await.map_err(failed)?;
-    }
-    if let Ok(settled) = tokio::time::timeout(SETTLES_WITHIN, &mut rest).await {
-        return settled.map_err(failed)?;
-    }
-    tokio::spawn(async move {
-        if let Err(error) = rest.await.map_err(failed).and_then(|settled| settled) {
-            tracing::warn!(%error, "a stop that was answered already met an error");
+    let work = tokio::spawn(work.with_context(Context::current()));
+    let done = match patience {
+        Some(patience) => match tokio::time::timeout(patience, work).await {
+            Ok(done) => done,
+            Err(_) => return Ok(None),
+        },
+        None => work.await,
+    };
+    done.map(Some)
+        .map_err(|error| HarnessError::State(format!("the stop broke off: {error}")))
+}
+
+/// Nobody hears of an error once a stop is answered, so what fails later than that is
+/// tried again.
+pub(super) struct Tries {
+    since: tokio::time::Instant,
+    left: u8,
+}
+
+impl Tries {
+    pub(super) fn new() -> Self {
+        Self {
+            since: tokio::time::Instant::now(),
+            left: 2,
         }
-    });
-    Ok(StopResponse { stopping: true })
+    }
+
+    pub(super) async fn again(&mut self, session_id: &str, error: &HarnessError) -> bool {
+        if self.left == 0 || self.since.elapsed() < BUSY_WITHIN {
+            return false;
+        }
+        self.left -= 1;
+        tracing::warn!(session_id, %error, "a stop that may be answered already failed; trying again");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        true
+    }
 }
 
-/// What [`handle`] did before any session lock.
-struct Signalled {
-    /// Each session of the tree, when its stop was asked for, and whether its
-    /// turn could be read.
-    nodes: Vec<(super::session_tree::SessionTreeNodeV1, (i64, bool))>,
+/// One session of the tree, as [`handle`] found it.
+struct Node {
+    session_id: String,
+    /// When its stop was asked for.
+    asked_at: i64,
+    turn_id: Option<String>,
+    /// Its turn could be read.
+    found: bool,
+    /// Its turn runs, and was told to stop.
+    runs: bool,
+}
+
+impl Node {
+    fn turn(&self) -> (String, Option<String>) {
+        (self.session_id.clone(), self.turn_id.clone())
+    }
+}
+
+#[derive(Clone)]
+struct Plan {
+    root: String,
+    quiet_deadlines: bool,
     noted_at: i64,
+    /// Every session of the tree, and the turn it had.
+    turns: Vec<(String, Option<String>)>,
+    /// The child reports taken from each.
     dropped: Vec<(String, Vec<crate::bindings::Binding>)>,
-    errors: Vec<String>,
-    stopping: bool,
 }
 
-/// The rest of [`handle`]: write down what was signalled, end the turns no step
-/// will end, and stop what the sessions started.
+#[derive(Default)]
+struct Done {
+    stopping: bool,
+    errors: Vec<String>,
+}
+
+impl Done {
+    /// An error is logged here: the caller may have its answer already.
+    fn add(&mut self, session_id: &str, stopped: Result<bool, HarnessError>) {
+        match stopped {
+            Ok(stopping) => self.stopping |= stopping,
+            Err(error) => {
+                tracing::warn!(session_id, %error, "could not stop a session");
+                self.errors.push(error.to_string());
+            }
+        }
+    }
+}
+
+async fn stop_idle(deps: &Deps, plan: &Plan, nodes: Vec<Node>) -> Done {
+    let mut done = Done::default();
+    for node in &nodes {
+        done.add(&node.session_id, stop_node(deps, plan, node).await);
+    }
+    done
+}
+
+/// The rest of [`handle`]: write down which running turns were stopped, close what
+/// waited on them, and stop what the sessions started.
 async fn settle(
     deps: &Deps,
-    req: StopRequest,
-    signalled: Signalled,
+    plan: &Plan,
+    running: Vec<Node>,
+    mut done: Done,
 ) -> Result<StopResponse, HarnessError> {
-    let Signalled {
-        nodes,
-        noted_at,
-        dropped,
-        mut errors,
-        mut stopping,
-    } = signalled;
-    let cfg = deps.cfg().await;
-    let session_ids: Vec<String> = nodes.iter().map(|(n, _)| n.session_id.clone()).collect();
-    for (node, (asked_at, found)) in nodes {
-        // A sub-agent another harness runs (chat-harnesses H32): its worker
-        // cancels the agent, and the Stop deadline ends the turn.
-        if node.session_id != req.session_id {
-            let foreign = StopRequest {
-                session_id: node.session_id.clone(),
-                turn_id: None,
-                quiet_deadlines: req.quiet_deadlines,
-            };
-            match super::ext_turn::stop(deps, &foreign).await {
-                Ok(Some(answer)) => {
-                    stopping |= answer.stopping;
-                    continue;
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    errors.push(error.to_string());
-                    continue;
-                }
-            }
-        }
-        if !found
-            && let Err(error) = crate::state::get_turn_unhydrated(
-                &deps.iii,
-                &node.session_id,
-                cfg.session_timeout_ms,
-            )
-            .await
-        {
-            // Its turn can't be read now either: nothing of it is stopped.
-            deps.cancels.forget_stop(&node.session_id, noted_at);
-            errors.push(error.to_string());
-            continue;
-        }
-        match stop_one_at(
-            deps,
-            StopRequest {
-                session_id: node.session_id.clone(),
-                turn_id: None,
-                quiet_deadlines: req.quiet_deadlines,
-            },
-            asked_at,
-        )
-        .await
-        {
-            Ok(outcome) => {
-                stopping |= outcome.stopping;
-                // The abort is persisted; only deletion needs confirmation.
-                for reason in outcome.unconfirmed {
-                    tracing::warn!(session_id = %node.session_id, %reason, "stop not confirmed");
-                }
-            }
-            Err(error) => errors.push(error.to_string()),
-        }
+    // All at once: one that waits for its lock must not keep the others from
+    // being stopped.
+    let stops = running
+        .iter()
+        .map(|node| Box::pin(stop_node(deps, plan, node)));
+    let stopped = futures_util::future::join_all(stops).await;
+    for (node, stopped) in running.iter().zip(stopped) {
+        done.add(&node.session_id, stopped);
     }
-    for (session_id, reports) in &dropped {
+    for (session_id, reports) in &plan.dropped {
         crate::child_report::close_parked(deps, session_id, reports).await;
     }
-    kill_session_jobs(deps, session_ids).await;
-    if !errors.is_empty() {
-        return Err(HarnessError::Dependency(errors.join("; ")));
+    let mut stopped = Vec::new();
+    for (session_id, turn_id) in &plan.turns {
+        if !runs_anew(deps, session_id, turn_id.as_deref()).await {
+            stopped.push(session_id.clone());
+        }
     }
-    Ok(StopResponse { stopping })
+    kill_session_jobs(deps, stopped).await;
+    if !done.errors.is_empty() {
+        return Err(HarnessError::Dependency(done.errors.join("; ")));
+    }
+    Ok(StopResponse {
+        stopping: done.stopping,
+    })
+}
+
+/// Whether the session runs a later turn than `turn_id`, the one that was stopped: a
+/// person can go on as soon as the stop is answered, and the jobs are that turn's.
+async fn runs_anew(deps: &Deps, session_id: &str, turn_id: Option<&str>) -> bool {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let read = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await;
+    read.is_ok_and(|record| {
+        record.is_some_and(|record| {
+            !record.status.is_terminal() && !record.abort && turn_id != Some(&*record.turn_id)
+        })
+    })
+}
+
+/// Stop one session of the tree; answers whether anything of it was running.
+async fn stop_node(deps: &Deps, plan: &Plan, node: &Node) -> Result<bool, HarnessError> {
+    let mut tries = Tries::new();
+    loop {
+        match try_stop_node(deps, plan, node).await {
+            Err(error) if tries.again(&node.session_id, &error).await => {}
+            stopped => return stopped,
+        }
+    }
+}
+
+async fn try_stop_node(deps: &Deps, plan: &Plan, node: &Node) -> Result<bool, HarnessError> {
+    let req = StopRequest {
+        session_id: node.session_id.clone(),
+        turn_id: None,
+        quiet_deadlines: plan.quiet_deadlines,
+    };
+    // A sub-agent another harness runs (chat-harnesses H32): its worker
+    // cancels the agent, and the Stop deadline ends the turn.
+    if node.session_id != plan.root
+        && let Some(answer) = super::ext_turn::stop(deps, &req).await?
+    {
+        return Ok(answer.stopping);
+    }
+    let timeout = deps.cfg().await.session_timeout_ms;
+    if !node.found
+        && let Err(error) =
+            crate::state::get_turn_unhydrated(&deps.iii, &node.session_id, timeout).await
+    {
+        // Its turn can't be read now either: nothing of it is stopped.
+        deps.cancels.forget_stop(&node.session_id, plan.noted_at);
+        return Err(error);
+    }
+    let outcome = stop_one_at(deps, req, node.asked_at).await?;
+    // The abort is persisted; only deletion needs confirmation.
+    for reason in outcome.unconfirmed {
+        tracing::warn!(session_id = %node.session_id, %reason, "stop not confirmed");
+    }
+    Ok(outcome.stopping)
 }
 
 /// Background jobs (`shell::exec_bg`) outlive the turn that started them, and
