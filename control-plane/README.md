@@ -456,7 +456,7 @@ Console reads the same in `attention::list` and `attention::get`, as `asked`; an
 
 **What was decided.** The set carries the last 50 answers given in the person's name, by the item: `decided[id] {at,
 activity_id, project, kind, what, action, answer, by}`. `kind` is `approval` (`approve`, `deny`), `question` (`answer`)
-or `fix` (`deploy_fix`, one the person put live); `what` is the item as it was asked, and `answer` the option in its
+or `fix` (`deploy_fix`, one the person put live); `what` is the item as it was asked (of a fix, its own name, "Fix #8 · production": the work goes by the last fix of its chat), and `answer` the option in its
 exact words, or the person's own (300 characters). `by.place` is `cloud`, with the browser's `key_id` and `label` while
 the person has it, `console` for anywhere on the machine, `channel` with the channel in `label` and, in `who`, the name
 there of who answered (`@Bob`; absent when the channel gave only an address, a number or an id), or `agent`. An item that

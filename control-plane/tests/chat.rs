@@ -4753,6 +4753,19 @@ async fn a_fix_that_is_ready_waits_once_in_needs_you_until_it_goes_up() {
     assert_eq!(linked.deploy.lock().unwrap().asked.len(), 2);
     let ended = w.item(&item["id"]).await;
     assert_eq!(ended["resolved_by"]["actor"]["type"], "user", "{ended}");
+    // Which one went up is told, whatever its chat is called by then.
+    let a = w.a.clone();
+    let decided = until(15, || async {
+        let mut set = w.open_set(&a, &w.names(json!([])).await)?;
+        let one = set["decided"][item["id"].as_str()?].take();
+        (!one.is_null()).then_some(one)
+    })
+    .await
+    .expect("what was decided");
+    assert_eq!(
+        (&decided["action"], &decided["what"]["words"]),
+        (&json!("deploy_fix"), &json!("Fix #42 · production"))
+    );
 
     // The same from iii cloud: a refusal leaves the item, and a yes closes it as the person's, there.
     let answer = w.offer("w1-cloud", &order).await;
