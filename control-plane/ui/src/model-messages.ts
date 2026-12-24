@@ -91,7 +91,7 @@ const RESULT_VERB: Record<string, [resolved: string, dismissed: string]> = {
 // `cloud_user` is the person through iii cloud.
 const RESULT_WHO: Record<string, string> = { user: 'you', cloud_user: 'you', agent: 'an agent', policy: 'a policy', cloud: 'iii cloud' }
 
-/** What Recently resolved says beside an item: how it was settled, by whom and where (the guide's results). */
+/** What Recently resolved says beside an item: how it was settled, by whom and where, as iii cloud says it (D-201). */
 export function resultText(item: Pick<AttentionItem, 'kind' | 'state' | 'activity_id' | 'resolved_by'> & { id?: string; title?: string | null }, activities: readonly Pick<ActivitySummary, 'id' | 'started_from'>[]): string {
   const by = item.resolved_by
   const type = by?.actor?.type ?? by?.type
@@ -104,7 +104,7 @@ export function resultText(item: Pick<AttentionItem, 'kind' | 'state' | 'activit
     const channel = by.actor?.id ?? (message ? (activities.find((a) => a.id === item.activity_id)?.started_from ?? channelOfThread(item.activity_id)) : null)
     const place = isMessageChannel(channel) ? channelWord(channel) : 'the channel'
     // Anybody there can answer what an agent asks, so it says who did. In a conversation it was the person.
-    return !message && by.account ? `${verb} by ${by.account} · ${place}` : `${verb} in ${place}`
+    return !message && by.account ? `${by.account} ${verb.toLowerCase()} it from ${place}` : `${verb} ${message ? 'in' : 'from'} ${place}`
   }
   const who = message && type === 'agent' ? 'the agent, as you' : (RESULT_WHO[type] ?? 'someone')
   // Where the person was when they answered, never the channel of the conversation.

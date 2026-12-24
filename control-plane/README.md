@@ -445,9 +445,10 @@ Console reads the same in `attention::list` and `attention::get`, as `asked`; an
 activity_id, project, kind, what, action, answer, by}`. `kind` is `approval` (`approve`, `deny`), `question` (`answer`)
 or `fix` (`deploy_fix`, one the person put live); `what` is the item as it was asked, and `answer` the option in its
 exact words, or the person's own (300 characters). `by.place` is `cloud`, with the browser's `key_id` and `label` while
-the person has it, `console` for anywhere on the machine, `channel` with the channel in `label` (who answered there is
-said only here), or `agent`. An item that closed with nobody's name, or that was put aside, is not a decision, and
-nothing from before the project was shared is told. The answer is the harness's: it is read from `harness::ask::list`,
+the person has it, `console` for anywhere on the machine, `channel` with the channel in `label` and, in `who`, the name
+there of who answered (`@Bob`; absent when the channel gave only an address, a number or an id), or `agent`. An item that
+closed with nobody's name, or that was put aside, is not a decision, and nothing from before the project was shared is
+told. The answer is the harness's: it is read from `harness::ask::list`,
 kept in memory, and read again after a restart; absent means that this machine does not know it.
 
 **Where the person is called.** The first part of the set has `channels: [{channel, state, to, shared, failed_at}]`: the

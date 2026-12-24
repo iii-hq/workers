@@ -4,8 +4,8 @@
 //! names ([`super::names`]).
 //!
 //! What closed with nobody's name on it was not decided, and a question put aside was not
-//! answered: neither is told. Of an answer given in a channel only the channel is said: who
-//! gave it there stays on this machine.
+//! answered: neither is told. Whoever is in a channel may answer there, so an answer given in
+//! one goes with the name they have there, when it is a name (D-201).
 //!
 //! What a question was answered goes only with the chat on. It is the harness's: it is read
 //! from there again after a restart, and is never on this disk.
@@ -60,6 +60,18 @@ struct By {
     /// The name of that browser, or the channel (`slack`).
     #[serde(skip_serializing_if = "Option::is_none")]
     label: Option<String>,
+    /// Who answered in the channel, by their name there (`@Bob`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    who: Option<String>,
+}
+
+/// The name a channel gave of who answered. The address, the number or the id it says when it has
+/// none (`U0AB12CD`) stays on this machine.
+fn name_there(person: Option<&str>) -> Option<String> {
+    let name = names::clip(person?)?;
+    let address = name.trim_start_matches('@').contains('@');
+    let id = name.contains(|c: char| c.is_ascii_digit()) && !name.contains(char::is_lowercase);
+    (!address && !id).then_some(name)
 }
 
 /// What each question was answered, once the harness said it, in memory only.
@@ -184,12 +196,14 @@ fn by(conn: &Connection, by: &Value) -> rusqlite::Result<By> {
                 place: "cloud",
                 key_id: label.is_some().then(|| id.to_owned()),
                 label: label.flatten(),
+                who: None,
             });
         }
         (Some("channel"), _) => {
             return Ok(By {
                 place: "channel",
                 label: Some(id.to_owned()),
+                who: name_there(by["actor"]["person"].as_str()),
                 ..By::default()
             });
         }
@@ -334,7 +348,7 @@ mod tests {
     }
 
     fn who(origin: &str, kind: &str, id: &str) -> Value {
-        json!({ "origin": origin, "actor": { "type": kind, "id": id, "person": "@SENTINEL" } })
+        json!({ "origin": origin, "actor": { "type": kind, "id": id, "person": "@Bob" } })
     }
 
     #[test]
@@ -444,7 +458,7 @@ mod tests {
             "question",
             "answer",
             question,
-            json!({ "place": "channel", "label": "slack" }),
+            json!({ "place": "channel", "label": "slack", "who": "@Bob" }),
         );
         answered["answer"] = json!("Keep it");
         assert_eq!(
@@ -481,6 +495,24 @@ mod tests {
         assert!(asks());
     }
 
+    #[test]
+    fn who_answered_in_a_channel_is_told_by_name_alone() {
+        for (person, told) in [
+            (Some("@Bob"), Some("@Bob")),
+            (Some(" Ana\nLima "), Some("AnaLima")),
+            (Some("ana@example.org"), None),
+            (Some("+15550100"), None),
+            (Some("@U0AB12CD"), None),
+            (Some("T1:U0AB12CD"), None),
+            (Some("  "), None),
+            (None, None),
+        ] {
+            assert_eq!(name_there(person).as_deref(), told, "{person:?}");
+        }
+        let long = name_there(Some(&"é".repeat(200))).unwrap();
+        assert_eq!(long.chars().count(), 120);
+    }
+
     /// iii cloud's web opens the same decisions.
     #[test]
     fn a_decision_has_the_form_of_the_fixture() {
@@ -507,7 +539,9 @@ mod tests {
                     one["by"]["key_id"].as_str(),
                 ) {
                     ("cloud", key) => who("cloud", "cloud_user", key.unwrap_or("web")),
-                    ("channel", _) => who("channel", "user", one["by"]["label"].as_str().unwrap()),
+                    // One of before the name was kept.
+                    ("channel", _) => json!({ "origin": "channel",
+                        "actor": { "type": "user", "id": one["by"]["label"] } }),
                     _ => who("local", "user", "local"),
                 };
                 closed(c, id, kind, closed_as, one["at"].as_i64().unwrap(), by);
