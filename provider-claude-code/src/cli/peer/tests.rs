@@ -749,6 +749,60 @@ async fn an_entry_the_chat_did_not_take_goes_again() {
     assert_eq!(asked(&again).len(), sent);
 }
 
+// Prevents: the messages Claude read in another order in the conversation,
+// because the Chat did not take one and took the next; or how a card went
+// told late, behind them.
+#[tokio::test]
+async fn an_entry_waits_for_those_read_before_it() {
+    let root = tempfile::tempdir().unwrap();
+    let w = worker(root.path());
+    reply(&w, "session::append", |_| json!({ "__error": "timeout" }));
+    let read = |n: u64| {
+        let mut line = line("user");
+        line["uuid"] = json!(uuid::Uuid::from_u128(n.into()).to_string());
+        line
+    };
+    let asked = |w: &Worker| {
+        let sent = calls_to(w, "session::append").into_iter();
+        sent.map(|p| p["entry_id"].clone()).collect::<Vec<_>>()
+    };
+    let due = |w: &Worker| w.with("c1", |s| s.due.len()).unwrap();
+    w.on_peer("c1", &read(1), false).await;
+    let first = asked(&w)[0].clone();
+    // The Chat is back; the first one's time has not come.
+    reply(&w, "session::append", |_| json!({}));
+    w.with("c1", |s| s.due[0].next_ms = now_ms() + 60_000);
+    let sent = asked(&w).len();
+    w.on_peer("c1", &read(2), false).await;
+    w.on_peer("c1", &read(3), false).await;
+    let relay = Due::new("harness::ask::relay", json!({ "question_id": "q1" }));
+    w.with("c1", |s| s.keep_due(relay.clone()));
+    assert!(w.send_due("c1", &relay).await);
+    for _ in 0..3 {
+        w.terminal_tick().await;
+        crate::cli::util::sleep_ms(50).await;
+    }
+    assert_eq!((asked(&w).len(), due(&w)), (sent, 3));
+    w.with("c1", |s| s.due[0].next_ms = 0);
+    let end = now_ms() + 10_000;
+    while due(&w) > 0 && now_ms() < end {
+        w.terminal_tick().await;
+        crate::cli::util::sleep_ms(50).await;
+    }
+    let sent = asked(&w).split_off(sent);
+    assert_eq!((sent.len(), &sent[0]), (3, &first));
+    assert!(sent[1].as_str().unwrap().contains("-0000-000000000002"));
+    assert!(sent[2].as_str().unwrap().contains("-0000-000000000003"));
+    // One the Chat never took does not hold the later ones for good.
+    let lost = Due::new("session::append", json!({ "entry_id": "lost" }));
+    w.with("c1", |s| {
+        s.keep_due(lost);
+        s.due[0].tries = u32::MAX;
+    });
+    w.on_peer("c1", &read(4), false).await;
+    assert_eq!((asked(&w).len(), due(&w)), (9, 1));
+}
+
 // Prevents: a message Claude read as the worker started told by neither the
 // recovery nor the next read; or one of long ago left out because much was
 // written since.

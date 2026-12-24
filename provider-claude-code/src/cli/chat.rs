@@ -113,9 +113,20 @@ impl Worker {
     }
 
     /// Sends `due`, which `id` keeps; true once the harness has it. Else it
-    /// goes again, later and later ([`Self::send_all_due`]).
+    /// goes again, later and later, and an entry behind an older one after it
+    /// ([`Self::send_all_due`]).
     pub(crate) async fn send_due(self: &Arc<Self>, id: &str, due: &Due) -> bool {
         self.save_state();
+        let waits = self.with(id, |s| {
+            let at = s.due.iter().position(|d| due.is_entry() && d.is(due))?;
+            let (before, on) = s.due.split_at_mut(at);
+            (before.iter())
+                .any(|d| d.is_entry() && d.tries < DUE_TRIES)
+                .then(|| on[0].next_ms = 0)
+        });
+        if waits.flatten().is_some() {
+            return false;
+        }
         let taken = self.write(&due.function, due.payload.clone()).await;
         let left = self.with(id, |s| {
             let at = s.due.iter().position(|d| d.is(due))?;
@@ -136,7 +147,14 @@ impl Worker {
     pub(crate) fn send_all_due(self: &Arc<Self>, id: &str) {
         let now = now_ms();
         let due = self.with(id, |s| {
-            let due = (s.due.iter_mut()).filter(|d| d.tries < DUE_TRIES && d.next_ms <= now);
+            // The entries behind one whose time has not come wait with it.
+            let mut waits = false;
+            let due = s.due.iter_mut().filter(|d| {
+                let left = d.tries < DUE_TRIES;
+                let now = left && d.next_ms <= now && !(waits && d.is_entry());
+                waits |= left && !now && d.is_entry();
+                now
+            });
             due.map(|d| {
                 d.next_ms = u64::MAX;
                 d.clone()

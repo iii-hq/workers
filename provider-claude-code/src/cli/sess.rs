@@ -282,6 +282,12 @@ impl Due {
         }
     }
 
+    /// A message Claude read, which goes after those read before it; how a
+    /// card went waits for none.
+    pub fn is_entry(&self) -> bool {
+        self.function == "session::append"
+    }
+
     pub fn is(&self, other: &Self) -> bool {
         self.function == other.function && self.payload == other.payload
     }
