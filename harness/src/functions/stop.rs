@@ -35,7 +35,7 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
     let asked_at = deps.cancels.tick(None);
     // First: a foreign session has no `TurnRecord`, so the checks below
     // would answer `stopping: false` and start the repair.
-    if let Some(answer) = super::ext_turn::stop(deps, &req).await? {
+    if let Some(answer) = super::ext_turn::stop_soon(deps, &req).await? {
         return Ok(answer);
     }
     let cfg = deps.cfg().await;
@@ -91,9 +91,79 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
         }
         asked.push((asked_at, found));
     }
-    let session_ids: Vec<String> = tree.sessions.iter().map(|n| n.session_id.clone()).collect();
-    let noted_at = asked_at;
-    for (node, (asked_at, found)) in tree.sessions.into_iter().zip(asked) {
+    let signalled = Signalled {
+        nodes: tree.sessions.into_iter().zip(asked).collect(),
+        noted_at: asked_at,
+        dropped,
+        errors,
+        stopping,
+    };
+    let rest = {
+        let deps = deps.clone();
+        async move { settle(&deps, req, signalled).await }
+    };
+    answer_soon(rest, stopping).await
+}
+
+/// How long a stop waits for what it still has to do once every running turn
+/// has its signal. Long enough for a session lock that is free.
+const SETTLES_WITHIN: std::time::Duration =
+    std::time::Duration::from_millis(if cfg!(test) { 2_000 } else { 250 });
+
+/// The answer of `rest`, which needs session locks. A step holds its session's
+/// for as long as its hooks and functions run, and no person waits for that:
+/// once a stop is `accepted`, the turn has its signal, so `rest` goes on by
+/// itself when it takes longer.
+pub(super) async fn answer_soon(
+    rest: impl Future<Output = Result<StopResponse, HarnessError>> + Send + 'static,
+    accepted: bool,
+) -> Result<StopResponse, HarnessError> {
+    use iii_helpers::observability::opentelemetry::{Context, trace::FutureExt as _};
+    let mut rest = tokio::spawn(rest.with_context(Context::current()));
+    let failed =
+        |error: tokio::task::JoinError| HarnessError::State(format!("the stop broke off: {error}"));
+    if !accepted {
+        return rest.await.map_err(failed)?;
+    }
+    if let Ok(settled) = tokio::time::timeout(SETTLES_WITHIN, &mut rest).await {
+        return settled.map_err(failed)?;
+    }
+    tokio::spawn(async move {
+        if let Err(error) = rest.await.map_err(failed).and_then(|settled| settled) {
+            tracing::warn!(%error, "a stop that was answered already met an error");
+        }
+    });
+    Ok(StopResponse { stopping: true })
+}
+
+/// What [`handle`] did before any session lock.
+struct Signalled {
+    /// Each session of the tree, when its stop was asked for, and whether its
+    /// turn could be read.
+    nodes: Vec<(super::session_tree::SessionTreeNodeV1, (i64, bool))>,
+    noted_at: i64,
+    dropped: Vec<(String, Vec<crate::bindings::Binding>)>,
+    errors: Vec<String>,
+    stopping: bool,
+}
+
+/// The rest of [`handle`]: write down what was signalled, end the turns no step
+/// will end, and stop what the sessions started.
+async fn settle(
+    deps: &Deps,
+    req: StopRequest,
+    signalled: Signalled,
+) -> Result<StopResponse, HarnessError> {
+    let Signalled {
+        nodes,
+        noted_at,
+        dropped,
+        mut errors,
+        mut stopping,
+    } = signalled;
+    let cfg = deps.cfg().await;
+    let session_ids: Vec<String> = nodes.iter().map(|(n, _)| n.session_id.clone()).collect();
+    for (node, (asked_at, found)) in nodes {
         // A sub-agent another harness runs (chat-harnesses H32): its worker
         // cancels the agent, and the Stop deadline ends the turn.
         if node.session_id != req.session_id {

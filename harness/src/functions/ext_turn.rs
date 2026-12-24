@@ -2017,6 +2017,25 @@ pub async fn stop(deps: &Deps, req: &StopRequest) -> Result<Option<StopResponse>
     stop_with_deadline(deps, req, STOP_DEADLINE_MS).await
 }
 
+/// [`stop`], answered without waiting for a session lock that a send holds
+/// while the worker takes its turn in.
+pub(super) async fn stop_soon(
+    deps: &Deps,
+    req: &StopRequest,
+) -> Result<Option<StopResponse>, HarnessError> {
+    let Some(record) = get_record(deps, &req.session_id).await? else {
+        return Ok(None);
+    };
+    let runs = record.status == TurnStatus::Running
+        && req.turn_id.as_ref().is_none_or(|id| *id == record.turn_id);
+    let (deps, req) = (deps.clone(), req.clone());
+    let rest = async move {
+        let answer = stop(&deps, &req).await?;
+        Ok(answer.unwrap_or(StopResponse { stopping: false }))
+    };
+    super::stop::answer_soon(rest, runs).await.map(Some)
+}
+
 /// Mark the running turn stopping, ask its worker to cancel, and end it as
 /// cancelled `deadline_ms` from now unless a report ends it first.
 pub(crate) async fn stop_with_deadline(

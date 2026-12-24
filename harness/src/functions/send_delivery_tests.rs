@@ -4901,6 +4901,35 @@ mod after_a_stop {
         stopped.unwrap().stopping
     }
 
+    // Prevents: a Stop that hangs for as long as the hooks of the turn's
+    // preparation take, which hold the session lock.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_does_not_wait_for_a_step_that_holds_the_lock() {
+        let stack = running().await;
+        let step = stack.deps.locks.guard("s").await;
+
+        let stopped = tokio::time::timeout(std::time::Duration::from_secs(20), stop(&stack));
+        assert!(stopped.await.expect("does not wait for the lock"));
+        // The step was told, and nothing is written behind its back.
+        assert!(stack.deps.cancels.is_fired(FIRST));
+        let timeout = 1_000;
+        let turn = || async {
+            let read = crate::state::get_turn_unhydrated(&stack.deps.iii, "s", timeout);
+            read.await.unwrap().unwrap()
+        };
+        assert!(!turn().await.abort);
+
+        // The step ends without having looked: the stop is written down.
+        drop(step);
+        let written = async {
+            while !turn().await.abort {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        let written = tokio::time::timeout(std::time::Duration::from_secs(20), written);
+        written.await.expect("the stop goes on by itself");
+    }
+
     /// A stop that was asked for at `asked_at` and only now looks at the turn.
     async fn stop_from(stack: &Stack, asked_at: i64) -> bool {
         let req = StopRequest {

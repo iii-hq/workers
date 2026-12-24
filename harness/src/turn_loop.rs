@@ -814,7 +814,11 @@ async fn generate_step(
             }
             _ => {}
         }
-        if let Err(reason) = Box::pin(deps.hooks.run_pre_turn(&record, payload.step)).await {
+        let pre_turn = Box::pin(deps.hooks.run_pre_turn(&record, payload.step));
+        let Some(allowed) = unless_stopped(&deps.cancels, &record.turn_id, pre_turn).await else {
+            return Box::pin(stopped_early(deps, &session, &mut record)).await;
+        };
+        if let Err(reason) = allowed {
             return finalize_failed(
                 deps,
                 &session,
@@ -914,7 +918,10 @@ async fn generate_step(
         .map(PreparedStep::Finished);
     }
 
-    let functions = deps.functions().await;
+    let listed = Box::pin(deps.functions());
+    let Some(functions) = unless_stopped(&deps.cancels, &record.turn_id, listed).await else {
+        return Box::pin(stopped_early(deps, &session, &mut record)).await;
+    };
     let policy = CompiledPolicy::from(record.options.functions.as_ref());
     sync_skills(deps, &session, &mut record, &policy, &functions.functions).await?;
 
@@ -1080,7 +1087,12 @@ async fn generate_step(
         &policy,
     );
     // A failed lookup proves nothing either: those ids stay unjudged.
-    let (_, _, mut live, failed) = crate::agents::lookup_contracts(deps, &unlisted, &policy).await;
+    let looked_up = Box::pin(crate::agents::lookup_contracts(deps, &unlisted, &policy));
+    let Some((_, _, mut live, failed)) =
+        unless_stopped(&deps.cancels, &record.turn_id, looked_up).await
+    else {
+        return Box::pin(stopped_early(deps, &session, &mut record)).await;
+    };
     live.retain(|id, _| !failed.contains(id));
     // Preloaded contracts that drifted from the live registry: named per id
     // (the frozen block is never rewritten). The same drift is told once
@@ -1300,45 +1312,46 @@ async fn generate_step(
         // or veto. Annotations ride the assistant entry's origin (audit trail).
         // The hook futures are boxed out of line here and below: inline, they
         // grow this frame past a default thread stack in debug builds.
-        let (gen_system_prompt, appended, append_sources, gen_annotations) =
-            match Box::pin(deps.hooks.run_pre_generate(
-                &record,
-                payload.step,
-                assembled.system_prompt.clone(),
-                &assembled.messages,
-                current_generation,
-                &decision_tools,
-                &entries,
-            ))
-            .await
-            {
-                crate::hooks::runner::PreGenerateOutcome::Continue {
-                    system_prompt,
-                    append_messages,
-                    append_sources,
-                    annotations,
-                } => (system_prompt, append_messages, append_sources, annotations),
-                crate::hooks::runner::PreGenerateOutcome::Deny(reason) => {
-                    return finalize_failed(
-                        deps,
-                        &session,
-                        &mut record,
-                        &format!("pre_generate hook denied: {reason}"),
-                        FailureInfo {
-                            code: "harness.pre_generate_denied",
-                            phase: "pre_generate",
-                            retryable: false,
-                            kind: None,
-                            detail: None,
-                            provider: None,
-                            model: None,
-                            limit: None,
-                        },
-                    )
-                    .await
-                    .map(PreparedStep::Finished);
-                }
-            };
+        let asked = Box::pin(deps.hooks.run_pre_generate(
+            &record,
+            payload.step,
+            assembled.system_prompt.clone(),
+            &assembled.messages,
+            current_generation,
+            &decision_tools,
+            &entries,
+        ));
+        let Some(hooked) = unless_stopped(&deps.cancels, &record.turn_id, asked).await else {
+            return Box::pin(stopped_early(deps, &session, &mut record)).await;
+        };
+        let (gen_system_prompt, appended, append_sources, gen_annotations) = match hooked {
+            crate::hooks::runner::PreGenerateOutcome::Continue {
+                system_prompt,
+                append_messages,
+                append_sources,
+                annotations,
+            } => (system_prompt, append_messages, append_sources, annotations),
+            crate::hooks::runner::PreGenerateOutcome::Deny(reason) => {
+                return finalize_failed(
+                    deps,
+                    &session,
+                    &mut record,
+                    &format!("pre_generate hook denied: {reason}"),
+                    FailureInfo {
+                        code: "harness.pre_generate_denied",
+                        phase: "pre_generate",
+                        retryable: false,
+                        kind: None,
+                        detail: None,
+                        provider: None,
+                        model: None,
+                        limit: None,
+                    },
+                )
+                .await
+                .map(PreparedStep::Finished);
+            }
+        };
         // The notices land after the hooks ran (they must not read them as
         // the newest user message) and before their appends (hook messages
         // stay last, closest to the decision point).
@@ -4925,6 +4938,35 @@ async fn pause_unless_stopped(
 ) {
     let mut stop = cancels.watch(turn_id);
     let _ = tokio::time::timeout(delay, stop.wait_for(|fired| *fired)).await;
+}
+
+/// Wait for `work` unless the turn is stopped first (`None`), as
+/// [`dispatch_unless_stopped`] does for a function. For the parts of a step's
+/// preparation that only ask others and write nothing here: a hook may take
+/// seconds, and the step holds the session lock meanwhile.
+async fn unless_stopped<T>(
+    cancels: &crate::locks::TurnCancels,
+    turn_id: &str,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    let mut stop = cancels.watch(turn_id);
+    tokio::select! {
+        biased;
+        Ok(_) = stop.wait_for(|fired| *fired) => None,
+        done = work => Some(done),
+    }
+}
+
+/// End a step whose turn was stopped before its generation.
+async fn stopped_early(
+    deps: &Deps,
+    session: &SessionClient,
+    record: &mut TurnRecord,
+) -> Result<PreparedStep, HarnessError> {
+    record.abort = true;
+    finalize_cancelled(deps, session, record, "cancelled")
+        .await
+        .map(PreparedStep::Finished)
 }
 
 pub(crate) async fn finalize_cancelled(
@@ -9614,6 +9656,30 @@ mod tests {
         super::pause_unless_stopped(&cancels, "t_during", delay).await;
         assert_eq!(start.elapsed().as_secs(), 1);
         stop.await.unwrap();
+    }
+
+    // Prevents: a Stop pressed while the turn prepares taking effect only once
+    // every hook has answered.
+    #[tokio::test]
+    async fn a_stop_cuts_a_hook_short() {
+        let cancels = crate::locks::TurnCancels::new();
+        assert_eq!(
+            super::unless_stopped(&cancels, "t", async { 7 }).await,
+            Some(7)
+        );
+        // It comes while the hook runs, which never answers.
+        let stop = async {
+            tokio::task::yield_now().await;
+            cancels.fire("t");
+        };
+        let hook = super::unless_stopped(&cancels, "t", std::future::pending::<()>());
+        let (cut, ()) = tokio::join!(hook, stop);
+        assert_eq!(cut, None);
+        // Stopped before it began: it is not asked at all.
+        let asked = std::cell::Cell::new(false);
+        let next = super::unless_stopped(&cancels, "t", async { asked.set(true) });
+        assert_eq!(next.await, None);
+        assert!(!asked.get());
     }
 
     #[test]
