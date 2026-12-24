@@ -128,6 +128,7 @@ import {
   type TicketRow,
   ticketRows,
   withCounts,
+  withEngineChecks,
 } from '@/lib/chat-aside'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import {
@@ -666,7 +667,8 @@ export function ChatContextPanel({
   )
   // The engine's own reading of each PR (its state and checks come from the
   // github worker, cached 120 s): listed where this tab's gh read has no row
-  // for it (no gh, or gh in the folder failed or is signed out).
+  // for it (no gh, or gh in the folder failed or is signed out), and its
+  // checks where that read got the row but no answer for them.
   const engineRows = useMemo<PullRequestRow[]>(
     () =>
       !items
@@ -715,7 +717,7 @@ export function ChatContextPanel({
   })
   const readKeys = new Set(pullRequests.map(pullRequestKey))
   const listedPrs = [
-    ...pullRequests,
+    ...withEngineChecks(pullRequests, engineRows),
     ...engineRows.filter((pr) => !readKeys.has(pullRequestKey(pr))),
   ].filter((pr) => !dismissed.has(pullRequestKey(pr)))
   /** Engine rows whose state nobody read (no github worker): no chip, no tint. */
@@ -1013,7 +1015,9 @@ export function ChatContextPanel({
   )
   const ticketsWorked = tickets.filter((row) => row.action || row.by).length
   const failingPrs = listedPrs.filter((pr) => pr.checks === 'fail').length
-  const runningPrs = listedPrs.filter((pr) => pr.checks === 'pending')
+  const runningPrs = listedPrs.filter(
+    (pr) => pr.checks === 'pending' && !pr.checksOld,
+  )
 
   const tracking = useContextTracking({
     sessionId: conversation.id,
@@ -2247,13 +2251,15 @@ function ticketTouchText(row: TicketRow): string {
 }
 
 /** The counts, or one word where only the state is known. */
-function checksText({ counts, checks }: PullRequestRow): string {
-  if (counts) return checksLabel(counts)
-  return checks === 'fail'
-    ? 'checks failing'
-    : checks === 'pending'
-      ? 'checks running'
-      : 'checks passed'
+function checksText({ counts, checks, checksOld }: PullRequestRow): string {
+  const text = counts
+    ? checksLabel(counts)
+    : checks === 'fail'
+      ? 'checks failing'
+      : checks === 'pending'
+        ? 'checks running'
+        : 'checks passed'
+  return checksOld ? `last known: ${text}` : text
 }
 
 function PullRequestFacts({ pr }: { pr: PullRequestRow }) {
@@ -2264,13 +2270,18 @@ function PullRequestFacts({ pr }: { pr: PullRequestRow }) {
         <>
           <StatusDot
             tone={
-              pr.checks === 'fail'
-                ? 'alert'
-                : pr.checks === 'pending'
-                  ? 'accent'
-                  : 'ok'
+              pr.checksOld
+                ? 'ghost'
+                : pr.checks === 'fail'
+                  ? 'alert'
+                  : pr.checks === 'pending'
+                    ? 'accent'
+                    : 'ok'
             }
-            pulse={pr.checks === 'pending' || (pr.counts?.running ?? 0) > 0}
+            pulse={
+              !pr.checksOld &&
+              (pr.checks === 'pending' || (pr.counts?.running ?? 0) > 0)
+            }
           />
           <span className="text-ink tabular-nums">{checksText(pr)}</span>
         </>

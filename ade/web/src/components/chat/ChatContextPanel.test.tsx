@@ -34,7 +34,11 @@ vi.mock('@/lib/panel-context', () => ({
   requestPanelOpen: mocks.requestPanelOpen,
 }))
 
-import { LIVE_CHECKS_MS } from '@/hooks/use-live-checks'
+import {
+  LIVE_CHECKS_MS,
+  MISSED_READS,
+  SLOW_ROUND,
+} from '@/hooks/use-live-checks'
 import { ChatContextPanel } from './ChatContextPanel'
 
 const GIT: Record<string, string> = {
@@ -733,13 +737,16 @@ describe('ChatContextPanel', () => {
         Array.from({ length: 22 }, (_, i) => ({
           bucket: i < pending ? 'pending' : 'pass',
         }))
-      let checks = [...buckets(9), { bucket: 'skipping' }]
+      let checks: { bucket: string }[] | null = [
+        ...buckets(9),
+        { bucket: 'skipping' },
+      ]
       mocks.call.mockImplementation((fn: string, payload) =>
         fn === 'github::exec' && payload.args[1] === 'checks'
           ? Promise.resolve({
               value: {
                 exit_code: 8,
-                stdout: JSON.stringify(checks),
+                stdout: checks ? JSON.stringify(checks) : '',
                 stderr: '',
               },
             })
@@ -767,7 +774,15 @@ describe('ChatContextPanel', () => {
       expect(section?.textContent).toContain('3 of 22 running')
       expect(ghCalls().filter((c) => c.startsWith('pr list'))).toHaveLength(1)
 
+      // `gh` stops answering: the count stays, and no longer looks live.
+      expect(section?.querySelector('.pulse-dot')).not.toBeNull()
+      checks = null
+      for (let i = 0; i < MISSED_READS; i++) await tick()
+      expect(section?.textContent).toContain('last known: 3 of 22 running')
+      expect(section?.querySelector('.pulse-dot')).toBeNull()
+
       checks = buckets(0)
+      for (let i = 0; i < SLOW_ROUND; i++) await tick()
       await tick()
       expect(section?.textContent).toContain('22 passed')
       // It may have merged by itself: the pull request is read once more.

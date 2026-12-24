@@ -1069,6 +1069,8 @@ export interface PullRequestRow extends PullRequestRef {
   counts: CheckCounts | null
   /** False when this read asked for the checks and got no answer. */
   checksRead?: false
+  /** Nobody answers for the checks any more: these are the last known. */
+  checksOld?: true
   additions: number | null
   deletions: number | null
   /** GitHub merges it once its checks pass. */
@@ -1301,6 +1303,12 @@ export function createPullRequestPrompt(opts: {
   return `Commit the changes in ${opts.folder} on \`${opts.branch}\`, push the branch to ${opts.repo} and open a pull request for it. Write the title and the description from what changed.`
 }
 
+function openFirst(rows: readonly PullRequestRow[]): PullRequestRow[] {
+  const rank = ({ state }: PullRequestRow) =>
+    state === 'open' || state === 'draft' ? 0 : 1
+  return [...rows].sort((a, b) => rank(a) - rank(b))
+}
+
 /**
  * A new read of the pull requests over the rows shown: one that was asked for
  * and not answered (no network, GitHub's limit) stays as it was, and so do
@@ -1316,7 +1324,12 @@ export function keepUnread(
     const old = before.get(pullRequestKey(row))
     before.delete(pullRequestKey(row))
     return row.checksRead === false && old
-      ? { ...row, checks: old.checks, counts: old.counts }
+      ? {
+          ...row,
+          checks: old.checks,
+          counts: old.counts,
+          checksOld: old.checksOld,
+        }
       : row
   })
   const kept = [...before].filter(
@@ -1324,19 +1337,39 @@ export function keepUnread(
       read.unread.has(key) ||
       (!row.mentioned && read.branchUnread && sameBranch),
   )
-  return [...rows, ...kept.map(([, row]) => row)]
+  return openFirst([...rows, ...kept.map(([, row]) => row)])
+}
+
+/** Without an answer for a row's checks here, those the engine read count. */
+export function withEngineChecks(
+  rows: readonly PullRequestRow[],
+  engineRows: readonly PullRequestRow[],
+): PullRequestRow[] {
+  const engine = new Map(engineRows.map((row) => [pullRequestKey(row), row]))
+  return rows.map((row) => {
+    const known = engine.get(pullRequestKey(row))
+    return row.checksRead === false && !row.checks && known
+      ? { ...row, checks: known.checks, counts: known.counts }
+      : row
+  })
 }
 
 /** The rows with the counts a later read of their checks brought. */
 export function withCounts(
   rows: PullRequestRow[],
-  counts: Readonly<Record<string, CheckCounts | null>>,
+  counts: Readonly<Record<string, CheckCounts | null | 'old'>>,
 ): PullRequestRow[] {
   return rows.map((row) => {
     const fresh = counts[pullRequestKey(row)]
-    return fresh === undefined
-      ? row
-      : { ...row, counts: fresh, checks: fresh && checksState(fresh) }
+    if (fresh === undefined) return row
+    if (fresh === 'old') return { ...row, checksOld: true }
+    return {
+      ...row,
+      counts: fresh,
+      checks: fresh && checksState(fresh),
+      checksRead: undefined,
+      checksOld: undefined,
+    }
   })
 }
 
@@ -1418,10 +1451,8 @@ export async function readPullRequests(
         row.counts = countChecks(checks)
       }),
   )
-  const rank = (row: PullRequestRow) =>
-    row.state === 'open' || row.state === 'draft' ? 0 : 1
   return {
-    rows: rows.sort((a, b) => rank(a) - rank(b)),
+    rows: openFirst(rows),
     branchListed,
     branchUnread,
     unread,
