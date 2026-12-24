@@ -719,3 +719,18 @@ describe('what is fetched and where links go', () => {
     expect((host.chats[0] as Json).text).toContain('Where it is: https://git.acme.example/acme/billing/issues/205\n')
   })
 })
+
+describe('a page the app opens together with the first one', () => {
+  // A link in the Chat puts a page over the root in one go, and a phone may mount the one it draws first.
+  it.each([[['root', 'item']], [['item', 'root']]])('is the one in front, mounted as %j', async (order) => {
+    host = await app(world())
+    // One right after the other: the item is still being read when the second comes.
+    await Promise.all(
+      order.map((page) => host.mount(page, page === 'item' ? { repo: SHOP, number: 482, tab: 'files' } : {})),
+    )
+    await host.settle()
+    await host.tick(600)
+    expect(called(host, 'github::pr::files')).toHaveLength(1)
+    expect(called(host, 'github::pr::artifacts')).toHaveLength(1)
+  })
+})

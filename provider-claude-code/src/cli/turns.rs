@@ -2126,6 +2126,7 @@ impl Worker {
             }
         }
         self.send_end(end_report(id, &turn, status, extra)).await;
+        self.pass_summary_later(id);
     }
 
     /// Sends a turn's end (`end_report`) to the harness, again until it

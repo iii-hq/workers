@@ -168,9 +168,6 @@ pub struct Leave {
     pub by_a_step: Vec<ByAStep>,
 }
 
-const BY_A_STEP: &str = "the text of a dictation that a step opened, or that the engine cannot \
-                         tell from one, goes to no model outside the engine";
-
 /// Who tidies, as `router::complete` takes it.
 struct Asked {
     model: String,
@@ -235,11 +232,12 @@ impl Leave {
                 local_only: true,
             });
         }
+        // Before the yes: none would change it.
+        if self.is_by_a_step().await {
+            return Err(Problem::stays_on_the_engine().into());
+        }
         if !self.agreed.is_told() {
-            return match self.is_by_a_step().await {
-                true => Err(BY_A_STEP.into()),
-                false => as_it_was().await,
-            };
+            return as_it_was().await;
         }
         if tidier.id.is_empty() {
             return Err(format!(
@@ -253,9 +251,6 @@ impl Leave {
                 ..Service::of(&tidier.id)
             };
             return Err(Problem::not_agreed_to_tidy(service).into());
-        }
-        if self.is_by_a_step().await {
-            return Err(BY_A_STEP.into());
         }
         Ok(Asked {
             model: tidier.model(),

@@ -15,7 +15,7 @@ use crate::address::{self, Server};
 use crate::cleanup::Tidier;
 use crate::config::{SttBackend, TtsBackend, WorkerConfig};
 use crate::host_voices::HostVoice;
-use crate::language_choice::{closeness, listening_is_set, plan_among, whisper_writes};
+use crate::language_choice::{closeness, listening_is_set, plan_among, voice_for, whisper_writes};
 use crate::memory;
 use crate::models::{self, ModelKind, ModelSpec};
 use crate::problem::{Fault, Problem, Service, Side, WayOut, known};
@@ -356,7 +356,9 @@ pub struct Choice {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<ModelName>,
-    /// Reading: absent, the option's own default reads.
+    /// Reading: absent, the option's own default reads. Of Piper while another
+    /// reads, the one for the `language` of the request, and the sizes are its
+    /// own: name it in `set`, which keeps the configured one otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice: Option<Named>,
     /// Reading: absent, there is nothing to pick.
@@ -1245,7 +1247,11 @@ fn host(cfg: &WorkerConfig, facts: &Facts, language: Option<&str>) -> Choice {
 
 fn piper(cfg: &WorkerConfig, facts: &Facts, language: Option<&str>) -> Choice {
     let is_piper = |spec: &&ModelSpec| spec.kind == ModelKind::PiperOnnx;
-    let voice = models::find(cfg.tts.piper.model.trim()).filter(is_piper);
+    // While Piper reads, the voice is the one that reads.
+    let voice = language
+        .filter(|_| cfg.tts.backend != TtsBackend::Piper)
+        .and_then(|tag| voice_for(cfg, tag, |spec| facts.installed.contains(spec.id)))
+        .or_else(|| models::find(cfg.tts.piper.model.trim()).filter(is_piper));
     let mut tags: Vec<&str> = models::catalog()
         .iter()
         .filter(is_piper)
@@ -2006,6 +2012,47 @@ mod tests {
             find(&side, "engine:host").needs[..],
             [Need::Program { .. }]
         ));
+    }
+
+    #[test]
+    fn piper_offers_a_voice_for_the_language_until_it_reads() {
+        const JOE: &str = "piper-en-us-joe-medium";
+        let mut cfg = WorkerConfig::default();
+        let offered = |cfg: &WorkerConfig, facts: &Facts, language| {
+            let side = reading(cfg, facts, language);
+            let piper = find(&side, "engine:piper").clone();
+            let id = piper.voice.unwrap().id;
+            let size = models::find(&id).unwrap().size_bytes();
+            assert_eq!(piper.disk_bytes, Some(size), "{id}");
+            let there = facts.installed.contains(id.as_str());
+            assert_eq!(piper.download_bytes, (!there).then_some(size), "{id}");
+            id
+        };
+        let nothing = Facts::default();
+        for (language, id) in [
+            (None, "piper-pt-br-faber-medium"),
+            (Some("pt"), "piper-pt-br-faber-medium"),
+            (Some("pt-PT"), "piper-pt-pt-tugão-medium"),
+            (Some("en"), "piper-en-us-amy-medium"),
+            (Some("en-GB"), "piper-en-gb-alan-medium"),
+            (Some("de-DE"), "piper-de-de-thorsten-medium"),
+            (Some("fr"), "piper-fr-fr-siwis-medium"),
+            // Nobody reads it: the configured one, and `speaks_language` says no.
+            (Some("tlh"), "piper-pt-br-faber-medium"),
+        ] {
+            assert_eq!(offered(&cfg, &nothing, language), id, "{language:?}");
+        }
+        // One that is there needs no download.
+        let there = Facts {
+            installed: HashSet::from([JOE]),
+            ..Facts::default()
+        };
+        assert_eq!(offered(&cfg, &there, Some("en")), JOE);
+        // The person's own of before, and the one that reads.
+        cfg.tts.piper.model = JOE.into();
+        assert_eq!(offered(&cfg, &nothing, Some("en")), JOE);
+        cfg.tts.backend = TtsBackend::Piper;
+        assert_eq!(offered(&cfg, &nothing, Some("pt-BR")), JOE);
     }
 
     #[test]

@@ -1,0 +1,202 @@
+{
+  "description": "Screens as pictures, as pages of one file each, as a folder for a repository, or in one archive. With `to` they are written on the engine's machine; a file somebody changed there is never written over unless `replace`.",
+  "function_id": "canvas::export",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "As": {
+        "oneOf": [
+          {
+            "description": "A picture of each screen, at twice its size.",
+            "enum": [
+              "png"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Each screen as one file, with everything it uses in it.",
+            "enum": [
+              "html"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "`boards/` and `assets/` as the canvas has them, for a repository.",
+            "enum": [
+              "folder"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Every screen as one file each, with agreed.md, in one archive.",
+            "enum": [
+              "zip"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "as": {
+        "$ref": "#/definitions/As"
+      },
+      "boards": {
+        "default": [],
+        "description": "Missing: every screen that is drawn.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "canvas_id": {
+        "type": "string"
+      },
+      "replace": {
+        "default": false,
+        "description": "Writes over files that somebody else wrote or changed there.",
+        "type": "boolean"
+      },
+      "session_id": {
+        "default": null,
+        "description": "Your conversation, only if you run outside iii: what `printenv III_SESSION_ID` prints, written out.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "to": {
+        "default": null,
+        "description": "A folder on the engine's machine, by its full path, with no link on the way; made if it isn't there. Missing: the one of the settings for `folder`; for the others nothing is written, and each `file` is there to fetch.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "as",
+      "canvas_id"
+    ],
+    "title": "ExportRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Exported": {
+        "properties": {
+          "board": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "file": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/FileRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "For `iii.clipboard.writeFile`, `iii.share` and `iii.saveFile`."
+          },
+          "mime": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "What to call it: \"payment.png\".",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
+      "FileOf": {
+        "description": "Which bytes of a canvas.",
+        "properties": {
+          "canvas_id": {
+            "type": "string"
+          },
+          "export": {
+            "description": "A file `canvas::export` made.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "version": {
+            "description": "A screen as it was at one moment.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "width": {
+            "description": "Pixels. Missing: the page itself, or the picture that a still screen is.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "canvas_id"
+        ],
+        "type": "object"
+      },
+      "FileRef": {
+        "description": "Bytes the iii app asks for in parts (`media.file`).",
+        "properties": {
+          "fn": {
+            "description": "Always `canvas::file`.",
+            "type": "string"
+          },
+          "key": {
+            "description": "Names the content: the same key is always the same bytes.",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/definitions/FileOf"
+          }
+        },
+        "required": [
+          "fn",
+          "key",
+          "payload"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "files": {
+        "items": {
+          "$ref": "#/definitions/Exported"
+        },
+        "type": "array"
+      },
+      "folder": {
+        "description": "Where they were written.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "files"
+    ],
+    "title": "ExportResponse",
+    "type": "object"
+  }
+}

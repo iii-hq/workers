@@ -40,6 +40,10 @@ pub struct AgentCaps {
     /// cache stored before this reads false.
     #[serde(default)]
     pub additional_directories: bool,
+    /// `session/new`, `load` and `resume` take a `systemPrompt` to append; a
+    /// cache stored before this reads false.
+    #[serde(default)]
+    pub system_prompt: bool,
     /// v1 `auth.logout`; v2 has no such marker. A cache stored before this reads false.
     #[serde(default)]
     pub logout: bool,
@@ -359,6 +363,9 @@ impl AgentCache {
                     .or_else(|| session.get("additional_directories"))
                     .filter(|v| !v.is_null()),
             ),
+            system_prompt: advertised(
+                field(session, "systemPrompt", "system_prompt").filter(|v| !v.is_null()),
+            ),
             prompt_image: prompt.get("image") == Some(&Value::Bool(true)),
             delete: advertised(session.get("delete").filter(|v| !v.is_null())),
             // `advertised` counts `null` as present, so it is dropped first.
@@ -390,6 +397,7 @@ impl AgentCache {
             prompt_image: marked("/session/prompt/image"),
             auth_status: marked("/auth/status"),
             additional_directories: marked("/session/additionalDirectories"),
+            system_prompt: marked("/session/systemPrompt"),
             logout: false,
             delete: marked("/session/delete"),
         };
@@ -801,6 +809,7 @@ mod tests {
                 prompt_image: true,
                 auth_status: false,
                 additional_directories: false,
+                system_prompt: false,
                 logout: false,
                 delete: false,
             }
@@ -840,6 +849,7 @@ mod tests {
                 prompt_image: false,
                 auth_status: false,
                 additional_directories: false,
+                system_prompt: false,
                 logout: false,
                 delete: true,
             }
@@ -899,6 +909,7 @@ mod tests {
                 prompt_image: true,
                 auth_status: true,
                 additional_directories: true,
+                system_prompt: false,
                 logout: false,
                 delete: true,
             }

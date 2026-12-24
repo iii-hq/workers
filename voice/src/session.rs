@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use iii_sdk::IIIClient;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::agreed::{self, Agreed};
 use crate::audio::{self, TARGET_SAMPLE_RATE};
@@ -480,6 +480,27 @@ impl RefineQueue {
     }
 }
 
+/// Said once and for good: the person takes back what nobody wrote yet, in a
+/// session and in those that go on from it. No sound of theirs leaves after it.
+#[derive(Clone)]
+pub struct TakenBack(Arc<watch::Sender<bool>>);
+
+impl Default for TakenBack {
+    fn default() -> Self {
+        Self(Arc::new(watch::channel(false).0))
+    }
+}
+
+impl TakenBack {
+    pub fn say(&self) {
+        self.0.send_replace(true);
+    }
+
+    async fn said(&self) {
+        let _ = self.0.subscribe().wait_for(|said| *said).await;
+    }
+}
+
 pub struct Session {
     pub id: String,
     pub output_function_id: Output,
@@ -494,7 +515,8 @@ pub struct Session {
     /// Of the call that opened it.
     by_a_step: Option<ByAStep>,
     /// The settings it was opened with.
-    had: Arc<WorkerConfig>,
+    pub(crate) had: Arc<WorkerConfig>,
+    pub(crate) taken_back: TakenBack,
     stream: Ears,
     /// Why an utterance has no text, once one could not be written.
     failure: Option<String>,
@@ -1029,6 +1051,7 @@ impl Sessions {
             agreed,
             by_a_step: None,
             had,
+            taken_back: TakenBack::default(),
             stream: match &loaded {
                 Some(loaded) => Ears::Live(loaded.open_stream(), missed),
                 None => Ears::Volume(Box::new(Detector::new(&cfg))),
@@ -1062,7 +1085,7 @@ impl Sessions {
         &self,
         before: &Arc<Mutex<Session>>,
     ) -> Result<Arc<Mutex<Session>>, String> {
-        let (output, language, live, agreed, had) = {
+        let (output, language, live, agreed, had, taken_back) = {
             let before = before.lock().await;
             (
                 before.output_function_id.clone(),
@@ -1070,13 +1093,17 @@ impl Sessions {
                 before.live.clone(),
                 before.agreed.clone(),
                 before.had.clone(),
+                before.taken_back.clone(),
             )
         };
         let now = self.config().await;
         let now = listening_route(now, language.as_deref(), &agreed);
         let cfg = agreed::held_or(&self.iii, now, Side::Listening, &agreed, &had).await;
-        self.open_with(cfg, output, language, agreed, Some(live))
-            .await
+        let next = self
+            .open_with(cfg, output, language, agreed, Some(live))
+            .await?;
+        next.lock().await.taken_back = taken_back;
+        Ok(next)
     }
 
     /// Feed one base64 PCM chunk. Returns the milliseconds of audio it held.
@@ -1119,7 +1146,8 @@ impl Sessions {
             let step = session.stream.feed(samples);
             for seg in step.finals {
                 let job = session.stage(seg);
-                let pass = self.spawn_pass(handle.clone(), job);
+                let taken_back = session.taken_back.clone();
+                let pass = self.spawn_pass(handle.clone(), taken_back, job);
                 session.passes.push(pass);
             }
             if let Some(partial) = step.partial {
@@ -1127,7 +1155,10 @@ impl Sessions {
                 events.push(session.event(TranscriptKind::Partial, partial, None));
             }
             let index = session.segments.len();
-            session.say_live(|live, turn, from| self.follow(handle, live, turn, index, from));
+            let taken_back = session.taken_back.clone();
+            session.say_live(|live, turn, from| {
+                self.follow(handle, taken_back, live, turn, index, from)
+            });
             session.trim();
         }
         session.passes.retain(|pass| !pass.is_finished());
@@ -1157,6 +1188,10 @@ impl Sessions {
             .await
             .remove(id)
             .ok_or("no dictation session with this session_id")?;
+        if discard {
+            // A chunk that waits for its turn may still come in and close it.
+            handle.lock().await.taken_back.say();
+        }
         let transcript = self.close(&handle, discard, reason).await;
         let (final_models, failure, stood_in, leave, heard) = {
             let session = handle.lock().await;
@@ -1227,7 +1262,8 @@ impl Sessions {
             let faint = matches!(session.refiner.as_deref(), Some(Refiner::Local(_)));
             for seg in session.stream.finish(faint) {
                 let job = session.stage(seg);
-                passes.push(self.spawn_pass(handle.clone(), job));
+                let taken_back = session.taken_back.clone();
+                passes.push(self.spawn_pass(handle.clone(), taken_back, job));
             }
             drop(session);
             for pass in passes {
@@ -1310,16 +1346,22 @@ impl Sessions {
 
     /// Run one second pass off the session lock, then settle it and deliver
     /// the Final events that are ready, holding the lock through delivery so
-    /// finals leave in segment order.
+    /// finals leave in segment order. What the person takes back is not sent
+    /// to anybody, and nobody waits for the text of what was.
     fn spawn_pass(
         &self,
         handle: Arc<Mutex<Session>>,
+        taken_back: TakenBack,
         job: RefineJob,
     ) -> tokio::task::JoinHandle<()> {
         let emitter = self.emitter.clone();
         tokio::spawn(async move {
             let index = job.index;
-            let pass = job.run().await;
+            let pass = tokio::select! {
+                biased;
+                () = taken_back.said() => return,
+                pass = job.run() => pass,
+            };
             let mut session = handle.lock().await;
             let output = session.output_function_id.clone();
             for event in session.settle(index, pass) {
@@ -1333,6 +1375,7 @@ impl Sessions {
     fn follow(
         &self,
         handle: &Arc<Mutex<Session>>,
+        taken_back: TakenBack,
         live: &Live,
         turn: live::Turn,
         index: usize,
@@ -1353,7 +1396,12 @@ impl Sessions {
                     }
                 }
             };
-            match live::follow(&*live.writer, heard, show).await {
+            let end = tokio::select! {
+                biased;
+                () = taken_back.said() => return None,
+                end = live::follow(&*live.writer, heard, show) => end,
+            };
+            match end {
                 live::End::Text(text) => return Some(text),
                 live::End::Broke if live.stop() => {
                     let mut session = handle.lock().await;
@@ -2251,6 +2299,66 @@ pub(crate) mod tests {
             last = Some((event.kind, event.text));
         }
         assert_eq!(last, Some((TranscriptKind::Closed, String::new())));
+    }
+
+    /// A chunk that waits for the one before it comes in after the end, and
+    /// has the silence that closes the sentence.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dictation_thrown_away_sends_nothing_when_a_late_chunk_comes() {
+        let dir = tempfile::tempdir().unwrap();
+        for discard in [false, true] {
+            let (sessions, recorder) = portuguese(dir.path(), "model.bin");
+            let handle = sessions
+                .start("app::words".into(), Some("pt-BR".into()))
+                .await
+                .unwrap();
+            let id = handle.lock().await.id.clone();
+            let (sentence, silence) = (spoken(1.0, 0.0), spoken(0.0, 1.5));
+            sessions.push(&id, 1, &pcm(&sentence)).await.unwrap();
+            // Number 2 never comes.
+            let late = pcm(&silence);
+            let late = sessions.push(&id, 3, &late);
+            let stop = async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                sessions.stop(&id, discard, "stopped").await.unwrap()
+            };
+            let (_, _) = tokio::join!(late, stop);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let events = transcripts(&recorder);
+            let finals = events.iter().filter(|(kind, ..)| kind == "final").count();
+            assert_eq!(finals, usize::from(!discard), "{discard}: {events:?}");
+        }
+    }
+
+    /// Neither goes whole, which is how a sentence goes when its live text
+    /// does not come, nor does what is said in the session that goes on.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_is_taken_back_goes_neither_live_nor_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let writer = Counts::default();
+        let sent = writer.heard.clone();
+        let (sessions, session, mut heard) = live_with(dir.path(), "model.bin", writer).await;
+        let next = sessions.open_next(&session).await.unwrap();
+        say(&sessions, &session, &spoken(1.0, 0.0), 1600).await;
+        session.lock().await.taken_back.say();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let until_then = sent.lock().unwrap().clone();
+        assert!(until_then[0].1, "the service is told");
+        for session in [session, next] {
+            say(&sessions, &session, &spoken(1.0, 1.5), 1600).await;
+            say(&sessions, &session, &spoken(1.0, 0.0), 1600).await;
+            sessions.close(&session, false, "call ended").await;
+        }
+        assert_eq!(*sent.lock().unwrap(), until_then);
+        let mut written = Vec::new();
+        while let Some(event) = heard.recv().await {
+            if event.kind == TranscriptKind::Final {
+                written.push(event.text);
+            }
+        }
+        assert!(written.is_empty(), "{written:?}");
     }
 
     #[cfg(unix)]
