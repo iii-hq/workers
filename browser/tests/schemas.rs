@@ -91,6 +91,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "browser::download::remove",
             "browser::upload",
             "browser::resize",
+            "browser::appearance",
             "browser::cookies::list",
             "browser::cookies::set",
             "browser::cookies::clear",

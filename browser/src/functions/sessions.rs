@@ -6,6 +6,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::appearance::Appearance;
 use crate::config::{WorkerConfig, normalize_proxy};
 use crate::session::{TabProxy, proxy_engine_check};
 
@@ -109,6 +110,9 @@ pub struct SessionInfo {
     pub ttl_ms: Option<u64>,
     pub created_ms: i64,
     pub last_used_ms: i64,
+    /// What the tab's pages read from `prefers-color-scheme`; set it with
+    /// `browser::appearance`.
+    pub appearance: Appearance,
     /// Console entries captured since the page opened; 0 while asleep.
     pub console_entries: u64,
     /// Steps this tab waits for a human to do, oldest first.

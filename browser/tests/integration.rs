@@ -4432,3 +4432,68 @@ async fn an_attached_browser_that_ignores_urls_loses_no_cookie() {
 
     client.shutdown_async().await;
 }
+
+/// A person's own browser is dark only while the worker holds the tab: letting
+/// go drops the override before the connection goes.
+#[tokio::test]
+async fn an_attached_tab_gets_its_own_appearance_back() {
+    let Some(h) = boot_seeded("browser:\n  allow_attach: true\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let chromium = RunningChromium::launch().await;
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let call = |function_id: &'static str, payload: serde_json::Value| {
+        let client = &client;
+        async move {
+            timeout(
+                Duration::from_secs(60),
+                client.call(CallRequest {
+                    function_id: function_id.into(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(50_000),
+                }),
+            )
+            .await
+            .expect("call timed out")
+            .expect("call failed")
+        }
+    };
+    let dark = |id: String| {
+        let call = &call;
+        async move {
+            let expression = "matchMedia('(prefers-color-scheme: dark)').matches";
+            let payload = json!({ "session_id": id, "expression": expression });
+            call("browser::evaluate", payload).await["value"].clone()
+        }
+    };
+    // The browser's own blank tab, adopted and later released untouched.
+    let adopt = |cdp_url: String| {
+        let call = &call;
+        async move {
+            let payload = json!({ "cdp_url": cdp_url, "adopt_url_substring": "about:blank" });
+            let attached = call("browser::sessions::attach", payload).await;
+            attached["session_id"].as_str().expect("id").to_string()
+        }
+    };
+
+    let (cdp_url, passed_on) = cdp_proxy(&chromium.ws, false).await;
+    let id = adopt(cdp_url).await;
+    let own = dark(id.clone()).await;
+    let payload = json!({ "session_id": id, "appearance": "dark" });
+    call("browser::appearance", payload).await;
+    assert_eq!(dark(id.clone()).await, true);
+    call("browser::sessions::stop", json!({ "session_id": id })).await;
+    let sets = {
+        let methods = passed_on.lock().unwrap();
+        let set = |method: &&String| *method == "Emulation.setEmulatedMedia";
+        methods.iter().filter(set).count()
+    };
+    assert_eq!(sets, 2, "set once, given back once");
+
+    let again = adopt(chromium.ws.clone()).await;
+    assert_eq!(dark(again).await, own);
+    client.shutdown_async().await;
+}
