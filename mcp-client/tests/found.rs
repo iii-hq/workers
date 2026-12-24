@@ -314,6 +314,22 @@ fn an_agent_with_a_folder_of_its_own_is_read_there() {
     assert_eq!(found.files[0].file, "~/own/.claude.json");
 }
 
+/// Without a need for it, the page has no field for the token, and the entry
+/// can never be saved.
+#[test]
+fn a_bearer_header_without_a_token_asks_for_it() {
+    for header in ["Bearer ", "Bearer", "bearer   "] {
+        let found = claude(json!({"mcpServers": {"docs": {
+            "url": "https://mcp.example.com/mcp", "headers": {"Authorization": header}}}}));
+        let server = named(&found, "docs");
+        assert_eq!(paths(server), ["/auth/token"], "{header:?}");
+        assert!(server.needs[0].secret, "{header:?}");
+        let auth = json!({"type": "bearer", "token": ""});
+        assert_eq!(server.entry["auth"], auth, "{header:?}");
+        assert!(!server.entry.contains_key("headers"), "{header:?}");
+    }
+}
+
 /// Filled in as the page does it, every entry is one this worker takes.
 #[test]
 fn a_filled_in_entry_is_valid() {
@@ -322,6 +338,7 @@ fn a_filled_in_entry_is_valid() {
             "env": {"API_TOKEN": FAKE, "EMPTY": "", "MY_KEY": ""}, "cwd": FAKE},
         "remote": {"url": format!("https://mcp.example.com/{FAKE}"),
             "headers": {"authorization": format!("bearer {FAKE}"), "X-API-Key": FAKE}},
+        "empty": {"url": "https://mcp.example.com/mcp", "headers": {"Authorization": "Bearer "}},
         "client": {"url": "https://mcp.example.com/mcp", "oauth": {"clientId": FAKE, "clientSecret": FAKE}}
     }}));
     for server in &found.servers {

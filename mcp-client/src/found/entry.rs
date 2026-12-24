@@ -243,7 +243,7 @@ impl Built {
             if name.eq_ignore_ascii_case("authorization")
                 && let Some(token) = bearer_of(text)
             {
-                bearer.get_or_insert_with(|| withhold::value(token));
+                bearer.get_or_insert_with(|| secret_value(token));
                 continue;
             }
             let path = format!("/headers/{}", esc(name));
@@ -313,10 +313,18 @@ impl Built {
 /// The value of a variable or a header. An empty one under the name of a
 /// secret is missing, so it is asked for.
 fn named_value(name: &str, value: &Value) -> Shown {
-    match value.as_str().map(withhold::value) {
-        Some(Shown::Plain(_)) if looks_secret_name(name) => Shown::Withheld,
-        Some(shown) => shown,
+    match value.as_str() {
+        Some(text) if looks_secret_name(name) => secret_value(text),
+        Some(text) => withhold::value(text),
         None => Shown::Withheld,
+    }
+}
+
+/// The value of a secret: an empty one is missing.
+fn secret_value(text: &str) -> Shown {
+    match withhold::value(text) {
+        Shown::Plain(_) => Shown::Withheld,
+        shown => shown,
     }
 }
 
@@ -329,8 +337,10 @@ fn bare(name: &str) -> Shown {
     }
 }
 
+/// The token of `Bearer <token>`, empty when only the word is there.
 fn bearer_of(value: &str) -> Option<&str> {
-    let (scheme, token) = value.split_once(' ')?;
+    let value = value.trim();
+    let (scheme, token) = value.split_once(' ').unwrap_or((value, ""));
     scheme
         .eq_ignore_ascii_case("bearer")
         .then_some(token.trim())
