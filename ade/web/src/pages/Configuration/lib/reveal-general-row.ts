@@ -1,4 +1,5 @@
 import { hashForView } from '@/hooks/use-hash-route'
+import { settingsCode } from '@/lib/screen-code'
 
 /**
  * Scroll a General row into view and flash it, once it is mounted (the page
@@ -32,11 +33,12 @@ export function revealGeneralRow(anchors: string[]) {
 /**
  * Open the General settings tab and scroll to one of `anchors`: the way a
  * control elsewhere in the ADE (the composer's Auto mode gear) links to the
- * row that configures it. Settings already open just scroll.
+ * row that configures it. Settings already open just scroll. The search for
+ * the row gives up after a second, so it starts once Settings' code is here.
  */
 export function openGeneralSettingsRow(anchors: string[]) {
   if (typeof window === 'undefined') return
   const target = hashForView('configuration')
   if (window.location.hash !== target) window.location.hash = target
-  revealGeneralRow(anchors)
+  void settingsCode.preload().then(() => revealGeneralRow(anchors))
 }
