@@ -322,7 +322,9 @@ import {
   missingFromComposer,
   pullBackQueued,
   pulledBackNotice,
+  QUEUE_NOT_CHECKED,
   type QueuedRow,
+  unsureNotice,
 } from './stop-queued'
 import {
   agentIdForSend,
@@ -526,6 +528,17 @@ const unsureCopies = new Map<
   string,
   QueuedRow & { attachments: Attachment[] }
 >()
+
+function rememberUnsure(row: QueuedRow & { attachments?: Attachment[] }): void {
+  unsureCopies.set(row.id, {
+    id: row.id,
+    text: row.text,
+    // Deleting a file from the draft deletes what was stored of it.
+    attachments: (row.attachments ?? []).map(({ attachmentId, ...a }) =>
+      a.file ? a : { ...a, attachmentId },
+    ),
+  })
+}
 
 /**
  * Remount the composers of each chat's open views, also for a draft that a
@@ -1668,7 +1681,10 @@ export function ChatView({
         settle()
         onAppendMessage(
           conversationId,
-          makeSystemNotice('could not remove that queued message', 'warn'),
+          makeSystemNotice(
+            'could not tell whether that queued message was removed',
+            'warn',
+          ),
         )
         return
       }
@@ -2921,14 +2937,7 @@ export function ChatView({
         })
         const copy = restoreDraft(payload)
         if (unsure && copy) {
-          unsureCopies.set(userMsg.id, {
-            ...copy,
-            id: userMsg.id,
-            // Deleting a file from the draft deletes what was stored of it.
-            attachments: copy.attachments.map(({ attachmentId, ...a }) =>
-              a.file ? a : { ...a, attachmentId },
-            ),
-          })
+          rememberUnsure({ ...copy, id: userMsg.id })
         } else {
           backInComposer.add(userMsg.id)
         }
@@ -3822,11 +3831,17 @@ export function ChatView({
     const takeBackUnknown = async () => {
       await online
       const rows = await Promise.race([
-        listQueued?.(conversationId).catch(() => []),
+        listQueued?.(conversationId).catch(() => undefined),
         new Promise<undefined>((resolve) =>
           setTimeout(resolve, STOP_READS_QUEUE_MS),
         ),
       ])
+      if (!rows) {
+        onAppendMessage(
+          conversationId,
+          makeSystemNotice(QUEUE_NOT_CHECKED, 'warn'),
+        )
+      }
       const seen = new Set([...known, ...messagesRef.current.map((m) => m.id)])
       return takeBack(
         (rows ?? []).filter(
@@ -3848,12 +3863,16 @@ export function ChatView({
         const outcome = {
           restored: parts.flatMap((part) => part.restored),
           kept: parts.flatMap((part) => part.kept),
+          unsure: parts.flatMap((part) => part.unsure),
         }
         const isBack = (row: QueuedRow) => backInComposer.has(row.id)
         const kept = outcome.kept.filter(
           (row) => !isBack(row) && !unsureCopies.has(row.id),
         )
-        const back = outcome.restored.filter((row) => !isBack(row))
+        const back = [...outcome.restored, ...outcome.unsure].filter(
+          (row) => !isBack(row),
+        )
+        const unsure = outcome.unsure.filter((row) => !isBack(row))
         let typed = conversationsCtx.getDraftText(conversationId) ?? ''
         const attached = [
           ...(conversationsCtx.getDraftAttachments(conversationId) ?? []),
@@ -3866,7 +3885,8 @@ export function ChatView({
           ...back.filter((r) => unsureCopies.has(r.id)),
         ]) {
           const copy = unsureCopies.get(row.id)
-          unsureCopies.delete(row.id)
+          // It may still wait in the queue: the next Stop finds it there.
+          if (!copy && unsure.includes(row)) rememberUnsure(row)
           const missing = copy
             ? missingFromComposer(copy, typed, attached)
             : row
@@ -3879,16 +3899,29 @@ export function ChatView({
         for (const row of kept) {
           if (row.draft) onAppendMessage(conversationId, row.draft)
         }
-        for (const row of back) backInComposer.add(row.id)
+        for (const row of back) {
+          if (unsure.includes(row)) continue
+          backInComposer.add(row.id)
+          unsureCopies.delete(row.id)
+        }
         if (back.length === 0) return
         if (restored.length > 0) {
           putBack(conversationId, restored)
           refillComposers(conversationId)
         }
-        onAppendMessage(
-          conversationId,
-          makeSystemNotice(pulledBackNotice(back.length)),
-        )
+        const sure = back.length - unsure.length
+        if (sure > 0) {
+          onAppendMessage(
+            conversationId,
+            makeSystemNotice(pulledBackNotice(sure)),
+          )
+        }
+        if (unsure.length > 0) {
+          onAppendMessage(
+            conversationId,
+            makeSystemNotice(unsureNotice(unsure.length), 'warn'),
+          )
+        }
       })
       .finally(() => {
         stopServer()

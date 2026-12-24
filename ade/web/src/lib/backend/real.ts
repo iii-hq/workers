@@ -710,18 +710,50 @@ async function realChecklist(sessionId: string): Promise<ChecklistState> {
   }
 }
 
-/** `harness::unqueue` — pull a still-parked message back out of the queue.
- *  `false` when it was no longer parked (it already went to the agent). */
+/** How long one `harness::unqueue` may take, and how often it is tried. */
+const UNQUEUE_TIMEOUT_MS = 5_000
+const UNQUEUE_TRIES = 3
+
+/**
+ * `harness::unqueue` — pull a still-parked message back out of the queue.
+ * `false` when it was no longer parked (it already went to the agent).
+ *
+ * The harness can take it out and only the answer be lost. A call that fails
+ * therefore says nothing: the harness is asked where the message is. In
+ * neither the queue nor the transcript, this call took it out; still in the
+ * queue, the call is made again. Rejects when nobody can tell.
+ */
 async function realRemoveQueued(
   sessionId: string,
   entryId: string,
 ): Promise<boolean> {
   const client = await getIiiClient()
-  const res = await client.call<{ removed?: boolean } | null>(
-    'harness::unqueue',
-    { session_id: sessionId, entry_id: entryId },
-  )
-  return res?.removed !== false
+  let failure: unknown
+  for (let tries = 0; tries < UNQUEUE_TRIES; tries += 1) {
+    if (tries > 0) await new Promise((resolve) => setTimeout(resolve, 1_000))
+    // A call made while the connection is down could go out much later, when
+    // nobody waits for its answer any more.
+    await realConnected()
+    let parked: boolean | undefined
+    try {
+      const res = await client.call<{ removed?: boolean } | null>(
+        'harness::unqueue',
+        { session_id: sessionId, entry_id: entryId },
+        { timeoutMs: UNQUEUE_TIMEOUT_MS },
+      )
+      parked = res?.removed !== false
+      if (parked) return true
+      // Not parked, and no earlier call that could have been the reason.
+      if (failure === undefined) return false
+    } catch (err) {
+      failure = err
+    }
+    await realConnected()
+    const there = await realHasMessage(sessionId, entryId)
+    if (there === false) return true
+    if (there && parked === false) return false
+  }
+  throw failure
 }
 
 /** `harness::move_queued` — reorder a still-parked message (before another

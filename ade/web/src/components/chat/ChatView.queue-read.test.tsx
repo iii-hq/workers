@@ -326,6 +326,46 @@ it('a Stop pressed while the connection is down waits for the queue until it is 
   cameBack()
 })
 
+const spoken = () => said.map((m) => ('content' in m ? m.content : ''))
+
+it('nobody can tell where the message is: it is in the box, and the chat says so', async () => {
+  await open()
+  await read([PLUMS])
+  removeQueued.mockRejectedValueOnce(new Error('timed out'))
+  await stop()
+  expect(mocks.draft).toBe(PLUMS.text)
+  expect(spoken()).toEqual([
+    expect.stringContaining('could not tell whether your queued message'),
+  ])
+  expect(abortRun).toHaveBeenCalledOnce()
+})
+
+it('it still waited after all: the next Stop takes it out, and it is in the box once', async () => {
+  await open()
+  await read([PLUMS])
+  removeQueued.mockRejectedValueOnce(new Error('timed out'))
+  await stop()
+  // Another view of the chat, where the turn still runs.
+  await open(mocks.draft, ['b'])
+  await read([PLUMS])
+  await pressStop()
+  await pass()
+  expect(removeQueued).toHaveBeenCalledTimes(2)
+  expect(mocks.draft).toBe(PLUMS.text)
+  expect(spoken().at(-1)).toContain('It is back in the composer')
+})
+
+it('a Stop that could not read the queue says so', async () => {
+  await open()
+  await read('fail')
+  await stop()
+  await read('fail')
+  expect(abortRun).toHaveBeenCalledOnce()
+  expect(spoken()).toEqual([
+    expect.stringContaining('could not check for queued messages'),
+  ])
+})
+
 it('Stop does not wait for a queue that never answers', async () => {
   await open()
   await read('fail')
@@ -333,6 +373,7 @@ it('Stop does not wait for a queue that never answers', async () => {
   expect(abortRun).not.toHaveBeenCalled()
   await pass(2_000)
   expect(abortRun).toHaveBeenCalledOnce()
+  expect(spoken().join()).toContain('could not check for queued messages')
 })
 
 const typeOn = async (text: string) => {

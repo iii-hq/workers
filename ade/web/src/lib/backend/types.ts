@@ -413,7 +413,8 @@ export interface ChatBackend {
    * (`harness::unqueue`). Lets the composer pull a queued message back for
    * editing without the old version also draining into the transcript. A row
    * that already drained is a harmless no-op, and resolves `false` (the
-   * message went to the agent).
+   * message went to the agent). Rejects when it cannot be told where the
+   * message is: it may have been taken out.
    */
   removeQueued?(sessionId: string, entryId: string): Promise<boolean>
   /**
