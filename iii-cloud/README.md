@@ -344,13 +344,14 @@ never says that the problem is gone: nobody can see that by watching.
 |---|---|
 | `verifying` | It is being looked for, for as long as it took to show: 5 to 30 minutes, and at least 25 when failed requests are all that showed it. |
 | `not_seen` | It was looked for in all of the time from `seen.from` to `seen.to`, what was changed served there, and it was not there. |
-| `came_back` | It is there again, or, while it is `verifying`, the worker it is about is not ready. `note` says which, `came_back_at` when. |
+| `came_back` | It was there again at `came_back_at`, or, while it is `verifying`, the worker it is about is not ready. `note` says which. |
 | `not_known` | It could not be looked for. `note` says why. |
 
 An agent is sent back only for the problem it was given. That is its line in the log, a restart of its
 worker when that was the problem, or failed requests when those are all that showed it. Those have to
-be more than the version before had by chance, counted since the look before. What fails beside it, and
-what another worker does, is a doubt.
+be more than the version before had by chance, counted since the look before. When nobody knows how many
+that had, at least 10 since the change, and 9 in 10 of all that came. What fails beside it, and what
+another worker does, is a doubt.
 
 `seen` has the numbers, each only when it was read: the requests that iii cloud surely counted after
 the change and how many failed (`requests`, with those from `before` the version that had the
@@ -363,7 +364,8 @@ iii cloud reads its two ingresses every 5 minutes, and may have the count of one
 `requests` begins about 10 minutes after the change and ends one reading before the newest: a first
 watch of 5 minutes has none, and the looks after it do.
 
-`doubts` has what to weigh beside that, each a fact with its numbers, ready to show (`text`):
+`doubts` has what to weigh beside that, each a fact with its numbers, ready to show (`text`). What the first
+watch saw of another worker stays there for the later looks, and says until when it was so:
 
 | `kind` | For example |
 |---|---|
@@ -371,8 +373,8 @@ watch of 5 minutes has none, and the looks after it do.
 | `rare` | Before, it could go 10 minutes without showing. It hadn't shown for 52 minutes before the change. |
 | `still_failing` | 3 of 812 requests failed, the last about 2 hours after the change. Before the version that had the problem, 1 of 900 did. |
 | `around` | 5 of 8 requests failed in the 15 minutes around the change. |
-| `new_error` | mail has a new error, said 200 times: “orders::label not found”. An agent, and whoever listens to `iii-cloud::on-change`, gets it without the words of the log. |
-| `restarted` | mail restarted 4 minutes after the change. mail is not ready. |
+| `new_error` | mail had a new error in the first 34 minutes after the change, said 200 times: “orders::label not found”. An agent, and whoever listens to `iii-cloud::on-change`, gets it without the words of the log. |
+| `restarted` | mail restarted 7 times in the first 34 minutes after the change. mail was not ready 34 minutes after the change. |
 | `late_log` | orders wrote nothing from 30 seconds after the change on. |
 | `replaced` | Not seen in 2 hours, until #59 took its place. |
 
@@ -391,7 +393,7 @@ A problem that came with no failed request may be a schedule's. iii cloud doesn'
 schedule ran, so `seen` can't say whether it did since the change: the looks over the day are what
 tells.
 
-What it can miss, because iii cloud doesn't say it:
+**Limits.** What it can miss, because iii cloud doesn't say it:
 
 - Which request failed. It has the counts of 5xx answers, every 5 minutes, and no path.
 - A failed request that iii cloud counts later than its next reading: it is told in the 5 minutes it was
@@ -405,6 +407,27 @@ What it can miss, because iii cloud doesn't say it:
 - A value that is saved again as it was in the first 30 seconds.
 - The state of a queue when it was read: `queue.to` is the time of the look.
 - A new error that iii cloud keeps as an ordinary line: `new_error` has only what it marks as an error.
+
+And what it says, and doesn't:
+
+- **Nobody came before the version.** When failed requests are all that showed the problem, and nobody used
+  the app in the hour before that version, or the version is older than about 7 days, it says that the problem
+  is back only when at least 9 in 10 requests fail, and 10 or more. When fewer do, it says `not_known` with
+  the numbers, and the agent isn't sent back: read them.
+- **Other words, same failures.** When the change only makes the error say something else, it is `not_seen`
+  while as many requests fail. The failed requests are told beside it.
+- **Another version by then.** It was there again at `came_back_at`. When that is found at a later look,
+  another version may serve since, and the note doesn't say so.
+- **The computer slept.** When this computer is off or asleep for about a day after the first watch, there are
+  no more looks, and what is told is of the time until then.
+- **A queue in another namespace.** A queue or schedule that runs in another namespace under a name of its own
+  isn't recognised, and what it calls is let through.
+- **Few requests.** With few requests, or when only some of them fail, it can take 16 hours to say that it is
+  back, or it stays `not_known` with the numbers.
+- **After it was watched long enough.** A problem that showed fast is watched for two hours. When it comes back
+  after that, nobody is told.
+- **Later looks tell three things.** A later look doesn't say that the worker isn't ready, is in a crash loop
+  or has a new error.
 
 A failed deployment's fix (`kind: "deploy_fix"`) starts its chat by itself with
 `draft: false`, on the model of your newest chat. Without it the caller opens the chat,
