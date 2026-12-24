@@ -42,8 +42,8 @@ describe('a page that is read again under a finger', () => {
     await news()
     await host.tick(1000)
     expect([writes(w), said()]).toEqual([[], [CHANGED]])
-    // The button says the next one now, and a new hold is of that.
-    expect(host.prop('back:cour-prod', 'text')).toBe('Back to #57')
+    // The button is of the next one now: with that one requests failed, so it leads to where all of them are.
+    expect(host.prop('back:cour-prod', 'text')).toBe('Go back to a version')
   })
   it('restarts no other group', async () => {
     const w = giveInside(worker(world()), inside())

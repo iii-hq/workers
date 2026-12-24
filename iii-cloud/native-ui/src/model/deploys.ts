@@ -1,10 +1,10 @@
 /** The versions of an environment as a history: how each went up, how long it served, and what a version did on its way. */
 
 import type { Bars, Deployment, Line, Stage } from './api'
-import { slice, startOf, sum } from './day'
+import { isBad, slice, startOf, sum } from './day'
 import { isSame } from './up'
-import { isGoing, wentLive } from './versions'
-import { lasting, SECOND, stageName } from './words'
+import { type Back, isGoing, wayBack, wentLive } from './versions'
+import { grouped, lasting, many, SECOND, stageName } from './words'
 
 /** `3:56`, `1:02:09`: how long something took, as a clock has it. */
 export function clock(ms: number): string {
@@ -162,6 +162,29 @@ export function fewer(b: Bars, most: number): Bars {
 /** How many came, and how many of them failed. */
 export const countOf = (b: Bars | null): { requests: number; errors: number } | null =>
   b && { requests: sum(b.requests), errors: sum(b.errors) }
+
+/** The way back to the version before, with what is known of how it was while it served. */
+export interface Way extends Back {
+  /** null: its requests aren't counted any more, or nobody can say yet. */
+  count: { requests: number; errors: number } | null
+  /** As many failed as would be told of what serves now. */
+  bad: boolean
+}
+export function wayOf(all: readonly Deployment[], bars: Bars | null): Way | null {
+  const back = wayBack(all)
+  if (!back) return null
+  const { from, until } = turnsOf(all).find((t) => t.d.id === back.target.id) as Turn
+  const count = from !== null && until !== null ? countOf(cutOf(bars, from, until)) : null
+  return { ...back, count, bad: !!count && isBad(count.requests, count.errors) }
+}
+/** What it gives, in a line: `#58 served for 14 minutes before it, and 75 of 852 requests failed.` */
+export function wayText(b: Way): string {
+  if (!b.served) return ''
+  const n = b.count?.requests
+    ? `, and ${b.count.errors ? grouped(b.count.errors) : 'none'} of ${many(b.count.requests, 'request')} failed`
+    : ''
+  return `#${b.target.number} served for ${lasting(b.served)} before it${n}.`
+}
 
 /** A page of a list that has its newest at the end: at most `most`, `back` pages before the newest. */
 export function pageOf<T>(newestFirst: readonly T[], most: number, back: number): { items: T[]; older: boolean } {

@@ -129,7 +129,7 @@ describe('going back', () => {
     expect(said()).toEqual(['Couldn’t go back to #56: iii cloud has a problem of its own'])
   })
 
-  it('is one change when its answer got lost and it is asked again', async () => {
+  it('waits while nobody knows whether it was done, at every door, and says for how long', async () => {
     const w = await open('cour-prod')
     // The change is not taken before the answer is lost, as far as anybody sees.
     w.more['iii-cloud::api::write'] = (p) => {
@@ -139,9 +139,13 @@ describe('going back', () => {
     await hold('back:cour-prod')
     expect(said()[0]).toBe('No answer about going back to #56. It may have gone through.')
     await host.tick(200)
-    await hold('back:cour-prod')
-    expect(w.cloud.writes).toHaveLength(2)
-    expect(w.cloud.writes[0].key).toBe(w.cloud.writes[1].key)
+    const waits = 'No answer yet. Looking for up to 3 minutes.'
+    expect([host.prop('back:cour-prod', 'text'), host.prop('back:cour-prod', 'enabled')]).toEqual([waits, false])
+    expect(read(host, 'steps')).toContain(waits)
+    await host.mount('back', { env: 'cour-prod' })
+    await host.tick(300)
+    expect([host.prop('hold-back', 'text'), host.prop('hold-back', 'enabled')]).toEqual([waits, false])
+    expect(w.cloud.writes).toHaveLength(1)
   })
 
   it('takes a new key once it was refused', async () => {

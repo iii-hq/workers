@@ -870,7 +870,7 @@ export function SentenceSteps(props: { place: LogPlace; sentence: Accessor<Sente
       </Button>
       <HandSentence place={p()} sentence={props.sentence} second={guilty()} />
       <Show when={guilty()}>
-        <BackButton env={p().env()} deployments={p().deployments()} small />
+        <BackButton env={p().env()} world={p().world} deployments={p().deployments()} small />
       </Show>
     </Row>
   )

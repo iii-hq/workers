@@ -177,7 +177,7 @@ function Building(props: { world: World; env: Accessor<Env>; hue: Accessor<Hue> 
             )}
           </Show>
           <Show when={place.state() === 'failing'}>
-            <BackButton env={props.env()} deployments={place.deployments().value} fill />
+            <BackButton env={props.env()} world={place.world} deployments={place.deployments().value} fill />
           </Show>
         </Deeds>
       }

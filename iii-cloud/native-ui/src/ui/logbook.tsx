@@ -280,7 +280,7 @@ export function Book(props: { place: LogPlace; stream: Stream; line: JSX.Element
           enabled={step(1) !== undefined}
           onPress={() => go(1)}
         />
-        <BackButton env={p().env()} deployments={all()} small />
+        <BackButton env={p().env()} world={p().world} deployments={all()} small />
       </Row>
       <Divider />
       <Row weight={1} align="stretch">

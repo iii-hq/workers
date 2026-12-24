@@ -862,6 +862,18 @@ describe('undo', () => {
     await host.tick(100)
     expect(JSON.stringify(w.cloud.writes)).toContain('dep-cour-prod-58')
   })
+  it('waits while nobody knows what became of it', async () => {
+    const w = await agent(watching())
+    w.more['iii-cloud::api::write'] = () => {
+      throw new HostError('timeout', 'x')
+    }
+    await hold('undo')
+    await host.tick(300)
+    expect([host.prop('undo', 'text'), host.prop('undo', 'enabled')]).toEqual([
+      'No answer yet. Looking for up to 3 minutes.',
+      false,
+    ])
+  })
   it('has no button where the worker can’t write', async () => {
     const w = withHands(worker(mended()), () => [watching()])
     w.without.add('iii-cloud::api::write')
@@ -1179,9 +1191,9 @@ describe('what came back once its agent was done', () => {
       expect.arrayContaining(['Came back', NAME, 'The log said the same 2 times.', 'Give it to an agent again']),
     )
     expect(read(host, card).join(' ')).not.toMatch(/A problem came back|About:/)
-    // It is what somebody called it: large, and never as bold as what this app says.
     const [title] = host.findAll('need-title').filter((n) => n.props?.text === NAME)
-    expect(title.props?.role).toBe('large')
+    // It is this app's own sentence: as loud as any other trouble's.
+    expect(title.props?.role).toBe('heading')
     await host.press(`agent:${card}`)
     expect(last()).toMatchObject({ name: 'agent', params: { id: ID } })
     await host.back()
@@ -1256,6 +1268,20 @@ describe('what came back once its agent was done', () => {
     host.dispose()
     await root([cameBack({ id: 'hand-9' })], { env, storage })
     expect(there('again:hand-9')).toBe(true)
+  })
+  it('is put away by one tap, which is said, and taken back by another', async () => {
+    let undo = false
+    await root([cameBack()], { ui: { toast: () => undo } } as never)
+    await host.press(`away:${card}`)
+    await host.tick(100)
+    expect(host.toasts.at(-1)).toMatchObject({ text: 'Put away', action: 'Undo' })
+    expect([there(card), host.storage.get('seen back')]).toEqual([false, [ID]])
+    host.dispose()
+    undo = true
+    await root([cameBack()], { ui: { toast: () => undo } } as never)
+    await host.press(`away:${card}`)
+    await host.tick(100)
+    expect([there(card), host.storage.get('seen back')]).toEqual([true, []])
   })
   it('is put away from its environment too', async () => {
     await open(

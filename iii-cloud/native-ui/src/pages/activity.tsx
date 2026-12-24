@@ -219,7 +219,7 @@ function Thread(props: { world: World; project: Accessor<Project>; hue: Accessor
           Look closer
         </Button>
       </Deed>
-      <BackButton env={at.env} deployments={known(at.env.id).deployments} fill />
+      <BackButton env={at.env} world={props.world} deployments={known(at.env.id).deployments} fill />
     </Deeds>
   )
   const trouble = createMemo(() => {

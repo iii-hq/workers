@@ -736,7 +736,7 @@ export function Steps(props: { place: Place; small?: boolean }) {
   const canStart = () => p().world.can(FN.write) && env().status === 'stopped' && !env().ownerOnly
   const line = () =>
     p().world.can(FN.write) && wayBack(p().deployments().value ?? []) && env().status === 'active'
-      ? backLine(p().deployments().value)
+      ? backLine(p().world, env(), p().deployments().value)
       : canStart() && env().production
         ? 'Press and hold.'
         : null
@@ -769,7 +769,7 @@ export function Steps(props: { place: Place; small?: boolean }) {
           />
         </Show>
         <Show when={env().status === 'active'}>
-          <BackButton env={env()} deployments={p().deployments().value} small={props.small} fill />
+          <BackButton env={env()} world={p().world} deployments={p().deployments().value} small={props.small} fill />
         </Show>
         <Show when={canStart()}>
           <Deed>

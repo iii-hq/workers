@@ -19,14 +19,16 @@ import {
   type Tone,
 } from '@iii-dev/native-ui'
 import { Switch as Choose } from 'solid-js'
-import { backKey, goBack, isBusy } from '../actions'
+import { backKey, goBack, isBusy, versionKey, waitsFor } from '../actions'
 import type { Hand } from '../model/agents'
 import type { Deployment, Env } from '../model/api'
 import { lastHours } from '../model/day'
+import { type Way, wayOf, wayText } from '../model/deploys'
 import type { Need } from '../model/needs'
+import { reuse } from '../model/same'
 import type { Crossing } from '../model/up'
-import { marksIn, type Ready, wayBack } from '../model/versions'
-import { doing, lasting, many } from '../model/words'
+import { marksIn, type Ready } from '../model/versions'
+import { doing, many } from '../model/words'
 import { putAway, useCanWrite, type World } from '../store'
 import { Again } from './agent'
 import { DayBars, Marks } from './clock'
@@ -35,7 +37,7 @@ import { Held } from './held'
 import { about, Dated, Deed, EnvTag, HoldButton, Small, share } from './parts'
 import { Release, Stages } from './release'
 import { WayUp } from './up'
-import { openDeploy } from './version'
+import { openBack, openDeploy } from './version'
 
 export const openEnv = (env: Env, at?: number | null): void =>
   void iii.nav.push('env', { id: env.id, ...(at ? { at } : {}) })
@@ -58,32 +60,65 @@ export function readyTitle(ready: Ready, c: Crossing | null): string {
   return `${ready.project.name} has ${what} waiting in ${ready.from.name}`
 }
 
-/** The way back to the version before, held: with what it does in a line under it. */
+/** The way back to the version before, as it is known from the list of the projects. */
+const wayFrom = (world: World, env: Env, all: readonly Deployment[] | null | undefined): Way | null =>
+  wayOf(all ?? [], world.bars(env))
+/**
+ * The way back to the version before, held: with what it does in a line under
+ * it (`backLine`). It is the likeliest thing to do only while the environment
+ * fails and that version is known to have been well. Where requests failed with
+ * that one too it leads to the page where the others are.
+ */
 export function BackButton(props: {
   env: Env
+  world: World
   deployments: readonly Deployment[] | null | undefined
   small?: boolean
   /** One of the `Deeds`: takes its share of their line. */
   fill?: boolean
 }) {
   const can = useCanWrite()
-  const back = createMemo(() => (can() ? wayBack(props.deployments ?? []) : null))
+  const back = createMemo<Way | null>((had) =>
+    reuse(had, can() ? wayFrom(props.world, props.env, props.deployments) : null),
+  )
+  const weight = () => (props.fill ? share() : undefined)
+  const well = () => !back()?.bad && !!back()?.count?.requests && props.world.state(props.env) === 'failing'
   return (
     <Show when={back()}>
       {(b) => {
         const Back = () => (
-          <HoldButton
-            testTag={`back:${props.env.id}`}
-            production={props.env.production}
-            icon="undo-2"
-            small={props.small}
-            weight={props.fill ? share() : undefined}
-            loading={isBusy(backKey(props.env))}
-            what={[props.env, b()]}
-            send={goBack}
+          <Show
+            when={!b().bad}
+            fallback={
+              <Button
+                testTag={`back:${props.env.id}`}
+                kind="outline"
+                icon="undo-2"
+                small={props.small}
+                weight={weight()}
+                onPress={() => openBack(props.env)}
+              >
+                Go back to a version
+              </Button>
+            }
           >
-            {`Back to #${b().target.number}`}
-          </HoldButton>
+            <HoldButton
+              testTag={`back:${props.env.id}`}
+              production={props.env.production}
+              kind={well() ? 'primary' : 'outline'}
+              icon="undo-2"
+              small={props.small}
+              weight={weight()}
+              brief={!!weight()}
+              loading={isBusy(versionKey(props.env))}
+              looking={waitsFor(backKey(props.env), versionKey(props.env))}
+              // What was counted meanwhile is no other way back.
+              what={[props.env, { serving: b().serving, target: b().target, served: null }]}
+              send={goBack}
+            >
+              {`Back to #${b().target.number}`}
+            </HoldButton>
+          </Show>
         )
         return props.fill ? (
           <Deed>
@@ -95,6 +130,12 @@ export function BackButton(props: {
       }}
     </Show>
   )
+}
+/** What is under it: what is known of that version, or what is waited for. */
+export function backLine(world: World, env: Env, deployments: readonly Deployment[] | null | undefined): string | null {
+  const b = wayFrom(world, env, deployments)
+  const waits = waitsFor(backKey(env), versionKey(env))
+  return b && (waits ?? [b.bad ? '' : 'Press and hold.', wayText(b)].filter((x) => x).join(' '))
 }
 
 /** What answers a need: the fields of a version that waits, then the actions, the likeliest first. */
@@ -119,10 +160,15 @@ export function NeedActions(props: { need: Need; world: World; small?: boolean }
   )
 }
 
-/** What came back was looked at, and nothing is to be done: this device tells it no more. */
-export const PutAway = (props: { of: Hand; testTag: string }) => (
-  <IconButton testTag={props.testTag} icon="x" label="Put away" onPress={() => putAway(props.of)} />
-)
+/** What came back was looked at, and nothing is to be done: this device tells it no more, unless it is taken back. */
+export const PutAway = (props: { of: Hand; testTag: string }) => {
+  const away = async () => {
+    const it = props.of
+    putAway(it)
+    if (await iii.ui.toast('Put away', { action: 'Undo' })) putAway(it, false)
+  }
+  return <IconButton testTag={props.testTag} icon="x" label="Put away" onPress={() => void away()} />
+}
 
 function Actions(props: { need: Need; world: World; small?: boolean }) {
   const n = () => props.need
@@ -162,7 +208,12 @@ function Actions(props: { need: Need; world: World; small?: boolean }) {
       {/* What is off is turned on from its own page: another version doesn't start it. */}
       <Match when={['off', 'part'].includes(n().kind) || env().status === 'stopped'}>{closer()}</Match>
       <Match when={n().kind === 'failing'}>
-        <BackButton env={env()} deployments={props.world.known(env().id).deployments} small={props.small} />
+        <BackButton
+          env={env()}
+          world={props.world}
+          deployments={props.world.known(env().id).deployments}
+          small={props.small}
+        />
         {again()}
         {closer()}
       </Match>
@@ -227,15 +278,11 @@ function Actions(props: { need: Need; world: World; small?: boolean }) {
 /** What it is, and the way to put away what came back. */
 export function NeedTitle(props: { need: Need; waiting: Crossing | null; small?: boolean }) {
   const n = () => props.need
-  /** What an agent asks, and what a problem was called, is others' text: large, and never bold. */
-  const role = () =>
-    n().kind === 'question' || n().kind === 'back'
-      ? props.small
-        ? 'body'
-        : 'large'
-      : props.small
-        ? 'strong'
-        : 'heading'
+  /** What an agent asks is others' text: large, and never bold. */
+  const role = () => {
+    if (n().kind === 'question') return props.small ? 'body' : 'large'
+    return props.small ? 'strong' : 'heading'
+  }
   return (
     <Row gap={8}>
       <Text role={role()} weight={1} maxLines={props.small ? 3 : 4} testTag="need-title">
@@ -328,11 +375,4 @@ export function GoingCard(props: { env: Env; deployment: Deployment; hue: Hue })
       />
     </Card>
   )
-}
-
-/** What a way back gives, in a line: `#56 ran 20 hours before it`. */
-export const backLine = (deployments: readonly Deployment[] | null | undefined): string | null => {
-  const b = wayBack(deployments ?? [])
-  if (!b) return null
-  return b.served ? `Press and hold. #${b.target.number} served for ${lasting(b.served)} before it.` : 'Press and hold.'
 }

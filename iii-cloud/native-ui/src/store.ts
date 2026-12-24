@@ -682,8 +682,9 @@ function awayIn(key: string) {
         .then((kept) => setIds(list(kept).flatMap((v) => str(v) ?? [])))
         .catch(() => setIds((had) => had ?? [])),
     isNew: (id: string) => ids()?.includes(id) === false,
-    see: (id: string) => {
-      const next = [id, ...(ids() ?? [])].slice(0, 50)
+    /** `is` false: it is new again. */
+    see: (id: string, is = true) => {
+      const next = [...(is ? [id] : []), ...(ids() ?? []).filter((x) => x !== id)].slice(0, 50)
       setIds(next)
       void iii.storage.set(key, next).catch(() => undefined)
     },
@@ -699,7 +700,7 @@ function useAway<T extends { read: () => void }>(one: T): T {
 }
 export const useSeen = () => useAway(loose)
 /** A problem that came back, put away by its hand-off: it is told again only when another one comes back. */
-export const putAway = (h: Hand): void => back.see(h.handoff)
+export const putAway = (h: Hand, is = true): void => back.see(h.handoff, is)
 
 /** How old the projects may be and still say how everybody is: they are read twice a minute, and once on Home. */
 const FRESH = 5 * MINUTE
