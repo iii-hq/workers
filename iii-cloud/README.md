@@ -150,17 +150,17 @@ this version of the worker has for a screen.
 
 | Function | Args | Does |
 |---|---|---|
-| `iii-cloud::logs::said` | `environment_id`, `from`, `to`, `worker?`, `level?`, `search?`, `deployment_id?` | What the log said between two times, each sentence once: the lines that differ only in numbers, ids and names are one group, with its count, when it was said, and whether it is `new` since the version that serves, `more` than before, or `gone`. The lines that iii cloud marks as a warning or an error are read first, all of them; then crashes that say no level (`TypeError: ...`, `panicked at`) are looked for and told as errors; then the other lines, up to 40,000 of the window and as many before the version. In a busier log the others are a sample from the whole window: `whole` says which kinds were read to the end, `total` is iii cloud's own count, and a bar or a comparison that a sample can't give is `null` or `unknown`. A name never seen before the version (a setting, a host) is in the group's `holes[].new`. An agent may call it. |
+| `iii-cloud::logs::said` | `environment_id`, `from`, `to`, `worker?`, `level?`, `search?`, `deployment_id?` | What the log said between two times, each sentence once: the lines that differ only in numbers, ids and names are one group, with its count, when it was said, and whether it is `new` since the version that serves, `more` than before, or `gone` (said before it and not since, which can be told only once the version has served for as long as passed between two of them before). The lines that iii cloud marks as a warning or an error are read first, all of them; then crashes that say no level (`TypeError: ...`, `panicked at`) are looked for and told as errors; then the other lines, up to 40,000 of the window and as many before the version. In a busier log the others are a sample from the whole window: `whole` says which kinds were read to the end, `total` is iii cloud's own count, and a bar or a comparison that a sample can't give is `null` or `unknown`. A name never seen before the version (a setting, a host) is in the group's `holes[].new`. An agent may call it. |
 | `iii-cloud::logs::lines` | `environment_id`, `group`, `from`, `to`, the same filters, `cursor?` | The lines of one group, newest first, a page at a time. An agent may call it. |
 | `iii-cloud::version::changes` | `environment_id`, `from`, `to` (deployment ids) | The commits, files and compose settings that differ between two versions, from the git of the project's folder, else from GitHub through your `gh` (a file both versions changed since they parted has no count of lines then). `compose.unread` says why a compose file couldn't be compared. Nothing of the repository runs. An agent may call it. |
 | `iii-cloud::version::file` | `environment_id`, `path`, `from`, `to` | One file in both versions, at most 200 KB of each. A file that is a secret by its name (`.env`, a key) is never opened, and a link is only named. In any other, each secret it can tell by its name, its place or its look is hidden in its line, and `hidden` counts them. `unhidden`, here, in `version::changes` and in the logs, says that a `.env` file of the project (`.env.local` and `.env.production` too) couldn't be read, so a value of it may be shown. An agent may call it. |
-| `iii-cloud::promote` | `from_environment_id`, `to_environment_id`, `commit?` | Opens the pull request from one environment's branch into another's with your `gh`. With `commit`, only up to that commit, on a branch made at it (`iii-cloud/promote-<commit>`); refuses with `NOT_IN_BRANCH`, `NOTHING_TO_PROMOTE`, `REPOSITORY_MISMATCH` (the folder's `origin` is another repository: nothing is pushed) or `BRANCH_MOVED` (somebody moved that branch, before or after the pull request was opened). Yours only. |
+| `iii-cloud::promote` | `from_environment_id`, `to_environment_id`, `commit?` | Opens the pull request from one environment's branch into another's with your `gh`. With `commit`, only up to that commit, on a branch made at it (`iii-cloud/promote-<commit>`); refuses with `NOT_IN_BRANCH`, `NOTHING_TO_PROMOTE`, `REPOSITORY_MISMATCH` (the folder's `origin` is another repository: nothing is pushed) or `BRANCH_MOVED` (somebody moved that branch, before or after the pull request was opened). It pushes only where git says that the folder's `origin` is this repository on GitHub. The repository's own `pre-push` hook doesn't run: it is a program of whoever writes to the repository, and it would have your way into GitHub. Yours only. |
 | `iii-cloud::secret::generate` | `environment_id`, `name`, `bytes?`, `replace?` | Writes a random value (32 bytes as hex) straight to iii cloud and answers with the name. Refuses a name that is set (`ALREADY_SET`) unless `replace` is true. The run here doesn't get the value: a request for a name that run still needs stays open for it. When iii cloud's answer is lost, a name that changed is `MAY_BE_SET`, and whoever waits for it still waits. `unchecked` says when it couldn't tell whether iii cloud sets that name itself. Yours only: a call for an agent, or from what calls for others (a queue, a schedule, `code-runner`), is `PERSON_ONLY`. |
 | `iii-cloud::secret::provide` | `environment_id?`, `name` or `request_id`, `value` | Writes the value you typed to iii cloud, in the environment you name. A run here of that environment gets it in its `.env`; with none, `local` is `skipped` (`no_run_here`) and your folder's own `.env` stays as it is; with no folder here it is `no_folder`. Yours only. |
 | `iii-cloud::values` | `environment_id?`, `manifest?`, `from?` | The names an environment reads and which are set. When the compose file isn't on this machine the names are iii cloud's (`names_from_cloud`). An agent may call it. |
 | `iii-cloud::values::save`, `iii-cloud::values::skip` | `environment_id`, `items` or `names`, `skip` | Saves the values you chose, or skips names for now, in the environment you name. Yours only. |
 | `iii-cloud::logs::follow`, `iii-cloud::stream::follow` | `environment_id`, `worker?` or `kind`, `deployment_id?` | The live lines of an environment, or the events of a deployment (`deployment`), of its machines (`machines`) or of the environment (`environment`). Yours only. |
-| `iii-cloud::clone` | `repository`, `path` | Clones a GitHub repository (`owner/name`) into a new folder under your home folder. Refuses a folder that is there or is a link, asks for no password, and stops after 10 minutes. Yours only. |
+| `iii-cloud::clone` | `repository`, `path` | Clones a GitHub repository (`owner/name`) into a new folder under your home folder. Refuses a folder that has something in it or is a link, asks for no password, and stops after 10 minutes. Yours only: a call for an agent, or from what calls for others, is `PERSON_ONLY`. |
 
 ### Limits
 
@@ -198,13 +198,14 @@ What the log, the versions and the files can't tell, so that nobody takes them f
   its own live log waits 3, so the last 10 seconds of what was searched are searched again. A crash that comes later
   than that to a time that was searched already is told only once this worker is started again or you sign out.
 - **A crash that was said before the version and isn't any more** is told as `gone` only when its word was looked for
-  before the version too. A failure that has a level is told as `gone` for sure.
+  before the version too. A failure that has a level is `gone` once the version has served for as long as passed between
+  two of them before. Until then it isn't in the answer: that it is missing doesn't say that it is mended.
 - **A panic says why on the next line, and Java writes `Caused by:` on a line of its own.** Those lines are read for
   20 failures on each side of the version, the newest of each kind first. Older panics of a kind are left out of the
   count. A Java failure whose cause may not have been read is `unknown`, never `same`. A cause with neither `Error`
   nor `Exception` in its name is seen only where its line was read.
-- **A moment with more lines than a page (1,000) is not read to its end**, and what is counted beside it may look like
-  `more`.
+- **A moment with more lines than a page (1,000) is not read to its end**: `capped` says so, and what is counted beside
+  it may look like `more`.
 - **A number from 400 to 599 beside `ERROR` is read as a status**, so an app whose ids are that small has more groups
   than it should.
 - **iii cloud keeps the log for 7 days.** A version that went live before that can't be compared with what came before
@@ -239,9 +240,11 @@ What the log, the versions and the files can't tell, so that nobody takes them f
   the words of a wallet; one under a name in another language (`senha`, `contraseña`); a short token whose beginning it
   doesn't know.
 - **People's names and addresses in the log are shown as they are.** They are what the app wrote.
-- **An agent can still get round it to deploy, promote or clone.** Its own call to any of these or to make a secret is
-  refused, and so is a call it puts in a queue. The code it runs with `code-runner` can still deploy and promote, and a
-  schedule it saves can clone too. Making a secret is refused by the worker itself, whoever calls for an agent.
+- **An agent can still get round it to deploy or promote.** Its own call to any of these is refused. A call that it puts
+  in a queue, once you say yes to it, or in a schedule is not, and the code it runs with `code-runner` can still deploy.
+  Making a secret and cloning are refused by the worker itself when the call says that an agent asked, or comes from a
+  queue, a schedule, an observer or `code-runner`. It can't tell a program from you: an agent that you let run
+  `iii call` in a shell calls as you do.
 
 ## Automatic mode
 

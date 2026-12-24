@@ -21,9 +21,6 @@ rules:
   - '!state::delete'
   # Deprecated iii-stream write; keep denied while engines still host it.
   - '!stream::set'
-  # What calls a function later, from the queue worker's own connection: the mark that says an agent asked is gone by
-  # then, so it would reach what is the person's (iii-cloud::secret::generate, iii-cloud::deploy).
-  - '!engine::queue::enqueue'
   - '!iii::durable::publish'
   - '!email::on-config-change'
   - '!email::config-status'
