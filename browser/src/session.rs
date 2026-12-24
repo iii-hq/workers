@@ -4738,7 +4738,11 @@ fn build_browser_config(
         })
         .user_data_dir(profile_dir);
     if let Some(rules) = crate::blocked_hosts::resolver_rules(cfg) {
-        builder = builder.arg(("host-resolver-rules", rules.as_str()));
+        // A proxy from the environment or the system would be handed blocked
+        // names, which the rules then never see. A tab's own proxy stays.
+        builder = builder
+            .arg(("host-resolver-rules", rules.as_str()))
+            .arg("no-proxy-server");
     }
     let frame_density = cfg.frame_density();
     if frame_density > 1.0 {

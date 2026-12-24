@@ -4988,3 +4988,48 @@ async fn a_blocked_host_is_never_looked_up() {
         .find(|line| line.contains("notfound") || line.contains("blocked.invalid"));
     assert_eq!(leaked, None);
 }
+
+/// `http_proxy` in the worker's environment is Chromium's proxy too. That one
+/// must not be handed a blocked name, so with a list the browser takes none.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_blocked_host_never_reaches_a_proxy_from_the_environment() {
+    let url = json!({ "url": "http://console.inside.test/" });
+    // Without a list the page can only have come through that proxy.
+    let (proxy, seen) = recording_http_proxy("via-environment");
+    let env = [("http_proxy", proxy.as_str())];
+    let Some(open) = boot_in(Lane::Chromium, None, &env).await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&open.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    assert_eq!(tab_error(&client, url.clone()).await, None);
+    assert!(!seen.lock().unwrap().is_empty());
+    client.shutdown_async().await;
+    drop(open);
+
+    let (proxy, seen) = recording_http_proxy("via-environment");
+    let env = [("http_proxy", proxy.as_str())];
+    let seed =
+        "browser:\n  blocked_hosts: ['*.inside.test']\n  scrapling:\n    allow_loopback: true\n";
+    let h = boot_in(Lane::Chromium, Some(seed.to_string()), &env)
+        .await
+        .expect("booted before");
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    assert!(tab_error(&client, url).await.is_some());
+    // The worker's own requests don't take it either.
+    let site = serve_html("<title>direct</title><p>no proxy between");
+    let page = ask(
+        &client,
+        "browser::fetch",
+        json!({ "url": site, "include_html": true }),
+    )
+    .await
+    .expect("the site is on no list");
+    assert!(page.to_string().contains("no proxy between"), "{page}");
+    client.shutdown_async().await;
+    let seen = seen.lock().unwrap().clone();
+    assert!(seen.is_empty(), "{seen:?}");
+}

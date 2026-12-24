@@ -555,6 +555,7 @@ fn build_client(
     hostname: &str,
     address: SocketAddr,
     opts: &HttpOptions,
+    direct: bool,
 ) -> Result<reqwest::Client, String> {
     let mut b = reqwest::Client::builder()
         // Manual redirects: every hop is re-validated (see module docs).
@@ -576,6 +577,11 @@ fn build_client(
         }
         None => {
             b = b.resolve(hostname, address);
+            // A proxy from the environment looks the name up again, and what
+            // it finds is on no list of ours.
+            if direct {
+                b = b.no_proxy();
+            }
         }
     }
     b.build().map_err(|e| e.to_string())
@@ -746,6 +752,7 @@ async fn attempt(
             &target.hostname,
             SocketAddr::new(resolved.address, resolved.port),
             opts,
+            !policy.hosts.is_empty(),
         )?;
 
         let request_method = reqwest::Method::from_bytes(method.to_uppercase().as_bytes())
@@ -1722,11 +1729,15 @@ mod tests {
             "got: {check_err}"
         );
 
-        let build_err =
-            match build_client("example.com", SocketAddr::from(([1, 1, 1, 1], 443)), &opts) {
-                Ok(_) => panic!("invalid proxy unexpectedly built a client"),
-                Err(error) => error,
-            };
+        let build_err = match build_client(
+            "example.com",
+            SocketAddr::from(([1, 1, 1, 1], 443)),
+            &opts,
+            false,
+        ) {
+            Ok(_) => panic!("invalid proxy unexpectedly built a client"),
+            Err(error) => error,
+        };
         assert!(
             !build_err.contains("user:pass"),
             "credentials leaked: {build_err}"
