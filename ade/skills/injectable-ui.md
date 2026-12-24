@@ -245,7 +245,9 @@ Two subpaths **bundle** (React-free code the console itself uses):
   from `ade/design-system` › Numbers or your `below`; synchronous first
   measure, resizes observed, zero widths ignored), `usePaneState(key,
   initial)` (`localStorage`-mirrored, best effort), `useCopyFlash(text, ms?)`,
-  `useWorkerLive({ iii, sources, fetch, pollMs?, handlerId, remember? })`:
+  `useWorkerLive({ iii, sources, fetch, pollMs?, handlerId, remember?, onEvent? })`
+  reads after observed calls, one read at a time (`refresh()` always at once);
+  `onEvent(data, event)` puts a changed row in without a read;
   `remember: ['orders::list', { shop }]` (the read and everything its answer
   depends on) shows the last answer at once on the next visit, `fresh: false`
   until this visit's arrives; disable what acts on the data until `fresh`, and
@@ -262,7 +264,7 @@ SelectProps<T extends string = string>: { value: T | undefined; options?: Select
 Select: <T extends string = string>(props: SelectProps<T>) => React.ReactNode
 CheckboxProps: Omit<React.InputHTMLAttributes<HTMLInputElement>, 'children' | 'className' | 'type'> & { className?: string; label?: React.ReactNode; indeterminate?: boolean }
 Checkbox: React.ComponentType<CheckboxProps & React.RefAttributes<HTMLInputElement>>
-WorkerLiveOptions<T>: { iii: ExtensionIii; sources: readonly (string | ObserveSource)[]; fetch: () => Promise<T>; pollMs?: number /* deprecated, ignored */; handlerId: string; remember?: readonly JsonValue[] }
+WorkerLiveOptions<T>: { iii: ExtensionIii; sources: readonly (string | ObserveSource)[]; fetch: () => Promise<T>; pollMs?: number /* deprecated, ignored */; handlerId: string; remember?: readonly JsonValue[]; onEvent?: (data: T, event: unknown) => T | undefined }
 WorkerLive<T>: { data: T | null; loading: boolean; error: string | null; live: boolean; refresh: () => void; fresh: boolean; readAt: number | null }
 useWorkerLive: <T>(options: WorkerLiveOptions<T>) => WorkerLive<T>
 ```

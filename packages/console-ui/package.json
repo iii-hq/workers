@@ -70,6 +70,7 @@
     "format.d.mts",
     "hooks.mjs",
     "hooks.d.mts",
+    "one-read.mjs",
     "remembered.mjs",
     "agent-symbol.mjs",
     "agent-symbol.d.mts",

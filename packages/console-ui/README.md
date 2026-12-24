@@ -207,9 +207,9 @@ Two subpaths DO bundle (React-free helpers and hooks the Console itself
 uses): `@iii-dev/console-ui/format` — `formatRelative`, `formatDuration`,
 `formatBytes`, `errorMessage`/`errorCode`, `copyText`, `unwrapEnvelope` —
 and `@iii-dev/console-ui/hooks` — `useContainerNarrow`, `usePaneState`,
-`useCopyFlash`, `useWorkerLive` (fetch, then re-fetch on every call of the
-observed sources; re-read on tab focus while the observers are missing; no
-polling), `useDebounce`, `useSplitDrag` (pointer + arrow keys for a
+`useCopyFlash`, `useWorkerLive` (fetch, then re-fetch after calls of the
+observed sources, one read at a time; re-read on tab focus while the observers
+are missing; no polling), `useDebounce`, `useSplitDrag` (pointer + arrow keys for a
 `role="separator"`). A third, `@iii-dev/console-ui/agent-symbol`, bundles
 the agent marks: `AgentSymbol` (one mark per harness `icon` token with a
 Lucide-shaped `size`/`strokeWidth`/`className` API), `AGENT_SYMBOL_OPTIONS`
@@ -279,8 +279,7 @@ const dispose = host.iii.observe(
 ```
 
 `useWorkerLive` from `@iii-dev/console-ui/hooks` wraps that pattern: one
-handler, an observer per source, a fetch on mount and on every observed
-call.
+handler, an observer per source, a fetch on mount and after observed calls.
 
 ```tsx
 const live = useWorkerLive({
@@ -289,6 +288,33 @@ const live = useWorkerLive({
   sources: [{ function_id: 'state::on-changed', filters: { 'input.scope': { $eq: 'orders' } } }],
   fetch: () => host.iii.call('state::list', { scope: 'orders' }),
 })
+```
+
+How often it reads:
+
+- Calls during a read are remembered, and one read follows. What a read answers
+  is shown even when calls keep coming; it is never older than what was shown.
+- After two seconds a read no longer holds back the next one. There are never
+  more than two at a time.
+- In a background tab, calls wait until the person is back, then it reads once.
+  Until that read has answered, `fresh` is false.
+- After a lost connection it reads once.
+- A read that reached nobody is tried again after 1, 2, 4, 8 and 16 seconds,
+  then with the next call. The data stays, with its `readAt`.
+- `refresh()` reads at once, always. Call it after the page changed something.
+
+When an event carries the changed row, `onEvent` puts it into the data and
+nothing is read:
+
+```tsx
+onEvent: (orders, event) => {
+  const { order } = event as { order?: Order }
+  const shown = orders.find((o) => o.id === order?.id)
+  // Not on this page of the list, or an older worker: read again.
+  if (!order || !shown) return undefined
+  if (order.updated_at < shown.updated_at) return orders
+  return orders.map((o) => (o === shown ? order : o))
+}
 ```
 
 Every visit starts empty unless the read has a key. `remember` names the read

@@ -15,6 +15,7 @@ import {
 } from 'react'
 import { getDateTimeFormat, subscribeDateTimeFormat } from './date-time.mjs'
 import { copyText, errorMessage } from './format.mjs'
+import { readsOf } from './one-read.mjs'
 import { isUnanswered, memoryOf } from './remembered.mjs'
 
 /**
@@ -154,15 +155,24 @@ export function useCopyFlash(text, ms = 1400) {
 
 const NOT_SETTLED = { memory: null, key: undefined, answer: undefined, error: null }
 
+const isHidden = () => typeof document !== 'undefined' && document.hidden
+
 /**
- * Live worker data: `fetch()` once, re-fetch on every call of the observed
+ * Live worker data: `fetch()` once, and again after calls of the observed
  * `sources` (a function id, or `{ function_id, args?, filters? }` for one
  * that takes args or a filtered feed; each observed with the one tab-scoped
- * handler `handlerId::<browserId>` as target). There is no timer: while the
- * observers are missing (`live: false`), the data is re-read when the tab
- * becomes visible or focused again, and on `refresh()`. Stale responses are
- * dropped by a monotonic token; every observer is disposed on cleanup.
- * `pollMs` is accepted for compatibility and ignored.
+ * handler `handlerId::<browserId>` as target). Calls during a read are
+ * remembered and one read follows it; in a background tab it waits until the
+ * person is back; after a lost connection the data is read once. There is no
+ * timer: while the observers are missing (`live: false`), the data is re-read
+ * when the tab becomes visible or focused again, and on `refresh()`, which
+ * always reads at once. An answer never replaces a newer one, and every
+ * observer is disposed on cleanup. `pollMs` is accepted for compatibility and
+ * ignored.
+ *
+ * `onEvent(data, event)` puts what an event tells into the data, without a
+ * read: return the new data (never `data` changed in place), or undefined to
+ * read again.
  *
  * With `remember` (the read's name and everything its answer depends on) the
  * last answer stays in the tab's memory: the next visit shows it at once with
@@ -170,31 +180,36 @@ const NOT_SETTLED = { memory: null, key: undefined, answer: undefined, error: nu
  * reads again too, and never shows another key's data. A refused read clears
  * what was kept and what is shown; one that reached nobody changes neither.
  */
-export function useWorkerLive({ iii, sources, fetch, handlerId, remember }) {
+export function useWorkerLive({ iii, sources, fetch, handlerId, remember, onEvent }) {
   const key = remember === undefined ? undefined : JSON.stringify(remember)
   const memory = key === undefined ? null : memoryOf(iii)
   // What an earlier read, of this visit or one before, left for this key.
   const [shows, setShows] = useState(0)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: shows is a re-run token (shown again after being hidden)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: shows is a re-run token (shown again after being hidden, or an event changed what was kept)
   const earlier = useMemo(() => memory?.recall(key) ?? null, [memory, key, shows])
   // What the last settled read of this key came to.
   // `answer`: undefined until one came, null once a refusal cleared it.
   const [settled, setSettled] = useState(NOT_SETTLED)
   const current = settled.memory === memory && settled.key === key ? settled : NOT_SETTLED
+  const shown = current.answer === undefined ? earlier : current.answer
   const [reading, setReading] = useState(true)
   const [live, setLive] = useState(false)
   const [token, setToken] = useState(0)
-  const seq = useRef(0)
+  /** Reads are numbered as they begin, over every key and visit of the page. */
+  const lastRead = useRef(0)
+  /** An event came in the background after this read: only a later one is fresh. */
+  const [staleAfter, setStaleAfter] = useState(0)
 
   const fetchRef = useRef(fetch)
   fetchRef.current = fetch
   const refresh = useCallback(() => setToken((t) => t + 1), [])
 
-  // What the page on screen asks for: a render that was given up asks nothing.
+  // What the page on screen asks for and shows: a render that was given up
+  // asks nothing. Events change `shown` before the next render does.
   const askedRef = useRef(null)
   useLayoutEffect(() => {
-    askedRef.current = { memory, key, earlier }
-  }, [memory, key, earlier])
+    askedRef.current = { memory, key, earlier, shown, own: current.answer !== undefined, fetch, onEvent }
+  })
 
   // Going back to a key, or showing a page again that React hid (`<Activity>`
   // keeps its state), starts from the memory, which heard how its reads ended:
@@ -208,6 +223,39 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember }) {
 
   useEffect(() => memory?.hold(), [memory])
 
+  const readsRef = useRef(null)
+  const heard = useCallback((event) => {
+    const asked = askedRef.current
+    const reads = readsRef.current
+    const base = asked?.shown
+    if (asked?.onEvent && base) {
+      let data
+      try {
+        data = asked.onEvent(base.data, event)
+      } catch (err) {
+        console.error('[console-ui] onEvent failed, the data is read again', err)
+      }
+      if (data !== undefined) {
+        // Still the answer of the read it is based on: as fresh as that one,
+        // and overruled by whatever a later one comes to.
+        const answer = { ...base, data }
+        asked.memory?.settle(asked.key, base.order, answer)
+        asked.shown = answer
+        if (asked.own) {
+          setSettled((was) =>
+            was.memory === asked.memory && was.key === asked.key && was.answer
+              ? { ...was, answer }
+              : was,
+          )
+        } else setShows((n) => n + 1)
+        // An answer on its way may be from before the event.
+        if (reads?.busy()) reads.event()
+        return
+      }
+    }
+    reads?.event()
+  }, [])
+
   // Keyed on the source list's contents so an inline array literal does
   // not observe again every render.
   const sourceKey = sources.map((s) => (typeof s === 'string' ? s : JSON.stringify(s))).join('\u0000')
@@ -215,7 +263,7 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember }) {
     const offs = []
     let ok = sources.length > 0
     try {
-      offs.push(iii.on(handlerId, refresh))
+      offs.push(iii.on(handlerId, heard))
       const target = `${handlerId}::${iii.browserId}`
       for (const source of sources) offs.push(iii.observe(source, target))
     } catch {
@@ -234,54 +282,102 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember }) {
       }
     }
     // biome-ignore lint/correctness/useExhaustiveDependencies: sourceKey stands in for the array's contents
-  }, [iii, handlerId, sourceKey, refresh])
+  }, [iii, handlerId, sourceKey, heard])
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: token is a re-run token (events, poll, manual refresh)
+  // Calls made while the connection was down reached no observer.
   useEffect(() => {
-    const mine = ++seq.current
-    const order = memory?.begin()
-    setReading(true)
-    void Promise.resolve()
-      // A keyed read uses the fetch of the render its key comes from, so an
-      // answer is never filed under another read's key.
-      .then(() => (memory ? fetch() : fetchRef.current()))
-      .then(
-        (data) => {
-          const answer = { data, order, at: Date.now() }
-          memory?.settle(key, order, answer)
-          if (mine !== seq.current) return
-          setSettled({ memory, key, answer, error: null })
-        },
-        (err) => {
-          const refused = memory !== null && !isUnanswered(err)
-          if (refused) memory.settle(key, order, null)
-          const overtaken = mine !== seq.current
-          if (overtaken && !refused) return
-          const asked = askedRef.current
-          if (overtaken && (asked.memory !== memory || asked.key !== key)) return
-          setSettled((was) => {
-            const own = was.memory === memory && was.key === key ? was.answer : undefined
-            // A refusal counts also when a newer read has begun: that one may
-            // reach nobody, and would leave what was refused on screen. What a
-            // newer read did answer stands.
-            const onScreen = own === undefined ? asked.earlier : own
-            if (overtaken && onScreen?.order > order) return was
-            return { memory, key, answer: refused ? null : own, error: errorMessage(err) }
+    let was = null
+    return iii.addConnectionStateListener?.((state) => {
+      if (state !== 'connected') was = was && 'lost'
+      else {
+        if (was === 'lost') readsRef.current?.event()
+        was = 'connected'
+      }
+    })
+  }, [iii])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: token is a re-run token (manual refresh)
+  useEffect(() => {
+    let closed = false
+    /** The newest read whose answer, or refusal, is on screen. */
+    let onScreen = 0
+    const start = (n) => {
+      const order = memory?.begin()
+      const overtaken = () => closed || n < onScreen
+      return (
+        Promise.resolve()
+          // A keyed read uses the fetch of the page on screen under that key,
+          // so an answer is never filed under another read's key.
+          .then(() => {
+            const asked = askedRef.current
+            if (!memory) return fetchRef.current()
+            return (asked.memory === memory && asked.key === key ? asked.fetch : fetch)()
           })
-        },
+          .then(
+            (data) => {
+              const answer = { data, order, at: Date.now() }
+              memory?.settle(key, order, answer)
+              if (!overtaken()) {
+                onScreen = n
+                const asked = askedRef.current
+                if (asked.memory === memory && asked.key === key) {
+                  asked.shown = answer
+                  asked.own = true
+                }
+                setSettled({ memory, key, answer, error: null })
+                setStaleAfter((after) => (n > after ? 0 : after))
+              }
+              return true
+            },
+            (err) => {
+              const refused = memory !== null && !isUnanswered(err)
+              if (refused) memory.settle(key, order, null)
+              const answered = isUnanswered(err) ? false : null
+              if (n < onScreen) return answered
+              // A refusal counts also when a newer read has begun: that one
+              // may reach nobody, and would leave what was refused on screen.
+              if ((closed || n < lastRead.current) && !refused) return answered
+              const asked = askedRef.current
+              if (closed && (asked.memory !== memory || asked.key !== key)) return answered
+              if (refused) {
+                onScreen = n
+                // What a newer read did answer stands.
+                if (closed && asked.shown?.order > order) return answered
+                asked.shown = null
+                asked.own = true
+              }
+              setSettled((was) => {
+                const own = was.memory === memory && was.key === key ? was.answer : undefined
+                return { memory, key, answer: refused ? null : own, error: errorMessage(err) }
+              })
+              return answered
+            },
+          )
       )
-      .finally(() => {
-        if (mine === seq.current) setReading(false)
-      })
+    }
+    const reads = readsOf({
+      start,
+      number: () => ++lastRead.current,
+      hidden: isHidden,
+      onReading: setReading,
+      onStale: () => setStaleAfter(lastRead.current),
+    })
+    readsRef.current = reads
+    return () => {
+      closed = true
+      reads.close()
+      if (readsRef.current === reads) readsRef.current = null
+    }
   }, [iii, key, token])
 
-  // Without live observers, catch up when the person comes back to the tab
-  // instead of re-reading on a timer.
+  // The person comes back to the tab: read what events told of meanwhile, or
+  // without live observers whatever there is, instead of re-reading on a timer.
   useEffect(() => {
-    if (live || typeof window === 'undefined') return
+    if (typeof window === 'undefined') return
     const onVisible = () => {
-      if (typeof document !== 'undefined' && document.hidden) return
-      refresh()
+      if (isHidden()) return
+      if (live) readsRef.current?.seen()
+      else refresh()
     }
     window.addEventListener('focus', onVisible)
     document.addEventListener('visibilitychange', onVisible)
@@ -291,7 +387,6 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember }) {
     }
   }, [live, refresh])
 
-  const shown = current.answer === undefined ? earlier : current.answer
   return {
     data: shown ? shown.data : null,
     // A key that just changed is loading before its read has begun.
@@ -299,7 +394,7 @@ export function useWorkerLive({ iii, sources, fetch, handlerId, remember }) {
     error: current.error,
     live,
     refresh,
-    fresh: Boolean(current.answer),
+    fresh: Boolean(current.answer) && staleAfter === 0,
     readAt: shown ? shown.at : null,
   }
 }

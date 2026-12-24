@@ -444,7 +444,7 @@ with its own values as fallbacks. Section titles sit one weight step above row l
 | `useContainerNarrow({ below })` | `{ ref, narrow }` from a ResizeObserver on the pane (default 720) |
 | `usePaneState(key, initial)` | `useState` mirrored to localStorage; key it by `paneId` |
 | `useCopyFlash(text, ms)` | `{ state: idle\|copied\|failed, copy }` |
-| `useWorkerLive({ iii, sources, fetch, handlerId, remember? })` | Fetch once, refetch on every call of the observed `sources` (`'fn::id'` or `{ function_id, args?, filters? }`); without observers, re-read on tab focus; `remember` keeps the last answer for the next visit, `fresh: false` until it is read again |
+| `useWorkerLive({ iii, sources, fetch, handlerId, remember?, onEvent? })` | Fetch once, refetch after calls of the observed `sources`, one read at a time (`'fn::id'` or `{ function_id, args?, filters? }`); without observers, re-read on tab focus; `remember` keeps the last answer for the next visit, `fresh: false` until it is read again |
 | `useDebounce(value, ms)` | The value once it stops changing for `ms` (remote queries) |
 | `useSplitDrag({ horizontal, begin, move, step })` | Pointer + arrow-key handlers for a `role="separator"` |
 | `formatRelative`, `formatDuration`, `formatBytes` | `42s`, `2m 05s`, `1.0 MiB` — binary units with a space |

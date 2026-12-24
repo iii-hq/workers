@@ -55,7 +55,8 @@ export declare function useCopyFlash(
 export interface WorkerLiveOptions<T> {
   iii: ExtensionIii
   /**
-   * Functions whose calls re-run `fetch`, each observed with the target
+   * Functions whose calls re-run `fetch` (calls during a read are remembered,
+   * and one read follows it), each observed with the target
    * `${handlerId}::${browserId}`. An object form carries `args` (for a
    * function that takes them) and `filters`:
    * `{ function_id: 'state::on-changed', filters: { 'input.scope': { $eq: 'orders' } } }`.
@@ -77,6 +78,14 @@ export interface WorkerLiveOptions<T> {
    * data until `fresh`.
    */
   remember?: readonly JsonValue[]
+  /**
+   * Puts what an event tells into `data` without a read, for events that carry
+   * the changed row. Return the new data, never `data` changed in place, or
+   * undefined whenever you are not sure (a filter, a page of a longer list,
+   * counts beside it): it is read again then. Events can come twice and out of
+   * order: compare the row's own number or time.
+   */
+  onEvent?: (data: T, event: unknown) => T | undefined
 }
 export interface WorkerLive<T> {
   data: T | null
@@ -88,14 +97,15 @@ export interface WorkerLive<T> {
   /**
    * True once this page has read `data` itself, under the key it has now. It
    * stays true while it reads again, and when that read reaches nobody. False
-   * without data, and while `data` comes from the tab's memory: say so on the
-   * page (`loading`: updating; not `loading`: it could not be updated).
+   * without data, while `data` comes from the tab's memory, and after an event
+   * in a background tab until it was read again: say so on the page
+   * (`loading`: updating; not `loading`: it could not be updated).
    */
   fresh: boolean
   /** When `data` was read, in epoch milliseconds; null without data. */
   readAt: number | null
 }
-/** `fetch` once, re-fetch on every observed call; without observers, re-read on tab focus. */
+/** `fetch` once, and again after observed calls, one read at a time; without observers, re-read on tab focus. */
 export declare function useWorkerLive<T>(options: WorkerLiveOptions<T>): WorkerLive<T>
 
 /** Subscribe to the console's date and clock choices. Older hosts return System. */
