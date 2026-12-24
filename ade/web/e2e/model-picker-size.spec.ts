@@ -322,6 +322,33 @@ test('a long provider form scrolls in the chat settings sheet', async ({
     .toBeLessThanOrEqual(sheet.y + sheet.height)
 })
 
+test('a long save error leaves the buttons in the chat settings sheet', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await openPage(page, '?at=sheet')
+  await page.getByRole('button', { name: /Acme model 1/i }).click()
+  await page
+    .locator('[data-provider-group="acme"]')
+    .getByRole('button', { name: 'Configure' })
+    .click()
+  const panel = page.locator('.configuration-surface')
+  await expect(panel).toBeVisible()
+  const sheet = await boxOf(page, PHONE_BOX)
+  // A form that can be saved needs an engine: this stands in for its save bar,
+  // whose error is one line that does not wrap.
+  await panel.evaluate((el) => {
+    const bar = document.createElement('div')
+    bar.dataset.longError = ''
+    bar.className = 'flex items-center justify-between gap-4 px-5'
+    bar.innerHTML = `<p class="truncate">Error: ${'the provider said no, '.repeat(20)}</p><button class="shrink-0">Save changes</button>`
+    el.append(bar)
+  })
+  const save = await page.locator('[data-long-error] button').boundingBox()
+  if (!save) throw new Error('the button is not shown')
+  expect(save.x + save.width).toBeLessThanOrEqual(sheet.x + sheet.width)
+})
+
 test('the chat settings sheet keeps its box on the model pages', async ({
   page,
 }) => {

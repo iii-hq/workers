@@ -385,6 +385,8 @@ export function ChatSettingsSheet({
             <ProviderConfigurationPanel
               providerId={configurationProvider}
               onDirtyChange={configurationGuard.setDirty}
+              // Or a long save error widens it past the sheet, buttons and all.
+              className="min-w-0"
             />
           </SheetPage>
         ) : null}
