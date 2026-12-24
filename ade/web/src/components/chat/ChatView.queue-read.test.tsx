@@ -472,6 +472,46 @@ it('it still waited after all: the next Stop takes it out, and it is in the box 
   expect(spoken().at(-1)).toContain('It is back in the composer')
 })
 
+it.each([
+  ['the same view, which knows the queue', ['a'], 'a', false],
+  ['the same view, which has to read the queue', ['a'], 'a', true],
+  ['another view of the chat', ['a', 'b'], 'b', false],
+])(
+  'Remove, then Stop before it has answered, in %s',
+  async (_where, views, view, isUnread) => {
+    let removed = (_removed: boolean) => {}
+    removeQueued.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          removed = resolve
+        }),
+    )
+    await open('', views)
+    for (const _ of views) await read([PLUMS])
+    await act(async () =>
+      host
+        .querySelector<HTMLElement>('[aria-label="Remove from queue"]')
+        ?.click(),
+    )
+    if (isUnread) {
+      await act(async () => ring())
+      await read('fail')
+    }
+    await open('', [view])
+    await pressStop()
+    await pass()
+    if (isUnread) await read([PLUMS])
+    // Before that the harness would write the message into the chat.
+    expect(abortRun).not.toHaveBeenCalled()
+    await act(async () => removed(true))
+    await pass()
+    expect(abortRun).toHaveBeenCalledOnce()
+    expect(removeQueued).toHaveBeenCalledOnce()
+    expect(mocks.draft).toBe('')
+    expect(spoken()).toEqual([])
+  },
+)
+
 it('a Stop that could not read the queue says so', async () => {
   await open()
   await read('fail')
