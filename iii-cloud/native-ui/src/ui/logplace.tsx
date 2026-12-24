@@ -141,6 +141,14 @@ export function useLogPlace(
   createEffect(() => {
     if (isMissing(all().error)) setFolds(false)
   })
+  // What was opened for this one hides it in what the other pages read by themselves: they read it again.
+  let told = false
+  createEffect(() => {
+    if (told || !all().value) return
+    told = true
+    const id = env().id
+    again((key) => key.startsWith(`said ${id} alone `) || key.startsWith(`log ${id} `))
+  })
   const two = createMemo(() => wentLive(deployments().value ?? []).length > 1)
   /** An older worker tells no sentences. A book needs two pages and two versions, and columns a desk. */
   const can = (v: View) =>

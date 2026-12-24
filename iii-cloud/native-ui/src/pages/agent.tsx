@@ -26,6 +26,7 @@ import {
   Timestamp,
 } from '@iii-dev/native-ui'
 import { openUrl } from '../actions'
+import { openLog } from '../doors'
 import {
   type Changed,
   type Feed,
@@ -43,7 +44,7 @@ import {
 } from '../model/agents'
 import type { Deployment, Env, Group, Usage, Vitals } from '../model/api'
 import { endOf, isCounted, slice } from '../model/day'
-import { timesText, usualText, wrong } from '../model/logs'
+import { shutText, timesText, usualText, wrong } from '../model/logs'
 import { saidAsk } from '../model/logs-read'
 import { tellingFirst } from '../model/moment'
 import { beganText, marksIn, wentLive } from '../model/versions'
@@ -89,7 +90,7 @@ import { Axis, DayBars, Marks } from '../ui/clock'
 import { EnvFrame } from '../ui/envframe'
 import { high } from '../ui/field'
 import { groupToShow, Memory, memoryTitle } from '../ui/moment'
-import { about, Heading, How, hourOf, low, part, room, Small, TONE, theRest } from '../ui/parts'
+import { about, Heading, How, hourOf, low, part, room, Small, TONE, theRest, Unhidden } from '../ui/parts'
 import { FileRow, OpenChanges, type Pair, pairOf } from '../ui/version'
 
 export function AgentPage(props: { params: JsonObject }) {
@@ -488,6 +489,18 @@ function Strips(props: { env: Env; span: { from: number; to: number }; wide: num
     <Show when={telling().length}>
       <Column gap={8} padding={[8, 0, 0, 0]} testTag="strips">
         <Small>{`${many(said().value?.total ?? said().value?.read ?? 0, 'line')} of log, each thing once`}</Small>
+        <Show when={shutText(said().value?.unhidden)}>
+          {(text) => (
+            <>
+              <Unhidden text={text()} />
+              <Row>
+                <Button testTag="open-log" kind="outline" small onPress={() => openLog?.(props.env, props.span)}>
+                  Open the log
+                </Button>
+              </Row>
+            </>
+          )}
+        </Show>
         <For each={telling()}>
           {(s) => (
             <Column gap={2}>

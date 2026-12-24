@@ -2184,22 +2184,42 @@ async fn a_page_that_reads_the_log_by_itself_opens_no_pipe() {
             ..w.request(3600.0, 0.0)
         };
         async {
-            said_within(&w.h.ctx, request, LONG).await.unwrap().groups[0]
-                .sample
-                .text
-                .clone()
+            let told = said_within(&w.h.ctx, request, LONG).await.unwrap();
+            (told.groups[0].sample.text.clone(), told.unhidden)
         }
     };
-    let whole = "the bank refused copper-lantern for ana";
-    assert_eq!(as_person(read(Some(true))).await, whole);
+    let whole = "the bank refused copper-lantern for ana".to_string();
+    let why = "`.env` wasn't opened, so a value kept there may be shown here.";
+    let told = as_person(read(Some(true))).await;
+    assert_eq!(told, (whole, Some(why.into())));
     assert_eq!(pipe.asked(), 0);
-    let hidden = "the bank refused [redacted] for ana";
+    let hidden = ("the bank refused [redacted] for ana".to_string(), None);
     assert_eq!(as_agent("a-chat", read(Some(true))).await, hidden);
     assert_eq!(pipe.asked(), 1);
     // What it gave is known from now on, and hidden for the page too.
     assert_eq!(as_person(read(Some(true))).await, hidden);
     assert_eq!(as_person(read(None)).await, hidden);
     assert_eq!(pipe.asked(), 1);
+}
+
+/// One that was opened and gave nothing couldn't be read, also for a page that doesn't open it again.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_pipe_that_gave_nothing_is_said_to_be_unread() {
+    use support::live::as_person;
+    let w = world(3600.0, 50, vec![l(1.0, "the bank refused ana")]).await;
+    let dir = tempfile::tempdir().unwrap();
+    support::pipe::make(&dir.path().join(".env"));
+    used(&w, dir.path(), ENV);
+    for unasked in [None, Some(true)] {
+        let request = SaidRequest {
+            unasked,
+            ..w.request(3600.0, 0.0)
+        };
+        let told = as_person(said_within(&w.h.ctx, request, LONG)).await;
+        let why = told.unwrap().unhidden.unwrap();
+        assert!(why.starts_with("`.env` couldn't be read whole, "), "{why}");
+    }
 }
 
 /// A log of the longest and slowest lines anybody can write, without an end.

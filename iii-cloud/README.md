@@ -234,7 +234,8 @@ What the log, the versions and the files can't tell, so that nobody takes them f
 - **A `.env` that is a pipe is read as any other, and never written to**: 1Password's local `.env` files are such pipes,
   and may ask you first. It is opened when you check, open the values or read a log here, or when an agent calls a
   function, once for each call and for at most 2 seconds (two that give nothing can take 4, and many up to 10); never
-  for a page that only opens or reads again (your screens say so with `unasked`; from an agent it changes nothing), for
+  for a page that only opens or reads again (your screens say so with `unasked`; from an agent it changes nothing.
+  `unhidden` says then that it wasn't opened, and your screens show it: opening the log hides what is in it), for
   the status or for what the worker does by itself, unless somebody asked before since the worker started. What it gave
   is kept in memory only, until you sign out or remove a project: 10 seconds for a check, a minute for a log, an hour
   for what the worker does by itself. A value that changed in 1Password meanwhile is hidden from then on, and the one

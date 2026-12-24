@@ -1098,7 +1098,10 @@ async fn a_page_that_reads_what_changed_by_itself_opens_no_pipe() {
         changes(&w.h.ctx, request)
     };
     let told = as_person(read()).await.unwrap();
-    assert!(told.unhidden.is_some_and(|w| w.starts_with("`.env`")));
+    assert!(
+        told.unhidden
+            .is_some_and(|w| w.starts_with("`.env` wasn't opened, "))
+    );
     assert_eq!(pipe.asked(), 0);
     // An agent's reading is one that was asked for, whatever it says.
     assert_eq!(as_agent("a-chat", read()).await.unwrap().unhidden, None);

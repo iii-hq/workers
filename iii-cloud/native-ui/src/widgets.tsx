@@ -34,7 +34,7 @@ import {
 } from '@iii-dev/native-ui'
 import { type Bars, type Deployment, type Env, str, type Usage, type Vitals } from './model/api'
 import { isCounted, yetText } from './model/day'
-import { drawnText, nothingWrong } from './model/logs'
+import { drawnText, nothingWrong, shutLine } from './model/logs'
 import { saidAsk, type Told } from './model/logs-read'
 import { firstOf, fullIn, fullness, type Machines, usedOf, whoIn } from './model/machines'
 import { endOf } from './model/moment'
@@ -794,6 +794,7 @@ function RepeatsView() {
     h.env() && able() ? saidAsk(h.env() as Env, { hours: HOURS }, { problems: true }) : null,
   )
   const all = () => (read().value?.sentences ?? []).filter((s) => s.state !== 'gone')
+  const unhidden = () => shutLine(read().value?.unhidden)
   const shown = () =>
     all().slice(
       0,
@@ -802,7 +803,7 @@ function RepeatsView() {
         : fitting(
             all().map((s) => drawnText(s)),
             h.box().w,
-            h.box().h,
+            h.box().h - (unhidden() ? 16 : 0),
           ),
     )
   /** In the medium one, what the first is answered with. */
@@ -818,6 +819,13 @@ function RepeatsView() {
       open="logs"
       params={{ id: h.env()?.id ?? '' }}
     >
+      <Show when={unhidden()}>
+        {(text) => (
+          <Line tone="warning" testTag="unhidden">
+            {text()}
+          </Line>
+        )}
+      </Show>
       <Each of={shown()} id={(s) => s.id}>
         {(s) => (
           <Column gap={2} testTag={`said:${s().id}`}>
@@ -829,7 +837,11 @@ function RepeatsView() {
               <Fill />
               <Text role="codeSmall" maxLines={1}>{`× ${grouped(s().count)}`}</Text>
             </Row>
-            <Text role="codeSmall" tone={s().level === 'error' ? 'danger' : 'warning'} maxLines={2}>
+            <Text
+              role="codeSmall"
+              tone={s().level === 'error' ? 'danger' : 'warning'}
+              maxLines={unhidden() && h.size() === 'M' ? 1 : 2}
+            >
               {drawnText(s())}
             </Text>
           </Column>

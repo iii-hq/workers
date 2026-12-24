@@ -644,3 +644,10 @@ export function Heading(props: { title: string; aside?: string }) {
     </Row>
   )
 }
+
+/** A secret that may stand among real lines: said where one may be read, and kept in sight there. */
+export const Unhidden = (props: { text: string | null | undefined }) => (
+  <Text role="small" tone="warning" visible={!!props.text} testTag="unhidden">
+    {props.text ?? ''}
+  </Text>
+)

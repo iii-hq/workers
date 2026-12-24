@@ -74,7 +74,7 @@ import { HandButton } from './hand'
 import { Narrowed } from './loghead'
 import { againLog, isGone, type LogPlace, numbered, problemFrom, worst } from './logplace'
 import { BackButton } from './need'
-import { atOrOn, Dated, Heading, hourOf, low, room, StateMark, TONE } from './parts'
+import { atOrOn, Dated, Heading, hourOf, low, room, StateMark, TONE, Unhidden } from './parts'
 import { Release } from './release'
 import { Refused } from './until'
 
@@ -282,12 +282,6 @@ function hush(p: LogPlace, s: Sentence): void {
 
 // ── What stands over them ───────────────────────────────────────────────────
 
-/** A secret that may stand among real lines: said where one may be read, and kept in sight there. */
-export const Unhidden = (props: { text: string | null | undefined }) => (
-  <Text role="small" tone="warning" visible={!!props.text} testTag="unhidden">
-    {props.text ?? ''}
-  </Text>
-)
 const MARKS = 'iii cloud marks a line by the level it starts with, or by “level” in JSON.'
 /** How old it is, and in one line that it wasn't read whole: why, once somebody asks. */
 export function Caveats(props: { place: LogPlace }) {

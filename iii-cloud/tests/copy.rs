@@ -202,7 +202,7 @@ async fn a_page_that_reads_the_change_by_itself_opens_no_pipe() {
         as_person(Box::pin(changes(&w.s.h.ctx, request)))
     };
     let unhidden = read().await.unwrap().unhidden;
-    assert!(unhidden.is_some_and(|w| w.starts_with("`.env`")));
+    assert!(unhidden.is_some_and(|w| w.starts_with("`.env` wasn't opened, ")));
     assert_eq!(pipe.asked(), 0);
     // Somebody asked, and the page has it from now on.
     assert_eq!(w.changes().await.unwrap().unhidden, None);

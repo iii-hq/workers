@@ -26,7 +26,7 @@ import { isBack, proofOf, sentenceOf } from '../model/agents'
 import type { Act, Bars, Deployment, Env, Group, Usage, Vitals } from '../model/api'
 import { beganAt, isCounted, isUp, lastHours, liveOf, looseBy, type State, startOf, sum } from '../model/day'
 import { memoryHeard, problemsHeard } from '../model/heard'
-import { usualText } from '../model/logs'
+import { shutText, usualText } from '../model/logs'
 import type { Tally } from '../model/logs-lines'
 import {
   around,
@@ -82,7 +82,21 @@ import { agentAt, HandButton, openAgent } from './hand'
 import { Held } from './held'
 import { Boxes } from './ink'
 import { BackButton, backLine, PutAway } from './need'
-import { Deed, Deeds, Figure, Heading, HoldButton, How, room, Small, StateMark, share, TONE, Until } from './parts'
+import {
+  Deed,
+  Deeds,
+  Figure,
+  Heading,
+  HoldButton,
+  How,
+  room,
+  Small,
+  StateMark,
+  share,
+  TONE,
+  Unhidden,
+  Until,
+} from './parts'
 import { Release } from './release'
 import { openDeploy } from './version'
 
@@ -654,6 +668,10 @@ export function LogCard(props: { place: Place; most: number }) {
     const log = p().log().value
     return log?.kind === 'said' && !!log.page.capped
   }
+  const unhidden = () => {
+    const log = p().log().value
+    return log?.kind === 'said' ? shutText(log.page.unhidden) : null
+  }
   return (
     <Column gap={6} testTag="log">
       <Row gap={8} align="center" justify="spaceBetween">
@@ -691,6 +709,7 @@ export function LogCard(props: { place: Place; most: number }) {
               </Small>
             }
           >
+            <Unhidden text={unhidden()} />
             <For each={all()}>
               {(l) => (
                 <Row gap={8} align="start">

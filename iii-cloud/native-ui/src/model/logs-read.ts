@@ -60,7 +60,8 @@ export interface Told extends SaidLog {
   to: number
 }
 export const saidAsk = (e: Pick<Env, 'id'>, w: Window, by: Narrow = {}): Ask<Told> => {
-  const key = `said ${e.id} ${keyOf(w)} ${by.problems ? 'warn' : ''} ${by.worker ?? ''} ${by.version ?? ''} ${by.search ?? ''}`
+  // What a page read by itself is no answer to a person's press: that one opens what this left shut.
+  const key = `said ${e.id} ${by.asked ? '' : 'alone '}${keyOf(w)} ${by.problems ? 'warn' : ''} ${by.worker ?? ''} ${by.version ?? ''} ${by.search ?? ''}`
   return {
     key,
     // It reads up to 40,000 lines: twice in five minutes is enough, and pulling the page down asks at once.

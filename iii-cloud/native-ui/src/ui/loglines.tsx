@@ -67,8 +67,8 @@ import { Axis, Marks, type Span } from './clock'
 import { cramped, high } from './field'
 import { Narrowed, SearchField } from './loghead'
 import { isGone, type LogPlace } from './logplace'
-import { nothingSaid, Unhidden } from './logsaid'
-import { about, atOrOn, hourOf, low, room, TONE } from './parts'
+import { nothingSaid } from './logsaid'
+import { about, atOrOn, hourOf, low, room, TONE, Unhidden } from './parts'
 import { Refused } from './until'
 
 /** The bars of the hours above: where each begins, and what was said in it. */

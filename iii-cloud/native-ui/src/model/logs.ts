@@ -341,6 +341,14 @@ export function partText(log: SaidLog): string | null {
   return log.unhidden ? 'A secret may stand in it' : null
 }
 
+/** Where a page reads the log by itself no pipe is opened for it. Who opens the log asks for that, and has it hidden. */
+const isShut = (why: string): boolean => / wasn.t opened/.test(why)
+export const shutText = (why: string | null | undefined): string | null =>
+  why ? (isShut(why) ? `${why} Open the log to hide it.` : why) : null
+/** The same in one line, where a press opens the log. */
+export const shutLine = (why: string | null | undefined): string | null =>
+  why ? `A secret may stand in it${isShut(why) ? '. Open it to hide it' : ''}` : null
+
 /** That nothing went wrong, of what was read: `whole` only where all of it was. */
 export const nothingWrong = (log: Pick<SaidLog, 'whole' | 'read'> | null, hours: number): string =>
   !log || log.whole.problems
