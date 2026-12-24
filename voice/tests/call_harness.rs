@@ -1114,6 +1114,7 @@ async fn a_reply_that_is_not_read_says_what_can_be_done() {
             .await;
         let error = format!("The reply could not be read aloud: {says}");
         assert_eq!(event["error"], error, "{event}");
+        assert_eq!(event["entry_id"], format!("e_{number}"), "{event}");
         let problem = &event["problem"];
         assert_eq!(problem["message"], says, "{event}");
         assert_eq!(problem["for"], "reading", "{event}");

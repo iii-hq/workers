@@ -19,6 +19,9 @@
   `worker_away`, `program_missing`, `reading_off`, `voice_gone` or
   `service_failed`, with the service and the ways out. `code` and `message` are as
   before.
+- **A call says which answer was not read aloud.** The event has `entry_id`, the
+  message in the side chat, beside `error` and `problem`. An app had to guess it
+  when two answers came in a row. An `error` about anything else has none.
 - **`worker_away`: a worker that does not answer now.** When the worker of a
   service, or llm-router, is not there, Voice asks Compose whether it was ever
   added. One that was stopped or has not come back from a restart is

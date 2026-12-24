@@ -908,7 +908,8 @@ impl Machine {
         // sentence. Its text is in the side chat.
         self.queue.retain(|queued| queued.entry_id != made.entry_id);
         self.silence_reader(&made.entry_id);
-        self.error(format!("The reply could not be read aloud: {error}"));
+        let error = format!("The reply could not be read aloud: {error}");
+        self.error_of(Some(made.entry_id), error);
     }
 
     /// The speaker's clock, which stands still while it is paused.
@@ -1187,10 +1188,15 @@ impl Machine {
     }
 
     fn error(&mut self, error: String) {
+        self.error_of(None, error);
+    }
+
+    fn error_of(&mut self, entry_id: Option<String>, error: String) {
         let (error, problem) = crate::problem::told(&error);
         self.push(CallEvent {
             error: Some(error),
             problem,
+            entry_id,
             ..CallEvent::default()
         });
     }
@@ -1684,9 +1690,32 @@ mod tests {
         let (events, effects) = call.step(4.5, |m| m.speak_failed(0, "no Piper".into()));
         assert_eq!(events.len(), 1);
         assert!(events[0].error.as_ref().unwrap().contains("no Piper"));
+        assert_eq!(events[0].entry_id.as_deref(), Some("e_1"));
         assert!(effects.is_empty());
         let (_, effects) = call.writes(5.0, "e_1", "t_1", "One. Two. Three. Four. ", true);
         assert!(effects.is_empty());
+    }
+
+    /// Two answers in a row: the second is there before the first fails.
+    #[test]
+    fn an_answer_that_is_not_read_is_named() {
+        let mut call = Call::new();
+        call.says(3.0, "Why?");
+        call.accepted(3.1, "t_1");
+        call.writes(4.0, "e_1", "t_1", "One. Two.", true);
+        call.writes(4.1, "e_2", "t_1", "Three.", true);
+        let failed = |events: Vec<CallEvent>| {
+            let failed = events.into_iter().filter(|event| event.error.is_some());
+            failed.map(|event| event.entry_id).collect::<Vec<_>>()
+        };
+        let (events, effects) = call.step(4.5, |m| m.speak_failed(0, "no Piper".into()));
+        assert_eq!(failed(events), [Some("e_1".to_string())]);
+        assert_eq!(effects, [speak(1, "Three.")]);
+        let (events, _) = call.step(4.9, |m| m.speak_failed(1, "no Piper".into()));
+        assert_eq!(failed(events), [Some("e_2".to_string())]);
+        // What fails of the person's own words names no answer.
+        let (events, _) = call.step(5.0, |m| m.notice("no words".into()));
+        assert_eq!(failed(events), [None]);
     }
 
     #[test]
@@ -1859,6 +1888,11 @@ mod tests {
         let (events, _) = call.step(6.5, |m| m.speak_failed(1, "no voice".into()));
         assert!(events.is_empty());
         assert_eq!(call.machine.state(), CallState::NeedsApproval);
+        // It came after e_1, which was read.
+        call.step(7.0, |m| m.waiting(Vec::new()));
+        call.writes(7.1, "e_2", "t_1", "Done.", true);
+        let (events, _) = call.step(7.5, |m| m.speak_failed(2, "no voice".into()));
+        assert_eq!(events[0].entry_id.as_deref(), Some("e_2"));
     }
 
     #[test]
