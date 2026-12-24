@@ -50,6 +50,8 @@
   `harness::set-description` is gone, and a call to it gets the ordinary answer
   for an unknown function. The harness still names a new conversation after its
   first turn, but writes no description with the title and refreshes none later.
+  When that turn was stopped or failed, the first one that completes names it;
+  before, only the agent could still do that, through the tool.
   A sub-agent keeps the name its caller gave it. The setting
   `descriptions.agent_writes` is gone too: a stored one is ignored,
   `harness::chat-settings::get` always answers `false`, and `set` accepts it

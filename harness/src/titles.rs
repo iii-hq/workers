@@ -1,8 +1,9 @@
-//! A conversation's title after its first turn (chat-ux W3.3).
+//! A conversation's title after its first completed turn (chat-ux W3.3).
 //!
 //! When a root conversation's first turn completes, the harness names it once:
 //! one `router::complete` on the session's model reads the first user message
-//! and the final reply and answers `{title}`. The title is written with
+//! and the final reply and answers `{title}`. A turn that was stopped or failed
+//! names nothing, and the next one that completes does. The title is written with
 //! `title_by: "harness"`; a title the person typed (`title_manual`), the
 //! agent's own (`title_by: "agent"`) or an earlier harness one is never
 //! replaced, and a client's provisional title (`title_by: "client"`) is
@@ -125,29 +126,70 @@ fn is_peer(entry: &LoadedEntry) -> bool {
         .is_some_and(|origin| origin.get("peer_message").is_some())
 }
 
-/// The conversation's first exchange when `turn_id` is its first turn: no
-/// assistant message of another turn is on the path. `None` otherwise, or
-/// when the first message has no text.
+/// The turn an assistant entry belongs to (`ids::assistant_entry_id`). Any
+/// other id stands for a turn of its own.
+fn turn_of(entry_id: &str) -> &str {
+    entry_id
+        .strip_prefix("e_")
+        .and_then(|id| id.strip_suffix("_assistant"))
+        .and_then(|id| id.rsplit_once('_'))
+        .map_or(entry_id, |(turn, _step)| turn)
+}
+
+/// Whether the entry is the notice that `turn` was stopped or failed: that can
+/// happen after a whole reply too.
+fn ended_early(entry_id: &str, turn: &str) -> bool {
+    entry_id
+        .strip_prefix("e_")
+        .and_then(|id| id.strip_prefix(turn))
+        .is_some_and(|rest| rest == "_stopped" || rest == "_error")
+}
+
+/// The conversation's first exchange when `turn_id` is its first completed
+/// turn: no turn before it completed. One that was stopped or failed ends in a
+/// call, an unfinished reply or a notice, and does not count. `None`
+/// otherwise, or when the first message has no text. `entries` hold the custom
+/// ones too.
 pub fn first_exchange(entries: &[LoadedEntry], turn_id: &str) -> Option<Exchange> {
     let own = format!("e_{turn_id}_");
     let mut first_message: Option<String> = None;
     let mut reply = String::new();
+    // The newest turn before this one, and whether it completed as far as read.
+    let mut before: Option<(&str, bool)> = None;
+    let mut started = false;
     for entry in entries {
+        if let Some((turn, completed)) = before.as_mut()
+            && ended_early(&entry.entry_id, turn)
+        {
+            *completed = false;
+        }
         match &entry.message {
             Some(AgentMessage::User(user)) if first_message.is_none() && !is_peer(entry) => {
                 first_message = Some(ContentBlock::join_text(&user.content));
             }
-            Some(AgentMessage::Assistant(assistant)) => {
-                if !entry.entry_id.starts_with(&own) {
-                    return None;
-                }
+            Some(AgentMessage::Assistant(assistant)) if entry.entry_id.starts_with(&own) => {
+                started = true;
                 let text = ContentBlock::join_text(&assistant.content);
                 if !text.trim().is_empty() {
                     reply = text;
                 }
             }
+            // The next turn may have begun before this job reads.
+            Some(AgentMessage::Assistant(_)) if started => break,
+            Some(AgentMessage::Assistant(assistant)) => {
+                let turn = turn_of(&entry.entry_id);
+                if before.is_some_and(|(other, completed)| completed && other != turn) {
+                    return None;
+                }
+                let closed = !assistant.streaming
+                    && matches!(assistant.stop_reason, StopReason::End | StopReason::Length);
+                before = Some((turn, closed));
+            }
             _ => {}
         }
+    }
+    if before.is_some_and(|(_, completed)| completed) {
+        return None;
     }
     let first_message = cut(&first_message?);
     if first_message.is_empty() {
@@ -218,7 +260,7 @@ fn patch(named: &Named) -> MetaPatch {
 }
 
 /// After a completed turn: name the conversation in the background when this
-/// was its first turn and nobody named it.
+/// was its first completed turn and nobody named it.
 pub fn after_turn(deps: &Deps, record: &TurnRecord) {
     if !turn_qualifies(record) {
         return;
@@ -307,12 +349,12 @@ pub async fn run(deps: &Deps, record: &TurnRecord) -> Outcome {
     if !wants_title(&summary) {
         return Outcome::Skipped("named");
     }
-    let entries = match session.messages(&record.session_id, false).await {
+    let entries = match session.messages(&record.session_id, true).await {
         Ok(entries) => entries,
         Err(error) => return Outcome::Failed(error.to_string()),
     };
     let Some(exchange) = first_exchange(&entries, &record.turn_id) else {
-        return Outcome::Skipped("not the first turn");
+        return Outcome::Skipped("not the first completed turn");
     };
     let named = match ask(deps, record, &exchange).await {
         Ok(named) => named,

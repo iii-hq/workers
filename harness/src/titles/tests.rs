@@ -105,6 +105,71 @@ fn the_first_exchange_is_only_the_first_turn() {
     assert_eq!(first_exchange(&entries(&[user("e_u1", "  ")]), "t_1"), None);
 }
 
+// Prevents: a conversation that keeps its provisional title for good because
+// its first turn was stopped or failed after the agent had begun to write.
+#[test]
+fn a_stopped_or_failed_turn_is_not_the_first_completed_one() {
+    let ending = |entry_id: &str, text: &str, stop: &str| {
+        let mut entry = assistant(entry_id, text);
+        entry["message"]["stop_reason"] = json!(stop);
+        entry
+    };
+    for stop in ["aborted", "error", "function_call"] {
+        let path = entries(&[
+            user("e_u1", FIRST),
+            assistant("e_t_1_0_assistant", "Steered on after this."),
+            ending("e_t_1_1_assistant", "Reading", stop),
+            user("e_u2", "Go on"),
+            assistant("e_t_2_0_assistant", REPLY),
+        ]);
+        assert_eq!(
+            first_exchange(&path, "t_2"),
+            Some(Exchange {
+                first_message: FIRST.into(),
+                reply: REPLY.into()
+            }),
+            "{stop}"
+        );
+    }
+    // A stop or a failure right after a whole reply leaves only its notice; a
+    // harness that died leaves a reply still marked as streaming.
+    for notice in ["e_t_1_stopped", "e_t_1_error"] {
+        let path = entries(&[
+            user("e_u1", FIRST),
+            assistant("e_t_1_0_assistant", "Reading it."),
+            json!({ "entry_id": notice }),
+            assistant("e_t_2_0_assistant", REPLY),
+        ]);
+        assert_eq!(
+            first_exchange(&path, "t_2").unwrap().reply,
+            REPLY,
+            "{notice}"
+        );
+    }
+    let mut cut_off = assistant("e_t_1_0_assistant", "Reading");
+    cut_off["message"]["streaming"] = json!(true);
+    let path = entries(&[
+        user("e_u1", FIRST),
+        cut_off,
+        assistant("e_t_2_0_assistant", REPLY),
+    ]);
+    assert_eq!(first_exchange(&path, "t_2").unwrap().reply, REPLY);
+    // Two stopped ones, then a completed one; the turn after it names nothing.
+    let mut path = vec![
+        user("e_u1", FIRST),
+        ending("e_t_1_0_assistant", "Reading", "aborted"),
+        ending("e_t_2_0_assistant", "Reading", "error"),
+        assistant("e_t_3_0_assistant", REPLY),
+    ];
+    assert_eq!(first_exchange(&entries(&path), "t_3").unwrap().reply, REPLY);
+    // The next turn may have begun, or even ended, when the job reads.
+    path.push(assistant("e_t_4_0_assistant", "60 s."));
+    assert_eq!(first_exchange(&entries(&path), "t_3").unwrap().reply, REPLY);
+    assert_eq!(first_exchange(&entries(&path), "t_4"), None);
+    // A completed turn that wrote no message of its own is not the first either.
+    assert_eq!(first_exchange(&entries(&path), "t_5"), None);
+}
+
 // Prevents: a conversation named after another session's message instead of
 // what the person asked (held-messages §2).
 #[test]
@@ -546,7 +611,7 @@ async fn replaces_client_title_once() {
     second.turn_id = "t_2".into();
     assert_eq!(
         run(&fake.deps, &second).await,
-        Outcome::Skipped("not the first turn")
+        Outcome::Skipped("not the first completed turn")
     );
 }
 

@@ -1480,8 +1480,8 @@ or by a later harness) is kept as written until an update sets it, but counts
 as `off`, and `list` and the writes answer it as `{ mode: "off" }` (see
 [Skipping Claude Code's permission prompts](#claude-code-accounts)).
 
-**Titles.** When a root conversation's first turn completes (not failed or
-cancelled; not a sub-agent, a side chat or a structured-output turn; not a
+**Titles.** When a root conversation's first turn completes (one that failed
+or was cancelled doesn't count: the next that completes does; not a sub-agent, a side chat or a structured-output turn; not a
 conversation a person did not start: one with an `external_source`, imported
 or from a channel, or a `kind: "automation"` session), the harness names it
 once, in the background: one `router::complete` on the
