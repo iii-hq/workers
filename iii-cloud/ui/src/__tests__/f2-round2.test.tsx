@@ -156,6 +156,9 @@ describe('styles', () => {
     expect(agents).toContain('color: var(--color-ink);')
     expect(css('deploys.css')).toMatch(/\.iii-cloud-rec-head \{[^}]*flex-wrap: wrap;/)
     expect(css('deploys.css')).toMatch(/\.iii-cloud-rec-title \{[^}]*flex: 1 1 240px;/)
+    // A notice's text keeps its width, and its button goes under it when both don't fit (D-218).
+    expect(css('legacy.css')).toMatch(/\.iii-cloud-notice \{[^}]*flex-wrap: wrap;/)
+    expect(css('legacy.css')).toMatch(/\.iii-cloud-notice > div:first-of-type \{[^}]*flex: 1 1 min\(220px,/)
   })
 
   it("Home's question is clamped to two lines", () => {

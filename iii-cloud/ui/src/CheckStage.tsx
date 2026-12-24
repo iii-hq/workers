@@ -585,6 +585,12 @@ export function MergeConflict({ host, status, error }: { host: Host; status: Sta
       <ErrorPanel
         error={error}
         variant="warn"
+        // With the button beside it there is one way on, and it is the button.
+        detail={
+          status.check
+            ? `Your agent ${open ? 'finishes it there' : 'merges them in its own copy, resolves the conflicts'} and checks again. Nothing was checked now.`
+            : undefined
+        }
         action={
           status.check ? (
             <Button size="sm" variant="secondary" disabled={!host.chat?.compose || launching} onClick={ask}>

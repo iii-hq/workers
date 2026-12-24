@@ -389,13 +389,16 @@ export function LinkButton({ href, children }: { href: string; children: ReactNo
 export function ErrorPanel({
   error,
   variant = 'alert',
+  detail = plainDetail(error),
   action,
 }: {
   error: WorkerError
   variant?: 'alert' | 'warn'
+  /** What to do, where the place knows better than the code's own line. */
+  detail?: string
   action?: ReactNode
 }) {
-  return <Notice variant={variant} headline={plainMessage(error)} detail={plainDetail(error)} action={action} />
+  return <Notice variant={variant} headline={plainMessage(error)} detail={detail} action={action} />
 }
 
 const NOTICE_ICON = { info: <Info />, success: <CircleCheck />, warn: <TriangleAlert />, alert: <CircleAlert /> }
@@ -431,7 +434,7 @@ export function Notice({ variant = 'info', className, headline, ...rest }: Statu
     <StatusPanel
       variant={variant}
       icon={NOTICE_ICON[variant]}
-      className={className}
+      className={`iii-cloud-notice${className ? ` ${className}` : ''}`}
       role={variant === 'alert' ? 'alert' : 'status'}
       {...rest}
       headline={<span className="iii-cloud-ink">{headline}</span>}
