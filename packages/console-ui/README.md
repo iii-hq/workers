@@ -356,6 +356,7 @@ a regex heuristic (ids and `data-*` values show up), so grep before deleting.
 | `keyframes-shared` | warning | `@keyframes …spin/pulse/shimmer/fade` — use `uiClasses.spin`/`uiClasses.pulse` |
 | `viewport-media` | warning | `@media (max-width|min-width …)` — use `@container` |
 | `tailwind-in-worker` | warning | `className` strings with 3+ Tailwind utilities |
+| `zod-import` | warning | `import { z } from 'zod'` or `import z from 'zod'` bundles zod's error texts in every language (200 kB) — use `import * as z from 'zod'` |
 
 ## Transcript annotation renderers
 

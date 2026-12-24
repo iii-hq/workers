@@ -402,6 +402,7 @@ same in place — always with a reason.
 | `keyframes-shared` | warning | `@keyframes …spin/pulse/shimmer/fade` — use `uiClasses.spin`/`uiClasses.pulse` |
 | `viewport-media` | warning | `@media (max-width|min-width …)` — use `@container` |
 | `tailwind-in-worker` | warning | `className` strings with several Tailwind utilities |
+| `zod-import` | warning | `import { z } from 'zod'` or `import z from 'zod'` bundles zod's error texts in every language (200 kB) — use `import * as z from 'zod'` |
 
 The baseline, floor and radius the rules check are the values in
 `ade/design-system` › Numbers. CLI: `node
