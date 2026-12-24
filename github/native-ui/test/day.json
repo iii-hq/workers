@@ -1412,6 +1412,7 @@
     "host": "github.com",
     "late": null,
     "left_out": 0,
+    "next": null,
     "order": [
       {
         "number": 482,
@@ -1548,6 +1549,66 @@
             }
           },
           {
+            "assignees": [
+              {
+                "bot": false,
+                "login": "ana",
+                "name": "Ana"
+              }
+            ],
+            "author": {
+              "bot": false,
+              "login": "leo",
+              "name": "Leo"
+            },
+            "closers": [
+              {
+                "number": 482,
+                "repo": "acme/shop",
+                "title": "Retry warehouse-api with backoff"
+              }
+            ],
+            "comments": 3,
+            "created_at": "2026-12-17T21:12:00Z",
+            "excerpt": "When `warehouse-api` takes more than a few seconds, the last step of the checkout becomes a blank page with “Something went wrong”. The cart and the address are gone, and going back does not bring them.",
+            "kind": "issue",
+            "labels": [
+              {
+                "color": "d73a4a",
+                "name": "bug"
+              },
+              {
+                "color": "1d76db",
+                "name": "checkout"
+              }
+            ],
+            "milestone": null,
+            "number": 478,
+            "pr": null,
+            "repo": "acme/shop",
+            "state": "OPEN",
+            "state_reason": null,
+            "title": "Checkout shows an error page when the warehouse is slow",
+            "updated_at": "2026-12-18T15:02:00Z",
+            "url": "https://github.com/acme/shop/issues/478",
+            "waits": {
+              "at": "2026-12-18T15:02:00Z",
+              "comment_id": null,
+              "hunk": null,
+              "line": null,
+              "path": null,
+              "question": false,
+              "reason": "reply",
+              "side": null,
+              "text": "Three people wrote to support between 11:30 and 11:44. One of them gave up. @ana this should go in 2.4.",
+              "who": {
+                "bot": false,
+                "login": "leo",
+                "name": "Leo"
+              }
+            }
+          },
+          {
             "assignees": [],
             "author": {
               "bot": false,
@@ -1615,66 +1676,6 @@
                 "bot": false,
                 "login": "mira",
                 "name": "Mira"
-              }
-            }
-          },
-          {
-            "assignees": [
-              {
-                "bot": false,
-                "login": "ana",
-                "name": "Ana"
-              }
-            ],
-            "author": {
-              "bot": false,
-              "login": "leo",
-              "name": "Leo"
-            },
-            "closers": [
-              {
-                "number": 482,
-                "repo": "acme/shop",
-                "title": "Retry warehouse-api with backoff"
-              }
-            ],
-            "comments": 3,
-            "created_at": "2026-12-17T21:12:00Z",
-            "excerpt": "When `warehouse-api` takes more than a few seconds, the last step of the checkout becomes a blank page with “Something went wrong”. The cart and the address are gone, and going back does not bring them.",
-            "kind": "issue",
-            "labels": [
-              {
-                "color": "d73a4a",
-                "name": "bug"
-              },
-              {
-                "color": "1d76db",
-                "name": "checkout"
-              }
-            ],
-            "milestone": null,
-            "number": 478,
-            "pr": null,
-            "repo": "acme/shop",
-            "state": "OPEN",
-            "state_reason": null,
-            "title": "Checkout shows an error page when the warehouse is slow",
-            "updated_at": "2026-12-18T15:02:00Z",
-            "url": "https://github.com/acme/shop/issues/478",
-            "waits": {
-              "at": "2026-12-18T15:02:00Z",
-              "comment_id": null,
-              "hunk": null,
-              "line": null,
-              "path": null,
-              "question": false,
-              "reason": "reply",
-              "side": null,
-              "text": "Three people wrote to support between 11:30 and 11:44. One of them gave up. @ana this should go in 2.4.",
-              "who": {
-                "bot": false,
-                "login": "leo",
-                "name": "Leo"
               }
             }
           }

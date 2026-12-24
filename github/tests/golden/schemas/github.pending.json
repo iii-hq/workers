@@ -1,9 +1,17 @@
 {
-  "description": "Read-only. What waits for the signed-in person on GitHub, by repository: their pull requests that can be merged, have a failed check, a conflict, a question or a request for changes; reviews asked of them; issues assigned to them or naming them. Says how many it left out. Kept for 20 seconds, longer when the hour's GraphQL points run low; when GitHub does not answer, the last answer comes back with `late`.",
+  "description": "Read-only. What waits for the signed-in person on GitHub, by repository: their pull requests that can be merged, have a failed check, a conflict, a question or a request for changes; reviews asked of them; issues assigned to them or naming them. The last updated come first, and only what the last 30 days touched: `next`, sent back as `before`, gives the ones before. Says how many it left out. Kept for 20 seconds, longer when the hour's GraphQL points run low; when GitHub does not answer, the last answer comes back with `late`.",
   "function_id": "github::pending",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "before": {
+        "description": "The page after another one: its `next`. Only what was last updated then or before is in it, however old. Omitted: the first page, of the last 30 days.",
+        "format": "date-time",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "fresh": {
         "description": "Read GitHub again instead of answering what was read in the last 20 seconds.",
         "type": [
@@ -12,7 +20,7 @@
         ]
       },
       "limit": {
-        "description": "How many items at most, the most useful first (50 by default, 100 at most). The others count in `left_out`.",
+        "description": "How many items at most, the last updated first (50 by default, 100 at most). `next` goes on from there.",
         "format": "uint",
         "minimum": 0.0,
         "type": [
@@ -550,7 +558,7 @@
         "description": "One repository in `github::pending`.",
         "properties": {
           "items": {
-            "description": "What waits, in the order of `order`.",
+            "description": "What waits, the last updated first.",
             "items": {
               "$ref": "#/definitions/Card"
             },
@@ -690,13 +698,20 @@
         "description": "Why this is an older answer, when GitHub did not give a new one: `offline`, `rate_limited`, `timeout` or `github_error`."
       },
       "left_out": {
-        "description": "Open items GitHub's search found that are not here: past the first 30 of each search (not looked at, so some may not wait), or past `limit`.",
+        "description": "Open items GitHub's search found that are neither here nor in the pages before: not looked at, so some may not wait.",
         "format": "uint64",
         "minimum": 0.0,
         "type": "integer"
       },
+      "next": {
+        "description": "Send it back as `before` for the page after this one. Nothing when this is the last. A page can be empty and still have one after it: what GitHub found there waits for others.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "order": {
-        "description": "Every item in the order that frees the most: what can be merged, what a failed check holds, who waits for an answer, small reviews before large ones, then assigned issues.",
+        "description": "The items of this page in the order that frees the most: what can be merged, what a failed check holds, who waits for an answer, small reviews before large ones, then assigned issues.",
         "items": {
           "$ref": "#/definitions/Ref"
         },
@@ -731,7 +746,7 @@
         "type": "integer"
       },
       "repos": {
-        "description": "The repositories, the ones with most waiting first.",
+        "description": "The repositories, the ones with something updated last first.",
         "items": {
           "$ref": "#/definitions/RepoPending"
         },

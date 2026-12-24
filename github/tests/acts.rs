@@ -315,6 +315,57 @@ async fn a_repository_that_is_not_there_is_said_in_its_place() {
     assert_eq!(code, "not_found");
 }
 
+/// GitHub gives a query ten seconds, and answers `HTTP 502` to one that takes
+/// more: a read is asked once again, and a write never is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_read_that_github_gave_up_on_is_asked_again() {
+    let day = Day::new(json!({})).await;
+    let gives_up = |times: u64| {
+        let mut state = read(&day.state());
+        state["gives_up"] = json!(times);
+        std::fs::write(day.state(), state.to_string()).unwrap();
+    };
+    day.item(482).await;
+    gives_up(1);
+    let got = day.call("github::pending", json!({})).await;
+    assert_eq!((&got["late"], &got["next"]), (&Value::Null, &Value::Null));
+    assert!(!got["order"].as_array().unwrap().is_empty());
+    gives_up(1);
+    let viewed = json!({ "repo": "acme/shop", "number": 482, "path": "inventory/src/sync.ts", "viewed": true });
+    day.call("github::pr::viewed", viewed).await;
+    gives_up(12);
+    let (code, words) = day
+        .refused("github::pending", json!({ "fresh": true, "limit": 9 }))
+        .await;
+    assert_eq!(code, "github_error");
+    assert!(words.contains("HTTP 502"), "{words}");
+}
+
+/// The page after another begins where that one ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_pages_of_what_waits_have_each_thing_once() {
+    let day = Day::new(json!({})).await;
+    let keys = |got: &Value| -> Vec<String> {
+        let refs = got["order"].as_array().unwrap().iter();
+        refs.map(|r| format!("{}#{}", r["repo"], r["number"]))
+            .collect()
+    };
+    let mut whole = keys(&day.call("github::pending", json!({})).await);
+    let mut paged = Vec::new();
+    let mut ask = json!({ "limit": 2 });
+    for _ in 0..12 {
+        let got = day.call("github::pending", ask.clone()).await;
+        paged.extend(keys(&got));
+        if got["next"].is_null() {
+            break;
+        }
+        ask["before"] = got["next"].clone();
+    }
+    whole.sort();
+    paged.sort();
+    assert_eq!(paged, whole);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn only_what_writes_makes_the_lists_old() {
     let day = Day::new(json!({})).await;

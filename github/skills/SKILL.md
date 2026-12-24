@@ -85,7 +85,8 @@ an address: another host is refused unless a person listed it in
   `needs` for a person. Answer a bot's thread with `github::pr::reply`.
 - See what waits for the signed-in person across repositories:
   `github::pending` (failed checks, questions, reviews asked for, assigned
-  issues, in the order that frees the most). One of them whole, with its
+  issues; the last updated first, `order` for what frees the most). It goes back
+  30 days: send its `next` back as `before` for older ones. One of them whole, with its
   conversation, checks and what the login may do: `github::item`.
 - See what a repository has open and what goes out next:
   `github::repo::overview`.

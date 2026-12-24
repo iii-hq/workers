@@ -299,6 +299,30 @@ pub enum Kind {
     Issue,
 }
 
+/// The query with those of [`FRAGMENTS`] and `more` that it uses: GitHub
+/// refuses a document with one that nothing does.
+pub(crate) fn with_fragments(query: String, more: &str) -> String {
+    let all: Vec<(&str, &str)> = [FRAGMENTS, more]
+        .into_iter()
+        .flat_map(|text| text.split("fragment ").skip(1))
+        .filter_map(|text| Some((text.split_once(" on ")?.0, text.trim_end())))
+        .collect();
+    let mut document = query;
+    let mut there: Vec<&str> = Vec::new();
+    while let Some((name, text)) = all.iter().find(|(name, _)| {
+        !there.contains(name)
+            && document
+                .split("...")
+                .skip(1)
+                .any(|rest| rest.split([' ', '\n', '}']).next() == Some(name))
+    }) {
+        there.push(name);
+        document.push_str("\nfragment ");
+        document.push_str(text);
+    }
+    document
+}
+
 pub(crate) fn nodes(connection: &Value) -> &[Value] {
     connection["nodes"].as_array().map_or(&[], Vec::as_slice)
 }

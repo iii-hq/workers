@@ -682,6 +682,7 @@ class Graph:
                     'is': lambda: v == i['kind'] or v == ('open' if i['state'] == 'OPEN' else 'closed'),
                     'repo': lambda: v == f"acme/{i['repo']}", 'author': lambda: v == i['author'], 'assignee': lambda: v in i['assignees'],
                     'mentions': lambda: any('@' + v in t.get('body', '') for t in i['talk'] + [i]), 'archived': lambda: True, 'sort': lambda: True,
+                    'updated': lambda: self.item(i)['updatedAt'] <= v.removeprefix('<='),
                     'label': lambda: v in i['labels'],
                     'review-requested': lambda: i['kind'] == 'pr' and any(r['requestedReviewer']['login'] == v for r in self.item(i)['reviewRequests']),
                 }.get(k, lambda: w.lower() in f"{i['title']} {i['number']} {i['body']} {i['author']}".lower())()
@@ -1210,6 +1211,9 @@ def main():
                 if said and argv[0] == 'api':
                     print(json.dumps({'message': said[1], 'status': said[2]}))
                 fail(down)
+            if 'graphql' in argv and state.get('gives_up'):
+                state['gives_up'] -= 1
+                fail('gh: HTTP 502')
             command(state, graph, now, argv, stdin)
         except Missing as e:
             fail(f'demo-gh: {e}')

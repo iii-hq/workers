@@ -194,8 +194,11 @@ pub fn catalog() -> Vec<FunctionSpec> {
 #[doc(hidden)]
 pub fn documents() -> Vec<(&'static str, String)> {
     vec![
-        ("pending", pending::query(2)),
-        ("pending, nothing chosen", pending::query(0)),
+        ("pending", pending::about_query(2, false)),
+        ("pending, nothing chosen", pending::about_query(0, true)),
+        ("pending, a later page", pending::about_query(0, false)),
+        ("pending, pull requests", pending::search_query("is:pr")),
+        ("pending, issues", pending::search_query("is:issue")),
         ("recent", pending::RECENT_QUERY.into()),
         ("overview", overview::query(false)),
         ("overview, searched", overview::query(true)),
