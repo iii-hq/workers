@@ -130,7 +130,11 @@ over values a key could open; until then `secrets::status` checks the key the sa
 without writing. A vault with no value a key could open (all kept by another
 worker with `backend: worker`, or sealed values that are malformed or
 truncated) has nothing to check the key against, so it opens and the first key
-used is recorded; a corrupt record then fails on its own when read.
+used is recorded; a corrupt record then fails on its own when read. If every
+value a key could open is damaged, the right key cannot be told from a wrong
+one and is refused too: restore `vault.json`, or, once you are sure of the key,
+delete the damaged secrets (that takes no key) and store them again with their
+consumers.
 
 Back up the key file, or use `III_SECRETS_KEY` from your CI or container
 secret store. Without the key, stored values cannot be recovered and must be

@@ -181,7 +181,7 @@ impl State {
             if vault.key_check.is_none() && !vault.opens_with(&loaded.key) {
                 return Err(SecretsError::new(
                     codes::KEY_MISMATCH,
-                    "the master key does not open the values stored in this vault",
+                    "the master key opens none of the values stored in this vault: it is another key, or every one of them is damaged",
                 ));
             }
             if loaded.created
@@ -2287,6 +2287,40 @@ mod tests {
         vault.as_object_mut().unwrap().remove("key_check");
         std::fs::write(&path, serde_json::to_vec_pretty(&vault).unwrap()).unwrap();
         std::fs::read(&path).unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_unchecked_vault_of_damaged_values_recovers_by_deleting_them() {
+        let fx = fixture();
+        let right = MasterKey::generate().unwrap().to_base64().to_string();
+        Store::new(fx.paths.clone(), EnvKey::from_value(Some(right.clone())))
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        // One changed character: well formed, but no key authenticates it.
+        let mut vault: serde_json::Value = serde_json::from_slice(&drop_key_check(&fx)).unwrap();
+        let sealed = vault["secrets"]["A"]["ciphertext"].as_str().unwrap();
+        let first = if sealed.starts_with('A') { "B" } else { "A" };
+        let damaged = format!("{first}{}", &sealed[1..]);
+        vault["secrets"]["A"]["ciphertext"] = serde_json::json!(damaged);
+        std::fs::write(
+            fx.paths.vault_path(),
+            serde_json::to_vec_pretty(&vault).unwrap(),
+        )
+        .unwrap();
+
+        // It cannot be told from a wrong key, so nothing is pinned or written.
+        let store = Store::new(fx.paths.clone(), EnvKey::from_value(Some(right)));
+        let refused = store.set("A", &VALUE.into(), None, None).await.unwrap_err();
+        assert_eq!(refused.code, codes::KEY_MISMATCH);
+
+        // Deleting takes no key, and then the same key is accepted.
+        store.delete("A").await.unwrap().unwrap();
+        store
+            .set("A", &VALUE.into(), Some(vec!["w".into()]), None)
+            .await
+            .unwrap();
+        store.resolve("A", Some("w")).await.unwrap();
     }
 
     #[tokio::test]
