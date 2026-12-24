@@ -94,7 +94,7 @@ export type PanelSide = 'left' | 'right'
 
 /** JSON context sent by an injected renderer to an injected page. */
 export interface PanelContextEvent<T extends JsonValue = JsonValue> {
-  /** Monotonic per-console-tab id; repeated context still produces an event. */
+  /** Monotonic per console tab, and never the same after a reload; repeated context still produces an event. */
   id: number
   /** Registered page id that owns this context. */
   pageId: string

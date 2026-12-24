@@ -1,6 +1,6 @@
 // The shell (U1; frozen with CloudPage.tsx): the router, the step rail, the Manage sidebar, env header and tabs.
 import { act } from 'react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { CloudPage } from '../CloudPage'
 import { boards } from '../fixtures'
 import { agent, apiPath, base, ENV, earlierReady, signedOut } from '../fixtures/base'
@@ -145,6 +145,23 @@ describe('Manage', () => {
     expect(path()).toBe('Home / registry · dev')
     expect(el.querySelector('[aria-label="Deployment"]')?.textContent).toContain('Not deployed yet')
     expect(uses(h)).toHaveLength(1)
+  })
+
+  it('a button of another tab leads where it says, also the first one after the console loads again (D-182)', async () => {
+    // What this pane keeps of the last button it followed, before the person moved on by themself.
+    ui.panes['iii-cloud:context:t'] = `${performance.timeOrigin}:1`
+    ui.panes['iii-cloud:route:t'] = { at: 'env', env: ENV.id }
+    const pressed = async () => {
+      await act(async () => root.render(null))
+      await mount(base, ctx({ at: 'deploy', env: ENV.id }, 1))
+    }
+    await pressed()
+    expect(where()).toBe('Home / registry · production')
+    // The console loaded again, and an older one counts from 1 again.
+    const load = vi.spyOn(performance, 'timeOrigin', 'get').mockReturnValue(performance.timeOrigin + 5000)
+    await pressed()
+    expect(where()).toBe('Home / registry · production / Check')
+    load.mockRestore()
   })
 
   it('a stored env route restored on mount whose env is not selected opens the selected one, with no project::use', async () => {
