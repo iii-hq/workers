@@ -459,13 +459,31 @@ async fn only_production_and_the_environment_of_the_branch_are_compared() {
     let h = signed_in(&server);
     git(&r.checkout, &["switch", "-c", "feature/x"]);
     commit(&r.checkout, "a", "One");
-    let got = ask(&h.ctx, &[&r.checkout], &[]).await;
-    let counts: Vec<Option<u32>> = got.folders[0].projects[0]
-        .environments
-        .iter()
-        .map(|e| e.not_live.as_ref().map(|n| n.count))
-        .collect();
-    assert_eq!(counts, [Some(1), Some(1), None, None]);
+    let counts = async || {
+        let got = ask(&h.ctx, &[&r.checkout], &[]).await;
+        let all = got.folders[0].projects[0].environments.iter();
+        all.map(|e| e.not_live.as_ref().map(|n| n.count))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(counts().await, [Some(1), Some(1), None, None]);
+
+    // One that this folder deployed to is told of what stayed behind too; not what another folder did.
+    for (from, expected) in [
+        ("/elsewhere", None),
+        (r.checkout.to_str().unwrap(), Some(1)),
+    ] {
+        h.ctx.store.update(|s| {
+            let origin = DeployOrigin {
+                cloud_project_id: Some(SHOP.into()),
+                environment_name: "other".into(),
+                path: from.into(),
+                ..Default::default()
+            };
+            s.worker_deploys = vec!["made-here".into()];
+            s.deploy_origins.insert("made-here".into(), origin);
+        });
+        assert_eq!(counts().await, [Some(1), Some(1), expected, None]);
+    }
 }
 
 /// The commit that is live was made elsewhere: it is fetched. A squash is asked of GitHub once.

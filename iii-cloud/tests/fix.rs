@@ -2566,6 +2566,15 @@ async fn what_a_check_asked_for_waits_for_the_person_once_it_is_ready() {
     assert_eq!(not_live(1), None, "nobody asked for this one");
     assert_eq!(told.fixes[0].state, FixState::Ready);
 
+    // Once it is live, what stayed in the folder is said of that environment.
+    let told = status(&commit).await;
+    let left = told.folders[0].projects[0].environments[0].not_live.clone();
+    let left = left.expect("it had a fix from this folder");
+    assert_eq!(
+        (left.count, &*left.commits[0].message),
+        (1, "Something else")
+    );
+
     // The same went live in another commit: nothing is left to deploy.
     let tree = format!("{commit}^{{tree}}");
     let squash = ["commit-tree", &tree, "-p", &live, "-m", "Squashed"];

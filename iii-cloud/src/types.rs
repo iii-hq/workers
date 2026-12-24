@@ -273,9 +273,9 @@ pub struct LinkedEnvironment {
     /// Its newest deployment, when that is not `current`.
     pub latest: Option<NewestDeployment>,
     /// What the folder has and it does not serve: for production, for an environment that follows
-    /// the folder's branch, and, of what an agent has ready for one, the commits that go. Null for
-    /// the others, while nothing is live, and when the
-    /// commit it serves is not in the folder and can't be fetched.
+    /// the folder's branch, and for one that had a fix or a deployment from this folder. While the
+    /// person's commits wait for their press there, only the ones that go. Null for the others,
+    /// while nothing is live, and when the commit it serves is not in the folder and can't be fetched.
     pub not_live: Option<NotLive>,
 }
 

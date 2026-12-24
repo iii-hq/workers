@@ -666,6 +666,7 @@ async fn compare(
                 theirs.and_then(|p| p.repository.as_ref()) == Some(&r.to_lowercase())
             })
             .cloned();
+        let sent = sent_from(ctx, &local.root, project);
         for env in &mut project.environments {
             let follows = env.branch.is_some() && env.branch == branch;
             // Of commits an agent has ready for another environment, the ones that go.
@@ -674,7 +675,7 @@ async fn compare(
                 .filter(|f| is_going(f) && f.environment_id == env.id);
             let going = going.next().and_then(|f| f.commit.as_deref());
             let going = going.filter(|_| !env.production && !follows);
-            let compared = env.production || follows || going.is_some();
+            let compared = env.production || follows || going.is_some() || sent.contains(&env.id);
             let Some((current, served)) = env
                 .current
                 .as_mut()
@@ -712,11 +713,15 @@ async fn compare(
                 if compared && local.checkout.is_some() {
                     let not_live = async {
                         // The person's own: what the folder and the checked commit both have.
-                        let common = match going {
-                            Some(commit) => git(&local.root, &["merge-base", "HEAD", commit]).await,
-                            None => Ok("HEAD".into()),
-                        };
-                        let tip = common.ok()?;
+                        let mut tip = "HEAD".to_owned();
+                        if let Some(commit) = going {
+                            let up = ["merge-base", "--is-ancestor", commit, &served];
+                            if git(&local.root, &up).await.is_err() {
+                                tip = git(&local.root, &["merge-base", "HEAD", commit])
+                                    .await
+                                    .ok()?;
+                            }
+                        }
                         not_live(&local.root, tip.trim(), &live, env.branch.as_deref()).await
                     };
                     env.not_live = within(until, not_live).await.flatten();
@@ -761,6 +766,30 @@ fn is_sha(text: &str) -> bool {
 /// Commits of the person's that an agent has ready, and that wait for their press.
 fn is_going(fix: &FixStatus) -> bool {
     fix.state == FixState::Ready && fix.about == "unpublished"
+}
+
+/// The environments of `project` that had a fix or a deployment from the folder at `root`: what stayed in it
+/// is theirs to say too.
+fn sent_from(ctx: &Ctx, root: &Path, project: &LinkedProject) -> HashSet<String> {
+    let here = |path: &str| {
+        let path = Path::new(path);
+        path == root || path.canonicalize().is_ok_and(|p| p == root)
+    };
+    ctx.store.read(|s| {
+        let fixes = s.handoffs.iter().chain(&s.ready_fixes).filter_map(|h| {
+            let fix = h.fix.as_ref()?;
+            here(&fix.project.path).then(|| h.environment_id.clone())
+        });
+        let mut sent: HashSet<String> = fixes.collect();
+        let made = s.worker_deploys.iter();
+        for from in made.filter_map(|id| s.deploy_origins.get(id)) {
+            let theirs = from.cloud_project_id.as_ref() == Some(&project.id) && here(&from.path);
+            let mut all = project.environments.iter();
+            let env = all.find(|e| theirs && e.name == from.environment_name);
+            sent.extend(env.map(|e| e.id.clone()));
+        }
+        sent
+    })
 }
 
 /// What `fix` has is live by another way: in another commit, or in one after it. Its own commit says so by
