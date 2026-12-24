@@ -35,4 +35,64 @@ describe('inlineCodeKind', () => {
     expect(inlineFileIcon('useState')).toBeNull()
     expect(inlineCodeKind('browser::navigate')).toEqual({ kind: 'code' })
   })
+
+  it('knows a file by its line, range or column', () => {
+    for (const text of [
+      'src/webhooks/retry.ts:47-51',
+      'src/webhooks/retry.ts:47–51',
+      'retry.ts:47',
+      '/repo/retry.ts:47:5',
+      'retry.ts#L47',
+      'retry.ts#L47-L51',
+    ]) {
+      expect(inlineCodeKind(text)).toEqual({ kind: 'file', icon: 'typescript' })
+    }
+    expect(inlineCodeKind('Dockerfile:3')).toEqual({
+      kind: 'file',
+      icon: 'docker',
+    })
+    for (const text of [
+      'main.rs:120',
+      'main.rs:1500',
+      'main.py:22',
+      'README.md:80',
+      'turn_loop.rs:10178',
+      'my.app/main.ts:3',
+      'install.sh:12',
+      'src/main.rs:4430',
+      'main.rs:8080-8090',
+      'package.json:12',
+      'src/data.json:12',
+      '.github/ci.yml:8080',
+      './run.sh:8080',
+    ]) {
+      expect(inlineCodeKind(text).kind).toBe('file')
+    }
+  })
+
+  it('leaves what only ends like a line alone', () => {
+    for (const text of [
+      'localhost:3000',
+      '127.0.0.1:3111',
+      'node:20',
+      'ghcr.io/acme/app:1',
+      'ghcr.io/acme/node.js:20',
+      'example.sh:8080',
+      'docs.rs:443',
+      'git@host.sh:22',
+      'mcp.example.py:8000',
+      'postgres.db:5432',
+      'api.my-postgres.db:5432',
+      'res.json:200',
+      'event.key:13',
+      'retry.ts:0',
+      'retry.ts:',
+      'retry.ts:4:5:6',
+      'retry.ts#install',
+      'foo.bar():3',
+      ':47',
+    ]) {
+      expect(inlineCodeKind(text)).toEqual({ kind: 'code' })
+    }
+  })
 })

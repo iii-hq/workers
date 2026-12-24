@@ -143,6 +143,37 @@ describe('chat file navigation', () => {
     expectFile('/changed/src/a.ts')
   })
 
+  it.each([
+    ['src/webhooks/retry.ts:47-51', '/repo/src/webhooks/retry.ts', 47, 51],
+    ['notes.md:12', '/repo/notes.md', 12, 12],
+    ['/other/a.ts#L3', '/other/a.ts', 3, 3],
+  ])('opens inline code %s at its lines', async (text, path, from, to) => {
+    await render(
+      <ChatFileNavigation workingDir="/repo" enabled>
+        <Markdown>{`See \`${text}\`.`}</Markdown>
+      </ChatFileNavigation>,
+    )
+    expect(container.querySelector('button code')?.textContent).toBe(text)
+    await click()
+    expectFile(path, from, to)
+  })
+
+  it.each([
+    ['[`src/a.ts:3`](src/a.ts#L3)', 'button', 1],
+    ['[`src/a.ts`](src/a.ts)', 'button', 1],
+    ['[`src/a.ts:3`](https://example.com/a)', 'a', 0],
+    ['[`https://example.com`](https://example.com)', 'a', 0],
+  ])('keeps %s one control', async (text, control, buttons) => {
+    await render(
+      <ChatFileNavigation workingDir="/repo" enabled>
+        <Markdown>{text}</Markdown>
+      </ChatFileNavigation>,
+    )
+    expect(container.querySelectorAll('button')).toHaveLength(buttons)
+    expect(container.querySelectorAll('a, button')).toHaveLength(1)
+    expect(container.querySelector(`${control} code`)).not.toBeNull()
+  })
+
   it('opens #file mentions, but not folders or literal code', async () => {
     await render(
       <ChatFileNavigation workingDir="/repo/" enabled>
