@@ -12,8 +12,9 @@
 //!
 //! While the router cannot answer for a model it answered for before (it is
 //! away, or a provider has not declared its catalog again yet), the model's
-//! last known budget stands in until the router has one again. The guessed
-//! 8k window would prune and summarise a healthy conversation for good.
+//! last known budget stands in until the router has one again, marked
+//! `remembered`: the model may also be gone for good. The guessed 8k window
+//! would prune and summarise a healthy conversation for good.
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -77,7 +78,10 @@ impl CachingModelResolver {
             .get(key)
             .cloned()?;
         tracing::warn!(model = %key.1, %reason, "using the model's last known limits");
-        Some(budget)
+        Some(ModelBudget {
+            remembered: true,
+            ..budget
+        })
     }
 
     /// [`Self::last_known`] for a model the router's catalog does not name.
@@ -261,6 +265,7 @@ mod tests {
         ModelBudget {
             effective_max_output_tokens: model.max_output_tokens,
             model,
+            remembered: false,
         }
     }
 
@@ -362,8 +367,8 @@ mod tests {
             for _ in 0..2 {
                 let kept = cache.get_model_budget(Some("p"), "m").await.unwrap();
                 assert_eq!(
-                    kept.map(|b| b.model.context_window),
-                    Some(100_000),
+                    kept.map(|b| (b.model.context_window, b.remembered)),
+                    Some((100_000, true)),
                     "{gone:?}"
                 );
             }
@@ -374,7 +379,10 @@ mod tests {
             *inner.response.lock().unwrap() = Ok(Some(changed));
             clock.0.store(NEGATIVE_TTL_MS + 1, Ordering::SeqCst);
             let now = cache.get_model_budget(Some("p"), "m").await.unwrap();
-            assert_eq!(now.map(|b| b.model.context_window), Some(50_000));
+            assert_eq!(
+                now.map(|b| (b.model.context_window, b.remembered)),
+                Some((50_000, false))
+            );
         }
     }
 

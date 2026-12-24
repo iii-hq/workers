@@ -81,6 +81,11 @@ async fn router_model_thinking(world: &mut ContextWorld, id: String, budget: u64
         .insert(parse_level(&level), budget);
 }
 
+#[given("the router's limits are remembered ones")]
+async fn router_limits_remembered(world: &mut ContextWorld) {
+    world.resolver.remembered.store(true, Ordering::SeqCst);
+}
+
 #[given("the router is unavailable")]
 async fn router_unavailable(world: &mut ContextWorld) {
     world.resolver.unavailable.store(true, Ordering::SeqCst);

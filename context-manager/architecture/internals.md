@@ -446,7 +446,7 @@ The four ports in [ports.rs](../src/ports.rs), production adapters in
 
 | Port | Production adapter | Backed by | Failure posture |
 |---|---|---|---|
-| `ModelResolver` | `RouterModelResolver` | `router::models::budget` (5s timeout; `models::get` compatibility fallback) | `Ok(None)` = router up but model unknown; `Err` = router absent/unreachable. Both → fallback when allowed. |
+| `ModelResolver` | `RouterModelResolver` | `router::models::budget` (5s timeout; `models::get` compatibility fallback) | `Ok(None)` = router up but model unknown; `Err` = router absent/unreachable. Both → the limits remembered for the model (§11), else the fallback when allowed. |
 | `Summarizer` | `RouterSummarizer` | `router::chat` over an SDK channel, with the caller's `provider_options` | `Unavailable` (router not routable) vs `Failed(Failure)` (provider/stream error, timeout, or a history too large to split, with its kind and the router's `error_details`) vs `ContextOverflow` (retried with less history) vs `Empty`; `SummarizeError::failure()` is what callers see. |
 | `LeaseStore` | `FsLeaseStore` | one JSON file per key under `lease_dir` (atomic `tmp + rename`; process-local `Mutex` for `swap`) | Errors surface as busy via `core::lease`. |
 | `Clock` | `SystemClock` | wall clock (ms since epoch) | — |
@@ -493,8 +493,11 @@ I/O is synchronous and never crosses an `.await` while the guard is held.
    - `Ok(Some(model))` → `from_router` (`"router"`), carrying the model's
      `thinking_budgets`.
    - `Ok(None)` (unknown) or `Err` (router down/absent) → the budget the
-     router last gave this worker for the model (`adapters/cache.rs`), still
-     `"router"`; none → fall through.
+     router last gave this worker for the model (`adapters/cache.rs`), as
+     `"remembered"`; none → fall through. An `Ok(None)` for a plain id sent
+     without a provider always falls through: two providers may list the id by
+     now, and the turn may run on the other one. Such a conversation can still be
+     shortened to the guessed window while its provider restarts.
 3. fallback: if `allow_fallback_limits` (default true), `fallback_model()`
    (8192/1024, `"fallback"`, logged with the reason). Else
    `ContextError::ModelUnresolved` → `context/model_unresolved: could not

@@ -22,7 +22,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
 
-use crate::core::budget::{ResolvedModel, fallback_model};
+use crate::core::budget::{ModelResolved, ResolvedModel, fallback_model};
 use crate::error::ContextError;
 use crate::ports::Deps;
 use crate::types::ModelInput;
@@ -58,10 +58,12 @@ pub(crate) async fn resolve_model(
         .await
     {
         Ok(Some(budget)) => {
-            return Ok(ResolvedModel::from_router(
-                &budget.model,
-                budget.effective_max_output_tokens,
-            ));
+            let mut resolved =
+                ResolvedModel::from_router(&budget.model, budget.effective_max_output_tokens);
+            if budget.remembered {
+                resolved.resolved = ModelResolved::Remembered;
+            }
+            return Ok(resolved);
         }
         Ok(None) => format!("model {} is not in the router catalog", input.id),
         Err(e) => format!("router unavailable: {e}"),
