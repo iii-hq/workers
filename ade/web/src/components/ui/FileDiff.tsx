@@ -1,6 +1,10 @@
-import type { FileDiffOptions, PostRenderPhase } from '@pierre/diffs'
+import {
+  cloneFileDiffMetadata,
+  type FileDiffOptions,
+  type PostRenderPhase,
+} from '@pierre/diffs'
 import type { Editor, EditorOptions } from '@pierre/diffs/edit'
-import { EditProvider, MultiFileDiff } from '@pierre/diffs/react'
+import { EditProvider, FileDiff as PierreFileDiff } from '@pierre/diffs/react'
 import {
   type RefObject,
   useCallback,
@@ -10,8 +14,10 @@ import {
   useState,
 } from 'react'
 import { useTheme } from '@/hooks/use-theme'
+import { type ParsedFileDiff, parseFileDiff } from '@/lib/file-diff-parse'
 import { FILE_DIFF_THEME } from '@/lib/file-diff-theme'
 import { cn } from '@/lib/utils'
+import { CodeEditor } from './CodeEditor'
 
 type PierreEditorConstructor = new (
   options?: EditorOptions<undefined>,
@@ -62,15 +68,6 @@ export interface FileDiffProps {
   /** Existing review region to focus when an activated context action disappears. */
   contextExpansionFocusFallback?: RefObject<HTMLElement | null>
   className?: string
-}
-
-/**
- * Pierre treats two diffs with the same `cacheKey` as one render and defaults
- * the key to the file name, so a read-only diff whose text changes would keep
- * showing its first render. The editor relies on that stable default instead.
- */
-function keyedByText(file: FileDiffSide): FileDiffSide & { cacheKey: string } {
-  return { ...file, cacheKey: `${file.name}\0${file.contents}` }
 }
 
 // Pierre 1.3 renders context expanders as unnamed divs. Its supported render
@@ -199,9 +196,52 @@ function makeContextExpandersAccessible(
   if (target?.isConnected) target.focus({ preventScroll: true })
 }
 
+function largeDiffNote(
+  { simplified }: ParsedFileDiff,
+  marksWords: boolean,
+  editsAbove: boolean,
+): string {
+  const notes = []
+  if (simplified === 'lines')
+    notes.push(
+      'Too different to compare line by line. Everything between the first and the last change is shown as removed, then added.',
+    )
+  else if (simplified === 'words' && marksWords)
+    notes.push('Too much changed to mark the changed words.')
+  if (editsAbove)
+    notes.push(
+      'Too much changed to edit in the diff. Edit the file here instead.',
+    )
+  return notes.join(' ')
+}
+
+/** Edits a file whose diff is too slow to compare with every change. */
+function EditAbove({
+  file,
+  onChange,
+}: {
+  file: FileDiffSide
+  onChange?(contents: string): void
+}) {
+  const [text, setText] = useState(file.contents)
+  return (
+    <CodeEditor
+      value={text}
+      onChange={(next) => {
+        setText(next)
+        onChange?.(next)
+      }}
+      language="plaintext"
+      aria-label={`Edit ${file.name}`}
+      className="h-96"
+      lineNumbers
+      fill
+    />
+  )
+}
+
 /**
- * The console's one file-diff surface — `@pierre/diffs`'s `MultiFileDiff`
- * pinned to the console's diff conventions and following the active theme.
+ * The console's one file-diff surface — `@pierre/diffs`'s `FileDiff` pinned to the console's diff conventions and following the active theme.
  * The diff is computed from the two full file bodies, so callers never
  * parse or ship patch text. Shared with injected worker UI through
  * `@iii-dev/console-ui` for the same reason as `CodeEditor`: the diff
@@ -274,45 +314,74 @@ export function FileDiff({
     },
     [EditorConstructor],
   )
+
+  // Callers pass inline `{ name, contents }`: keyed on their values, an
+  // unrelated render or a style or theme switch reuses the diff there is.
+  const parsed = useMemo(
+    () =>
+      parseFileDiff(
+        { name: oldFile.name, contents: oldFile.contents },
+        { name: newFile.name, contents: newFile.contents },
+        ignoreWhitespace,
+      ),
+    [
+      oldFile.name,
+      oldFile.contents,
+      newFile.name,
+      newFile.contents,
+      ignoreWhitespace,
+    ],
+  )
+  const { fileDiff, simplified, tokenizeMaxLineLength } = parsed
+  // Pierre's editor compares the files again, in full, while one types.
+  const editsAbove = edit && !parsed.quick
   const editState = resolveFileDiffEditState(
     edit,
-    EditorConstructor !== null,
-    editLoadFailed,
+    editsAbove || EditorConstructor !== null,
+    editLoadFailed && !editsAbove,
   )
   useEffect(() => {
     if (editState !== null) onEditStateChange?.(editState)
   }, [editState, onEditStateChange])
-  const editing = editState === 'ready'
+  const editing = editState === 'ready' && !editsAbove
 
-  // MultiFileDiff re-runs the whole diff whenever either file object or
-  // `options.parseDiffOptions` is a new object (its parse is memoized on
-  // their identity), and callers pass inline `{ name, contents }`: keyed
-  // on their values, an unrelated render or a style or theme switch
-  // reuses the diff it already has. Read-only sides also carry their text
-  // as Pierre's cache key (see keyedByText).
-  const stableOldFile = useMemo(
-    () =>
-      editing
-        ? { name: oldFile.name, contents: oldFile.contents }
-        : keyedByText({ name: oldFile.name, contents: oldFile.contents }),
-    [oldFile.name, oldFile.contents, editing],
-  )
-  const stableNewFile = useMemo(
-    () =>
-      editing
-        ? { name: newFile.name, contents: newFile.contents }
-        : keyedByText({ name: newFile.name, contents: newFile.contents }),
-    [newFile.name, newFile.contents, editing],
+  // Pierre treats two diffs with the same `cacheKey` as one render, so a
+  // read-only diff carries all that it shows. The editor relies on Pierre's
+  // stable default, the names, and writes into the diff it is given.
+  const shownDiff = useMemo(
+    () => ({
+      ...(editing ? cloneFileDiffMetadata(fileDiff) : fileDiff),
+      cacheKey: editing
+        ? undefined
+        : [
+            oldFile.name,
+            oldFile.contents,
+            newFile.name,
+            newFile.contents,
+            ignoreWhitespace,
+          ].join('\0'),
+    }),
+    [
+      fileDiff,
+      editing,
+      oldFile.name,
+      oldFile.contents,
+      newFile.name,
+      newFile.contents,
+      ignoreWhitespace,
+    ],
   )
   const parseDiffOptions = useMemo(
     () => ({ ignoreWhitespace }),
     [ignoreWhitespace],
   )
+
   const options = useMemo<FileDiffOptions<undefined>>(
     () => ({
       diffStyle,
       overflow,
-      lineDiffType,
+      lineDiffType: simplified ? 'none' : lineDiffType,
+      tokenizeMaxLineLength,
       collapsed,
       expandUnchanged,
       disableFileHeader,
@@ -373,6 +442,8 @@ export function FileDiff({
       diffStyle,
       overflow,
       lineDiffType,
+      simplified,
+      tokenizeMaxLineLength,
       collapsed,
       expandUnchanged,
       disableFileHeader,
@@ -383,9 +454,8 @@ export function FileDiff({
   )
 
   const diff = (
-    <MultiFileDiff
-      oldFile={stableOldFile}
-      newFile={stableNewFile}
+    <PierreFileDiff
+      fileDiff={shownDiff}
       edit={editing}
       editorOptions={editing ? editorOptions : undefined}
       className={cn('[--diffs-font-family:var(--font-code)]', className)}
@@ -396,14 +466,22 @@ export function FileDiff({
     />
   )
 
+  const note = collapsed
+    ? ''
+    : largeDiffNote(parsed, lineDiffType !== 'none', editsAbove)
+
   if (editing) {
     return <EditProvider createEditor={createEditor}>{diff}</EditProvider>
   }
 
   return (
     <>
+      {note && <p className="px-3 py-2 text-meta text-ink-faint">{note}</p>}
+      {editsAbove && !collapsed && (
+        <EditAbove key={newFile.name} file={newFile} onChange={onChange} />
+      )}
       {diff}
-      {edit && (
+      {edit && !editsAbove && (
         <span
           role={editState === 'error' ? 'alert' : 'status'}
           className="sr-only"
