@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- **A RabbitMQ that does not end the handshake no longer hangs the worker.**
+  Its connect has the 30 s limit of the reconnect; at boot the worker then exits
+  with an error that names the broker, as when the broker refuses.
 - **A job's data has a limit of nesting: 122 levels.** More is refused with an
   error by enqueue, publish and `queue::replace`. Jobs that an earlier version
   stored stay in their lists. A reply that could not carry such data leaves it
