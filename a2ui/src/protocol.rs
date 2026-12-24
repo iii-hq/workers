@@ -826,8 +826,9 @@ const RESERVED_FUNCTION_PREFIXES: &[&str] = &[
     "iii::",
 ];
 /// Functions that are ingress, scheduling, queue consumption, console asset
-/// setup or deprecated pubsub/stream membership rather than data-change
-/// feeds.
+/// setup, deprecated pubsub/stream membership or a report of calls
+/// (`github::on-called`: most reads of `github` report there, so a binding that
+/// queries one would set itself off) rather than data-change feeds.
 const RESERVED_FUNCTIONS: &[&str] = &[
     "http::on-request",
     "cron::on-tick",
@@ -836,6 +837,7 @@ const RESERVED_FUNCTIONS: &[&str] = &[
     "stream::on-join",
     "stream::on-leave",
     "ade::ui::asset",
+    "github::on-called",
 ];
 
 /// How a validated binding is delivered.
@@ -1909,6 +1911,7 @@ mod tests {
             "stream::on-join",
             "stream::on-leave",
             "ade::ui::asset",
+            "github::on-called",
             "HTTP::on-request",
             "observability::on-log",
             "observability::on-span",
