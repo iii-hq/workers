@@ -66,7 +66,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || (function_id.starts_with("secrets::") && !SECRETS_READS.contains(&function_id))
         || IIICLOUD_PERSONS.contains(&function_id)
         // Another harness's turn controls (a message typed into its running
-        // turn included), release, the adoption of a session and the list of
+        // turn included), release, the copy of a chat, the adoption of a session and the list of
         // its agent's sessions, its background shells and monitors (read and
         // stopped from the person's tray, H26), the options a person picked for
         // its chat (a guest must not loosen them), the calls its worker makes
@@ -79,6 +79,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "::harness::answer",
             "::harness::steer",
             "::harness::release",
+            "::harness::fork",
             "::harness::adopt",
             "::harness::sessions",
             "::background::list",

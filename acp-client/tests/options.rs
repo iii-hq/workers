@@ -16,6 +16,7 @@ use support::{FakeHost, Started, boot, boot_with, eventually, fast_run, options}
 const GET: &str = "acp-fake::harness::options::get";
 const SET: &str = "acp-fake::harness::options::set";
 const RESET: &str = "acp-fake::harness::options::reset";
+const FORK: &str = "acp-fake::harness::fork";
 const ON_CHANGED: &str = "acp-fake::harness::options::on-changed";
 const STATE_SET: &str = "acp-client::state::compare-and-set";
 
@@ -63,6 +64,12 @@ fn on_changed(s: &Started) -> Vec<Value> {
         .into_iter()
         .filter(|(id, _)| id == ON_CHANGED);
     calls.map(|(_, payload)| payload).collect()
+}
+
+/// `copy` was made from `from` (`session::fork`).
+async fn fork(s: &Started, from: &str, copy: &str) -> Result<Value, String> {
+    let payload = json!({"session_id": copy, "from_session_id": from});
+    s.host.invoke(FORK, payload).await
 }
 
 /// The view's value of option `id`.
@@ -568,6 +575,65 @@ async fn another_agents_record_is_not_shown() {
     assert_eq!(stored["agent"], "fake");
     assert_eq!(stored["values"], json!({"fast": true}));
     assert_eq!(stored["picks"], json!([]));
+}
+
+#[tokio::test]
+async fn a_copy_starts_with_what_was_picked_in_its_chat() {
+    let top = json!({"auto_allow": true});
+    let s = boot_with(with_switch(), json!({}), top, fast_run(), None).await;
+    // The mode the chat was in already: picking it made the chat ask.
+    set(&s, "s1", "mode", json!("default")).await.unwrap();
+    set(&s, "s1", "fast", json!(true)).await.unwrap();
+    assert_eq!(
+        fork(&s, "s1", "s2").await.unwrap(),
+        json!({"status": "forked"})
+    );
+    let view = get(&s, "s2").await;
+    assert_eq!(
+        (&view["chosen"], &view["asks"]),
+        (&json!(true), &json!(true))
+    );
+    assert_eq!(value(&view, "fast"), json!(true));
+    let stored = s.host.state_value(SCOPE, "s2").unwrap();
+    assert_eq!(stored["session_id"], "s2");
+    assert_eq!(stored["picks"], json!(["mode"]));
+
+    // From here on each has its own.
+    set(&s, "s1", "mode", json!("auto")).await.unwrap();
+    assert_eq!(value(&get(&s, "s2").await, "mode"), json!("default"));
+}
+
+#[tokio::test]
+async fn what_was_picked_in_a_chat_reaches_the_agent_of_its_copy() {
+    let s = boot(says_ok(), json!({}), fast_run()).await;
+    set(&s, "s1", "mode", json!("auto")).await.unwrap();
+    assert_eq!(run(&s, "s1", "t1").await["status"], "completed");
+    // Taken by the chat's agent, so it waits there no longer; the copy's
+    // agent has not heard of it.
+    fork(&s, "s1", "s2").await.unwrap();
+    assert_eq!(run(&s, "s2", "t2").await["status"], "completed");
+    assert_eq!(logged(&s, "session/set_config_option").len(), 2);
+}
+
+#[tokio::test]
+async fn a_copy_of_a_chat_with_no_picks_gets_no_record() {
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    fork(&s, "s1", "s2").await.unwrap();
+    assert!(s.host.state_value(SCOPE, "s2").is_none());
+    assert_eq!(get(&s, "s2").await["chosen"], false);
+    for from in ["", "s2"] {
+        fork(&s, from, "s2").await.unwrap_err();
+    }
+}
+
+#[tokio::test]
+async fn a_copy_whose_picks_could_not_be_stored_is_an_error() {
+    let s = boot(json!({}), json!({}), fast_run()).await;
+    set(&s, "s1", "mode", json!("default")).await.unwrap();
+    s.host.fail_state(STATE_SET, SCOPE, None, 1);
+    let error = fork(&s, "s1", "s2").await.unwrap_err();
+    assert!(error.contains("compare-and-set failed"), "{error}");
+    assert_eq!(get(&s, "s2").await["asks"], false);
 }
 
 fn msg(text: &str) -> Value {

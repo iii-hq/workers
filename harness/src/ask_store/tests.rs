@@ -2167,6 +2167,7 @@ async fn a_failed_relay_names_the_agent_when_known() {
         account_family: None,
         retry: false,
         compact: false,
+        fork: false,
         steer: false,
         effort: false,
         permissions: false,

@@ -959,6 +959,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
         account_family: None,
         retry: false,
         compact: false,
+        fork: false,
         steer: false,
         effort: false,
         permissions: false,
@@ -1032,6 +1033,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        summary: false,
     };
     assert!(
         swap_record(&stack.deps, None, Some(&finished))
@@ -1166,6 +1168,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        summary: false,
     };
     let snapshot = foreign_snapshot(&record).unwrap();
     assert_eq!(
@@ -1991,6 +1994,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
+        summary: false,
     }
 }
 

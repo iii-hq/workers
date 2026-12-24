@@ -7,6 +7,11 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 ### Added
 
+- **Side chats in every agent's conversations.** `describe` declares `fork`, and
+  the internal `acp-<agent>::harness::fork {session_id, from_session_id}` gives
+  a copy of a chat the options picked in the original, before the copy's first
+  turn. The copy's agent gets the messages up to there as text. Needs the
+  harness that calls it; an older one ignores it.
 - **Files in a reply open on a click.** The note on iii asks for each file a
   reply names as a link to its absolute path, with the line, as
   `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without

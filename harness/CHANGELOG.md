@@ -39,6 +39,15 @@
 
 ### Fixed
 
+- **A conversation in another harness has side chats.** `harness::side-chat::open`
+  asked for a turn of iii's own loop, so in a Codex conversation it answered
+  `nothing_to_fork` although there were replies. A harness that declares the
+  new `capabilities.fork` runs side chats of its conversations: its worker
+  answers `<namespace>::harness::fork {session_id, from_session_id}` before the
+  side chat's first turn, and the lock holds the model, effort, folder and
+  account of the conversation's last turn. A harness without it is refused with
+  `unsupported_by_harness`, and a sentence that says so. Agents can't call
+  `<namespace>::harness::fork`.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one

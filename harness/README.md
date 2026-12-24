@@ -1704,7 +1704,21 @@ the conversation's frozen `runtime_context` entry, so the system prompt is
 the conversation's byte for byte and the session id change reaches the model
 as a notice after it. Refusals: `nested_side_chat` (the session is a side
 chat), `nothing_to_fork` (no turn yet), `not_found` (unknown session or
-entry).
+entry), `unsupported_by_harness` (see below).
+
+**In another harness.** A conversation another harness runs has side chats
+when that harness declares `capabilities.fork`; else `open` is refused with
+`unsupported_by_harness`. The side chat runs in the same harness. Before it is
+handed out, `open` calls `<namespace>::harness::fork {session_id,
+from_session_id}` (15 s), with which the worker gives the copy what it keeps
+for the conversation, such as the mode picked there; without the answer
+`{status: "forked"}` the fork is deleted and `open` fails. The agent gets the
+messages up to the fork from its worker, before the first message. The lock
+holds the model, provider, effort, folder and account of the conversation's
+last turn there (for a chat continued from elsewhere with no turn yet, the
+model and folder of its session; no model means the agent's own default), and
+each send hands them to the worker. A reply the running turn is still writing
+is left out. `summarize` with `items` is refused (`unsupported_by_harness`).
 
 **The lock.** `harness::send` on a side chat runs on the lock. A send that
 names a different `model`, `provider`, `thinking_level`, `provider_options`,
@@ -2318,7 +2332,7 @@ answers the harnesses a conversation can run in:
       "account_family": "claude-code",
       "capabilities": { "model": true, "effort": true, "profiles": true,
                         "attachments": true, "compact": true, "stop": true,
-                        "switch_from": false, "switch_to": false,
+                        "switch_from": false, "switch_to": false, "fork": true,
                         "accounts": true, "retry": true, "steer": true,
                         "background": false }
     }
@@ -2347,7 +2361,8 @@ what the harness supports: the composer controls `model` (the model picker),
 own transcript; another harness gets the command as its turn's message, and
 its agent compacts) and `stop`, and `switch_from`
 and `switch_to`, whether a chat can leave or enter it with `harness::switch`
-(iii sets neither yet). `accounts` says each of its turns runs on a tmux
+(iii sets neither yet). `fork` says a copy of one of its chats can go on in
+it, which is what side chats need (see Side chats, above). `accounts` says each of its turns runs on a tmux
 Claude Code account: the harness resolves it as it does for an iii
 `claude-code` turn and passes it to `<namespace>::harness::turn` as
 `account {id, source}` (see Claude Code accounts in another harness, below).

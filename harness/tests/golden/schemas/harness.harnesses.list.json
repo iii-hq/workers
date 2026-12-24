@@ -41,6 +41,11 @@
             "description": "The effort (thinking) control.",
             "type": "boolean"
           },
+          "fork": {
+            "default": false,
+            "description": "A copy of one of its chats (`session::fork`) goes on in it, knowing the messages up to there: its worker answers `<namespace>::harness::fork {session_id, from_session_id}`, called before the copy's first turn, with `{status: \"forked\"}` once the copy has what the worker keeps for the original, the options picked there among it. Without it the harness has no side chats.",
+            "type": "boolean"
+          },
           "model": {
             "default": false,
             "description": "The model picker: the harness lists its models in `harness::harnesses::models`. Without it the harness picks its model and the composer shows no model control.",

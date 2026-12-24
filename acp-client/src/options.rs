@@ -103,6 +103,13 @@ pub struct OptionsReset {
     pub session_id: String,
 }
 
+/// `<ns>::harness::fork`: `session_id` is a new copy of `from_session_id`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ForkRequest {
+    pub session_id: String,
+    pub from_session_id: String,
+}
+
 /// What a call for a chat that left this agent's harness is refused with.
 pub(crate) const MOVED: &str = "This chat runs in another harness now.";
 
@@ -234,6 +241,28 @@ impl Manager {
             })
             .await?;
         Ok(self.changed(&entry, cache.as_ref(), &record))
+    }
+
+    /// A copy of a chat starts with what was picked in it, before its first
+    /// turn: also when that was the agent's own default, since a picked mode
+    /// makes a chat ask. An error leaves the copy without a record.
+    pub async fn fork(&self, key: &str, req: ForkRequest) -> Result<Value, String> {
+        self.snapshot(key)?;
+        if req.from_session_id.is_empty() || req.from_session_id == req.session_id {
+            return Err("from_session_id names the chat the copy was made from.".into());
+        }
+        self.settle_options(&req.from_session_id).await;
+        self.load_options(&req.from_session_id).await?;
+        let from = self.chat_record(&req.from_session_id, key);
+        if !from.values.is_empty() || !from.picks.is_empty() {
+            self.write_options(key, &req.session_id, |record| {
+                record.waiting = from.values.keys().cloned().collect();
+                record.values = from.values;
+                record.picks = from.picks;
+            })
+            .await?;
+        }
+        Ok(json!({"status": "forked"}))
     }
 
     /// The level this chat follows: the settings', or `Off` once a mode was
