@@ -74,3 +74,25 @@ export function pmToFlat(map: RichDocMap, pmPos: number): number {
   }
   return Math.max(0, Math.min(best, map.docLength))
 }
+
+// Moves an offset into a parsed `value` past the blank lines its serialization inserted,
+// treating other differences as same-length rewrites. When the two
+// strings do not align that way end to end, the offset is returned unmapped.
+export function serializedMarkdownOffset(
+  value: string,
+  serialized: string,
+  offset: number,
+): number {
+  if (value === serialized) return offset
+  let index = 0
+  let mapped = 0
+  let target = -1
+  while (index < value.length && mapped < serialized.length) {
+    if (index === offset && target < 0) target = mapped
+    if (value[index] === serialized[mapped] || serialized[mapped] !== '\n')
+      index += 1
+    mapped += 1
+  }
+  if (index !== value.length || mapped !== serialized.length) return offset
+  return target < 0 ? mapped + (offset - index) : target
+}

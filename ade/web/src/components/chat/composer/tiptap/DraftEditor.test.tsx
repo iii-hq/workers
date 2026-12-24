@@ -1,0 +1,743 @@
+// @vitest-environment jsdom
+import { Slice } from '@tiptap/pm/model'
+import { act, createRef } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
+import type { Attachment } from '@/types/chat'
+import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
+
+const file = (id: string): Attachment => ({
+  id,
+  name: `${id}.txt`,
+  type: 'text/plain',
+  size: 1,
+})
+
+let root: Root
+let host: HTMLDivElement
+const onChange = vi.fn()
+const submit = vi.fn()
+const history = vi.fn(() => false)
+const menu = vi.fn((_event: KeyboardEvent) => false)
+const openFile = vi.fn()
+const onCopy = vi.fn()
+const ref = createRef<DraftEditorHandle>()
+
+beforeEach(() => {
+  host = document.body.appendChild(document.createElement('div'))
+  root = createRoot(host)
+  vi.clearAllMocks()
+  // jsdom has no layout, so no place is under the mouse.
+  Object.assign(document, { elementFromPoint: () => null })
+  Object.assign(Range.prototype, {
+    getClientRects: () => [],
+    getBoundingClientRect: () => new DOMRect(),
+  })
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  host.remove()
+})
+
+async function open(
+  text = '',
+  files: Attachment[] = [],
+  disabled = false,
+  autoFocus = false,
+) {
+  await act(async () =>
+    root.render(
+      <TooltipProvider>
+        <DraftEditor
+          ref={ref}
+          initialText={text}
+          initialChips={files}
+          placeholder="Send a message…"
+          ariaLabel="message composer"
+          disabled={disabled}
+          autoFocus={autoFocus && !disabled}
+          chips={{ attachments: files, openFile }}
+          keys={{ sendKey: 'enter', submit, menu, history }}
+          onChange={onChange}
+          onPaste={() => false}
+          onCopy={onCopy}
+        />
+      </TooltipProvider>,
+    ),
+  )
+  return ref.current!
+}
+const saved = () => onChange.mock.lastCall?.[0]
+const type = (text: string) =>
+  act(async () => {
+    const view = ref.current!.editor()!.view
+    for (const char of text) {
+      const { from, to } = view.state.selection
+      const insert = () => view.state.tr.insertText(char, from, to)
+      const taken = view.someProp('handleTextInput', (f) =>
+        f(view, from, to, char, insert),
+      )
+      if (!taken) view.dispatch(insert())
+    }
+  })
+const press = (key: string, init: KeyboardEventInit = {}) =>
+  act(async () => {
+    const view = ref.current!.editor()!.view
+    const event = new KeyboardEvent('keydown', {
+      key,
+      cancelable: true,
+      ...init,
+    })
+    view.someProp('handleKeyDown', (f) => f(view, event))
+  })
+
+it('opens a draft without reporting a change', async () => {
+  const handle = await open('- one\ntwo', [file('a')])
+  expect(onChange).not.toHaveBeenCalled()
+  expect(handle.read().chips).toEqual([{ id: 'a', offset: 0 }])
+  expect(host.querySelector('[data-attachment-node="a"]')).not.toBeNull()
+})
+
+it('reports typing as Markdown', async () => {
+  await open()
+  await type('- one')
+  await press('Enter', { shiftKey: true })
+  await type('two **bold** `x` ')
+  expect(saved()).toBe('- one\n- two **bold** `x` ')
+})
+
+it('turns a finished token into its chip and keeps its text', async () => {
+  await open()
+  await type('see #file(src/a.ts:3-9) and /skill:review ')
+  expect(saved()).toBe('see #file(src/a.ts:3-9) and /skill:review ')
+  expect(host.querySelector('[data-file-path="src/a.ts:3-9"]')).not.toBeNull()
+  expect(
+    host.querySelector('[data-slash-command="/skill:review"]'),
+  ).not.toBeNull()
+})
+
+it('sends on Enter and breaks the line on Shift+Enter', async () => {
+  await open('hello')
+  await press('Enter')
+  expect(submit).toHaveBeenCalledTimes(1)
+  await press('Enter', { shiftKey: true })
+  await type('there')
+  expect(saved()).toBe('hello\nthere')
+  expect(submit).toHaveBeenCalledTimes(1)
+})
+
+it('nests a list item with Tab and keeps the chips in place', async () => {
+  const handle = await open('- one\n- two')
+  await act(async () => handle.insertChips(['a'], 'caret'))
+  await press('Tab')
+  expect(saved()).toBe('- one\n  - two ')
+  expect(handle.read().chips).toEqual([
+    { id: 'a', offset: '- one\n  - two'.length },
+  ])
+  await press('Tab', { shiftKey: true })
+  expect(saved()).toBe('- one\n- two ')
+  expect(onChange.mock.lastCall?.[1]).toEqual(['a'])
+})
+
+it('reports a chip that is deleted and one that comes back', async () => {
+  const handle = await open('hi ', [file('a')])
+  const editor = handle.editor()!
+  await act(async () => editor.commands.selectAll())
+  await act(async () => editor.commands.deleteSelection())
+  expect(onChange.mock.lastCall).toEqual(['', []])
+  await act(async () => editor.commands.undo())
+  expect(onChange.mock.lastCall?.[1]).toEqual(['a'])
+})
+
+it('reads inserted text as a draft, in one undo step', async () => {
+  const handle = await open('before')
+  await press('Enter', { shiftKey: true })
+  await act(async () =>
+    handle.insertText('1. one\n2. two\n```ts\nconst a = 1\n```'),
+  )
+  expect(saved()).toBe('before\n1. one\n2. two\n```ts\nconst a = 1\n```')
+  await act(async () => handle.editor()!.commands.undo())
+  expect(saved()).toBe('before\n')
+})
+
+it('loads another text without a report or an undo into the old one', async () => {
+  const handle = await open('mine')
+  await act(async () => handle.load('queued', [{ id: 'a' }]))
+  expect(onChange).not.toHaveBeenCalled()
+  expect(handle.editor()!.commands.undo()).toBe(false)
+  expect(handle.read().text).toBe(' queued')
+})
+
+it('wraps selected words in the mark typed over them', async () => {
+  const handle = await open('make this bold')
+  await act(async () =>
+    handle.editor()!.commands.setTextSelection({ from: 6, to: 10 }),
+  )
+  await type('`')
+  expect(saved()).toBe('make `this` bold')
+})
+
+it('puts a chip back at its place, and in front when that is in code', async () => {
+  const text = 'compare this\n```\ncode\n```\nwith that'
+  const handle = await open(text, [
+    { ...file('a'), offset: 'compare '.length },
+    { ...file('b'), offset: text.indexOf('ode') },
+    { ...file('c'), offset: text.length },
+  ])
+  const { text: sent, chips } = handle.read()
+  expect(sent).toBe(` ${text}`)
+  expect(chips).toEqual([
+    { id: 'b', offset: 0 },
+    { id: 'a', offset: ' compare '.length },
+    { id: 'c', offset: sent.length },
+  ])
+  expect(onChange).not.toHaveBeenCalled()
+})
+
+const keydown = (init: KeyboardEventInit) => {
+  const event = new KeyboardEvent('keydown', {
+    bubbles: true,
+    cancelable: true,
+    ...init,
+  })
+  ref.current!.editor()!.view.dom.dispatchEvent(event)
+  return event
+}
+
+it('leaves Escape to the chat unless a menu takes it', async () => {
+  await open('hello')
+  const seen = vi.fn()
+  host.addEventListener('keydown', seen)
+  expect(keydown({ key: 'Escape' }).defaultPrevented).toBe(false)
+  expect(seen).toHaveBeenCalledTimes(1)
+  menu.mockReturnValueOnce(true)
+  expect(keydown({ key: 'Escape' }).defaultPrevented).toBe(true)
+})
+
+it('follows the direction of the line', async () => {
+  await open('اكتب دالة تجمع الأرقام\nfix the test')
+  const [first, second] = host.querySelectorAll('.composer-editor > p')
+  expect(first.getAttribute('dir')).toBe('rtl')
+  expect(second.getAttribute('dir')).toBe('ltr')
+})
+
+it('colours code by its language and names it', async () => {
+  await open('```ts\nconst a = "x"\n```\n```\nconst b = 1\n```')
+  const [typed, plain] = host.querySelectorAll('pre')
+  expect(typed.getAttribute('data-language')).toBe('ts')
+  const words = [...typed.querySelectorAll<HTMLElement>('[style]')]
+  expect(words.map((word) => word.textContent)).toEqual(
+    expect.arrayContaining(['const', '"x"']),
+  )
+  expect(typed.textContent).toBe('const a = "x"')
+  expect(plain.querySelector('[style]')).toBeNull()
+})
+
+/** ProseMirror hands keys on later on phones and iPads, without modifiers. */
+const replay = (key: string) =>
+  act(async () => {
+    const view = ref.current!.editor()!.view
+    const event = Object.assign(new Event('keydown', { cancelable: true }), {
+      key,
+      code: key,
+    }) as KeyboardEvent
+    view.someProp('handleKeyDown', (f) => f(view, event))
+  })
+
+it('sends and breaks the line with a key handed on without modifiers', async () => {
+  await open('hello')
+  await act(async () => void keydown({ key: 'Enter' }))
+  submit.mockClear()
+  await replay('Enter')
+  expect(submit).toHaveBeenCalledTimes(1)
+  await act(async () => void keydown({ key: 'Enter', shiftKey: true }))
+  await replay('Enter')
+  expect(submit).toHaveBeenCalledTimes(1)
+  expect(saved()).toBe('hello\n\n')
+  await act(async () => void keydown({ key: 'Enter', altKey: true }))
+  await replay('Enter')
+  expect(submit).toHaveBeenCalledTimes(1)
+})
+
+it('opens chips at their places whatever order the files are in', async () => {
+  const handle = await open('ab\ncd', [
+    { ...file('late'), offset: 3 },
+    { ...file('early'), offset: 0 },
+  ])
+  expect(handle.read()).toEqual({
+    text: 'ab\ncd',
+    chips: [
+      { id: 'early', offset: 0 },
+      { id: 'late', offset: 3 },
+    ],
+  })
+})
+
+it('keeps a chip before its word when nesting renumbers the list', async () => {
+  const text = '1. one\n2. two x\n3. three y'
+  const handle = await open(text, [
+    { ...file('a'), offset: text.indexOf('x') },
+    { ...file('b'), offset: text.indexOf('y') },
+  ])
+  const words = () => {
+    const { text: now, chips } = handle.read()
+    return chips.map(({ id, offset }) => [id, now.slice(offset)[0]])
+  }
+  await act(async () => {
+    let at = 0
+    handle.editor()!.state.doc.descendants((node, pos) => {
+      if (node.text?.startsWith('two')) at = pos
+    })
+    handle.editor()!.commands.setTextSelection(at)
+  })
+  await press('Tab')
+  expect(saved()).toBe('1. one\n   1. two x\n2. three y')
+  expect(words()).toEqual([
+    ['a', 'x'],
+    ['b', 'y'],
+  ])
+  await press('Tab', { shiftKey: true })
+  expect(saved()).toBe(text)
+  expect(words()).toEqual([
+    ['a', 'x'],
+    ['b', 'y'],
+  ])
+})
+
+/** A press and a click, as a browser sends them to what is under the mouse. */
+const click = (target: Element, init: MouseEventInit = {}) =>
+  act(async () => {
+    for (const name of ['mousedown', 'mouseup', 'click']) {
+      target.dispatchEvent(
+        new MouseEvent(name, { bubbles: true, cancelable: true, ...init }),
+      )
+    }
+  })
+
+it('opens the file a token names, but not a folder', async () => {
+  const handle = await open('#file(src/a.ts:3-9) #file(src/)')
+  const { state } = handle.editor()!
+  const chip = (path: string) =>
+    host.querySelector(`[data-file-path="${path}"]`)!
+  await click(chip('src/a.ts:3-9').firstElementChild!)
+  expect(openFile).toHaveBeenCalledExactlyOnceWith({
+    path: 'src/a.ts',
+    range: { from: 3, to: 9 },
+  })
+  // Selected, the next letter would replace it.
+  expect(handle.editor()!.state.selection.eq(state.selection)).toBe(true)
+  await click(chip('src/a.ts:3-9'), { shiftKey: true })
+  await click(chip('src/'))
+  expect(openFile).toHaveBeenCalledTimes(1)
+})
+
+it('leaves the draft alone when a chip in it is only pressed', async () => {
+  const seen = vi.fn()
+  const handle = await open('', [file('a')])
+  const { view } = handle.editor()!
+  view.setProps({ handleDOMEvents: { mousedown: () => (seen(), true) } })
+  await click(host.querySelector('[data-attachment-node="a"] button svg')!)
+  expect(seen).not.toHaveBeenCalled()
+})
+
+it.each(['run `npm test` x', 'see **bold words** x', '- a\n- b `c d` e'])(
+  'keeps %j as it is around a chip in its styled words',
+  async (text) => {
+    const offset = text.indexOf(' ', text.search(/[`*]/))
+    const handle = await open(text, [{ ...file('a'), offset }])
+    expect(handle.read().text).toBe(text)
+    await press('Tab')
+    await press('Tab', { shiftKey: true })
+    expect(handle.read()).toEqual({ text, chips: [{ id: 'a', offset }] })
+  },
+)
+
+it.each([
+  ['- one two\n- three', 'two'],
+  ['# a head line', 'line'],
+  ['> quoted words', 'words'],
+  ['- one\n\nafter it', 'it'],
+])('copies %j with its chip where it is in the words', async (text, word) => {
+  const offset = text.indexOf(word)
+  const handle = await open(text, [{ ...file('a'), offset }])
+  await act(async () => handle.editor()!.commands.selectAll())
+  const data = new Map<string, string>()
+  const event = Object.assign(new Event('copy', { cancelable: true }), {
+    clipboardData: {
+      setData: (type: string, value: string) => data.set(type, value),
+    },
+  })
+  handle.editor()!.view.dom.dispatchEvent(event)
+  const copied = data.get('text/plain')!
+  const [chip] = onCopy.mock.lastCall![1]
+  expect(copied).toBe(text)
+  expect(copied.slice(chip.offset)).toMatch(new RegExp(`^${word}`))
+})
+
+it('breaks the line on every Enter that does not send', async () => {
+  await open('one')
+  await press('Enter', { altKey: true })
+  await type('two')
+  expect(saved()).toBe('one\ntwo')
+  expect(submit).not.toHaveBeenCalled()
+})
+
+it('replaces a selection with a dictated word, whatever the word', async () => {
+  const handle = await open('use this now')
+  await act(async () =>
+    handle.editor()!.commands.setTextSelection({ from: 5, to: 9 }),
+  )
+  const { view } = handle.editor()!
+  const taken = view.someProp('handleTextInput', (f) =>
+    f(view, 5, 9, 'constructor', () => view.state.tr),
+  )
+  expect(taken).toBeFalsy()
+})
+
+it('takes a finished token back with the letters it was typed with', async () => {
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
+  const handle = await open('')
+  for (const [at, text] of [
+    [0, 'a @fn(a::'],
+    [3, 'b)'],
+    [6, ' z'],
+  ] as const) {
+    clock.mockReturnValue(1_000_000 + at * 1000)
+    await type(text)
+  }
+  expect(host.querySelector('[data-function-id]')).not.toBeNull()
+  while (handle.editor()!.can().undo()) {
+    await act(async () => handle.editor()!.commands.undo())
+  }
+  expect(saved()).toBe('')
+  while (handle.editor()!.can().redo()) {
+    await act(async () => handle.editor()!.commands.redo())
+  }
+  expect(saved()).toBe('a @fn(a::b) z')
+  clock.mockRestore()
+})
+
+it('takes the caret once a chat that opened locked is ready', async () => {
+  await open('hello', [], true, true)
+  expect(document.activeElement).not.toBe(ref.current!.editor()!.view.dom)
+  await open('hello', [], false, true)
+  expect(document.activeElement).toBe(ref.current!.editor()!.view.dom)
+})
+
+it('takes chips out whose files are gone', async () => {
+  const handle = await open('one two', [
+    { ...file('a'), offset: 0 },
+    { ...file('b'), offset: 4 },
+  ])
+  await act(async () => handle.removeChips(new Set(['b'])))
+  expect(onChange.mock.lastCall).toEqual(['one two', ['a']])
+})
+
+const paste = (text: string) =>
+  act(async () => {
+    const view = ref.current!.editor()!.view
+    const event = new Event('paste', { cancelable: true }) as ClipboardEvent
+    Object.assign(event, { clipboardData: { getData: () => text, files: [] } })
+    view.someProp('handlePaste', (f) => f(view, event, Slice.empty, false))
+  })
+
+it('keeps a pasted token apart from the words around it', async () => {
+  await open('see')
+  await paste('#file(a.ts)')
+  await type('now ')
+  await paste('/skill:review')
+  await type('er')
+  expect(saved()).toBe('see #file(a.ts) now /skill:review er')
+})
+
+it('leaves an Escape that ends a composition to the IME', async () => {
+  await open('hello')
+  const { dom } = ref.current!.editor()!.view
+  const seen = vi.fn()
+  host.addEventListener('keydown', seen)
+  dom.dispatchEvent(new CompositionEvent('compositionstart'))
+  keydown({ key: 'Escape' })
+  expect(seen).not.toHaveBeenCalled()
+  expect(menu).not.toHaveBeenCalled()
+  dom.dispatchEvent(new CompositionEvent('compositionend'))
+  // Safari ends the composition first and sends its key after it.
+  keydown({ key: 'Escape', keyCode: 229 })
+  expect(seen).not.toHaveBeenCalled()
+  keydown({ key: 'Escape' })
+  expect(seen).toHaveBeenCalledTimes(1)
+})
+
+it('says when it is locked and takes the caret back afterwards', async () => {
+  const handle = await open('hello')
+  const { dom } = handle.editor()!.view
+  dom.focus()
+  await open('hello', [], true)
+  expect(dom.getAttribute('aria-readonly')).toBe('true')
+  dom.blur()
+  await open('hello')
+  expect(dom.hasAttribute('aria-readonly')).toBe(false)
+  expect(document.activeElement).toBe(dom)
+
+  await open('hello', [], true)
+  const other = host.appendChild(document.createElement('input'))
+  other.focus()
+  await open('hello')
+  expect(document.activeElement).toBe(other)
+})
+
+it('ignores an undo meant for another field', async () => {
+  await open()
+  await type('typed')
+  const event = new InputEvent('beforeinput', {
+    inputType: 'historyUndo',
+    bubbles: true,
+    cancelable: true,
+  })
+  await act(async () => {
+    host.querySelector('.composer-editor')!.dispatchEvent(event)
+  })
+  expect(event.defaultPrevented).toBe(true)
+  expect(saved()).toBe('typed')
+})
+
+it('puts brackets and marks around a selection, also over lines', async () => {
+  const handle = await open('one\ntwo')
+  await act(async () => handle.editor()!.commands.selectAll())
+  await act(async () =>
+    handle.editor()!.commands.setTextSelection({ from: 1, to: 9 }),
+  )
+  await type('*')
+  expect(saved()).toBe('*one\ntwo*')
+  await type('(')
+  expect(saved()).toBe('*(one\ntwo)*')
+})
+
+it('reports nothing while the caret only steps into styled words', async () => {
+  const handle = await open('see **bold**')
+  await act(async () => handle.editor()!.commands.setTextSelection(6))
+  await act(async () => handle.editor()!.commands.setTextSelection(1))
+  expect(onChange).not.toHaveBeenCalled()
+})
+
+it('appends below the draft, and leaves the caret there if asked', async () => {
+  const handle = await open('  ')
+  await act(async () => handle.append('new', false))
+  expect(saved()).toBe('new')
+  await act(async () => handle.editor()!.commands.setTextSelection(2))
+  await act(async () => handle.append('more', false, true))
+  await type('!')
+  expect(saved()).toBe('n!ew\nmore')
+})
+
+it('keeps the caret on its side of a chip', async () => {
+  const handle = await open('- one\n- x', [{ ...file('a'), offset: 8 }])
+  const editor = handle.editor()!
+  const chipAt = () => {
+    let at = -1
+    editor.state.doc.descendants((node, pos) => {
+      if (node.attrs.id === 'a') at = pos
+    })
+    return at
+  }
+  for (const side of [0, 1]) {
+    await act(async () => editor.commands.setTextSelection(chipAt() + side))
+    await act(async () => handle.append('more', false, true))
+    expect(editor.state.selection.from).toBe(chipAt() + side)
+    await press('Tab')
+    expect(editor.state.selection.from).toBe(chipAt() + side)
+    await press('Tab', { shiftKey: true })
+    expect(editor.state.selection.from).toBe(chipAt() + side)
+  }
+})
+
+it.each(['`npm test` fails', 'see **this** now', 'run `b`'])(
+  'keeps chips outside the styled words of %j',
+  async (text) => {
+    const edges = [...text.matchAll(/`[^`]+`|\*\*[^*]+\*\*/g)].flatMap((m) => [
+      m.index,
+      m.index + m[0].length,
+    ])
+    const chips = edges.map((offset, i) => ({ id: `f${i}`, offset }))
+    const draft = `- ${text}`
+    const at = chips.map(({ id, offset }) => ({ id, offset: offset + 2 }))
+    const handle = await open(
+      draft,
+      at.map(({ id, offset }) => ({ ...file(id), offset })),
+    )
+    expect(handle.read()).toEqual({ text: draft, chips: at })
+    await press('Tab')
+    await press('Tab', { shiftKey: true })
+    expect(handle.read()).toEqual({ text: draft, chips: at })
+  },
+)
+
+it.each(['ship **bold**', 'run `npm test`', 'see **bold** now'])(
+  'leaves the caret in %j while lines are appended below',
+  async (text) => {
+    const handle = await open(text)
+    const editor = handle.editor()!
+    // In the middle of the styled word, where its Markdown is shown.
+    let at = 0
+    editor.state.doc.descendants((node, pos) => {
+      if (/bold|npm/.test(node.text ?? ''))
+        at = pos + node.text!.search(/bold|npm/) + 2
+    })
+    await act(async () => editor.commands.setTextSelection(at))
+    await act(async () => {
+      handle.append('> Side chat\n\none', false, true)
+      handle.append('two', false, true)
+    })
+    await type('Z')
+    expect(saved()?.split('\n')[0]).toBe(
+      text.replace(
+        /bold|npm/,
+        (word) => `${word.slice(0, 2)}Z${word.slice(2)}`,
+      ),
+    )
+    expect(saved()).toContain('one\ntwo')
+  },
+)
+
+it('keeps the end of a selection when Tab nests its lines', async () => {
+  const text = '- one\n- two x\n- three'
+  const handle = await open(text, [{ ...file('a'), offset: text.indexOf('x') }])
+  const editor = handle.editor()!
+  const place = (word: string) => {
+    let at = 0
+    editor.state.doc.descendants((node, pos) => {
+      if (node.text?.startsWith(word)) at = pos
+    })
+    return at
+  }
+  await act(async () =>
+    editor.commands.setTextSelection({
+      from: place('two') + 1,
+      to: place('three') + 2,
+    }),
+  )
+  await press('Tab')
+  await type('Z')
+  expect(saved()).toContain('thZree')
+})
+
+it('takes a lost chip out of the undo history too', async () => {
+  const handle = await open('- one\n- two')
+  await act(async () => handle.insertChips(['a'], 'caret'))
+  await act(async () => handle.removeChips(new Set(['a'])))
+  await act(async () => handle.editor()!.commands.undo())
+  expect(onChange.mock.lastCall?.[1]).toEqual([])
+})
+
+it('tells its listeners of a draft that was loaded', async () => {
+  const handle = await open('mine')
+  const heard = vi.fn()
+  handle.editor()!.on('transaction', heard)
+  await act(async () => handle.load('queued'))
+  expect(heard).toHaveBeenCalled()
+})
+
+it('types on outside a styled word at the end, after Tab and a load', async () => {
+  const handle = await open('- one\n- see **this**')
+  await press('Tab')
+  await type(' now')
+  expect(saved()).toBe('- one\n  - see **this** now')
+  for (const text of ['see **this**', 'run `npm test`']) {
+    await act(async () => handle.load(text))
+    await type(' now')
+    expect(saved()).toBe(`${text} now`)
+  }
+})
+
+it('appends a reply with blank lines and code as it is', async () => {
+  const reply =
+    '> Side chat\n\nUse this:\n\n```js\nif (a) {\n\n  b()\n}\n```\n\nThen run it.'
+  for (const [text, block, expected] of [
+    ['mine', `\n${reply}`, `mine\n\n${reply}`],
+    ['', reply, reply],
+  ]) {
+    const handle = await open('')
+    await act(async () => handle.load(text))
+    await act(async () => handle.append(block, false, true))
+    expect(saved()).toBe(expected)
+  }
+})
+
+it.each([
+  ['bol', 'd it', '**bold it**'],
+  ['bold', '', '**bold**'],
+])(
+  'goes on in the style the caret is in after Tab',
+  async (word, rest, end) => {
+    const handle = await open('- one\n- see ')
+    await act(async () => handle.editor()!.commands.toggleBold())
+    await type(word)
+    await press('Tab')
+    if (rest) await type(rest)
+    expect(saved()).toBe(`- one\n  - see ${end}`)
+  },
+)
+
+it('keeps a line that goes on in a list item, with its chip', async () => {
+  const text = '1. first\n   more **bold** x\n2. second'
+  const offset = text.indexOf('x')
+  const handle = await open(text, [{ ...file('a'), offset }])
+  expect(handle.read()).toEqual({ text, chips: [{ id: 'a', offset }] })
+  await act(async () => handle.editor()!.commands.setTextSelection(3))
+  await type('!')
+  expect(saved()).toBe(text.replace('first', '!first'))
+  await act(async () => handle.editor()!.commands.focus('end'))
+  await type('s')
+  expect(saved()).toBe(`${text.replace('first', '!first')}s`)
+  await press('Tab')
+  await press('Tab', { shiftKey: true })
+  expect(saved()).toBe(`${text.replace('first', '!first')}s`)
+  expect(onChange.mock.lastCall?.[1]).toEqual(['a'])
+})
+
+it.each([
+  ['make **bold** now', 'ld', 'make **bo ld** now'],
+  ['run `npm test` x', 'm te', 'run `np m test` x'],
+  ['make **bold** now', 'w', 'make **bold** no w'],
+])(
+  'puts a file into %j without breaking its styled words',
+  async (text, at, end) => {
+    const handle = await open(text)
+    const editor = handle.editor()!
+    let pos = 0
+    editor.state.doc.descendants((node, start) => {
+      if (node.text?.includes(at)) pos = start + node.text.lastIndexOf(at)
+    })
+    // The caret first shows the Markdown around it, as it does for a person.
+    await act(async () => editor.commands.setTextSelection(pos))
+    await act(async () => handle.insertChips(['a'], 'caret'))
+    await act(async () => editor.commands.setTextSelection(1))
+    expect(saved()).toBe(end)
+    expect(handle.read().chips).toEqual([
+      { id: 'a', offset: end.indexOf(` ${at}`) },
+    ])
+    expect(host.querySelector('.composer-rich')!.textContent).not.toMatch(
+      /[*`]/,
+    )
+    await act(async () => editor.commands.undo())
+    expect(saved()).toBe(text)
+  },
+)
+
+it('puts a file where a selected rule was, and leaves the code after it', async () => {
+  const text = 'a\n\n---\n```\ncode\n```'
+  const handle = await open(text)
+  const editor = handle.editor()!
+  let rule = 0
+  editor.state.doc.descendants((node, pos) => {
+    if (node.type.name === 'horizontalRule') rule = pos
+  })
+  await act(async () => editor.commands.setNodeSelection(rule))
+  await act(async () => handle.insertChips(['a'], 'caret'))
+  const { lastChild } = editor.state.doc
+  expect(lastChild!.type.name).toBe('codeBlock')
+  expect(lastChild!.textContent).toBe('code')
+  expect(saved()).toBe('a\n\n \n```\ncode\n```')
+  await act(async () => editor.commands.undo())
+  expect(handle.read().text).toBe(text)
+})

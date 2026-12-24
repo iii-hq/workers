@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-import { getSchema, Node } from '@tiptap/core'
-import { Document } from '@tiptap/extension-document'
-import { Paragraph } from '@tiptap/extension-paragraph'
-import { Text } from '@tiptap/extension-text'
 import { Fragment } from '@tiptap/pm/model'
 import { EditorState } from '@tiptap/pm/state'
 import { createEditor } from 'lexical'
@@ -15,44 +11,8 @@ import {
 import { FileMentionNode } from '@/components/chat/lexical/FileMentionNode'
 import { FunctionMentionNode } from '@/components/chat/lexical/FunctionMentionNode'
 import { SlashCommandNode } from '@/components/chat/lexical/SlashCommandNode'
-import {
-  ComposerBlockExtensions,
-  ComposerCodeBlockExtension,
-  ComposerListExtensions,
-  ComposerTaskItemExtension,
-  ComposerTaskListExtension,
-} from './block-extensions'
-import {
-  ComposerBoldExtension,
-  ComposerCodeExtension,
-  ComposerItalicExtension,
-  ComposerStrikeExtension,
-} from './inline-marks'
+import { schema } from './editor-schema.fixture'
 import { draftText, openDraft } from './opened-draft'
-import { COMPOSER_TOKEN_NODE } from './tokens'
-
-const schema = getSchema([
-  Document,
-  Paragraph,
-  Text,
-  ComposerBoldExtension,
-  ComposerItalicExtension,
-  ComposerStrikeExtension,
-  ComposerCodeExtension,
-  ComposerTaskListExtension,
-  ComposerTaskItemExtension,
-  ComposerCodeBlockExtension,
-  ...ComposerListExtensions,
-  ...ComposerBlockExtensions,
-  Node.create({ name: 'hardBreak', group: 'inline', inline: true }),
-  Node.create({
-    name: COMPOSER_TOKEN_NODE,
-    group: 'inline',
-    inline: true,
-    atom: true,
-    addAttributes: () => ({ kind: { default: '' }, source: { default: '' } }),
-  }),
-])
 
 /** Open a draft in the TipTap engine and save it again, nothing typed. */
 function throughTiptap(draft: string): string {
