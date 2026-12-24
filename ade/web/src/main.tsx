@@ -2,9 +2,6 @@
 import './boot-engine'
 import * as Icons from '@iii-workers/icons'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-// Compatibility only: worker pages built outside this repo (the starter
-// templates) still import `lucide-react`; nothing in this repo does.
-import * as Lucide from 'lucide-react'
 import * as React from 'react'
 import { StrictMode } from 'react'
 import * as JsxRuntime from 'react/jsx-runtime'
@@ -52,9 +49,9 @@ void sideChatsLeftByClosedTabs()
  * Injectable-UI boot contract: the global goes up before anything else can
  * run, so the `/vendor/*` shims (resolved through the static import map in
  * index.html) can re-export the console's own React instance to injected
- * scripts. `api` fills in once the shared engine client resolves; injected
- * modules are only ever imported by the loader, which starts after that —
- * so they never observe `api: null`.
+ * scripts. `api` fills in once the shared engine client resolves, `Lucide`
+ * once its file is here; injected modules are only ever imported by the
+ * loader, which starts after both — so they never observe either missing.
  */
 const bootGlobal: NonNullable<Window['__III_CONSOLE__']> = {
   React,
@@ -64,8 +61,7 @@ const bootGlobal: NonNullable<Window['__III_CONSOLE__']> = {
   // The icon set (packages/icons, Iconly Bold), so `@iii-workers/icons`
   // stays external in worker builds (/vendor/icons.js).
   Icons,
-  // /vendor/lucide-react.js, for worker pages built outside this repo only.
-  Lucide,
+  Lucide: null,
   api: null,
 }
 window.__III_CONSOLE__ = bootGlobal
@@ -74,8 +70,17 @@ window.__III_CONSOLE__ = bootGlobal
 // injected-UI slots as loading synchronously so configuration editors do not
 // mistake a not-yet-registered override for a genuinely absent one.
 setUiAssetsStatus('loading')
-const injectableUiRuntime = getIiiClient().then((client) => {
+// /vendor/lucide-react.js, for worker pages built outside this repo (the
+// starter templates) or released before it had icons of its own. The app
+// itself has no use for it and does not wait. Should it fail to load, those
+// pages do too, and no others.
+const lucide = import('lucide-react').catch((err) => {
+  console.error('[iii-ui] lucide-react could not be loaded', err)
+  return null
+})
+const injectableUiRuntime = getIiiClient().then(async (client) => {
   const api = buildConsoleApi(client)
+  bootGlobal.Lucide = await lucide
   bootGlobal.api = api
   Object.freeze(bootGlobal)
   return { client, api }

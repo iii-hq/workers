@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const capture = vi.fn()
 const init = vi.fn()
-vi.mock('posthog-js', () => ({ default: { capture, init } }))
+const loaded = vi.fn()
+vi.mock('posthog-js', () => {
+  loaded()
+  return { default: { capture, init } }
+})
 
 const MIN = 60_000
 
@@ -46,6 +50,7 @@ const usage = () => capture.mock.calls.filter(([name]) => name === 'ade_usage')
 beforeEach(() => {
   vi.useFakeTimers()
   vi.stubGlobal('localStorage', memoryStorage())
+  loaded.mockClear()
   capture.mockClear()
   init.mockClear()
 })
@@ -103,6 +108,7 @@ describe('telemetry', () => {
     t.trackScreens(['chat'])
     t.trackCommand({ id: 'action:setup', kind: 'action' })
     vi.advanceTimersByTime(3 * 60 * MIN)
+    expect(loaded).not.toHaveBeenCalled()
     expect(init).not.toHaveBeenCalled()
     expect(capture).not.toHaveBeenCalled()
   })

@@ -84,7 +84,7 @@ describe('the code every visit starts with', () => {
     expect(startup.get(file)?.join(' → ')).toBeUndefined()
   })
 
-  it.each(['@iii-dev/traces-ui', 'yaml'])(
+  it.each(['@iii-dev/traces-ui', 'yaml', 'lucide-react', 'posthog-js'])(
     'leaves out the package %s',
     (name) => {
       const found = [...startup.keys()].find(
