@@ -467,3 +467,53 @@ async fn a_stop_right_after_the_first_message_of_an_idle_chat_queues_nothing() {
     assert!(rows(&stack).await.is_empty());
     assert!(transcript(&stack).contains(&"e_idem_k1".to_string()));
 }
+
+// Prevents: held messages in the chat that nobody answers and Resume does not
+// find, because the message that took them along could not be written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_cannot_be_written_leaves_the_held_ones_an_answer() {
+    // With a folder the append runs under the session lock, without one not.
+    for folder in [None, Some("/tmp")] {
+        let stack = restarted(TurnStatus::Completed).await;
+        stack.data.lock().unwrap().fail_append_of = Some("e_idem_k3");
+        let mut req = request("s", "third", Some("k3"), None);
+        let options = req.options.as_mut().unwrap();
+        options.hold_on_restart = true;
+        options.metadata = folder.map(|root| json!({ "fs_scope": { "root": root } }));
+
+        assert!(handle_call(&stack.deps, req).await.is_err(), "{folder:?}");
+
+        assert_eq!(transcript(&stack), ["e_idem_k1", "e_idem_k2"], "{folder:?}");
+        assert!(rows(&stack).await.is_empty(), "{folder:?}");
+        let answering = turn(&stack).await;
+        assert_ne!(answering.turn_id, "t-s", "{folder:?}");
+        assert_eq!(answering.status, TurnStatus::Running, "{folder:?}");
+        // Sent again, it joins the turn that answers them.
+        stack.data.lock().unwrap().fail_append_of = None;
+        write(&stack, "third", "k3").await;
+        assert_eq!(turn(&stack).await.turn_id, answering.turn_id, "{folder:?}");
+    }
+}
+
+// Prevents: the answer to a card, sent as a message, sending what is paused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_to_a_card_leaves_them_held() {
+    for after in [TurnStatus::Completed, TurnStatus::Running] {
+        let stack = restarted(after).await;
+        let card = serde_json::from_value(json!({ "questions": [{
+            "header": "Tree", "question": "Which tree should go by the gate?",
+            "options": [{ "label": "Pear" }, { "label": "Plum" }],
+        }] }));
+        crate::ask_store::accept_with(&stack.deps, "s", "t-s", "q1", &card.unwrap(), None)
+            .await
+            .unwrap();
+
+        write(&stack, "Tree: a quince, please", "k3").await;
+
+        let still = held(&stack).await;
+        assert_eq!(still, ["e_idem_k1", "e_idem_k2"], "{after:?}");
+        // Any other message takes them along.
+        write(&stack, "What about the hedge?", "k4").await;
+        assert!(held(&stack).await.is_empty(), "{after:?}");
+    }
+}

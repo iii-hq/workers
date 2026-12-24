@@ -52,7 +52,13 @@ import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { ChatView } from './ChatView'
 import { loadEditorText } from './LexicalShell'
 
-type Row = { id: string; text: string; held?: true; channel?: string }
+type Row = {
+  id: string
+  text: string
+  held?: true
+  plain?: boolean
+  channel?: string
+}
 
 let root: Root
 let host: HTMLDivElement
@@ -519,6 +525,30 @@ describe('an edit of a paused message', () => {
     expect(queueMessage).not.toHaveBeenCalled()
     expect(rows()).toEqual(['And the red plums', 'The pears'])
     expect(resume()?.disabled).toBe(false)
+  })
+
+  it('works after a reload too, when text is all there is to it', async () => {
+    queue = [
+      plums({ held: true, plain: true }),
+      { id: `e_idem_pears-${count}`, text: 'With a file', held: true },
+    ]
+    await show('idle')
+    const [first, second] = [
+      ...(strip()?.querySelectorAll<HTMLButtonElement>('[aria-label="Edit"]') ??
+        []),
+    ]
+    expect([first.disabled, second.disabled]).toEqual([false, true])
+    await click(first)
+    expect(removeQueued).not.toHaveBeenCalled()
+    await write('And the red plums')
+    await enter()
+    expect(editQueued).toHaveBeenCalledExactlyOnceWith(
+      's-1',
+      plums().id,
+      'And the red plums',
+    )
+    expect(queueMessage).not.toHaveBeenCalled()
+    expect(rows()).toEqual(['And the red plums', 'With a file'])
   })
 
   it('goes to the composer when the message is gone', async () => {

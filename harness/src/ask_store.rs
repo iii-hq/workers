@@ -1333,6 +1333,40 @@ fn joins_in_order(labels: &[&str], answer: &str) -> bool {
     })
 }
 
+/// Whether `text` has the form a card's answer is sent in: one
+/// `Header: answer` line per question, in order. Unlike
+/// [`is_formatted_answer`] it takes any answer: a skipped question, or an
+/// Other text over several lines.
+fn has_answer_form(entry: &Entry, text: &str) -> bool {
+    let answers = |line: &str, question: &AskQuestion| {
+        line.strip_prefix(question.header.as_str())
+            .is_some_and(|rest| rest.starts_with(": "))
+    };
+    let text = text.trim();
+    let mut lines = text.lines();
+    let first = (entry.questions.first()).zip(text.lines().next());
+    first.is_some_and(|(question, line)| answers(line, question))
+        && (entry.questions.iter()).all(|question| lines.any(|line| answers(line, question)))
+}
+
+/// Whether the person's message `text` is their answer to an open card of
+/// `session_id`. Unreadable cards count as none.
+pub(crate) async fn answers_open_card(deps: &Deps, session_id: &str, text: &str) -> bool {
+    let entries = match all(deps).await {
+        Ok(entries) => entries,
+        Err(error) => {
+            tracing::warn!(session_id, %error, "could not look for open cards");
+            return false;
+        }
+    };
+    entries.iter().any(|entry| {
+        entry.session_id == session_id
+            && entry.is_open()
+            && answered_by_next_message(entry)
+            && has_answer_form(entry, text)
+    })
+}
+
 /// `entry` closed as answered by the person's message `text`: no answers
 /// rows (the message is free text), `by.channel` `message`.
 fn closed_by_message(entry: &Entry, text: &str) -> Entry {

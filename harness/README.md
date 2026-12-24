@@ -450,7 +450,9 @@ next one an agent or an observer starts. `harness::resume_queued { session_id }`
 session starts a turn with them. So does the person's next typed message. iii's
 loop reads the held ones first and the new one last, in one turn; another
 harness takes one message per turn, so there the new one starts at once when no
-turn runs, and the held ones follow. The field
+turn runs, and the held ones follow. The answer to an open card releases
+nothing, whether it comes through `harness::ask::answer` or as a message of one
+`Header: answer` line per question. The field
 is ignored on words said aloud and on any send that is not a person's (no
 `idempotency_key`, or an agent's). `harness::stop_and_hold { session_id,
 on_their_way? }` (internal) is a person's Stop that holds the same messages

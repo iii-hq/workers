@@ -8,7 +8,8 @@
   sent with `options.hold_on_restart` that still waits in the queue when the
   harness starts again is held (`harness::status` → `queued[].held`): no turn
   reads it until `harness::resume_queued { session_id }`, new and internal, or
-  the person's next message. Without the option nothing changes.
+  the person's next message (one that only answers an open card does not).
+  Without the option nothing changes.
 - **A Stop can leave the queue where it is.** `harness::stop_and_hold
   {session_id, on_their_way?}`, internal, holds those messages the same way and
   then stops the turn. `harness::stop` is unchanged.

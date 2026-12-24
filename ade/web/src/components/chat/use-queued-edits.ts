@@ -37,6 +37,8 @@ export interface QueuedEditsOptions {
    * lost (the call rejected, but the removal may have committed).
    */
   listQueued?: (conversationId: string) => Promise<readonly { id: string }[]>
+  /** A message this tab did not queue, as the harness has it. */
+  storedOriginal?: (id: string) => QueuedEditPayload | undefined
   /** This tab's queued drafts (read at settle time, not at render). */
   queuedDraftsRef: { readonly current: readonly UserMessage[] }
   setQueuedDrafts: Dispatch<SetStateAction<UserMessage[]>>
@@ -111,6 +113,7 @@ export function useQueuedEdits({
   editPaused,
   removeQueued,
   listQueued,
+  storedOriginal,
   queuedDraftsRef,
   setQueuedDrafts,
   send,
@@ -172,9 +175,9 @@ export function useQueuedEdits({
       if (draft) {
         return { text: draft.content, attachments: draft.attachments ?? [] }
       }
-      return originalsRef.current.get(id)
+      return originalsRef.current.get(id) ?? storedOriginal?.(id)
     },
-    [queuedDraftsRef],
+    [queuedDraftsRef, storedOriginal],
   )
   const deliver = useCallback(
     (payload: QueuedEditPayload, reason: KeptReason, stops: number) => {

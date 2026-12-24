@@ -153,7 +153,7 @@ async fn a_stop_right_after_a_message_keeps_the_others_held() {
             .stopping
     );
 
-    crate::held_queue::follow(&stack.deps, "s1", written_at)
+    crate::held_queue::follow(&stack.deps, "s1", "new", written_at)
         .await
         .unwrap();
 
@@ -161,7 +161,7 @@ async fn a_stop_right_after_a_message_keeps_the_others_held() {
     assert_eq!(given(&stack), ["e_idem_k0"]);
     // One written after the Stop takes them along.
     let later = stack.deps.cancels.tick(None);
-    crate::held_queue::follow(&stack.deps, "s1", later)
+    crate::held_queue::follow(&stack.deps, "s1", "new", later)
         .await
         .unwrap();
     assert_eq!(held(&stack).await, 0);
