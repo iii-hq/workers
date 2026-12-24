@@ -180,6 +180,7 @@ describe('CloudPanel', () => {
     render(<CloudPanel onDone={() => undefined} />)
     await settle()
     click(button('New computer'))
+    await settle()
     const input = host.querySelector('input') as HTMLInputElement
     type(input, 'My Dev')
     click(button('Create and open'))
@@ -222,6 +223,7 @@ describe('CloudPanel', () => {
     )
     await settle()
     click(button('New computer'))
+    await settle()
     expect(host.querySelectorAll('form')).toHaveLength(1)
     const input = host.querySelector('input') as HTMLInputElement
     type(input, 'ada-dev')
@@ -244,5 +246,89 @@ describe('CloudPanel', () => {
     await settle()
     expect(made).toBe(2)
     expect(outerSubmit).not.toHaveBeenCalled()
+  })
+
+  it('offers the sizes iii Cloud lists, a blocked one disabled with its reason', async () => {
+    let sent: unknown = null
+    routes = {
+      'GET /cloud/session': () => ({
+        signed_in: true,
+        teams: [{ id: 't1', name: 'Ada', personal: true }],
+        team_id: 't1',
+      }),
+      'GET /cloud/teams/t1/computers': () => ({ computers: [] }),
+      'GET /cloud/teams/t1/computer-sizes': () => ({
+        default_size: 'medium',
+        sizes: [
+          { size: 'small', name: 'Small', memory_gib: 2, available: true },
+          { size: 'medium', name: 'Medium', memory_gib: 8, available: true },
+          {
+            size: 'large',
+            name: 'Large',
+            memory_gib: 16,
+            available: false,
+            unavailable: {
+              code: 'PLAN_LIMIT_REACHED',
+              message: 'Your plan has no large computers.',
+              fix: 'Upgrade the plan.',
+            },
+          },
+        ],
+      }),
+      'POST /cloud/teams/t1/computers': (init) => {
+        sent = JSON.parse(String(init?.body))
+        return {
+          id: 'c1',
+          name: 'ada-dev',
+          url: 'https://ada-dev.iii.cloud',
+          engine_url: 'wss://ada-dev.iii.cloud/_iii/ws',
+          state: 'creating',
+        }
+      },
+    }
+    render(<CloudPanel onDone={() => undefined} />)
+    await settle()
+    click(button('New computer'))
+    await settle()
+    const tabs = [...host.querySelectorAll('[role="tab"]')]
+    expect(tabs.map((t) => t.textContent)).toEqual([
+      'Small2 GiB',
+      'Medium8 GiB',
+      'Large16 GiB',
+    ])
+    expect(tabs[1]?.getAttribute('aria-selected')).toBe('true')
+    expect(
+      tabs[2]?.hasAttribute('disabled') ||
+        tabs[2]?.getAttribute('aria-disabled') === 'true' ||
+        tabs[2]?.hasAttribute('data-disabled'),
+    ).toBe(true)
+    expect(host.textContent).toContain(
+      'Large: Your plan has no large computers. Upgrade the plan.',
+    )
+    type(host.querySelector('input') as HTMLInputElement, 'ada-dev')
+    click(button('Create and open'))
+    await settle()
+    expect(sent).toEqual({ name: 'ada-dev', size: 'medium' })
+  })
+
+  it('falls back to the three known sizes when iii Cloud has no list yet', async () => {
+    routes = {
+      'GET /cloud/session': () => ({
+        signed_in: true,
+        teams: [{ id: 't1', name: 'Ada', personal: true }],
+        team_id: 't1',
+      }),
+      'GET /cloud/teams/t1/computers': () => ({ computers: [] }),
+      'GET /cloud/teams/t1/computer-sizes': () =>
+        json(404, { code: 'NOT_FOUND', message: 'No such API endpoint.' }),
+    }
+    render(<CloudPanel onDone={() => undefined} />)
+    await settle()
+    click(button('New computer'))
+    await settle()
+    expect(
+      [...host.querySelectorAll('[role="tab"]')].map((t) => t.textContent),
+    ).toEqual(['Small2 GiB', 'Medium4 GiB', 'Large6 GiB'])
+    expect(host.querySelector('[role="alert"]')).toBeNull()
   })
 })

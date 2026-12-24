@@ -4,6 +4,7 @@ import {
   ExternalLink,
   LogOut,
   Play,
+  Plus,
 } from '@iii-workers/icons'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
@@ -11,17 +12,19 @@ import { Input } from '@/components/shadcn/input'
 import { Tabs, TabsList, TabsTrigger } from '@/components/shadcn/tabs'
 import { DotMatrix } from '@/components/ui/DotMatrix'
 import { Select } from '@/components/ui/Select'
+import { Skeleton } from '@/components/ui/Skeleton'
 import {
   type CloudComputer,
   CloudError,
   type CloudSession,
   type CloudTeam,
   COMPUTER_NAME,
-  COMPUTER_SIZES,
   type ComputerSize,
+  type ComputerSizes,
   cloud,
   computerHost,
   computerSettling,
+  computerSizes,
   computerStateLabel,
 } from '@/lib/cloud'
 import { switchEngine } from '@/lib/engine-switch'
@@ -36,19 +39,6 @@ import {
 
 /** How often the panel reads the sign-in, and a computer that is settling. */
 const POLL_MS = 2_000
-
-/** Memory per size, as iii Cloud gives it. */
-const SIZE_MEMORY: Record<ComputerSize, string> = {
-  small: '2 GiB',
-  medium: '4 GiB',
-  large: '6 GiB',
-}
-
-const SIZE_OPTIONS = COMPUTER_SIZES.map((size) => ({
-  value: size,
-  label: size.charAt(0).toUpperCase() + size.slice(1),
-  memory: SIZE_MEMORY[size],
-}))
 
 /** The saved engine for `computer`, kept when it was added before. */
 export function engineForComputer(
@@ -296,6 +286,8 @@ function SignedIn({
   const [creating, setCreating] = useState(false)
   const [name, setName] = useState('')
   const [size, setSize] = useState<ComputerSize>('small')
+  // The sizes this team may create, from iii Cloud; null while read.
+  const [sizes, setSizes] = useState<ComputerSizes | null>(null)
   const [submitting, setSubmitting] = useState(false)
   // Late answers only count for the team still shown, while still shown.
   const shownTeam = useRef(teamId)
@@ -330,6 +322,28 @@ function SignedIn({
     setComputers(null)
     void list()
   }, [list])
+
+  // Read when the form opens, per team: what a plan allows can change.
+  useEffect(() => {
+    if (!creating || !teamId) return
+    const asked = teamId
+    setSizes(null)
+    computerSizes(asked).then(
+      (found) => {
+        if (!current(asked)) return
+        setSizes(found)
+        const open = found.sizes.filter((s) => s.available !== false)
+        const pick =
+          open.find((s) => s.size === found.default_size) ?? open[0] ?? null
+        if (pick) setSize(pick.size)
+      },
+      (e) => {
+        if (current(asked)) setError(errorText(e))
+      },
+    )
+  }, [creating, teamId, current])
+  const chosen = sizes?.sizes.find((s) => s.size === size)
+  const blocked = sizes?.sizes.filter((s) => s.available === false) ?? []
 
   const settling = computers?.some((c) => computerSettling(c.state))
   useEffect(() => {
@@ -415,6 +429,21 @@ function SignedIn({
           />
         </div>
       ) : null}
+      {/* The section's label, and its main action beside it. */}
+      <div className="flex min-h-control-md items-center justify-between gap-3">
+        <span
+          id={`${ids}-computers`}
+          className="text-body font-medium text-ink"
+        >
+          Computers
+        </span>
+        {computers !== null && !creating ? (
+          <Button type="button" size="sm" onClick={() => setCreating(true)}>
+            <Plus aria-hidden className="size-4" />
+            New computer
+          </Button>
+        ) : null}
+      </div>
       {computers === null && !error ? (
         <div className="flex items-center gap-2 text-sm text-ink-faint">
           <DotMatrix activity="thinking" />
@@ -425,7 +454,10 @@ function SignedIn({
         <p className="text-sm text-ink-faint">No computers yet.</p>
       ) : null}
       {computers && computers.length > 0 ? (
-        <ul aria-label="Computers" className="flex flex-col gap-1">
+        <ul
+          aria-labelledby={`${ids}-computers`}
+          className="-mt-2 flex flex-col gap-1"
+        >
           {computers.map((c) => {
             const canOpen = c.can?.open !== false
             const label =
@@ -450,7 +482,8 @@ function SignedIn({
                 <Button
                   type="button"
                   size="sm"
-                  variant={c.state === 'running' ? 'default' : 'secondary'}
+                  // Secondary: New computer above is the one primary action.
+                  variant="secondary"
                   disabled={!canOpen || c.state === 'stopping'}
                   onClick={() => open(c)}
                 >
@@ -505,32 +538,69 @@ function SignedIn({
             <span id={`${ids}-size`} className="text-body font-medium text-ink">
               Size
             </span>
-            {/* Same track as Address / iii Cloud above; each size says its
-                memory, so no footnote to decode. */}
-            <Tabs
-              value={size}
-              onValueChange={(next) => setSize(next as ComputerSize)}
-            >
-              <TabsList
-                variant="default"
+            {/* Same track as Address / iii Cloud above. The sizes, and which
+                this team may create, come from iii Cloud. */}
+            {sizes === null ? (
+              <Skeleton className="block h-control-md w-full" />
+            ) : sizes.sizes.length > 3 ? (
+              // More sizes than a track holds: a list, each with its CPU.
+              <Select
+                id={`${ids}-size-select`}
                 aria-labelledby={`${ids}-size`}
+                value={size}
+                sheetTitle="Size"
+                onChange={(next) => setSize(next)}
+                disabled={submitting}
+                options={sizes.sizes.map((option) => ({
+                  value: option.size,
+                  label: `${option.name} · ${option.memory_gib} GiB`,
+                  description:
+                    option.available === false
+                      ? option.unavailable?.message
+                      : option.cpu
+                        ? `${option.cpu} vCPU`
+                        : undefined,
+                  disabled: option.available === false,
+                }))}
                 className="w-full"
+              />
+            ) : (
+              <Tabs
+                value={size}
+                onValueChange={(next) => setSize(next as ComputerSize)}
               >
-                {SIZE_OPTIONS.map(({ value, label, memory }) => (
-                  <TabsTrigger key={value} value={value} disabled={submitting}>
-                    {label}
-                    <span className="font-normal text-muted-foreground">
-                      {memory}
-                    </span>
-                  </TabsTrigger>
-                ))}
-              </TabsList>
-            </Tabs>
+                <TabsList
+                  variant="default"
+                  aria-labelledby={`${ids}-size`}
+                  className="w-full"
+                >
+                  {sizes.sizes.map((option) => (
+                    <TabsTrigger
+                      key={option.size}
+                      value={option.size}
+                      disabled={submitting || option.available === false}
+                    >
+                      {option.name}
+                      <span className="font-normal text-muted-foreground">
+                        {option.memory_gib} GiB
+                      </span>
+                    </TabsTrigger>
+                  ))}
+                </TabsList>
+              </Tabs>
+            )}
+            {blocked.map((option) => (
+              <p key={option.size} className="text-xs text-ink-faint">
+                {option.name}:{' '}
+                {option.unavailable?.message ?? 'Not on this plan.'}
+                {option.unavailable?.fix ? ` ${option.unavailable.fix}` : ''}
+              </p>
+            ))}
           </div>
           <div className="flex gap-2">
             <Button
               type="button"
-              disabled={submitting}
+              disabled={submitting || !chosen || chosen.available === false}
               onClick={() => void create()}
             >
               {submitting ? 'Creating' : 'Create and open'}
@@ -545,15 +615,6 @@ function SignedIn({
             </Button>
           </div>
         </fieldset>
-      ) : computers !== null ? (
-        <Button
-          type="button"
-          variant="secondary"
-          className="self-start"
-          onClick={() => setCreating(true)}
-        >
-          New computer
-        </Button>
       ) : null}
       {error ? (
         <PanelAlert message={error} onRetry={() => void list()} />

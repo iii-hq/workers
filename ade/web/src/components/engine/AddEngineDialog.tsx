@@ -343,17 +343,9 @@ export function AddEngineDialog({
               </div>
             ) : null}
           </div>
-          <DialogFooter className="m-0 shrink-0">
-            <Button
-              type="button"
-              size="lg"
-              variant="secondary"
-              disabled={checking}
-              onClick={() => onOpenChange(false)}
-            >
-              {source === 'cloud' ? 'Close' : 'Cancel'}
-            </Button>
-            {source === 'address' ? (
+          {/* Closing is the X at the top: the footer only holds the action. */}
+          {source === 'address' ? (
+            <DialogFooter className="m-0 shrink-0">
               <Button type="submit" size="lg" disabled={checking}>
                 {checking
                   ? 'Connecting'
@@ -361,8 +353,8 @@ export function AddEngineDialog({
                     ? 'Try again'
                     : 'Add and switch'}
               </Button>
-            ) : null}
-          </DialogFooter>
+            </DialogFooter>
+          ) : null}
         </form>
       </FormDialogContent>
     </Dialog>

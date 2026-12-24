@@ -140,6 +140,19 @@ async fn fake_cloud() -> String {
             }),
         )
         .route(
+            "/api/v1/teams/team1/computer-sizes",
+            get(|headers: HeaderMap| async move {
+                if bearer(&headers).is_none() {
+                    return StatusCode::UNAUTHORIZED.into_response();
+                }
+                Json(json!({
+                    "default_size": "small",
+                    "sizes": [{ "size": "small", "name": "Small", "memory_gib": 2, "available": true }],
+                }))
+                .into_response()
+            }),
+        )
+        .route(
             "/api/v1/teams/team1/computers/c1",
             axum::routing::delete(|headers: HeaderMap| async move {
                 if bearer(&headers).as_deref() != Some(&format!("Bearer {TOKEN}")) {
@@ -236,6 +249,9 @@ async fn sign_in_list_computers_and_relay_the_engine_socket_with_the_session() {
     let (status, list) = page_get(&http, &ade, "/cloud/teams/team1/computers").await;
     assert_eq!(status, 200);
     assert_eq!(list["computers"][0]["id"], "c1");
+    let (status, sizes) = page_get(&http, &ade, "/cloud/teams/team1/computer-sizes").await;
+    assert_eq!(status, 200);
+    assert_eq!(sizes["sizes"][0]["memory_gib"], 2);
     let (status, _) = page_get(&http, &ade, "/cloud/teams/..%2Fme/computers").await;
     assert_eq!(status, 400);
 

@@ -62,8 +62,74 @@ export interface CloudComputer {
   can?: { open?: boolean; operate?: boolean; delete?: boolean }
 }
 
-export const COMPUTER_SIZES = ['small', 'medium', 'large'] as const
-export type ComputerSize = (typeof COMPUTER_SIZES)[number]
+/** A size name iii Cloud takes, such as `small`. */
+export type ComputerSize = string
+
+/** One size a team may create, as iii Cloud lists it. */
+export interface ComputerSizeOption {
+  size: ComputerSize
+  /** Its label, such as `Small`. */
+  name: string
+  memory_gib: number
+  /** vCPU always reserved for it. */
+  cpu_guaranteed?: number
+  /** vCPU it may burst to. */
+  cpu?: number
+  /** False when the team can't create it now; `unavailable` says why. */
+  available?: boolean
+  unavailable?: { code: string; message: string; fix?: string | null } | null
+}
+
+export interface ComputerSizes {
+  default_size: ComputerSize
+  sizes: ComputerSizeOption[]
+  disk?: { min_gib: number; max_gib: number; default_gib: number }
+}
+
+/**
+ * What a cloud without the sizes list creates: its three sizes, as its
+ * API reference states them (`ComputerSize`).
+ */
+export const FALLBACK_SIZES: ComputerSizes = {
+  default_size: 'small',
+  sizes: [
+    { size: 'small', name: 'Small', memory_gib: 2, available: true },
+    { size: 'medium', name: 'Medium', memory_gib: 4, available: true },
+    { size: 'large', name: 'Large', memory_gib: 6, available: true },
+  ],
+}
+
+/** A list worth showing: at least one size, each named and sized. */
+function validSizes(value: unknown): value is ComputerSizes {
+  const v = value as ComputerSizes | null
+  return (
+    !!v &&
+    Array.isArray(v.sizes) &&
+    v.sizes.length > 0 &&
+    v.sizes.every(
+      (s) =>
+        typeof s?.size === 'string' &&
+        typeof s.name === 'string' &&
+        typeof s.memory_gib === 'number',
+    )
+  )
+}
+
+/**
+ * The sizes `teamId` may create. A cloud (or ADE worker) without the list
+ * answers 404: then the fallback sizes, so creating still works.
+ */
+export async function computerSizes(teamId: string): Promise<ComputerSizes> {
+  try {
+    const found = await cloud.sizes(teamId)
+    return validSizes(found) ? found : FALLBACK_SIZES
+  } catch (error) {
+    if (error instanceof CloudError && error.status === 404) {
+      return FALLBACK_SIZES
+    }
+    throw error
+  }
+}
 
 /** A computer name the cloud takes: small-letter words joined by `-`. */
 export const COMPUTER_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/
@@ -148,6 +214,8 @@ export const cloud = {
         `cloud/teams/${team(teamId)}/computers`,
       )
     ).computers,
+  sizes: (teamId: string) =>
+    request<ComputerSizes>(`cloud/teams/${team(teamId)}/computer-sizes`),
   computer: (teamId: string, id: string) =>
     request<CloudComputer>(`cloud/teams/${team(teamId)}/computers/${team(id)}`),
   create: (teamId: string, name: string, size: ComputerSize) =>

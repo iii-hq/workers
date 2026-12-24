@@ -772,6 +772,26 @@ async fn create_handler(
     }
 }
 
+/// Where iii Cloud lists the sizes a team may create (`computers.sizes`).
+const SIZES_PATH: &str = "computer-sizes";
+
+/// The computer sizes this team may create, as iii Cloud lists them.
+async fn sizes_handler(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(team): Path<String>,
+) -> Response {
+    let cloud = guard!(state, headers);
+    ids!(team);
+    match cloud
+        .signed_call(Method::GET, &format!("teams/{team}/{SIZES_PATH}"), None)
+        .await
+    {
+        Ok(v) => Json(v).into_response(),
+        Err(f) => f.into_response(),
+    }
+}
+
 async fn computer_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1031,6 +1051,7 @@ pub fn routes() -> axum::Router<AppState> {
             "/cloud/teams/{team}/computers",
             get(computers_handler).post(create_handler),
         )
+        .route("/cloud/teams/{team}/computer-sizes", get(sizes_handler))
         .route(computer, get(computer_handler).delete(delete_handler))
         .route(&format!("{computer}/power/{{action}}"), post(power_handler))
         .route(&format!("{computer}/ws"), get(ws_handler))
