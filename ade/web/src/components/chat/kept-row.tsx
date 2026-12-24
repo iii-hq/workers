@@ -4,11 +4,14 @@ import { isValidElement, memo, type ReactNode, useState } from 'react'
 const MAX_DEPTH = 100
 
 /**
- * Data once found equal, the new object to the drawn one. After a reconnect
- * every message is an equal copy, and a kept row would compare all its outputs
- * again on each word. Message data is replaced, never changed in place.
+ * Data once found equal, each copy to the first one. After a reconnect every
+ * message is an equal copy, and a kept row would compare all its outputs again
+ * on each word. Message data is replaced, never changed in place.
  */
 const provenEqual = new WeakMap<object, object>()
+
+/** Never the copy before: each would then keep the one before it in memory. */
+const firstOf = (value: object) => provenEqual.get(value) ?? value
 
 /** What each `later` function calls, and with what. */
 const parts = new WeakMap<object, readonly unknown[]>()
@@ -57,12 +60,12 @@ export function knownEqual(a: unknown, b: unknown, depth = 0): boolean {
   }
   if (a instanceof Map && b instanceof Map) return equal([...a], [...b])
   if (a instanceof Set && b instanceof Set) return equal([...a], [...b])
-  if (provenEqual.get(b) === a) return true
+  if (firstOf(a) === firstOf(b)) return true
   const same =
     Array.isArray(a) && Array.isArray(b)
       ? a.length === b.length && a.every((item, i) => equal(item, b[i]))
       : isPlain(a) && isPlain(b) && sameFields(a, b, equal)
-  if (same) provenEqual.set(b, a)
+  if (same) provenEqual.set(b, firstOf(a))
   return same
 }
 
