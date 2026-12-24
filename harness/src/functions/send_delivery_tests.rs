@@ -4967,7 +4967,8 @@ mod after_a_stop {
         assert_eq!(stop::flag_cut_at_boot(&next).await.len(), 1);
     }
 
-    // Prevents: a note that was left over stopping a later turn.
+    // Prevents: a note that was left over stopping a later turn, or ending its jobs. As
+    // after a version that knows no notes ran in between.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_note_is_about_one_turn() {
         let stack = running().await;

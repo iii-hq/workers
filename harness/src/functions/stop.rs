@@ -246,7 +246,7 @@ async fn flag_cut(deps: &Deps, note: &Asked, timeout: u64) -> Result<(), Harness
     crate::state::put_turn(&deps.iii, &record, timeout).await
 }
 
-/// The rest of those stops: a turn that waits for an approval, or that another harness
+/// The rest of those stops: a turn that is parked, or that another harness
 /// runs, has no step to see the flag, and jobs and parents outlive the harness.
 pub async fn finish_cut(deps: &Deps, notes: Vec<Asked>) {
     let mut finished = Vec::new();
