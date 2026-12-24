@@ -660,6 +660,9 @@ jobs:
       - name: Taking one in, at every step
         env:
           SKIP_UI_BUILD: "1"
+          # The disk Windows starts from takes ten minutes for these.
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: |
           cargo test --locked --lib share::
           cargo test --locked --test 'share*'
