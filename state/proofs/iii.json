@@ -1,0 +1,29 @@
+{
+  "rust": [{ "file": "src/decide.rs", "module": "StateDecide" }],
+  "library": "Claims",
+  "theorems": [
+    "State.set_proven",
+    "State.update_proven",
+    "State.compare_and_set_proven",
+    "State.delete_proven",
+    "State.get_proven",
+    "State.list_proven",
+    "State.list_keys_proven",
+    "State.list_groups_proven",
+    "State.scopes_proven",
+    "State.scope_options_proven",
+    "State.barrier_proven",
+    "State.on_changed_proven",
+    "State.set_stands",
+    "State.update_stands",
+    "State.compare_and_set_stands",
+    "State.delete_stands",
+    "State.get_stands",
+    "State.list_stands",
+    "State.list_keys_stands",
+    "State.list_groups_stands",
+    "State.scopes_stands",
+    "State.scope_options_stands",
+    "State.barrier_stands"
+  ]
+}

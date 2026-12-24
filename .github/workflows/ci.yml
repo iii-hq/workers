@@ -40,6 +40,18 @@ jobs:
       # script and rule in iii-hq/registry and iii-hq/iii-cloud).
       - name: The iii mark
         run: python3 .github/scripts/iii_mark.py check
+      # A test above says when the inventory is stale. This one says which Function lost a
+      # grade, or which chain, and because of what.
+      - name: No Function with a lower fx grade than on the base branch
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          git fetch --quiet --depth 1 origin "$BASE"
+          if git show FETCH_HEAD:fx-inventory.json > /tmp/fx-inventory-before.json 2>/dev/null; then
+            python3 .github/scripts/fx_inventory.py --check --against /tmp/fx-inventory-before.json
+          fi
       - name: Validate GitHub Actions workflows
         run: |
           set -euo pipefail

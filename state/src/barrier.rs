@@ -21,6 +21,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
+use std::sync::Arc;
+
+use crate::decide::barrier::{self as decide, Arrivals, Expects, Said};
+use crate::decide::kept::{Next, Step};
 
 /// Where a barrier's accumulated arrivals live. One key per barrier id.
 pub const BARRIER_SCOPE: &str = "state_barrier";
@@ -60,14 +64,21 @@ impl Expect {
         }
         Ok(total)
     }
+}
 
-    /// Whether an arrival key belongs to this barrier. A count accepts any
-    /// key; a named set accepts only its members.
+/// `expect`, and how many that are.
+struct Expected<'a>(&'a Expect, usize);
+
+impl Expects<str> for Expected<'_> {
+    /// A count accepts any key; a named set accepts only its members.
     fn accepts(&self, key: &str) -> bool {
-        match self {
+        match self.0 {
             Expect::Count(_) => true,
             Expect::Keys(keys) => keys.iter().any(|k| k == key),
         }
+    }
+    fn total(&self) -> usize {
+        self.1
     }
 }
 
@@ -124,6 +135,21 @@ pub struct BarrierState {
     pub complete: bool,
 }
 
+impl Arrivals<str, Value> for BarrierState {
+    fn is_complete(&self) -> bool {
+        self.complete
+    }
+    fn set_complete(&mut self) {
+        self.complete = true;
+    }
+    fn add(&mut self, key: &str, carried: Value) -> bool {
+        self.arrived.insert(key.to_owned(), carried).is_none()
+    }
+    fn count(&self) -> usize {
+        self.arrived.len()
+    }
+}
+
 /// One arrival, applied to the barrier's state. PURE — the storage layer's job
 /// is only to run this against the current value and write the result back
 /// atomically. Returns the new state and the decision to answer with.
@@ -166,71 +192,82 @@ pub fn arrive(
         }
     };
 
-    // Answered already: every later arrival is a no-op, including a redelivery
-    // of the one that completed it.
-    if state.complete {
-        return Ok((
-            state,
-            Decision::Skip {
-                reason: format!("barrier `{}` already complete", cfg.id),
-            },
-        ));
-    }
-
-    if !cfg.expect.accepts(&key) {
-        return Ok((
-            state,
-            Decision::Skip {
-                reason: format!(
-                    "barrier `{}`: `{key}` is not one of the expected arrivals — check the \
-                     producer's key against `expect`",
-                    cfg.id
-                ),
-            },
-        ));
-    }
-
     let carried = match &cfg.carry {
         Some(p) => event.pointer(p).cloned().unwrap_or(Value::Null),
         None => event.clone(),
     };
-    // Idempotent: the same arrival twice counts once. At-least-once delivery
-    // makes this the normal case, not an edge case.
-    let first_time = state.arrived.insert(key.clone(), carried).is_none();
-
-    if state.arrived.len() >= total {
-        state.complete = true;
-        return Ok((
-            state.clone(),
-            Decision::Allow {
+    let id = &cfg.id;
+    let said = decide::arrive(
+        &mut state,
+        &Expected(&cfg.expect, total),
+        key.as_str(),
+        carried,
+    );
+    let n = state.count();
+    let reason = match said {
+        Said::All => {
+            let decision = Decision::Allow {
                 payload: Some(json!({ "results": state.arrived })),
-                reason: format!("barrier `{}` complete ({}/{total})", cfg.id, total),
-            },
-        ));
-    }
-
-    let n = state.arrived.len();
-    let reason = if first_time {
-        let waiting_on = match &cfg.expect {
-            Expect::Count(_) => format!("{} more", total - n),
-            Expect::Keys(keys) => format!(
-                "{:?}",
-                keys.iter()
-                    .filter(|key| !state.arrived.contains_key(*key))
-                    .collect::<Vec<_>>()
-            ),
-        };
-        format!(
-            "barrier `{}`: {n}/{total} arrived, waiting on {waiting_on}",
-            cfg.id
-        )
-    } else {
-        format!(
-            "barrier `{}`: `{key}` already counted, still {n}/{total}",
-            cfg.id
-        )
+                reason: format!("barrier `{id}` complete ({total}/{total})"),
+            };
+            return Ok((state, decision));
+        }
+        Said::Already => format!("barrier `{id}` already complete"),
+        Said::Unexpected => format!(
+            "barrier `{id}`: `{key}` is not one of the expected arrivals — check the \
+             producer's key against `expect`"
+        ),
+        Said::Waits => {
+            let waiting_on = match &cfg.expect {
+                Expect::Count(_) => format!("{} more", total - n),
+                Expect::Keys(keys) => format!(
+                    "{:?}",
+                    keys.iter()
+                        .filter(|key| !state.arrived.contains_key(*key))
+                        .collect::<Vec<_>>()
+                ),
+            };
+            format!("barrier `{id}`: {n}/{total} arrived, waiting on {waiting_on}")
+        }
+        Said::Again => format!("barrier `{id}`: `{key}` already counted, still {n}/{total}"),
     };
     Ok((state, Decision::Skip { reason }))
+}
+
+/// One arrival as a step of the store.
+///
+/// Atomicity is the whole point: a barrier is a read-modify-write on one key, and two children
+/// completing at once would otherwise each read "n-1 arrived" and both answer `allow`, spawning
+/// the downstream twice.
+pub struct Arrival<'a> {
+    pub cfg: &'a BarrierConfig,
+    pub event: &'a Value,
+}
+
+impl Step<Arc<Value>, Result<Decision, String>> for Arrival<'_> {
+    fn next(self, held: Option<&Arc<Value>>) -> (Next<Arc<Value>>, Result<Decision, String>) {
+        let held = held.map(Arc::as_ref);
+        let arrived = arrive(held, self.cfg, self.event).and_then(|(next, decision)| {
+            let encoded =
+                serde_json::to_value(&next).map_err(|e| format!("barrier state serialize: {e}"))?;
+            let unchanged = match held {
+                None | Some(Value::Null) => next.arrived.is_empty() && !next.complete,
+                Some(held) => held == &encoded,
+            };
+            Ok((
+                if unchanged {
+                    Next::Keep
+                } else {
+                    Next::Put(Arc::new(encoded))
+                },
+                decision,
+            ))
+        });
+        match arrived {
+            Ok((next, decision)) => (next, Ok(decision)),
+            Err(reason) => (Next::Keep, Err(reason)),
+        }
+    }
 }
 
 #[cfg(test)]

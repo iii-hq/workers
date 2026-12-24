@@ -10,19 +10,22 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use crate::entries::{EntriesPage, Fit, PageBudget, Selection};
-use crate::order::Ordered;
 use crate::structs::{StateEntriesResult, StateEntry, StateScope, StateValue};
 use async_trait::async_trait;
-use iii_helpers::stream::{StreamSetResult, StreamUpdateResult, UpdateOp};
+use iii_helpers::stream::UpdateOpError;
 use iii_sdk::fx::{Connect, Fx};
 use redis::{AsyncCommands, Client, RedisError, RedisResult, aio::ConnectionManager};
 use serde_json::Value;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 
+use crate::barrier::Arrival;
 use crate::config::StateConfig;
+use crate::decide::kept::Done;
+use crate::decide::{Edited, Held, Put, Swap, Take};
 use crate::fx::Redis;
 use crate::store::KvStore;
+use crate::update_ops::Ops;
 
 const DEFAULT_REDIS_URL: &str = "redis://localhost:6379";
 const REDIS_CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -33,6 +36,18 @@ pub(crate) fn cas_matches(expected: Option<&Value>, current: Option<&Value>) -> 
         (None | Some(Value::Null), None | Some(Value::Null)) => true,
         (Some(want), Some(got)) => want == got,
         _ => false,
+    }
+}
+
+impl Held for Arc<Value> {
+    fn is_null(&self) -> bool {
+        Value::is_null(self)
+    }
+    fn same(&self, other: &Self) -> bool {
+        **self == **other
+    }
+    fn null() -> Self {
+        Self::default()
     }
 }
 
@@ -47,6 +62,20 @@ pub enum CompareAndSetOutcome {
     },
 }
 
+/// The new value, and the operations that could not be done.
+pub type Updated = (Arc<Value>, Vec<UpdateOpError>);
+
+/// What a store of its own says of a step that it did.
+fn written<A>(old: Option<Arc<Value>>, seen: A, order: Option<u64>) -> Done<Arc<Value>, A> {
+    Done {
+        old,
+        seen,
+        stepped: true,
+        changed: true,
+        order,
+    }
+}
+
 /// Every write gives its change a place among the store's (see
 /// [`crate::order`]), taken where the change is made.
 #[async_trait]
@@ -55,17 +84,18 @@ pub trait StateAdapter: Send + Sync + 'static {
         &self,
         scope: &str,
         key: &str,
-        value: Value,
-    ) -> anyhow::Result<Ordered<StreamSetResult>>;
-    async fn get(&self, scope: &str, key: &str) -> anyhow::Result<Option<StateValue>>;
+        value: Arc<Value>,
+    ) -> anyhow::Result<Done<Arc<Value>, ()>>;
+    async fn get(&self, scope: &str, key: &str) -> anyhow::Result<Option<Arc<Value>>>;
     /// Remove a key; what it held when it went, `None` when it was not there.
-    async fn delete(&self, scope: &str, key: &str) -> anyhow::Result<Ordered<Option<StateValue>>>;
+    async fn delete(&self, scope: &str, key: &str) -> anyhow::Result<Done<Arc<Value>, ()>>;
+    /// Also the new value, and the operations that could not be done.
     async fn update(
         &self,
         scope: &str,
         key: &str,
-        ops: Vec<UpdateOp>,
-    ) -> anyhow::Result<Ordered<StreamUpdateResult>>;
+        ops: Ops,
+    ) -> anyhow::Result<Done<Arc<Value>, Updated>>;
     /// Swap `scope/key` from `expected` to `value` atomically. `expected:
     /// None` means "expect absent", and `value: None` removes the key. Returns
     /// the observed old value when the swap happened, or the current value when
@@ -88,6 +118,32 @@ pub trait StateAdapter: Send + Sync + 'static {
         key: &str,
         value: Value,
     ) -> anyhow::Result<CompareAndSetOutcome>;
+    /// `swap`, in one step of the store. The default is for a store that decides on its own side,
+    /// with the same two operations.
+    async fn swap(
+        &self,
+        scope: &str,
+        key: &str,
+        swap: &Swap<Arc<Value>>,
+    ) -> anyhow::Result<Done<Arc<Value>, Option<Arc<Value>>>> {
+        let value = Value::clone(&swap.value);
+        let outcome = if swap.create {
+            self.create(scope, key, value).await?
+        } else {
+            self.compare_and_set(scope, key, swap.expected.as_deref(), Some(value))
+                .await?
+        };
+        Ok(match outcome {
+            CompareAndSetOutcome::Swapped { old_value, order } => {
+                written(old_value.map(Arc::new), None, order)
+            }
+            CompareAndSetOutcome::NotSwapped { current } => Done {
+                stepped: false,
+                changed: false,
+                ..written(None, Some(Arc::new(current)), None)
+            },
+        })
+    }
     /// Remove the keys of `scope` that hold `null`, and say how many they were.
     async fn remove_nulls(&self, scope: &str) -> anyhow::Result<usize>;
 
@@ -104,7 +160,7 @@ pub trait StateAdapter: Send + Sync + 'static {
         cfg: &crate::barrier::BarrierConfig,
         event: &Value,
     ) -> anyhow::Result<crate::barrier::Decision>;
-    async fn list(&self, scope: &str) -> anyhow::Result<Vec<StateValue>>;
+    async fn list(&self, scope: &str) -> anyhow::Result<Vec<Arc<Value>>>;
     async fn list_keys(&self, scope: &str) -> anyhow::Result<Vec<String>>;
     async fn list_groups(&self) -> anyhow::Result<Vec<String>>;
     /// One page of `scope`, in byte order of the keys (see [`crate::entries`]).
@@ -150,36 +206,23 @@ impl StateAdapter for KvStoreAdapter {
         &self,
         scope: &str,
         key: &str,
-        value: Value,
-    ) -> anyhow::Result<Ordered<StreamSetResult>> {
-        Ok(self
-            .storage
-            .set(scope.to_string(), key.to_string(), value)
-            .await)
+        value: Arc<Value>,
+    ) -> anyhow::Result<Done<Arc<Value>, ()>> {
+        Ok(self.storage.step(scope, key, Put { value }).await)
     }
-    async fn get(&self, scope: &str, key: &str) -> anyhow::Result<Option<StateValue>> {
-        Ok(self.storage.get(scope.to_string(), key.to_string()).await)
+    async fn get(&self, scope: &str, key: &str) -> anyhow::Result<Option<Arc<Value>>> {
+        Ok(self.storage.get(scope, key).await)
     }
-    async fn delete(&self, scope: &str, key: &str) -> anyhow::Result<Ordered<Option<StateValue>>> {
-        let removed = self
-            .storage
-            .remove_shared(scope.to_string(), key.to_string())
-            .await;
-        Ok(Ordered {
-            result: removed.result.map(StateValue),
-            order: removed.order,
-        })
+    async fn delete(&self, scope: &str, key: &str) -> anyhow::Result<Done<Arc<Value>, ()>> {
+        Ok(self.storage.step(scope, key, Take).await)
     }
     async fn update(
         &self,
         scope: &str,
         key: &str,
-        ops: Vec<UpdateOp>,
-    ) -> anyhow::Result<Ordered<StreamUpdateResult>> {
-        Ok(self
-            .storage
-            .update(scope.to_string(), key.to_string(), ops)
-            .await)
+        ops: Ops,
+    ) -> anyhow::Result<Done<Arc<Value>, Updated>> {
+        Ok(self.storage.step(scope, key, Edited { edit: ops }).await)
     }
     async fn compare_and_set(
         &self,
@@ -190,7 +233,7 @@ impl StateAdapter for KvStoreAdapter {
     ) -> anyhow::Result<CompareAndSetOutcome> {
         Ok(self
             .storage
-            .compare_and_set(scope.to_string(), key.to_string(), expected, value)
+            .compare_and_set(scope, key, expected, value)
             .await)
     }
     async fn create(
@@ -199,10 +242,30 @@ impl StateAdapter for KvStoreAdapter {
         key: &str,
         value: Value,
     ) -> anyhow::Result<CompareAndSetOutcome> {
-        Ok(self
-            .storage
-            .create(scope.to_string(), key.to_string(), value)
-            .await)
+        let swap = Swap {
+            expected: None,
+            value: Arc::new(value),
+            create: true,
+        };
+        let done = self.storage.step(scope, key, &swap).await;
+        Ok(if done.stepped {
+            CompareAndSetOutcome::Swapped {
+                old_value: None,
+                order: done.order,
+            }
+        } else {
+            CompareAndSetOutcome::NotSwapped {
+                current: done.seen.map_or(Value::Null, Arc::unwrap_or_clone),
+            }
+        })
+    }
+    async fn swap(
+        &self,
+        scope: &str,
+        key: &str,
+        swap: &Swap<Arc<Value>>,
+    ) -> anyhow::Result<Done<Arc<Value>, Option<Arc<Value>>>> {
+        Ok(self.storage.step(scope, key, swap).await)
     }
     async fn remove_nulls(&self, scope: &str) -> anyhow::Result<usize> {
         Ok(self.storage.remove_nulls(scope).await)
@@ -216,15 +279,16 @@ impl StateAdapter for KvStoreAdapter {
         event: &Value,
     ) -> anyhow::Result<crate::barrier::Decision> {
         self.storage
-            .barrier_arrive(scope.to_string(), key.to_string(), cfg, event)
+            .step(scope, key, Arrival { cfg, event })
             .await
+            .seen
             .map_err(|e| anyhow::anyhow!(e))
     }
-    async fn list(&self, scope: &str) -> anyhow::Result<Vec<StateValue>> {
-        Ok(self.storage.list(scope.to_string()).await)
+    async fn list(&self, scope: &str) -> anyhow::Result<Vec<Arc<Value>>> {
+        Ok(self.storage.list(scope).await)
     }
     async fn list_keys(&self, scope: &str) -> anyhow::Result<Vec<String>> {
-        Ok(self.storage.list_keys(scope.to_string()).await)
+        Ok(self.storage.list_keys(scope).await)
     }
     async fn list_groups(&self) -> anyhow::Result<Vec<String>> {
         Ok(self.storage.list_groups().await)
@@ -288,7 +352,8 @@ const JSON_UPDATE_SCRIPT: &str = r#"
 
     local ops = json_decode(ops_json)
     local current = json_decode(json_encode(old_value))
-    local using_missing_default = old_value_str == nil
+    -- A field that is not there is `false` in Lua, and not `nil`.
+    local using_missing_default = not old_value_str
     local errors = {}
 
     -- get_path for legacy non-merge ops: collapses anything to a single
@@ -546,7 +611,7 @@ const JSON_UPDATE_SCRIPT: &str = r#"
               if (path == '' or path == nil) and op.value ~= nil then
                 current = op.value
                 using_missing_default = false
-              elseif type(current) == 'table' and current ~= cjson.null then
+              elseif is_object_shape(current) then
                 if op.value == nil then
                     current[path] = cjson.null
                 else
@@ -564,14 +629,14 @@ const JSON_UPDATE_SCRIPT: &str = r#"
                validate_merge_value(zero_index, op.value) then
                 if #segments == 0 then
                     -- Root merge — preserve existing semantics.
-                    if type(current) == 'table' and current ~= cjson.null then
+                    if is_object_shape(current) then
                         for k, v in pairs(op.value) do
                             current[k] = v
                         end
                         using_missing_default = false
                     end
                 else
-                    if type(current) ~= 'table' or current == cjson.null then
+                    if not is_object_shape(current) then
                         current = {}
                     end
                     local target = walk_or_create(current, segments)
@@ -597,7 +662,7 @@ const JSON_UPDATE_SCRIPT: &str = r#"
                     push_error(zero_index, 'increment.not_number',
                         "Expected number at path '" .. path_label(path) .. "', got " .. json_type_name(current) .. ".")
                 end
-              elseif type(current) == 'table' and current ~= cjson.null then
+              elseif is_object_shape(current) then
                 local val = current[path]
                 if val == nil then
                     current[path] = op.by
@@ -628,7 +693,7 @@ const JSON_UPDATE_SCRIPT: &str = r#"
                     push_error(zero_index, 'decrement.not_number',
                         "Expected number at path '" .. path_label(path) .. "', got " .. json_type_name(current) .. ".")
                 end
-              elseif type(current) == 'table' and current ~= cjson.null then
+              elseif is_object_shape(current) then
                 local val = current[path]
                 if val == nil then
                     current[path] = -op.by
@@ -714,7 +779,7 @@ const JSON_UPDATE_SCRIPT: &str = r#"
               if path == '' or path == nil then
                 current = cjson.null
                 using_missing_default = false
-              elseif type(current) == 'table' and current ~= cjson.null then
+              elseif is_object_shape(current) then
                 current[path] = nil
                 using_missing_default = false
               else
@@ -1055,8 +1120,8 @@ fn page_of(
 }
 
 /// What a script read of a key before it wrote over it.
-fn old_value(encoded: Option<String>) -> Option<Value> {
-    encoded.map(|s| serde_json::from_str(&s).unwrap_or(Value::Null))
+fn old_value(encoded: Option<String>) -> Option<Arc<Value>> {
+    encoded.map(|s| Arc::new(serde_json::from_str(&s).unwrap_or(Value::Null)))
 }
 
 #[async_trait]
@@ -1159,7 +1224,9 @@ impl StateAdapter for RedisAdapter {
             .await
             .map_err(|e| anyhow::anyhow!("Failed to create value in Redis: {}", e))?;
         Ok(match old_value(there) {
-            Some(current) => CompareAndSetOutcome::NotSwapped { current },
+            Some(current) => CompareAndSetOutcome::NotSwapped {
+                current: Arc::unwrap_or_clone(current),
+            },
             None => CompareAndSetOutcome::Swapped {
                 old_value: None,
                 order: place(&clock),
@@ -1211,8 +1278,8 @@ impl StateAdapter for RedisAdapter {
         &self,
         scope: &str,
         key: &str,
-        value: Value,
-    ) -> anyhow::Result<Ordered<StreamSetResult>> {
+        value: Arc<Value>,
+    ) -> anyhow::Result<Done<Arc<Value>, ()>> {
         let scope_key: String = format!("state:{}", scope);
         let mut conn = self.publisher.lock().await;
         let serialized = serde_json::to_string(&value)
@@ -1227,16 +1294,10 @@ impl StateAdapter for RedisAdapter {
             .await
             .map_err(|e| anyhow::anyhow!("Failed to atomically set value in Redis: {}", e))?;
 
-        Ok(Ordered {
-            result: StreamSetResult {
-                old_value: old_value(old),
-                new_value: value,
-            },
-            order: place(&clock),
-        })
+        Ok(written(old_value(old), (), place(&clock)))
     }
 
-    async fn get(&self, scope: &str, key: &str) -> anyhow::Result<Option<StateValue>> {
+    async fn get(&self, scope: &str, key: &str) -> anyhow::Result<Option<Arc<Value>>> {
         let scope_key = format!("state:{}", scope);
         let mut conn = self.publisher.lock().await;
 
@@ -1246,7 +1307,7 @@ impl StateAdapter for RedisAdapter {
         ) {
             Ok(Some(s)) => serde_json::from_str::<Value>(&s)
                 .map_err(|e| anyhow::anyhow!("Failed to deserialize value from Redis: {}", e))
-                .map(|value| Some(StateValue::from(value))),
+                .map(|value| Some(Arc::new(value))),
             Ok(None) => Ok(None),
             Err(e) => Err(anyhow::anyhow!("Failed to get value from Redis: {}", e)),
         }
@@ -1256,13 +1317,13 @@ impl StateAdapter for RedisAdapter {
         &self,
         scope: &str,
         key: &str,
-        ops: Vec<UpdateOp>,
-    ) -> anyhow::Result<Ordered<StreamUpdateResult>> {
+        ops: Ops,
+    ) -> anyhow::Result<Done<Arc<Value>, Updated>> {
         let mut conn = self.publisher.lock().await;
         let scope_key = format!("state:{}", scope);
 
         // Serialize operations to JSON
-        let ops_json = serde_json::to_string(&ops)
+        let ops_json = serde_json::to_string(&ops.0)
             .map_err(|e| anyhow::anyhow!("Failed to serialize update operations: {}", e))?;
 
         // A single Lua script atomically gets, applies operations, and sets.
@@ -1285,15 +1346,17 @@ impl StateAdapter for RedisAdapter {
                 }
 
                 if values.len() == 5 {
-                    let old_value = if values[1].is_empty() {
+                    let old = if values[1].is_empty() {
                         None
                     } else {
-                        serde_json::from_str(&values[1]).map_err(|e| {
+                        // A stored `null` was there.
+                        let old = serde_json::from_str::<Value>(&values[1]).map_err(|e| {
                             anyhow::anyhow!("Failed to deserialize old value: {}", e)
-                        })?
+                        })?;
+                        Some(Arc::new(old))
                     };
 
-                    let new_value = serde_json::from_str(&values[2])
+                    let new = serde_json::from_str::<Value>(&values[2])
                         .map_err(|e| anyhow::anyhow!("Failed to deserialize new value: {}", e))?;
 
                     let errors = if !values[3].is_empty() {
@@ -1304,14 +1367,7 @@ impl StateAdapter for RedisAdapter {
                         Vec::new()
                     };
 
-                    Ok(Ordered {
-                        result: StreamUpdateResult {
-                            old_value,
-                            new_value,
-                            errors,
-                        },
-                        order: place(&values[4]),
-                    })
+                    Ok(written(old, (Arc::new(new), errors), place(&values[4])))
                 } else {
                     Err(anyhow::anyhow!(
                         "Unexpected return value from update script: expected 5 values, got {}",
@@ -1326,7 +1382,7 @@ impl StateAdapter for RedisAdapter {
         }
     }
 
-    async fn delete(&self, scope: &str, key: &str) -> anyhow::Result<Ordered<Option<StateValue>>> {
+    async fn delete(&self, scope: &str, key: &str) -> anyhow::Result<Done<Arc<Value>, ()>> {
         let scope_key = format!("state:{}", scope);
         let mut conn = self.publisher.lock().await;
 
@@ -1337,13 +1393,10 @@ impl StateAdapter for RedisAdapter {
             .invoke_async(&mut *conn)
             .await
             .map_err(|e| anyhow::anyhow!("Failed to delete value from Redis: {}", e))?;
-        Ok(Ordered {
-            result: old_value(old).map(StateValue::from),
-            order: place(&clock),
-        })
+        Ok(written(old_value(old), (), place(&clock)))
     }
 
-    async fn list(&self, scope: &str) -> anyhow::Result<Vec<StateValue>> {
+    async fn list(&self, scope: &str) -> anyhow::Result<Vec<Arc<Value>>> {
         let scope_key = format!("state:{}", scope);
         let mut conn = self.publisher.lock().await;
 
@@ -1355,10 +1408,9 @@ impl StateAdapter for RedisAdapter {
 
         let mut result = Vec::new();
         for v in values.into_values() {
-            result.push(StateValue::from(
-                serde_json::from_str::<Value>(&v)
-                    .map_err(|e| anyhow::anyhow!("Failed to deserialize value: {}", e))?,
-            ));
+            result.push(Arc::new(serde_json::from_str::<Value>(&v).map_err(
+                |e| anyhow::anyhow!("Failed to deserialize value: {}", e),
+            )?));
         }
         Ok(result)
     }
@@ -1374,7 +1426,13 @@ impl StateAdapter for RedisAdapter {
     async fn list_groups(&self) -> anyhow::Result<Vec<String>> {
         let mut conn = self.publisher.lock().await;
         // A retry restarts the scan from cursor 0.
-        Ok(retry_once!(dropped, scan_scopes(&mut conn).await)?)
+        let scopes = retry_once!(dropped, scan_scopes(&mut conn).await)?;
+        // `SCAN` may give a name twice.
+        Ok(scopes
+            .into_iter()
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect())
     }
 
     /// The keys, then the size of each value on the page, then only the values
@@ -1595,7 +1653,7 @@ mod tests {
         // Pin in_memory: the default store_method is file_based and would
         // write under ./data/state in the test cwd.
         let a = KvStoreAdapter::new(Some(serde_json::json!({"store_method": "in_memory"})));
-        a.set("s", "k", serde_json::json!({"count": 0}))
+        a.set("s", "k", serde_json::json!({"count": 0}).into())
             .await
             .unwrap();
         assert_eq!(
@@ -1606,11 +1664,11 @@ mod tests {
             .update(
                 "s",
                 "k",
-                vec![iii_helpers::stream::UpdateOp::increment("count", 2)],
+                Ops(vec![iii_helpers::stream::UpdateOp::increment("count", 2)]),
             )
             .await
             .unwrap();
-        assert_eq!(updated.new_value["count"], 2);
+        assert_eq!(updated.seen.0["count"], 2);
         assert_eq!(a.list("s").await.unwrap().len(), 1);
         assert_eq!(a.list_groups().await.unwrap(), vec!["s".to_string()]);
         a.delete("s", "k").await.unwrap();
@@ -1629,8 +1687,8 @@ mod tests {
         let store = KvStore::new(Some(config.clone()));
         let outcome = store
             .compare_and_set(
-                "claims".into(),
-                "slot".into(),
+                "claims",
+                "slot",
                 None,
                 Some(serde_json::json!({"owner": "a"})),
             )
@@ -1643,13 +1701,16 @@ mod tests {
             carry: None,
         };
         store
-            .barrier_arrive(
-                "state_barrier".into(),
-                "join".into(),
-                &cfg,
-                &serde_json::json!({"key": "a"}),
+            .step(
+                "state_barrier",
+                "join",
+                Arrival {
+                    cfg: &cfg,
+                    event: &serde_json::json!({"key": "a"}),
+                },
             )
             .await
+            .seen
             .unwrap();
 
         // Both writes mark their scope dirty. Counting files would not tell
@@ -1659,14 +1720,11 @@ mod tests {
 
         let reloaded = KvStore::new(Some(config));
         assert_eq!(
-            reloaded
-                .get("claims".into(), "slot".into())
-                .await
-                .as_deref(),
+            reloaded.get("claims", "slot").await.as_deref(),
             Some(&serde_json::json!({"owner": "a"}))
         );
         let barrier = reloaded
-            .get("state_barrier".into(), "join".into())
+            .get("state_barrier", "join")
             .await
             .expect("barrier state must survive the reload");
         assert_eq!(barrier["arrived"].as_object().unwrap().len(), 1);
@@ -1699,7 +1757,9 @@ mod tests {
         });
 
         let a = KvStoreAdapter::new(Some(config.clone()));
-        a.set("s", "k", serde_json::json!({"v": 1})).await.unwrap();
+        a.set("s", "k", serde_json::json!({"v": 1}).into())
+            .await
+            .unwrap();
         a.flush().await.unwrap();
 
         let reloaded = KvStoreAdapter::new(Some(config));

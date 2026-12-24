@@ -10,6 +10,7 @@ use std::sync::Arc;
 use iii_helpers::stream::UpdateOp;
 use iii_state::adapters::{CompareAndSetOutcome, KvStoreAdapter, StateAdapter};
 use iii_state::entries::{EntriesPage, MAX_PAGE_BYTES, MAX_VALUE_BYTES};
+use iii_state::update_ops::Ops;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -53,7 +54,7 @@ async fn pages_hold_every_lasting_key_once_while_others_come_and_go() {
         // Written out of order: the order is the keys', not the writes'.
         for n in (0..50).rev() {
             adapter
-                .set(&scope, &format!("k{n:02}"), json!({ "n": n }))
+                .set(&scope, &format!("k{n:02}"), json!({ "n": n }).into())
                 .await
                 .unwrap();
         }
@@ -73,14 +74,17 @@ async fn pages_hold_every_lasting_key_once_while_others_come_and_go() {
             // Between two pages: a key before the cursor, one after it, an
             // overwrite, and the very key the cursor names is deleted.
             adapter
-                .set(&scope, &format!("a{turn}"), json!("behind"))
+                .set(&scope, &format!("a{turn}"), json!("behind").into())
                 .await
                 .unwrap();
             adapter
-                .set(&scope, &format!("z{turn}"), json!("ahead"))
+                .set(&scope, &format!("z{turn}"), json!("ahead").into())
                 .await
                 .unwrap();
-            adapter.set(&scope, "k00", json!("again")).await.unwrap();
+            adapter
+                .set(&scope, "k00", json!("again").into())
+                .await
+                .unwrap();
             adapter.delete(&scope, &next).await.unwrap();
             cursor = Some(next);
             turn += 1;
@@ -116,7 +120,7 @@ async fn reverse_pages_hold_every_key_once_the_greatest_first() {
         let scope = unique("reverse");
         for n in 0..23 {
             adapter
-                .set(&scope, &format!("k{n:02}"), json!(n))
+                .set(&scope, &format!("k{n:02}"), json!(n).into())
                 .await
                 .unwrap();
         }
@@ -154,7 +158,7 @@ async fn a_prefix_selects_keys_and_total_counts_them() {
     for (name, adapter) in adapters().await {
         let scope = unique("prefix");
         for key in ["order/2", "order/1", "order/3", "orders", "user/1", "*"] {
-            adapter.set(&scope, key, json!(key)).await.unwrap();
+            adapter.set(&scope, key, json!(key).into()).await.unwrap();
         }
         let read = |prefix: &str, after: Option<&str>, limit| EntriesPage {
             after: after.map(str::to_owned),
@@ -198,9 +202,12 @@ async fn named_keys_are_read_without_the_others() {
     for (name, adapter) in adapters().await {
         let scope = unique("named");
         for key in ["a", "b", "c", ""] {
-            adapter.set(&scope, key, json!(key)).await.unwrap();
+            adapter.set(&scope, key, json!(key).into()).await.unwrap();
         }
-        adapter.set(&scope, "null", Value::Null).await.unwrap();
+        adapter
+            .set(&scope, "null", Value::Null.into())
+            .await
+            .unwrap();
         let named = |keys: &[&str], after: Option<&str>| EntriesPage {
             after: after.map(str::to_owned),
             prefix: None,
@@ -235,7 +242,7 @@ async fn named_keys_are_read_without_the_others() {
         // Cut by bytes like any page, and the rest is asked for the same way.
         for key in ["big1", "big2"] {
             let value = json!("x".repeat(MAX_PAGE_BYTES - 1000));
-            adapter.set(&scope, key, value).await.unwrap();
+            adapter.set(&scope, key, value.into()).await.unwrap();
         }
         let wanted = ["a", "big1", "big2", "c"];
         let (found, next, _) = read(named(&wanted, None)).await;
@@ -261,13 +268,13 @@ async fn changes_have_their_place_on_every_adapter() {
             last = order;
         };
         for n in 0..200 {
-            let set = adapter.set(&scope, "k", json!(n)).await.unwrap();
+            let set = adapter.set(&scope, "k", json!(n).into()).await.unwrap();
             later(set.order, "set");
             let page = adapter.entries(&scope, &page(None, 1)).await.unwrap();
             assert!(page.order >= set.order, "{name}: {page:?} {set:?}");
             let add = vec![UpdateOp::increment("", 1)];
-            let updated = adapter.update(&scope, "k", add).await.unwrap();
-            assert_eq!(updated.new_value, json!(n + 1), "{name}");
+            let updated = adapter.update(&scope, "k", Ops(add)).await.unwrap();
+            assert_eq!(*updated.seen.0, json!(n + 1), "{name}");
             assert!(updated.order > page.order, "{name}: {updated:?} {page:?}");
             later(updated.order, "update");
             let swapped = adapter
@@ -279,9 +286,9 @@ async fn changes_have_their_place_on_every_adapter() {
             };
             later(order, "compare-and-set");
             let gone = adapter.delete(&scope, "k").await.unwrap();
-            assert_eq!(gone.as_deref(), Some(&json!("swapped")), "{name}");
+            assert_eq!(gone.old.as_deref(), Some(&json!("swapped")), "{name}");
             later(gone.order, "delete");
-            assert_eq!(adapter.delete(&scope, "k").await.unwrap().result, None);
+            assert_eq!(adapter.delete(&scope, "k").await.unwrap().old, None);
         }
     }
 }
@@ -295,7 +302,7 @@ async fn the_nulls_of_a_wide_scope_go_and_nothing_else() {
             let value = [json!(null), json!(true), json!("no"), json!({ "n": null })];
             let value = value[n % 4].clone();
             adapter
-                .set(&scope, &format!("k{n:04}"), value)
+                .set(&scope, &format!("k{n:04}"), value.into())
                 .await
                 .unwrap();
         }
@@ -311,17 +318,23 @@ async fn a_page_is_cut_by_bytes_and_never_inside_a_value() {
     for (name, adapter) in adapters().await {
         let scope = unique("bytes");
         let text = |bytes: usize| json!("x".repeat(bytes));
-        adapter.set(&scope, "a", text(700_000)).await.unwrap();
-        adapter.set(&scope, "b", text(700_000)).await.unwrap();
         adapter
-            .set(&scope, "c", text(MAX_PAGE_BYTES * 2))
+            .set(&scope, "a", text(700_000).into())
             .await
             .unwrap();
         adapter
-            .set(&scope, "d", text(MAX_VALUE_BYTES + 1))
+            .set(&scope, "b", text(700_000).into())
             .await
             .unwrap();
-        adapter.set(&scope, "e", Value::Null).await.unwrap();
+        adapter
+            .set(&scope, "c", text(MAX_PAGE_BYTES * 2).into())
+            .await
+            .unwrap();
+        adapter
+            .set(&scope, "d", text(MAX_VALUE_BYTES + 1).into())
+            .await
+            .unwrap();
+        adapter.set(&scope, "e", Value::Null.into()).await.unwrap();
 
         let mut pages = Vec::new();
         let mut cursor = None;
@@ -370,10 +383,10 @@ async fn a_page_is_cut_by_bytes_and_never_inside_a_value() {
 async fn scopes_count_their_keys_and_empty_ones_are_gone() {
     for (name, adapter) in adapters().await {
         let (two, gone) = (unique("two"), unique("gone"));
-        adapter.set(&two, "a", json!(1)).await.unwrap();
-        adapter.set(&two, "b", json!(null)).await.unwrap();
-        adapter.set(&two, "b", json!(2)).await.unwrap();
-        adapter.set(&gone, "a", json!(1)).await.unwrap();
+        adapter.set(&two, "a", json!(1).into()).await.unwrap();
+        adapter.set(&two, "b", json!(null).into()).await.unwrap();
+        adapter.set(&two, "b", json!(2).into()).await.unwrap();
+        adapter.set(&gone, "a", json!(1).into()).await.unwrap();
         adapter.delete(&gone, "a").await.unwrap();
 
         let scopes = adapter.scopes().await.unwrap();
@@ -406,7 +419,7 @@ async fn a_foreign_redis_key_does_not_hide_the_scopes() {
         .query_async::<()>(&mut conn)
         .await
         .unwrap();
-    adapter.set(&scope, "k", json!(1)).await.unwrap();
+    adapter.set(&scope, "k", json!(1).into()).await.unwrap();
 
     let scopes = adapter.scopes().await;
     redis::cmd("DEL")

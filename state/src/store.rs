@@ -1,8 +1,7 @@
 //! The key-value store abstraction and its scope/persistence semantics.
 
 use std::{
-    collections::HashMap,
-    ffi::OsStr,
+    collections::{HashMap, HashSet},
     io::ErrorKind,
     path::{Path, PathBuf},
     sync::{
@@ -13,18 +12,31 @@ use std::{
 
 use indexmap::IndexMap;
 
+use crate::adapters::CompareAndSetOutcome;
+use crate::decide::files::{self, Bytes, Disk, File, Files, Synced, Text};
+use crate::decide::kept::{self, Done, Entries, Next, Scopes, Step, Values};
+#[cfg(test)]
+use crate::decide::{Edited, Put, Swap, Take};
 use crate::disk_format;
 use crate::entries::{EntriesPage, Fit, PageBudget, Selection};
 use crate::fx::Entry;
-use crate::order::{Order, Ordered, clock};
+use crate::order::{Order, clock};
 use crate::structs::{StateEntriesResult, StateEntry, StateScope, StateValue};
 use anyhow::Context as _;
-use iii_helpers::stream::{StreamDeleteResult, StreamSetResult, StreamUpdateResult, UpdateOp};
+#[cfg(test)]
+use iii_helpers::stream::{StreamDeleteResult, StreamSetResult, StreamUpdateResult};
 use iii_sdk::fx::{Delete, Fx, Read, Write};
 use serde_json::Value;
 use tokio::sync::RwLock;
 
-const KEY_FILE_EXTENSION: &str = "bin";
+/// Of a file with the name of its scope.
+const NAMED_FILE: &str = ".bin";
+/// Of a file with a number, which holds the name of its scope too. Workers before this skip it.
+const NUMBERED_FILE: &str = ".scope";
+/// Of a file that is not in its place yet.
+const TEMP_FILE: &str = ".tmp";
+/// The longest name that file systems take, in bytes.
+const MAX_FILE_NAME: usize = 255;
 /// Next to the scope files: the last place given to a change or a read (see
 /// [`crate::order`]), written with them.
 const ORDER_FILE: &str = "last-order";
@@ -159,88 +171,209 @@ struct Flushed {
     order_failed: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
-enum DirtyOp {
-    Upsert,
-    Delete,
+/// The scopes that the disk is owed. Whoever changes one says so with the store still locked, so
+/// this lock is held for a moment only, and nothing waits under it.
+#[derive(Default)]
+struct Owed(std::sync::Mutex<HashSet<String>>);
+
+impl Owed {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl Bytes for std::str::Bytes<'_> {
+    fn next(&mut self) -> Option<u8> {
+        Iterator::next(self)
+    }
+}
+
+/// Of an encoded name, which is ASCII.
+impl Text for String {
+    fn add(&mut self, byte: u8) {
+        self.push(char::from(byte));
+    }
+}
+
+impl Text for Vec<u8> {
+    fn add(&mut self, byte: u8) {
+        self.push(byte);
+    }
 }
 
 fn encode_index(index: &str) -> String {
-    let mut out = String::with_capacity(index.len());
-    for byte in index.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => {
-                out.push(byte as char);
-            }
-            _ => out.push_str(&format!("%{:02X}", byte)),
-        }
-    }
-    out
+    files::encode(index.bytes(), String::with_capacity(index.len()))
 }
 
 fn decode_index(encoded: &str) -> Option<String> {
-    let mut bytes = Vec::with_capacity(encoded.len());
-    let mut iter = encoded.as_bytes().iter().copied();
-    while let Some(byte) = iter.next() {
-        if byte == b'%' {
-            let high = iter.next()?;
-            let low = iter.next()?;
-            let high = (high as char).to_digit(16)? as u8;
-            let low = (low as char).to_digit(16)? as u8;
-            bytes.push((high << 4) | low);
-        } else {
-            bytes.push(byte);
-        }
-    }
+    let bytes = files::decode(encoded.bytes(), Vec::with_capacity(encoded.len()))?;
     String::from_utf8(bytes).ok()
 }
 
+fn file_name(index: &str, file: File) -> String {
+    match file {
+        File::Named => encode_index(index) + NAMED_FILE,
+        File::Numbered(number) => format!("{number}{NUMBERED_FILE}"),
+    }
+}
+
+#[cfg(test)]
 fn index_file_name(index: &str) -> String {
-    format!("{}.{}", encode_index(index), KEY_FILE_EXTENSION)
+    file_name(index, File::Named)
 }
 
-fn index_from_path(path: &Path) -> Option<String> {
-    let file_name = path.file_name()?.to_string_lossy();
-    let file_name = file_name.strip_suffix(&format!(".{}", KEY_FILE_EXTENSION))?;
-    decode_index(file_name)
+/// The file of each scope that has one.
+#[derive(Default)]
+struct Taken {
+    files: HashMap<String, File>,
+    /// The named ones, in small letters: a disk can take `a` and `A` for the same.
+    named: HashMap<String, usize>,
+    /// The last number given.
+    last: u64,
 }
 
-fn load_store_from_dir(dir: &Path) -> HashMap<String, Scope> {
+impl Taken {
+    /// The scope has no file any more.
+    fn remove(&mut self, scope: &str) {
+        if self.files.remove(scope) != Some(File::Named) {
+            return;
+        }
+        let name = encode_index(scope).to_ascii_lowercase();
+        if let std::collections::hash_map::Entry::Occupied(mut alike) = self.named.entry(name) {
+            *alike.get_mut() -= 1;
+            if *alike.get() == 0 {
+                alike.remove();
+            }
+        }
+    }
+}
+
+impl Files<str> for Taken {
+    fn of(&self, scope: &str) -> Option<File> {
+        self.files.get(scope).copied()
+    }
+    fn fits(&self, scope: &str) -> bool {
+        encode_index(scope).len() + NAMED_FILE.len() + TEMP_FILE.len() <= MAX_FILE_NAME
+    }
+    fn is_named(&self, scope: &str) -> bool {
+        let name = encode_index(scope).to_ascii_lowercase();
+        self.named.contains_key(&name)
+    }
+    fn free(&mut self) -> u64 {
+        self.last += 1;
+        self.last
+    }
+    fn add(&mut self, scope: &str, file: &File) {
+        match file {
+            File::Named => {
+                let name = encode_index(scope).to_ascii_lowercase();
+                *self.named.entry(name).or_default() += 1;
+            }
+            File::Numbered(number) => self.last = self.last.max(*number),
+        }
+        self.files.insert(scope.to_owned(), *file);
+    }
+}
+
+/// One file of the directory, if it is one of a scope: the scope, and what it holds unless it
+/// could not be read.
+fn load_file(path: &Path) -> Option<(String, File, Option<Scope>)> {
+    let name = path.file_name()?.to_str()?;
+    let unread = |error: anyhow::Error| {
+        tracing::warn!(error = format!("{error:#}"), path = %path.display(), "failed to load index file");
+    };
+    if let Some(encoded) = name.strip_suffix(NAMED_FILE) {
+        let Some(index) = decode_index(encoded) else {
+            tracing::warn!(path = %path.display(), "invalid index filename, skipping");
+            return None;
+        };
+        let read = disk_format::read_scope::<Scope>(path).fx::<Read<Entry>>();
+        return Some((index, File::Named, read.map_err(unread).ok()));
+    }
+    let number: u64 = name.strip_suffix(NUMBERED_FILE)?.parse().ok()?;
+    match disk_format::read_scope::<(String, Scope)>(path).fx::<Read<Entry>>() {
+        Ok((index, scope)) => Some((index, File::Numbered(number), Some(scope))),
+        Err(error) => {
+            unread(error);
+            None
+        }
+    }
+}
+
+fn load_store_from_dir(dir: &Path) -> (HashMap<String, Scope>, Taken) {
     let mut store = HashMap::new();
+    let mut taken = Taken::default();
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(err) => {
             tracing::info!(error = ?err, "storage directory not found, starting empty");
-            return store;
+            return (store, taken);
         }
     };
-
+    let mut paths: HashMap<String, PathBuf> = HashMap::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_file() {
             continue;
         }
-        if path.extension() != Some(OsStr::new(KEY_FILE_EXTENSION)) {
+        let Some((index, file, scope)) = load_file(&path) else {
             continue;
+        };
+        // Two files of one scope: the older one was removed or replaced, and a power cut undid
+        // that. It is set aside, so that it does not come back when the scope is deleted.
+        if let Some(other) = paths.get(&index) {
+            let is_newer = modified(&path) > modified(other);
+            let old = if is_newer {
+                other.clone()
+            } else {
+                path.clone()
+            };
+            set_aside(&old);
+            if !is_newer {
+                continue;
+            }
+            taken.remove(&index);
+            store.remove(&index);
         }
-        let index = match index_from_path(&path) {
-            Some(index) => index,
-            None => {
-                tracing::warn!(path = %path.display(), "invalid index filename, skipping");
-                continue;
-            }
-        };
-        let value = match disk_format::read_scope::<Scope>(&path).fx::<Read<Entry>>() {
-            Ok(value) => value,
-            Err(err) => {
-                tracing::warn!(error = format!("{err:#}"), path = %path.display(), "failed to load index file");
-                continue;
-            }
-        };
-        store.insert(index, value);
+        taken.add(&index, &file);
+        if let Some(scope) = scope {
+            store.insert(index.clone(), scope);
+        }
+        paths.insert(index, path);
     }
+    // A name that was encoded in another way than ours, such as `%61.bin`, gets ours.
+    for (index, path) in paths {
+        if let Some(file) = taken.of(&index) {
+            let ours = dir.join(file_name(&index, file));
+            if path != ours
+                && let Err(error) = std::fs::rename(&path, &ours).fx::<Write<Entry>>()
+            {
+                tracing::warn!(%error, path = %path.display(), "failed to rename a scope file");
+            }
+        }
+    }
+    (store, taken)
+}
 
-    store
+fn modified(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path)
+        .and_then(|data| data.modified())
+        .ok()
+}
+
+fn set_aside(path: &Path) {
+    let mut aside = path.as_os_str().to_owned();
+    aside.push(".replaced");
+    match std::fs::rename(path, &aside).fx::<Write<Entry>>() {
+        Ok(()) => {
+            tracing::warn!(path = %path.display(), "an older file of the same scope, set aside")
+        }
+        Err(error) => {
+            tracing::warn!(%error, path = %path.display(), "failed to set an older scope file aside");
+        }
+    }
 }
 
 /// The last place this store gave, as its files keep it; 0 when they don't.
@@ -281,11 +414,16 @@ impl Temp {
     fn publish_synced(self, synced: Option<std::io::Result<()>>) -> std::io::Result<()> {
         match synced {
             Some(Err(error)) => {
-                discard(&self.temp_path);
+                self.discard();
                 Err(error)
             }
             _ => self.publish(),
         }
+    }
+
+    fn discard(self) {
+        drop(self.file);
+        discard(&self.temp_path);
     }
 
     fn to_sync(&self) -> ToSync {
@@ -295,7 +433,7 @@ impl Temp {
 
 /// Writes the last place given to its temporary file, next to the scopes'.
 fn write_order(dir: &Path, last: u64) -> std::io::Result<Temp> {
-    let temp_path = dir.join(format!("{ORDER_FILE}.tmp"));
+    let temp_path = dir.join(format!("{ORDER_FILE}{TEMP_FILE}"));
     let write = || -> std::io::Result<std::fs::File> {
         std::fs::create_dir_all(dir)?;
         let file = std::fs::File::create(&temp_path)?;
@@ -314,8 +452,6 @@ fn write_order(dir: &Path, last: u64) -> std::io::Result<Temp> {
 
 /// A scope's temporary file.
 struct Pending {
-    index: String,
-    op: DirtyOp,
     json_len: usize,
     temp: Temp,
 }
@@ -333,12 +469,15 @@ fn discard(temp_path: &Path) {
 
 /// Writes `value` to the scope's temporary file. Neither a failure nor a kill
 /// touches the last good file; the temporary one is removed on failure.
-fn write_temp_file(dir: &Path, index: &str, op: DirtyOp, value: &Scope) -> anyhow::Result<Pending> {
+fn write_temp_file(dir: &Path, index: &str, file: File, value: &Scope) -> anyhow::Result<Pending> {
     std::fs::create_dir_all(dir).fx::<Write<Entry>>()?;
-    let file_name = index_file_name(index);
+    let file_name = file_name(index, file);
     let path = dir.join(&file_name);
-    let temp_path = dir.join(format!("{}.tmp", file_name));
-    let json = serde_json::to_string(value)?;
+    let temp_path = dir.join(file_name + TEMP_FILE);
+    let json = match file {
+        File::Named => serde_json::to_string(value)?,
+        File::Numbered(_) => serde_json::to_string(&(index, value))?,
+    };
     let json_len = json.len();
     let write = || -> anyhow::Result<std::fs::File> {
         let mut buffered = std::io::BufWriter::new(std::fs::File::create(&temp_path)?);
@@ -351,8 +490,6 @@ fn write_temp_file(dir: &Path, index: &str, op: DirtyOp, value: &Scope) -> anyho
         .inspect_err(|_| discard(&temp_path))
         .with_context(|| format!("failed to persist {json_len}-byte scope JSON"))?;
     Ok(Pending {
-        index: index.to_owned(),
-        op,
         json_len,
         temp: Temp {
             file: Arc::new(file),
@@ -364,7 +501,7 @@ fn write_temp_file(dir: &Path, index: &str, op: DirtyOp, value: &Scope) -> anyho
 
 #[cfg(test)]
 fn persist_index_to_disk(dir: &Path, index: &str, value: &Scope) -> anyhow::Result<()> {
-    let pending = write_temp_file(dir, index, DirtyOp::Upsert, value)?;
+    let pending = write_temp_file(dir, index, File::Named, value)?;
     pending.temp.publish().context("scope JSON")
 }
 
@@ -470,22 +607,11 @@ fn sync_dir(dir: &Path, stop_by: &StopBy) -> anyhow::Result<bool> {
     Ok(true)
 }
 
-fn delete_index_from_disk(dir: &Path, index: &str) -> anyhow::Result<()> {
-    let path = dir.join(index_file_name(index));
-    match std::fs::remove_file(&path).fx::<Delete<Entry>>() {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err.into()),
+fn remove_scope_file(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path).fx::<Delete<Entry>>() {
+        Err(err) if err.kind() != ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
     }
-}
-
-/// Re-mark a scope dirty after a failed disk operation — but never on top of
-/// a NEWER one. The scope left the dirty map before the write started, so a
-/// concurrent `set`/`delete` may have queued fresh intent for it meanwhile;
-/// overwriting that would persist the stale intent instead (a failed delete
-/// landing on a fresh upsert deletes live data on the next flush).
-fn requeue(dirty: &Arc<RwLock<HashMap<String, DirtyOp>>>, index: String, op: DirtyOp) {
-    dirty.blocking_write().entry(index).or_insert(op);
 }
 
 pub struct KvStore {
@@ -497,7 +623,9 @@ pub struct KvStore {
     order_retry: Arc<Retry>,
     names: Arc<Names>,
     file_store_dir: Option<PathBuf>,
-    dirty: Arc<RwLock<HashMap<String, DirtyOp>>>,
+    /// Moves only with `flush_lock` held.
+    taken: Arc<std::sync::Mutex<Taken>>,
+    owed: Arc<Owed>,
     /// Stop signal for the current save-loop instance. Replaced (and the prior
     /// loop signalled to exit) when `save_interval_ms` is hot-reconfigured via
     /// [`KvStore::reconfigure`]. `None` for in-memory stores, which run
@@ -534,7 +662,8 @@ struct DiskWriter {
     kept_order: Arc<AtomicU64>,
     order_retry: Arc<Retry>,
     names: Arc<Names>,
-    dirty: Arc<RwLock<HashMap<String, DirtyOp>>>,
+    taken: Arc<std::sync::Mutex<Taken>>,
+    owed: Arc<Owed>,
     flush_lock: Arc<tokio::sync::Mutex<()>>,
     stop_by: StopBy,
     backoff: Backoff,
@@ -553,11 +682,11 @@ impl DiskWriter {
         // whose scope has already left the dirty map.
         let mut first = Some(Arc::clone(&self.flush_lock).lock_owned().await);
         // Empty ticks need neither Arc clones nor a blocking task.
-        let dirty: Vec<String> = self.dirty.read().await.keys().cloned().collect();
-        if dirty.is_empty() && !self.is_order_due(force) && !self.are_names_due(force) {
+        let owed: Vec<String> = self.owed.lock().iter().cloned().collect();
+        if owed.is_empty() && !self.is_order_due(force) && !self.are_names_due(force) {
             return Ok(());
         }
-        let mut left = dirty.into_iter();
+        let mut left = owed.into_iter();
         let mut total = Flushed::default();
         let names = loop {
             let guard = match first.take() {
@@ -631,34 +760,23 @@ impl DiskWriter {
     /// takes the place of its old file.
     fn flush_batch(&self, indexes: &mut impl Iterator<Item = String>, force: bool) -> Flushed {
         let mut flushed = Flushed::default();
+        let mut disk = Save {
+            writer: self,
+            force,
+            said: None,
+        };
         let mut pending = Vec::new();
         let mut bytes = 0;
         for index in indexes.take(BATCH_SCOPES) {
-            // Not dirty any more: another flush wrote it first.
-            let Some(op) = self.take_dirty(&index, force) else {
-                continue;
-            };
-            // DirtyOp records work that must be retried; it may be stale by the
-            // time the flush owns the writer. Derive the disk action from the
-            // current scope so a stale delete cannot remove a live scope, and a
-            // stale upsert cannot resurrect an empty or absent one.
-            let snapshot = self.store.blocking_read().get(&index).cloned();
-            // Drop the read lock before serializing or touching disk.
-            match snapshot {
-                Some(value) if !value.is_empty() => {
-                    match write_temp_file(&self.dir, &index, op, &value) {
-                        Ok(file) => {
-                            bytes += file.json_len;
-                            pending.push(file);
-                        }
-                        Err(error) => flushed.failed += self.settle(&index, op, Err(error)),
-                    }
+            let file = files::begin(&mut disk, index.as_str());
+            match (file, disk.said()) {
+                (Some(file), _) => {
+                    bytes += file.json_len;
+                    pending.push((index, file));
                 }
-                _ => {
-                    let removed = delete_index_from_disk(&self.dir, &index);
-                    self.names.moved.fetch_add(1, Ordering::AcqRel);
-                    flushed.failed += self.settle(&index, op, removed);
-                }
+                (None, Some(said)) => flushed.failed += self.settle(&index, said),
+                // Not owed any more, for another flush wrote it first, or not due yet.
+                (None, None) => {}
             }
             if bytes >= BATCH_BYTES {
                 break;
@@ -672,7 +790,7 @@ impl DiskWriter {
             (last, write_order(&self.dir, last))
         });
         let renames = order.is_some() || !pending.is_empty();
-        let mut to_sync: Vec<_> = pending.iter().map(|file| file.temp.to_sync()).collect();
+        let mut to_sync: Vec<_> = (pending.iter().map(|(_, file)| file.temp.to_sync())).collect();
         if let Some((_, Ok(order))) = &order {
             to_sync.push(order.to_sync());
         }
@@ -699,19 +817,23 @@ impl DiskWriter {
                 }
             }
         }
-        for (file, synced) in pending.into_iter().zip(scopes) {
-            let (index, op) = (file.index, file.op);
-            let confirmed = synced.is_some();
-            let result = file
-                .temp
-                .publish_synced(synced)
-                .with_context(|| format!("failed to persist {}-byte scope JSON", file.json_len));
-            if result.is_ok() && !confirmed {
-                // Still owed to whoever asks for it to be durable.
-                requeue(&self.dirty, index.clone(), op);
+        for ((index, file), synced) in pending.into_iter().zip(scopes) {
+            let (synced, failed) = match synced {
+                Some(Ok(())) => (Synced::Yes, None),
+                Some(Err(error)) => (Synced::Failed, Some(error)),
+                None => (Synced::Unknown, None),
+            };
+            let len = file.json_len;
+            let there = files::end(&mut disk, index.as_str(), file, synced);
+            if there && synced == Synced::Unknown {
                 flushed.unsynced += 1;
             }
-            flushed.failed += self.settle(&index, op, result);
+            let said = match failed {
+                Some(error) => Err(error.into()),
+                None => disk.said().unwrap_or(Ok(())),
+            };
+            let said = said.with_context(|| format!("failed to persist {len}-byte scope JSON"));
+            flushed.failed += self.settle(&index, said);
         }
         self.names.moved.fetch_add(renames.into(), Ordering::AcqRel);
         flushed
@@ -736,22 +858,8 @@ impl DiskWriter {
         Ok(synced)
     }
 
-    /// Takes the dirty intent of a scope. `None` when it is not dirty, or when
-    /// its retry is not due yet: then the intent stays queued.
-    fn take_dirty(&self, index: &str, force: bool) -> Option<DirtyOp> {
-        if !force {
-            let waiting = lock_backoff(&self.backoff)
-                .get(index)
-                .is_some_and(|retry| !retry.is_due());
-            if waiting {
-                return None;
-            }
-        }
-        self.dirty.blocking_write().remove(index)
-    }
-
     /// Records how writing a scope went, and returns how many failed: 0 or 1.
-    fn settle(&self, index: &str, op: DirtyOp, result: anyhow::Result<()>) -> usize {
+    fn settle(&self, index: &str, result: anyhow::Result<()>) -> usize {
         let Err(error) = result else {
             lock_backoff(&self.backoff).remove(index);
             return 0;
@@ -769,22 +877,146 @@ impl DiskWriter {
             retry_in_secs = delay.as_secs(),
             "failed to persist index"
         );
-        // Preserve any newer mutation intent queued since it was taken;
-        // otherwise retry this operation next time.
-        requeue(&self.dirty, index.to_owned(), op);
         1
     }
 }
 
-/// What a scope owes the disk after it lost a key. A scope exists while it
-/// holds one: the empty map goes too, or `list_groups` keeps naming the scope
-/// until the next restart reloads from disk.
-fn settle_removal(store: &mut HashMap<String, Scope>, index: &str) -> DirtyOp {
-    if store.get(index).is_some_and(|scope| !scope.is_empty()) {
-        return DirtyOp::Upsert;
+/// One save, for `decide::files`.
+struct Save<'a> {
+    writer: &'a DiskWriter,
+    force: bool,
+    /// How the last scope went, when it was its turn.
+    said: Option<anyhow::Result<()>>,
+}
+
+impl Save<'_> {
+    fn said(&mut self) -> Option<anyhow::Result<()>> {
+        self.said.take()
     }
-    store.remove(index);
-    DirtyOp::Delete
+
+    fn taken(&self) -> std::sync::MutexGuard<'_, Taken> {
+        (self.writer.taken.lock()).unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl Disk<str, Scope, Pending> for Save<'_> {
+    /// One whose retry is not due yet stays owed.
+    fn take_owed(&mut self, scope: &str) -> bool {
+        if !self.force {
+            let waiting = lock_backoff(&self.writer.backoff)
+                .get(scope)
+                .is_some_and(|retry| !retry.is_due());
+            if waiting {
+                return false;
+            }
+        }
+        let was_owed = self.writer.owed.lock().remove(scope);
+        self.said = was_owed.then_some(Ok(()));
+        was_owed
+    }
+
+    fn owe(&mut self, scope: &str) {
+        self.writer.owed.lock().insert(scope.to_owned());
+    }
+
+    fn now(&mut self, scope: &str) -> Option<Scope> {
+        // Drops the read lock before anything is serialized or touches the disk.
+        let entries = self.writer.store.blocking_read().get(scope).cloned();
+        entries.filter(|entries| !entries.is_empty())
+    }
+
+    fn write(&mut self, scope: &str, entries: Scope) -> Option<Pending> {
+        let file = files::file_of(&mut *self.taken(), scope);
+        write_temp_file(&self.writer.dir, scope, file, &entries)
+            .map_err(|error| self.said = Some(Err(error)))
+            .ok()
+    }
+
+    fn publish(&mut self, _scope: &str, file: Pending) -> bool {
+        let published = file.temp.publish();
+        let is_there = published.is_ok();
+        self.said = Some(published.map_err(Into::into));
+        is_there
+    }
+
+    fn abandon(&mut self, file: Pending) {
+        file.temp.discard();
+    }
+
+    fn erase(&mut self, scope: &str) -> bool {
+        let Some(file) = self.taken().of(scope) else {
+            return true;
+        };
+        let removed = remove_scope_file(&self.writer.dir.join(file_name(scope, file)));
+        self.writer.names.moved.fetch_add(1, Ordering::AcqRel);
+        let is_gone = removed.is_ok();
+        if is_gone {
+            self.taken().remove(scope);
+        }
+        self.said = Some(removed.map_err(Into::into));
+        is_gone
+    }
+}
+
+impl Entries<str, Arc<Value>, usize> for Scope {
+    fn find(&self, key: &str) -> Option<usize> {
+        self.get_index_of(key)
+    }
+    fn held(&self, at: &usize) -> Option<&Arc<Value>> {
+        self.get_index(*at).map(|(_, value)| value)
+    }
+    fn replace(&mut self, at: usize, value: Arc<Value>) -> Option<Arc<Value>> {
+        self.get_index_mut(at)
+            .map(|(_, held)| std::mem::replace(held, value))
+    }
+    fn add(&mut self, key: &str, value: Arc<Value>) {
+        self.insert(key.to_owned(), value);
+    }
+    fn take(&mut self, at: usize) -> Option<Arc<Value>> {
+        self.shift_remove_index(at).map(|(_, value)| value)
+    }
+    fn is_empty(&self) -> bool {
+        IndexMap::is_empty(self)
+    }
+}
+
+impl Values<Vec<Arc<Value>>> for Scope {
+    fn values(&self) -> Vec<Arc<Value>> {
+        IndexMap::values(self).cloned().collect()
+    }
+}
+
+impl Scopes<str, Scope> for HashMap<String, Scope> {
+    fn scope(&self, name: &str) -> Option<&Scope> {
+        self.get(name)
+    }
+    fn scope_mut(&mut self, name: &str) -> Option<&mut Scope> {
+        self.get_mut(name)
+    }
+    fn open(&mut self, name: &str, entries: Scope) {
+        self.insert(name.to_owned(), entries);
+    }
+    fn close(&mut self, name: &str) {
+        self.remove(name);
+    }
+}
+
+/// The step of a private namespace: a swap whose `None` takes the entry.
+struct PrivateSwap<'a> {
+    expected: Option<&'a Value>,
+    value: Option<Arc<Value>>,
+}
+
+/// What it finds is what is there, when that stays.
+impl Step<Arc<Value>, Option<Arc<Value>>> for PrivateSwap<'_> {
+    fn next(self, held: Option<&Arc<Value>>) -> (Next<Arc<Value>>, Option<Arc<Value>>) {
+        // A stored `null` counts as absent, so a deleted-and-rewritten key behaves the same as a
+        // never-written one.
+        if !crate::adapters::cas_matches(self.expected, held.map(Arc::as_ref)) {
+            return (Next::Keep, held.cloned());
+        }
+        (self.value.map_or(Next::Take, Next::Put), None)
+    }
 }
 
 impl KvStore {
@@ -837,13 +1069,12 @@ impl KvStore {
             }
         };
 
-        let data_from_disk = match &file_store_dir {
+        let (data_from_disk, taken) = match &file_store_dir {
             Some(dir) => load_store_from_dir(dir),
-            None => HashMap::new(),
+            None => Default::default(),
         };
         let last_order = file_store_dir.as_deref().map_or(0, load_order);
         let store = Arc::new(RwLock::new(data_from_disk));
-        let dirty = Arc::new(RwLock::new(HashMap::new()));
 
         let kv = Self {
             store,
@@ -852,7 +1083,8 @@ impl KvStore {
             order_retry: Arc::default(),
             names: Arc::default(),
             file_store_dir,
-            dirty,
+            taken: Arc::new(std::sync::Mutex::new(taken)),
+            owed: Arc::default(),
             save_loop_stop: Arc::new(std::sync::Mutex::new(None)),
             flush_lock: Arc::new(tokio::sync::Mutex::new(())),
             stop_by: StopBy::default(),
@@ -876,7 +1108,8 @@ impl KvStore {
             kept_order: Arc::clone(&self.kept_order),
             order_retry: Arc::clone(&self.order_retry),
             names: Arc::clone(&self.names),
-            dirty: Arc::clone(&self.dirty),
+            taken: Arc::clone(&self.taken),
+            owed: Arc::clone(&self.owed),
             flush_lock: Arc::clone(&self.flush_lock),
             stop_by: Arc::clone(&self.stop_by),
             backoff: Arc::clone(&self.backoff),
@@ -1007,274 +1240,99 @@ impl KvStore {
         self.file_store_dir.is_none()
     }
 
-    pub async fn set(&self, index: String, key: String, data: Value) -> Ordered<StreamSetResult> {
-        let (old, order) = {
-            let mut store = self.store.write().await;
-            let old = store
-                .entry(index.clone())
-                .or_default()
-                .insert(key, Arc::new(data.clone()));
-            (old, self.order.of_change(clock()))
-        };
-        if self.file_store_dir.is_some() {
-            self.dirty.write().await.insert(index, DirtyOp::Upsert);
+    /// Does `step` to one entry. The read, the decision and the write are under ONE lock. A caller
+    /// doing `get` then `set` cannot tell "nobody touched it" from "two of us read the same value
+    /// and both wrote", which is how two concurrent consumers of the same counter each believe
+    /// they claimed slot N.
+    ///
+    /// Nothing waits between the step and the note that the disk is owed its scope, so a call that
+    /// is dropped halfway cannot leave a change that is never saved.
+    pub async fn step<A>(
+        &self,
+        scope: &str,
+        key: &str,
+        step: impl Step<Arc<Value>, A>,
+    ) -> Done<Arc<Value>, A> {
+        let mut store = self.store.write().await;
+        let mut done = kept::step(&mut *store, scope, key, step);
+        if done.stepped {
+            done.order = Some(self.order.of_change(clock()));
         }
-        Ordered {
-            result: StreamSetResult {
-                old_value: old.map(Arc::unwrap_or_clone),
-                new_value: data,
-            },
-            order: Some(order),
+        if done.changed {
+            self.owe(scope);
+        }
+        done
+    }
+
+    /// Queue a scope for the save loop, when there is one. The caller holds the store.
+    fn owe(&self, scope: &str) {
+        if self.file_store_dir.is_some() {
+            self.owed.lock().insert(scope.to_owned());
         }
     }
 
     /// Return the selected immutable version; callers serialize or inspect it
     /// directly instead of deep-cloning before the JSON response is built.
-    pub async fn get(&self, index: String, key: String) -> Option<StateValue> {
-        self.store
-            .read()
-            .await
-            .get(&index)
-            .and_then(|scope| scope.get(&key))
-            .map(|value| StateValue(Arc::clone(value)))
-    }
-
-    pub(crate) async fn remove_shared(
-        &self,
-        index: String,
-        key: String,
-    ) -> Ordered<Option<Arc<Value>>> {
-        let (removed, dirty_op, order) = {
-            let mut store = self.store.write().await;
-            let removed = store
-                .get_mut(&index)
-                .and_then(|index_map| index_map.shift_remove(&key));
-            let dirty_op = removed
-                .is_some()
-                .then(|| settle_removal(&mut store, &index));
-            (removed, dirty_op, self.order.of_change(clock()))
-        };
-
-        self.mark_dirty(index, dirty_op).await;
-        Ordered {
-            result: removed,
-            order: Some(order),
-        }
-    }
-
-    /// Queue a scope for the save loop, when there is one and it changed.
-    async fn mark_dirty(&self, index: String, op: Option<DirtyOp>) {
-        if self.file_store_dir.is_some()
-            && let Some(op) = op
-        {
-            self.dirty.write().await.insert(index, op);
-        }
+    pub async fn get(&self, scope: &str, key: &str) -> Option<Arc<Value>> {
+        kept::get(&*self.store.read().await, scope, key)
     }
 
     /// Remove the keys of a scope that hold `null`, under one lock.
     pub async fn remove_nulls(&self, index: &str) -> usize {
-        let (removed, dirty_op) = {
-            let mut store = self.store.write().await;
-            let removed = store.get_mut(index).map_or(0, |index_map| {
-                let before = index_map.len();
-                index_map.retain(|_, value| !value.is_null());
-                before - index_map.len()
-            });
-            let dirty_op = (removed > 0).then(|| settle_removal(&mut store, index));
-            (removed, dirty_op)
+        let mut store = self.store.write().await;
+        let Some(scope) = store.get_mut(index) else {
+            return 0;
         };
-        self.mark_dirty(index.to_owned(), dirty_op).await;
+        let before = scope.len();
+        scope.retain(|_, value| !value.is_null());
+        let removed = before - scope.len();
+        if scope.is_empty() {
+            store.remove(index);
+        }
+        if removed > 0 {
+            self.owe(index);
+        }
         removed
     }
 
-    pub async fn delete(&self, index: String, key: String) -> StreamDeleteResult {
-        let removed = self.remove_shared(index, key).await.result;
-        StreamDeleteResult {
-            old_value: removed.map(Arc::unwrap_or_clone),
-        }
-    }
-
-    /// Swap `key` from `expected` to `value`, atomically; `None` removes it.
+    /// Swap `key` from `expected` to `value`; `None` removes it.
     /// Returns the observed old value on success, or the current value when the
     /// expectation missed.
-    ///
-    /// The whole point is the read and the write happening under ONE lock. A
-    /// caller doing `get` then `set` cannot tell "nobody touched it" from "two
-    /// of us read the same value and both wrote", which is how two concurrent
-    /// consumers of the same counter each believe they claimed slot N.
     pub async fn compare_and_set(
         &self,
-        index: String,
-        key: String,
+        scope: &str,
+        key: &str,
         expected: Option<&Value>,
         value: Option<Value>,
-    ) -> crate::adapters::CompareAndSetOutcome {
-        let mut store = self.store.write().await;
-        let current = store
-            .get(&index)
-            .and_then(|index_map| index_map.get(&key))
-            .map(|value| value.as_ref().clone());
-
-        // `expected: None` means "I expect this key to be absent" — the
-        // set-if-absent form a claim needs. A stored `null` counts as absent so
-        // a deleted-and-rewritten key behaves the same as a never-written one.
-        if !crate::adapters::cas_matches(expected, current.as_ref()) {
-            return crate::adapters::CompareAndSetOutcome::NotSwapped {
-                current: current.unwrap_or(Value::Null),
-            };
-        }
-
-        let dirty_op = match value {
-            Some(value) => {
-                store
-                    .entry(index.clone())
-                    .or_default()
-                    .insert(key, Arc::new(value));
-                Some(DirtyOp::Upsert)
+    ) -> CompareAndSetOutcome {
+        let swap = PrivateSwap {
+            expected,
+            value: value.map(Arc::new),
+        };
+        let done = self.step(scope, key, swap).await;
+        if done.stepped {
+            CompareAndSetOutcome::Swapped {
+                old_value: done.old.map(Arc::unwrap_or_clone),
+                order: done.order,
             }
-            None => store
-                .get_mut(&index)
-                .and_then(|index_map| index_map.shift_remove(&key))
-                .map(|_| settle_removal(&mut store, &index)),
-        };
-        let order = self.order.of_change(clock());
-        drop(store);
-
-        self.mark_dirty(index, dirty_op).await;
-        crate::adapters::CompareAndSetOutcome::Swapped {
-            old_value: current,
-            order: Some(order),
+        } else {
+            CompareAndSetOutcome::NotSwapped {
+                current: done.seen.map_or(Value::Null, Arc::unwrap_or_clone),
+            }
         }
     }
 
-    /// Write a key the scope does not have. A stored `null` is there, unlike
-    /// for [`KvStore::compare_and_set`].
-    pub async fn create(
-        &self,
-        index: String,
-        key: String,
-        value: Value,
-    ) -> crate::adapters::CompareAndSetOutcome {
-        let mut store = self.store.write().await;
-        if let Some(current) = store.get(&index).and_then(|index_map| index_map.get(&key)) {
-            return crate::adapters::CompareAndSetOutcome::NotSwapped {
-                current: current.as_ref().clone(),
-            };
-        }
-        store
-            .entry(index.clone())
-            .or_default()
-            .insert(key, Arc::new(value));
-        let order = self.order.of_change(clock());
-        drop(store);
-
-        self.mark_dirty(index, Some(DirtyOp::Upsert)).await;
-        crate::adapters::CompareAndSetOutcome::Swapped {
-            old_value: None,
-            order: Some(order),
-        }
+    /// The values of a scope, the oldest key first. They stay shared until serialization; no
+    /// second owned-list path exists.
+    pub async fn list(&self, scope: &str) -> Vec<Arc<Value>> {
+        kept::values(&*self.store.read().await, scope)
     }
 
-    /// Apply one barrier arrival under the SAME write lock `update` uses.
-    ///
-    /// Atomicity is the whole point: a barrier is a read-modify-write on one
-    /// key, and two children completing at once would otherwise each read
-    /// "n-1 arrived" and both answer `allow`, spawning the downstream twice.
-    /// Holding the lock across the decision makes the completing arrival
-    /// unambiguous.
-    pub async fn barrier_arrive(
-        &self,
-        index: String,
-        key: String,
-        cfg: &crate::barrier::BarrierConfig,
-        event: &Value,
-    ) -> Result<crate::barrier::Decision, String> {
-        let mut store = self.store.write().await;
-        let current = store
-            .get(&index)
-            .and_then(|index_map| index_map.get(&key))
-            .map(|value| value.as_ref().clone());
-
-        let (next, decision) = crate::barrier::arrive(current.as_ref(), cfg, event)?;
-        let encoded =
-            serde_json::to_value(&next).map_err(|e| format!("barrier state serialize: {e}"))?;
-        let unchanged = match current.as_ref() {
-            None | Some(Value::Null) => next.arrived.is_empty() && !next.complete,
-            Some(current) => current == &encoded,
-        };
-        if unchanged {
-            return Ok(decision);
-        }
-        store
-            .entry(index.clone())
-            .or_insert_with(IndexMap::new)
-            .insert(key, Arc::new(encoded));
-        drop(store);
-
-        if self.file_store_dir.is_some() {
-            self.dirty.write().await.insert(index, DirtyOp::Upsert);
-        }
-        Ok(decision)
-    }
-
-    pub async fn update(
-        &self,
-        index: String,
-        key: String,
-        ops: Vec<UpdateOp>,
-    ) -> Ordered<StreamUpdateResult> {
-        let mut store = self.store.write().await;
-
-        // Automatically create index_map if it doesn't exist
-        let index_map = store.entry(index.clone()).or_insert_with(IndexMap::new);
-
-        // Only one working copy is needed. Keep the original map entry until
-        // update completes, then reuse that displaced version in the response
-        // when no in-flight persistence/list snapshot still shares it.
-        let current = index_map.get(&key).map(|value| value.as_ref().clone());
-        let (updated_value, errors) = crate::update_ops::apply_update_ops(current, &ops);
-        let previous = index_map.insert(key, Arc::new(updated_value.clone()));
-
-        let order = self.order.of_change(clock());
-        drop(store);
-
-        if self.file_store_dir.is_some() {
-            self.dirty
-                .write()
-                .await
-                .insert(index.clone(), DirtyOp::Upsert);
-        }
-
-        Ordered {
-            result: StreamUpdateResult {
-                old_value: previous.map(Arc::unwrap_or_clone),
-                new_value: updated_value,
-                errors,
-            },
-            order: Some(order),
-        }
-    }
-
-    /// Capture membership, order and immutable versions under the read lock.
-    /// Values stay shared until serialization; no second owned-list path exists.
-    pub async fn list(&self, index: String) -> Vec<StateValue> {
-        self.store
-            .read()
-            .await
-            .get(&index)
-            .map_or_else(Vec::new, |scope| {
-                scope
-                    .values()
-                    .map(|value| StateValue(Arc::clone(value)))
-                    .collect()
-            })
-    }
-
-    pub async fn list_keys(&self, index: String) -> Vec<String> {
+    pub async fn list_keys(&self, scope: &str) -> Vec<String> {
         let store = self.store.read().await;
         store
-            .get(&index)
-            .map_or(vec![], |topic| topic.keys().cloned().collect())
+            .get(scope)
+            .map_or(vec![], |entries| entries.keys().cloned().collect())
     }
 
     pub async fn list_groups(&self) -> Vec<String> {
@@ -1351,12 +1409,108 @@ impl KvStore {
         let store = self.store.read().await;
         store
             .iter()
-            .filter(|(_, scope)| !scope.is_empty())
             .map(|(name, scope)| StateScope {
                 name: name.clone(),
                 keys: scope.len() as u64,
             })
             .collect()
+    }
+}
+
+/// The steps by themselves, and their results as the replies have them.
+#[cfg(test)]
+impl KvStore {
+    async fn set(&self, scope: String, key: String, value: Value) -> Said<StreamSetResult> {
+        let value = Arc::new(value);
+        let put = Put {
+            value: value.clone(),
+        };
+        let done = self.step(&scope, &key, put).await;
+        Said {
+            result: StreamSetResult {
+                old_value: done.old.map(Arc::unwrap_or_clone),
+                new_value: Arc::unwrap_or_clone(value),
+            },
+            order: done.order,
+        }
+    }
+
+    async fn update(
+        &self,
+        scope: String,
+        key: String,
+        ops: Vec<iii_helpers::stream::UpdateOp>,
+    ) -> Said<StreamUpdateResult> {
+        let edit = crate::update_ops::Ops(ops);
+        let done = self.step(&scope, &key, Edited { edit }).await;
+        let (new, errors) = done.seen;
+        Said {
+            result: StreamUpdateResult {
+                old_value: done.old.map(Arc::unwrap_or_clone),
+                new_value: Arc::unwrap_or_clone(new),
+                errors,
+            },
+            order: done.order,
+        }
+    }
+
+    async fn remove_shared(&self, scope: String, key: String) -> Said<Option<Arc<Value>>> {
+        let done = self.step(&scope, &key, Take).await;
+        Said {
+            result: done.old,
+            order: done.order,
+        }
+    }
+
+    async fn delete(&self, scope: String, key: String) -> StreamDeleteResult {
+        let old = self.remove_shared(scope, key).await.result;
+        StreamDeleteResult {
+            old_value: old.map(Arc::unwrap_or_clone),
+        }
+    }
+
+    async fn create(&self, scope: String, key: String, value: Value) -> CompareAndSetOutcome {
+        let swap = Swap {
+            expected: None,
+            value: Arc::new(value),
+            create: true,
+        };
+        let done = self.step(&scope, &key, &swap).await;
+        match done.seen {
+            None => CompareAndSetOutcome::Swapped {
+                old_value: None,
+                order: done.order,
+            },
+            Some(current) => CompareAndSetOutcome::NotSwapped {
+                current: Arc::unwrap_or_clone(current),
+            },
+        }
+    }
+
+    async fn barrier_arrive(
+        &self,
+        scope: String,
+        key: String,
+        cfg: &crate::barrier::BarrierConfig,
+        event: &Value,
+    ) -> Result<crate::barrier::Decision, String> {
+        let arrival = crate::barrier::Arrival { cfg, event };
+        self.step(&scope, &key, arrival).await.seen
+    }
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+struct Said<T> {
+    result: T,
+    order: Option<u64>,
+}
+
+#[cfg(test)]
+impl<T> std::ops::Deref for Said<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.result
     }
 }
 
@@ -1421,7 +1575,7 @@ mod test {
             .unwrap();
         assert_eq!(changed, ahead + 1);
         assert_eq!(
-            again.get("s".into(), "k".into()).await.as_deref(),
+            again.get("s", "k").await.as_deref(),
             Some(&serde_json::json!(2))
         );
         // The save loop's first tick can come late on a busy machine and write
@@ -1449,7 +1603,7 @@ mod test {
         });
         let kv_store = KvStore::new(Some(config));
 
-        let loaded = kv_store.get(index.to_string(), key.to_string()).await;
+        let loaded = kv_store.get(index, key).await;
         assert_eq!(loaded.as_deref(), Some(&data));
 
         let updated = serde_json::json!({"key": "updated"});
@@ -1489,34 +1643,6 @@ mod test {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A failed write must never bury newer intent for the same scope.
-    /// Ordering: a `Delete` is drained and its disk op fails; meanwhile a
-    /// `set` queues an `Upsert`. Requeueing the failed `Delete` with a plain
-    /// `insert` would overwrite that `Upsert`, and the next flush would then
-    /// delete a scope the store still holds — silent data loss.
-    #[test]
-    fn requeue_never_overwrites_newer_intent() {
-        let dirty: Arc<RwLock<HashMap<String, DirtyOp>>> = Arc::new(RwLock::new(HashMap::new()));
-
-        dirty
-            .blocking_write()
-            .insert("scope".to_string(), DirtyOp::Upsert);
-        requeue(&dirty, "scope".to_string(), DirtyOp::Delete);
-        assert!(
-            matches!(dirty.blocking_read().get("scope"), Some(DirtyOp::Upsert)),
-            "the newer Upsert must survive the failed Delete's requeue"
-        );
-
-        // With nothing newer queued, the failed op is restored so the next
-        // flush retries it.
-        dirty.blocking_write().clear();
-        requeue(&dirty, "scope".to_string(), DirtyOp::Delete);
-        assert!(matches!(
-            dirty.blocking_read().get("scope"),
-            Some(DirtyOp::Delete)
-        ));
-    }
-
     /// A failing disk write has to reach the caller: `BootHandle::shutdown`
     /// logs a warning off this result, and it was unreachable while `flush`
     /// returned `()`. A directory sitting where the index file belongs makes
@@ -1539,13 +1665,13 @@ mod test {
             "a failed persist must surface, not just log"
         );
         assert!(
-            store.dirty.read().await.contains_key(index),
+            store.owed.lock().contains(index),
             "the failed scope stays dirty so a later flush retries it"
         );
 
         std::fs::remove_dir(dir.join(index_file_name(index))).unwrap();
         store.flush().await.unwrap();
-        assert!(store.dirty.read().await.is_empty());
+        assert!(store.owed.lock().is_empty());
         assert!(dir.join(index_file_name(index)).is_file());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1679,8 +1805,8 @@ mod test {
             "file_path": dir.to_string_lossy(),
         })));
         assert_eq!(
-            store.get("users".into(), "user-1".into()).await,
-            Some(StateValue::from(serde_json::json!({"name": "Alice"})))
+            store.get("users", "user-1").await,
+            Some(Arc::new(serde_json::json!({"name": "Alice"})))
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1787,9 +1913,7 @@ mod cas_tests {
             }
         );
         // The set-if-absent form still takes it for absent.
-        let set = store
-            .compare_and_set("s".into(), "k".into(), None, Some(json!(2)))
-            .await;
+        let set = store.compare_and_set("s", "k", None, Some(json!(2))).await;
         assert!(matches!(set, Swapped { .. }));
         assert_eq!(create(json!(3)).await, NotSwapped { current: json!(2) });
     }
@@ -1799,9 +1923,7 @@ mod cas_tests {
         let store = in_memory_store();
         // Absent → set-if-absent succeeds.
         assert!(matches!(
-            store
-                .compare_and_set("s".into(), "k".into(), None, Some(json!(1)))
-                .await,
+            store.compare_and_set("s", "k", None, Some(json!(1))).await,
             Swapped {
                 old_value: None,
                 ..
@@ -1809,15 +1931,13 @@ mod cas_tests {
         ));
         // Absent again → now occupied, so the same call reports what is there.
         assert_eq!(
-            store
-                .compare_and_set("s".into(), "k".into(), None, Some(json!(2)))
-                .await,
+            store.compare_and_set("s", "k", None, Some(json!(2))).await,
             NotSwapped { current: json!(1) }
         );
         // Correct expectation swaps.
         assert!(matches!(
             store
-                .compare_and_set("s".into(), "k".into(), Some(&json!(1)), Some(json!(2)))
+                .compare_and_set("s", "k", Some(&json!(1)), Some(json!(2)))
                 .await,
             Swapped { old_value: Some(old), .. } if old == json!(1)
         ));
@@ -1825,14 +1945,11 @@ mod cas_tests {
         // caller can recompute instead of re-reading.
         assert_eq!(
             store
-                .compare_and_set("s".into(), "k".into(), Some(&json!(1)), Some(json!(3)))
+                .compare_and_set("s", "k", Some(&json!(1)), Some(json!(3)))
                 .await,
             NotSwapped { current: json!(2) }
         );
-        assert_eq!(
-            store.get("s".into(), "k".into()).await.as_deref(),
-            Some(&json!(2))
-        );
+        assert_eq!(store.get("s", "k").await.as_deref(), Some(&json!(2)));
     }
 
     #[tokio::test]
@@ -1840,12 +1957,7 @@ mod cas_tests {
         let store = in_memory_store();
         assert_eq!(
             store
-                .compare_and_set(
-                    "phantom".into(),
-                    "k".into(),
-                    Some(&json!(1)),
-                    Some(json!(2))
-                )
+                .compare_and_set("phantom", "k", Some(&json!(1)), Some(json!(2)))
                 .await,
             NotSwapped {
                 current: Value::Null
@@ -1898,7 +2010,7 @@ mod cas_tests {
         const N: usize = 40;
         let store = Arc::new(in_memory_store());
         store
-            .compare_and_set("claims".into(), "counter".into(), None, Some(json!(0)))
+            .compare_and_set("claims", "counter", None, Some(json!(0)))
             .await;
 
         let mut handles = Vec::new();
@@ -1909,15 +2021,13 @@ mod cas_tests {
                 // writes on top of the primitive.
                 loop {
                     let current = store
-                        .get("claims".into(), "counter".into())
+                        .get("claims", "counter")
                         .await
-                        .unwrap_or_else(|| StateValue::from(json!(0)));
+                        .unwrap_or_else(|| Arc::new(json!(0)));
                     let next = current.as_u64().unwrap_or(0) + 1;
                     if matches!(
                         store
-                            .compare_and_set(
-                                "claims".into(),
-                                "counter".into(),
+                            .compare_and_set("claims", "counter",
                                 Some(&current),
                                 Some(json!(next)),
                             )
@@ -1939,10 +2049,7 @@ mod cas_tests {
         assert_eq!(distinct.len(), N, "every claimer must hold its own slot");
         assert_eq!(slots, (1..=N as u64).collect::<Vec<_>>());
         assert_eq!(
-            store
-                .get("claims".into(), "counter".into())
-                .await
-                .as_deref(),
+            store.get("claims", "counter").await.as_deref(),
             Some(&json!(N))
         );
     }
@@ -1955,7 +2062,7 @@ mod cas_tests {
         store.set("s".into(), "k".into(), Value::Null).await;
         assert!(matches!(
             store
-                .compare_and_set("s".into(), "k".into(), None, Some(json!("claimed")))
+                .compare_and_set("s", "k", None, Some(json!("claimed")))
                 .await,
             Swapped {
                 old_value: Some(Value::Null),

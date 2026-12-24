@@ -3,6 +3,7 @@ pub mod barrier;
 pub mod boot;
 pub mod config;
 pub mod configuration;
+pub mod decide;
 mod disk_format;
 pub mod entries;
 pub mod functions;

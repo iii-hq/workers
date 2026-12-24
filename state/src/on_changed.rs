@@ -89,11 +89,12 @@ fn event_format() -> Value {
 pub fn register(iii: &IIIClient) -> FunctionRef {
     iii.register_function(
         ON_CHANGED_FN,
-        RegisterFunction::new(|event: Value| Ok::<_, Error>(event))
+        RegisterFunction::new(|event: Value| Ok::<_, Error>(crate::decide::on_changed(event)))
             .description(ON_CHANGED_DESCRIPTION)
             .metadata(titled("A value was added, changed or deleted"))
             .request_format(event_format())
-            .response_format(event_format())
+            // The reply is what the handler makes of the request, and so is its format.
+            .response_format(crate::decide::on_changed(event_format()))
             .private(),
     )
 }

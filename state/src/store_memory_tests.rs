@@ -14,8 +14,9 @@ pub(super) fn manual_store(dir: &Path) -> KvStore {
         kept_order: Arc::default(),
         order_retry: Arc::default(),
         names: Arc::default(),
+        taken: Arc::default(),
         file_store_dir: Some(dir.to_path_buf()),
-        dirty: Arc::new(RwLock::new(HashMap::new())),
+        owed: Arc::default(),
         save_loop_stop: Arc::new(std::sync::Mutex::new(None)),
         flush_lock: Arc::new(tokio::sync::Mutex::new(())),
         stop_by: StopBy::default(),
@@ -45,10 +46,7 @@ async fn shared_snapshot_survives_replacement_and_delete() {
     assert_eq!(result.new_value, Value::Null);
     store.delete("s".into(), "a".into()).await;
     assert_eq!(snapshot["a"].as_ref(), &initial);
-    assert_eq!(
-        store.list("s".into()).await,
-        vec![StateValue::from(Value::Bool(true))]
-    );
+    assert_eq!(store.list("s").await, vec![Arc::new(Value::Bool(true))]);
     let dir = directory();
     persist_index_to_disk(&dir, "snapshot", &snapshot).unwrap();
     assert_eq!(read_legacy(&dir, "snapshot")["a"], initial);
@@ -91,12 +89,12 @@ fn archive_is_byte_compatible_with_legacy_and_load_validates() {
             legacy.as_slice()
         );
         assert_eq!(read_legacy(&dir, &index), data);
-        assert_eq!(load_store_from_dir(&dir)[&index], shared);
+        assert_eq!(load_store_from_dir(&dir).0[&index], shared);
         std::fs::write(dir.join(index_file_name(&format!("legacy-{i}"))), legacy).unwrap();
-        assert_eq!(load_store_from_dir(&dir)[&format!("legacy-{i}")], shared);
+        assert_eq!(load_store_from_dir(&dir).0[&format!("legacy-{i}")], shared);
     }
     std::fs::write(dir.join("broken.bin"), b"broken").unwrap();
-    assert!(!load_store_from_dir(&dir).contains_key("broken"));
+    assert!(!load_store_from_dir(&dir).0.contains_key("broken"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -134,7 +132,7 @@ async fn cancelled_flush_keeps_writer_exclusion_until_disk_work_finishes() {
         tokio::spawn(async move { store.flush().await })
     };
     tokio::time::timeout(Duration::from_secs(5), async {
-        while !store.dirty.read().await.is_empty() {
+        while !store.owed.lock().is_empty() {
             tokio::task::yield_now().await;
         }
     })
@@ -159,11 +157,7 @@ async fn cancelled_flush_keeps_writer_exclusion_until_disk_work_finishes() {
         .get_mut("s")
         .unwrap()
         .insert("key".into(), Arc::new(serde_json::json!({"generation":1})));
-    store
-        .dirty
-        .write()
-        .await
-        .insert("s".into(), DirtyOp::Upsert);
+    store.owed.lock().insert("s".into());
     // A hot-reconfigured loop shares the same exclusion, not just explicit flush.
     store.reconfigure(&serde_json::json!({"save_interval_ms":100}));
     drop(blocked);
@@ -234,7 +228,7 @@ async fn failed_scope_does_not_prevent_other_snapshots_and_can_retry() {
         .await;
     assert!(store.flush().await.is_err());
     assert_eq!(read_legacy(&dir, "healthy")["k"], Value::Bool(false));
-    assert!(store.dirty.read().await.contains_key("blocked"));
+    assert!(store.owed.lock().contains("blocked"));
     std::fs::remove_dir(dir.join(index_file_name("blocked"))).unwrap();
     store.flush().await.unwrap();
     assert_eq!(read_legacy(&dir, "blocked")["k"], Value::Bool(true));
@@ -246,9 +240,9 @@ async fn list_has_same_wire_json_and_keeps_old_values_after_mutation() {
     let store = in_memory_store();
     let old = serde_json::json!({"p":"x".repeat(65536)});
     store.set("s".into(), "k".into(), old.clone()).await;
-    let snapshot = store.list("s".into()).await;
+    let snapshot = store.list("s").await;
     assert!(Arc::ptr_eq(
-        &snapshot[0].0,
+        &snapshot[0],
         &store.store.read().await["s"]["k"]
     ));
     store.set("s".into(), "k".into(), Value::Null).await;
@@ -259,7 +253,7 @@ async fn list_has_same_wire_json_and_keeps_old_values_after_mutation() {
         serde_json::to_vec(&expected).unwrap()
     );
     assert_eq!(
-        serde_json::to_value(store.list("missing".into()).await).unwrap(),
+        serde_json::to_value(store.list("missing").await).unwrap(),
         serde_json::json!([])
     );
 }
@@ -273,7 +267,7 @@ async fn list_crosses_unchanged_sdk_into_async_handler_as_legacy_array() {
         .await;
     let handler = (move |_: Value| {
         let store = store.clone();
-        async move { Ok::<_, iii_sdk::Error>(Some(store.list("s".into()).await)) }
+        async move { Ok::<_, iii_sdk::Error>(Some(store.list("s").await)) }
     })
     .into_handler();
     assert_eq!(
@@ -299,15 +293,15 @@ async fn last_response_drop_releases_replaced_and_deleted_values() {
             serde_json::json!({"generation":0,"payload":"b".repeat(65536)}),
         )
         .await;
-    let first = store.list("s".into()).await;
-    let weak: Vec<_> = first.iter().map(|v| Arc::downgrade(&v.0)).collect();
-    let second = store.list("s".into()).await;
+    let first = store.list("s").await;
+    let weak: Vec<_> = first.iter().map(Arc::downgrade).collect();
+    let second = store.list("s").await;
     // Mutation results own old JSON; their own lifetime is tested separately.
     let old_set = store.set("s".into(), "a".into(), Value::Null).await;
     let old_delete = store.delete("s".into(), "b".into()).await;
     assert!(weak.iter().all(|w| w.strong_count() == 2));
-    assert_eq!(first[0].0["generation"], 0);
-    assert_eq!(second[1].0["generation"], 0);
+    assert_eq!(first[0]["generation"], 0);
+    assert_eq!(second[1]["generation"], 0);
     drop(first);
     assert!(weak.iter().all(|w| w.strong_count() == 1));
     drop(second);
@@ -325,8 +319,8 @@ async fn dropping_store_keeps_inflight_response_valid_until_last_owner() {
     store
         .set("s".into(), "a".into(), serde_json::json!({"id":1}))
         .await;
-    let response = store.list("s".into()).await;
-    let weak = Arc::downgrade(&response[0].0);
+    let response = store.list("s").await;
+    let weak = Arc::downgrade(&response[0]);
     drop(store);
     assert_eq!(weak.strong_count(), 1);
     assert_eq!(
@@ -351,8 +345,8 @@ async fn cancelled_reader_drops_its_snapshot_without_pinning_old_records() {
     let reader = {
         let store = store.clone();
         tokio::spawn(async move {
-            let snapshot = store.list("s".into()).await;
-            ready_tx.send(Arc::downgrade(&snapshot[0].0)).unwrap();
+            let snapshot = store.list("s").await;
+            ready_tx.send(Arc::downgrade(&snapshot[0])).unwrap();
             std::future::pending::<()>().await;
             std::hint::black_box(&snapshot);
         })
@@ -363,7 +357,7 @@ async fn cancelled_reader_drops_its_snapshot_without_pinning_old_records() {
     reader.abort();
     assert!(reader.await.unwrap_err().is_cancelled());
     assert!(weak.upgrade().is_none());
-    assert!(store.list("s".into()).await.is_empty());
+    assert!(store.list("s").await.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -378,8 +372,8 @@ async fn full_list_conversion_and_writers_keep_each_record_coherent() {
             )
             .await;
     }
-    let old = store.list("s".into()).await;
-    let weak: Vec<_> = old.iter().map(|v| Arc::downgrade(&v.0)).collect();
+    let old = store.list("s").await;
+    let weak: Vec<_> = old.iter().map(Arc::downgrade).collect();
     let gate = Arc::new(tokio::sync::Barrier::new(5));
     let mut tasks = tokio::task::JoinSet::new();
     for _ in 0..4 {
@@ -388,7 +382,7 @@ async fn full_list_conversion_and_writers_keep_each_record_coherent() {
         tasks.spawn(async move {
             gate.wait().await;
             for _ in 0..20 {
-                let snapshot = store.list("s".into()).await;
+                let snapshot = store.list("s").await;
                 let array = serde_json::to_value(&snapshot).unwrap();
                 assert_eq!(array.as_array().unwrap().len(), 64);
                 for (id, value) in array.as_array().unwrap().iter().enumerate() {
@@ -427,13 +421,7 @@ async fn full_list_conversion_and_writers_keep_each_record_coherent() {
     assert!(weak.iter().all(|w| w.strong_count() == 1));
     drop(old);
     assert!(weak.iter().all(|w| w.upgrade().is_none()));
-    assert!(
-        store
-            .list("s".into())
-            .await
-            .iter()
-            .all(|v| v["generation"] == 3)
-    );
+    assert!(store.list("s").await.iter().all(|v| v["generation"] == 3));
 }
 
 #[tokio::test]
@@ -447,15 +435,10 @@ async fn full_array_conversion_preserves_nulls_numbers_unicode_and_order() {
     for (i, value) in expected.iter().enumerate() {
         store.set("s".into(), i.to_string(), value.clone()).await;
     }
-    let owned = store.list("s".into()).await;
-    let shared = store.list("s".into()).await;
+    let owned = store.list("s").await;
+    let shared = store.list("s").await;
     let legacy = serde_json::to_value(&owned).unwrap();
-    let moved = Value::Array(
-        owned
-            .into_iter()
-            .map(|v| Arc::unwrap_or_clone(v.0))
-            .collect(),
-    );
+    let moved = Value::Array(owned.into_iter().map(Arc::unwrap_or_clone).collect());
     let converted = serde_json::to_value(&shared).unwrap();
     assert_eq!(legacy, Value::Array(expected));
     assert_eq!(legacy, moved);
@@ -479,7 +462,7 @@ async fn update_reuses_old_tree_unless_a_snapshot_still_owns_it() {
         .update(
             "s".into(),
             "key".into(),
-            vec![UpdateOp::increment("count", 1)],
+            vec![iii_helpers::stream::UpdateOp::increment("count", 1)],
         )
         .await;
     assert!(result.errors.is_empty());
@@ -492,17 +475,17 @@ async fn update_reuses_old_tree_unless_a_snapshot_still_owns_it() {
     );
     assert_eq!(result.old_value, Some(original));
     assert_eq!(result.new_value["count"], 1);
-    let snapshot = store.list("s".into()).await;
-    let weak = Arc::downgrade(&snapshot[0].0);
+    let snapshot = store.list("s").await;
+    let weak = Arc::downgrade(&snapshot[0]);
     let result = store
         .update(
             "s".into(),
             "key".into(),
-            vec![UpdateOp::increment("count", 1)],
+            vec![iii_helpers::stream::UpdateOp::increment("count", 1)],
         )
         .await;
     assert!(result.errors.is_empty());
-    assert_eq!(snapshot[0].0["count"], 1);
+    assert_eq!(snapshot[0]["count"], 1);
     assert_eq!(result.old_value.as_ref().unwrap()["count"], 1);
     assert_eq!(result.new_value["count"], 2);
     assert_eq!(weak.strong_count(), 1);
@@ -522,9 +505,9 @@ async fn materialized_get_and_list_remain_independent_and_in_order() {
             )
             .await;
     }
-    let first_read = store.get("s".into(), "z".into()).await.unwrap();
+    let first_read = store.get("s", "z").await.unwrap();
     let mut first = first_read.as_ref().clone();
-    let reads = store.list("s".into()).await;
+    let reads = store.list("s").await;
     let mut values: Vec<Value> = reads.iter().map(|v| v.as_ref().clone()).collect();
     assert_eq!(
         values
@@ -535,10 +518,7 @@ async fn materialized_get_and_list_remain_independent_and_in_order() {
     );
     first["generation"] = Value::from(99);
     values[0]["generation"] = Value::from(88);
-    assert_eq!(
-        store.get("s".into(), "z".into()).await.unwrap()["generation"],
-        0
-    );
+    assert_eq!(store.get("s", "z").await.unwrap()["generation"], 0);
     store.delete("s".into(), "z".into()).await;
     assert_eq!(first["generation"], 99);
     assert_eq!(values[0]["generation"], 88);
@@ -593,7 +573,7 @@ async fn get_and_list_with_writers_keep_selected_versions_coherent() {
         tasks.spawn(async move {
             gate.wait().await;
             for _ in 0..20 {
-                let values = store.list("s".into()).await;
+                let values = store.list("s").await;
                 assert_eq!(values.len(), 32);
                 for (id, value) in values.iter().enumerate() {
                     assert_eq!(value["id"], id);
@@ -606,10 +586,7 @@ async fn get_and_list_with_writers_keep_selected_versions_coherent() {
                             .all(|b| b == b'0' + generation)
                     );
                 }
-                let value = store
-                    .get("s".into(), format!("k{reader:03}"))
-                    .await
-                    .unwrap();
+                let value = store.get("s", &format!("k{reader:03}")).await.unwrap();
                 let generation = value["generation"].as_u64().unwrap() as u8;
                 assert!(
                     value["payload"]
@@ -641,11 +618,10 @@ async fn get_and_list_with_writers_keep_selected_versions_coherent() {
     }
 }
 
-// A stale delete must not remove a file for a scope repopulated before the
-// delete intent reaches the dirty map. The two halves model the real gap
-// between releasing the store lock and recording the dirty operation.
+// What was owed because a scope went must not remove the file of one that is
+// there again.
 #[tokio::test]
-async fn stale_delete_intent_persists_scope_repopulated_before_dirty_mark() {
+async fn a_scope_that_is_there_again_before_its_save_is_kept() {
     let dir = directory();
     let store = manual_store(&dir);
     store
@@ -653,35 +629,25 @@ async fn stale_delete_intent_persists_scope_repopulated_before_dirty_mark() {
         .await;
     store.flush().await.unwrap();
 
-    let stale_delete = {
-        let mut guard = store.store.write().await;
-        let scope = guard.get_mut("s").unwrap();
-        assert!(scope.shift_remove("a").is_some());
-        assert!(scope.is_empty());
-        DirtyOp::Delete
-    };
+    store.delete("s".into(), "a".into()).await;
     store
         .set("s".into(), "b".into(), serde_json::json!(2))
         .await;
-    store.dirty.write().await.insert("s".into(), stale_delete);
 
     store.flush().await.unwrap();
-    assert_eq!(
-        store.list("s".into()).await,
-        vec![StateValue::from(serde_json::json!(2))]
-    );
+    assert_eq!(store.list("s").await, vec![Arc::new(serde_json::json!(2))]);
     assert_eq!(read_legacy(&dir, "s")["b"], serde_json::json!(2));
     assert_eq!(
-        load_store_from_dir(&dir)["s"]["b"],
+        load_store_from_dir(&dir).0["s"]["b"],
         Arc::new(serde_json::json!(2))
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-// A stale upsert is only a retry/work marker. The current store decides that
-// an empty or absent scope must remove an obsolete on-disk snapshot.
+// The store decides, when it is saved, that a scope with nothing in it has no
+// file.
 #[tokio::test]
-async fn stale_upsert_intent_removes_files_for_empty_and_absent_scopes() {
+async fn a_save_removes_files_for_empty_and_absent_scopes() {
     let dir = directory();
     let store = manual_store(&dir);
     for scope in ["empty", "absent"] {
@@ -699,18 +665,18 @@ async fn stale_upsert_intent_removes_files_for_empty_and_absent_scopes() {
         guard.remove("absent");
     }
     {
-        let mut dirty = store.dirty.write().await;
-        dirty.insert("empty".into(), DirtyOp::Upsert);
-        dirty.insert("absent".into(), DirtyOp::Upsert);
+        let mut dirty = store.owed.lock();
+        dirty.insert("empty".into());
+        dirty.insert("absent".into());
     }
 
     store.flush().await.unwrap();
     assert!(!dir.join(index_file_name("empty")).exists());
     assert!(!dir.join(index_file_name("absent")).exists());
-    assert!(!load_store_from_dir(&dir).contains_key("empty"));
-    assert!(!load_store_from_dir(&dir).contains_key("absent"));
-    assert!(store.list("empty".into()).await.is_empty());
-    assert!(store.list("absent".into()).await.is_empty());
+    assert!(!load_store_from_dir(&dir).0.contains_key("empty"));
+    assert!(!load_store_from_dir(&dir).0.contains_key("absent"));
+    assert!(store.list("empty").await.is_empty());
+    assert!(store.list("absent").await.is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -724,18 +690,18 @@ async fn get_and_list_share_the_same_immutable_record_without_deep_copies() {
             serde_json::json!({"payload":"x".repeat(1024*1024)}),
         )
         .await;
-    let get = store.get("s".into(), "k".into()).await.unwrap();
-    let list = store.list("s".into()).await;
+    let get = store.get("s", "k").await.unwrap();
+    let list = store.list("s").await;
     {
         let map = store.store.read().await;
-        assert!(Arc::ptr_eq(&get.0, &map["s"]["k"]));
-        assert!(Arc::ptr_eq(&get.0, &list[0].0));
+        assert!(Arc::ptr_eq(&get, &map["s"]["k"]));
+        assert!(Arc::ptr_eq(&get, &list[0]));
         assert_eq!(
             get["payload"].as_str().unwrap().as_ptr(),
             map["s"]["k"]["payload"].as_str().unwrap().as_ptr()
         );
     }
-    let weak = Arc::downgrade(&get.0);
+    let weak = Arc::downgrade(&get);
     store.set("s".into(), "k".into(), Value::Null).await;
     assert_eq!(get["payload"].as_str().unwrap().len(), 1024 * 1024);
     assert_eq!(weak.strong_count(), 2);
@@ -743,7 +709,7 @@ async fn get_and_list_share_the_same_immutable_record_without_deep_copies() {
     assert_eq!(weak.strong_count(), 1);
     drop(get);
     assert!(weak.upgrade().is_none());
-    assert!(store.get("s".into(), "missing".into()).await.is_none());
+    assert!(store.get("s", "missing").await.is_none());
 }
 
 #[tokio::test]
@@ -754,7 +720,7 @@ async fn get_crosses_unchanged_sdk_as_original_json_for_every_value_kind() {
         let store = store.clone();
         (move |key: String| {
             let store = store.clone();
-            async move { Ok::<_, iii_sdk::Error>(store.get("s".into(), key).await) }
+            async move { Ok::<_, iii_sdk::Error>(store.get("s", &key).await) }
         })
         .into_handler()
     };
@@ -781,7 +747,7 @@ async fn get_crosses_unchanged_sdk_as_original_json_for_every_value_kind() {
             .unwrap(),
         Value::Null
     );
-    let list = store.list("s".into()).await;
+    let list = store.list("s").await;
     assert_eq!(
         serde_json::to_value(&list)
             .unwrap()
@@ -810,16 +776,16 @@ async fn shared_removal_preserves_held_snapshot_without_cloning() {
     let value = serde_json::json!({"payload":"x".repeat(1024 * 1024)});
     store.set("s".into(), "k".into(), value.clone()).await;
 
-    let held = store.get("s".into(), "k".into()).await.unwrap();
+    let held = store.get("s", "k").await.unwrap();
     let removed = store
         .remove_shared("s".into(), "k".into())
         .await
         .result
         .expect("existing key must be removed");
 
-    assert!(Arc::ptr_eq(&held.0, &removed));
+    assert!(Arc::ptr_eq(&held, &removed));
     assert_eq!(held.as_ref(), &value);
-    assert!(store.get("s".into(), "k".into()).await.is_none());
+    assert!(store.get("s", "k").await.is_none());
     assert!(
         store
             .remove_shared("s".into(), "missing".into())
@@ -833,7 +799,7 @@ async fn delete_can_return_its_shared_pre_delete_value_with_unchanged_event_fiel
     let store = in_memory_store();
     let expected = serde_json::json!({"payload":"x".repeat(65536)});
     store.set("s".into(), "k".into(), expected.clone()).await;
-    let before = store.get("s".into(), "k".into()).await;
+    let before = store.get("s", "k").await;
     drop(store.delete("s".into(), "k".into()).await);
     assert_eq!(serde_json::to_value(&before).unwrap(), expected);
     let event = crate::structs::StateEventData {
@@ -871,7 +837,7 @@ async fn deleting_the_last_key_drops_the_scope_from_list_groups() {
 
     drop(store.delete("gone".into(), "b".into()).await);
     assert_eq!(store.list_groups().await, vec!["kept".to_string()]);
-    assert!(store.list_keys("gone".into()).await.is_empty());
+    assert!(store.list_keys("gone").await.is_empty());
 
     // Writing again recreates it.
     store
@@ -913,15 +879,15 @@ async fn failing_scope_backs_off_until_the_shutdown_flush() {
     // The next tick is inside the backoff window: nothing is written or counted.
     assert!(tick().await.is_ok());
     assert_eq!(lock_backoff(&store.backoff)["s"].failures, 1);
-    assert!(store.dirty.read().await.contains_key("s"));
+    assert!(store.owed.lock().contains("s"));
     // The shutdown flush ignores the backoff.
     assert!(store.flush().await.is_err());
     assert_eq!(lock_backoff(&store.backoff)["s"].failures, 2);
     std::fs::remove_dir_all(blocker).unwrap();
     store.flush().await.unwrap();
     assert!(lock_backoff(&store.backoff).is_empty());
-    assert!(store.dirty.read().await.is_empty());
-    assert_eq!(*load_store_from_dir(&dir)["s"]["k"], Value::Bool(true));
+    assert!(store.owed.lock().is_empty());
+    assert_eq!(*load_store_from_dir(&dir).0["s"]["k"], Value::Bool(true));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1030,7 +996,7 @@ async fn every_save_syncs_its_files_and_then_their_directory() {
     assert_eq!(take_synced(&dir), ["jobs.bin.tmp", "last-order.tmp", ""]);
     assert_eq!(load_order(&dir), store.order.last());
     assert_eq!(read_legacy(&dir, "jobs")["k"], serde_json::json!(2));
-    assert!(store.dirty.read().await.contains_key("other"));
+    assert!(store.owed.lock().contains("other"));
 
     // A deleted scope has no file to sync: its removal is a name too.
     store.delete("jobs".into(), "k".into()).await;
@@ -1057,7 +1023,7 @@ async fn a_failed_sync_keeps_the_old_file_and_fails_the_durable_flush() {
         "synced before the rename: the last good file is still there"
     );
     assert!(!temp.exists());
-    assert!(store.dirty.read().await.contains_key("s"), "retried later");
+    assert!(store.owed.lock().contains("s"), "retried later");
     assert!(store.flush().await.is_err(), "a plain save says so too");
 
     FAIL_SYNC.lock().unwrap().retain(|fail| *fail != temp);
@@ -1076,7 +1042,7 @@ async fn a_save_says_that_the_last_place_was_not_kept_and_tries_again() {
     store.set("s".into(), "k".into(), Value::Bool(true)).await;
     assert!(store.flush().await.is_err());
     assert_eq!(read_legacy(&dir, "s")["k"], Value::Bool(true));
-    assert!(store.dirty.read().await.is_empty());
+    assert!(store.owed.lock().is_empty());
     assert_eq!(load_order(&dir), 0);
     // Whoever asks for a scope to be durable is told of that scope.
     store.flush_durable("s").await.unwrap();
@@ -1095,12 +1061,12 @@ async fn a_flush_fails_when_its_directory_cannot_be_synced() {
     store.set("s".into(), "k".into(), Value::Bool(false)).await;
     assert!(store.flush().await.is_err(), "a plain save says so too");
     // The next one, as the worker stops, still owes the names.
-    assert!(store.dirty.read().await.is_empty());
+    assert!(store.owed.lock().is_empty());
     assert!(store.flush().await.is_err());
     store.set("s".into(), "k".into(), Value::Bool(true)).await;
     assert!(store.flush_durable("s").await.is_err());
     // The file is written and nothing is dirty. A retry must fail all the same.
-    assert!(store.dirty.read().await.is_empty());
+    assert!(store.owed.lock().is_empty());
     assert!(store.flush_durable("s").await.is_err());
     FAIL_SYNC.lock().unwrap().retain(|fail| *fail != dir);
     store.flush_durable("s").await.unwrap();
@@ -1178,11 +1144,11 @@ async fn a_durable_flush_does_not_wait_for_a_whole_save() {
         let store = store.clone();
         tokio::spawn(async move { store.flush().await })
     };
-    while store.dirty.read().await.len() == scopes {
+    while store.owed.lock().len() == scopes {
         tokio::task::yield_now().await;
     }
     // The save goes over the dirty map in its order: the last one is far off.
-    let urgent = store.dirty.read().await.keys().last().unwrap().clone();
+    let urgent = store.owed.lock().iter().last().unwrap().clone();
     let mut durable = Box::pin(store.flush_durable(&urgent));
     // Polled once: it is now next in line for the lock.
     assert!(
@@ -1216,17 +1182,14 @@ fn a_batch_ends_past_its_bytes() {
     for scope in ["a", "b", "c"] {
         let values = IndexMap::from([("k".to_string(), Arc::clone(&large))]);
         store.store.blocking_write().insert(scope.into(), values);
-        store
-            .dirty
-            .blocking_write()
-            .insert(scope.into(), DirtyOp::Upsert);
+        store.owed.lock().insert(scope.into());
     }
     let mut left = ["a", "b", "c"].map(String::from).into_iter();
     let writer = store.writer().unwrap();
     let written = writer.flush_batch(&mut left, true);
     assert_eq!((written.failed, written.unsynced), (0, 0));
     assert_eq!(left.len(), 1);
-    assert_eq!(store.dirty.blocking_read().len(), 1);
+    assert_eq!(store.owed.lock().len(), 1);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1239,12 +1202,9 @@ async fn one_failed_sync_among_many_keeps_only_its_old_file() {
     FAIL_SYNC.lock().unwrap().push(temp.clone());
     assert!(store.flush().await.is_err());
     FAIL_SYNC.lock().unwrap().retain(|fail| *fail != temp);
-    assert_eq!(load_store_from_dir(&dir).len(), 19);
+    assert_eq!(load_store_from_dir(&dir).0.len(), 19);
     assert!(!temp.exists());
-    assert!(
-        store.dirty.read().await.keys().eq(["s0007"]),
-        "retried later"
-    );
+    assert!(store.owed.lock().iter().eq(["s0007"]), "retried later");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1304,7 +1264,7 @@ async fn a_stop_writes_everything_though_the_disk_does_not_answer() {
         "{:?}",
         started.elapsed()
     );
-    let saved = load_store_from_dir(&dir);
+    let saved = load_store_from_dir(&dir).0;
     assert_eq!(saved.len(), scopes);
     assert_eq!(*saved["s0100"]["k"], serde_json::json!(100));
     assert!(
@@ -1355,7 +1315,7 @@ async fn a_stop_does_not_wait_for_the_last_place_nor_the_directory() {
             .expect("the stop does not wait for the disk")
             .unwrap();
         save.await.unwrap().unwrap();
-        assert_eq!(load_store_from_dir(&dir).len(), 2);
+        assert_eq!(load_store_from_dir(&dir).0.len(), 2);
         assert_eq!(load_order(&dir), store.order.last());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1372,10 +1332,7 @@ fn a_system_without_threads_loses_no_good_file() {
             for scope in ["a", "b", "c"] {
                 let values = IndexMap::from([("k".to_string(), Arc::new(value.into()))]);
                 store.store.blocking_write().insert(scope.into(), values);
-                store
-                    .dirty
-                    .blocking_write()
-                    .insert(scope.into(), DirtyOp::Upsert);
+                store.owed.lock().insert(scope.into());
             }
             store.order.of_change(clock());
         };
@@ -1396,9 +1353,9 @@ fn a_system_without_threads_loses_no_good_file() {
         THREADS.set(threads);
         let written = save();
         THREADS.set(usize::MAX);
-        let there = load_store_from_dir(&dir);
+        let there = load_store_from_dir(&dir).0;
         let on_disk = |value: i32| there.values().all(|scope| *scope["k"] == value);
-        let owed = store.dirty.blocking_read().len();
+        let owed = store.owed.lock().len();
         let synced = take_synced(&dir).len();
         if threads == 1 {
             assert_eq!((written, owed, synced), (Flushed::default(), 0, 4));
@@ -1547,7 +1504,159 @@ fn scope_over_one_gib_persists_and_loads() {
     let file = std::fs::read(dir.join(index_file_name("big"))).unwrap();
     assert_eq!(file[..8], disk_format::MAGIC);
     drop(file);
-    let loaded = load_store_from_dir(&dir);
+    let loaded = load_store_from_dir(&dir).0;
     assert_eq!(loaded["big"]["k"].as_str().map(str::len), Some(value_len));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The names that had no file of their own before, each with a value of its own.
+#[tokio::test]
+async fn every_scope_comes_back_whatever_its_name() {
+    let dir = directory();
+    let names = [
+        String::new(),
+        ".".to_owned(),
+        "..".to_owned(),
+        "last-order".to_owned(),
+        "a/b\\c:d*e?".to_owned(),
+        "Session".to_owned(),
+        "session".to_owned(),
+        "SESSION".to_owned(),
+        "é".repeat(60),
+        "É".repeat(60),
+        "x".repeat(247),
+        "x".repeat(248),
+        "x".repeat(5000),
+        "7".to_owned(),
+        "7.scope".to_owned(),
+    ];
+    for round in 0..3 {
+        let store = KvStore::new(Some(serde_json::json!({ "file_path": dir })));
+        for (at, name) in names.iter().enumerate() {
+            let held = store.get(name, "k").await;
+            let was = (round > 0).then(|| Arc::new(serde_json::json!([round - 1, at])));
+            assert_eq!(held, was, "round {round}: {name:?}");
+            let value = serde_json::json!([round, at]);
+            store.set(name.clone(), "k".to_owned(), value).await;
+        }
+        store.flush().await.unwrap();
+    }
+    // On a disk to which `a` and `A` are the same, no two of them are one file.
+    let mut files: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .map(|name| name.to_ascii_lowercase())
+        .collect();
+    let count = files.len();
+    files.sort();
+    files.dedup();
+    assert_eq!((files.len(), count), (names.len() + 1, names.len() + 1));
+
+    // And they go, one by one, without taking another one with them.
+    let store = KvStore::new(Some(serde_json::json!({ "file_path": dir })));
+    for name in &names {
+        store.delete(name.clone(), "k".to_owned()).await;
+        store.flush().await.unwrap();
+        assert!(!load_store_from_dir(&dir).0.contains_key(name));
+    }
+    assert!(load_store_from_dir(&dir).0.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A file that an older worker wrote for the scope with an empty name, which it never read.
+#[test]
+fn the_file_of_the_empty_name_is_read_again() {
+    let dir = directory();
+    std::fs::create_dir_all(&dir).unwrap();
+    let scope = Scope::from([("k".to_owned(), Arc::new(Value::Bool(true)))]);
+    persist_index_to_disk(&dir, "", &scope).unwrap();
+    assert!(dir.join(".bin").is_file());
+    assert_eq!(load_store_from_dir(&dir).0[""], scope);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A power cut can undo the removal of one file of a scope after the scope got another one.
+#[test]
+fn of_two_files_of_one_scope_the_newer_one_counts() {
+    let dir = directory();
+    std::fs::create_dir_all(&dir).unwrap();
+    let scope = |value: bool| Scope::from([("k".to_owned(), Arc::new(Value::Bool(value)))]);
+    for newer in [File::Named, File::Numbered(3)] {
+        let older = match newer {
+            File::Named => File::Numbered(3),
+            File::Numbered(_) => File::Named,
+        };
+        for (file, value) in [(older, false), (newer, true)] {
+            let pending = write_temp_file(&dir, "s", file, &scope(value)).unwrap();
+            pending.temp.publish().unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let (store, taken) = load_store_from_dir(&dir);
+        assert_eq!(store["s"], scope(true));
+        assert_eq!(taken.of("s"), Some(newer));
+        // The older one does not come back when the newer one goes.
+        std::fs::remove_file(dir.join(file_name("s", newer))).unwrap();
+        assert!(load_store_from_dir(&dir).0.is_empty());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// What `proofs/Disk.lean` proves, on the real disk: whenever a worker is gone, each scope comes back
+/// as it was at some moment, and one that was not owed comes back as it is.
+#[test]
+fn whenever_it_stops_each_scope_is_whole_and_what_is_missing_was_owed() {
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut random = move |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    };
+    let runtime = tokio::runtime::Builder::new_multi_thread().build().unwrap();
+    let names = ["a", "A", "b", "", "é"];
+    for _ in 0..60 {
+        let dir = directory();
+        let store = Arc::new(manual_store(&dir));
+        // Every content that each scope had, the first one first.
+        let mut past: HashMap<&str, Vec<Option<Scope>>> =
+            names.iter().map(|name| (*name, vec![None])).collect();
+        for step in 0..random(60) {
+            let name = names[random(names.len() as u64) as usize];
+            let key = format!("k{}", random(2));
+            runtime.block_on(async {
+                match random(4) {
+                    0 => drop(store.delete(name.to_owned(), key).await),
+                    1 => {
+                        // A save beside the next changes.
+                        let store = Arc::clone(&store);
+                        drop(tokio::spawn(async move { store.flush().await }));
+                    }
+                    _ => {
+                        let value = Value::from(step);
+                        store.set(name.to_owned(), key, value).await;
+                    }
+                }
+            });
+            let now = runtime.block_on(async { store.store.read().await.get(name).cloned() });
+            past.get_mut(name).unwrap().push(now);
+        }
+        // The worker is gone here: only the disk is left, with a save perhaps halfway.
+        let guard = runtime.block_on(Arc::clone(&store.flush_lock).lock_owned());
+        let owed = store.owed.lock().clone();
+        let back = load_store_from_dir(&dir).0;
+        for name in names {
+            let held = back.get(name).cloned();
+            assert!(past[name].contains(&held), "{name:?} came back as {held:?}");
+            if !owed.contains(name) {
+                assert_eq!(&held, past[name].last().unwrap(), "{name:?} was not owed");
+            }
+        }
+        drop(guard);
+        runtime.block_on(store.flush()).unwrap();
+        let back = load_store_from_dir(&dir).0;
+        for name in names {
+            assert_eq!(&back.get(name).cloned(), past[name].last().unwrap());
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
