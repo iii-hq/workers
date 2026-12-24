@@ -1000,7 +1000,14 @@ async fn an_agent_reads_no_private_key_in_iii_clouds_own_log() {
     let server = MockServer::start().await;
     let h = key_connected(&server).await;
     let route = format!("/teams/{TEAM}/environments/{ENV}/logs");
-    for before in ["INFO shop: ", "J", "msg=", "privateKeyLine="] {
+    let ways = [
+        "INFO shop: ",
+        "J",
+        "msg=",
+        "privateKeyLine=",
+        "\u{1b}[1;32m",
+    ];
+    for before in ways {
         // As it was written: each line, and who wrote it.
         let mut log = vec![
             ("orders", "shop started".to_string()),
@@ -1077,10 +1084,8 @@ async fn an_agent_reads_no_private_key_in_iii_clouds_own_log() {
             }
             if to == all {
                 assert!(text.contains("Order 57 accepted"), "{text}");
-                assert!(
-                    text.contains(&format!("{before}accepted")) || before == "J",
-                    "{text}"
-                );
+                let last = json!(format!("{before}accepted")).to_string();
+                assert!(text.contains(&last) || before == "J", "{text}");
             }
             let whole = as_person(read(&h, &route, false)).await.unwrap();
             assert_eq!(whole.body["lines"], json!(lines));

@@ -94,20 +94,39 @@ fn evidence(mut of: Evidence) -> Evidence {
     of
 }
 
-/// The lines of a deployment, and what quotes them.
+/// The lines of a deployment, what quotes them, and the release command that failed.
 struct Lines<'a> {
     log: Vec<&'a mut Vec<String>>,
+    command: Option<&'a mut String>,
+    /// It has the command in it.
+    title: Option<&'a mut String>,
     diagnosis: Option<&'a mut Diagnosis>,
     unhidden: &'a mut Option<String>,
 }
 
 impl Lines<'_> {
     fn none(&self) -> bool {
+        self.no_words() && self.command.is_none()
+    }
+
+    /// Nothing of a log.
+    fn no_words(&self) -> bool {
         self.log.iter().all(|l| l.is_empty()) && self.diagnosis.is_none()
     }
 
     fn hide(self, hidden: &Hidden) {
-        *self.unhidden = hidden.unread.as_deref().map(why);
+        if !self.no_words() {
+            *self.unhidden = hidden.unread.as_deref().map(why);
+        }
+        // The command is of the project's own settings, not of a log: also when a `.env` can't be read it says what failed.
+        if let Some(command) = self.command {
+            let all = vec![(None, command.clone())];
+            let told = crate::said::hide_all(all, &Hider::new(&hidden.values)).concat();
+            if let Some(title) = self.title {
+                *title = title.replace(&*command, &told);
+            }
+            *command = told;
+        }
         let mut all: Vec<(Option<String>, &mut String)> = Vec::new();
         for (n, lines) in self.log.into_iter().enumerate() {
             if hidden.unread.is_some() {
@@ -132,13 +151,17 @@ impl Lines<'_> {
 
 fn of_deploy(d: &mut Deploy) -> Lines<'_> {
     let mut log = vec![&mut d.log_tail];
-    let mut diagnosis = None;
+    let (mut command, mut title, mut diagnosis) = (None, None, None);
     if let Some(f) = &mut d.failure {
         log.push(&mut f.log_tail);
+        command = f.release_command.as_mut();
+        title = Some(&mut f.title);
         diagnosis = f.diagnosis.as_mut();
     }
     Lines {
         log,
+        command,
+        title,
         diagnosis,
         unhidden: &mut d.unhidden,
     }
@@ -204,6 +227,8 @@ pub(crate) fn brief(ctx: &Ctx, of: &mut HandoffBrief, look: Look) {
     let Some(d) = &mut of.deploy else { return };
     let lines = Lines {
         log: vec![&mut d.log_tail],
+        command: d.release_command.as_mut(),
+        title: d.title.as_mut(),
         diagnosis: d.diagnosis.as_mut(),
         unhidden: &mut d.unhidden,
     };

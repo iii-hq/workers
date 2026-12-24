@@ -773,14 +773,10 @@ pub fn logged(text: &str) -> Vec<Span> {
         *end = *start + inner.trim_end().len();
     }
     found.extend(keys(text));
-    // One whose lines come one by one: nothing but Base64, as long as a line of it.
-    for line in text.lines().map(str::trim).filter(|l| l.len() >= 60) {
-        found.extend(
-            key_lines(line)
-                .filter(|run| run == &line)
-                .map(|run| span(text, run)),
-        );
-    }
+    // One whose lines come one by one: nothing but Base64, as long as a line of it, also with a name glued to it.
+    let line = |line: &&str| (60..=76).contains(&line.len()) && mixed(line);
+    let lines = text.lines().map(str::trim).filter(line);
+    found.extend(lines.map(|line| span(text, line)));
     apart(found)
 }
 
@@ -1063,6 +1059,7 @@ fn keys(text: &str) -> Vec<Span> {
 /// What in `text` may be Base64, no longer than a line of a key.
 pub fn runs(text: &str) -> impl Iterator<Item = &str> {
     text.split(|c: char| !c.is_ascii() || !base64(c as u8))
+        .map(|run| uncoloured(text, run))
         .flat_map(|run| {
             // Only its end has a `=`: what comes after one is another (`msg=MIIE…`).
             let mut rest = run;
@@ -1075,6 +1072,22 @@ pub fn runs(text: &str) -> impl Iterator<Item = &str> {
             })
         })
         .filter(|run| (4..=76).contains(&run.len()))
+}
+
+/// A run of `text` without the end of a colour before it, `\x1b[1;32m`, whose letters and numbers may be Base64 too.
+fn uncoloured<'a>(text: &'a str, run: &'a str) -> &'a str {
+    // The sign itself, and as JSON and Python write it.
+    const ESCAPE: [&str; 5] = ["\u{1b}[", r"\u001b[", r"\u001B[", r"\x1b[", r"\x1B["];
+    let number = |c: char| c.is_ascii_digit();
+    let Some(rest) = run.trim_start_matches(number).strip_prefix('m') else {
+        return run;
+    };
+    // No further back than to another `m`: a line full of them is read once.
+    let before = text[..span(text, run).0].trim_end_matches(|c| number(c) || c == ';');
+    match ESCAPE.iter().any(|escape| before.ends_with(escape)) {
+        true => rest,
+        false => run,
+    }
 }
 
 /// What in `text` is Base64 as a line of a key is; its last one is short.
@@ -1170,7 +1183,8 @@ pub fn logged_keys<'a, T>(
 
 /// `logged_keys` of a part of a log, oldest first: what of a key is in it when its first or its last line is not. For who
 /// may not read one: here an id can be taken for a line of a key. One is when it is as long as those are and is the first
-/// that somebody wrote here, or others as long come with the same words around them, before any first or last line.
+/// that somebody wrote here, and the only one, or others as long come with the same words around them, before any first or
+/// last line.
 pub fn cut_keys<'a, T>(
     records: &'a [T],
     of: impl Fn(&'a T) -> (Option<&'a str>, &'a str),
@@ -1194,27 +1208,29 @@ pub fn cut_keys<'a, T>(
         let first: Vec<(usize, &str, &str)> = first
             .filter_map(|(n, text)| Some((n, *text, alone(text)?)))
             .collect();
-        // No line of a key comes twice.
-        let mut times: HashMap<&str, usize> = first.iter().map(|(.., run)| (*run, 0)).collect();
-        if !times.is_empty() {
-            for run in lines.iter().flat_map(|text| runs(text)) {
-                times.entry(run).and_modify(|n| *n += 1);
-            }
-        }
-        let once = first.into_iter().filter(|(.., run)| times[run] == 1);
         let mut alike: HashMap<(String, usize), Vec<(usize, &str)>> = HashMap::new();
-        for (n, text, run) in once {
+        for (n, text, run) in first {
             let (start, end) = span(text, run);
             let words = [&text[..start], &text[end..]].map(without_numbers);
             let words = (words.join("\n"), run.len());
             alike.entry(words).or_default().push((n, run));
         }
-        let cut = alike.values().filter(|all| all.len() > 1 || all[0].0 == 0);
+        // Two replicas, or two loggers, write each line of a key twice: they are still others beside each other. One that
+        // comes again and has no other is an id.
+        let once = |run: &str| {
+            let all = lines.iter().flat_map(|text| runs(text));
+            all.filter(|other| *other == run).count() == 1
+        };
+        let cut = alike.values().filter(|all| {
+            let (n, run) = all[0];
+            all.iter().any(|(_, other)| *other != run) || n == 0 && once(run)
+        });
         found.extend(cut.flatten().map(|(_, run)| *run));
         // The last one is short: it comes right after another, or right before the end.
         let known: HashSet<&str> = found.iter().copied().collect();
-        for two in lines.windows(2) {
-            let (above, below) = (two[0], two[1]);
+        // Each once more, by another replica or logger: with that one between them.
+        let pairs = |apart: usize| lines.iter().zip(lines.iter().skip(apart));
+        for (above, below) in pairs(1).chain(pairs(2)) {
             if !known.is_empty()
                 && let Some(run) = runs(above).find(|run| known.contains(run))
             {
@@ -1239,7 +1255,9 @@ fn short<'a>(text: &'a str, line: &str, part: Span) -> Option<&'a str> {
     let other = |c: char| !c.is_ascii() || !base64(c as u8);
     let (run, rest) = rest.split_at(rest.find(other).unwrap_or(rest.len()));
     let same = after(rest, &line[part.1..]).is_some_and(str::is_empty);
-    let word = run.bytes().all(|c| c.is_ascii_lowercase());
+    // `Done`, `2048`.
+    let word = run.bytes().skip(1).all(|c| c.is_ascii_lowercase());
+    let word = word || run.bytes().all(|c| c.is_ascii_digit());
     (same && !word && run.len() >= 4 && run.len().is_multiple_of(4)).then_some(run)
 }
 
@@ -2839,7 +2857,8 @@ mod tests {
         }
     }
 
-    /// Two lines of a key that is cut at both ends, with other lines of the same worker between them, and one id alone.
+    /// Two lines of a key that is cut at both ends, with other lines of the same worker between them, one id alone, and a
+    /// word or a number where a key's short last line would be.
     #[test]
     fn a_cut_key_is_told_with_its_own_words_between() {
         const ONE: &str = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
@@ -2850,12 +2869,125 @@ mod tests {
             format!("10:05:03 shop: {ONE}"),
             "took order 58".into(),
             format!("10:05:04 shop: {TWO}"),
+            "10:05:04 shop: Done".into(),
+            "10:05:04 shop: 2048".into(),
             "took order 59".into(),
             format!("the store said {ID}"),
         ];
         let mut found = cut_keys(&lines, |line| (Some("orders"), line));
         found.sort_unstable();
+        found.dedup();
         assert_eq!(found, [ONE, TWO]);
+    }
+
+    /// A line that is nothing but Base64, as long as one of a key, is hidden whole, with a name glued to it or not.
+    #[test]
+    fn a_line_of_nothing_but_base64_is_hidden_with_the_name_before_it() {
+        const LINE: &str = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+        for name in ["", "key=", "id=", "hash=", "value=", "cursor="] {
+            for long in [56, 60, 64] {
+                let line = format!("{name}{}", &LINE[..long]);
+                let all = match line.len() {
+                    60.. => vec![(0, line.len())],
+                    _ => vec![],
+                };
+                assert_eq!(logged(&line), all, "{line}");
+                let text = format!("shop started\n  {line}\r\nasked for {line}");
+                let all: Vec<Span> = all.iter().map(|(_, end)| (15, 15 + end)).collect();
+                assert_eq!(logged(&text), all, "{text}");
+            }
+        }
+        for longer in [format!("cursor={LINE}q8Z7tR2x"), format!("{LINE}{LINE}")] {
+            assert_eq!(logged(&longer), [], "{longer}");
+        }
+    }
+
+    /// A colour before a line of a key is no part of it, however the log has it.
+    #[test]
+    fn a_cut_key_is_told_in_colour() {
+        const ONE: &str = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+        const TWO: &str = "MzEfYyjiWA4R4/M2bS1GB4t7NXp98C3supV7wE9qZ0hT5bRkYtGfDsAqLmNoPcVx";
+        const LAST: &str = "q81mzx57naL9d2Q=";
+        for (before, after) in [
+            // As NestJS has it.
+            (
+                "\u{1b}[32m[Nest] 57  - \u{1b}[39m12/24/2026, 10:05:03 AM \u{1b}[32m    LOG\u{1b}[39m \u{1b}[38;5;3m[Keys] \u{1b}[39m\u{1b}[32m",
+                "\u{1b}[39m",
+            ),
+            ("\u{1b}[1;32m", "\u{1b}[0m"),
+            ("\u{1b}[m", ""),
+            ("\u{1b}[32mkey=", "\u{1b}[39m"),
+            (r#"{"msg":"\u001b[32m"#, r#"\u001b[39m"}"#),
+            (r#"{"msg":"\u001B[1;32m"#, r#"\u001B[39m"}"#),
+            (r"b'\x1b[32m", r"\x1b[0m'"),
+        ] {
+            let lines = [ONE, TWO, LAST].map(|line| format!("{before}{line}{after}"));
+            for from in 0..2 {
+                let mut found = cut_keys(&lines[from..], |line| (Some("orders"), line));
+                found.dedup();
+                assert_eq!(found, [ONE, TWO, LAST][from..], "{before}");
+            }
+        }
+        // What only looks like the end of a colour is its own.
+        for line in ["12mAb/9x", "[32mAb/9x", "1;32mAb/9x", "x1b[32mAb/9x"] {
+            let whole = line.rsplit(['[', ';']).next();
+            assert_eq!(runs(line).last(), whole, "{line}");
+        }
+    }
+
+    /// Two replicas, or two loggers, write each line of a key twice. An id that comes twice is alone with its words.
+    #[test]
+    fn a_cut_key_is_told_when_its_lines_come_twice() {
+        const ONE: &str = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+        const TWO: &str = "MzEfYyjiWA4R4/M2bS1GB4t7NXp98C3supV7wE9qZ0hT5bRkYtGfDsAqLmNoPcVx";
+        const LAST: &str = "q81mzx57naL9d2Q=";
+        const ID: &str = "9Gjjt1m7cjU4OPvX9O9/8RuvnG41MRb/18Oux2o5H5MY7ISNTlXN2Dz9IG62/ILV";
+        let told = |lines: &[String]| -> Vec<String> {
+            let found = cut_keys(lines, |line| (Some("orders"), line));
+            let mut found: Vec<String> = found.into_iter().map(str::to_owned).collect();
+            found.sort_unstable();
+            found.dedup();
+            found
+        };
+        for (one, other) in [
+            ("key=", "key="),
+            ("[app] ", "[app] "),
+            ("INFO shop: ", "[app] "),
+        ] {
+            let mut lines = vec![format!("asked for {ID}")];
+            for line in [ONE, TWO, LAST] {
+                lines.extend([format!("{one}{line}"), format!("{other}{line}")]);
+            }
+            lines.push(format!("asked for {ID}"));
+            assert_eq!(told(&lines), [ONE, TWO, LAST], "{one}{other}");
+            // Without its first line, and with one of its two copies cut off.
+            assert_eq!(told(&lines[2..]), [ONE, TWO, LAST], "{one}{other}");
+        }
+        let id = format!("asked for {ID}");
+        assert_eq!(told(&[id.clone(), "took order 57".into(), id]), [""; 0]);
+    }
+
+    /// A line made of what comes before a colour is read once, not once for each piece of it.
+    #[test]
+    fn the_pieces_of_a_line_cost_what_it_is_long() {
+        let _alone = alone();
+        for unit in [
+            "1;",
+            ";",
+            "1m;",
+            "m;",
+            "1;1;1;1;1;1;1;1m;",
+            "\u{1b}[1;1m",
+            "a=",
+            "=",
+        ] {
+            let line = unit.repeat((256 << 10) / unit.len());
+            let started = worked();
+            let found = runs(&line).count();
+            let took = worked() - started;
+            println!("{unit:?}: {found} in {took} s");
+            assert!(took < 2.0, "{unit:?}: {took} s");
+        }
     }
 
     /// Whoever writes to a log may write what looks like keys, as much as a page holds: it is read once, not once for each.
@@ -2891,8 +3023,8 @@ mod tests {
         let (one, found) = cost(&page(1_000, 1));
         assert_eq!(
             found,
-            KEY_LINES + 1,
-            "the first ones, and the one after them"
+            KEY_LINES + 2,
+            "the first ones, and the two after them"
         );
         let (many, found) = cost(&page(1_000, 50));
         assert_eq!(found, 0, "no line of a key has two");
