@@ -28,6 +28,7 @@ import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
 import { fetchTranscript, fetchTranscriptRange } from '@/lib/sessions/api'
+import { whenConnected } from '@/lib/when-connected'
 import { type ModelId, SPEED_STANDARD, THINKING_LOWEST } from '@/types/chat'
 import type { PendingApprovalRecord } from '@/types/iii-agent-event'
 import {
@@ -595,14 +596,7 @@ async function realListQueued(
 }
 
 async function realConnected(): Promise<void> {
-  const client = await getIiiClient()
-  let off = () => {}
-  await new Promise<void>((resolve) => {
-    off = client.addConnectionStateListener((state) => {
-      if (state === 'connected') resolve()
-    })
-  })
-  off()
+  await whenConnected(await getIiiClient())
 }
 
 /**

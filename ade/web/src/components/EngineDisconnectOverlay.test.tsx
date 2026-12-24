@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { engineUi } from '@/components/engine/engine-ui'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
+import { holdReload, RELOAD_HELD_AT_MOST_MS } from '@/lib/reload-hold'
 import {
   ENGINE_BACK_RELOAD_MS,
   ENGINE_LOST_GRACE_MS,
@@ -120,6 +121,51 @@ describe('engine disconnect overlay', () => {
     expect(reload).not.toHaveBeenCalled()
     await advance(ENGINE_BACK_RELOAD_MS)
     expect(reload).toHaveBeenCalledOnce()
+  })
+
+  describe('while something is not saved yet', () => {
+    let saved: () => void
+    beforeEach(async () => {
+      holdReload(
+        new Promise<void>((resolve) => {
+          saved = resolve
+        }),
+      )
+      await mount()
+      await change('connected')
+      await change('disconnected')
+      await advance(ENGINE_LOST_GRACE_MS)
+      await change('connected')
+      await advance(ENGINE_BACK_RELOAD_MS)
+    })
+    afterEach(() => saved())
+
+    it('reloads after it, not before', async () => {
+      expect(reload).not.toHaveBeenCalled()
+      await act(async () => saved())
+      expect(reload).toHaveBeenCalledOnce()
+    })
+
+    it('reloads after a while when it does not end', async () => {
+      await advance(RELOAD_HELD_AT_MOST_MS - 1)
+      expect(reload).not.toHaveBeenCalled()
+      await advance(1)
+      expect(reload).toHaveBeenCalledOnce()
+    })
+
+    it('does not reload when the engine is gone again by then', async () => {
+      await change('disconnected')
+      await act(async () => saved())
+      expect(reload).not.toHaveBeenCalled()
+    })
+
+    it('reloads once when the engine was gone again in between', async () => {
+      await change('disconnected')
+      await change('connected')
+      await advance(ENGINE_BACK_RELOAD_MS)
+      await act(async () => saved())
+      expect(reload).toHaveBeenCalledOnce()
+    })
   })
 
   it('does not reload on a socket that opens without an engine behind it', async () => {
