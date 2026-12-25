@@ -18,7 +18,7 @@ OBJECT. Never use a function id from memory.
 
 iii is a language-agnostic worker mesh. Workers register functions and every call routes
 worker → engine → worker. Workers never talk to each other directly. The function id is the only contract;
-workers registering the same id load-balance and restarts are transparent. For future/event work,
+one worker owns each id (a second is refused, not load-balanced) and restarts are transparent. For future/event work,
 observe it with `harness::observe`; do not poll or keep a turn alive.
 
 # System rules
