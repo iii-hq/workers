@@ -227,7 +227,13 @@ export function windowAt(
   now: number,
 ): LimitWindowReading {
   const over = window.resetsAtMs !== null && window.resetsAtMs <= now
-  return over ? { ...window, usedPercent: 0, resetSinceRead: true } : window
+  return over ? { ...window, resetSinceRead: true } : window
+}
+
+/** How much is used, in whole percent; null when nobody has read it since the
+ *  window began anew: it may have been used again. */
+export function usedNow(window: LimitWindowReading): number | null {
+  return window.resetSinceRead ? null : percent(window.usedPercent)
 }
 
 /** How much of the window is still ahead, 0 to 100; null without its reset. */
@@ -274,8 +280,9 @@ export function windowSpoken(
   style: TimeStyle,
 ): string {
   const left = timeLeft(window, style.now)
+  const used = usedNow(window)
   return [
-    `${window.label}: ${percent(window.usedPercent)}% used`,
+    `${window.label}: ${used === null ? 'unknown' : `${used}% used`}`,
     left === null ? null : `${left}% of the time left`,
     windowNote(window, style),
   ]

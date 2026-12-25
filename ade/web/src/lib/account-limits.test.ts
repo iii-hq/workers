@@ -8,6 +8,7 @@ import {
   parseFamilies,
   readingNote,
   timeLeft,
+  usedNow,
   windowAt,
   windowNote,
   windowSpoken,
@@ -157,13 +158,14 @@ it('knows the account a chat runs on: its own, its project’s, the default', ()
 describe('a window', () => {
   it('is over once its reset has come, whoever says so', () => {
     const passed = windowAt(window({ resetsAtMs: now - HOUR }), now)
-    expect(passed.usedPercent).toBe(0)
+    // Not 0 %: it may have been used again since.
+    expect(usedNow(passed)).toBeNull()
     expect(paceOf(passed, now)).toBeNull()
     expect(windowSpoken(passed, style)).toBe(
-      '5 hours: 0% used, Reset since the last reading',
+      '5 hours: unknown, Reset since the last reading',
     )
     for (const at of [now + HOUR, null])
-      expect(windowAt(window({ resetsAtMs: at }), now).usedPercent).toBe(50)
+      expect(usedNow(windowAt(window({ resetsAtMs: at }), now))).toBe(50)
   })
 
   it('says whether it is used faster than the time passes', () => {

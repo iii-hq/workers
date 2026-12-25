@@ -12,11 +12,12 @@ import {
   paceOf,
   readingNote,
   timeLeft,
+  usedNow,
   windowAt,
   windowNote,
   windowSpoken,
 } from '@/lib/account-limits'
-import { level, percent, type TimeStyle } from '@/lib/claude-accounts-words'
+import { level, type TimeStyle } from '@/lib/claude-accounts-words'
 
 const PACE_ICON: Record<LimitPace, typeof Gauge> = {
   ahead: TrendingUp,
@@ -35,10 +36,11 @@ function WindowBar({
   now: number
 }) {
   const left = timeLeft(window, now)
+  const used = usedNow(window)
   const even =
     left === null ? null : `clamp(3px, ${100 - left}%, calc(100% - 3px))`
   const places = {
-    '--used': `${percent(window.usedPercent)}%`,
+    '--used': `${used ?? 0}%`,
     '--even': even,
   } as CSSProperties
   return (
@@ -90,6 +92,7 @@ function Account({
           {account.usage.windows.map((read) => {
             const window = windowAt(read, times.now)
             const pace = paceOf(window, times.now)
+            const used = usedNow(window)
             const Pace = pace ? PACE_ICON[pace] : null
             return (
               <Fragment key={window.label}>
@@ -99,7 +102,7 @@ function Account({
                     {window.label}
                   </span>
                   <span className="ml-auto shrink-0 font-medium text-ink tabular-nums">
-                    {percent(window.usedPercent)}%
+                    {used === null ? 'Unknown' : `${used}%`}
                   </span>
                 </span>
                 <WindowBar window={window} now={times.now} />
