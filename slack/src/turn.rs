@@ -136,6 +136,9 @@ fn is_stop(text: &str) -> bool {
     .contains(&word.as_str())
 }
 
+/// How long to wait for the harness to say whether there was a turn to stop.
+const STOP_MS: u64 = 3_000;
+
 /// The sessions `user` has running in `channel`.
 async fn running(deps: &Deps, channel: &str, user: Option<&str>) -> Vec<String> {
     let turns = deps.runtime.turns.iter();
@@ -155,11 +158,12 @@ async fn running(deps: &Deps, channel: &str, user: Option<&str>) -> Vec<String> 
 /// Stop them. Each thread says so when its turn ends; the message that asked
 /// gets a mark.
 async fn stop(deps: &Deps, sessions: Vec<String>, channel: &str, thread_ts: &str, event_ts: &str) {
-    let timeout_ms = deps.cfg().await.timeout_ms;
     let mut stopped = false;
     for session in sessions {
-        match harness::stop(&deps.iii, &session, timeout_ms).await {
+        match harness::stop(&deps.iii, &session, STOP_MS).await {
             Ok(stopping) => stopped |= stopping,
+            // The harness signals the turn first, then waits for the call it is in.
+            Err(Error::Timeout) => stopped = true,
             Err(error) => tracing::warn!(%error, session, "harness::stop failed"),
         }
     }

@@ -53,6 +53,23 @@ pub async fn resolve(
     Ok(())
 }
 
+/// Whether the gate took an approval and the call runs.
+pub async fn is_approved(
+    iii: &IIIClient,
+    session_id: &str,
+    function_call_id: &str,
+    timeout_ms: u64,
+) -> bool {
+    iii.call(CallRequest {
+        function_id: "approval::get-pending".into(),
+        payload: json!({ "session_id": session_id, "function_call_id": function_call_id }),
+        action: None,
+        timeout_ms: Some(timeout_ms),
+    })
+    .await
+    .is_ok_and(|answer| answer["pending"]["approved"] == true)
+}
+
 pub async fn approve_always(
     iii: &IIIClient,
     session_id: &str,

@@ -37,6 +37,13 @@
       "function_id": {
         "type": "string"
       },
+      "implicit_namespace": {
+        "description": "Where a call that names no namespace runs.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "namespace": {
         "type": [
           "string",

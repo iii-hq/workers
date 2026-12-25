@@ -247,6 +247,9 @@ pub struct PendingApprovalRecord {
     pub arguments_excerpt: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// Where a call that names no namespace runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub implicit_namespace: Option<String>,
     /// Set when the call waits for access to a folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_request: Option<AccessRequest>,

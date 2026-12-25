@@ -8,6 +8,7 @@ mod support;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use iii_sdk::{InitOptions, register_worker};
 use serde_json::{Value, json};
@@ -30,6 +31,11 @@ struct World {
 /// `s1` answers in the thread 1.0 of D1; `child` works for it. `fails` is a
 /// function that answers with an error.
 async fn world(fails: &'static str) -> World {
+    world_where(fails, "").await
+}
+
+/// `busy` is a function that takes what it is asked and does not answer.
+async fn world_where(fails: &'static str, busy: &'static str) -> World {
     let slack = standin::start(|r| {
         Response::json(match r.path.as_str() {
             "/api/auth.test" => json!({ "ok": true, "user_id": "UBOT", "team_id": "T1" }),
@@ -60,10 +66,14 @@ async fn world(fails: &'static str) -> World {
                 json!({ "meta": { "metadata": { "parent_session_id": "s1" } } })
             }
             "harness::stop" => json!({ "stopping": true }),
+            "approval::get-pending" => json!({ "pending": { "approved": !busy.is_empty() } }),
             _ => Value::Null,
         };
         if !function.starts_with("state::") && !function.starts_with("engine::") {
             seen.lock().unwrap().push((function.clone(), data));
+        }
+        if function == busy {
+            return Vec::new();
         }
         let mut answer = json!({ "type": "invocationresult",
             "invocation_id": message["invocation_id"], "function_id": function });
@@ -200,6 +210,30 @@ async fn the_card_shows_what_will_run_and_then_who_let_it() {
     }
 }
 
+/// The gate answers when the call it let run is over.
+#[tokio::test]
+async fn an_approval_shows_at_once_however_long_the_call_takes() {
+    let world = world_where("", "approval::resolve").await;
+    world.hold("s1").await;
+    let clicked = tokio::time::timeout(Duration::from_secs(3), world.click("slack_approve"));
+    clicked.await.expect("the click does not wait for the call");
+    let said = world.said();
+    let update = said.iter().find(|(m, _)| m == "chat.update").unwrap();
+    assert_eq!(foot(&update.1)["elements"][0]["text"], "Approved by <@U2>");
+    assert!(said.iter().all(|(m, _)| m != "chat.postEphemeral"));
+    // Stopped later, the call did run: the card keeps what it says.
+    world.resolved("aborted").await;
+    assert_eq!(world.said().len(), said.len());
+}
+
+#[tokio::test]
+async fn a_stop_that_waits_for_the_call_is_a_stop() {
+    let world = world_where("", "harness::stop").await;
+    running(&world, "s1");
+    world.write("1.0", "stop").await;
+    assert_eq!(world.said()[0].0, "reactions.add");
+}
+
 #[tokio::test]
 async fn always_covers_the_function_in_this_session() {
     let world = world("").await;
@@ -235,7 +269,7 @@ async fn a_call_decided_elsewhere_or_never_loses_its_buttons() {
     for (outcome, text) in [
         ("allow", "Approved outside Slack"),
         ("deny", "Rejected outside Slack"),
-        ("aborted", "Not run: the turn ended"),
+        ("aborted", "No longer waiting: the turn ended"),
     ] {
         let world = world("").await;
         world.hold("s1").await;
