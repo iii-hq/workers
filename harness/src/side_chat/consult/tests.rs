@@ -480,6 +480,92 @@ async fn a_side_chat_without_its_record_calls_nothing_and_takes_no_message() {
     );
 }
 
+// Prevents: an agent that opens a talk's functions to put words in a side
+// chat, or gives its conversation to another model.
+#[test]
+fn agents_are_denied_all_that_the_apps_and_the_voice_do() {
+    let rules = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../iii-permissions.yaml"
+    ));
+    let mut found = 0;
+    for spec in crate::surface::catalog() {
+        let id = spec.function_id;
+        // Its own model calls the source, and only in its own turn.
+        if id.starts_with("harness::side-chat::") && !is_source(id) {
+            assert!(rules.contains(&format!("\n  - '!{id}'\n")), "{id}");
+            found += 1;
+        }
+    }
+    assert_eq!(found, 9);
+}
+
+// Prevents: a key pasted into the conversation, or read by the side chat,
+// going to the company of the consulting model or of the voice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_that_shows_is_masked_in_all_that_leaves() {
+    let entry = |id: &str, message: Value| -> LoadedEntry {
+        serde_json::from_value(json!({ "entry_id": id, "message": message })).unwrap()
+    };
+    let text = |text: &str| json!([{ "type": "text", "text": text }]);
+    let entries = [
+        entry(
+            "e_1",
+            json!({ "role": "user", "timestamp": 1,
+            "content": text("use password hunter2-PASTED here") }),
+        ),
+        entry(
+            "e_2",
+            json!({ "role": "assistant", "stop_reason": "end", "model": "m",
+            "provider": "claude-code", "timestamp": 1, "streaming": false,
+            "content": [{ "type": "text", "text": "ok" }, { "type": "function_call", "id": "c",
+                "function_id": "Bash", "arguments": { "command":
+                    "curl -H 'Authorization: Bearer TOKEN-IN-COMMAND' https://x" } }] }),
+        ),
+        entry(
+            "e_3",
+            json!({ "role": "function_result", "function_call_id": "c",
+            "function_id": "Bash", "is_error": false, "details": {}, "timestamp": 1,
+            "content": text("API_KEY=k3y-IN-RESULT") }),
+        ),
+    ];
+    let source = Source::new(&entries, "Claude Code");
+    let (digest, _) = source.digest("password title9-SECRET").unwrap();
+    let start = Position {
+        n: 1,
+        entry_id: "e_1".into(),
+    };
+    let mut told = vec![
+        digest,
+        source.outline().unwrap(),
+        source.added(&start).unwrap().unwrap(),
+        source.note(&start).unwrap().unwrap().0,
+        json!(source.search("password bearer API_KEY")).to_string(),
+    ];
+    for id in ["#1", "#2", "#3"] {
+        let request = serde_json::from_value(json!({ "id": id })).unwrap();
+        told.push(json!(source.read(&request).unwrap()).to_string());
+    }
+    // What a call of its turn read, but not what an ordinary session does.
+    let fake = claude_code(true).await;
+    let sid = consulting(&fake).await;
+    let turn = running(&fake, &sid).await;
+    let content = [crate::types::content::ContentBlock::text(
+        "TOKEN=t0ken-READ",
+    )];
+    told.push(json!(mask::result(&turn, &content)).to_string());
+    let ordinary = main_record();
+    assert_eq!(mask::result(&ordinary, &content), content);
+    for text in &told {
+        assert!(text.contains(mask::MASK), "{text}");
+        for secret in ["PASTED", "IN-COMMAND", "IN-RESULT", "SECRET", "t0ken"] {
+            assert!(!text.contains(secret), "{secret}: {text}");
+        }
+    }
+    // The rest goes word for word.
+    assert!(told[0].contains("use password [masked] here") && told[0].contains("> Bash curl"));
+}
+
 // Prevents: what a session is deleted with going before the turn that its
 // calls are judged by.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

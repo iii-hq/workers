@@ -15,7 +15,7 @@ use crate::language_choice;
 use crate::problem::{Problem, Service, WayOut};
 use crate::session::{MAX_PUSH_BYTES, validate_output_function_id};
 use crate::talk::driver::{Over, Refused, Start};
-use crate::talk::machine::NO_AUDIO_SECS;
+use crate::talk::machine::{NEWS_SECS, NO_AUDIO_SECS};
 use crate::talk::trouble::{self, Why};
 use crate::talk::{Bill, TalkOver, TalkState};
 
@@ -176,6 +176,12 @@ struct TalkerModel {
     usd_per_minute: Option<f64>,
 }
 
+impl Talker {
+    fn model(&self) -> Option<&TalkerModel> {
+        self.models.iter().find(|model| model.id == self.model)
+    }
+}
+
 /// Longer than a provider may take to ask its service.
 const OPTIONS_TIMEOUT_MS: u64 = 17_000;
 
@@ -258,36 +264,47 @@ fn voice_for(cfg: &TalkConfig, talker: &Talker, language: Option<&str>) -> Strin
     first.map_or(own, |voice| &voice.id).clone()
 }
 
-/// The question before the first talk. It says what goes to whom, which
-/// depends on who looks things up.
-fn question(service: &Service, usd_per_minute: Option<f64>, consult: &Consult) -> Question {
+/// The most of the conversation that a talk begins with, in KB
+/// (`harness::side-chat::digest`).
+const OPENING_KB: u32 = 18;
+
+/// The question before the first talk: what goes to whom, all of it, in the
+/// words of what is sent. Nobody asks for the opening and the news: they go by
+/// themselves, whoever looks things up. That secrets with a known shape are
+/// masked on the way is a help and no promise, so it is not said here.
+fn question(
+    service: &Service,
+    model: Option<&TalkerModel>,
+    usd_per_minute: Option<f64>,
+    consult: &Consult,
+) -> Question {
     let name = &service.name;
     let same = consult.provider == service.id;
-    let mut text = format!("Your voice goes to {name} while you talk");
-    text += match same {
-        true => {
-            ", and so does what it reads of this conversation, of files and of commands to \
-             answer you."
-        }
-        false => {
-            ", with a summary of this conversation and every answer that is looked up, to be \
-             spoken."
-        }
+    let talks = match model {
+        Some(model) => format!("{}, by {name},", model.name),
+        None => name.clone(),
     };
+    let mut text = format!(
+        "Your voice goes to {talks} while the microphone is on. It also gets this conversation, \
+         without you asking: how it began and its last messages, word for word and with their \
+         commands (up to {OPENING_KB} KB), and then what is new in it, about every {NEWS_SECS:.0} \
+         seconds until the talk ends. Every answer that is looked up goes to it too, to be spoken."
+    );
     let mut agreed = AgreedTo {
         talk: vec![service.id.clone()],
         consult: Vec::new(),
     };
     if consult.needs_yes {
         agreed.consult.push(consult.provider.clone());
-        if !same {
-            let who = consult.display_name.as_ref().unwrap_or(&consult.model);
-            let company = trouble::service(&consult.provider, None).name;
-            text += &format!(
-                " {who} looks things up: what it reads of this conversation, of files and of \
-                 commands goes to {company}."
-            );
-        }
+    }
+    if consult.needs_yes || same {
+        let who = consult.display_name.as_ref().unwrap_or(&consult.model);
+        let company = trouble::service(&consult.provider, None).name;
+        let also = if same { "also by" } else { "by" };
+        text += &format!(
+            " {who}, {also} {company}, looks things up: this conversation goes to it word for \
+             word, with what it reads of files, of commands and of the web."
+        );
     }
     text += &match usd_per_minute {
         Some(usd) => format!(
@@ -364,8 +381,7 @@ impl Look {
     }
 
     fn model(&self) -> Option<&TalkerModel> {
-        let talker = self.talker.as_ref().ok()?;
-        talker.models.iter().find(|model| model.id == talker.model)
+        self.talker.as_ref().ok()?.model()
     }
 }
 
@@ -377,7 +393,7 @@ pub async fn options(state: &AppState, req: OptionsRequest) -> Result<OptionsRes
     let question = look
         .consult
         .as_ref()
-        .map(|consult| question(&look.service, look.price(), consult));
+        .map(|consult| question(&look.service, look.model(), look.price(), consult));
     let (model_name, usd_per_minute) = (look.model().map(|it| it.name.clone()), look.price());
     let talker = look.talker.ok();
     Ok(OptionsResponse {
@@ -482,10 +498,10 @@ pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResp
     let (Ok(talker), Some(consult)) = (talker, consult) else {
         return Err(too_old());
     };
-    // Both looked at before anything leaves: the talk begins with a summary of
-    // the conversation.
+    // Both looked at before anything leaves: the talk begins with the
+    // conversation's last messages.
     let yes = |to: &[String], id: &str| to.iter().any(|it| it.trim() == id);
-    let asks = || question(&service, usd_per_minute, &consult);
+    let asks = || question(&service, talker.model(), usd_per_minute, &consult);
     if !yes(&req.agreed.talk, &service.id) {
         return Err(not_agreed("talk", &service, asks()));
     }
@@ -682,39 +698,69 @@ mod tests {
         .unwrap()
     }
 
+    // Prevents: a yes to "a summary", when the last messages go as they are.
     #[test]
     fn the_question_says_what_goes_to_whom_and_what_it_costs() {
         let openai = trouble::service("openai", None);
-        // One company hears and reads.
-        let asked = question(&openai, Some(0.05), &consult("openai", "gpt-6-luna", true));
-        assert_eq!(asked.title, "Talk through OpenAI?");
+        let talker = talker("ready");
+        let ask = |price, consult| question(&openai, talker.model(), price, &consult);
+        let always = [
+            "Your voice goes to GPT-Live 1.2, by OpenAI,",
+            "It also gets this conversation, without you asking",
+            "its last messages, word for word and with their commands (up to 18 KB)",
+            "what is new in it, about every 20 seconds until the talk ends",
+            "Every answer that is looked up goes to it too",
+        ];
+        // One company hears and reads: it is told of both all the same.
+        let same = ask(Some(0.05), consult("openai", "gpt-6-luna", true));
+        assert_eq!(same.title, "Talk through OpenAI?");
+        assert_eq!(same.agreed.talk, ["openai"]);
+        assert_eq!(same.agreed.consult, ["openai"]);
         for part in [
-            "Your voice goes to OpenAI",
-            "what it reads of this conversation, of files and of commands",
+            "gpt-6-luna, also by OpenAI, looks things up: this conversation goes to it word for word",
+            "of files, of commands and of the web",
             "US$ 0.05 a minute",
             "silence included",
         ] {
-            assert!(asked.text.contains(part), "{}", asked.text);
+            assert!(same.text.contains(part), "{}", same.text);
         }
-        assert_eq!(asked.agreed.talk, ["openai"]);
-        assert_eq!(asked.agreed.consult, ["openai"]);
+        // Agreed to before, in this side chat: it is said again.
+        let again = ask(None, consult("openai", "gpt-6-luna", false));
+        assert!(again.text.contains("gpt-6-luna, also by OpenAI"));
+        assert!(again.agreed.consult.is_empty());
 
         // Claude has the conversation; the answers still go to be spoken.
-        let claude = consult("claude-code", "claude-haiku-5-5", false);
-        let asked = question(&openai, Some(0.05), &claude);
-        assert!(
-            asked
-                .text
-                .contains("a summary of this conversation and every answer")
+        let claude = ask(
+            Some(0.05),
+            consult("claude-code", "claude-haiku-5-5", false),
         );
-        assert!(!asked.text.contains("files"), "{}", asked.text);
-        assert!(asked.agreed.consult.is_empty());
+        assert!(!claude.text.contains("files"), "{}", claude.text);
+        assert!(claude.agreed.consult.is_empty());
 
         // A third one is named, with what it gets.
-        let asked = question(&openai, None, &consult("mistral", "large", true));
-        assert!(asked.text.contains("large looks things up"));
-        assert!(asked.text.contains("commands goes to mistral"));
-        assert_eq!(asked.agreed.consult, ["mistral"]);
+        let third = ask(None, consult("mistral", "large", true));
+        assert!(third.text.contains("large, by mistral, looks things up"));
+        assert_eq!(third.agreed.consult, ["mistral"]);
+
+        for asked in [same, again, claude, third] {
+            for part in always {
+                assert!(asked.text.contains(part), "{part}: {}", asked.text);
+            }
+            for not in ["summary", "mask", "secret"] {
+                assert!(!asked.text.contains(not), "{not}: {}", asked.text);
+            }
+        }
+    }
+
+    // The question's number is the harness's.
+    #[test]
+    fn the_opening_is_as_long_as_the_question_says() {
+        let harness = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../harness/src/side_chat/consult/source.rs"
+        ));
+        let bytes = format!("DIGEST_BYTES: usize = {OPENING_KB}_000;");
+        assert!(harness.contains(&bytes), "{bytes}");
     }
 
     #[test]

@@ -1257,3 +1257,88 @@ fn nothing_allowed_as_a_read_leaves_the_folders() {
         );
     }
 }
+
+// ---- the corpus ----------------------------------------------------------
+
+/// `harness` says the calls of these cases in Claude Code's words
+/// (`calls.json`, checked there), this judges them, and `ide` runs those that
+/// are allowed, with its own functions, in the same folder.
+#[test]
+fn the_corpus_is_judged_as_its_cases_say() {
+    let read = |name: &str| {
+        let dir = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../harness/tests/side-chat-corpus"
+        );
+        std::fs::read_to_string(format!("{dir}/{name}")).unwrap()
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let home = std::fs::canonicalize(temp.path()).unwrap().join("w");
+    let here = |text: String| text.replace("/w/", &format!("{}/", home.display()));
+    let corpus: Value = serde_json::from_str(&here(read("cases.json"))).unwrap();
+    // The folder above, named alone.
+    let calls = here(read("calls.json")).replace("\"/w\"", &json!(home).to_string());
+    let calls: Vec<Value> = serde_json::from_str(&calls).unwrap();
+    for (path, text) in corpus["folder"]["files"].as_object().unwrap() {
+        let path = home.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text.as_str().unwrap()).unwrap();
+    }
+    for (path, to) in corpus["folder"]["links"].as_object().unwrap() {
+        std::os::unix::fs::symlink(to.as_str().unwrap(), home.join(path)).unwrap();
+    }
+    let web = home.join("web");
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&web)
+        .status();
+    assert!(git.unwrap().success());
+    let rules = temp.path().join("rules.json");
+    let given = &corpus["rules"];
+    let settings = json!({ "permissions": { "allow": given["allow"], "deny": given["deny"] } });
+    std::fs::write(&rules, settings.to_string()).unwrap();
+    let sources = Sources {
+        files: vec![(rules, web.clone(), true)],
+        managed: vec![],
+    };
+    let mut standing = Standing::read(&sources, &web, &[], Some(home.clone()));
+    standing.mode = given["mode"].as_str().unwrap().into();
+
+    let cases = corpus["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), calls.len());
+    let mut wrong = Vec::new();
+    for (case, said) in cases.iter().zip(&calls) {
+        let judged: Vec<Judged> = said["calls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|call| standing.judge(call["tool"].as_str().unwrap(), &call["input"]))
+            .collect();
+        let any = |decision| judged.iter().any(|judged| judged.decision == decision);
+        // As harness's `judge::verdict` puts them together.
+        let answer = match () {
+            _ if said["refused"] == true => "refused",
+            _ if any(Deny) => "deny",
+            _ if said["sure"] != true || any(Ask) => "ask",
+            _ if judged.iter().all(|judged| judged.reads) => "read",
+            _ => "change",
+        };
+        if answer != case["answer"] {
+            let whys: Vec<_> = judged.iter().map(|judged| &judged.reason).collect();
+            wrong.push(format!("{answer} {whys:?}: {case}"));
+        }
+        let mut left: Vec<PathBuf> = judged.into_iter().flat_map(|j| j.leaves_out).collect();
+        left.sort();
+        let wanted: Vec<PathBuf> =
+            serde_json::from_value(case["leaves_out"].clone()).unwrap_or_default();
+        if left != wanted && answer != "deny" {
+            wrong.push(format!("leaves out {left:?}: {case}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {}: {wrong:#?}",
+        wrong.len(),
+        cases.len()
+    );
+}

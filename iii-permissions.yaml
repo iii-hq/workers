@@ -332,6 +332,13 @@ rules:
   - '!harness::side-chat::close'
   - '!harness::side-chat::keep'
   - '!harness::side-chat::summarize'
+  # The model that consults a conversation is the person's to choose, and what
+  # is said in a voice talk is written by the voice worker alone.
+  - '!harness::side-chat::consult'
+  - '!harness::side-chat::digest'
+  - '!harness::side-chat::said'
+  - '!harness::side-chat::settle'
+  - '!harness::side-chat::take-back'
   # The accounts' week split by project reads tmux's measure of the usage
   # outside the Chat, which agents are denied (chat-projects phase 4).
   - '!harness::metrics::account-split'

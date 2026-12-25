@@ -301,8 +301,8 @@ impl Talks {
         open.cloned().collect()
     }
 
-    /// Start a talk, and answer once it is heard. An open one of the same side
-    /// chat ends first.
+    /// Start a talk, and answer once it is heard. An open one ends first, in
+    /// whatever side chat and app it is: each is charged by the minute.
     pub async fn start(
         self: &Arc<Self>,
         state: &Arc<AppState>,
@@ -310,9 +310,7 @@ impl Talks {
     ) -> Result<Arc<Talk>, String> {
         let _starting = self.starting.lock().await;
         for talk in self.open_talks() {
-            if talk.session_id == start.session_id {
-                talk.end(TalkOver::Replaced).await;
-            }
+            talk.end(TalkOver::Replaced).await;
         }
         let continues = start.continues.as_ref().and_then(|id| {
             let talk = self.lock().get(id).cloned()?;

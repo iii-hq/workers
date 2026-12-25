@@ -9,11 +9,13 @@
 //! - [`source`]: the conversation as text, from session-manager's copy.
 //! - [`judge`]: each call is judged by what the conversation may do now, in
 //!   the words [`translate`] says it.
+//! - [`mask`]: secrets that show are masked in what a model is given.
 //! - [`talk`]: what a voice talk writes into it and takes back.
 //! - The consulting model is a setting of the side chat, any model of the
 //!   router; [`CONSULT_MODEL`] is the default.
 
 pub mod judge;
+pub mod mask;
 pub mod source;
 pub mod talk;
 pub mod translate;
@@ -175,15 +177,16 @@ pub async fn of_turn(
     turn: &TurnRecord,
 ) -> Result<Option<ConsultRecord>, HarnessError> {
     let record = record(deps, &turn.session_id).await?;
-    let marked = turn
-        .options
-        .metadata
-        .as_ref()
-        .is_some_and(|metadata| metadata.get(SIDE_CHAT_CONSULTS).is_some());
-    if record.is_none() && marked {
+    if record.is_none() && consults(turn) {
         return Err(no_record(&turn.session_id));
     }
     Ok(record)
+}
+
+/// Whether `turn` is one of a side chat that consults a conversation.
+pub fn consults(turn: &TurnRecord) -> bool {
+    let metadata = turn.options.metadata.as_ref();
+    metadata.is_some_and(|metadata| metadata.get(SIDE_CHAT_CONSULTS).is_some())
 }
 
 /// What a side chat may do is written nowhere any more.

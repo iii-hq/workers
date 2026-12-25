@@ -23,8 +23,9 @@ use crate::types::message::{AgentMessage, AssistantMessage, AssistantRoleTag};
 use crate::types::turn::TurnRecord;
 
 pub const DIGEST_ID: &str = "harness::side-chat::digest";
-pub const DIGEST_DESC: &str = "Internal: the conversation a side chat consults, short enough for a \
-     real-time speech model to start a talk with, as data; with `after` (the `position` of a \
+pub const DIGEST_DESC: &str = "Internal: how the conversation a side chat consults began and its last \
+     messages, word for word with their commands (18 KB at most), for a real-time speech model to \
+     start a talk with, as data; with `after` (the `position` of a \
      former answer), one short note of what the conversation got since, `text` null when nothing. \
      A real-time model must have the person's yes before it is given either.";
 

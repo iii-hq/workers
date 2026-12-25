@@ -5345,7 +5345,7 @@ async fn append_function_result(
         role: crate::types::message::FunctionResultRoleTag::FunctionResult,
         function_call_id: call.id.clone(),
         function_id: call.function_id.clone(),
-        content: data.content.clone(),
+        content: crate::side_chat::consult::mask::result(record, &data.content),
         details: data.details.clone(),
         is_error: data.is_error,
         timestamp: AgentMessage::now_ms(),

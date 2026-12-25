@@ -22,7 +22,7 @@ use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 
 const SIDE_CHAT: &str = "s_side";
 const APP: &str = "app::talk";
-/// The summary of the conversation. Spelled only here.
+/// The opening of the conversation. Spelled only here.
 const DIGEST: &str = "They fix the login of the Acme shop.";
 
 type Socket = WebSocketStream<TcpStream>;
@@ -197,7 +197,11 @@ impl Engine {
     }
 
     async fn start_a_talk(&self) -> (Value, Talker) {
-        let start = self.ask("voice::talk::start", start());
+        self.start_a_talk_with(start()).await
+    }
+
+    async fn start_a_talk_with(&self, start: Value) -> (Value, Talker) {
+        let start = self.ask("voice::talk::start", start);
         let talker = async { self.talker().await };
         let (started, talker) = tokio::join!(start, talker);
         assert!(started["error"].is_null(), "{started}");
@@ -612,11 +616,21 @@ async fn a_link_that_does_not_open_says_why_and_another_talk_takes_the_first_ove
 
     engine.seen.lock().unwrap().refuses = None;
     let (first, talker) = engine.start_a_talk().await;
+    // From another app, in another side chat: still one is paid for at a time.
+    let mut elsewhere = start();
+    elsewhere["session_id"] = json!("s_other");
+    elsewhere["output_function_id"] = json!("app::other");
     let closes = talker.closes(&engine);
-    let (_, (second, _)) = tokio::join!(closes, engine.start_a_talk());
+    let (_, (second, _)) = tokio::join!(closes, engine.start_a_talk_with(elsewhere));
     assert_ne!(first["talk_id"], second["talk_id"]);
     let end = engine.call("voice::talk::stop", about(&first)).await;
     assert_eq!(end["reason"], "replaced");
+    // Its app is told, not only who asks.
+    let told = engine.until("the first app hears why", |seen| {
+        let mut events = seen.asked(APP).into_iter();
+        events.find(|it| it["talk_id"] == first["talk_id"] && it["reason"] == "replaced")
+    });
+    assert_eq!(told.await["state"], "ended");
     // Who only knows of a talk does not speak in it.
     let mut stranger = push(&second, 1, &[]);
     stranger["talk_token"] = first["talk_token"].clone();

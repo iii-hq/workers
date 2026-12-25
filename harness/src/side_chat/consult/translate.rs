@@ -7,8 +7,8 @@
 //! the list of the arguments that are understood; with any other, or with a
 //! value whose effect is not in the list, the plan is not `sure`, and the
 //! person is asked whatever the rules allow.
-//! (`tests/side-chat-corpus` holds the cases that `ide`, `web` and
-//! `provider-claude-code` read too, against the functions themselves.)
+//! (`tests/side-chat-corpus` holds cases that `provider-claude-code` judges
+//! and `ide` runs with the functions themselves.)
 
 use serde_json::{Map, Value, json};
 
@@ -859,5 +859,51 @@ mod tests {
         );
         assert_eq!(leave("coder::read-file", json!({}), &["/a"]), None);
         assert_eq!(leave("coder::read-file", json!({}), &[]), Some(json!({})));
+    }
+
+    /// What `ide` runs and `provider-claude-code` judges of each case of the
+    /// corpus. `UPDATE_GOLDENS=1` writes it anew.
+    #[test]
+    fn the_corpus_is_said_in_claude_codes_words() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/side-chat-corpus");
+        let corpus = std::fs::read_to_string(format!("{dir}/cases.json")).unwrap();
+        let corpus: Value = serde_json::from_str(&corpus).unwrap();
+        let mut lines = Vec::new();
+        for case in corpus["cases"].as_array().unwrap() {
+            let function_id = case["function"].as_str().unwrap();
+            let answer = case["answer"].as_str().unwrap();
+            let said = match translate(function_id, &case["args"], Some("/w/web")) {
+                None => {
+                    assert_eq!(answer, "ask", "{case}");
+                    Value::Null
+                }
+                Some(Err(_)) => {
+                    assert_eq!(answer, "refused", "{case}");
+                    json!({ "refused": true })
+                }
+                Some(Ok(mut plan)) => {
+                    let left: Vec<String> =
+                        serde_json::from_value(case["leaves_out"].clone()).unwrap_or_default();
+                    without(function_id, &mut plan.arguments, &left).unwrap();
+                    assert!(
+                        matches!(answer, "ask" | "deny") || plan.sure && answer != "refused",
+                        "{case}"
+                    );
+                    let calls: Vec<Value> = plan
+                        .calls
+                        .iter()
+                        .map(|call| json!({ "tool": call.tool, "input": call.input }))
+                        .collect();
+                    json!({ "sure": plan.sure, "calls": calls, "arguments": plan.arguments })
+                }
+            };
+            lines.push(format!("  {said}"));
+        }
+        let said = format!("[\n{}\n]\n", lines.join(",\n"));
+        let golden = format!("{dir}/calls.json");
+        if std::env::var_os("UPDATE_GOLDENS").is_some() {
+            std::fs::write(&golden, &said).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&golden).unwrap(), said);
     }
 }

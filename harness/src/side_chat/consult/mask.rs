@@ -1,0 +1,194 @@
+//! Secrets with a shape or a name that is known, masked in what a side chat
+//! gives to a model: the conversation ([`super::source`]) and what its calls
+//! read. A help, never a promise: a secret in another shape, under a name
+//! that says nothing, passes. Nothing on screen may say more than that.
+//!
+//! What the person types or says to the side chat itself is not touched: it
+//! is said to the model on purpose.
+
+use std::borrow::Cow;
+use std::sync::LazyLock;
+
+use regex::{Captures, Regex};
+
+use crate::types::content::ContentBlock;
+use crate::types::turn::TurnRecord;
+
+pub const MASK: &str = "[masked]";
+
+/// By shape: group 1, when there is one, stays.
+static SHAPES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    [
+        // A key file, also one that was cut before its end.
+        r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\z)",
+        // `scheme://user:password@host`, `user:password@tcp(host)`.
+        r#"(?i)(\b[a-z][a-z0-9+.\-]*://[^:/@\s"']*:)[^\s"'/@]+@"#,
+        r#"[^\s:/@"']+:[^\s@"']+@(?:tcp|unix)\("#,
+        // A signed address, and one that is a key itself.
+        r#"(?i)((?:[?&]|&amp;)(?:x-(?:amz|goog)-)?(?:sig|signature)=)[^&\s"'`<>()\[\]]+"#,
+        r#"(?i)(\b(?:hooks\.slack\.com/(?:services|workflows|triggers)|discord(?:app)?\.com/api/webhooks)/)[^\s"'`<>()\[\]]+"#,
+        r"(?i)(\bbearer\s+)[A-Za-z0-9\-._~+/]{6,}=*",
+        r"(?i)(\bbasic\s+)[a-z0-9+/]{8,}={0,2}",
+        r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}",
+        concat!(
+            r"\b(?:sk-[A-Za-z0-9_\-]{8,}|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}",
+            r"|glpat-[A-Za-z0-9_\-]{16,}|xox[abeprs]-[A-Za-z0-9\-]{10,}|xapp-[A-Za-z0-9\-]{10,}",
+            r"|A(?:KI|SI)A[0-9A-Z]{16}|(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{8,}",
+            r"|whsec_[A-Za-z0-9]{16,}|AIza[A-Za-z0-9_\-]{16,}|ya29\.[A-Za-z0-9_\-]{16,}",
+            r"|GOCSPX-[A-Za-z0-9_\-]{16,}|npm_[A-Za-z0-9]{24,}|hf_[A-Za-z0-9]{20,}",
+            r"|SG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}|do[opr]_v1_[A-Za-z0-9]{16,}",
+            r"|shp(?:at|ca|pa|ss)_[A-Za-z0-9]{16,}|SK[0-9a-f]{32}|AGE-SECRET-KEY-[0-9A-Z]{20,})",
+        ),
+        r"\b[0-9]{8,10}:[A-Za-z0-9_\-]{32,}",
+        // `curl -u user:password`, `mysql -ppassword`.
+        r#"(?i)(\bcurl\b[^\r\n]*?\s(?:-u|--user)[\s=]*["']?[^\s:"']+:)[^\s"']+"#,
+        r#"(?i)(\bmysql[a-z]*\b[^\r\n]*?\s-p)["']?[^\s"']+"#,
+    ]
+    .into_iter()
+    .map(|shape| Regex::new(shape).expect("static pattern"))
+    .collect()
+});
+
+/// By name: `API_TOKEN=…`, `"password": "…"`, `--token …`, `password …`,
+/// `Cookie: …`.
+static NAMED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r#"(?i)(?P<name>[a-z0-9_\-]*(?:password|passwd|passphrase|passcode|senha|secret|token"#,
+        r#"|api[_\- ]?key|access[_\-]?key|private[_\-]?key|authorization|cookie)[a-z0-9_\-]*"#,
+        r#"\\?["'`]?\]?(?:\s*(?:=>|:=|[:=])\s*|\s+(?:is|é)\s+|\s+))"#,
+        r#"(?P<value>\\?"[^"\r\n]{4,}"|\\?'[^'\r\n]{4,}'|[^\s"'`,;()<>{}]{6,})"#,
+    ))
+    .expect("static pattern")
+});
+
+/// Whether a value under a secret's name is one: not a type, a call, another
+/// name or a word of prose.
+fn secret(value: &str, assigned: bool) -> bool {
+    let quoted = value.trim_start_matches('\\').starts_with(['"', '\'']);
+    let inner = value.trim_matches(|c| matches!(c, '\\' | '"' | '\''));
+    let digit = inner.bytes().any(|b| b.is_ascii_digit());
+    let letter = inner.bytes().any(|b| b.is_ascii_alphabetic());
+    let name = inner.starts_with(['$', '%', '/', '.', '&', '*']) || inner.contains("::");
+    if inner.is_empty() || inner.contains(MASK) || name {
+        return false;
+    }
+    // "secret garden" stays; `password = "correct horse"` does not.
+    (digit && (letter || inner.len() >= 6)) || (quoted && assigned)
+}
+
+/// `text` without the secrets that show.
+pub fn masked(text: &str) -> Cow<'_, str> {
+    let mut out = Cow::Borrowed(text);
+    let mut replace = |pattern: &Regex, with: &dyn Fn(&Captures<'_>) -> String| {
+        if let Cow::Owned(changed) = pattern.replace_all(&out, with) {
+            out = Cow::Owned(changed);
+        }
+    };
+    for shape in SHAPES.iter() {
+        replace(shape, &|found| {
+            let kept = found.get(1).map_or("", |kept| kept.as_str());
+            format!("{kept}{MASK}")
+        });
+    }
+    replace(&NAMED, &|found| {
+        let name = &found["name"];
+        let assigned = name.contains([':', '=']);
+        if secret(&found["value"], assigned) {
+            format!("{name}{MASK}")
+        } else {
+            found[0].to_string()
+        }
+    });
+    out
+}
+
+/// What a call of `turn` read, as its model gets it: masked in a side chat
+/// that consults a conversation.
+pub fn result(turn: &TurnRecord, content: &[ContentBlock]) -> Vec<ContentBlock> {
+    let mut content = content.to_vec();
+    if super::consults(turn) {
+        for block in &mut content {
+            if let ContentBlock::Text { text } = block
+                && let Cow::Owned(changed) = masked(text)
+            {
+                *text = changed;
+            }
+        }
+    }
+    content
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_secret_that_shows_is_masked() {
+        for (text, secret) in [
+            ("use password hunter2-PASTED", "hunter2-PASTED"),
+            ("a senha é abc123xyz, ok?", "abc123xyz"),
+            (
+                "curl -H 'Authorization: Bearer TOKEN-IN-COMMAND' https://x",
+                "TOKEN-IN-COMMAND",
+            ),
+            ("export STRIPE_SECRET=\"correct horse\"", "correct horse"),
+            ("{\"apiKey\": \"abcd-efgh-ijkl\"}", "abcd-efgh-ijkl"),
+            ("{\\\"token\\\": \\\"a1b2c3d4\\\"}", "a1b2c3d4"),
+            ("DB_PASSWORD=s3cr3tpass npm start", "s3cr3tpass"),
+            ("tool --api-key 9f8e7d6c5b", "9f8e7d6c5b"),
+            ("Cookie: sid=1a2b3c4d5e", "1a2b3c4d5e"),
+            ("OPENAI: sk-proj-abcdef0123456789", "abcdef0123456789"),
+            ("ghp_abcdefghijklmnop1234", "abcdefghijklmnop1234"),
+            ("AKIAABCDEFGHIJKLMNOP", "ABCDEFGHIJKLMNOP"),
+            ("postgres://shop:pa55@db.example.com/shop", "pa55"),
+            (
+                "https://x.example.com/a?X-Amz-Signature=deadbeef01&b=1",
+                "deadbeef01",
+            ),
+            ("https://hooks.slack.com/services/T0/B0/abcDEF", "abcDEF"),
+            ("eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl", "c2lnbmF0dXJl"),
+            ("curl -u ana:s3nh4 https://x", "s3nh4"),
+            ("mysqldump -h db -ps3nh4 shop", "s3nh4"),
+            ("-----BEGIN RSA PRIVATE KEY-----\nMIIEow\nabc\n", "MIIEow"),
+            (
+                "a\n-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\nb",
+                "MIIE",
+            ),
+        ] {
+            let masked = masked(text);
+            assert!(!masked.contains(secret), "{text}: {masked}");
+            assert!(masked.contains(MASK), "{text}: {masked}");
+            assert_eq!(super::masked(&masked), masked, "twice: {text}");
+        }
+    }
+
+    #[test]
+    fn what_is_no_secret_stays() {
+        for text in [
+            "the password field is empty",
+            "a secret garden, a token of thanks",
+            "fn token(password: String) -> Result<Token, Error>",
+            "const token = await getToken(user)",
+            "let api_key = config.api_key;",
+            "password = process.env.DB_PASSWORD",
+            "TOKEN=$TOKEN npm run x",
+            "authorization: required",
+            "tokens: 4096 of 8192",
+            "a basic idea and a bearer of news",
+            "git@github.com:acme/shop.git",
+            "docker run -p 80:80 -u 1000:1000 x",
+            "https://example.com/a?b=1",
+            "src/token.rs:12",
+        ] {
+            assert_eq!(masked(text), text);
+        }
+    }
+
+    #[test]
+    fn a_long_text_is_masked_soon() {
+        let text = "password: x token= key a1 ".repeat(20_000);
+        let started = std::time::Instant::now();
+        masked(&text);
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    }
+}

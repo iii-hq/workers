@@ -495,3 +495,46 @@ async fn a_cut_text_page_whose_own_text_ends_like_the_note_is_left_as_it_is() {
     assert_eq!(out["body"], read, "{out}");
     assert_eq!(out["bytes_truncated"], true, "{out}");
 }
+
+// Prevents: a fetch that a side chat makes without a question
+// (`harness`: `side_chat::consult::translate`) reaching a site nobody judged,
+// or sending anything with it.
+#[tokio::test]
+async fn a_fetch_allowed_as_one_reads_one_address_and_sends_nothing() {
+    let read = |name: &str| -> serde_json::Value {
+        let dir = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../harness/tests/side-chat-corpus"
+        );
+        serde_json::from_str(&std::fs::read_to_string(format!("{dir}/{name}")).unwrap()).unwrap()
+    };
+    let (corpus, calls) = (read("cases.json"), read("calls.json"));
+    let allowed: Vec<_> = corpus["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(calls.as_array().unwrap())
+        .filter(|(case, _)| case["function"] == "web::fetch" && case["answer"] == "change")
+        .map(|(_, call)| call["arguments"].clone())
+        .collect();
+    assert!(allowed.len() > 2);
+    for mut arguments in allowed {
+        let server = MockServer::start().await;
+        Mock::given(path("/from"))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", "/elsewhere"))
+            .mount(&server)
+            .await;
+        Mock::given(path("/elsewhere"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("arrived"))
+            .mount(&server)
+            .await;
+        arguments["url"] = json!(format!("{}/from", server.uri()));
+        let out = execute_fetch(payload(arguments.clone()), &WebConfig::default()).await;
+        assert_eq!(out["status"], 302, "{arguments}");
+        // So that the next call can name it, and be judged.
+        assert_eq!(out["headers"]["location"], "/elsewhere", "{out}");
+        let asked = server.received_requests().await.unwrap();
+        assert_eq!(asked.len(), 1, "{arguments}");
+        assert_eq!((asked[0].method.as_str(), asked[0].body.len()), ("GET", 0));
+    }
+}

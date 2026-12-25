@@ -27,7 +27,7 @@ const SPEECH_OVER_SECS: f64 = 2.0;
 /// Seconds of silence of the voice after which it stopped, once told to.
 const HUSHED_SECS: f64 = 0.5;
 /// Seconds between two looks at what the conversation did meanwhile.
-const NEWS_SECS: f64 = 20.0;
+pub const NEWS_SECS: f64 = 20.0;
 /// Seconds between two words on what a look-up does.
 const PROGRESS_SECS: f64 = 10.0;
 /// Seconds without a push.

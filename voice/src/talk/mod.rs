@@ -2,7 +2,7 @@
 //! has: the side chat of a Claude Code conversation.
 //!
 //! A model that hears and speaks at once does the talking (`router::talk`,
-//! GPT-Live). It knows a summary of the conversation. What it cannot answer it
+//! GPT-Live). It knows how the conversation began and its last messages. What it cannot answer it
 //! hands over, and the side chat's own agent looks it up under the
 //! conversation's permissions: the words go to the harness, and its answer
 //! comes back to be said.
@@ -65,7 +65,8 @@ pub enum TalkOver {
     Lost,
     /// The service's safety filter ended it.
     Refused,
-    /// Another talk started in the same side chat.
+    /// Another talk started on this engine, in this side chat or another:
+    /// only one is paid for at a time.
     Replaced,
     /// The side chat is gone.
     ChatGone,
