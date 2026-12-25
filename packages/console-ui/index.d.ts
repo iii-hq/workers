@@ -577,7 +577,8 @@ export interface SessionTurnSummaryProps {
 }
 
 /**
- * A compact per-session summary rendered immediately above the composer.
+ * A compact per-session summary rendered immediately above the composer: a
+ * pill at the right, or the whole row when its element has `data-chat-wide`.
  * Duplicate `id`: last registration wins.
  */
 export interface SessionTurnSummaryRegistration {

@@ -36,8 +36,11 @@ export type FixStatus = {
   /** Absent: it is its turn, it goes, or it is over. */
   waits_for?: WaitsFor | null
   files?: number
-  /** The commit that is checked, with `ready`. */
+  /** The commit that is checked, with `ready`, and its check. */
   commit?: string | null
+  check_id?: string | null
+  /** When that commit last passed. */
+  checked_at?: string | null
   /** The fix that has this one's commits: that one's deploy puts both live. */
   goes_with?: string | null
   /** With `failed`, `why: already_fixed`: the ready fix that fixes this failure too. */
@@ -182,13 +185,10 @@ export function namedFix(fix: FixWaits | null, line: Pick<FixLine, 'ready'>): Fi
   }
 }
 
-/** The line of `envId`, read again when the worker says it changed, and when a deployment or a press may have moved it. */
-export function useFixLine(host: Host, status: Status, envId: string, commit?: string | null) {
+/** The fixes this machine knows, of every folder, read again when the worker says they changed and when `at` does. */
+export function useFixes(host: Host, at = '') {
   const [fixes, setFixes] = useState<FixStatus[]>([])
   const [problem, setProblem] = useState<WorkerError | null>(null)
-  const launch = useLaunch()
-  const newest = status.deploys.find((d) => d.environment_id === envId)
-  const at = `${status.agent?.handoff_id}:${status.agent?.state}:${newest?.id}:${newest?.outcome}:${status.refreshed_at}`
   const read = useCallback(
     () =>
       host.iii
@@ -202,7 +202,7 @@ export function useFixLine(host: Host, status: Status, envId: string, commit?: s
         .catch((e) => setProblem(isMissingFunction(e) ? null : workerError(e, errorCode(e), errorMessage(e)))),
     [host],
   )
-  useEffect(() => void read(), [at, launch, commit, read])
+  useEffect(() => void read(), [at, read])
   const fn = `${EVENTS_FN}-line-${useId()}`
   useEffect(() => {
     const off = host.iii.on<ChangeEvent>(fn, () => void read())
@@ -215,6 +215,17 @@ export function useFixLine(host: Host, status: Status, envId: string, commit?: s
       off()
     }
   }, [host, fn, read])
+  return { fixes, problem, read }
+}
+
+/** The line of `envId`, read again when a deployment or a press may have moved it too. */
+export function useFixLine(host: Host, status: Status, envId: string, commit?: string | null) {
+  const launch = useLaunch()
+  const newest = status.deploys.find((d) => d.environment_id === envId)
+  const { fixes, problem, read } = useFixes(
+    host,
+    `${status.agent?.handoff_id}:${status.agent?.state}:${newest?.id}:${newest?.outcome}:${status.refreshed_at}:${JSON.stringify(launch)}:${commit}`,
+  )
   return useMemo(
     () => ({ ...lineOf(fixes, status, envId, Date.now(), commit), read, problem }),
     [fixes, status, envId, commit, read, problem],
