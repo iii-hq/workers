@@ -81,6 +81,7 @@ import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
+import { useWebLink } from '@/hooks/use-web-link'
 import {
   type AutoFixSeen,
   autoFixBaseline,
@@ -136,6 +137,7 @@ import {
 } from '@/lib/context-groups'
 import { openChatFile } from '@/lib/file-navigation'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
+import { openLink } from '@/lib/open-link'
 import { requestPanelOpen } from '@/lib/panel-context'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { shortAge } from '@/lib/short-age'
@@ -325,10 +327,6 @@ const PR_STATE_COLOR: Record<PullRequestRow['state'], string | undefined> = {
 
 function openSourceControl(cwd: string) {
   requestPanelOpen({ pageId: 'ide', context: { type: 'source-control', cwd } })
-}
-
-function openExternal(url: string) {
-  window.open(url, '_blank', 'noopener,noreferrer')
 }
 
 function basename(path: string): string {
@@ -1154,9 +1152,7 @@ export function ChatContextPanel({
                   <>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem
-                      onSelect={() =>
-                        openExternal(`https://github.com/${repo}`)
-                      }
+                      onSelect={() => openLink(`https://github.com/${repo}`)}
                     >
                       <ExternalLink
                         aria-hidden
@@ -1204,7 +1200,7 @@ export function ChatContextPanel({
                   {repo ? (
                     <DropdownMenuItem
                       onSelect={() =>
-                        openExternal(
+                        openLink(
                           `https://github.com/${repo}/tree/${encodeURIComponent(branch)}`,
                         )
                       }
@@ -1375,7 +1371,7 @@ export function ChatContextPanel({
           {prRows.shown.map((pr) => {
             const stateRead = !unknownState.has(pullRequestKey(pr))
             return (
-              <Row
+              <WebRow
                 key={`${pr.repo}#${pr.number}`}
                 icon={<GitPullRequest aria-hidden />}
                 color={stateRead ? PR_STATE_COLOR[pr.state] : undefined}
@@ -1393,7 +1389,7 @@ export function ChatContextPanel({
                     ? `#${pr.number} ${pr.title}, ${PR_STATE_LABEL[pr.state]}`
                     : `#${pr.number} ${pr.title}`
                 }
-                onActivate={() => openExternal(pr.url)}
+                url={pr.url}
                 description={
                   stateRead ? (
                     <PullRequestFacts pr={pr} />
@@ -1437,7 +1433,7 @@ export function ChatContextPanel({
                     onViewChanges={() =>
                       workingDir && pr.headRefName === branch
                         ? openSourceControl(workingDir)
-                        : openExternal(`${pr.url}/files`)
+                        : openLink(`${pr.url}/files`)
                     }
                     onAction={(action) => void actOnPr(pr, action)}
                     onAutoFix={(on) => void setAutoFix(pr, on)}
@@ -1888,12 +1884,12 @@ export function ChatContextPanel({
           }
         >
           {linkRows.shown.map((link) => (
-            <Row
+            <WebRow
               key={link.url}
               icon={<Globe aria-hidden />}
               label={link.title ?? link.host}
               title={link.url}
-              onActivate={() => openExternal(link.url)}
+              url={link.url}
               description={
                 <span className="truncate font-mono text-ink-ghost">
                   {link.url}
@@ -1906,7 +1902,7 @@ export function ChatContextPanel({
                     {
                       label: 'Open',
                       icon: menuIcons.open,
-                      onSelect: () => openExternal(link.url),
+                      onSelect: () => openLink(link.url),
                     },
                     copyLinkEntry(link.url),
                     ...showEntry({
@@ -2309,7 +2305,7 @@ function PullRequestMenu({
         <TooltipContent side="bottom">More actions</TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={() => openExternal(pr.url)}>
+        <DropdownMenuItem onSelect={() => openLink(pr.url)}>
           <ExternalLink aria-hidden className="size-4 text-ink-faint" />
           Open on GitHub
         </DropdownMenuItem>
@@ -2719,6 +2715,17 @@ const Row = forwardRef<HTMLButtonElement, RowProps>(function Row(
     </div>
   )
 })
+
+/** A row that opens a web address, with everything a link does. */
+function WebRow({ url, ...row }: RowProps & { url: string }) {
+  const { handlers, menu } = useWebLink(url)
+  return (
+    <>
+      <Row {...row} {...handlers} />
+      {menu}
+    </>
+  )
+}
 
 function CopyAction({ text, label }: { text: string; label: string }) {
   return (

@@ -24,6 +24,7 @@ function DropdownMenuContent({
   sideOffset = 4,
   collisionPadding = 10,
   collisionAvoidance,
+  anchor,
   className,
   ...props
 }: MenuPrimitive.Popup.Props &
@@ -35,6 +36,7 @@ function DropdownMenuContent({
     | 'sideOffset'
     | 'collisionPadding'
     | 'collisionAvoidance'
+    | 'anchor'
   >) {
   return (
     <MenuPrimitive.Portal>
@@ -48,6 +50,7 @@ function DropdownMenuContent({
           sideOffset={sideOffset}
           collisionPadding={collisionPadding}
           collisionAvoidance={collisionAvoidance}
+          anchor={anchor}
         >
           <MenuPrimitive.Popup
             data-slot="dropdown-menu-content"

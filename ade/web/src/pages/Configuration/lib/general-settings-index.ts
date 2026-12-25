@@ -17,6 +17,7 @@ export const GENERAL_ANCHOR = {
   soundCheck: 'settings-general-sound-check',
   chat: 'settings-general-chat',
   sendKey: 'settings-general-send-key',
+  linkBrowser: 'settings-general-link-browser',
   projects: 'settings-general-projects',
   sessionDescriptions: 'settings-general-session-descriptions',
   claudeAccounts: 'settings-general-claude-accounts',
@@ -125,6 +126,14 @@ const BASE_FIELDS: SettingsSearchField[] = [
       'composer',
     ],
     anchor: A.sendKey,
+  },
+  {
+    key: 'link-browser',
+    label: 'Open links in',
+    trail: ['Chat'],
+    description: "Your browser, or iii's beside the chat.",
+    keywords: ['links', 'url', 'browser', 'localhost', 'external', 'website'],
+    anchor: A.linkBrowser,
   },
 ]
 
