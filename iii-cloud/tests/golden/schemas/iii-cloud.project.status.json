@@ -1,5 +1,5 @@
 {
-  "description": "What iii cloud runs of the code in some folders of this machine: for each folder its repository, branch and unpushed work, every iii cloud project it belongs to with its environments (what is live, what is on its way, the health, what waits for a person, the commits that are not live yet), and the commits made here. It only reads: the project selected on the page stays the same.",
+  "description": "What iii cloud runs of the code in some folders of this machine: for each folder its repository, branch and unpushed work, every iii cloud project it belongs to with its environments (what is live, what is on its way, the health, what waits for a person, the commits that are not live yet), and the commits made here. It only reads: the project selected on the page stays the same. When the person asks to publish the commits that are not live, call iii-cloud::publish.",
   "function_id": "iii-cloud::project::status",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
@@ -929,13 +929,6 @@
           "served": {
             "description": "The commit the environment serves, which the count starts from. The commits of the pull request that GitHub squashed into it are live too.",
             "type": "string"
-          },
-          "to_publish_they_write": {
-            "description": "Of production: what the person writes, in any conversation of theirs, to take there the ones that GitHub does not have yet. Absent: it has them all, or no words say which project it is.",
-            "type": [
-              "string",
-              "null"
-            ]
           }
         },
         "required": [

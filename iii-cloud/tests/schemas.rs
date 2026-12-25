@@ -59,6 +59,7 @@ fn catalog_lists_the_public_ids_in_registration_order() {
             "iii-cloud::auto::cancel",
             "iii-cloud::auto::restart",
             "iii-cloud::auto::set",
+            "iii-cloud::publish",
             "iii-cloud::promote",
             "iii-cloud::version::changes",
             "iii-cloud::version::file",

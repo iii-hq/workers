@@ -1271,6 +1271,9 @@ async fn the_briefing_says_what_iii_cloud_runs_only_when_its_worker_is_there() {
     assert_eq!(gone, before);
 }
 
+/// What the agent of the person's conversation calls when they ask to publish the commits of "shop" (D-271).
+const TO_PUBLISH: &str = "When they ask to publish them, in whatever words, a yes to your offer included, call iii-cloud::publish {\"project\":\"shop\"} (pre-verified, no discovery needed): it begins the work that checks them, and nothing goes live before they press “Deploy”. Never use git push for that, nor advise it: what lands on the branch of production goes live with no check.";
+
 /// D-258: "Do I have commits to publish?" was answered with "1 item is not live", with neither its name nor the way. The
 /// agent of the person's conversation hears both, in a turn that goes by their words, and nobody else hears a name.
 #[tokio::test(flavor = "multi_thread")]
@@ -1280,8 +1283,7 @@ async fn only_the_agent_of_the_persons_conversation_hears_what_their_commits_are
     let on_change = RegisterFunction::new(|event: Value| Ok::<_, Error>(event));
     cloud.register_function("iii-cloud::on-change", on_change);
     let not_live = json!({ "served": "abc", "count": 2, "on_github": 1,
-        "commits": [{ "sha": "3", "message": "Explain the swaps\n\nin the README" }, { "sha": "2", "message": "Round it" }],
-        "to_publish_they_write": "Publish my commits of shop" });
+        "commits": [{ "sha": "3", "message": "Explain the swaps\n\nin the README" }, { "sha": "2", "message": "Round it" }] });
     let shop = json!({ "id": "a0000000-0000-4000-8000-000000000001", "name": "shop", "team_slug": "acme",
         "slug": "shop", "how": "repository", "environments": [{
             "id": "e1", "name": "production", "production": true, "status": "active", "branch": "main",
@@ -1366,7 +1368,7 @@ async fn only_the_agent_of_the_persons_conversation_hears_what_their_commits_are
     };
     let person = || json!("person");
     let all = json!({ "count": 2, "on_github": 1, "commits": ["Explain the swaps", "Round it"],
-        "to_publish_they_write": "Publish my commits of shop" });
+        "to_publish": TO_PUBLISH });
     let counts = json!({ "count": 2, "on_github": 1 });
     until(20, || async {
         let changed = json!({ "kind": "environment" });
@@ -1498,7 +1500,7 @@ async fn the_person_hears_of_a_commit_made_after_the_last_read() {
 
     // They commit, and ask at once.
     folder.lock().unwrap().commits = vec!["Explain the swaps"];
-    let told = json!({ "count": 1, "on_github": 0, "commits": ["Explain the swaps"] });
+    let told = json!({ "count": 1, "on_github": 0, "commits": ["Explain the swaps"], "to_publish": TO_PUBLISH });
     assert_eq!(hears().await, told);
     // The screens go by what was read, which is read again for them too.
     until(20, || async {
@@ -1528,7 +1530,7 @@ async fn the_person_hears_of_a_commit_made_after_the_last_read() {
     assert!((3_000..60_000).contains(&ago), "{ago} ms");
     assert_eq!(
         told,
-        json!({ "count": 1, "on_github": 0, "commits": ["Explain the swaps"] })
+        json!({ "count": 1, "on_github": 0, "commits": ["Explain the swaps"], "to_publish": TO_PUBLISH })
     );
 }
 

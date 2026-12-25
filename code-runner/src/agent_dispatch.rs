@@ -126,6 +126,14 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "operator-only function `{function_id}` is not available through code-runner"
         ));
     }
+    // It begins a work in the person's name, by the marks of the turn that asks,
+    // which a guest's call does not carry: iii-cloud would refuse it too.
+    if function_id == "iii-cloud::publish" {
+        return Err(format!(
+            "`{function_id}` is not available through code-runner: call it by itself, in the turn \
+             where the person asked to publish. Never use git push instead"
+        ));
+    }
     Ok(())
 }
 

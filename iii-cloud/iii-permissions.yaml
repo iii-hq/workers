@@ -133,6 +133,7 @@ rules:
   - 'iii-cloud::project::status'
   - 'iii-cloud::project::use'
   - 'iii-cloud::propose'
+  - 'iii-cloud::publish'
   - 'iii-cloud::secret'
   - 'iii-cloud::site::preview'
   - 'iii-cloud::status'

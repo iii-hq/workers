@@ -57,7 +57,7 @@ pub mod production;
 pub mod project;
 pub mod promote;
 pub mod propose;
-pub(crate) mod publish;
+pub mod publish;
 pub mod pull;
 pub mod push;
 pub(crate) mod queue;

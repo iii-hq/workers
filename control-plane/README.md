@@ -335,10 +335,10 @@ With the `iii-cloud` worker on the machine, each project of the briefing also ha
 cloud last answered (`read_at`), and each linked iii cloud project with its production (what is live and since when,
 its health, what waits for a person, the newest deployment, and how many commits of this machine it does not serve).
 To the agent of a conversation the person opened, in a turn that goes by their words, `not_live` also says what those
-commits are called (`commits`, at most 5) and the words that publish them (`to_publish_they_write`). Nobody else hears a
-name: not a screen, a channel, a schedule, a side chat, a sub-agent or a fix. For that answer the folders are read again
-for up to 2 s, since the person commits and asks at once: where that did not finish, `not_read_since` says when the
-count is from.
+commits are called (`commits`, at most 5) and what the agent calls when they ask to publish them (`to_publish`:
+`iii-cloud::publish`, never a `git push`). Nobody else hears a name: not a screen, a channel, a schedule, a side chat, a
+sub-agent or a fix. For that answer the folders are read again for up to 2 s, since the person commits and asks at once:
+where that did not finish, `not_read_since` says when the count is from.
 While production has no deployment, `elsewhere` is the environment that has one, and the Console's line is of it.
 A project linked to nothing has `cloud: null` and `cloud_why`. Everybody else has it from memory
 (`federation/cloud.rs`). It works with sharing off, and without that worker both fields are absent. `spend` then also

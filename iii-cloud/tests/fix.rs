@@ -10134,6 +10134,14 @@ fn names(commits: &[CommitLine]) -> Vec<&str> {
     commits.iter().map(|c| &*c.message).collect()
 }
 
+/// What began: its kind, where, with which commits.
+fn the_work(w: &World) -> impl PartialEq + std::fmt::Debug + use<> {
+    let h = w.handoff();
+    let fix = h.fix.unwrap();
+    let of = (h.kind, h.environment_id, h.agent.intent);
+    (of, names(&fix.takes).join(", "), fix.study.is_some())
+}
+
 /// Only the Console had the button. In iii cloud the agent asked for the folder, or pushed to `main` by itself, straight
 /// to production: the same words begin the same work, in every conversation the person opened.
 #[tokio::test]
@@ -10141,12 +10149,6 @@ async fn the_words_that_ask_to_publish_begin_the_work_of_the_button_in_every_cha
     let button = world(&[]).await;
     button.made(&["Explain the swaps"]);
     button.publishes(AskedFrom::Machine).await;
-    let work = |w: &World| {
-        let h = w.handoff();
-        let fix = h.fix.as_ref().unwrap();
-        let of = (h.kind, h.environment_id.clone(), h.agent.intent);
-        (of, names(&fix.takes).join(", "), fix.study.is_some())
-    };
     let doors = [
         // The Console: with the project on the card, in the conversation of a project, by its name, and with no more
         // than the only one there is.
@@ -10202,7 +10204,7 @@ async fn the_words_that_ask_to_publish_begin_the_work_of_the_button_in_every_cha
             ],
         );
         let first = w.sends(1).await;
-        assert_eq!(work(&w), work(&button), "{text}");
+        assert_eq!(the_work(&w), the_work(&button), "{text}");
         assert_eq!(
             first["session"]["title"],
             button.sent()[0]["session"]["title"]
@@ -10538,6 +10540,278 @@ async fn only_the_persons_own_conversations_publish_their_commits() {
     assert!(w.nothing_began());
 }
 
+// --- asked for by the agent of their conversation (D-271) ------------------------------------------------------------
+
+/// The harness's call for the agent of this conversation, in a turn that goes by these words.
+fn by_the_agent_of(chat: &str, whose: Value) -> iii_sdk::InvocationCtx {
+    let marks = json!({ "__harness_session": chat, "__harness_turn": whose });
+    call_of("harness", Some(marks))
+}
+
+impl World {
+    /// Somebody asks to publish the commits of this project, or of whichever it is.
+    async fn publish_by(
+        &self,
+        call: Option<iii_sdk::InvocationCtx>,
+        project: Option<&str>,
+    ) -> Result<String, iii_cloud::error::CloudError> {
+        let request = PublishRequest {
+            project: project.map(str::to_owned),
+        };
+        let publishes = iii_cloud::publish::publish(&self.h.ctx, request);
+        let id = iii_cloud::functions::PUBLISH_ID;
+        let answer = self.h.as_called(call, id, publishes).await?;
+        Ok(answer.says)
+    }
+
+    /// The person writes it, which begins nothing by itself, and the agent of that conversation asks for it.
+    async fn its_agent_publishes(&self, text: &str, project: Option<&str>) -> String {
+        let works = || self.h.ctx.store.read(|s| s.handoffs.len());
+        let before = works();
+        let told = self.asks(text).await;
+        assert_eq!(works(), before, "{text}");
+        assert!(!told.contains("begins now"), "{text}: {told}");
+        let call = by_the_agent_of("talk", json!("person"));
+        self.publish_by(Some(call), project).await.unwrap()
+    }
+}
+
+/// "Quer que eu publique?" "Sim": the agent had no way, and advised a push to the branch that production deploys from.
+/// It asks for the very work that the button and the words begin, which ends in "Ready to deploy".
+#[tokio::test]
+async fn a_yes_to_the_agent_begins_the_work_of_the_button() {
+    let button = world(&[]).await;
+    button.made(&["Explain the swaps"]);
+    button.publishes(AskedFrom::Machine).await;
+    let doors = [
+        ("chat", None, "Sim", Some("Shop")),
+        (
+            "cloud",
+            Some("m1"),
+            "Sobe o que eu fiz na loja",
+            Some("Ada's store"),
+        ),
+        ("terminal", None, "yes, ship it", None),
+    ];
+    for (from, reference, text, project) in doors {
+        let w = world(&[]).await;
+        hub(&w).await;
+        w.made(&["Explain the swaps"]);
+        w.talks(Some(from), reference, None).await;
+        let github = w.on_github();
+        let told = w.its_agent_publishes(text, project).await;
+        has(
+            &told,
+            &[
+                "“Publish commits \u{b7} production” of Shop begins now",
+                "It takes “Explain the swaps”.",
+                "ends in “Ready to deploy”: nothing goes live before they press “Deploy”, which merges the pull request too.",
+                "Tell the person so in one or two short sentences",
+                "The rest is for you, and not to be said to them. Never push, merge or deploy their commits yourself, nor advise them to",
+            ],
+        );
+        let first = w.sends(1).await;
+        assert_eq!(the_work(&w), the_work(&button), "{text}");
+        assert_eq!(first["options"]["person_text"], json!(text));
+        assert!(w.worktree().join("price-0").exists());
+        // Nothing left, and the sending waits for its OK, as when the words ask.
+        assert_eq!(w.on_github(), github);
+        assert_eq!(w.handoff().leave.from, AskedFrom::Unknown);
+        assert!(!w.told_of(&w.request().await).await.0, "{text}");
+
+        let told = w.its_agent_publishes(text, project).await;
+        has(
+            &told,
+            &["has an agent on it already, with “Explain the swaps”"],
+        );
+        assert!(w.waiting().is_empty() && w.sent().len() == 1);
+    }
+}
+
+/// The answers of the words, for the call: nothing to publish, a name nobody has, and the work of that very chat.
+#[tokio::test]
+async fn the_agents_call_has_the_answers_of_the_words() {
+    let w = world(&[]).await;
+    hub(&w).await;
+    w.talks(Some("cloud"), Some("m1"), None).await;
+    let told = w.its_agent_publishes("Sim", Some("Shop")).await;
+    has(&told, &["Nothing began: there is nothing to publish."]);
+    w.made(&["Explain the swaps"]);
+    // The only project there is does not go for another that they named.
+    let told = w.its_agent_publishes("Sim", Some("courier")).await;
+    has(
+        &told,
+        &["Nothing began: no project that this machine has in iii cloud has that name."],
+    );
+    assert!(w.nothing_began());
+
+    w.its_agent_publishes("Sim", Some("Shop")).await;
+    w.sends(1).await;
+    w.sends_as("Send the commits").await;
+    w.ends(Value::Null);
+    w.until("ready", |f| f.state == FixState::Ready).await;
+    let told = w.its_agent_publishes("Sim", Some("Shop")).await;
+    let ready = "“Publish commits \u{b7} production” of Shop is ready already, with “Explain the swaps”, and waits for them to press “Deploy”";
+    has(&told, &[ready]);
+
+    // In the chat of the work itself.
+    let chat = w.handoff().agent.session_id.unwrap();
+    w.types("Pode publicar");
+    let call = || Some(by_the_agent_of(&chat, json!("person")));
+    let told = w.publish_by(call(), Some("Shop")).await.unwrap();
+    has(
+        &told,
+        &["the work of this conversation, has every commit of theirs that is not live"],
+    );
+    w.commits_in_their_folder("later", "Round the total");
+    let told = w.publish_by(call(), Some("Shop")).await.unwrap();
+    has(
+        &told,
+        &[
+            "the work of this conversation, is not live yet and leaves out “Round the total”",
+            "cherry-pick",
+        ],
+    );
+    assert!(w.waiting().is_empty());
+}
+
+/// It begins a work in the person's name: only the agent of a conversation they opened may, by itself, in a turn that goes
+/// by their words. Whoever else asks hears where it is done, and so does everybody when it can't be told.
+#[tokio::test]
+async fn nobody_but_the_agent_of_their_conversation_publishes_their_commits() {
+    let w = world(&[]).await;
+    hub(&w).await;
+    w.made(&["Explain the swaps"]);
+    w.talks(Some("chat"), None, Some(PROJECT)).await;
+    assert_eq!(w.asks("Sim").await, "");
+    let refused = async |call: Option<iii_sdk::InvocationCtx>, who: &str| {
+        let error = w.publish_by(call, Some("Shop")).await.unwrap_err();
+        assert_eq!(error.code, "PERSON_ONLY", "{who}");
+        has(
+            &error.message,
+            &[
+                "Nothing began.",
+                "the person asks for it in a chat of theirs, in the Console or in iii cloud, or presses “Publish with your agent”",
+                "Never push the commits instead, nor advise it.",
+            ],
+        );
+        assert!(!error.message.contains("swaps"), "{}", error.message);
+        assert!(w.nothing_began(), "{who}");
+    };
+    // Whoever is not the harness, whatever it writes in the call, and a call with no caller.
+    let marks = || by_the_agent_of("talk", json!("person")).metadata;
+    for worker in [
+        PAGE,
+        "queue",
+        "cron",
+        "fp",
+        "code-runner",
+        "control-plane",
+        "slack",
+        "my-worker",
+    ] {
+        refused(Some(call_of(worker, marks())), worker).await;
+    }
+    refused(None, "nobody says").await;
+    // A turn that others began, or that does not say; one of no conversation; and the harness by itself.
+    for whose in [json!("other"), json!(false), json!(true), Value::Null] {
+        let who = format!("a turn of {whose}");
+        refused(Some(by_the_agent_of("talk", whose)), &who).await;
+    }
+    let unnamed = json!({ "__harness_turn": "person" });
+    refused(Some(call_of("harness", Some(unnamed))), "no conversation").await;
+    refused(Some(call_of("harness", None)), "the harness").await;
+    // An observer that an agent left, called in the harness's name.
+    let observed = iii_sdk::InvocationCtx {
+        activation: Some(serde_json::from_value(json!({ "observer_id": "o1" })).unwrap()),
+        ..by_the_agent_of("talk", json!("person"))
+    };
+    refused(Some(observed), "an observer").await;
+
+    // A conversation that the person did not open, though the mark says the words are theirs.
+    let agent = || Some(by_the_agent_of("talk", json!("person")));
+    for (from, reference) in [
+        (Some("slack"), Some("9f86d081884c7d65")),
+        (Some("whatsapp"), Some("9f86d081884c7d65")),
+        (Some("cron"), Some("nightly")),
+        (Some("webhook"), Some("x")),
+        (Some("chat"), Some("s-other")),
+        (Some("subagent"), Some("s-other")),
+        (None, None),
+    ] {
+        w.talks(from, reference, Some(PROJECT)).await;
+        refused(agent(), &format!("{from:?}")).await;
+    }
+    for (mark, who) in [
+        ("side_chat_of", "a side chat"),
+        ("parent_session_id", "a sub-agent"),
+    ] {
+        let mut chat = opened_by(Some("chat"), None);
+        chat["meta"]["metadata"][mark] = json!("chat-7");
+        w.h.fake.on("session::get", move |_| Ok(chat.clone()));
+        refused(agent(), who).await;
+    }
+    w.h.fake.on("session::get", |_| {
+        Err(iii_cloud::error::CloudError::invalid("the store is away"))
+    });
+    refused(agent(), "not known").await;
+
+    // The same call, in a conversation of theirs.
+    w.talks(Some("chat"), None, Some(PROJECT)).await;
+    let told = w.publish_by(agent(), Some("Shop")).await.unwrap();
+    has(&told, &["begins now"]);
+}
+
+/// In a conversation that begins nothing, words that are read hear where it is done and to call nothing: the way to call
+/// it does not go beside that. Words that only speak of it may hear of the way: the call is refused, with where it is done.
+#[tokio::test]
+async fn where_nothing_begins_the_agent_hears_where_it_is_done_and_of_no_call_beside_it() {
+    let w = world(&[]).await;
+    hub(&w).await;
+    w.made(&["Explain the swaps"]);
+    let mut side = opened_by(Some("chat"), None);
+    side["meta"]["metadata"]["side_chat_of"] = json!("chat-7");
+    let chats = [
+        side,
+        opened_by(Some("slack"), Some("9f86d081884c7d65")),
+        opened_by(Some("cron"), Some("nightly")),
+        opened_by(None, None),
+    ];
+    for chat in chats {
+        w.talks(None, None, None).await;
+        let kept = chat.clone();
+        w.h.fake.on("session::get", move |_| Ok(kept.clone()));
+        let hears = async |text: &str| {
+            w.agent.lock().unwrap().elsewhere = Some(text.into());
+            w.first_step(json!({ "by_person": true })).await
+        };
+        for text in ["Publish my commits of Shop", "Deploy the fix of Shop"] {
+            let told = hears(text).await;
+            has(
+                &told,
+                &["which is never done from this", "Call no function for it"],
+            );
+            assert!(!told.contains("iii-cloud::publish"), "{chat}: {told}");
+        }
+        // With both in one message too.
+        let told = hears("Publish my commits of Shop.\nSobe o que eu fiz.").await;
+        has(&told, &["Call no function for it"]);
+        assert!(!told.contains("iii-cloud::publish"), "{chat}: {told}");
+
+        let told = hears("Sobe o que eu fiz na loja").await;
+        assert!(!told.contains("Call no function"), "{chat}: {told}");
+        has(&told, &["iii-cloud::publish { project: <its name> }"]);
+        let call = by_the_agent_of("talk", json!("person"));
+        let refused = w.publish_by(Some(call), Some("Shop")).await.unwrap_err();
+        assert_eq!(refused.code, "PERSON_ONLY", "{chat}");
+        has(
+            &refused.message,
+            &["Tell whoever asks where it is done: the person asks for it in a chat of theirs"],
+        );
+        assert!(w.nothing_began(), "{chat}");
+    }
+}
+
 // --- where its work stands, for the agent of the chat (D-253) -------------------------------------------------------
 
 impl World {
@@ -10674,7 +10948,7 @@ async fn the_chat_of_a_work_hears_of_the_commits_that_it_leaves_out() {
         &[
             "Shop has 1 commit of theirs that is not live on production",
             "“Publish commits · production”, is there already, and does not take it",
-            "Once it is live, what takes it there is “Publish my commits of Shop”, written by them here",
+            "Once it is live, when they ask to publish it, in whatever words, a yes to your offer included, call iii-cloud::publish {\"project\":\"Shop\"}",
         ],
     );
     assert_eq!(asks("t3").await, "");

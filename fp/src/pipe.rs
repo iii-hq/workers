@@ -463,6 +463,14 @@ fn forbidden_unprefixed_step(
              the agent-level deny on them",
         );
     }
+    // It begins a work in the person's name, by the marks of the turn that asks,
+    // which a step does not carry: iii-cloud would refuse it too.
+    if function_id == "iii-cloud::publish" {
+        return Some(
+            "`iii-cloud::publish` is not supported in a pipe: call it by itself, in the turn where \
+             the person asked to publish. Never use git push instead",
+        );
+    }
     // The local control plane's person-only functions and the provider
     // contract's control-plane-only leaves (iii-permissions.yaml): a provider's
     // snapshot lists every project's activities, and command / respond /
@@ -1795,6 +1803,16 @@ mod tests {
         for id in denied {
             let id = format!("iii-cloud::{id}");
             assert!(forbidden_step(&id, false).is_some(), "{id} is not refused");
+        }
+    }
+
+    /// It begins a work in the person's name, by the marks of the turn that asks, and a step has none.
+    #[test]
+    fn publishing_is_refused_with_who_calls_it() {
+        for gate in [false, true] {
+            let refused = forbidden_step("iii-cloud::publish", gate).expect("refused");
+            assert!(refused.contains("call it by itself"), "{refused}");
+            assert!(refused.contains("Never use git push instead"), "{refused}");
         }
     }
 

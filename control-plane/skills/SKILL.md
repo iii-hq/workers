@@ -34,11 +34,12 @@ Install it with `iii call compose::add worker=control-plane`.
   what runs and what it spent today. Start here when someone asks "how is it
   going", "what needs me" or "do I have commits to publish": a project's
   `cloud.projects[].environment.not_live` has how many commits are not live,
-  their names and, in `to_publish_they_write`, the words the person writes to
-  publish them. Read it again each time they ask, for they commit meanwhile. With
-  `not_read_since`, the folder could not be read now: say when the count is
-  from, and never that there is nothing to publish. And
-  never push, merge or deploy those commits yourself.
+  their names and, in `to_publish`, the call that publishes them once the person
+  asks for it (`iii-cloud::publish`). Read it again each time they ask, for they
+  commit meanwhile. With `not_read_since`, the folder could not be read now: say
+  when the count is from, and never that there is nothing to publish. Never push
+  those commits to publish them, nor advise it: what lands on the branch of
+  production goes live with no check.
 - `control-plane::resources::summary` — machine pressure and the top consumers.
 - `control-plane::status` — whether the control plane is `starting`,
   `reconciling` or `ready`.

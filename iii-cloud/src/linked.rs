@@ -189,7 +189,7 @@ pub async fn status(ctx: &Arc<Ctx>, request: ProjectStatusRequest) -> Res<Projec
     for folder in &folders {
         ctx.linked.keep(folder, &cloud.projects, &request.removed);
     }
-    crate::publish::say_how(ctx, &mut folders, FOLDER_WAIT / 5).await;
+    crate::publish::hide_secrets(ctx, &mut folders);
     // What happens in them is told as it happens, as in the project the page has open.
     crate::alerts::reconcile(ctx);
     Ok(ProjectStatus {
@@ -1028,7 +1028,6 @@ async fn not_live(
         count: total,
         on_github,
         commits: crate::check::commit_lines(&git(root, &log).await.unwrap_or_default()),
-        to_publish_they_write: None,
     })
 }
 

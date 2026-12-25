@@ -475,6 +475,16 @@ same work as "Publish with your agent": their commits that are not live, in a co
 production. It ends in "Ready to deploy" and puts nothing live: "Deploy" does, and merges the pull request too. Its
 sending asks for one OK, by the name of the commit.
 
+- Any other words ("put what I did in the shop live", "Sim" to the agent's offer) begin nothing by themselves: the agent
+  asks for the same work with `iii-cloud::publish { project? }`, and gets the same answers. Only the agent of a
+  conversation the person opened may, in a turn that goes by their words, as the harness marks it: a channel, a
+  schedule, a webhook, a side chat, a sub-agent, a pipe, a queue or an agent's code gets `PERSON_ONLY`, with where it is
+  done. It hears of the function from its description, from the briefing, from the notes below and, when the first step
+  of a turn follows words that speak of publishing, from a line of its own on a machine with a linked project. That line
+  begins nothing and adds no reading. It never goes beside the note that says where this is done, which a conversation
+  that begins nothing gets and which says to call nothing; words there that only speak of publishing may bring it, and
+  then the refusal says where. The agent never advises a `git push` in its place, and does one only when the person asks
+  for that very push.
 - Which project: the one the words name, by iii cloud's name or this machine's; else the one of the card, or of the
   conversation (as the one chosen in "Send work"); else the only one that is linked. In doubt nothing begins, and the
   agent asks which, naming the ones that have commits to go. The name alone is an answer. It asks for no folder, remote
@@ -493,15 +503,16 @@ sending asks for one OK, by the name of the commit.
   and what was ready stays. With none left out, the words are the press of its button, as "Deploy the fix" is.
 - The agent is told that this work takes the commits, so that it pushes nothing by itself. It is guidance, and no lock.
 - A question ("Do I have commits to publish?") begins nothing. `iii-cloud::project::status` has the answer, and the
-  briefing of the control plane gives it to the agent of the person's conversation: how many, their names and, in
-  `to_publish_they_write`, the words that publish them, which are left out when GitHub has them all. "Deploy the fix" is
-  still the press of a fix's button, and the commits of a project that iii cloud does not have are its agent's to send.
+  briefing of the control plane gives it to the agent of the person's conversation: how many, their names and, unless
+  GitHub has them all, what to call when they ask to publish them. "Deploy the fix" is still the press of a fix's button,
+  and the commits of a project that iii cloud does not have are its agent's to send.
 
 **Which commits are not live** is told to the agent without being asked, when the person writes: it answered "nothing is
 pending" from memory, with a new commit in their folder. It hears it only of the projects that its conversation dealt with,
-because it has a work there or this worker spoke of the project in it: how many, up to three names, and the words that publish
-them. It is said once for each change, back to none too (`talks` in the state keeps the commits it knows, of the 50 newest
-conversations besides the fixes'). It is the same reading as the screens' and as the one that "Publish my commits" goes by.
+because it has a work there or this worker spoke of the project in it: how many, up to three names, and what to call when
+they ask to publish them. It is said once for each change, back to none too (`talks` in the state keeps the commits it
+knows, of the 50 newest conversations besides the fixes'). It is the same reading as the screens' and as the one that
+"Publish my commits" goes by.
 What the conversation's own works take is said by where they stand. The agent of a work that takes the person's commits is
 told which it leaves out, by name and commit, and how they go when they ask. Nobody else hears a name: no channel, schedule, side chat or sub-agent, and in iii cloud only
 of what is shared with the conversation. What can't be read before the step goes on is not said, and is still news later.
