@@ -2044,6 +2044,11 @@ pub(super) async fn stop_soon(
             loop {
                 match stop(&deps, &req).await {
                     Err(error) if tries.again(&req.session_id, &error).await => {}
+                    Err(error) => {
+                        // Nobody may be waiting for the answer any more.
+                        tracing::warn!(session_id = %req.session_id, %error, "could not stop another harness's turn");
+                        return Err(error);
+                    }
                     answer => return answer,
                 }
             }

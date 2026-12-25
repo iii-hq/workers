@@ -164,8 +164,8 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
 
 /// Stops that were answered before they were written on their turn, by session. The
 /// next start finishes what a restart cut ([`flag_cut_at_boot`], [`finish_cut`]). Cleared
-/// when the stop is through; one that is left over is about a turn that has ended, and
-/// nothing after it. Private: a
+/// when the stop of iii's own turn is through, for another harness's at the next start.
+/// One that is left over is about a turn that has ended, and nothing after it. Private: a
 /// public write could end a turn another harness runs.
 pub const SCOPE: &str = "harness_stop";
 
