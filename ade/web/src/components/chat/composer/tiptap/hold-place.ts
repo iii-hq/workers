@@ -21,12 +21,12 @@ import { insertDraftText } from './paste'
 import {
   blocksOf,
   followWords,
-  inlineAt,
   insertLines,
   markPlace,
   sharedMarks,
   takesLines,
 } from './place'
+import { inlineAt } from './place-lines'
 
 /** What is written on either side of `from` to `to` once a word stands there. */
 function writtenAround(

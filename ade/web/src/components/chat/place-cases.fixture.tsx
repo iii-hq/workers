@@ -721,6 +721,23 @@ export function describePlaces(
         expect(plain(draft())).toBe(want)
       }
     })
+
+    it('keeps the place in an item that begins with a file, and loses a space', async () => {
+      const text = '- one\n- check now'
+      drafts.set('one', text)
+      const at = text.indexOf('check')
+      await show(chat('one', { initialAttachments: [{ ...plan, offset: at }] }))
+      // As a file put in by hand has it, and the nested item doesn't.
+      await caretBefore('check')
+      await type(' ')
+      await caretBefore('now')
+      const place = await hold()
+      await caretBefore('check')
+      await run(() => driver.nest?.(box()))
+      await put(place, 'X')
+      expect(draft()?.replace(/\s/g, '')).toBe('-one-checkXnow')
+      expect(box().textContent).toMatch(/plan\.txt\s*check\s*X\s*now/)
+    })
   })
 
   describe('a queued message in the box', () => {
