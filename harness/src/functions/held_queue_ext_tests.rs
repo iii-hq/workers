@@ -402,6 +402,15 @@ async fn an_agent_whose_harness_knows_no_retry_is_told_to_go_on() {
     assert_eq!(given(&stack).last().unwrap(), "e_idem_k1");
 }
 
+// Prevents: a turn in the IDE's list called "Continue where you left off. Yo".
+#[test]
+fn a_turn_that_goes_on_is_not_named_after_the_sentence_it_gets() {
+    let message = crate::types::message::AgentMessage::user_text("Plant the pear tree");
+    let named = preview(&message, "e_idem_k0");
+    assert_eq!(named.as_deref(), Some("Plant the pear tree"));
+    assert_eq!(preview(&message, &format!("e_t1{GO_ON_SUFFIX}")), None);
+}
+
 // Prevents: "go on" said to an agent that never got the message it is about.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_the_agent_never_got_is_handed_over() {

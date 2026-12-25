@@ -3721,9 +3721,9 @@ pub(crate) fn end_report(id: &str, turn: &Turn, status: &str, extra: Value) -> V
             payload[k] = v;
         }
     }
-    if status == "failed" && turn.untyped && !turn.borrowed {
-        // Failed before Claude Code got the message: the harness's retry
-        // hands it over again, even after this worker restarts.
+    if matches!(status, "failed" | "cancelled") && turn.untyped && !turn.borrowed {
+        // Ended before Claude Code got the message: the harness's retry, or its
+        // resume after a stop, hands it over again, even after this worker restarts.
         payload["undelivered"] = json!(true);
     }
     payload
@@ -3959,14 +3959,16 @@ mod tests {
     // Claude Code got the person's message (no proxy for a pinned account,
     // Claude Code that did not start).
     #[test]
-    fn a_turn_that_failed_before_typing_its_message_reports_it_undelivered() {
+    fn a_turn_that_ended_before_typing_its_message_reports_it_undelivered() {
         let mut turn = Turn::new("t1", 1);
         turn.untyped = true;
         let failed = end_report("s1", &turn, "failed", json!({ "reason": "no proxy" }));
         assert_eq!(failed["undelivered"], true);
         assert_eq!(failed["reason"], "no proxy");
         let cancelled = end_report("s1", &turn, "cancelled", json!({}));
-        assert!(cancelled.get("undelivered").is_none());
+        assert_eq!(cancelled["undelivered"], true);
+        let completed = end_report("s1", &turn, "completed", json!({}));
+        assert!(completed.get("undelivered").is_none());
         turn.untyped = false;
         let typed = end_report("s1", &turn, "failed", json!({}));
         assert!(typed.get("undelivered").is_none());

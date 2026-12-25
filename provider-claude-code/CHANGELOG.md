@@ -132,6 +132,9 @@
 
 ### Fixed
 
+- **A turn stopped before its message reached Claude Code says so.** Its end has
+  `undelivered: true`, as a failed one's, so Resume hands the message over again
+  instead of telling Claude Code to go on.
 - **The harness hears who stopped a turn.** One that nobody stopped in the Chat ends
   with `stopped_by`: `switch` when "Switch now" stopped it, so the queue goes on, and
   `person` when somebody pressed Escape in the terminal, so it is held.
