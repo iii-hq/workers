@@ -47,7 +47,7 @@ describe('configuration environment overrides', () => {
     expect(view.container.querySelector('summary')?.textContent).toBe('View overridden fields (2)')
     expect(view.container.textContent).toContain('Access token: WHATSAPP_CLOUD_ACCESS_TOKEN')
     expect(view.container.textContent).toContain('Enable Cloud API: WHATSAPP_CLOUD_ENABLED')
-    expect(view.call).toHaveBeenCalledWith('whatsapp::config-status')
+    expect(view.call).toHaveBeenCalledWith('whatsapp::config-status', undefined, { timeoutMs: 30_000 })
   })
 
   it.each([undefined, {}])('keeps quiet status empty when there are no reported overrides: %s', async (environment_overrides) => {

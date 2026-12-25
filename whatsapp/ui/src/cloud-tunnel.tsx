@@ -5,6 +5,7 @@ import { Check, Copy, RefreshCw } from '@iii-workers/icons'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { CloudTunnelStatus } from './cloud-model'
 import { requestScope } from './model'
+import { STATUS_READ, useTimedRefresh } from './use-timed-refresh'
 
 const STATUS_LABEL: Record<CloudTunnelStatus['status'], string> = {
   stopped: 'Stopped', starting: 'Starting', ready: 'Ready', reconnecting: 'Reconnecting', failed: 'Failed', unavailable: 'Unavailable',
@@ -24,13 +25,15 @@ export function CloudTunnel({ host, webhookReady }: { host: Host; webhookReady: 
     handlerId: `iii::whatsapp-ui::cloud-tunnel::${instance}`,
     fetch: async () => {
       const current = revision.current
-      const status = await host.iii.call<CloudTunnelStatus>('whatsapp::cloud::tunnel::status', {})
+      const status = await host.iii.call<CloudTunnelStatus>('whatsapp::cloud::tunnel::status', {}, STATUS_READ)
       if (current === revision.current && !busy.current) {
         setActionError((previous) => previous && (previous.action === 'start' ? status.enabled : !status.enabled) ? null : previous)
       }
       return { revision: current, status }
     },
   })
+  // The event tells of the tunnel's own changes. A changed listener, or a tunnel worker that is gone, sends none.
+  useTimedRefresh(live, 10000)
   useEffect(() => () => scope.current.invalidate(), [])
 
   // A read started before or during a mutation cannot restore the previous URL.

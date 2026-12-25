@@ -206,6 +206,30 @@ describe('development webhook controls', () => {
     expect(view.button('Retry development tunnel')?.disabled).toBe(false)
   })
 
+  it('notices without an event that the tunnel is gone', async () => {
+    vi.useFakeTimers()
+    const view = await render(ready)
+    expect(view.container.querySelector('input')?.value).toBe(ready.webhook_url)
+    view.setBackend({ ...ready, status: 'unavailable', error: 'The tunnel worker does not answer' })
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
+    expect(view.container.querySelector('input')).toBeNull()
+    expect(view.container.textContent).toContain('The tunnel worker does not answer')
+  })
+
+  it('gives up on a status read after 30 seconds, and goes on reading', async () => {
+    vi.useFakeTimers()
+    const view = await render(ready)
+    expect(view.call).toHaveBeenCalledWith('whatsapp::cloud::tunnel::status', {}, { timeoutMs: 30_000 })
+    const hanging = deferred<CloudTunnelStatus>()
+    view.statuses.push(hanging.promise)
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
+    await act(async () => hanging.reject(new Error('timed out')))
+    expect(view.container.textContent).toContain('timed out')
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
+    expect(view.container.textContent).not.toContain('timed out')
+    expect(view.container.querySelector('input')?.value).toBe(ready.webhook_url)
+  })
+
   it('reads again when the tunnel changes and ignores a mutation result after unmount', async () => {
     const view = await render({ ...stopped, enabled: true, status: 'starting' })
     expect(view.observe).toHaveBeenCalledWith(

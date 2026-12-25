@@ -11,7 +11,7 @@ import type { ChatTarget } from './inbox-model'
 import { MessageBrowser } from './messages'
 import { requestScope, STATUS_LABEL, type Session } from './model'
 import { SessionBadge, SessionDetail } from './session'
-import { useTimedRefresh } from './use-timed-refresh'
+import { STATUS_READ, useTimedRefresh } from './use-timed-refresh'
 
 type Transport = 'native' | 'cloud'
 type View = 'messages' | 'groups' | 'connection'
@@ -61,7 +61,7 @@ function WhatsAppWorkspace({ host, configurationId, paneId, tabId, panelSide, on
     iii: host.iii,
     sources: [{ function_id: 'whatsapp::on-events', filters: { 'input.kind': { $in: SESSION_LIST_KINDS } } }],
     handlerId: `iii::whatsapp-ui::sessions::${instance}`,
-    fetch: () => host.iii.call<Session[]>('whatsapp::sessions::list'),
+    fetch: () => host.iii.call<Session[]>('whatsapp::sessions::list', undefined, STATUS_READ),
   })
   // A list request started before deletion may still return the old incarnation.
   const sessions = (list.data ?? []).filter((item) => !removedSessions.has(`${item.session_id}:${item.created_at_ms}`))
