@@ -89,9 +89,29 @@ export function keepLastMethod(method: string): void {
   }
 }
 
-/** Said before it is turned on: later commits are nobody's to look at then. */
-export const AUTO_MERGE_WAITS =
-  'It is merged by itself once nothing is missing. What is pushed until then goes in too.'
+/**
+ * Said before it is turned on, and while it is: GitHub keeps it on after a
+ * push, so commits nobody has looked at go in; GitLab turns it off.
+ */
+export const autoMergeWaits = (provider: string) =>
+  `It is merged by itself once nothing is missing. ${
+    provider === 'gitlab'
+      ? 'A push turns that off again.'
+      : 'What is pushed until then goes in too.'
+  }`
+
+const IN_QUEUE: Record<string, string> = {
+  queued: 'waiting',
+  mergeable: 'ready to merge',
+  unmergeable: 'cannot merge',
+  locked: 'locked',
+}
+
+/** Its place in a merge queue, 1 is next, and how it stands there. */
+export const queueLabel = (position?: number | null, state?: string | null) =>
+  position
+    ? `Queued (#${position}, ${IN_QUEUE[state ?? ''] ?? 'awaiting checks'})`
+    : 'In the merge queue'
 
 const HINTS = {
   merge:

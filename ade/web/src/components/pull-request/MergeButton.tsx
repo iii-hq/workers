@@ -7,11 +7,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
-import {
-  AUTO_MERGE_WAITS,
-  autoMergeLabel,
-  methodLabel,
-} from '@/lib/merge-button'
+import { autoMergeLabel, autoMergeWaits, methodLabel } from '@/lib/merge-button'
 import { useSecondClick } from './use-second-click'
 
 const WORDS = {
@@ -26,6 +22,7 @@ export function MergeButton({
   commit,
   base,
   method,
+  provider,
   why,
   busy,
   sending,
@@ -38,6 +35,8 @@ export function MergeButton({
   commit: string
   base: string
   method: string
+  /** `github`, `gitlab`: they differ in what a push does to auto-merge. */
+  provider: string
   /** Why it can't be done now. */
   why?: string | null
   /** Something is on its way; `sending`: this button's own. */
@@ -80,7 +79,7 @@ export function MergeButton({
         {why ??
           (does === 'merge'
             ? `${full}: commit ${commit.slice(0, 7)} into ${base}`
-            : `${full}. ${AUTO_MERGE_WAITS}`)}
+            : `${full}. ${autoMergeWaits(provider)}`)}
       </TooltipContent>
     </Tooltip>
   )

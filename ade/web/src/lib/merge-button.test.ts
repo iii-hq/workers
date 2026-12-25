@@ -1,9 +1,11 @@
 import { expect, it } from 'vitest'
 import {
   autoMergeLabel,
+  autoMergeWaits,
   chooseMethod,
   type MergeFacts,
   mainButton,
+  queueLabel,
   refusal,
 } from './merge-button'
 
@@ -59,6 +61,11 @@ it('merges the way that was wanted last and is allowed here', () => {
 it('names what auto-merge will do', () => {
   expect(autoMergeLabel('squash')).toBe('Auto-merge (squash and merge)')
   expect(autoMergeLabel()).toBe('Auto-merge')
+  expect(autoMergeWaits('github')).toContain('goes in too')
+  expect(autoMergeWaits('gitlab')).toContain('turns that off')
+  expect(queueLabel(3, 'mergeable')).toBe('Queued (#3, ready to merge)')
+  expect(queueLabel(1, 'awaiting_checks')).toBe('Queued (#1, awaiting checks)')
+  expect(queueLabel()).toBe('In the merge queue')
 })
 
 it('passes on the service’s reason, or says what to look at', () => {

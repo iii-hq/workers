@@ -17,6 +17,7 @@ const show = (more: Partial<ComponentProps<typeof MergeButton>> = {}) =>
           commit="aaaaaaaaaa"
           base="main"
           method="squash"
+          provider="github"
           onConfirm={onConfirm}
           {...more}
         />
