@@ -63,10 +63,10 @@ describe('ModelPickerPanel', () => {
     expect(html).toContain('aria-label="Anthropic"')
     expect(html).toContain('aria-label="OpenAI"')
     expect(html).toContain('aria-label="Add a provider"')
-    // The declared mark paints as a mask; the provider without one gets its initial.
-    expect(html).toContain('data-provider-icon="mark"')
-    expect(html).toContain('--provider-icon-mask:url(&quot;data:image/svg+xml')
-    expect(html).toMatch(/data-provider-icon="initial"[^>]*>O</)
+    // The console's own logos, whatever the workers declared.
+    expect(html).toContain('data-logo="anthropic"')
+    expect(html).toContain('data-logo="openai"')
+    expect(html).not.toContain('data-logo="own"')
     expect(html).toContain('data-provider-group="anthropic"')
     expect(html).toContain('data-provider-group="openai"')
   })
