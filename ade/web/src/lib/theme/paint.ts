@@ -1,3 +1,4 @@
+import { CODE_TONE_NAMES, codeTones } from './code'
 import { CANONICAL_COLOR } from './color'
 import { guardPalette } from './guard'
 import { type Contrast, type Mode, type Palette, ROLES } from './palette'
@@ -8,6 +9,11 @@ export const PAINT_KEY = 'iii-theme-paint'
 
 /** The theme chosen for light and the one for dark, by id. */
 export type ThemeChoice = Record<Mode, string>
+
+/** The palette on the page; `null` is iii's own look. For what draws its own
+ *  colours, such as the code editor: `html[data-theme]` tells of a change. */
+let onThePage: Palette | null = null
+export const paintedPalette = (): Palette | null => onThePage
 
 /** One mode of a theme, ready to be put on the page. */
 interface Paint {
@@ -77,6 +83,13 @@ export function paintTheme(
       root.style.removeProperty(`--${role}`)
     }
   }
+  const tones = paint && codeTones(mode, paint.colors)
+  for (const tone of CODE_TONE_NAMES) {
+    const name = `--color-syntax-${tone}`
+    if (tones) root.style.setProperty(name, tones[tone])
+    else root.style.removeProperty(name)
+  }
+  onThePage = paint?.colors ?? null
   if (paint) root.dataset.themeId = paint.id
   else delete root.dataset.themeId
   return paint?.colors ?? null
