@@ -1,6 +1,6 @@
 ---
 name: iii-backend
-description: Designs and builds lean backends on iii (the engine of functions, workers and observers, 0.28 or later) from the registry's workers instead of libraries. Use it whenever you design, build or review a backend, an API, live updates for a UI, queues, schedules, file storage or a database in a project that uses iii or could, whenever you are about to add a database driver, an ORM, a cloud SDK, an HTTP framework, a queue client or a WebSocket server, when you connect a browser or a mobile app to a backend, and when you decide whether a worker should be written in Rust.
+description: Designs and builds lean backends on iii (the engine of functions, workers and observers, 0.28 or later) from the registry's workers instead of libraries. Use it whenever you design, build or review a backend, an API, live updates for a UI, queues, schedules, file storage or a database in a project that uses iii or could, whenever you are about to add a database driver, an ORM, a cloud SDK, an HTTP framework, a queue client or a WebSocket server, when you connect a browser or a mobile app to a backend, and when you decide how many workers a project has and which language each is written in, Rust included.
 ---
 
 # iii backend: build on workers, not libraries
@@ -30,8 +30,7 @@ functions and imports no infrastructure library.
 - A **worker** is any process that connects to the engine over WebSocket and registers functions: a registry
   binary, your own service in Rust, TypeScript, Python or Go, a browser tab.
 - A function id's prefix is a name, not a process. One worker may register functions under several prefixes: the
-  `queue` worker registers `queue::*` and `iii::durable::publish`. A project's `orders::`, `billing::` and `auth::`
-  functions can all live in one worker.
+  `queue` worker registers `queue::*` and `iii::durable::publish`.
 - The **engine** keeps a live registry of functions and observers and routes each call to a worker that offers the
   function. Workers never talk to each other directly. When a worker goes down, its functions leave the routing
   table and the rest keep serving.
@@ -80,16 +79,18 @@ How to use it:
 2. Read the worker's page: its functions, its configuration, what it observes and what it emits.
 3. Add it with `iii call compose::add worker=<name>`. The call writes the version and the dependencies into
    `worker-compose.yaml`.
-4. When the registry lacks what you need, write an adapter worker (section 7). The library lives only inside it,
-   never in the project's worker.
+4. When the registry lacks what you need, write an adapter worker (section 7). That library lives only inside it,
+   never in a worker of the project.
 
 What may stay in the project's code:
 
 - the iii SDK;
+- the library that does a domain's own work when no registry worker does it (a solver, a geometry kernel), in that
+  domain's worker (section 4);
 - pure logic: validation, calculations, dates and time zones, formatting;
 - token verification inside the authentication function (JWT/JWKS), when the identity provider has no worker.
 
-Quick test: if a dependency opens a socket, a pool, a file or a process, it is infrastructure and belongs in a
+Quick test for any other dependency: if it opens a socket, a pool, a file or a process, it is infrastructure and belongs in a
 worker.
 
 What you get:
@@ -102,16 +103,16 @@ What you get:
 ## 3. Project layout
 
 ```
-worker-compose.yaml        # registry workers (with versions) and the project's worker
+worker-compose.yaml        # registry workers (with versions) and the project's workers
 worker-compose.lock        # committed (iii compose build writes it)
 worker-compose.dev.yaml    # optional: the dev namespace and dev-only workers
-migrations/0001_init.sql   # plain SQL
-workers/
-  shop/                    # the project's worker: all of its code, one module per business context
+workers/                   # one worker per domain (section 4)
+  orders/
     Cargo.lock             # committed
-    src/orders.rs
-    src/billing.rs
-    src/auth.rs            # the authentication function and the rbac-proxy hooks
+    migrations/0001_init.sql   # plain SQL, this domain's tables
+    src/main.rs
+  billing/
+  auth/                    # the authentication function and the rbac-proxy hooks
 web/                       # the front end (iii-browser-sdk)
 ```
 
@@ -127,10 +128,15 @@ containers:
   cron:       { worker: package://cron,       version: "0.22.4" }
   secrets:    { worker: package://secrets,    version: "0.2.5" }
   rbac-proxy: { worker: package://rbac-proxy, version: "1.1.11" }
-  shop:
-    worker: path://./workers/shop
-    start_after: [database, state, secrets]
-    scripts: { build: cargo build --release, run: ./target/release/shop }
+  orders:                  # auth has the same shape
+    worker: path://./workers/orders
+    start_after: [database, state]
+    scripts: { build: cargo build --release, run: ./target/release/orders }
+    restart: on-failure
+  billing:
+    worker: path://./workers/billing
+    start_after: [database, secrets]
+    scripts: { build: cargo build --release, run: ./target/release/billing }
     config_override:
       stripe_key: secret://STRIPE_KEY   # every key the worker reads, named here
     environment:
@@ -143,37 +149,39 @@ containers:
   `--config <file>` on first boot.
 - **Keys.** Every credential (an API key, a signing key, a webhook secret, a password) lives in the `secrets` worker's
   vault and is named by a `secret://NAME` reference, never written as a value in configuration or code. A registry
-  worker's credential field takes the reference as it is. The project's worker gets its references from its own
+  worker's credential field takes the reference as it is. A project worker gets its references from its own
   configuration (the container's `config_override`, as `stripe_key: secret://STRIPE_KEY` above), resolves them with
   `secrets::resolve` when it starts, and stops with a message naming any key that is missing. Set a value once on
   your machine with `secrets::set` (`consumers` the workers that read it); never pass it on a command line you
   keep (`secrets::import` reads it from `.env` or the environment).
-- **Migrations.** The `database` worker has no migration tool, and that does not call for a library. Keep
-  `migrations/NNNN_description.sql` files and apply the pending ones with `database::transaction`, recording each in
-  a `schema_migrations` table. Run this when the project's worker starts, before it registers its functions. It is about 30
-  lines.
+- **Migrations.** The `database` worker has no migration tool, and that does not call for a library. Each worker
+  keeps the `migrations/NNNN_description.sql` files of its own tables and applies the pending ones with
+  `database::transaction`, recording each with the worker's name in a `schema_migrations` table, when it starts and
+  before it registers its functions. It is about 30 lines.
 - **Invariants in the database itself.** The `database` worker's connections are named for their data (`primary`).
   Keep invariants (a table that only takes inserts, a balance that never goes negative) in constraints and
   triggers that the migrations create, not in a database role: the triggers hold whatever role a connection logs
   in with.
 
-## 4. The project's worker
+## 4. The project's workers
 
-All of the project's own code is one worker. Split by reuse, not by business context.
+One worker per domain, each in the language whose ecosystem has a ready library for that domain's work.
 
-- **One module per business context.** Orders, billing and authentication are modules in the code and prefixes in
-  the function ids (`orders::create`, `billing::invoice`, `auth::session`), not processes. A module writes only its
-  own tables, and the other modules call its code. One process means one build, one deploy, one migrations folder,
-  and one database transaction when an operation touches two contexts.
-- **A worker of its own is only for what other projects can reuse:** a capability the registry lacks, such as an
-  adapter for an external API, a protocol or a file format, with no business rule of the project in it (section
-  7). A worker per table, per entity or per business context of the project is the wrong split, however many
-  contexts there are.
-- **Callers address function ids, not workers.** Moving a module to its own process later, when a measurement shows
-  its load hurting the rest (section 8), changes no caller and no `rbac-proxy` allowlist. Do not split ahead of that
-  measurement.
+- **A domain is a part of the product with its own data and its own work:** orders, billing, authentication,
+  search, reports. Its function ids share a prefix (`orders::create`, `billing::invoice`, `auth::session`), it
+  writes only its own tables, and the other domains reach it by calling its functions. Such a call is outside the
+  caller's transaction: a step that must not be lost goes through `queue` (section 5). A table or an entity is
+  not a domain.
+- **Each worker registers its own domain's functions and no other's,** so a worker that stops takes only its own
+  domain with it.
+- **The language follows the library.** When a ready library does the domain's work, the worker is written in
+  that library's language: a library that exists only in Python makes that domain a Python worker. Do not rewrite
+  the library by hand to keep one language, and do not run one language's program from inside another language's
+  worker. When no library decides, see section 8.
+- **Callers address function ids, not workers.** Calls between domains go through the engine, so a domain changes
+  language or machine without changing a caller or an `rbac-proxy` allowlist.
 
-The project's worker:
+Each of the project's workers:
 
 - exposes reads (`orders::get`, and a paginated `orders::list` with a cursor and a limit) and commands
   (`orders::create`, `orders::cancel`);
@@ -188,7 +196,7 @@ An example in TypeScript. The only import is the SDK:
 ```ts
 import { registerWorker } from "iii-sdk";
 
-const worker = registerWorker(process.env.III_URL ?? "ws://127.0.0.1:49134", { workerName: "shop" });
+const worker = registerWorker(process.env.III_URL ?? "ws://127.0.0.1:49134", { workerName: "orders" });
 
 // The change event carries an id and a revision, never the whole record.
 worker.registerFunction(
@@ -395,10 +403,10 @@ contract (the domain functions) for every client, and pick a path:
    the SDK's reconnection and streams, at the cost of a cross-platform build.
 3. **A WebView with `iii-browser-sdk`**, only for screens that are already web.
 
-## 7. Writing a new worker
+## 7. Writing an adapter worker
 
 Write one when the registry lacks a capability that other projects could use too: an external API, a protocol, a
-file format. It is the adapter pattern, and the only reason for a worker besides the project's own (section 4):
+file format:
 
 - One function per operation and one observable function per kind of event (a webhook, a change feed). The external
   library lives only inside it.
@@ -409,17 +417,17 @@ file format. It is the adapter pattern, and the only reason for a worker besides
 - With many observers filtering on the same field (tenant, user), use `onObservationMatch` with keys, or top-level
   `$eq` filters, which the engine indexes.
 - Keep it generic: no business rule of the project, and configuration instead of values written in the code. If it
-  only fits this project, it is a module of the project's worker instead.
-- Write it in Rust and publish it to the registry (see "Worker manifest" in the docs). Other projects then reuse it
+  only fits this project, it belongs in the project's worker for that domain instead.
+- Write it in the language of the library it wraps, or in Rust when it wraps none, and publish it to the registry (see "Worker manifest" in the docs). Other projects then reuse it
   with no code.
 
 ## 8. Rust in the backend
 
 The registry's infrastructure workers are already Rust binaries. In a backend built this way, the heavy work (pools,
-I/O, TLS, queues) already runs in native code. What is left to the project is one thin worker with its business
-rules.
+I/O, TLS, queues) already runs in native code.
 
-When to write a project worker in Rust:
+A ready library for the domain's work decides a worker's language first (section 4). When none does, write a
+project worker in Rust for:
 
 - long-lived processes with many observers or many concurrent calls;
 - CPU work: batch calculations, reports, images, parsing;
@@ -439,7 +447,7 @@ week. Because the contract is the function id plus its JSON Schema, you can star
 in Rust later without touching its callers. Measure before you port: latency per function, resident memory and
 `iii.observer.dropped.total`.
 
-Recommendation: in production, the project's worker and reusable workers in Rust by default; TypeScript in the front
+Recommendation: where no library decides, the project's workers and reusable workers in Rust in production; TypeScript in the front
 end (`iii-browser-sdk`) and in prototypes.
 
 A Rust worker's skeleton (crate `iii-sdk`, plus `serde`, `schemars` and `serde_json`):
@@ -507,9 +515,11 @@ Memory care, in any language:
 
 ## 10. Anti-patterns
 
-- A driver, an ORM or a cloud SDK imported into the project's worker.
-- The project's code split into several workers: one per table, per entity or per business context. It is one
-  worker; only what other projects can reuse gets a worker of its own.
+- A driver, an ORM or a cloud SDK imported into a worker of the project.
+- Two domains in one worker, a worker that registers another domain's functions, or a worker per table or per
+  entity.
+- A library rewritten by hand, or one language's program run from inside another language's worker, to avoid a
+  second language.
 - A business rule of the project inside a reusable worker.
 - Your own WebSocket or SSE server for live updates.
 - `iii-stream`, `pubsub` or `stream::*` in a new project.
@@ -525,15 +535,14 @@ Memory care, in any language:
 
 ## 11. Checklist for a new backend
 
-- [ ] List the business contexts. Each becomes a module and a function prefix in the project's one worker, owning its
-      tables; none becomes a worker of its own.
+- [ ] List the domains. Each becomes a worker and a function prefix, owning its tables.
 - [ ] For each infrastructure need, find the registry worker and add it with `compose::add`. When none exists, write
       a generic worker that other projects can reuse (section 7).
-- [ ] Define each context's functions: reads, commands and the `x::on-changed` event, with closed schemas.
+- [ ] Define each domain's functions: reads, commands and the `x::on-changed` event, with closed schemas.
 - [ ] Write the migrations in plain SQL, and the step that applies them.
 - [ ] Name every key as `secret://NAME` in the config of the worker that reads it, set it with `secrets::set`, and
       check them when the worker starts.
 - [ ] Set up `rbac-proxy`: authentication, middleware, the observer hook and a minimal allowlist.
 - [ ] In the clients: observe, read, apply by revision and read again on reconnect.
-- [ ] Choose each worker's language (section 8).
+- [ ] Choose each worker's language (sections 4 and 8).
 - [ ] Pin the versions, commit the lock and try every function with `iii call`.

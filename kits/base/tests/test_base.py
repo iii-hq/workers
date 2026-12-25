@@ -200,6 +200,16 @@ class ProfileTests(unittest.TestCase):
                        "report the deliverables as not verified, never as done"):
             self.assertIn(needed, verification)
 
+    def test_a_product_is_one_worker_per_domain_in_the_librarys_language(self):
+        # The split and the languages are decided whether or not a skill is read, so the profile says the rule itself.
+        workers = section(self.body, "Workers you write", "#")
+        for needed in ("one worker per domain of the product (not per function, table or technical layer)",
+                       "never one worker for all of it", "Do not split existing code unasked",
+                       "put this rule in the `task` of a child that builds for you",
+                       "the language whose ecosystem has a ready library for that domain's work",
+                       "registers its own domain's functions and no other's"):
+            self.assertIn(needed, workers)
+
     def test_skills_come_from_the_engine_not_a_fixed_index(self):
         skills = section(self.body, "Skills")
         for needed in ("`directory::skills::list {}`", "`directory::skills::get { id: \"<skill id>\" }`",
@@ -241,6 +251,20 @@ class SkillTests(unittest.TestCase):
         for word in ("backend", "registry's workers", "instead of libraries", "database driver", "ORM",
                      "WebSocket server", "live updates", "browser", "mobile app", "Rust"):
             self.assertIn(word, description)
+
+    def test_backend_splits_by_domain_and_takes_the_librarys_language(self):
+        text = (SKILLS / "iii-backend" / "SKILL.md").read_text()
+        rule = section(text, "4. The project's workers")
+        for needed in ("One worker per domain, each in the language whose ecosystem has a ready library",
+                       "Each worker registers its own domain's functions and no other's",
+                       "Such a call is outside the caller's transaction",
+                       "a library that exists only in Python makes that domain a Python worker",
+                       "When no library decides, see section 8"):
+            self.assertIn(needed, rule)
+        # What it said before 0.1.3: all of the project's code in one worker, in Rust by default.
+        for gone in ("Split by reuse", "business context", "Rust by default", "the project's one worker"):
+            self.assertNotIn(gone, text)
+        self.assertIn("the project's code as one worker per domain", (KIT / "README.md").read_text())
 
     def test_backend_keeps_the_keys_in_the_secrets_vault(self):
         text = (SKILLS / "iii-backend" / "SKILL.md").read_text()
