@@ -17,8 +17,8 @@ export interface PermissionNote {
   description: string
   /** Nothing is asked here. */
   asksNothing: boolean
-  /** Where a click leads: a row of the General settings, or the workers page. */
-  opens: { settings: string[] } | { workers: true }
+  /** Where a click leads: to what decides here. */
+  opens: { settings: string[] } | { project: string } | { workers: true }
 }
 
 const DECIDES = 'Claude Code decides itself what it asks.'
@@ -39,8 +39,9 @@ const CLAUDE_MODES: Record<string, { label: string; description: string }> = {
     description: DECIDES,
   },
   plan: {
-    label: 'Plans only',
-    description: 'Claude Code makes a plan and changes nothing.',
+    label: 'Plans first',
+    description:
+      'Claude Code starts with a plan. Once you accept it, it goes on and may change files.',
   },
   dontAsk: {
     label: 'Allowed only',
@@ -52,6 +53,16 @@ const CLAUDE_MODES: Record<string, { label: string; description: string }> = {
 const SKIPS = 'bypassPermissions'
 
 const NOT_III = "Manual, Auto and Full don't apply here."
+
+/** The project's id when its own setting decides about the prompts, not the
+ *  general one. */
+export function projectDecides(
+  project: { id: string; skip_permissions?: unknown } | null | undefined,
+): string | null {
+  if (!project) return null
+  const { mode } = parseProjectSkipPermissions(project.skip_permissions)
+  return mode === 'inherit' ? null : project.id
+}
 
 /**
  * Whether the settings make a conversation's next turn skip Claude Code's
@@ -74,12 +85,16 @@ export function settingSkips(
  * for a chat it does not know yet; `skips` is {@link settingSkips}. Either one
  * is enough to say that prompts are skipped: a change of the setting reaches a
  * running chat at its next message, and nobody should count on being asked.
+ * `decidedBy`: the project whose own setting counts instead of the general one.
  */
 export function claudeCodePermissions(
   mode: string | null,
   skips: boolean | null,
+  decidedBy: string | null = null,
 ): PermissionNote {
-  const opens = { settings: [GENERAL_ANCHOR.skipPermissions] }
+  const opens = decidedBy
+    ? { project: decidedBy }
+    : { settings: [GENERAL_ANCHOR.skipPermissions] }
   if (mode === SKIPS || skips === true)
     return {
       label: 'Skips prompts',

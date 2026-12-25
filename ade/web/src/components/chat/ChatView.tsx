@@ -122,6 +122,7 @@ import {
   SideChatRepliesContext,
   selectionQuote,
   sideChatMessages,
+  sideChatOf,
   sideChatQuote,
   sideChatQuotes,
   sideChatRows,
@@ -132,6 +133,7 @@ import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
 import {
   claudeCodePermissions,
   NO_APPROVAL_WORKER,
+  projectDecides,
   settingSkips,
 } from '@/lib/chat-permissions'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
@@ -2248,22 +2250,35 @@ export function ChatView({
   const onClaudeCode = realBackend && runsOn === CLAUDE_CODE_HARNESS_ID
   const claudeMode = useClaudePermissionMode(
     onClaudeCode && conversation.draft !== true ? conversation.id : null,
-    streamingIndicator,
+    `${streamingIndicator}:${conversation.messages.length}`,
+    backend.onAskChanged,
   )
+  // A side chat runs by its conversation's project of today, not by the one it
+  // was copied with.
+  const sideOf = sideChatOf(conversation)
+  const main = sideOf
+    ? (listedConversations?.find(({ id }) => id === sideOf) ?? sideChatParent)
+    : null
+  const ruledBy = (main ?? conversation).projectId
+  const rulingProject =
+    chatProjects.projects.find((project) => project.id === ruledBy) ?? null
   const permissionNote = useMemo(() => {
     if (onClaudeCode) {
-      const inProject =
-        conversation.projectId && conversation.projectId !== NO_PROJECT
+      const inProject = ruledBy && ruledBy !== NO_PROJECT
       // A sub-agent never skips by a setting; its worker's word counts alone.
       const skips = conversation.parentId
         ? null
         : settingSkips(
-            inProject && !chatProject && !chatProjects.loaded
+            inProject && !rulingProject && !chatProjects.loaded
               ? undefined
-              : chatProject,
+              : rulingProject,
             chatSettings.claudeCode?.skipPermissions ?? null,
           )
-      return claudeCodePermissions(claudeMode, skips)
+      return claudeCodePermissions(
+        claudeMode,
+        skips,
+        conversation.parentId ? null : projectDecides(rulingProject),
+      )
     }
     return realBackend &&
       runsOn === DEFAULT_HARNESS_ID &&
@@ -2273,10 +2288,10 @@ export function ChatView({
   }, [
     onClaudeCode,
     claudeMode,
-    chatProject,
+    rulingProject,
     chatProjects.loaded,
     chatSettings.claudeCode,
-    conversation.projectId,
+    ruledBy,
     conversation.parentId,
     realBackend,
     runsOn,
