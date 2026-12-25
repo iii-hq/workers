@@ -36,6 +36,7 @@ import {
   redactEngineUrl,
   type SavedEngine,
 } from '@/lib/engines'
+import { LATE_DELIVERY_MS } from '@/lib/late-delivery'
 
 export type { IIIConnectionState }
 
@@ -189,9 +190,6 @@ interface Deps {
  */
 const RECONNECTION = { maxDelayMs: 5_000 } as const
 
-/** How long what was on its way to an observer when it ended may still arrive. */
-export const LATE_DELIVERY_MS = 5_000
-
 let _clientPromise: Promise<IiiClient> | null = null
 let _deps: Deps = defaultDeps()
 /** The engine URL the ADE worker reported on `/runtime`, if it did. */
@@ -314,13 +312,13 @@ export function wrapSdk(
   const observerDisposers = new Set<() => void>()
   // Observers whose target is handed one field of the envelope (no
   // `capture` asked, or a legacy `deliver`), by observer id.
-  const projections = new Map<string, 'input' | 'output'>()
+  const projections = new Map<string, { field: 'input' | 'output' }>()
 
   function project(data: unknown): unknown {
     if (typeof data !== 'object' || data === null) return data
     const observerId = (data as { observer_id?: unknown }).observer_id
     if (typeof observerId !== 'string') return data
-    const field = projections.get(observerId)
+    const field = projections.get(observerId)?.field
     if (!field) return data
     // As the raw delivery did: a call without the field gives null.
     return (data as Record<string, unknown>)[field] ?? null
@@ -483,7 +481,8 @@ export function wrapSdk(
       target,
       options,
     )
-    if (field) projections.set(handle.id, field)
+    const projection = field && { field }
+    if (projection) projections.set(handle.id, projection)
     if (onState) handle.onStateChange((state) => onState(state))
     let active = true
     const disposeObserver = () => {
@@ -491,7 +490,11 @@ export function wrapSdk(
       active = false
       observerDisposers.delete(disposeObserver)
       // A handler that stays for what is still on its way gets it as before.
-      setTimeout(() => projections.delete(handle.id), LATE_DELIVERY_MS)
+      // Another observer may have taken over the id meanwhile.
+      setTimeout(() => {
+        if (projections.get(handle.id) === projection)
+          projections.delete(handle.id)
+      }, LATE_DELIVERY_MS)
       handle.dispose().catch(() => {
         // SDK already disposed; the engine drops the observer with the tab.
       })

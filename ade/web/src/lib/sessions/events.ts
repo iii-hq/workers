@@ -14,7 +14,8 @@
  * and hidden from the Traces view (same convention as turn-events-live).
  */
 
-import { type IiiClient, LATE_DELIVERY_MS } from '@/lib/iii-client'
+import type { IiiClient } from '@/lib/iii-client'
+import { LATE_DELIVERY_MS } from '@/lib/late-delivery'
 import { type StoredMessage, streamedReplies } from './streamed'
 import type {
   MessageAddedEvent,

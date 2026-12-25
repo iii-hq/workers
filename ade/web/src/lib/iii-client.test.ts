@@ -395,6 +395,28 @@ describe('namespaced browser connection', () => {
     expect(seen).toEqual([{ session_id: 's1' }])
   })
 
+  it('keeps unwrapping for an observer that took over the id of an ended one', async () => {
+    vi.useFakeTimers()
+    try {
+      const { sdk, functions } = fakeSdk()
+      const observe = sdk.observe.bind(sdk)
+      sdk.observe = ((source, target, options) =>
+        Object.assign(observe(source, target), {
+          id: options?.id,
+        })) as typeof sdk.observe
+      const client = wrapSdk(sdk, BROWSER_ID)
+      const seen: unknown[] = []
+      client.on(FN, (p) => void seen.push(p))
+      client.observe('session::on-created', SDK_ID, { id: 'mine' })()
+      client.observe('session::on-created', SDK_ID, { id: 'mine' })
+      vi.advanceTimersByTime(60_000)
+      await functions.get(SDK_ID)?.(envelope('mine', { output: 'event' }))
+      expect(seen).toEqual(['event'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('hands a legacy deliver-input observer the observed input', async () => {
     const { sdk, functions } = fakeSdk()
     const client = wrapSdk(sdk, BROWSER_ID)

@@ -4,7 +4,7 @@
  *
  * Every piece names the revision it applies to. Holding another one means that
  * something was missed (an event got lost, or the chat was opened in the
- * middle of the reply): the message is then read once, and the pieces that
+ * middle of the reply): the message is then read, and the pieces that
  * came meanwhile go on top. A text with a gap is never handed on, and every
  * message handed on is a new object, as if it had arrived whole.
  */
@@ -27,7 +27,7 @@ export interface StoredMessage {
 
 /** The first wait after a read that failed; each further one is twice as long, up to the longest. */
 export const READ_AGAIN_MS = 1_000
-const LONGEST_WAIT_MS = 30_000
+const LONGEST_WAIT_MS = 5_000
 /** How long the event that ends a reply may come after a read that saw the end. */
 export const END_EVENT_MS = 1_000
 
@@ -119,7 +119,8 @@ export function streamedReplies(options: {
         message: stored.message,
         revision: stored.revision,
         origin: held.get(event.entry_id)?.origin,
-        timestamp: event.timestamp,
+        // Of the newest piece: after several tries the first one is old.
+        timestamp: pieces.at(-1)?.timestamp ?? event.timestamp,
       })
     }
     for (const piece of pieces) take(piece)

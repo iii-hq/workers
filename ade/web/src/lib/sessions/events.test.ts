@@ -313,7 +313,7 @@ describe('a reply that streams', () => {
     }
   })
 
-  it('retires every older observer, whichever is confirmed first', () => {
+  it('retires every older observer when the newest is confirmed first', () => {
     const { client, of } = engine()
     subscribeSessionTranscript(client, CHAT, {
       onMessageAdded: vi.fn(),
