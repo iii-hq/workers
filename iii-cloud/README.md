@@ -499,6 +499,13 @@ tells the agent to say that the fix is going live. The chat's strip shows how it
 
 It is the same for "Publish commits" and "Prepare the deploy" when their button is "Deploy".
 
+**Where its work stands** is told to the agent of that chat too, when the person writes there: it went live, or failed, after
+the agent's last words, and nobody else says so to it. One line for each work of the chat, with the state that the strip
+shows: ready, on its way (in which deployment), waiting for an OK, live in which deployment, failed and where, or live
+already by another way. It is said once for each change (`stands` in the state keeps what the agent knows; the answer to its
+own sending counts), and only when they write. Of the works that are over in that chat, only the ones that are live are said.
+An agent in another program has no such step: `iii-cloud::status` has the deployments, and its brief does not say it.
+
 Whatever this worker tells an agent of the person's words says in which language to answer them: the one the harness
 named for the conversation and, when their words were too few for it to name one, the one of what they typed, which it quotes
 on one short line.

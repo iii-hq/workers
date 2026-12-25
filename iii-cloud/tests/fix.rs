@@ -10138,3 +10138,86 @@ async fn only_the_persons_own_conversations_publish_their_commits() {
     }
     assert!(w.nothing_began());
 }
+
+// --- where its work stands, for the agent of the chat (D-253) -------------------------------------------------------
+
+impl World {
+    /// They write something else in the chat of the fixes: what its agent is told.
+    async fn talks_of_it(&self, turn: &str) -> String {
+        self.types("What did you change?");
+        let told = self.step(turn, 0).await;
+        told.as_str().unwrap_or_default().to_owned()
+    }
+}
+
+/// One press takes two, and once another fix is at work there, its agent still knows which of the earlier ones are
+/// live: "none of them was deployed" was said of three.
+#[tokio::test]
+async fn the_agent_of_many_fixes_in_one_chat_knows_which_of_them_are_live() {
+    let (w, _, second) = one_ready_and_the_next_at_work().await;
+    w.finishes("two", "Fix the second").await;
+    let one = "“Fix #42 · production” of Shop";
+    let along = format!("“Fix #41 · production” of Shop goes live with {one}");
+    let told = w.talks_of_it("a").await;
+    has(&told, &[&along, "which is ready, and not live"]);
+    // The answer to its sending said so of its own.
+    assert!(!told.contains("Shop is ready"), "{told}");
+    assert_eq!(w.talks_of_it("b").await, "");
+
+    // Nothing is pressed while the agent answers them.
+    w.stops();
+    w.is(AgentPhase::Done).await;
+    let up = w.puts_up(&second).await.unwrap();
+    assert_eq!(up.outcome, Outcome::Ready);
+    let live = format!("is live, in deployment #{}.", up.number);
+    let told = w.talks_of_it("c").await;
+    has(
+        &told,
+        &[&format!("{one} {live}"), &along, &format!("which {live}")],
+    );
+    assert_eq!(w.talks_of_it("d").await, "");
+
+    // The next one begins there, and the one before it is out of the line, with its agent told of nothing.
+    w.h.ctx.store.update(|s| s.stands.clear());
+    {
+        let mut a = w.agent.lock().unwrap();
+        (a.said, a.unread, a.status) = (None, false, "completed".into());
+    }
+    w.is(AgentPhase::Done).await;
+    w.ask(errors(&w, "web")).await;
+    assert_ne!(w.handoff().id, second);
+    let told = w.talks_of_it("e").await;
+    has(&told, &[&format!("{one} {live}")]);
+    assert_eq!(w.talks_of_it("f").await, "");
+}
+
+/// The person's commits went live by another way while their work waited for its press.
+#[tokio::test]
+async fn the_agent_of_their_commits_knows_that_they_are_live_by_another_way() {
+    let w = world(&[]).await;
+    hub(&w).await;
+    w.made(&["Explain the swaps"]);
+    w.talks(Some("cloud"), Some("m1"), None).await;
+    w.asks("Publish my commits of Shop").await;
+    w.sends(1).await;
+    w.sends_as("Explain the swaps").await;
+    w.ends(Value::Null);
+    let ready = w.until("ready", |f| f.state == FixState::Ready).await;
+    assert_eq!(w.talks_of_it("a").await, "", "its sending said so");
+
+    let (folder, commit) = (&w.repo.checkout, ready.commit.unwrap());
+    git(folder, &["fetch", "-q", "origin"]);
+    let main = git(folder, &["rev-parse", "origin/main"]);
+    let tree = format!("{commit}^{{tree}}");
+    let squash = ["commit-tree", &tree, "-p", &main, "-m", "All (#8)"];
+    w.shown_with(&git(folder, &squash)).await;
+    let told = w.talks_of_it("b").await;
+    has(
+        &told,
+        &[
+            "“Publish commits · production” of Shop has nothing left to put live",
+            "live already by another way, with deployment #40",
+        ],
+    );
+    assert_eq!(w.talks_of_it("c").await, "");
+}

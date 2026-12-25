@@ -3,6 +3,7 @@
 
 mod support;
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use iii_cloud::power::Caller;
@@ -13,6 +14,8 @@ use support::live::*;
 
 const PUT_LIVE: &str = "control-plane::attention::put_live";
 const TYPED: &str = "e_idem_u1";
+/// Each turn has its own id.
+static TURNS: AtomicU32 = AtomicU32::new(0);
 
 /// The fix of #43 of courier, which its check found ready, with its chat and its commit.
 struct Ready {
@@ -69,6 +72,11 @@ impl Ready {
 
     /// A turn begins with these in the chat, as the harness hears of it. What the agent is told.
     async fn turn(&self, entries: Vec<Value>, by_person: Value) -> String {
+        let turn = format!("theirs-{}", TURNS.fetch_add(1, Ordering::Relaxed));
+        self.turn_of(&turn, entries, by_person).await
+    }
+
+    async fn turn_of(&self, turn: &str, entries: Vec<Value>, by_person: Value) -> String {
         // The poll saw the turn first.
         let was = self.s.handoff(&self.id).agent.state;
         if was == AgentPhase::Done {
@@ -77,7 +85,7 @@ impl Ready {
         self.s.h.fake.on("session::messages-tail", move |_| {
             Ok(json!({ "messages": entries }))
         });
-        let mut step = json!({ "point": "pre_generate", "session_id": self.chat, "turn_id": "theirs", "step": 0,
+        let mut step = json!({ "point": "pre_generate", "session_id": self.chat, "turn_id": turn, "step": 0,
             "depth": 0 });
         if !by_person.is_null() {
             step["by_person"] = by_person;
@@ -422,4 +430,153 @@ async fn a_press_that_was_refused_is_not_said_to_be_on_its_way() {
             "press the button on the iii cloud page",
         ],
     );
+}
+
+/// The deployment that took the commit, as this machine reads it; with `stage`, where it stopped.
+fn deployment(r: &Ready, status: &str, outcome: &str, stage: Option<&str>) -> Deploy {
+    let error = stage.map(|stage| json!({ "stage": stage, "code": "BUILD_FAILED", "hint": "" }));
+    serde_json::from_value(json!({
+        "id": "up", "number": 45, "environment_id": COURIER, "type": "push", "status": status,
+        "commit": { "sha": r.commit }, "stages": [], "outcome": outcome, "error": error,
+        "log_tail": [], "approved_by_worker": true, "checked_ready": true,
+        "created_at": "2026-12-25T09:32:00Z", "console_url": "",
+    }))
+    .unwrap()
+}
+
+impl Ready {
+    /// They pressed it, and its commit is on the branch of production.
+    fn goes_up(&self) {
+        is(&self.s, &self.id, |h| {
+            h.went_up = Some(WentUp {
+                commit: self.commit.clone(),
+                at_ms: 1,
+                more: false,
+                on: None,
+            });
+        });
+    }
+
+    fn is_in(&self, up: Deploy) {
+        self.s.h.ctx.store.update(|s| s.put_deploy(up.clone()));
+    }
+}
+
+/// D-253: "Fix #9 is live · In #10" was on the screen, and the agent of that very chat answered "none of them was
+/// deployed": the press comes after its last words, and nobody told it.
+#[tokio::test]
+async fn its_agent_hears_where_the_work_stands_when_they_write_and_once_for_each_change() {
+    let asks = "Pode parar os dois?";
+    for (kind, name) in [
+        (HandoffKind::DeployFix, "“Fix #43 · production” of courier"),
+        (HandoffKind::Ready, "commits · production” of courier"),
+    ] {
+        let r = ready().await;
+        if kind == HandoffKind::Ready {
+            is(&r.s, &r.id, |h| {
+                (h.kind, h.agent.kind) = (kind, Some(kind));
+                h.deployment_id = None;
+                h.fix.as_mut().unwrap().deployment_number = None;
+            });
+        }
+        let told = r.hears(asks).await;
+        Ready::has(&told, &[name, "is ready, and not live"]);
+        assert_eq!(r.hears(asks).await, "", "nothing changed");
+
+        r.goes_up();
+        let told = r.hears(asks).await;
+        Ready::has(&told, &[name, "is on its way live", "no deployment of it"]);
+        for (status, outcome, stage, says) in [
+            (
+                "in_progress",
+                "running",
+                None,
+                "is on its way live, in deployment #45.",
+            ),
+            (
+                "needs_action",
+                "running",
+                None,
+                "in deployment #45, which waits for the person's OK in iii cloud",
+            ),
+            (
+                "needs_action",
+                "running",
+                Some("validation"),
+                "is not live: deployment #45, which had it, failed at Plan",
+            ),
+            (
+                "failed",
+                "failed",
+                Some("build"),
+                "is not live: deployment #45, which had it, failed at Build, and what was live before keeps serving.",
+            ),
+            (
+                "canceled",
+                "canceled",
+                None,
+                "is not live: deployment #45, which had it, was canceled.",
+            ),
+            (
+                "replaced",
+                "replaced",
+                None,
+                "was in deployment #45, which a newer one took the place of",
+            ),
+            ("ready", "ready", None, "is live, in deployment #45."),
+        ] {
+            r.is_in(deployment(&r, status, outcome, stage));
+            let told = r.hears(asks).await;
+            Ready::has(
+                &told,
+                &[
+                    name,
+                    says,
+                    "It is newer than what was said of it here",
+                    "It asks for nothing",
+                ],
+            );
+            assert!(!told.contains("is ready, and not live"), "{told}");
+            assert_eq!(r.hears(asks).await, "", "{status}: nothing changed");
+        }
+        assert_eq!(r.pressed(), Vec::<Value>::new());
+    }
+}
+
+/// The hook of a step may be asked twice, and then only the second answer is in the conversation. What this worker
+/// writes there by itself is no word of theirs.
+#[tokio::test]
+async fn where_it_stands_is_said_again_in_the_same_step_and_only_when_they_write() {
+    let r = ready().await;
+    let first = r.s.sent().remove(0);
+    let key = first["idempotency_key"].as_str().unwrap();
+    let by_itself = first["message"].as_str().unwrap();
+    let by_itself = entry(&format!("e_idem_{key}"), "user", by_itself);
+    assert_eq!(r.turn(vec![by_itself], json!(false)).await, "");
+    let asks = || vec![entry(TYPED, "user", "What did you change?")];
+    let told = r.turn_of("one", asks(), json!(true)).await;
+    Ready::has(&told, &["is ready, and not live"]);
+    assert_eq!(r.turn_of("one", asks(), json!(true)).await, told);
+    assert_eq!(r.turn_of("two", asks(), json!(true)).await, "");
+}
+
+/// Asked for again after the press, it said "live already" of a deployment that had failed.
+#[tokio::test]
+async fn the_order_given_again_hears_what_became_of_the_press() {
+    let r = ready().await;
+    r.goes_up();
+    for (outcome, stage, says) in [
+        (
+            "failed",
+            Some("build"),
+            "is not live: deployment #45, which had it, failed at Build",
+        ),
+        ("ready", None, "is live, in deployment #45."),
+    ] {
+        r.is_in(deployment(&r, outcome, outcome, stage));
+        let told = r.hears("Deploy the fix").await;
+        Ready::has(&told, &["nothing new goes live", says, "end your turn"]);
+        assert_eq!(r.pressed(), Vec::<Value>::new());
+        assert_eq!(r.hears("And now?").await, "", "it knows");
+    }
 }

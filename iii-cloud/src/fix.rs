@@ -1929,10 +1929,29 @@ pub(crate) async fn lacks(ctx: &Ctx, h: &Handoff, ran: bool) -> Option<Lacks> {
 /// Every fix in hand, for `project::status`. One asked for on a check is told from when it was ready: until
 /// then nobody but the page waits for it.
 pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
+    list_with(ctx, None).await
+}
+
+/// A work whose turn has just begun with words that nobody read yet, as it was before them.
+pub(crate) fn before_the_turn(h: &Handoff) -> Handoff {
+    let mut h = h.clone();
+    if h.agent.state == AgentPhase::Working {
+        h.agent.state = AgentPhase::Done;
+    }
+    h
+}
+
+/// The same, with the works of the chat `resting` as they were before the turn that begins there.
+pub(crate) async fn list_with(ctx: &Ctx, resting: Option<&str>) -> Vec<FixStatus> {
     let mut out = vec![];
-    let (kept, handoffs) = ctx
+    let (kept, mut handoffs) = ctx
         .store
         .read(|s| (s.ready_fixes.clone(), s.handoffs.clone()));
+    for h in &mut handoffs {
+        if resting.is_some() && h.agent.session_id.as_deref() == resting {
+            *h = before_the_turn(h);
+        }
+    }
     let kept_ready = kept.len();
     for (at, h) in kept.into_iter().chain(handoffs).enumerate() {
         let Some(session) = h.agent.session_id.clone() else {
@@ -2134,7 +2153,7 @@ pub(crate) fn check_of<'a>(
 }
 
 /// The newest deployment that took a check that passed: made from it, or elsewhere of its commit.
-fn deployment_of<'a>(s: &'a crate::store::State, c: &Check) -> Option<&'a Deploy> {
+pub(crate) fn deployment_of<'a>(s: &'a crate::store::State, c: &Check) -> Option<&'a Deploy> {
     let took = |d: &&Deploy| {
         let its = match &d.check_id {
             Some(id) => *id == c.id,

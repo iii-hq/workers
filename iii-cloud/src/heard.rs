@@ -4,7 +4,8 @@
 //! button of that very fix, and this worker makes it: its agent has no such power, and nothing it reads
 //! or writes can ask for it (`its_own_fix`). The harness asks before each step of a turn
 //! (`harness::hook::on-pre-generate`), so this worker reads the words before the agent does, and tells
-//! it that they are not for it; or, when they answer whether a fix goes on, who takes it from there. It
+//! it that they are not for it; when they answer whether a fix goes on, who takes it from there; and, for
+//! anything else they write, what became of its work since it last knew (`crate::stand`). It
 //! is asked of every step of the chats of fixes, and, of any other conversation, of the first step of a
 //! turn when a message there begins by asking for a fix, to put one live or to publish the person's commits
 //! (`crate::publish`), or with the note that the chat is about the person's work (`first_steps`): the words
@@ -25,7 +26,7 @@ use tokio::time::{Instant, timeout_at};
 use crate::check::Selected;
 use crate::ctx::{Ctx, new_id};
 use crate::handoff::{
-    ask_text, env_values, failed_of, first_text, is_ours, is_sent, named, on_deployment,
+    ask_text, env_values, failed_of, first_text, is_a_word, is_ours, is_sent, named, on_deployment,
 };
 use crate::minichat::{FIX, LIVE, asks_to_fix, asks_to_go_live, numbers};
 use crate::power::Caller;
@@ -78,7 +79,7 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
             "type": "object",
             "properties": { "decision": { "type": "string" }, "mutations": { "type": "object" } },
         }))
-        .description("Internal: the harness asks before each step of a chat; in the chat of a fix, the person's words that ask for the fix of another deployment begin that one, and the answer about a risk says what comes next.")
+        .description("Internal: the harness asks before each step of a chat; in the chat of a fix, the person's words that ask for the fix of another deployment begin that one, the answer about a risk says what comes next, and its agent hears where its work stands.")
         .metadata(json!({ "internal": true })),
     );
     iii.register_function(
@@ -214,10 +215,19 @@ async fn notes(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
         }
     }
     if notes.is_empty() {
+        let stands = match new.iter().any(|entry| is_a_word(ctx, entry)) {
+            true => timeout_at(until, crate::stand::news(ctx, session, step, until)).await,
+            false => Ok(None),
+        };
+        let mut notes: Vec<String> = stands.ok().flatten().into_iter().collect();
         let theirs = begins && new.iter().any(|entry| !is_ours(entry));
-        let told = theirs.then(|| crate::fix::after_the_answer(ctx, &h, session))?;
-        let told = timeout_at(until, told).await.ok()??;
-        return Some(vec![told, their_language(ctx, &new)]);
+        if theirs
+            && let answer = crate::fix::after_the_answer(ctx, &h, session)
+            && let Ok(Some(told)) = timeout_at(until, answer).await
+        {
+            notes.extend([told, their_language(ctx, &new)]);
+        }
+        return (!notes.is_empty()).then_some(notes);
     }
     let only = begins && notes.len() == new.len();
     if only {
@@ -896,15 +906,9 @@ async fn its_own_fix(
     let begins = step["step"].as_u64() == Some(0);
     let of_it = |x: &&Handoff| x.agent.session_id.as_deref() == Some(session) && x.fix.is_some();
     // Its own turn hides a fix that was ready until these words are read.
-    let rested = |x: &Handoff| Handoff {
-        agent: AgentState {
-            state: match x.agent.state {
-                AgentPhase::Working if begins => AgentPhase::Done,
-                state => state,
-            },
-            ..x.agent.clone()
-        },
-        ..x.clone()
+    let rested = |x: &Handoff| match begins {
+        true => crate::fix::before_the_turn(x),
+        false => x.clone(),
     };
     let is_ready = ctx.store.read(|s| {
         let mut kept = s.ready_fixes.iter().filter(of_it);
@@ -940,7 +944,7 @@ async fn its_own_fix(
         ));
     }
     if !is_ready {
-        return not_ready(ctx, h, name, reads).await;
+        return not_ready(ctx, h, name, step, reads).await;
     }
     if begins {
         ctx.store.update(|s| {
@@ -1059,11 +1063,20 @@ async fn press(ctx: &Arc<Ctx>, session: &str, numbered: &[u64], until: Instant) 
 }
 
 /// They ask for it before it is ready. Nothing is kept of it: they say it again, or press, when it is.
-async fn not_ready(ctx: &Ctx, h: &Handoff, name: &str, until: Instant) -> Option<String> {
+async fn not_ready(
+    ctx: &Arc<Ctx>,
+    h: &Handoff,
+    name: &str,
+    step: &Value,
+    until: Instant,
+) -> Option<String> {
     let took = "The worker iii-cloud read the person's message above.";
     if h.went_up.is_some() {
+        let stands = timeout_at(until, crate::stand::of(ctx, h, step, until)).await;
+        let stands = stands.ok().flatten();
+        let stands = stands.unwrap_or_else(|| format!("{name} left already."));
         return Some(format!(
-            "{took} It asks to put {name} live, which went live already: nothing new goes. Tell them so in one short sentence, in the language they write in, call nothing for it, and end your turn."
+            "{took} It asks to put {name} live, and nothing new goes live. {stands} Tell them so in one short sentence, in the language they write in, call nothing for it, and end your turn."
         ));
     }
     // What it waits for is their answer, and that is what they are told (`fix::after_the_answer`).
@@ -1076,6 +1089,17 @@ async fn not_ready(ctx: &Ctx, h: &Handoff, name: &str, until: Instant) -> Option
     Some(format!(
         "{took} It asks to put {name} live, and it is not ready, so nothing went live and nothing goes live by itself later. {lacks} Tell them first, in one short sentence and in the language they write in, that it did not go live and what is still missing, and that when it is ready they press \"Deploy the fix\" or write it here again. Then go on with what is yours of it."
     ))
+}
+
+/// "“Fix #13 · production” of loja-api".
+pub(crate) fn full_name(ctx: &Ctx, h: &Handoff) -> String {
+    let name = ctx.store.read(|s| match &h.env {
+        Some(env) => crate::fix::name(s, h, env),
+        None => "The fix".to_owned(),
+    });
+    let project = project_of(ctx, h).and_then(|(project, _)| project.cloud_project);
+    let of = project.map(|project| format!(" of {}", project.name));
+    format!("“{name}”{}", of.unwrap_or_default())
 }
 
 /// What a chat's own fix is known by.
@@ -1106,7 +1130,6 @@ impl Own {
                 link.cloud_project_slug.clone(),
             ]);
         }
-        let title = called.first().cloned();
         let environments = project.iter().flat_map(|p| &p.environments);
         let mut others: Vec<String> = environments.map(|e| e.name.clone()).collect();
         for link in linked.iter().filter(|l| !its(l)) {
@@ -1123,21 +1146,13 @@ impl Own {
         let others =
             others.filter(|name| ![ORDER, PRODUCTION].iter().any(|w| w.contains(&&**name)));
         let session = &h.agent.session_id;
-        let (name, numbers): (_, Vec<u64>) = ctx.store.read(|s| {
+        let numbers: Vec<u64> = ctx.store.read(|s| {
             let all = s.handoffs.iter().chain(&s.ready_fixes);
             let mine = all.filter(|x| x.agent.session_id == *session);
-            let numbers = mine.filter_map(|x| crate::fix::number_of(s, x)).collect();
-            let name = match &h.env {
-                Some(env) => crate::fix::name(s, h, env),
-                None => "The fix".to_owned(),
-            };
-            (name, numbers)
+            mine.filter_map(|x| crate::fix::number_of(s, x)).collect()
         });
-        let of = title
-            .map(|title| format!(" of {title}"))
-            .unwrap_or_default();
         Self {
-            name: format!("“{name}”{of}"),
+            name: full_name(ctx, h),
             numbers,
             others: others.collect(),
             called,
