@@ -858,6 +858,41 @@ export interface MentionRendererRegistration {
     because that chat's composer is not mounted. */
 export type ComposeResult = 'composed' | 'ambiguous' | 'unavailable'
 
+/** Words put into a chat's draft, followed for as long as nobody changes them. */
+export interface PlacedWords {
+  /** The box they are in. */
+  element(): Element | null
+  /** The wording that stands there, also after an undo; null once it was changed, sent or left. */
+  text(): string | null
+  /** Another wording in its place, in one undo step. False when `text` is null. */
+  replace(text: string): boolean
+  release(): void
+}
+
+/** A marked place in a chat's draft (`host.chat.holdPlace`). */
+export interface ComposerPlace {
+  /** The draft on either side of it. A chip is U+FFFC. */
+  around(): { before: string; after: string; code: boolean }
+  /**
+   * Put the text there, as it is, in one undo step; once. `dictation` says
+   * that it was spoken, with what the recogniser heard. False when nothing was
+   * written, as the chat is gone. Text can also wait until a queued message
+   * leaves the box: `lost` is called if its chat is deleted before that.
+   * `placed` is called with the words once they stand in a box on screen;
+   * release them when done.
+   */
+  insert(
+    text: string,
+    dictation?: {
+      heard: string
+      lost?(): void
+      placed?(words: PlacedWords): void
+    },
+  ): boolean
+  /** Give the place up. */
+  release(): void
+}
+
 export interface Host {
   iii: ExtensionIii
   components: ConsoleApi['components']
@@ -946,6 +981,17 @@ export interface Host {
       options?: { show?: boolean },
       // biome-ignore lint/suspicious/noConfusingVoidType: an older console's openDraft returns nothing
     ): string | void
+    /**
+     * Mark where the caret (or the selection) is in a chat's composer, for
+     * text that comes later: dictation starts there and has its words a while
+     * after. The place moves with what is typed meanwhile, nothing changed
+     * since is replaced, and it stays with its chat when another one is
+     * opened. `near`: an element drawn with the composer that is meant, such
+     * as the button pressed; without it the composer in focus, else the one
+     * used last. Null when there is none. Absent on older consoles;
+     * feature-detect and use `compose`.
+     */
+    holdPlace?(at?: { near?: Element | null }): ComposerPlace | null
     /**
      * Hand text and files to a chat's composer, the way a drop or a paste
      * would, and put the caret there: the only chat open, else the one used

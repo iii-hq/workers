@@ -1264,7 +1264,38 @@ jobs:
       - name: Native apps tests
         # One app at a time: each runs its files side by side already, and five at once
         # on 4 cores took a script past even the scaled deadline.
-        run: pnpm --workspace-concurrency=1 --filter '@iii-workers/*-native-ui' test
+        # iii cloud's are in the job below.
+        run: pnpm --workspace-concurrency=1 --filter '@iii-workers/*-native-ui' --filter '!@iii-workers/iii-cloud-native-ui' test
+
+  # iii cloud's screens open every page in every state and room, 12 minutes here: a job of
+  # its own, beside the one above, so that no other app waits for them. Same gate and setup.
+  native-ui-iii-cloud:
+    name: "native-ui: iii cloud's screens"
+    needs: discover
+    if: needs.discover.outputs.native_ui == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      # As in native-ui: the test host's deadlines are wall time, and a shared runner is slower.
+      III_NATIVE_UI_BUDGET_SCALE: '4'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          cache: 'pnpm'
+          cache-dependency-path: '**/pnpm-lock.yaml'
+
+      - name: Install the SDK and the app
+        run: pnpm --filter '@iii-workers/iii-cloud-native-ui...' install --frozen-lockfile
+
+      - name: Tests
+        run: pnpm --filter '@iii-workers/iii-cloud-native-ui' test
 
   # ──────────────────────────────────────────────────────────────
   # The traces page package (packages/traces-ui, @iii-dev/traces-ui). The rust
