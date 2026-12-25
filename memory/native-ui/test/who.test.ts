@@ -178,15 +178,15 @@ describe('a key that is another memory’s now', () => {
     const w = world()
     const { id } = w.records[SITE][0]
     unseenIn(w, 'memory::save', { bank: SITE, text: OLD })
-    const first = await phone('find', w)
+    await phone('find', w)
     await host.press(`text:${SITE7}`)
     await host.press(`change:${SITE7}`)
     await host.type('draft', WORDS)
     await theirs(w, 'memory::delete', { bank: SITE, id: 's7' })
+    // No event of these came yet.
     unseen(w, 'memory::correct', reword(w, String(id), OLD, SITE))
     unseen(w, 'memory::delete', { bank: SITE, id: 's7' })
-    await host.unmount(first)
-    await host.mount('find', { view: 'gone' } as never)
+    await host.press('view:gone')
     await host.tick(700)
     const said = (key: string) => read(host, `gone:${key}`)[1]
     const [key, ...more] = tags('found', 'gone:').filter((key) => said(key).includes('not saved'))

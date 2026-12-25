@@ -195,6 +195,32 @@ describe('new words taken back elsewhere, and told', () => {
   })
 })
 
+describe('a key that another memory had for a while', () => {
+  it('its own again while the app was away, and forgotten still: it has one row under “Gone”, with the words', async () => {
+    const w = world()
+    await wide(w)
+    await begin()
+    await theirs(w, 'memory::delete', { bank: SHOP, id: 's7' })
+    const before = Number(find(w, SHOP, 's6').revision)
+    await theirs(w, 'memory::correct', reword(w, 's6', OLD))
+    unseen(w, 'memory::restore', {
+      memories: [
+        { bank: SHOP, id: 's6', revision: find(w, SHOP, 's6').revision, to: before },
+        { bank: SHOP, id: 's7', revision: find(w, SHOP, 's7').revision, to: Number(find(w, SHOP, 's7').revision) - 1 },
+      ],
+    })
+    expect(find(w, SHOP, 's7').invalid_at).toBeDefined()
+    await back()
+    await host.press('show:gone')
+    await host.tick(200)
+    expect(rows().filter((r) => r.cells[0] === OLD)).toHaveLength(1)
+    expect(marked()).toEqual([S7])
+    // It is asked for by the id the worker knows it by.
+    const ids = called(host, 'memory::list').flatMap((p) => (p.ids as string[] | undefined) ?? [])
+    expect(new Set(ids)).toEqual(new Set(['s6', 's7']))
+  })
+})
+
 describe('what is asked of the worker, and when it does not answer', () => {
   it('nothing of where one went that no words were begun for', async () => {
     const w = world()
@@ -267,7 +293,7 @@ describe('what is asked of the worker, and when it does not answer', () => {
     let held = 0
     const w = world({
       wait: (fn, p) =>
-        fn === 'memory::list' && p.bank === SITE && p.ids ? [found.hold, after.hold][held++] : undefined,
+        fn === 'memory::list' && p.bank === SITE && p.ids ? [undefined, found.hold, after.hold][held++] : undefined,
     })
     await wide(w)
     // Its place was read, and says nothing yet of the one it left.
@@ -277,13 +303,14 @@ describe('what is asked of the worker, and when it does not answer', () => {
     await events([SITE, 's7'])
     held = 0
     await events([SHOP, 's7'])
-    expect(held).toBe(1)
+    // Where it can be was answered, and what it says there is on its way.
+    expect(held).toBe(2)
     await host.select('table', SITE7)
     await host.press(`forget:${SITE7}`)
     expect(row(SITE7)).toEqual([])
     found.open()
     await host.tick(20)
-    expect(row(SITE7)).toEqual([])
+    expect([row(S7), row(SITE7)]).toEqual([[], []])
     after.open()
     await host.tick(200)
     expect(row(SITE7)).toEqual([])
@@ -393,6 +420,10 @@ describe('a list on the phone', () => {
     await events([SHOP, 's7'])
     const at7 = cards('found', 'row:').filter((key) => key.endsWith('/s7'))
     expect(at7).toEqual([SITE7])
+    expect(host.prop('draft', 'value')).toBe(WORDS)
+    // And when it leaves, till the person has read it.
+    await theirs(w, 'memory::delete', { bank: SITE, id: 's7' })
+    expect(cards('found', 'row:')).toContain(SITE7)
     expect(host.prop('draft', 'value')).toBe(WORDS)
   })
 

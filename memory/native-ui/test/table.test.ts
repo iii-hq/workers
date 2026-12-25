@@ -117,6 +117,20 @@ describe('one that goes on', () => {
     expect([who.whatIs(its), who.isSame(mine, its)]).toEqual([after, true])
   })
 
+  it('to where another one went on from is not that one, though both were learnt in one moment', () => {
+    const m = one('a/k', 1)
+    reads(10, [m])
+    const its = who.whoOf(m)
+    const [after, twin] = [one('a/n', 1, { written: 20 }), one('b/k', 1, { written: 20 })]
+    reads(20, [after, twin], [gone(m, 20, 'n')])
+    who.goes(its, after)
+    const mine = who.whoOf(twin)
+    const here = one('a/k', 1, { revision: 2, written: 30 })
+    reads(30, [after, here], [gone(twin, 30)])
+    who.goes(mine, here)
+    expect([who.whatIs(its), who.whatIs(mine), who.isSame(its, mine)]).toEqual([after, here, false])
+  })
+
   it('is not in the way of the one that had its old key after it', () => {
     const m = one('a/k', 1)
     reads(10, [m])
@@ -168,6 +182,18 @@ describe('one whose key is another memory’s now', () => {
   it('with two that came and could be it, is neither', () => {
     const { mine } = start()
     reads(30, [one('a/n', 1, { written: 20 }), one('a/o', 1, { written: 20 }), one('a/k', 2, { written: 30 })])
+    expect(who.whatIs(mine)).toMatchObject({ text: 'a/k', gone: 30 })
+  })
+
+  it('does not go over the words of the one that came back beside it', () => {
+    const [m, there] = [one('a/k', 1), one('a/n', 1)]
+    reads(10, [m, there])
+    const [mine, its] = [who.whoOf(m), who.whoOf(there)]
+    words([mine, m], [its, there])
+    reads(20, [m], [gone(there, 20)])
+    const back = { ...there, revision: 2, written: 30 }
+    reads(30, [back, one('a/k', 2, { written: 30 })])
+    expect(who.whatIs(its)).toBe(back)
     expect(who.whatIs(mine)).toMatchObject({ text: 'a/k', gone: 30 })
   })
 
