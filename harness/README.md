@@ -1836,7 +1836,7 @@ window?, resets_at_ms?, account }`. The lean status leaves `details` out.
 |---|---|---|
 | `harness::retry` | `{ session_id, report_to_parent? }` | `{ turn_id }` |
 | `harness::resume::get` | `{ session_id }` | `{ how?, why_not?, turn_id?, held, until_ms? }` |
-| `harness::resume` | `{ session_id, turn_id?, model?, provider?, thinking_level? }` | `{ turn_id?, released, already? }` |
+| `harness::resume` | `{ session_id, turn_id?, model?, provider?, thinking_level?, provider_options? }` | `{ turn_id?, released, already? }` |
 | `harness::metrics::account-split` | `{}` | `[{ account, week_percent, resets_at_ms?, outside_measured, segments }]` |
 
 All are internal, and agents are denied them.
@@ -1856,7 +1856,8 @@ that declares `retry` gets that, as below, also after a stop; any other harness'
 agent is told the same by its turn's message. `turn_id` names the turn the click
 is about: with another one since, a running one, or a stop after the click,
 nothing happens and the answer has `already`, so two tabs start one turn.
-`model`, `provider` and `thinking_level` are what the person picked since. A
+`model`, `provider`, `thinking_level` and `provider_options` are what the person
+picked since, read as `harness::send` reads them. A
 limit that has not ended is tried all the same: the model or the account may have
 changed.
 
