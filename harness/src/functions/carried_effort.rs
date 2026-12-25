@@ -31,11 +31,17 @@ fn exact(options: &TurnOptions) -> Option<&str> {
     slice.get(EFFORT)?.as_str()
 }
 
-/// The effort of the turn before, where `options` have it in another model.
+fn moved(options: &TurnOptions, before: &TurnOptions) -> bool {
+    options.model != before.model || options.provider != before.provider
+}
+
+/// The effort of the turn before, where `options` have it in another model, or
+/// name it again after it was replaced.
 fn carried(options: &TurnOptions, before: &TurnOptions) -> Option<String> {
-    let moved = options.model != before.model || options.provider != before.provider;
-    let effort = exact(options).filter(|effort| moved && exact(before) == Some(*effort))?;
-    Some(effort.to_string())
+    let effort = exact(options)?;
+    let replaced = before.asked_effort.as_deref() == Some(effort);
+    let same = moved(options, before) && exact(before) == Some(effort);
+    (replaced || same).then(|| effort.to_string())
 }
 
 /// What becomes of a carried effort in a model that does not list it.
@@ -46,7 +52,7 @@ enum Instead {
 }
 
 /// `None` for an effort the model lists, a model that lists none, and the words
-/// for no thinking or none chosen, which no list has.
+/// for no thinking or none chosen, which every provider knows.
 fn instead(model: &Model, effort: &str) -> Option<Instead> {
     let listed = model.reasoning_efforts.as_deref().unwrap_or_default();
     let has = listed.iter().any(|own| own.effort == effort);
@@ -106,6 +112,11 @@ pub(crate) async fn fit(
         .await?;
     let now = instead(&model, &effort)?;
     replace(options, &now);
+    options.asked_effort = Some(effort.clone());
+    // Said when it changed, not with every message.
+    if !moved(options, before) {
+        return None;
+    }
     let name = model.display_name.as_deref().unwrap_or(&model.id);
     let runs = match now {
         Instead::Level(level) => format!("\"{level}\""),
@@ -174,6 +185,14 @@ mod tests {
         ] {
             assert_eq!(carried(&now, &before).as_deref(), want, "{now:?}");
         }
+        // Prevents: the message after the move refused, as its client still names
+        // the level the turn before could not run at.
+        let mut lowered = options("small", Some("p"), at("low"));
+        lowered.asked_effort = Some("warp".into());
+        let again = options("small", Some("p"), at("warp"));
+        assert_eq!(carried(&again, &lowered).as_deref(), Some("warp"));
+        let other = options("small", Some("p"), at("wrap"));
+        assert_eq!(carried(&other, &lowered), None);
         let routed = |model: &str| options(model, None, at("warp"));
         let moved = carried(&routed("small"), &routed("big"));
         assert_eq!(moved.as_deref(), Some("warp"));
