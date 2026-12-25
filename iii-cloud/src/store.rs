@@ -92,6 +92,9 @@ pub struct State {
     /// The pull requests of the fixes that went up with another one, until they are closed.
     #[serde(default)]
     pub pulls_left: Vec<crate::taken_along::PullLeft>,
+    /// Where the agent of each work knows it to stand, by hand-off id.
+    #[serde(default)]
+    pub stands: std::collections::BTreeMap<String, crate::stand::Known>,
     /// This machine's part of the names of its fix branches (`branch_part`).
     pub branch_part: String,
     /// The ones another took the place of, newest first (`history`).

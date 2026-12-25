@@ -138,7 +138,7 @@ pub struct AlertBook {
     crash_since: HashMap<String, String>,
 }
 
-fn stage_name(stage: &str) -> String {
+pub(crate) fn stage_name(stage: &str) -> String {
     match stage {
         "routes_tls" => "Routes and TLS".into(),
         s => {

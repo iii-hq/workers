@@ -465,7 +465,10 @@ sending asks for one OK, by the name of the commit.
   or branch. iii cloud's conversation is told only of the projects that are shared with it.
 - What is not live is what the screens say (`iii-cloud::project::status`: `not_live`, `fixes`), so what went live in a
   squash is not published again. With nothing to publish, or with a work that has the commits already, nothing
-  begins and the person hears what is live, or what waits for their press and what it leaves out.
+  begins and the person hears what is live, or what waits for their press and what it leaves out. A work that is ready goes
+  by its button or by words written there, and they hear which: "Deploy it", or with the project's name when more than
+  one work is ready ("Deploy Shop"). They are read first as the person's would be, and said only when they put that very
+  work live.
 - The agent is told that this work takes the commits, so that it pushes nothing by itself. It is guidance, and no lock.
 - A question ("Do I have commits to publish?") begins nothing, "Deploy the fix" is still the press of a fix's button, and the
   commits of a project that iii cloud does not have are its agent's to send.
@@ -498,6 +501,13 @@ tells the agent to say that the fix is going live. The chat's strip shows how it
   is missing, and say it again, or press, when it is ready.
 
 It is the same for "Publish commits" and "Prepare the deploy" when their button is "Deploy".
+
+**Where its work stands** is told to the agent of that chat too, when the person writes there: it went live, or failed, after
+the agent's last words, and nobody else says so to it. One line for each work of the chat, with the state that the strip
+shows: ready, on its way (in which deployment), waiting for an OK, live in which deployment, failed and where, or live
+already by another way. It is said once for each change (`stands` in the state keeps what the agent knows; the answer to its
+own sending counts), and only when they write. Of the works that are over in that chat, only the ones that are live are said.
+An agent in another program has no such step: `iii-cloud::status` has the deployments, and its brief does not say it.
 
 Whatever this worker tells an agent of the person's words says in which language to answer them: the one the harness
 named for the conversation and, when their words were too few for it to name one, the one of what they typed, which it quotes

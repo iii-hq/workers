@@ -945,6 +945,28 @@ async fn is_up_already(folders: &[FolderStatus], fix: &FixStatus) -> bool {
     git(root, &same).await.is_ok() || git(root, &within).await.is_ok()
 }
 
+/// The deployment that serves what this ready work has, which got there by another way.
+pub(crate) async fn serves_already(
+    ctx: &Arc<Ctx>,
+    folder: String,
+    fix: &FixStatus,
+    wait: Duration,
+) -> Option<u64> {
+    if !is_going(fix) {
+        return None;
+    }
+    let (_, _, folders, _) = compared(ctx, vec![folder], &[], wait).await;
+    if !is_up_already(&folders, fix).await {
+        return None;
+    }
+    let mut all = folders.iter().flat_map(|f| &f.projects);
+    let its = |p: &LinkedProject| {
+        let env = p.environments.iter().find(|e| e.id == fix.environment_id)?;
+        Some(u64::from(env.current.as_ref()?.number))
+    };
+    all.find_map(its)
+}
+
 /// `live` is the commit that is served and, after a squash, the head of its pull request.
 async fn not_live(root: &Path, tip: &str, live: &[&str], branch: Option<&str>) -> Option<NotLive> {
     let count = |args: Vec<String>| async move {

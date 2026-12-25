@@ -148,7 +148,11 @@ async fn send_it(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPush
             Err(e) => done.error = Some(e.to_worker_error()),
         }
     }
-    done.next = match crate::kept::is_behind(ctx, &h.id) {
+    let behind = crate::kept::is_behind(ctx, &h.id);
+    if is_ready && !behind && nothing.is_none() && done.error.is_none() {
+        crate::stand::knows_it_is_ready(ctx, &h.id);
+    }
+    done.next = match behind {
         true => format!(
             "The branch is on GitHub. While this went, the fix before this one went live in {}, so this one is checked again on that: call this again with `push` of a new `iii-cloud::handoff::brief`. It brings that in by itself, with nothing for you to merge.",
             env.name

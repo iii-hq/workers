@@ -71,6 +71,7 @@ pub mod sends;
 pub mod settings;
 pub mod snapshot;
 pub mod sse;
+pub mod stand;
 pub mod status;
 pub mod store;
 pub mod taken_along;

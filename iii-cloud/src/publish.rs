@@ -329,12 +329,18 @@ pub(crate) async fn begin(
         Err(_) | Ok(Which::Unread) => LATER.to_owned(),
         Ok(Which::NotHere) => return None,
         Ok(Which::Doubt(why, links)) => of_which(ctx, why, &links, until).await,
-        Ok(Which::One(link)) => of_one(ctx, &link, &asked.text, until).await?,
+        Ok(Which::One(link)) => of_one(ctx, &link, &asked.text, chat, until).await?,
     };
     Some(format!("{TOOK} {told} {NOT_YOU}"))
 }
 
-async fn of_one(ctx: &Arc<Ctx>, link: &LinkedHere, text: &str, until: Instant) -> Option<String> {
+async fn of_one(
+    ctx: &Arc<Ctx>,
+    link: &LinkedHere,
+    text: &str,
+    chat: &Chat,
+    until: Instant,
+) -> Option<String> {
     let (project, folder) = (&link.cloud_project_name, link.path.as_deref()?);
     let seen = seen(ctx, std::slice::from_ref(link), until).await;
     let Some((seen, environments)) = seen.as_ref().and_then(|s| Some((s, s.environments(link)?)))
@@ -357,8 +363,17 @@ async fn of_one(ctx: &Arc<Ctx>, link: &LinkedHere, text: &str, until: Instant) -
     }
     let news = news(ctx, folder, env).await;
     let to_go = news.as_ref().map(|news| news.to_go.as_slice());
-    if let Some(told) = is_there(ctx, project, env, &seen.fixes, to_go) {
-        return Some(told);
+    if let Some(fix) = takes_them(env, &seen.fixes) {
+        let words = match fix.state {
+            FixState::Ready => {
+                let place = (project.as_str(), env.name.as_str());
+                crate::heard::words_to_put_live(ctx, fix, place, chat.in_cloud(), until).await
+            }
+            _ => None,
+        };
+        if let Some(told) = is_there(ctx, project, fix, to_go, words) {
+            return Some(told);
+        }
     }
     let to_go = match &news {
         None => return Some(LATER.to_owned()),
@@ -393,21 +408,24 @@ async fn of_one(ctx: &Arc<Ctx>, link: &LinkedHere, text: &str, until: Instant) -
     ))
 }
 
-/// The work that takes the commits to `env` already, and what of `to_go` it does not have.
-fn is_there(
-    ctx: &Ctx,
-    project: &str,
-    env: &LinkedEnvironment,
-    fixes: &[FixStatus],
-    to_go: Option<&[CommitLine]>,
-) -> Option<String> {
-    let of = |fix: &&FixStatus| {
+/// The work that takes the commits to `env` already.
+fn takes_them<'a>(env: &LinkedEnvironment, fixes: &'a [FixStatus]) -> Option<&'a FixStatus> {
+    fixes.iter().find(|fix| {
         fix.environment_id == env.id
             && fix.about == UNPUBLISHED
             && fix.deployed.is_none()
             && !matches!(fix.state, FixState::Failed | FixState::Stopped)
-    };
-    let fix = fixes.iter().find(of)?;
+    })
+}
+
+/// What it has, what of `to_go` it does not, and what is left to do. `words`: the ones that put it live, once it is ready.
+fn is_there(
+    ctx: &Ctx,
+    project: &str,
+    fix: &FixStatus,
+    to_go: Option<&[CommitLine]>,
+    words: Option<String>,
+) -> Option<String> {
     // One that waits in line has none yet, and the line says so.
     let (name, takes) = ctx.store.read(|s| {
         let mut all = s.handoffs.iter().chain(&s.ready_fixes);
@@ -426,9 +444,17 @@ fn is_there(
         false => named(ctx, &has),
     };
     let is = match fix.state {
-        FixState::Ready => format!(
-            "is ready already, with {with}, and waits for them to press “Deploy”, in Activity on this machine or in iii cloud, which merges the pull request too."
-        ),
+        FixState::Ready => {
+            let writes = words.map(|words| {
+                format!(
+                    " Or they write “{words}” here, in these very words, which is the same press: the worker hears it and gives you the one call for it then."
+                )
+            });
+            format!(
+                "is ready already, with {with}, and waits for them to press “Deploy”, in Activity on this machine or in iii cloud, which merges the pull request too.{}",
+                writes.unwrap_or_default()
+            )
+        }
         FixState::Asking => {
             format!("is there already, with {with}, and waits for their answer in its chat.")
         }
