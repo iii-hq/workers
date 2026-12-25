@@ -285,6 +285,18 @@ describe('FileDiff', () => {
     const keys = renderedProps.map(cacheKey)
     expect(keys[0]).toBeDefined()
     expect(keys[0]).not.toBe(keys[1])
+
+    // Also where a file holds what could stand between two texts.
+    const sides = (before: string, after: string) => {
+      renderToStaticMarkup(
+        <FileDiff
+          oldFile={{ name: 'a', contents: before }}
+          newFile={{ name: 'n', contents: after }}
+        />,
+      )
+      return cacheKey(renderedProps[renderedProps.length - 1])
+    }
+    expect(sides('p\0n', 'c')).not.toBe(sides('p', 'n\0c'))
   })
 
   it('hands the renderer the same inputs when a parent re-renders with equal values', async () => {
@@ -505,6 +517,53 @@ describe('FileDiff', () => {
     expect(renderedProps.at(-1)?.edit).toBe(true)
     expect(host.textContent).toContain('from LF to CRLF')
     await act(async () => root.unmount())
+    vi.unstubAllGlobals()
+  })
+
+  it('compares again what was typed above a large diff, once nobody types', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.useFakeTimers()
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const text = (line: string) =>
+      Array.from({ length: 600 }, (_, i) => `${line} ${i}\n`).join('')
+    const onChange = vi.fn()
+    await act(async () =>
+      root.render(
+        <FileDiff
+          oldFile={{ name: 'app.ts', contents: text('old') }}
+          newFile={{ name: 'app.ts', contents: text('new') }}
+          edit
+          onChange={onChange}
+        />,
+      ),
+    )
+    const editor = () => host.querySelector('textarea') as HTMLTextAreaElement
+    const shown = () =>
+      (
+        renderedProps[renderedProps.length - 1].fileDiff as {
+          additionLines: string[]
+        }
+      ).additionLines.join('')
+    // As the old file but for one line: quick to compare, were it given so.
+    const typed = `${text('old')}resolved\n`
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value',
+      )?.set?.call(editor(), typed)
+      editor().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(onChange).toHaveBeenCalledWith(typed)
+    expect(shown()).toBe(text('new'))
+    const before = editor()
+    await act(async () => vi.advanceTimersByTime(400))
+    expect(shown()).toBe(typed)
+    // The editor stays under the cursor.
+    expect(editor()).toBe(before)
+    expect(editor().value).toBe(typed)
+    await act(async () => root.unmount())
+    vi.useRealTimers()
     vi.unstubAllGlobals()
   })
 

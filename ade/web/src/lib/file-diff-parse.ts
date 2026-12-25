@@ -116,6 +116,10 @@ function exactPatch(
   return patch ? { patch, matched: true, quick: true, hidden: false } : null
 }
 
+/** As long as Pierre takes a line to be: without its line end. */
+const lengthOf = (line: string): number =>
+  line.length - (line.endsWith('\r\n') ? 2 : line.endsWith('\n') ? 1 : 0)
+
 /** What marking the changed words would take: each removed line is compared
  * with the added line beside it. */
 function wordCost({
@@ -129,8 +133,8 @@ function wordCost({
       if (part.type !== 'change') continue
       const pairs = Math.min(part.deletions, part.additions)
       for (let i = 0; i < pairs; i++) {
-        const before = deletionLines[part.deletionLineIndex + i].length
-        const after = additionLines[part.additionLineIndex + i].length
+        const before = lengthOf(deletionLines[part.deletionLineIndex + i])
+        const after = lengthOf(additionLines[part.additionLineIndex + i])
         if (before <= MAX_WORD_LINE && after <= MAX_WORD_LINE)
           // And a little for each line, however short.
           cost += (before + after) ** 2 + 10_000
@@ -142,9 +146,11 @@ function wordCost({
 function colorCost(fileDiff: FileDiffMetadata): number {
   let cost = 0
   for (const side of [fileDiff.deletionLines, fileDiff.additionLines])
-    for (const line of side)
-      if (line.length > MAX_COLOR_LINE && line.length <= MAX_WORD_LINE)
-        cost += line.length ** 2
+    for (const line of side) {
+      const length = lengthOf(line)
+      if (length > MAX_COLOR_LINE && length <= MAX_WORD_LINE)
+        cost += length ** 2
+    }
   return cost
 }
 
