@@ -85,6 +85,27 @@ it('opens on the choice, and is done once it is made', async () => {
 it('says that the mode is loading instead of guessing it', async () => {
   await render({ permissionModeLoading: true })
   expect(shown()).toBe('Permissions: loading')
+  await press('Permissions: loading')
+  const choices = [
+    ...document.querySelectorAll<HTMLInputElement>('input[type="radio"]'),
+  ]
+  expect(choices.map((choice) => choice.value)).toEqual([
+    'manual',
+    'auto',
+    'full',
+  ])
+  expect(choices.some((choice) => choice.checked)).toBe(false)
+})
+
+// Prevents: a tap that closes the keyboard over a message being written.
+it('leaves the caret in the message', async () => {
+  await render({ compact: true })
+  const down = new MouseEvent('pointerdown', {
+    bubbles: true,
+    cancelable: true,
+  })
+  document.querySelector('[data-permission-button]')?.dispatchEvent(down)
+  expect(down.defaultPrevented).toBe(true)
 })
 
 it("names Claude Code's mode, and explains it in the sheet", async () => {

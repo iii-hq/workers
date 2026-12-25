@@ -100,7 +100,8 @@ export function PermissionModePicker({
 }
 
 interface PermissionModePickerPanelProps {
-  value: PermissionMode
+  /** `null`: not known yet, so none is shown as chosen. */
+  value: PermissionMode | null
   onChange: (next: PermissionMode) => void
   onRequestFull: () => void
   disabled?: boolean
