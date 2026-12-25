@@ -347,6 +347,20 @@ export function answersOf(w: World, tell: Told = () => undefined): Answers {
       if ((p.expected_memory as Json)?.revision !== m.revision) return { corrected: false, skipped: 'changed' }
       if (m.edited) return { corrected: false, skipped: 'edited' }
       if (text === m.text) return { corrected: false, skipped: 'no_change' }
+      if (!p.keep_count) {
+        // As the nightly pass does: a memory of its own, that takes the place of this one.
+        if (m.pinned) return { corrected: false, skipped: 'pinned' }
+        if (w.records[bank].some((x) => x !== m && words(x, text))) return { corrected: false, skipped: 'text_exists' }
+        const { entities, tags, source, confidence, stated_at, updated_at } = m
+        const memory = create(
+          bank,
+          text,
+          { entities, tags, source, confidence, stated_at: stated_at ?? updated_at },
+          host,
+        )
+        const left = { invalid_at: host.clock, superseded_by: memory.id }
+        return { corrected: true, memory, superseded: write(bank, m, left, host, 'superseded') }
+      }
       if (same(bank, text, m)) return { corrected: false, skipped: 'text_exists' }
       const { entities, tags, source, corroboration, pinned, created_at, confidence } = m
       const kept = { entities, tags, source, corroboration, pinned, created_at, confidence, ...theirs(m) }

@@ -150,6 +150,25 @@ describe('one that goes on', () => {
   })
 })
 
+describe('one that the person went on from, with another that took its place', () => {
+  it('is not told any more, wherever it had been', () => {
+    const m = one('a/k', 1)
+    reads(10, [m])
+    const name = who.whoOf(m)
+    const [left, there] = [gone(m, 20), one('b/k', 1, { written: 20 })]
+    reads(20, [there], [left])
+    who.goes(name, there)
+    expect([who.memory('a/k'), who.stillGone([left])]).toEqual([there, []])
+    // Another one takes its place, and the person goes on with that.
+    const [over, by] = [gone(there, 30, 'n'), one('b/n', 30)]
+    reads(30, [by], [over])
+    who.goes(name, by)
+    expect(who.whatIs(name)).toBe(by)
+    expect([who.memory('a/k'), who.memory('b/k')]).toEqual([null, null])
+    expect(who.stillGone([left, over])).toEqual([left, over])
+  })
+})
+
 describe('one whose key is another memory’s now', () => {
   const start = () => {
     const m = one('a/k', 1)

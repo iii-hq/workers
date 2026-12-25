@@ -532,6 +532,7 @@ describe('words over a memory that becomes another one', () => {
       text: MONDAYS,
       reason: 'x',
       expected_memory: { revision: find(w, SHOP, 's7').revision },
+      keep_count: true,
     })
     await host.press('save')
     await host.tick(200)

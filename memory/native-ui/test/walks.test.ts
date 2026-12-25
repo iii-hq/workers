@@ -2,7 +2,8 @@
  * Two people on the same memories, at random: words begun, saved, left and taken back here, and everything a memory
  * goes through elsewhere, told by its event or found after an outage, with a few sentences told again and again. After
  * each walk every word that was begun is in one row, of the memory it was begun for or of one that is not told any
- * more; no Save went over another; and each list has what is told, once. `WALKS=3000` for others, `FROM=43 WALKS=1` for one.
+ * more; no Save went over another; and each list has what is told, once. `WALKS=3000` for others, `FROM=43 WALKS=1` for one,
+ * `NIGHTLY=1` with the nightly pass among them.
  */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { expect, it } from 'vitest'
@@ -11,6 +12,8 @@ import { answersOf, app, elsewhere, gate, read, shown, type World, world } from 
 
 const WALKS = Number(process.env.WALKS ?? 0)
 const FROM = Number(process.env.FROM ?? 1)
+/** With another memory that takes the place of one now and then, as the nightly pass writes it. */
+const NIGHTLY = process.env.NIGHTLY === '1'
 const STEPS = 14
 const BANKS = [SHOP, SITE, YOU]
 const PLACES: Record<string, string> = { 'acme/shop': SHOP, 'acme/site': SITE }
@@ -48,7 +51,7 @@ interface Draft {
   over?: boolean
 }
 
-async function walk(seed: number): Promise<void> {
+async function walk(seed: number, nightly = NIGHTLY): Promise<void> {
   const roll = dice(seed)
   const one = <T>(of: readonly T[]): T => of[roll(of.length)]
   const did: string[] = []
@@ -112,7 +115,8 @@ async function walk(seed: number): Promise<void> {
         revision: m.revision,
         ...(m.revision ? { to: Number(m.revision) - 1 } : {}),
       }))
-    if (fn === 'memory::correct' && answer.corrected) {
+    // One that another took the place of is still where it was, for the words begun for it.
+    if (fn === 'memory::correct' && answer.corrected && p.keep_count) {
       const [now, old] = [answer.memory as Json, answer.superseded as Json]
       const saved = p.reason === 'x' ? undefined : drafts.find((d) => d.text === p.text)
       if (saved && saved.first !== old.created_at)
@@ -355,6 +359,15 @@ async function walk(seed: number): Promise<void> {
     ],
     [2, async () => outage()],
   ]
+  if (nightly) {
+    acts.push([
+      4,
+      async () => {
+        const free = live().filter((key) => !record(key)?.pinned)
+        if (free.length) await theirs('memory::correct', { ...at(one(free)), text: one(SAID), reason: 'x' })
+      },
+    ])
+  }
   const outage = async () => {
     did.push('outage')
     others.clear()
@@ -374,12 +387,16 @@ async function walk(seed: number): Promise<void> {
     for (const view of ['all', 'gone']) {
       await host.press(`show:${view}`)
       await host.tick(200)
-      if (view === 'all')
-        expect(
-          rows()
-            .map((r) => r.key)
-            .sort(),
-        ).toEqual(live().sort())
+      const keys = rows().map((r) => r.key)
+      if (view === 'all') expect(keys.sort()).toEqual(live().sort())
+      // What is told nowhere is there to be brought back.
+      const days = new Set(live().map((key) => record(key)?.created_at))
+      const over = BANKS.flatMap((bank) =>
+        w.records[bank].flatMap((m) =>
+          m.invalid_at === undefined || days.has(m.created_at) ? [] : [`${bank}/${m.id}`],
+        ),
+      )
+      if (view === 'gone') expect(keys).toEqual(expect.arrayContaining(over))
       for (const { key, cells } of rows()) {
         if (!cells.includes('not saved')) continue
         await host.select('table', key)
@@ -435,6 +452,11 @@ const LOST = [
   43, 101, 178, 187, 298, 304, 336, 364, 400, 421, 450, 471, 559, 602, 628, 644, 673, 727, 749, 787, 791, 815, 861, 920,
   966, 1008, 1013, 1029, 1173, 1191,
 ]
+/** The same, where another memory takes the place of one: what it took the place of was in no list any more. */
+const OVER = [50011, 70185]
+it('what another memory took the place of is under “Gone”, whatever the person did with the words', async () => {
+  for (const seed of OVER) await walk(seed, true)
+})
 const seeds = WALKS ? Array.from({ length: WALKS }, (_, i) => FROM + i) : LOST
 /** So many in one test: each has the time of a few. */
 const PART = 10

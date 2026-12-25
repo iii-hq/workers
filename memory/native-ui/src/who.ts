@@ -56,8 +56,8 @@ const table = new Map<Who, Held>()
 /** Who was where, by the key and the day it was learnt. */
 const names = new Map<string, Who>()
 const asOf = (key: string, first: number): string => `${key} ${first}`
-/** Who left a key for another one, while nobody else is told by it. */
-const from = new Map<string, Who>()
+/** Who left a key for another one, and its day, while nobody else is told by it. */
+const from = new Map<string, { who: Who; first: number }>()
 /** What was left behind there: it is told under another key, so it is not one that was forgotten. */
 const behind = new Map<string, Who>()
 /** Changes when one of them goes elsewhere. */
@@ -117,11 +117,16 @@ export const isIt = (who: Who, m: Memory | null): boolean => {
 }
 export const isSame = (a: Who, b: Who): boolean => a === b || (table.has(a) && table.get(a) === table.get(b))
 
+/** Where one that left went on, while it is told; null once the person went on from there with another memory. */
+const onward = (who: Who, first: number): Memory | null => {
+  const m = toldOf(who)
+  return m?.first === first ? m : null
+}
 /** The memory of a key: the one told by it, or the one that had it and went on from there; null: none is told. */
 export function memory(key: string): Memory | null {
   turn()
-  const who = from.get(key)
-  return told(key) ?? (who === undefined ? null : toldOf(who))
+  const left = from.get(key)
+  return told(key) ?? (left ? onward(left.who, left.first) : null)
 }
 /** Who that is, or was as it left; '': it was never read. */
 export function whoAt(key: string): Who {
@@ -153,10 +158,9 @@ export function goes(who: Who, to: Memory): void {
     if (there && both(held, there)) aside(there, to)
     else if (there) for (const [name, one] of table) if (one === there) table.set(name, held)
     const left = under(held.key)
-    // Another one's: this one has left nothing there.
-    if (held.key !== to.key && left?.first === held.m.first) {
+    if (left && held.key !== to.key) {
       behind.set(mark(left), who)
-      from.set(held.key, who)
+      from.set(held.key, { who, first: left.first })
     }
     Object.assign(held, { key: to.key, m: to, told: told(to.key) !== undefined, own: '' })
     names.set(asOf(to.key, to.first), who)
@@ -217,7 +221,7 @@ export function stillGone(all: readonly Memory[]): readonly Memory[] {
   })
   const left = (m: Memory) => {
     const who = behind.get(mark(m))
-    return !told(m.key) && !(who !== undefined && toldOf(who))
+    return !told(m.key) && !(who !== undefined && onward(who, m.first))
   }
   return [...more, ...all.filter(left)]
 }
