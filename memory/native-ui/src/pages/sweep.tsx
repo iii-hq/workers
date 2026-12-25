@@ -80,15 +80,14 @@ const pick = (key: string): void => {
 
 export { query, setQuery }
 
-const look = (to: string): void => {
+const turn = (to: string): void => {
   setShow(to)
   setTimes(null)
-  pick('')
 }
 
 /** Shows one memory here, wherever it is asked from. */
 export function reveal(m: Memory): void {
-  if (!fitting(untrack(show), moment())(m, learntOn(m))) look('all')
+  if (!fitting(untrack(show), moment())(m, learntOn(m))) turn('all')
   setQuery('')
   setTimes(null)
   pick(m.key)
@@ -161,7 +160,7 @@ export function useSweep() {
     begun = true
   })
   // Other rows, as the person asked for: one that is not among them is not what they look at, unless its words are being
-  // changed: a page that is turned brings a filter back, and what was written stays with its memory.
+  // changed: what was written stays with its memory, whatever the table shows. A page that is turned brings a filter back.
   createEffect((before: readonly unknown[] | undefined) => {
     const asked = [show(), q(), times()]
     if (before?.some((x, i) => x !== asked[i]) && untrack(at) < 0 && !untrack(opened.editing)) pick('')
@@ -173,8 +172,9 @@ export function useSweep() {
     if (!ready()) return
     for (const what of [picked, show, q, sort, times, gone.all]) what()
     const now = untrack(rows).map((m) => m.key)
-    // One that left is still where it was.
-    if (!untrack(picked) || now.includes(untrack(picked))) order = now
+    const among = new Set(now)
+    // One that left is still where it was, unless none of these was there with it.
+    if (!untrack(picked) || among.has(untrack(picked)) || !order.some((key) => among.has(key))) order = now
   })
   /** The nearest there is after, or before, where one was. */
   const beside = (key: string, by: number): string | undefined => {
@@ -186,6 +186,11 @@ export function useSweep() {
     opened.leave()
     pick(beside(m.key, 1) ?? beside(m.key, -1) ?? '')
   })
+  /** A place or a kind: the first there is, or, with its words being changed, the one there was. */
+  const look = (to: string) => {
+    turn(to)
+    if (!opened.editing()) pick('')
+  }
   const step = (by: number) => {
     const next = at() < 0 ? beside(picked(), by) : rows()[at() + by]?.key
     if (!next) return
@@ -200,7 +205,7 @@ export function useSweep() {
     return q() ? `Nothing about “${q()}”.` : 'Nothing it knows fits that.'
   }
   const beyond = () => (show() === 'gone' ? gone.beyond() : unread())
-  return { q, base, rows, done: () => looked().done, at, one, shown, steady, opened, step, none, beyond }
+  return { q, base, rows, done: () => looked().done, at, one, shown, steady, opened, look, step, none, beyond }
 }
 export type Sweeping = ReturnType<typeof useSweep>
 
@@ -231,12 +236,12 @@ export function Sweep(props: { sweep: Sweeping }) {
   return (
     <Row weight={1}>
       <Show when={roomy()}>
-        <Side />
+        <Side look={props.sweep.look} />
         <Divider vertical />
       </Show>
       <Column weight={1}>
         <Show when={!roomy()}>
-          <Chips />
+          <Chips look={props.sweep.look} />
           <Divider />
         </Show>
         <Table sweep={props.sweep} />
@@ -276,13 +281,13 @@ function useSide() {
   ]
 }
 
-function Chips() {
+function Chips(props: { look: (to: string) => void }) {
   const all = useSide()
   return (
     <Scroll axis="horizontal" gap={8} padding={[10, 16]} testTag="chips">
       <For each={all()}>
         {(s) => (
-          <Chip testTag={`show:${s.id}`} hue={s.hue} selected={show() === s.id} onPress={() => look(s.id)}>
+          <Chip testTag={`show:${s.id}`} hue={s.hue} selected={show() === s.id} onPress={() => props.look(s.id)}>
             {`${s.text}  ${s.n ?? ''}`.trim()}
           </Chip>
         )}
@@ -291,7 +296,7 @@ function Chips() {
   )
 }
 
-function Side() {
+function Side(props: { look: (to: string) => void }) {
   const { count: asked } = useQuestions()
   const all = createMemo(useSide())
   const row = (id: string) => all().find((s) => s.id === id)
@@ -302,7 +307,7 @@ function Side() {
       title={row(id)?.text ?? ''}
       hue={row(id)?.hue}
       selected={show() === id}
-      onPress={() => look(id)}
+      onPress={() => props.look(id)}
       trailing={
         <Text role="small" tone="muted">
           {row(id)?.n === null ? '' : String(row(id)?.n ?? '')}
@@ -469,10 +474,7 @@ function Table(props: { sweep: Sweeping }) {
     return all.filter((c) => ids.includes(c.id as Id))
   })
   const onFilter = (id: string, value: JsonValue) => {
-    if (id === 'where') {
-      if (show() === value) look('all')
-      else look(String(value))
-    }
+    if (id === 'where') sweep.look(show() === value ? 'all' : String(value))
     if (id === 'said') setTimes((n) => (n === value ? null : Number(value)))
   }
   return (

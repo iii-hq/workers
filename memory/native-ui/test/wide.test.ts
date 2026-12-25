@@ -153,6 +153,54 @@ describe('all it knows', () => {
     expect(read(host, 'pane-at')).toEqual(['1 of 1'])
   })
 
+  it.each([
+    ['a place of the side', 1368, SITE],
+    ['a kind of the side', 1368, 'note'],
+    ['a place among the chips', 948, SITE],
+    ['a kind among the chips', 948, 'note'],
+  ])('%s, chosen in the middle of an edit, leaves it with its memory', async (_, width, to) => {
+    await wide(0, world(), width)
+    expect(shown(host, 'chips')).toBe(width < 1180)
+    // Of none of the rows to come, nor beside one of them.
+    await host.press(`show:${SHOP}`)
+    await host.select('table', `${SHOP}/s5`)
+    await host.press(`change:${SHOP}/s5`)
+    await host.type('draft', 'Leo owns billing and refunds.')
+    await host.press(`show:${to}`)
+    expect(host.prop(`show:${to}`, 'selected')).toBe(true)
+    expect(rows().length).toBeGreaterThan(0)
+    expect(rows().map((r) => r.key)).not.toContain(`${SHOP}/s5`)
+    expect(host.prop('table', 'selected')).toBeUndefined()
+    expect(read(host, 'pane-text')).toEqual(['Leo owns billing. Ask him about invoices.'])
+    expect(host.prop('draft', 'value')).toBe('Leo owns billing and refunds.')
+    // Back among its own, it is where it was.
+    await host.press(`show:${SHOP}`)
+    expect(host.prop('table', 'selected')).toBe(`${SHOP}/s5`)
+    expect(host.prop('draft', 'value')).toBe('Leo owns billing and refunds.')
+    await host.press(`show:${to}`)
+    await host.press('save')
+    expect(called(host, 'memory::correct')).toMatchObject([
+      { bank: SHOP, id: 's5', text: 'Leo owns billing and refunds.' },
+    ])
+    expect(read(host, 'pane-text')).toEqual(['Leo owns billing and refunds.'])
+    // With no edit open, a choice goes to the first there is.
+    await host.press('show:all')
+    await host.press(`show:${to}`)
+    expect(host.prop('table', 'selected')).toBe(rows()[0].key)
+  })
+
+  it('from a memory that is not in the table the next one is the first there', async () => {
+    await wide()
+    await host.press(`show:${SHOP}`)
+    await host.select('table', `${SHOP}/s5`)
+    await host.press(`change:${SHOP}/s5`)
+    await host.press(`show:${SITE}`)
+    await host.press('leave')
+    expect(read(host, 'pane-text')).toEqual(['Leo owns billing. Ask him about invoices.'])
+    await host.shortcut('j')
+    expect(host.prop('table', 'selected')).toBe(rows()[0].key)
+  })
+
   it('an answer takes you to the next one', async () => {
     await wide()
     await host.select('table', `${SHOP}/s10`)
