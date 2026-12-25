@@ -1737,6 +1737,10 @@ async fn settle(
     // Nothing continues it: no queued message starts now, and its own
     // message is not held for a retry ([`holds_queue`]).
     let terminal = !holds_queue(&done) && queued.is_empty();
+    // One that holds its message for a retry too: only the person retries it.
+    if end.status == TurnStatus::Failed && queued.is_empty() {
+        crate::snooze::turn_failed(deps, session_id);
+    }
     deps.events
         .emit_completed(
             session_id,

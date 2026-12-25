@@ -558,6 +558,12 @@ async fn handle_with_delivery_lock(
     let (route, stored) =
         super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
             .await?;
+    if written_at.is_some()
+        && let (Some(id), Some(stored)) = (req.session_id.as_deref(), &stored)
+        && crate::snooze::is_asleep(&stored.metadata, AgentMessage::now_ms())
+    {
+        crate::snooze::wake(deps, id, Some(AgentMessage::now_ms()));
+    }
     if let super::harnesses::Route::Foreign(target) = route {
         // A harness that takes `/compact` gets it as its turn's message: its
         // agent compacts its own conversation.

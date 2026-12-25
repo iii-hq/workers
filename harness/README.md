@@ -2733,11 +2733,28 @@ turn events.
 ### Needs-you index
 
 `harness::needs-you::list { root_session_id?, session_id? }` (internal) answers
-`{ items, revision }`: everything that waits on a person across this
-harness's sessions, ordered by `since_ms` (permission-requests §8). An item is
+`{ items, revision, wakes_snoozed }`: everything that waits on a person across
+this harness's sessions, ordered by `since_ms` (permission-requests §8).
+`wakes_snoozed` is always `true`: this harness wakes a snoozed conversation that
+needs the person, and one without the field does not, so a client offers
+`session::snooze` only with it. An item is
 `{ id, revision, kind, session_id, root_session_id, parent_session_id?,
 ref: { question_id? | function_call_id? }, since_ms, harness, title?,
 summary, risk, subagent?, quick? }`:
+
+A conversation the person snoozed (`session::snooze`) is back as soon as it
+needs them: each item that appears ends the snooze of its main conversation
+with `session::unsnooze { session_id, since }`, `since` being the time the item
+waits from, so a question that was open before stays asleep with it. An
+`approval` or a `permission` sends no `since`: nobody can put it off, and one
+that came up just before the snooze was not seen. A message the person sends into
+the conversation wakes it too, and so does a turn that fails with no queued
+message after it, whichever harness ran it, in the conversation or in one of its
+side chats, even if an observer may start another later. Turns that end well or
+were stopped leave it alone, and so do those of sub-agents, schedules, observers
+and other agents until one of them needs the person. A wake that fails (while
+session-manager restarts, say) is tried again after 2, 10 and 60 seconds, then
+given up with a warning in the log.
 
 | `kind` | Source | `summary` | `risk` / `quick` |
 |---|---|---|---|
