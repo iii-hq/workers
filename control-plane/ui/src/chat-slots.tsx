@@ -344,7 +344,7 @@ function NeedsCardView({ host, message }: { host: Host; message: FunctionCallMes
 const DETAIL_PAGE_ID = 'control-plane-activity'
 
 const PAST: Record<string, string> = { stop: 'Stopped', pause: 'Paused', restart: 'Restarted', resume: 'Resumed', close: 'Closed', message: 'Sent a message to', start: 'Started', delegate: 'Assigned' }
-const RESPONSE: Record<string, string> = { approve: 'Approved', deny: 'Denied', answer: 'Answered', dismiss: 'Dismissed', block: 'Blocked', allow: 'Allowed' }
+const RESPONSE: Record<string, string> = { approve: 'Approved', deny: 'Denied', answer: 'Answered', dismiss: 'Dismissed', block: 'Blocked', allow: 'Allowed', deploy: 'Going live now' }
 
 function useActivityName(host: Host, id: string | undefined): string | null {
   const [name, setName] = useState<string | null>(null)

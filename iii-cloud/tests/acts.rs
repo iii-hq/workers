@@ -366,6 +366,9 @@ async fn a_restart_is_of_a_group_there_is() {
         (out.environment.as_str(), out.act.target.as_str()),
         ("production", "engine")
     );
+    // iii cloud only took it: what restarts is still on its way back (D-234).
+    let note = "iii cloud took the restart of the engine: it was not ready again yet.";
+    assert_eq!(out.act.note.as_deref(), Some(note));
 }
 
 #[tokio::test]

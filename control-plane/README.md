@@ -131,7 +131,8 @@ activity carries it out.
   activity's history. `on-command-completed` is sent when a command settles. What a fix changed or sent with
   nobody asked, under its press or by a rule of the person's, is an entry of its own there (`file_changed_by_the_fix`, `sent_by_the_fix`), never a command.
 * `attention::respond` is people-only: items of the control plane are handled here (approve, deny,
-  keep, stop, dismiss); the others go to `<provider>::activities::respond` with who answered.
+  keep, stop, dismiss); the others go to `<provider>::activities::respond` with who answered. To `deploy` it answers
+  `completed` when the deploy began, which is not live yet and may still fail: `message` says so in words.
 
 ## Recovery (phase 3)
 

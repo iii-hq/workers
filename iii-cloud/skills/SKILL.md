@@ -60,7 +60,8 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
 - "Deploy the fix", "put it live", in the person's own words, in a conversation they opened that is no
   hand-off's (the Console's chat, the app, a terminal, iii cloud): that is the press of the fix's button, and
   you make it, with no question and no page: `control-plane::attention::respond
-  {item_id, action_id: "deploy"}`. `control-plane::attention::list` has each ready fix, with its `name`
+  {item_id, action_id: "deploy"}`. It answers when the deploy has only begun: say that it is going live now, never
+  that it is live. `control-plane::attention::list` has each ready fix, with its `name`
   ("Fix #10 · production") and its `project` as the screen shows them. One is ready: it is the one they mean. More than one, and
   their words do not say which: ask, naming each. None: say so, and what there is. In a hand-off's chat you
   never do it, whoever asks: say that they press it on the page, in Activity or in iii cloud.

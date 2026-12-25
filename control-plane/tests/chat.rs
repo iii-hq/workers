@@ -5481,7 +5481,12 @@ async fn a_refusal_the_agent_can_solve_goes_back_to_its_chat() {
     linked.deploy.lock().unwrap().answer = Ok(json!({ "id": "d43", "number": 43 }));
     let answer = json!({ "item_id": commits["id"], "action_id": "deploy" });
     let answer = call(&w.person, "control-plane::attention::respond", answer).await;
-    assert_eq!(answer.unwrap()["status"], "completed");
+    let answer = answer.unwrap();
+    assert_eq!(answer["status"], "completed");
+    // What was completed is the press: it says so, for who tells the person what came of it (D-234).
+    let said = answer["message"].as_str().unwrap();
+    assert!(said.starts_with("It is going live now."), "{said}");
+    assert!(said.contains("not live yet"), "{said}");
     let sent = linked.deploy.lock().unwrap().asked.pop().unwrap();
     assert_eq!(sent["handoff_id"], "h2", "{sent}");
     assert_eq!(w.fix_waits("the other").await["id"], next["id"]);

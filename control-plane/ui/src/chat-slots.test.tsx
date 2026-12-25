@@ -63,6 +63,17 @@ it('says by name what a stop from the chat left running, and why (D-97)', async 
   expect(refused).not.toContain('It did not answer')
 })
 
+it('the card of a fix put live from the chat says that it is on its way, not that it is done (D-234)', async () => {
+  const iii = { call: async () => ({}), addConnectionStateListener: () => () => undefined }
+  const box = document.createElement('div')
+  const root = createRoot(box)
+  const message = { functionId: 'control-plane::attention::respond', input: { item_id: 'i', action_id: 'deploy' }, output: { status: 'completed', message: 'It is going live now.' } } as unknown as FunctionCallMessage
+  await act(async () => root.render(createCardRenderer({ iii } as unknown as Host).tryRender(message)))
+  expect(box.textContent).toContain('Going live now')
+  expect(box.textContent).not.toContain('Done')
+  act(() => root.unmount())
+})
+
 it("a card of the chat opens all an agent's command would touch", async () => {
   const stop = { ...item, id: 'c', source: 'control-plane', title: 'An agent wants to stop 8 activities', subject: { type: 'command', value: 'stop' }, call: { function_id: null, words: 'Stop “Dev server” and 7 more', arguments: null, asked_by: null, cut: true } }
   const iii = { call: async (fn: string) => (fn === 'control-plane::attention::get' ? { ...stop, call: { ...stop.call, will_apply: [{ activity_id: 'x', name: 'Dev server', kind: 'shell.job', project_id: null }] } } : { projects: [] }), addConnectionStateListener: () => () => undefined }

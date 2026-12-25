@@ -445,7 +445,14 @@ async fn to_put_live(
             json!({ "item_id": id, "action_id": "deploy" })
         )
     };
-    let told = "say in one short sentence, in the language they write in, what came of it";
+    // The answer to the press comes while the deploy runs (D-234).
+    let shows = match cloud {
+        Some(_) => "My work in iii cloud",
+        None => "Activity on this machine",
+    };
+    let told = format!(
+        "say in one short sentence, in the language they write in, what is going live now, by its name and its project, and that how it ends shows in {shows}. The answer comes when the deploy has only begun: it is not live yet and may still fail, so never say that it is live, done or completed, and quote no status. If the answer is a refusal, say that it did not go, and why"
+    );
     Some(match these.as_slice() {
         [one] => format!(
             "{took} One fix is ready to go live: {}. If that is what they ask for, put it live now with {}: their words are the press of its button, so ask them nothing first and look for nothing else. Then {told}. If they name another project or fix, put nothing live, and say which one is ready.",

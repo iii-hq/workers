@@ -743,6 +743,18 @@ async fn ask_again(
     Ok(())
 }
 
+/// What the agent that pressed the button tells the person: the answer comes seconds after the press, with the deploy
+/// still on its way, and "completed" alone read as live (D-234).
+fn on_its_way(name: Option<&str>) -> String {
+    // What takes up commits of the person's has a name that is no fix's.
+    let what = name
+        .filter(|name| name.starts_with("Fix "))
+        .map_or_else(|| "It".to_owned(), |name| format!("“{name}”"));
+    format!(
+        "{what} is going live now. Its deploy has only begun: it is not live yet, and may still fail. How it ends shows in Activity on this machine, and in My work in iii cloud."
+    )
+}
+
 const ONLY_YOU_DEPLOY: &str = "Only the person puts a fix live, or the agent of a conversation they opened when they ask for it there in their own words. The person presses \"Deploy the fix\" in Activity on this machine, or in iii cloud.";
 
 /// "Deploy the fix", from the item: the person's, on the screen or in words to the agent of their conversation.
@@ -759,7 +771,11 @@ pub(super) async fn deploy(ctx: &Arc<Ctx>, id: &str, by: &Authority) -> Value {
         None => Err("not_ready".into()),
     };
     match sent {
-        Ok(()) => json!({ "status": "completed" }),
+        // The press is what was completed.
+        Ok(()) => {
+            let name = item.and_then(|i| i.of.name);
+            json!({ "status": "completed", "message": on_its_way(name.as_deref()) })
+        }
         Err(code) => {
             // The item says it with the name of the branch.
             let said = item_of(ctx, id)
@@ -799,6 +815,27 @@ pub(crate) async fn put_live(
 mod tests {
     use super::*;
     use crate::store::Store;
+
+    /// The deploy has begun, and nothing says that it is over (D-234).
+    #[test]
+    fn a_deploy_that_began_is_not_said_to_be_live() {
+        let fix = on_its_way(Some("Fix #6 · production"));
+        assert!(
+            fix.starts_with("“Fix #6 · production” is going live now."),
+            "{fix}"
+        );
+        for name in [None, Some("Prepare the deploy · production")] {
+            let said = on_its_way(name);
+            assert!(said.starts_with("It is going live now."), "{said}");
+        }
+        for says in [
+            "not live yet",
+            "Activity on this machine",
+            "My work in iii cloud",
+        ] {
+            assert!(fix.contains(says), "{fix}");
+        }
+    }
 
     /// What a refusal says is what happened: only iii cloud's silence is iii cloud's.
     #[test]
