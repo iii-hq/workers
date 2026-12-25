@@ -43,6 +43,7 @@ use serde_json::json;
 use tokio::sync::{Mutex, watch};
 
 use crate::config::{SharedConfig, SkillsConfig};
+use crate::events;
 use crate::fs_source::{self, FsSkill, SkillFrontmatter};
 use crate::functions::error::{NextAction, SuggestEntry, invalid_input_message, not_found_message};
 
@@ -340,13 +341,34 @@ impl RegisteredWorkersCache {
         state.last.as_ref().map(|answer| answer.status.clone())
     }
 
-    /// Calls `compose::status` one time and keeps the answer.
+    /// Calls `compose::status` one time and keeps the answer. An answer that
+    /// changes the set of names calls `directory::skills::on-change`: a list
+    /// read before it was filtered with the old set, or not at all.
     /// `compose::status` replaced `worker::list` in iii 0.23; see
     /// [`compose_status_request`] for how the call is routed.
     pub async fn ask(&self, iii: &IIIClient) -> Asked {
+        let call = || iii.call(compose_status_request(5_000));
+        let changed = || {
+            let payload = serde_json::json!({ "op": "workers" });
+            events::send_change(iii, events::SKILLS_ON_CHANGE, payload)
+        };
+        self.ask_with(call, changed).await
+    }
+
+    async fn ask_with<C, CallFut, A, AnnounceFut>(&self, call: C, changed: A) -> Asked
+    where
+        C: FnOnce() -> CallFut,
+        CallFut: Future<Output = Result<serde_json::Value, Error>>,
+        A: FnOnce() -> AnnounceFut,
+        AnnounceFut: Future<Output = ()>,
+    {
         let request = self.requests.fetch_add(1, Ordering::SeqCst) + 1;
-        let reply = iii.call(compose_status_request(5_000)).await;
-        self.record(request, reply)
+        let reply = call().await;
+        let (asked, set_changed) = self.record(request, reply);
+        if set_changed {
+            changed().await;
+        }
+        asked
     }
 
     /// Asks until no operation holds the project. One task at a time asks: a
@@ -403,8 +425,13 @@ impl RegisteredWorkersCache {
         });
     }
 
-    /// Keeps the reply to request number `request`.
-    pub(crate) fn record(&self, request: u64, reply: Result<serde_json::Value, Error>) -> Asked {
+    /// Keeps the reply to request number `request`. The flag says that the set
+    /// of names is now another one, also for the first answer.
+    pub(crate) fn record(
+        &self,
+        request: u64,
+        reply: Result<serde_json::Value, Error>,
+    ) -> (Asked, bool) {
         let asked = match &reply {
             Ok(status) if status.get("containers").is_some_and(|c| c.is_array()) => Asked::Answer,
             Ok(_) => Asked::NoAnswer,
@@ -423,6 +450,7 @@ impl RegisteredWorkersCache {
                 tracing::warn!(%error, "compose::status failed; using last-known registered set");
             }
         }
+        let mut changed = false;
         self.state.send_modify(|state| match (asked, reply) {
             (Asked::Answer, Ok(status)) => {
                 let newest = state
@@ -431,6 +459,10 @@ impl RegisteredWorkersCache {
                     .is_none_or(|last| last.request < request);
                 if newest && let Some(workers) = parse_worker_names(&status) {
                     state.no_answer = false;
+                    changed = state
+                        .last
+                        .as_ref()
+                        .is_none_or(|last| last.workers != workers);
                     state.last = Some(Answer {
                         request,
                         at: Instant::now(),
@@ -442,7 +474,7 @@ impl RegisteredWorkersCache {
             (Asked::Busy, _) => {}
             _ => state.no_answer = true,
         });
-        asked
+        (asked, changed)
     }
 }
 
@@ -1741,7 +1773,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_old_set_stays_until_the_next_answer() {
         let cache = RegisteredWorkersCache::new(0);
-        assert_eq!(cache.record(1, containers(&["alpha"])), Asked::Answer);
+        assert_eq!(cache.record(1, containers(&["alpha"])).0, Asked::Answer);
         for (reply, asked) in [
             (refused("PROJECT_BUSY"), Asked::Busy),
             (refused("function_not_found"), Asked::NoAnswer),
@@ -1750,7 +1782,7 @@ mod tests {
             (Ok(json!({ "containers": "none" })), Asked::NoAnswer),
             (refused("FORBIDDEN"), Asked::Closed),
         ] {
-            assert_eq!(cache.record(2, reply), asked);
+            assert_eq!(cache.record(2, reply).0, asked);
             assert_eq!(shown(&cache).await, ["alpha"], "{asked:?}");
         }
         cache.record(3, containers(&["alpha", "beta"]));
@@ -1765,12 +1797,51 @@ mod tests {
     async fn a_late_answer_does_not_replace_a_newer_one() {
         let cache = RegisteredWorkersCache::new(60_000);
         cache.record(2, containers(&["alpha", "beta"]));
-        assert_eq!(cache.record(1, containers(&["alpha"])), Asked::Answer);
+        assert_eq!(cache.record(1, containers(&["alpha"])).0, Asked::Answer);
         assert_eq!(shown(&cache).await, ["alpha", "beta"]);
         assert_eq!(
             cache.status().unwrap()["containers"][1]["container"],
             "beta"
         );
+    }
+
+    #[test]
+    fn a_change_of_the_set_is_the_first_answer_or_another_set() {
+        let cache = RegisteredWorkersCache::new(60_000);
+        assert!(!cache.record(1, refused("PROJECT_BUSY")).1);
+        assert!(cache.record(2, containers(&["alpha"])).1, "first answer");
+        assert!(!cache.record(3, containers(&["alpha"])).1, "the same set");
+        assert!(!cache.record(4, refused("TIMEOUT")).1, "no answer");
+        assert!(cache.record(6, containers(&["alpha", "beta"])).1);
+        assert!(!cache.record(5, containers(&["alpha"])).1, "a late answer");
+    }
+
+    /// A list that is read while the project is busy has the old set. The
+    /// change is called after the answer that has the new one.
+    #[tokio::test(start_paused = true)]
+    async fn a_new_set_after_a_busy_project_is_reported_one_time() {
+        let cache = RegisteredWorkersCache::new(60_000);
+        cache.record(1, containers(&["alpha"]));
+        cache.requests.store(1, Ordering::SeqCst);
+        let reported = std::sync::Mutex::new(Vec::new());
+        let replies = std::sync::Mutex::new(vec![
+            containers(&["alpha", "beta"]),
+            refused("PROJECT_BUSY"),
+        ]);
+        let ask = || {
+            let call = || async { replies.lock().unwrap().pop().unwrap() };
+            let changed = || async {
+                reported.lock().unwrap().push(cache.last_workers());
+            };
+            cache.ask_with(call, changed)
+        };
+        assert_eq!(ask().await, Asked::Busy);
+        assert_eq!(shown(&cache).await, ["alpha"]);
+        assert!(reported.lock().unwrap().is_empty());
+        assert_eq!(cache.ask_until_free_with(ask).await, Asked::Answer);
+        let reported = reported.lock().unwrap();
+        assert_eq!(reported.len(), 1);
+        assert_eq!(reported[0].as_ref().map(HashSet::len), Some(2));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1787,14 +1858,12 @@ mod tests {
                     calls.fetch_add(1, Ordering::SeqCst);
                     let request = cache.requests.fetch_add(1, Ordering::SeqCst) + 1;
                     let done = tokio::time::Instant::now() >= ends;
-                    cache.record(
-                        request,
-                        if done {
-                            containers(&["beta"])
-                        } else {
-                            refused("PROJECT_BUSY")
-                        },
-                    )
+                    let reply = if done {
+                        containers(&["beta"])
+                    } else {
+                        refused("PROJECT_BUSY")
+                    };
+                    cache.record(request, reply).0
                 };
                 cache.ask_until_free_with(ask).await
             })

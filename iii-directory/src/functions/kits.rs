@@ -347,15 +347,13 @@ impl Ctx {
     }
 
     /// Read the installed workers again. When another operation holds the
-    /// project, go on in the background until it ends, and then report the
-    /// change of the skills list.
-    async fn refresh_workers(&self, payload: Value) {
+    /// project, go on in the background until it ends. The cache reports a
+    /// change of the set.
+    async fn refresh_workers(&self) {
         if self.cache.ask(&self.iii).await == Asked::Busy {
             let ctx = self.clone();
             tokio::spawn(async move {
-                if ctx.cache.ask_until_free(&ctx.iii).await == Asked::Answer {
-                    events::send_change(&ctx.iii, events::SKILLS_ON_CHANGE, payload).await;
-                }
+                ctx.cache.ask_until_free(&ctx.iii).await;
             });
         }
     }
@@ -377,7 +375,7 @@ impl Ctx {
                 let payload = json!({ "op": "kit", "kit": report.kit, "plan_id": report.plan_id });
                 // Before the events, so that a list they cause shows the workers.
                 if !moved.is_empty() || !report.workers_removed.is_empty() {
-                    self.refresh_workers(payload.clone()).await;
+                    self.refresh_workers().await;
                 }
                 if report.agents_changed {
                     events::send_change(&self.iii, events::AGENTS_ON_CHANGE, payload.clone()).await;

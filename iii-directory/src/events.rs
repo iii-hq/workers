@@ -53,8 +53,9 @@ pub const KITS_ON_CHANGE: &str = "directory::kits::on-change";
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ChangeEvent {
     /// `create`, `update`, `delete` (one file), `download` (a bundle),
-    /// `kit` (a kit apply) or `external` (an edit on disk outside this
-    /// worker).
+    /// `kit` (a kit apply), `external` (an edit on disk outside this
+    /// worker) or `workers` (the installed workers changed, so another set of
+    /// skills shows).
     pub op: String,
     /// `create`, `update`, `delete`: the edited skill (its id), system
     /// prompt or agent profile.
@@ -140,7 +141,8 @@ pub fn register_all(iii: &IIIClient) {
                  least one skill markdown file, or a directory::skills::update, create, or \
                  delete. Also called with { op: \"external\" } when a watched skills root \
                  changes on disk outside this worker, including the read-only agents skills \
-                 root when that root exists at startup. Observe it; filter on input.op, \
+                 root when that root exists at startup, and with { op: \"workers\" } when the \
+                 installed workers change. Observe it; filter on input.op, \
                  input.name (the skill id) or input.namespace.",
             )
             .private(),
