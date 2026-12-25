@@ -113,7 +113,9 @@ fn effort_option(model: &Model, starts_off: bool) -> Option<OptionDescriptor> {
     let none = efforts.iter().find(|e| e.effort == NONE);
     let can_be_off = model.supports_thinking_off.unwrap_or(none.is_some());
     let starts_off = can_be_off && (starts_off || none.is_some_and(|none| none.default));
-    // Least first, whatever the provider's order; a level nobody ranks is last.
+    // Least first. A list that goes that way already keeps the model's own
+    // order, so a level nobody ranks stays where the model has it; in one that
+    // does not, such a level is last.
     let mut efforts: Vec<&ReasoningEffort> = efforts
         .iter()
         .filter(|e| ![NONE, OFF, DEFAULT].contains(&e.effort.as_str()))
@@ -123,7 +125,9 @@ fn effort_option(model: &Model, starts_off: bool) -> Option<OptionDescriptor> {
         return None;
     }
     let rank = |e: &&ReasoningEffort| EFFORT_ORDER.iter().position(|known| *known == e.effort);
-    efforts.sort_by_key(|e| rank(e).unwrap_or(EFFORT_ORDER.len()));
+    if !efforts.iter().filter_map(rank).is_sorted() {
+        efforts.sort_by_key(|e| rank(e).unwrap_or(EFFORT_ORDER.len()));
+    }
     let mut options = Vec::with_capacity(efforts.len() + 2);
     if !starts_off && !efforts.iter().any(|e| e.default) {
         options.push(OptionChoice {
@@ -271,6 +275,25 @@ mod tests {
         assert_eq!(
             ids,
             ["default", "off", "low", "high", "xhigh", "max", "ultra"]
+        );
+    }
+
+    // `warp` is a level nobody knows. Prevents: it being dropped, moved to the
+    // end or shown without what the model says about it.
+    #[test]
+    fn a_level_nobody_knows_stays_where_the_model_has_it() {
+        let row = json!({ "reasoning_efforts": [
+            { "effort": "low", "default": true },
+            { "effort": "warp", "description": "Goes on by itself" },
+            { "effort": "high" },
+        ] });
+        assert_eq!(
+            options(row, false)[0]["options"],
+            json!([
+                { "id": "low", "label": "Low", "isDefault": true },
+                { "id": "warp", "label": "Warp", "description": "Goes on by itself" },
+                { "id": "high", "label": "High" },
+            ])
         );
     }
 

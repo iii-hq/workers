@@ -473,6 +473,48 @@ async fn a_working_sub_agent_refuses_but_a_read_only_one_does_not() {
     handle(&stack.deps, req("acp-two")).await.unwrap();
 }
 
+// Prevents: an option picked for one agent's model (Fast) going on in the
+// next agent, or in the first one when the chat comes back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_picked_option_is_gone_there_and_back() {
+    let stack = switch_stack().await;
+    let fast = json!([{ "id": "fastMode", "value": true }]);
+    let sent = request(json!({
+        "session_id": "s1", "message": "fast", "options": { "model_options": fast }
+    }));
+    let turn = crate::functions::send::handle(&stack.deps, sent)
+        .await
+        .unwrap()
+        .turn_id;
+    let completed =
+        |turn: String| report_req(json!({"session_id":"s1","turn_id":turn,"kind":"completed"}));
+    ext_turn::report(&stack.deps, completed(turn))
+        .await
+        .unwrap();
+    for to in ["acp-two", "acp-fake"] {
+        handle(&stack.deps, req(to)).await.unwrap();
+        let turn = start(&stack, "hello").await;
+        ext_turn::report(&stack.deps, completed(turn))
+            .await
+            .unwrap();
+    }
+    let picks = |calls: Vec<Value>| -> Vec<Value> {
+        calls
+            .iter()
+            .map(|call| call["model_options"].clone())
+            .collect()
+    };
+    assert_eq!(
+        picks(stack.calls("acp-fake::harness::turn")),
+        [fast, Value::Null]
+    );
+    assert_eq!(picks(stack.calls("acp-two::harness::turn")), [Value::Null]);
+    for call in stack.calls("session::set-harness") {
+        let unset = call["unset"].as_array().unwrap();
+        assert!(unset.contains(&json!("model_options")), "{call}");
+    }
+}
+
 // Prevents: two harnesses' turn state on one chat after a switch.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_switch_releases_forgets_moves_and_marks_the_chat() {
@@ -500,7 +542,7 @@ async fn a_switch_releases_forgets_moves_and_marks_the_chat() {
     assert_eq!(
         stack.calls("session::set-harness"),
         vec![json!({"session_id":"s1","harness":"acp-two",
-        "unset":["model","thinking_level","speed","account_in_use"]})]
+        "unset":["model","model_options","thinking_level","speed","account_in_use"]})]
     );
     let entry = stack
         .appended("s1")

@@ -95,7 +95,11 @@ fn read_json(file: &Path) -> Option<Value> {
 pub(crate) fn names_models(settings: &Value) -> bool {
     let named = |settings: &Value| settings.get("availableModels").is_some();
     let managed = || crate::cli::skip::managed_files();
-    named(settings) || managed().iter().filter_map(|f| read_json(f)).any(|s| named(&s))
+    named(settings)
+        || managed()
+            .iter()
+            .filter_map(|f| read_json(f))
+            .any(|s| named(&s))
 }
 
 /// The person's `settings.json`; a missing or broken one reads as no settings.

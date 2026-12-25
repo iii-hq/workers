@@ -144,6 +144,10 @@
         "description": "The harness the list is for.",
         "type": "string"
       },
+      "model_options": {
+        "description": "This harness takes `options.model_options` on `harness::send` and hands them on, so a row's `option_descriptors` can be picked. One without this field passes the descriptors through and drops the picks.",
+        "type": "boolean"
+      },
       "models": {
         "description": "The models, in the harness's order (for `iii`, llm-router's, best first). Empty for a harness without the model control.",
         "items": {
@@ -161,6 +165,7 @@
     },
     "required": [
       "harness",
+      "model_options",
       "models",
       "providers"
     ],
