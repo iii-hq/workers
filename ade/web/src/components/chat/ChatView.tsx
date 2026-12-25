@@ -5609,7 +5609,13 @@ export function ChatView({
                 <QueuedStrip
                   rows={visibleQueued}
                   draining={drainingQueue}
-                  onResume={heldQueue.resume}
+                  // As in T3 there is one Resume, the message box's: it goes on
+                  // and then sends these. That one is Stop while a turn runs.
+                  onResume={
+                    chatCaps.resume && !streamingIndicator && !resume.unread
+                      ? undefined
+                      : heldQueue.resume
+                  }
                   resuming={
                     heldQueue.resuming || resume.resuming || !!browsedQueuedId
                   }

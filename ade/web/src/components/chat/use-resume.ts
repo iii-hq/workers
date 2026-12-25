@@ -56,6 +56,7 @@ export function useResume({
   // The chat whose click is not answered yet: another can be open by then.
   const [asking, setAsking] = useState<string | null>(null)
   const failures = useRef(0)
+  const [unread, setUnread] = useState(false)
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `held`, `revision` and `reads` ask again
   useEffect(() => {
@@ -75,12 +76,14 @@ export function useResume({
       (state) => {
         if (left) return
         failures.current = 0
+        setUnread(false)
         setKnown({ ...state, conversationId })
         if (state.untilMs) readAgainIn(state.untilMs - Date.now() + 250)
       },
       () => {
         if (left) return
         setKnown(null)
+        setUnread(true)
         failures.current += 1
         if (failures.current < TRIES) readAgainIn(TRY_AGAIN_MS)
       },
@@ -114,5 +117,7 @@ export function useResume({
     /** Absent: there is nothing to go on with. */
     resume: idle && state?.how && resumeTurn ? resume : undefined,
     resuming: busy,
+    /** The harness did not say whether it can. */
+    unread,
   }
 }

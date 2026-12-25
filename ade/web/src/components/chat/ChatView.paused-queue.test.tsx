@@ -790,6 +790,21 @@ describe('with a harness that goes on with a stopped chat', () => {
     expect(said).toEqual([])
   })
 
+  it('there is one Resume at a time, and always one', async () => {
+    queue = [plums({ held: true })]
+    await show('idle')
+    expect(sendButton('resume')).not.toBeNull()
+    expect(resume()).toBeUndefined()
+    // The message box has Stop then.
+    await show('working')
+    expect(sendButton('resume')).toBeNull()
+    expect(resume()).toBeDefined()
+    resumeState.mockRejectedValue(new Error('connection lost'))
+    await show('idle')
+    expect(sendButton('resume')).toBeNull()
+    expect(resume()).toBeDefined()
+  })
+
   it('writing turns it back into Send', async () => {
     await show('idle')
     expect(sendButton('resume')).not.toBeNull()
