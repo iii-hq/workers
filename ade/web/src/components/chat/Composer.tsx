@@ -1299,6 +1299,14 @@ export function Composer({
       onSubmit({ text, attachments: [] })
     }
   }, [submitDisabled, model, onSubmit, handleSubmit, heldSendsRef])
+  // Going to another workspace takes a held Enter back: the draft may be sent
+  // or changed there, and nobody would see this one go.
+  useEffect(
+    () => () => {
+      pendingSubmitRef.current = null
+    },
+    [],
+  )
 
   // The drop zone is the whole chat pane, claimed in the capture phase — see
   // `use-file-drop`. A drop onto the transcript, where people actually let go
@@ -1449,9 +1457,12 @@ export function Composer({
         lexicalEditorRef={lexicalEditorRef}
         ariaLabel={inputLabel}
         onChange={(text) => {
+          // Focus alone is an update of the editor. Reported as a change, it
+          // would replace a draft written on another device with this one.
+          const changed = text !== textRef.current
           textRef.current = text
           setHasText(text.trim().length > 0)
-          if (browseIdRef.current === null) onTextChange?.(text)
+          if (changed && browseIdRef.current === null) onTextChange?.(text)
           if (pendingSubmitRef.current !== text) pendingSubmitRef.current = null
         }}
         onSubmit={handleSubmit}

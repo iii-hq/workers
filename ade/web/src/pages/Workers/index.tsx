@@ -440,7 +440,11 @@ function WorkersPage({
 
   // The palette opens this screen on the worker it picked: select it when it
   // is here, otherwise filter the list by what was asked for.
-  const [pending, setPending] = useState(takePendingWorkerSearch)
+  const [pending, setPending] = useState<string | null>(null)
+  useEffect(() => {
+    const asked = takePendingWorkerSearch()
+    if (asked) setPending(asked)
+  }, [])
   useEffect(() => {
     if (!pending || !data) return
     setPending(null)
