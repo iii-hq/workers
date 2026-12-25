@@ -31,7 +31,15 @@ pub struct Counters {
     pub turns: u64,
     /// Read, written and cached, all together.
     pub tokens: u64,
+    /// Of the turns whose conversation has a price.
     pub cost_usd: f64,
+    /// Tokens left out of `cost_usd`: iii has no price for their model.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub unpriced_tokens: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 impl Counters {
@@ -39,6 +47,7 @@ impl Counters {
         self.turns += other.turns;
         self.tokens += other.tokens;
         self.cost_usd += other.cost_usd;
+        self.unpriced_tokens += other.unpriced_tokens;
     }
 }
 
@@ -105,6 +114,7 @@ pub async fn count(deps: &Deps, session_id: &str) -> Result<(), Error> {
         turns: u64::from(root == session_id),
         tokens: spent.tokens.saturating_sub(seen.tokens),
         cost_usd: (spent.cost_usd - seen.cost_usd).max(0.0),
+        unpriced_tokens: spent.unpriced_tokens.saturating_sub(seen.unpriced_tokens),
     });
     state::set(&deps.iii, STATE_SCOPE, &day_key, json!(day), timeout).await?;
     state::set(&deps.iii, STATE_SCOPE, &seen_key, json!(spent), timeout).await
@@ -123,10 +133,12 @@ async fn spent(deps: &Deps, root: &str) -> Result<Counters, Error> {
         .iter()
         .filter_map(|kind| totals[format!("{kind}_tokens")].as_u64())
         .sum();
+    let cost = totals["cost_usd"].as_f64();
     Ok(Counters {
         turns: 0,
         tokens,
-        cost_usd: totals["cost_usd"].as_f64().unwrap_or_default(),
+        cost_usd: cost.unwrap_or_default(),
+        unpriced_tokens: if cost.is_none() { tokens } else { 0 },
     })
 }
 

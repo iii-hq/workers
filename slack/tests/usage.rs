@@ -63,6 +63,25 @@ async fn each_turn_is_counted_once_for_who_asked() {
 }
 
 #[tokio::test]
+async fn tokens_without_a_price_are_said_and_not_free() {
+    let target = json!({ "team": "T1", "channel": "D1", "thread_ts": "1.0",
+        "recipient_user_id": "U1" });
+    let (deps, _engine) = bus::deps(
+        WorkerConfig::default(),
+        &[("session:s1:target", target)],
+        |_, _| Some(json!({ "totals": { "input_tokens": 7, "cost_usd": null } })),
+    )
+    .await;
+    count(&deps, "s1").await.unwrap();
+    count(&deps, "s1").await.unwrap();
+    let got = usage(&deps, UsageReq::default()).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(got).unwrap()["total"],
+        json!({ "turns": 2, "tokens": 7, "cost_usd": 0.0, "unpriced_tokens": 7 })
+    );
+}
+
+#[tokio::test]
 async fn a_day_that_cannot_be_read_is_not_written_over() {
     let target = json!({ "team": "T1", "channel": "D1", "thread_ts": "1.0",
         "recipient_user_id": "U1" });

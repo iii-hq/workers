@@ -25,6 +25,7 @@
         "properties": {
           "cost_usd": {
             "default": 0.0,
+            "description": "Of the turns whose conversation has a price.",
             "format": "double",
             "type": "number"
           },
@@ -38,6 +39,12 @@
           "turns": {
             "default": 0,
             "description": "Times the bot worked on something the person asked.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "unpriced_tokens": {
+            "description": "Tokens left out of `cost_usd`: iii has no price for their model.",
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
@@ -49,6 +56,7 @@
         "properties": {
           "cost_usd": {
             "default": 0.0,
+            "description": "Of the turns whose conversation has a price.",
             "format": "double",
             "type": "number"
           },
@@ -62,6 +70,12 @@
           "turns": {
             "default": 0,
             "description": "Times the bot worked on something the person asked.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "unpriced_tokens": {
+            "description": "Tokens left out of `cost_usd`: iii has no price for their model.",
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
