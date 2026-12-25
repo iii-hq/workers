@@ -267,7 +267,7 @@ fn options_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet {
         wanted(
             entry,
             "options::get",
-            format!("This ACP agent's mode and other options as one chat has them, else the settings' defaults: {VIEW}. rev grows with each change; chosen: the chat picked something; asks: a mode was picked, so its permission requests are shown, whatever auto_allow says; auto_allow: a boolean, true when the settings allow any request with no card, so for \"edits\" too; auto_allow_level: true, \"edits\" or false, as in the settings."),
+            format!("This ACP agent's mode and other options as one chat has them, else the settings' defaults: {VIEW}. rev grows with each change; chosen: the chat picked something; asks: a mode was picked, so its permission requests are shown, whatever auto_allow says; auto_allow: a boolean, true when the settings allow any request with no card, so for \"edits\" too; auto_allow_level: true, \"edits\" or false, as in the settings. With model, the options of that model, else of the agent's last list."),
             serde_json::to_value(schemars::schema_for!(OptionsGet)).expect("a schema serializes"),
             handler(manager, &entry.key, |m, key, input| async move {
                 let request: OptionsGet = serde_json::from_value(input)

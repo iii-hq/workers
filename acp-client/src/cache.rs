@@ -7,7 +7,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::describe::EFFORTS;
 use crate::options::{AgentOption, Choice, Kind, OptionValue};
 use crate::permission::single_line;
 
@@ -70,6 +69,10 @@ pub struct SelectOption {
     pub values: Vec<(String, String)>,
 }
 
+/// Names that tell an effort from another option where the agent does not say
+/// which it is. Never what an agent may offer: that is its own list.
+const LEVEL_NAMES: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
 /// The options a turn sets on the agent's session.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum OptionKind {
@@ -112,6 +115,10 @@ pub struct AgentCache {
     /// before this has none.
     #[serde(default)]
     pub model_lists: BTreeMap<String, Vec<Value>>,
+    /// The agent the lists are of, where a probe that found it signed out or
+    /// failed only kept them; else they are of `agent_info`.
+    #[serde(default)]
+    pub lists_of: Option<AgentInfo>,
     /// In a session's cache, the ids of the options it did not list itself:
     /// they are the agent's last list's (`take_option`).
     #[serde(skip)]
@@ -340,6 +347,7 @@ impl AgentCache {
             v2_refused: false,
             modes_were_thinking_levels: false,
             model_lists: BTreeMap::new(),
+            lists_of: None,
             lent: BTreeSet::new(),
         }
     }
@@ -453,8 +461,7 @@ impl AgentCache {
             return;
         };
         let ids = legacy_choices(modes, ("availableModes", "available_modes"), ("id", "id"));
-        // `max` is pi's highest level, which the harness has no name for.
-        let level = |id: &str| id == "max" || EFFORTS.contains(&id);
+        let level = |id: &str| LEVEL_NAMES.contains(&id);
         let named =
             self.effort().is_some() && !ids.is_empty() && ids.iter().all(|c| level(&c.value));
         if named || self.thinking_levels(modes) {
@@ -791,7 +798,7 @@ impl AgentCache {
                     && o.get("type").and_then(Value::as_str) == Some("select")
                     && option_choices(o)
                         .iter()
-                        .any(|c| c.value != "off" && EFFORTS.contains(&c.value.as_str()))
+                        .any(|c| c.value != "off" && LEVEL_NAMES.contains(&c.value.as_str()))
             })
         })
     }

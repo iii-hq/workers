@@ -93,7 +93,8 @@ async fn row(s: &Started, model: &str) -> (Vec<Value>, Vec<Value>) {
 #[tokio::test]
 async fn both_ways_to_pick_write_one_record_and_the_newer_wins() {
     let s = boot(script(), json!({}), fast_run()).await;
-    let list = json!([{"id": "effort", "value": "max"}, {"id": "fast", "value": true}]);
+    // The agent calls it `fast`; a model's list, `fastMode`.
+    let list = json!([{"id": "effort", "value": "max"}, {"id": "fastMode", "value": true}]);
     // Over the older field.
     let mut first = picked(list.clone());
     first["thinking_level"] = json!("low");
@@ -170,6 +171,42 @@ async fn an_unknown_option_is_told_once_and_a_wrong_value_fails_the_turn() {
     }
     assert_eq!(prompts(), 2);
     assert!(sets(&s).is_empty());
+}
+
+// `warp` is a level nobody knows: it is sent because the model lists it.
+// Prevents: a chat that fails after it moved to a model without its level.
+#[tokio::test]
+async fn a_level_nobody_knows_is_sent_and_left_behind_with_its_model() {
+    let warp = json!([{"id": "effort", "value": "warp"}]);
+    for (older, list) in [
+        (false, picked(warp)),
+        (true, json!({"reasoning_effort": "warp"})),
+    ] {
+        let mut script = script();
+        script["answers"]["session/new"]["result"]["configOptions"] =
+            options("big", "low", &["low", "warp"]);
+        let s = boot(script.clone(), json!({}), fast_run()).await;
+        assert_eq!(run(&s, "t1", list.clone()).await["status"], "completed");
+        assert_eq!(sets(&s), [(json!("level"), json!("warp"))]);
+
+        script["answers"]["session/set_config_option"] =
+            json!({"result": {"configOptions": options("small", "low", &["low"])}});
+        let s = boot(script, json!({}), fast_run()).await;
+        let mut moved = list;
+        moved["model"] = json!("small");
+        for turn in ["t1", "t2"] {
+            let done = run(&s, turn, moved.clone()).await;
+            assert_eq!(done["status"], "completed", "{done}");
+        }
+        assert_eq!(sets(&s), [(json!("model"), json!("small"))]);
+        let told = notices(&s);
+        // An older client names it anew with each message.
+        assert_eq!(told.len(), if older { 2 } else { 1 }, "{told:?}");
+        assert!(
+            told[0].starts_with("Fake has no effort level \"warp\" for this model"),
+            "{told:?}"
+        );
+    }
 }
 
 // Prevents: a send that loosens what the agent may do, or a list that turns
@@ -258,6 +295,49 @@ async fn a_named_effort_and_default_need_no_list() {
     assert!(notices(&s).is_empty(), "{:?}", notices(&s));
 }
 
+// Prevents: an option of the model just picked refused, or not shown, because
+// the agent's last session was in a model without it.
+#[tokio::test]
+async fn an_option_can_be_picked_in_a_model_the_agent_is_not_in() {
+    let mut script = script();
+    let mut small = options("small", "low", &["low"]);
+    small.as_array_mut().unwrap().retain(|o| o["id"] != "fast");
+    script["answers"]["session/set_config_option"] = json!({"result": {"configOptions": small}});
+    let s = boot(script, json!({}), fast_run()).await;
+    let turn = json!({"model": "small"});
+    assert_eq!(run(&s, "t1", turn).await["status"], "completed");
+
+    let get = |payload: Value| s.host.invoke(GET, payload);
+    let fast = |view: &Value| {
+        let rows = view["options"].as_array().unwrap();
+        rows.iter().find(|row| row["id"] == "fast").cloned()
+    };
+    // The agent's last list, as before.
+    let last = get(json!({"session_id": "s1"})).await.unwrap();
+    assert_eq!((fast(&last), last.get("model")), (None, None));
+    let pick = json!({"session_id": "s1", "id": "fast", "value": true});
+    let refused = s.host.invoke(SET, pick.clone()).await.unwrap_err();
+    assert_eq!(refused, "Fake has no option \"fast\".");
+
+    let big = json!({"session_id": "s1", "model": "big"});
+    let view = get(big.clone()).await.unwrap();
+    assert_eq!(view["model"], "big");
+    assert_eq!(fast(&view).unwrap()["value"], false);
+    let in_big = |mut payload: Value| {
+        payload["model"] = json!("big");
+        payload
+    };
+    let view = s.host.invoke(SET, in_big(pick.clone())).await.unwrap();
+    assert_eq!(fast(&view).unwrap()["value"], true);
+    assert_eq!(fast(&get(big).await.unwrap()).unwrap()["value"], true);
+    let record = s.host.state_value(SCOPE, "s1").unwrap();
+    assert_eq!(record["values"], json!({"fast": true}));
+    // One that model lacks is refused as ever.
+    let mut small = pick;
+    small["model"] = json!("small");
+    assert!(s.host.invoke(SET, small).await.is_err());
+}
+
 #[tokio::test]
 async fn a_row_learns_its_options_with_the_first_turn_in_its_model() {
     let mut script = script();
@@ -265,9 +345,9 @@ async fn a_row_learns_its_options_with_the_first_turn_in_its_model() {
         json!({"result": {"configOptions": options("small", "low", &["low"])}});
     let s = boot(script, json!({}), fast_run()).await;
     let ids = |ids: &[&str]| ids.iter().map(|id| json!(id)).collect::<Vec<Value>>();
-    let all = ids(&["effort", "fast", "mode"]);
+    let all = ids(&["effort", "fastMode", "mode"]);
     assert_eq!(row(&s, "big").await, (all.clone(), ids(&["low", "max"])));
-    assert_eq!(row(&s, "small").await, (ids(&["fast", "mode"]), vec![]));
+    assert_eq!(row(&s, "small").await, (ids(&["fastMode", "mode"]), vec![]));
     let turn = json!({"model": "small"});
     assert_eq!(run(&s, "t1", turn).await["status"], "completed");
     assert_eq!(row(&s, "small").await, (all.clone(), ids(&["low"])));

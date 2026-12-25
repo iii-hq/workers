@@ -126,8 +126,10 @@ fn effort_option(model: &Model<'_>) -> Option<OptionDescriptor> {
 }
 
 /// Whether a conversation starts in fast mode by the person's settings.
-/// `None` where they do not say: `fastMode` does not count on Fable, where
-/// Claude Code wants it turned on by `/fast`.
+/// `None` where they do not say: on Fable `fastMode` does not count in the
+/// person's own `settings.json`, only in the file a conversation is started
+/// with (`--settings`), which is where a pick goes (`InFile::write`; seen on
+/// 2.1.357: `speed: fast` in the request with the one, not with the other).
 pub(super) fn starts_fast(settings: &Value, id: &str) -> Option<bool> {
     let on = settings["fastMode"] == true && settings["fastModePerSessionOptIn"] != true;
     if on && id.contains("fable") {

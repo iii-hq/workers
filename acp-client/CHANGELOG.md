@@ -10,7 +10,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **Each model says which options it has.** A row of
   `acp-<agent>::harness::models` has `option_descriptors`: the effort with
   every level the agent lists, `max` included, the agent's other options, and
-  its modes. They are the options of that model, as far as a session was in it;
+  its modes. A fast mode is `fastMode` there, as in the other harnesses, and
+  its row in the chat's options says so (`model_option`); `options::get`, `set`
+  and `reset` take the `model` whose options are meant. They are the options of that model, as far as a session was in it;
   Codex's probe looks at each of its models once.
 - **A turn takes `model_options`** (`[{id, value}]`), which win over
   `thinking_level` and go to the same record as `options::set`: the newer pick
@@ -19,6 +21,19 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   way and fails the turn: `options::set` alone sets it. An older client's exact
   effort comes as `reasoning_effort`; other turns without `model_options` run as
   before.
+- **Every effort level an agent lists.** `reasoning_efforts` and the default
+  level of `acp-<agent>::harness::models` have each level with the agent's own
+  words and in its order, such as Codex's `max`, `ultra` and `persistent`; only
+  those `thinking_level` has a word for were there. A chat that moves to a
+  model without its level runs at that model's default, with a notice, and no
+  longer fails. The levels `thinking_level` has no word for need a harness that
+  hands on `model_options` or `reasoning_effort`. At `persistent` Codex goes on
+  by itself for hours and may sleep up to 12 of them without a word, so a turn
+  there is not stopped for its silence before that.
+- **Files in a reply open on a click.** The note on iii asks for each file a
+  reply names as a link to its absolute path, with the line, as
+  `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
+  asking which folder it is in.
 - **The conversation takes the name the agent gives it.** The title of a
   `session_info_update` goes to the harness (`harness::agent-named`),
   during a turn, between turns and on a resume. An agent that advertises

@@ -18,7 +18,7 @@ use crate::cache::{AgentCache, PERMISSION_OPTIONS};
 use crate::config::AgentEntry;
 use crate::descriptors::EFFORT;
 use crate::manager::Manager;
-use crate::options::{AgentOption, ChatRecord, MOVED, OptionValue, check};
+use crate::options::{AgentOption, ChatRecord, FAST_MODE, MOVED, OptionValue, check};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ModelOption {
@@ -41,9 +41,22 @@ fn named_effort<'a>(picks: &'a Picks, effort: Option<&AgentOption>) -> Option<&'
     picks.get(EFFORT).filter(|value| own || **value != none)
 }
 
-pub(crate) fn picks(list: &[ModelOption]) -> Picks {
+/// The list with the ids and values `options` have: what the picker calls
+/// `fastMode` goes by the agent's own name from here on.
+fn picks(list: &[ModelOption], options: &[AgentOption]) -> Picks {
+    let by_id = options.iter().find(|option| option.id == FAST_MODE);
+    let fast = by_id.or_else(|| options.iter().find(|option| option.fast(true).is_some()));
+    let own = |pick: &ModelOption| {
+        let option = fast.filter(|_| pick.id == FAST_MODE)?;
+        let value = match pick.value {
+            OptionValue::Bool(on) => option.fast(on)?,
+            // Refused later, with what it may be.
+            OptionValue::Text(_) => pick.value.clone(),
+        };
+        Some((option.id.clone(), value))
+    };
     (list.iter())
-        .map(|pick| (pick.id.clone(), pick.value.clone()))
+        .map(|pick| own(pick).unwrap_or_else(|| (pick.id.clone(), pick.value.clone())))
         .collect()
 }
 
@@ -51,8 +64,12 @@ pub(crate) fn picks(list: &[ModelOption]) -> Picks {
 struct Offer {
     /// As people read it.
     agent: String,
+    model: String,
     options: Vec<AgentOption>,
     effort: Option<AgentOption>,
+    /// The effort picked is not one of this model, but of another the agent
+    /// has: a chat that changed its model still names it.
+    effort_elsewhere: bool,
     /// The ids that decide what the agent asks.
     modes: BTreeSet<String>,
     /// What each option is without a pick, where that is known.
@@ -72,6 +89,7 @@ struct Change {
 struct Plan {
     changes: Vec<Change>,
     ignored: BTreeSet<String>,
+    effort_gone_in: Option<String>,
     /// The agent's effort option, to go back to its default.
     reset_effort: Option<String>,
     notices: Vec<String>,
@@ -95,6 +113,17 @@ fn set_since(record: &ChatRecord, before: &ChatRecord, id: &str) -> bool {
         && (!before.waiting.contains(id) || record.values.get(id) != before.values.get(id))
 }
 
+/// What a chat reads whose model has not the effort it goes on with. It stays
+/// refused where no model has it: that is a typo, which must not run.
+pub(crate) fn level_gone(agent: &str, effort: &OptionValue, at_default: bool) -> String {
+    let now = match at_default {
+        true => "it runs at its default",
+        false => "it was ignored",
+    };
+    let effort = json!(effort);
+    format!("{agent} has no effort level {effort} for this model, so {now}.")
+}
+
 /// Refuses a value the model does not have; changes nothing.
 fn plan(picks: &Picks, record: &ChatRecord, offer: &Offer) -> Result<Plan, String> {
     let agent = &offer.agent;
@@ -111,12 +140,22 @@ fn plan(picks: &Picks, record: &ChatRecord, offer: &Offer) -> Result<Plan, Strin
             continue;
         }
         if let Some(effort) = offer.effort.as_ref().filter(|_| id == EFFORT) {
-            if !effort.offers(value) {
+            if effort.offers(value) {
+                continue;
+            }
+            if !offer.effort_elsewhere {
                 return Err(format!(
                     "{agent} has no effort level {}. It offers: {}.",
                     json!(value),
                     effort.offered().join(", ")
                 ));
+            }
+            plan.ignored.insert(id.clone());
+            plan.effort_gone_in = Some(offer.model.clone());
+            if fresh(id) || record.effort_gone_in != plan.effort_gone_in {
+                let default = offer.defaults.contains_key(EFFORT);
+                plan.notices.push(level_gone(agent, value, default));
+                plan.reset_effort = default.then(|| effort.id.clone());
             }
             continue;
         }
@@ -207,10 +246,24 @@ fn stays(agent: &str, name: &str) -> String {
 }
 
 impl Manager {
+    /// A turn's list in the words of the agent, as the session lists its
+    /// options in the turn's model.
+    pub(crate) async fn picks_of(
+        &self,
+        key: &str,
+        list: &[ModelOption],
+        live: &AgentCache,
+    ) -> Picks {
+        let shared = self.cache(key).await;
+        let shared = shared.unwrap_or_else(|| AgentCache::new(""));
+        picks(list, &offered(live, &shared).0)
+    }
+
     /// Takes a turn's list into the chat's record, before the turn sets the
     /// options. `before` is the record as the turn began, `live` what the
     /// session lists in the turn's model, `asked` that model where it lists
-    /// nothing. Answers what to tell the person.
+    /// nothing. Answers what to tell the person, and whether the turn has to
+    /// set the effort's default itself, as the record could not be written.
     pub(crate) async fn take_model_options(
         &self,
         entry: &AgentEntry,
@@ -219,7 +272,7 @@ impl Manager {
         before: &ChatRecord,
         live: &AgentCache,
         asked: Option<&str>,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<(Vec<String>, bool), String> {
         let shared = self.cache(&entry.key).await;
         let shared = shared.unwrap_or_else(|| AgentCache::new(""));
         let (options, effort) = offered(live, &shared);
@@ -235,10 +288,16 @@ impl Manager {
         if let Some(effort) = shared.default_effort(&model) {
             defaults.insert(EFFORT.into(), OptionValue::Text(effort));
         }
+        let effort_elsewhere = match named_effort(picks, effort.as_ref()) {
+            Some(OptionValue::Text(level)) => shared.knows_effort(level),
+            _ => false,
+        };
         let offer = Offer {
             agent: entry.name.clone(),
+            model,
             options,
             effort,
+            effort_elsewhere,
             modes,
             defaults,
         };
@@ -246,22 +305,24 @@ impl Manager {
         let unchanged = plan.changes.is_empty()
             && plan.reset_effort.is_none()
             && plan.ignored == record.ignored
+            && plan.effort_gone_in == record.effort_gone_in
             && record.named_since.is_none()
             && record.sent.as_ref() == Some(picks);
         if unchanged {
-            return Ok(plan.notices);
+            return Ok((plan.notices, false));
         }
         let values = record.values;
         let Plan {
             changes,
             ignored,
+            effort_gone_in,
             reset_effort,
             notices,
         } = plan;
-        let effort_only = changes.is_empty()
-            && reset_effort.is_none()
-            && ignored.is_empty()
-            && record.ignored.is_empty();
+        let only_effort = |ids: &BTreeSet<String>| ids.iter().all(|id| id == EFFORT);
+        let effort_only =
+            changes.is_empty() && only_effort(&ignored) && only_effort(&record.ignored);
+        let resets = reset_effort.is_some();
         let written = self
             .write_options(&entry.key, session_id, |record| {
                 for change in changes {
@@ -279,23 +340,24 @@ impl Manager {
                 }
                 record.waiting.extend(reset_effort);
                 record.ignored = ignored;
+                record.effort_gone_in = effort_gone_in;
                 record.sent = Some(picks.clone());
                 record.named_since = None;
             })
             .await;
         let record = match written {
             Ok(record) => record,
-            // It names an effort alone, which is set on the session anyway.
+            // It is about the effort alone, which is set on the session anyway.
             Err(error) if effort_only && error != MOVED => {
                 tracing::warn!(session = %session_id, %error, "a turn's model_options were not kept");
-                return Ok(notices);
+                return Ok((notices, resets));
             }
             Err(error) => return Err(error),
         };
         if record.values != values {
             self.changed(entry, Some(&shared), &record);
         }
-        Ok(notices)
+        Ok((notices, false))
     }
 
     /// The effort of a turn that brought `picks`: the one picked, else the
@@ -308,8 +370,11 @@ impl Manager {
         live: &AgentCache,
         asked: Option<&str>,
     ) -> Option<String> {
-        if let Some(OptionValue::Text(effort)) = named_effort(picks, live.effort_option().as_ref())
-        {
+        let listed = live.effort_option();
+        let picked = named_effort(picks, listed.as_ref());
+        // One the model does not have was told, and is at its default.
+        let has = |value: &&OptionValue| listed.as_ref().is_none_or(|l| l.offers(value));
+        if let Some(OptionValue::Text(effort)) = picked.filter(has) {
             return Some(effort.clone());
         }
         let option = live.effort()?;
@@ -358,7 +423,7 @@ pub(crate) fn untaken(
 ) -> Vec<String> {
     let reported = |id: &str, value: &OptionValue| {
         if let Some(effort) = live.effort_option().filter(|_| id == EFFORT) {
-            named_effort(picks, Some(&effort))?;
+            named_effort(picks, Some(&effort)).filter(|value| effort.offers(value))?;
             return Some((effort.name, effort.current?));
         }
         // Only what the record still says: a newer pick is not the list's.

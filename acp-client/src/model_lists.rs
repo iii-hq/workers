@@ -11,7 +11,7 @@ use serde_json::Value;
 use tokio::time::timeout;
 
 use crate::builtin::{CODEX_ACP, package_name};
-use crate::cache::{AgentCache, field, is_mode, option_at, option_choices};
+use crate::cache::{AgentCache, ProbeStatus, field, is_mode, option_at, option_choices};
 use crate::options::OptionValue;
 use crate::process::AgentProcess;
 use crate::wire;
@@ -89,9 +89,16 @@ impl AgentCache {
     }
 
     /// Takes over from `old` the lists of models this cache has none for, as
-    /// long as the agent is the same version and still offers them.
+    /// long as the agent is the same version and still offers them. Where it
+    /// is signed out or failed it says neither, so all stay for the next probe.
     pub(crate) fn keep_model_lists(&mut self, old: &AgentCache) {
-        if self.agent_info != old.agent_info {
+        let of = old.lists_of.as_ref().or(old.agent_info.as_ref());
+        if self.status != ProbeStatus::Ready {
+            self.model_lists = old.model_lists.clone();
+            self.lists_of = of.cloned();
+            return;
+        }
+        if self.agent_info.as_ref() != of {
             return;
         }
         for (model, _) in self.model().map(|m| m.values).unwrap_or_default() {
@@ -171,6 +178,15 @@ impl AgentCache {
     /// The effort the agent starts with in `model`.
     pub(crate) fn default_effort(&self, model: &str) -> Option<String> {
         self.in_model(model).effort().and_then(|e| e.current)
+    }
+
+    /// Whether any of the agent's models has the effort `level`.
+    pub(crate) fn knows_effort(&self, level: &str) -> bool {
+        let has = |cache: &AgentCache| {
+            let levels = cache.effort().map(|effort| effort.values);
+            levels.is_some_and(|levels| levels.iter().any(|(value, _)| value == level))
+        };
+        has(self) || (self.model_lists.keys()).any(|model| has(&self.in_model(model)))
     }
 
     /// The listed options that hold for any model.
@@ -315,6 +331,38 @@ mod tests {
             new.keep_model_lists(&old);
             assert_eq!(new.model_lists.len(), known, "version {v}");
             assert_eq!(efforts(&new, "a"), ["high", "max"]);
+        }
+    }
+
+    // Prevents: every model but the first losing its effort levels because the
+    // agent was signed out for a while.
+    #[test]
+    fn a_probe_that_finds_no_agent_loses_no_list() {
+        let version = |v: &str| json!({"agentInfo": {"name": "x", "version": v}});
+        let mut known = AgentCache::new("fp");
+        known.absorb_initialize(&version("1"));
+        known.absorb_session(&list("a", "low", &["low", "high"]));
+        known.absorb_config_answer(&list("b", "max", &["low", "max"]));
+        // It may not even say its version, or already have another one.
+        for told in [None, Some("1"), Some("2")] {
+            let mut away = AgentCache::new("fp");
+            away.status = ProbeStatus::SignIn;
+            if let Some(v) = told {
+                away.absorb_initialize(&version(v));
+            }
+            away.keep_model_lists(&known);
+            // And once more, before anybody signs in.
+            let mut still = AgentCache::new("fp");
+            still.status = ProbeStatus::Failed;
+            still.keep_model_lists(&away);
+            for (v, lists) in [("1", 2), ("2", 1)] {
+                let mut back = AgentCache::new("fp");
+                back.absorb_initialize(&version(v));
+                back.absorb_session(&list("a", "low", &["low", "high"]));
+                back.keep_model_lists(&still);
+                assert_eq!(back.model_lists.len(), lists, "{told:?}, then version {v}");
+                assert_eq!(back.lists_of, None);
+            }
         }
     }
 

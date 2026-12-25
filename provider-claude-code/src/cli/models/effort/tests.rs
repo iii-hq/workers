@@ -170,6 +170,7 @@ async fn the_chosen_effort_is_on_the_command_line() {
         &[
             row("claude-opus-5-6", &LEVELS),
             row("claude-small-9", &["low", "high"]),
+            row("claude-next-9", &["low", "warp"]),
         ],
     );
     let flags = |model: &str, effort: &str| (Some(model.to_string()), Some(effort.to_string()));
@@ -181,6 +182,14 @@ async fn the_chosen_effort_is_on_the_command_line() {
         lines.iter().filter(|n| n.contains("so it runs at")).count()
     };
     assert_eq!(told(&w), 0);
+
+    // Prevents: a conversation that cannot go on after it moved away from the
+    // only model that has its level.
+    let warp = json!({ "session_id": "s_new", "model": "claude-small-9",
+        "model_options": [{ "id": "effort", "value": "warp" }] });
+    let fit = w.fitted("s_new", &warp, Some("claude-small-9")).unwrap();
+    assert_eq!(fit.effort.as_deref(), Some(DEFAULT));
+    assert!(fit.told.unwrap().ends_with("so it runs at its default."));
 
     let refused = json!({ "session_id": "s_ana", "turn_id": "t_x", "model": "claude-opus-5-6",
         "model_options": [{ "id": "effort", "value": "hihg" }] });

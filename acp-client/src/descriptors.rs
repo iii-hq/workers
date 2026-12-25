@@ -7,12 +7,13 @@ use serde_json::{Value, json};
 
 use crate::cache::AgentCache;
 use crate::config::AgentEntry;
-use crate::options::{AgentOption, Kind, OptionValue};
+use crate::options::{AgentOption, FAST_MODE, Kind, OptionValue};
 
 /// The id of the effort, whatever the agent calls its own.
 pub(crate) const EFFORT: &str = "effort";
 
-/// The effort first, then the agent's other options, its modes last. The
+/// The effort first, then the agent's other options, its modes last. A fast
+/// mode is the switch `fastMode`, as every other harness lists its own. The
 /// current value is what a chat has where nobody picked one, never what
 /// another chat picked; it is left out when it is not known.
 pub(crate) fn descriptors(entry: &AgentEntry, cache: &AgentCache, model: &str) -> Vec<Value> {
@@ -40,6 +41,20 @@ pub(crate) fn descriptors(entry: &AgentEntry, cache: &AgentCache, model: &str) -
             false => cache.default_of(model, &option.id),
         };
         let current = by_entry.or_else(default);
+        if option.fast(true).is_some() {
+            let on = current.and_then(|value| option.is_fast(&value));
+            let switch = AgentOption {
+                kind: Kind::Boolean,
+                ..option.clone()
+            };
+            out.extend(descriptor(
+                &switch,
+                FAST_MODE,
+                None,
+                on.map(OptionValue::Bool),
+            ));
+            continue;
+        }
         let role = option.permission.then_some("mode");
         out.extend(descriptor(option, &option.id, role, current));
     }
@@ -160,7 +175,7 @@ mod tests {
         let effort = json!({"id": "effort", "label": "Reasoning effort", "description": "How much", "type": "select",
             "options": [{"id": "low", "label": "LOW", "isDefault": true}, {"id": "max", "label": "MAX"}],
             "currentValue": "low", "role": "reasoning"});
-        let fast = json!({"id": "fast-mode", "label": "Fast mode", "type": "boolean", "currentValue": false});
+        let fast = json!({"id": "fastMode", "label": "Fast mode", "type": "boolean", "currentValue": false});
         assert_eq!(
             descriptors(&entry(None), &cache, "big"),
             [effort, fast, mode("agent")]
@@ -177,6 +192,44 @@ mod tests {
             descriptors(&entry(Some("read-only")), &cache, "new"),
             [mode("read-only")]
         );
+    }
+
+    // Prevents: a fast mode the picker shows as a list of two words, or under a
+    // name its shortcut does not know.
+    #[test]
+    fn a_fast_mode_is_one_switch_whatever_the_agent_calls_it() {
+        let listed = |id: &str, kind: Value| {
+            let mut option = json!({"id": id, "name": "Fast"});
+            for (key, value) in kind.as_object().unwrap() {
+                option[key] = value.clone();
+            }
+            let mut cache = AgentCache::new("fp");
+            cache.absorb_session(&json!({"configOptions": [
+                {"id": "model", "category": "model", "type": "select", "currentValue": "a", "options": [{"value": "a"}]},
+                option,
+            ]}));
+            descriptors(&entry(None), &cache, "a")
+        };
+        let words = |values: &[&str]| {
+            let options: Vec<Value> = values
+                .iter()
+                .map(|v| json!({"value": v, "name": v}))
+                .collect();
+            json!({"type": "select", "currentValue": values[0], "options": options})
+        };
+        let switch = |on: bool| {
+            [json!({"id": "fastMode", "label": "Fast", "type": "boolean", "currentValue": on})]
+        };
+        let boolean = json!({"type": "boolean", "currentValue": true});
+        assert_eq!(listed("fast-mode", boolean.clone()), switch(true));
+        assert_eq!(listed("fast", boolean), switch(true));
+        assert_eq!(listed("fast_mode", words(&["off", "on"])), switch(false));
+        // More than on and off is a choice of its own.
+        assert_eq!(
+            listed("fast-mode", words(&["off", "on", "auto"]))[0]["id"],
+            "fast-mode"
+        );
+        assert_eq!(listed("faster", words(&["off", "on"]))[0]["id"], "faster");
     }
 
     #[test]
