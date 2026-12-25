@@ -44,6 +44,9 @@ pub struct StreamState {
     pub earlier: HashMap<String, SentEntry>,
     /// ts of the streaming message once `chat.startStream` has run.
     pub ts: Option<String>,
+    /// Where in the entry's text the message `ts` begins (bytes): a long reply
+    /// goes on in another message.
+    pub start: usize,
     /// Full assistant text already sent, to compute the next append delta.
     pub last_text: String,
     /// Highest `message-updated` revision applied (drop older/stale revisions).
@@ -55,6 +58,7 @@ pub struct StreamState {
 #[derive(Debug, Clone, Default)]
 pub struct SentEntry {
     pub ts: Option<String>,
+    pub start: usize,
     pub text: String,
     pub revision: u64,
 }

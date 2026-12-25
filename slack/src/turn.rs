@@ -4,10 +4,12 @@
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 
+use crate::attached;
 use crate::clients::{harness, router, slack};
 use crate::config::{ModelRef, WorkerConfig};
 use crate::deps::Deps;
 use crate::kv::{self, PendingMsg};
+use crate::types::SlackFile;
 
 const CHANNEL_CONTEXT: &str = include_str!("../prompts/channel-context.txt");
 
@@ -20,6 +22,7 @@ pub async fn handle_addressed(
     thread_ts: &str,
     user_id: Option<&str>,
     raw_text: &str,
+    files: &[SlackFile],
     event_ts: &str,
 ) -> Result<(), Error> {
     let cfg = deps.cfg().await;
@@ -41,12 +44,21 @@ pub async fn handle_addressed(
     let mut context: Vec<PendingMsg> = Vec::new();
     if !is_compact(&user_text) {
         if is_new && cfg.backfill_thread {
-            context.extend(fetch_thread(deps, channel, thread_ts, cfg.backfill_max_messages).await);
+            context.extend(
+                fetch_thread(
+                    deps,
+                    channel,
+                    thread_ts,
+                    event_ts,
+                    cfg.backfill_max_messages,
+                )
+                .await,
+            );
         }
         context.extend(kv::take_pending(deps, team, channel, thread_ts).await);
         truncate_front(&mut context, cfg.backfill_max_messages as usize);
     }
-    let message = compose_message(&context, &user_text);
+    let message = compose_message(&context, &user_text) + &attached::blocks(deps, files).await;
 
     let Some(model) = resolve_model(deps, &cfg).await else {
         let _ = slack::call(
@@ -59,7 +71,7 @@ pub async fn handle_addressed(
         return Ok(());
     };
 
-    let system_prompt = build_system_prompt(&cfg, channel, thread_ts, &session_id);
+    let system_prompt = build_system_prompt(&cfg, channel, thread_ts, &session_id, user_id);
     let options = harness::SendOptions {
         system_prompt: Some(system_prompt),
         functions: Some(harness::FunctionsPolicy {
@@ -140,7 +152,14 @@ async fn resolve_model(deps: &Deps, cfg: &WorkerConfig) -> Option<ModelRef> {
     })
 }
 
-async fn fetch_thread(deps: &Deps, channel: &str, thread_ts: &str, max: u32) -> Vec<PendingMsg> {
+/// What the thread says besides the message being answered (`event_ts`).
+async fn fetch_thread(
+    deps: &Deps,
+    channel: &str,
+    thread_ts: &str,
+    event_ts: &str,
+    max: u32,
+) -> Vec<PendingMsg> {
     let resp: Value = match slack::call(
         deps,
         "conversations.replies",
@@ -157,7 +176,11 @@ async fn fetch_thread(deps: &Deps, channel: &str, thread_ts: &str, max: u32) -> 
     let Some(messages) = resp.get("messages").and_then(Value::as_array) else {
         return Vec::new();
     };
-    messages.iter().filter_map(backfill_msg).collect()
+    messages
+        .iter()
+        .filter(|m| m.get("ts").and_then(Value::as_str) != Some(event_ts))
+        .filter_map(backfill_msg)
+        .collect()
 }
 
 /// One thread reply as context; bots are skipped, as on the live path.
@@ -165,13 +188,22 @@ fn backfill_msg(m: &Value) -> Option<PendingMsg> {
     if m.get("bot_id").and_then(Value::as_str).is_some() {
         return None;
     }
-    let text = m.get("text").and_then(Value::as_str)?.trim();
+    let files: Vec<SlackFile> = m
+        .get("files")
+        .and_then(|files| serde_json::from_value(files.clone()).ok())
+        .unwrap_or_default();
+    let text = m
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim();
+    let text = text.to_string() + &attached::names(&files);
     if text.is_empty() {
         return None;
     }
     Some(PendingMsg {
         user: m.get("user").and_then(Value::as_str).map(str::to_string),
-        text: text.to_string(),
+        text,
     })
 }
 
@@ -205,11 +237,16 @@ fn build_system_prompt(
     channel: &str,
     thread_ts: &str,
     session_id: &str,
+    user_id: Option<&str>,
 ) -> String {
     let ctx = CHANNEL_CONTEXT
         .replace("{channel}", channel)
         .replace("{thread_ts}", thread_ts)
-        .replace("{session_id}", session_id);
+        .replace("{session_id}", session_id)
+        .replace(
+            "{person}",
+            &user_id.map_or("unknown".into(), |id| format!("<@{id}>")),
+        );
     match &cfg.system_prompt {
         Some(extra) if !extra.trim().is_empty() => format!("{ctx}\n\n{extra}"),
         _ => ctx,
@@ -312,7 +349,7 @@ mod tests {
             id,
             kv::new_thread_session_id(Some("T2"), "C1", "1712345678.000100")
         );
-        let first = build_system_prompt(&cfg, "C1", "1712345678.000100", &id);
+        let first = build_system_prompt(&cfg, "C1", "1712345678.000100", &id, Some("U1"));
         assert!(first.contains(&format!("session_id: {id}")));
         assert!(!first.contains("(new)"));
     }

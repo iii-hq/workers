@@ -103,8 +103,14 @@ pub async fn on_assistant_message(
         let sent = SentEntry {
             // A closed stream takes no more; an edited message does.
             ts: st.ts.take().filter(|ts| ts.starts_with("update:")),
+            start: st.start,
             text: std::mem::replace(&mut st.last_text, next.text),
             revision: std::mem::replace(&mut st.last_revision, next.revision),
+        };
+        // Without a message of its own to go on in, the rest opens one.
+        st.start = match next.ts {
+            Some(_) => next.start,
+            None => st.last_text.len(),
         };
         st.ts = next.ts;
         let left = std::mem::replace(&mut st.entry_id, entry_id.to_string());
@@ -120,54 +126,134 @@ pub async fn on_assistant_message(
         return Ok(());
     }
 
-    if st.ts.is_none() {
-        match start_stream(deps, &st).await {
-            Ok(ts) => {
-                st.ts = Some(ts);
-                // Kept also when the append below fails: the next revision goes
-                // on in this message instead of leaving it empty.
-                deps.runtime
-                    .streams
-                    .insert(session_id.to_string(), st.clone());
-            }
-            Err(e) => {
-                // Fallback: create a normal message and edit it as text grows.
-                tracing::warn!(error = %e, "startStream failed; using chat.update fallback");
-                let ts = post_message(deps, &st, text).await?;
-                st.ts = Some(format!("update:{ts}"));
-                st.last_text = text.to_string();
-                st.last_revision = st.last_revision.max(revision);
-                deps.runtime.streams.insert(session_id.to_string(), st);
-                return Ok(());
-            }
-        }
-    }
-
-    let ts = st.ts.clone().unwrap();
-    if let Some(real_ts) = ts.strip_prefix("update:") {
-        // Edit transport can replace the whole message, including a rewrite.
-        update_message(deps, &st, real_ts, text).await?;
-        st.last_text = text.to_string();
+    // A stream can only add text; a rewrite can't be retracted, so skip it
+    // rather than duplicate content. An edited message takes one.
+    if !is_edited(&st) && !text.starts_with(&st.last_text) {
+        tracing::warn!(
+            session_id,
+            "assistant text rewritten mid-stream; skipping append"
+        );
     } else {
-        // Native append can only add text; a non-prefix rewrite can't be
-        // retracted, so skip it rather than duplicate content.
-        match delta(&st.last_text, text) {
-            Delta::Append(suffix) if !suffix.is_empty() => {
-                append_stream(deps, &st, &ts, &suffix).await?;
-                st.last_text = text.to_string();
-            }
-            Delta::Append(_) => {}
-            Delta::Reset => {
-                tracing::warn!(
-                    session_id,
-                    "assistant text rewritten mid-stream; skipping append"
-                );
-            }
-        }
+        deliver(deps, session_id, &mut st, text).await?;
     }
     st.last_revision = st.last_revision.max(revision);
-    deps.runtime.streams.insert(session_id.to_string(), st);
+    keep(deps, session_id, &st);
     Ok(())
+}
+
+/// Whether the current message is one that is edited, not a stream.
+fn is_edited(st: &StreamState) -> bool {
+    st.ts.as_deref().is_some_and(|ts| ts.starts_with("update:"))
+}
+
+fn keep(deps: &Deps, session_id: &str, st: &StreamState) {
+    deps.runtime
+        .streams
+        .insert(session_id.to_string(), st.clone());
+}
+
+/// Bring Slack up to `text`, in as many messages as it takes. The state is kept
+/// after every step that reached Slack, so a refused one goes on from there with
+/// the next revision.
+async fn deliver(
+    deps: &Deps,
+    session_id: &str,
+    st: &mut StreamState,
+    text: &str,
+) -> Result<(), Error> {
+    loop {
+        if st.ts.is_none() {
+            match start_stream(deps, st).await {
+                Ok(ts) => st.ts = Some(ts),
+                Err(e) => {
+                    // Fallback: create a normal message and edit it as text grows.
+                    tracing::warn!(error = %e, "startStream failed; using chat.update fallback");
+                    let end = message_end(text, st.start, st.start);
+                    let ts = post_message(deps, st, &part(text, st.start, st.start, end)).await?;
+                    st.ts = Some(format!("update:{ts}"));
+                    st.last_text = text[..end].to_string();
+                }
+            }
+            keep(deps, session_id, st);
+        }
+
+        let ts = st.ts.clone().unwrap_or_default();
+        let end = if let Some(real_ts) = ts.strip_prefix("update:") {
+            let end = message_end(text, st.start, st.start);
+            if st.last_text != text[..end] {
+                update_message(deps, st, real_ts, &part(text, st.start, st.start, end)).await?;
+            }
+            end
+        } else {
+            let sent = st.last_text.len();
+            let end = message_end(text, st.start, sent);
+            let more = part(text, st.start, sent, end);
+            if !more.is_empty() {
+                append_stream(deps, st, &ts, &more).await?;
+            }
+            end
+        };
+        st.last_text = text[..end].to_string();
+        keep(deps, session_id, st);
+        if end == text.len() {
+            return Ok(());
+        }
+        close(deps, st).await;
+        st.ts = None;
+        st.start = end;
+        keep(deps, session_id, st);
+    }
+}
+
+/// Slack refuses a message, or a stream as a whole, above 12,000 characters
+/// (`msg_too_long`). Past the first number a message ends at the next line, and
+/// at the second it ends anyway; the rest is room for a code fence and for what
+/// Slack escapes.
+const MESSAGE_CHARS: (usize, usize) = (10_000, 11_000);
+
+/// Where the message that begins at `start` ends in `text`: at the end, or where
+/// the reply goes on in another message. Never before `sent`, which Slack has.
+fn message_end(text: &str, start: usize, sent: usize) -> usize {
+    let at = |chars: usize| {
+        text[start..]
+            .char_indices()
+            .nth(chars)
+            .map_or(text.len(), |(i, _)| start + i)
+    };
+    let from = at(MESSAGE_CHARS.0).max(sent);
+    let limit = at(MESSAGE_CHARS.1).max(from);
+    let room = &text[from..limit];
+    match room.find('\n') {
+        Some(line) => from + line + 1,
+        None if limit == text.len() => limit,
+        None => room.rfind(' ').map_or(limit, |space| from + space + 1),
+    }
+}
+
+/// `text[from..end]` as Slack gets it, in the message that begins at `start`: a
+/// code block cut in two is closed in one message and opened again in the next.
+fn part(text: &str, start: usize, from: usize, end: usize) -> String {
+    let mut out = String::new();
+    if from == start && in_code(&text[..start]) {
+        out.push_str("```\n");
+    }
+    out.push_str(&text[from..end]);
+    if end < text.len() && in_code(&text[..end]) {
+        if !text[..end].ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str("```");
+    }
+    out
+}
+
+/// Whether `text` ends inside a code block.
+fn in_code(text: &str) -> bool {
+    text.lines()
+        .filter(|line| line.trim_start().starts_with("```"))
+        .count()
+        % 2
+        == 1
 }
 
 /// Whether `text` says more of an earlier entry than what reached Slack.

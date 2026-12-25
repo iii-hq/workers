@@ -1,3 +1,4 @@
+pub mod attached;
 pub mod clients;
 pub mod config;
 pub mod configuration;
