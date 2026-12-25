@@ -263,7 +263,7 @@
             "type": "null"
           }
         ],
-        "description": "For a `cancelled` end that `harness::stop` did not ask for. The queue goes on after `switch` and `agent`. Otherwise, and when absent, what waits is held: a held message can still be sent, a sent one cannot be taken back."
+        "description": "For a `cancelled` end that `harness::stop` did not ask for: after `person` what waits is held. After `switch` and `agent` the queue goes on, and so it does when this is absent, as for a worker from before it."
       },
       "turn_id": {
         "type": "string"
