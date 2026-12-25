@@ -177,3 +177,36 @@ describe('ConfirmDialog with an action that takes time', () => {
     ).toEqual(['Cancel', 'Delete'])
   })
 })
+
+describe('where the focus goes after a yes', () => {
+  async function yes(returnFocus?: ConfirmOptions['returnFocus']) {
+    const { confirm } = mount()
+    const opener = document.createElement('button')
+    document.body.append(opener)
+    mounted.push(() => opener.remove())
+    opener.focus()
+    const answer = confirm({
+      title: 'Delete it?',
+      confirmLabel: 'Delete',
+      returnFocus,
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    })
+    expect(document.activeElement).not.toBe(opener)
+    await act(async () => {
+      button('Delete')?.click()
+      await new Promise((resolve) => setTimeout(resolve, 300))
+    })
+    expect(await answer).toBe(true)
+    return document.activeElement === opener
+  }
+
+  it('is back at what opened the dialog', async () => {
+    expect(await yes()).toBe(true)
+  })
+
+  it('is left to the caller when only Cancel returns it', async () => {
+    expect(await yes('cancel')).toBe(false)
+  })
+})

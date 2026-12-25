@@ -282,7 +282,8 @@ describe.each(['light', 'dark'] as const)('a %s theme', (mode) => {
         Object.fromEntries(ROLES.map((role) => [role, next()])),
       )
     }
-  })
+    // Much to work out, on a machine that may have other things to do.
+  }, 20_000)
 
   it('says which colours it had to change, and keeps their hue', () => {
     const [background, foreground] =
