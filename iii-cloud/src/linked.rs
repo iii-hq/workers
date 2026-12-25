@@ -773,14 +773,14 @@ async fn compare(
                     Some(head) if self::have(ctx, local, head, false, until).await => Some(head),
                     _ => None,
                 };
+                let up = ctx
+                    .store
+                    .read(|s| crate::status::sent_as_another(s, &env.id));
                 // The commits of a squash before that one are live too: what is live has all they changed (D-237).
                 let same = async {
                     if local.checkout.is_none() || !compared {
                         return vec![];
                     }
-                    let up = ctx
-                        .store
-                        .read(|s| crate::status::sent_as_another(s, &env.id));
                     crate::check::in_other_commits(&local.root, &served, "HEAD", &up).await
                 };
                 let same = within(until, same).await.unwrap_or_default();
@@ -808,7 +808,8 @@ async fn compare(
                                     .ok()?;
                             }
                         }
-                        not_live(&local.root, tip.trim(), &live, env.branch.as_deref()).await
+                        let branch = env.branch.as_deref();
+                        not_live(&local.root, tip.trim(), &live, branch, &up).await
                     };
                     env.not_live = within(until, not_live).await.flatten();
                 }
@@ -968,8 +969,15 @@ pub(crate) async fn serves_already(
     all.find_map(its)
 }
 
-/// `live` is the commit that is served and, after a squash, the head of its pull request.
-async fn not_live(root: &Path, tip: &str, live: &[&str], branch: Option<&str>) -> Option<NotLive> {
+/// `live` is the commit that is served and, after a squash, the head of its pull request. `sent`: as in
+/// [`crate::check::in_other_commits`].
+async fn not_live(
+    root: &Path,
+    tip: &str,
+    live: &[&str],
+    branch: Option<&str>,
+    sent: &[(String, String)],
+) -> Option<NotLive> {
     let count = |args: Vec<String>| async move {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         git(root, &args).await.ok()?.trim().parse::<u32>().ok()
@@ -980,9 +988,13 @@ async fn not_live(root: &Path, tip: &str, live: &[&str], branch: Option<&str>) -
     let total = count(base.clone()).await?;
     let on_github = match branch {
         Some(branch) if total > 0 => {
-            let not = format!("^refs/remotes/origin/{branch}");
+            let branch = format!("refs/remotes/origin/{branch}");
+            // A squash has them there as another commit (D-272).
+            let mut there = crate::check::in_other_commits(root, &branch, tip, sent).await;
+            there.push(branch);
+            let not = there.iter().map(|has| format!("^{has}"));
             // Without the branch on origin, none of them is there.
-            let away = count([base, vec![not]].concat()).await;
+            let away = count(base.into_iter().chain(not).collect()).await;
             total - away.unwrap_or(total).min(total)
         }
         _ => 0,

@@ -625,6 +625,48 @@ async fn commits_that_went_live_before_the_last_squash_are_not_counted() {
     assert_eq!(not_live().await, (1, vec!["Zones".to_owned()]));
 }
 
+/// D-272: a squash took the person's commit to `main`, and the deployment of it failed: it is not live, and it is on
+/// GitHub, as another commit. One that came after it is only here.
+#[tokio::test]
+async fn a_commit_that_a_squash_took_to_github_is_there() {
+    let r = repo();
+    let live = head(&r.checkout);
+    commit(&r.checkout, "warranty", "Write the warranty");
+    let seed = r.root.path().join("seed");
+    commit(&seed, "warranty", "Write the warranty");
+    git(
+        &seed,
+        &["commit", "--amend", "-m", "Write the warranty (#3)"],
+    );
+    git(&seed, &["push", r.origin.to_str().unwrap(), "main"]);
+    git(&r.checkout, &["fetch", "origin"]);
+    let env = environment(
+        "prod",
+        true,
+        Some("main"),
+        deployment(6, Some(&live), "ready"),
+    );
+    let shop = project(SHOP, "Shop", Some("ada/hello-iii"), vec![env]);
+    let server = cloud(vec![shop]).await;
+    let h = signed_in(&server);
+    gh(&h, "echo '[]'");
+    let not_live = async || {
+        h.ctx.linked.forget();
+        let got = ask(&h.ctx, &[&r.checkout], &[]).await;
+        let env = &got.folders[0].projects[0].environments[0];
+        let told = env.not_live.clone().unwrap();
+        (told.count, told.on_github, told.to_publish_they_write)
+    };
+    assert_eq!(
+        not_live().await,
+        (1, 1, None),
+        "nothing to take to GitHub is left"
+    );
+    commit(&r.checkout, "exchange", "Explain the exchange");
+    let words = Some("Publish my commits of Shop".to_owned());
+    assert_eq!(not_live().await, (2, 1, words));
+}
+
 /// D-258: whoever reads the count for the person has the names, with no secret in them, and the words that publish what
 /// GitHub does not have. The worker that says the words is the one that hears them.
 #[tokio::test]
