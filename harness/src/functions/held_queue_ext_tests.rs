@@ -410,11 +410,13 @@ async fn a_message_the_agent_never_got_is_handed_over() {
         foreign_session(&stack);
         write(&stack, "running", "k0").await;
         ended(&stack, json!({ "status": status, "undelivered": true })).await;
+        // A stop says so in the chat.
+        let appended = stack.appended("s1").len();
 
         go_on(&stack).await;
 
         assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k0"], "{status}");
-        assert_eq!(stack.appended("s1").len(), 1, "{status}");
+        assert_eq!(stack.appended("s1").len(), appended, "{status}");
     }
 }
 
