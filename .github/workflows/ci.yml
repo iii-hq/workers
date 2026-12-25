@@ -1430,6 +1430,9 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          # A pull request's checkout is its merge commit: the first parent is
+          # the base it was merged with.
+          fetch-depth: 2
 
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
 
@@ -1450,6 +1453,11 @@ jobs:
         # a file may not grow its count, and a fixed finding must be pruned
         # (pnpm --filter chat-app lint:design:prune) so the count shrinks.
         run: pnpm --filter chat-app lint:design
+
+      - name: ADE Biome (format, imports, lint), what is new
+        # Only warns: without `--warn` it fails.
+        if: github.event_name == 'pull_request'
+        run: pnpm --filter chat-app lint:new --base HEAD^1 --warn
 
       - name: ADE design system baseline never grows
         # ESLint accepts any count in eslint-suppressions.json, so a raised

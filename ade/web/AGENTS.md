@@ -36,6 +36,10 @@ can keep its count but never grow it. After fixing a legacy finding run
 `pnpm lint:design:prune`; ESLint fails while a suppression is left over. Never
 run `eslint --suppress-all` to turn a build green.
 
+Biome (`pnpm lint`) owns formatting, imports and the general lint. It has old
+findings; `pnpm lint:new` shows only what your branch adds, and CI warns about
+that. Most of it fixes itself: `pnpm exec biome check --write <file>`.
+
 Worker stylesheets (`<worker>/ui/styles.css`) read the same tokens through
 `var()`: `var(--color-ink)`, `var(--text-sm)`, `var(--radius-md)`. The public
 list is `packages/console-ui/token-names.mjs`.
