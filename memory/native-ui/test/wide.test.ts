@@ -266,6 +266,22 @@ describe('all it knows', () => {
     expect(host.prop('table', 'selected')).toBe(rows()[0].key)
   })
 
+  it.each(['j', 'k'])('no row was beside it, and a search brings some late: %s', async (key) => {
+    await wide()
+    await host.press(`show:${SHOP}`)
+    await host.select('table', `${SHOP}/s5`)
+    await host.press(`change:${SHOP}/s5`)
+    await host.type('wide-find', 'Ana')
+    await host.press(`show:${SITE}`)
+    expect(rows()).toEqual([])
+    await host.press(`show:${YOU}`)
+    const first = rows()[0].key
+    await host.press('leave')
+    expect(read(host, 'pane-text')).toEqual(['Leo owns billing. Ask him about invoices.'])
+    await host.shortcut(key)
+    expect(host.prop('table', 'selected')).toBe(key === 'j' ? first : undefined)
+  })
+
   it('an answer takes you to the next one', async () => {
     await wide()
     await host.select('table', `${SHOP}/s10`)

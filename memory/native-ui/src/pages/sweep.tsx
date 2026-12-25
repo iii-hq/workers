@@ -182,6 +182,8 @@ export function useSweep() {
   const beside = (i: number, by: number): Memory | undefined => {
     const way = by > 0 ? order.slice(i + 1) : order.slice(0, Math.max(0, i)).reverse()
     const among = new Set(rows().map((m) => m.key))
+    // Rows that came late, by a search, have none that was there with it: the next one is the first of them.
+    if (by > 0 && !order.some((m) => among.has(m.key))) return rows()[0]
     return way.find((m) => among.has(m.key))
   }
   const opened = useOpened((m) => {

@@ -82,8 +82,9 @@ export function columnsOf(
       const whole = numbers.every(Number.isInteger)
       const average = numbers.reduce((a, b) => a + b, 0) / numbers.length
       const words = whole ? `${Math.min(...numbers)} to ${Math.max(...numbers)}` : `avg ${average.toFixed(2)}`
-      // As each is written: `1234567890` is longer than `1e+21`.
-      const longest = numbers.reduce((most, n) => Math.max(most, (whole ? String(n) : n.toFixed(2)).length), 0)
+      // As each is written, a word among them too: `1234567890` is longer than `1e+21`.
+      const written = [...numbers.map((n) => (whole ? String(n) : n.toFixed(2))), ...seen.texts.keys()]
+      const longest = written.reduce((most, text) => Math.max(most, text.length), 0)
       column.type = 'number'
       if (!whole) column.decimals = 2
       // Ids and dates of many digits: how many there are says more than half of where they begin and end.

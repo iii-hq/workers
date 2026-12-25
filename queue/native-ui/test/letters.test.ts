@@ -319,6 +319,13 @@ describe('the fields', () => {
     }
   })
 
+  it('of numbers have the room of the words among them too', () => {
+    const letters = plain([{ n: 1 }, { n: 2 }, { n: 'INV-2026-00451' }, { n: true }])
+    const column = columnsOf(letters, readTogether(letters), null, CLOCK, NOW).find((c) => c.id === 'n')
+    expect(column?.type).toBe('number')
+    expect(column?.width).toBeGreaterThanOrEqual(cellOf(column as NonNullable<typeof column>, 'INV-2026-00451'))
+  })
+
   it('of times have the room of a day before the time, once one is not of today', () => {
     const sent = (letters: Letter[]) => columnsOf(letters, readTogether(letters), null, CLOCK, NOW)[0]
     expect(sent(emails).width).toBeGreaterThanOrEqual(cellOf(sent(emails), '13:11'))
