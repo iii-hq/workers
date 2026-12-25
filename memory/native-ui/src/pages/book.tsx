@@ -43,8 +43,6 @@ import {
   memories,
   memoriesOf,
   moment,
-  named,
-  nameOf,
   place,
   places,
   ready,
@@ -71,7 +69,8 @@ import {
   useRising,
   Waiting,
 } from '../ui'
-import { NOT_SAVED, unsaved } from '../writing'
+import type { Who } from '../who'
+import { isOpen, NOT_SAVED, unsaved } from '../writing'
 import { Amiss, Goings, WhereItGoes } from './where'
 
 /** Said more, set bigger. */
@@ -170,10 +169,10 @@ export function Nothing() {
   )
 }
 
-/** The way to what a chat would be told, drawn as the question it is. */
+/** The way to what a chat would be told, drawn as the question it is. Over the keyboard there is only room for an editor. */
 function AskField() {
   return (
-    <Column padding={[10, 16]} visible={ready() && memories().length > 0}>
+    <Column padding={[10, 16]} visible={ready() && memories().length > 0 && !isOpen()}>
       <Card testTag="ask" onPress={() => void iii.nav.push('ask', { bank: shown()?.bank ?? '' })}>
         <Row gap={10} align="center">
           <Icon name="message-circle-question-mark" size={18} />
@@ -230,14 +229,7 @@ function Book() {
   )
   const some = createMemo(() => drawn(all(), most()))
   const rows = useRising(some, bank)
-  const keys = useHeld(
-    () =>
-      all()
-        .slice(0, rows())
-        .map((m) => m.key),
-    opened,
-    nameOf,
-  )
+  const keys = useHeld(() => all().slice(0, rows()), opened)
   const pick = (to: string) => {
     if (to === untrack(bank)) return
     opened.close()
@@ -267,7 +259,7 @@ function Book() {
       <Column padding={[18, 16, 2, 16]}>
         <Heading testTag="about" text={place(bank()).about} aside={all().length > 1 ? 'Said more, set bigger' : null} />
       </Column>
-      <For each={keys()}>{(key) => <BookRow id={key} opened={opened} />}</For>
+      <For each={keys()}>{(who) => <BookRow id={who} opened={opened} />}</For>
       <Text tone="muted" padding={16} visible={!all().length} testTag="none-here">
         {`Nothing about ${bank() === places()[0]?.bank ? 'you' : place(bank()).name} yet.`}
       </Text>
@@ -297,8 +289,8 @@ function Book() {
   )
 }
 
-function BookRow(props: { id: string; opened: ReturnType<typeof useOpened> }) {
-  const m = useKept(() => named(props.id))
+function BookRow(props: { id: Who; opened: ReturnType<typeof useOpened> }) {
+  const m = useKept(() => props.id)
   return (
     <Show when={m()}>
       {(m) => {

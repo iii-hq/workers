@@ -38,6 +38,7 @@ import { dateText } from '../model/time'
 import { capital, dayTime, ends, heard, keywords, namesWork, quote, spoken, subject, titleOf } from '../model/words'
 import {
   copy,
+  elsewhere,
   keyFrom,
   mark,
   memories,
@@ -48,7 +49,6 @@ import {
   ready,
   sourceOf,
   toast,
-  useKey,
   useOne,
   useWas,
   why,
@@ -68,6 +68,7 @@ import {
   Waiting,
   written,
 } from '../ui'
+import { isAside } from '../who'
 import { begin, isWriting } from '../writing'
 
 /** Rows of "Also about": the rest is a tap away in Find. */
@@ -75,8 +76,7 @@ const ALSO = 4
 
 export function MemoryPage(props: { params: JsonObject }) {
   const page = usePage()
-  const [key] = useKey(keyFrom(props.params))
-  const { m, none } = useOne(key)
+  const { m, none } = useOne(keyFrom(props.params))
   const editing = () => isWriting(m())
   // It can be opened to be changed, and before it is read.
   let edit = props.params.edit === true
@@ -224,7 +224,8 @@ function More(props: { of: Memory | null }) {
     const i = await iii.ui.actionMenu(button ?? null, {
       actions: [
         { label: 'Copy the words', icon: 'copy' },
-        { label: 'Copy its id', icon: 'hash' },
+        // The worker has another one under that.
+        ...(isAside(m) ? [] : [{ label: 'Copy its id', icon: 'hash' }]),
       ],
     })
     if (i === 0) copy(m.text, 'Copied.')
@@ -300,14 +301,17 @@ export function Changes(props: { before: string; after: string; shown: boolean }
 
 function Left(props: { memory: Memory }) {
   const into = () => (props.memory.into ? memory(`${props.memory.bank}/${props.memory.into}`) : null)
+  const other = () => elsewhere(props.memory)
   return (
     <Column gap={10} padding={[24, 16, 0, 16]}>
       <Card gap={6} testTag="left">
-        <Text role="strong">{`${props.memory.into ? 'Replaced' : 'Forgotten'} ${dayTime(moment(), props.memory.gone ?? 0)}`}</Text>
+        <Text role="strong">{`${props.memory.into ? 'Replaced' : other() ? 'Left here' : 'Forgotten'} ${dayTime(moment(), props.memory.gone ?? 0)}`}</Text>
         <Text tone="secondary">
           {props.memory.into
             ? 'Newer words took its place. No chat is told these any more.'
-            : 'No chat is told it any more. It stays in Find, under Forgotten, in case you want it back.'}
+            : other()
+              ? `The same words are told in ${other()}.`
+              : 'No chat is told it any more. It stays in Find, under Forgotten, in case you want it back.'}
         </Text>
       </Card>
       <Show when={into()}>

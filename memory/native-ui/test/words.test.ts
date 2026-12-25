@@ -12,6 +12,8 @@ afterEach(() => {
   expect([exceptions, violations]).toEqual([[], []])
 })
 const WORDS = 'Releases leave on Thursdays.'
+const OLD = 'Releases leave on Fridays, before 16:00.'
+const STAY = 'Your words stay here, to read and copy.'
 const S7 = `${SHOP}/s7`
 const S6 = `${SHOP}/s6`
 async function wide(w: World = world(), width = 1368) {
@@ -205,7 +207,7 @@ describe('words begun in the table', () => {
     await theirs(w, 'memory::delete', { bank: SHOP, id: 's7' })
     expect(read(host, 'pane-meta')).toEqual(['Forgotten just now. Kept on disk, told to nobody.'])
     expect(host.prop('draft', 'value')).toBe(WORDS)
-    expect(read(host, 'meanwhile')).toEqual(['IT WAS FORGOTTEN WHILE YOU WROTE'])
+    expect(read(host, 'meanwhile')).toEqual(['IT WAS FORGOTTEN WHILE YOU WROTE', STAY])
     expect(host.prop('save', 'enabled')).toBe(false)
   })
 
@@ -338,7 +340,6 @@ describe('words begun in a list', () => {
 describe('words over a memory that becomes another one', () => {
   const SITE7 = `${SITE}/s7`
   const NEW1 = `${SHOP}/new1`
-  const OLD = 'Releases leave on Fridays, before 16:00.'
   const MONDAYS = 'Releases leave on Mondays.'
   const page = async (name: string, w: World = world(), params: Json = {}) => {
     host = await app(w, { env: { windowClass: 'compact', width: 390, height: 844 } } as never)
@@ -497,7 +498,7 @@ describe('words over a memory that becomes another one', () => {
     unseen(w, 'memory::delete', { bank: SHOP, id: 's7' })
     await host.env({ online: true })
     await host.tick(200)
-    expect(read(host, 'meanwhile')).toEqual(['IT WAS FORGOTTEN WHILE YOU WROTE'])
+    expect(read(host, 'meanwhile')).toEqual(['IT WAS FORGOTTEN WHILE YOU WROTE', STAY])
     expect(host.prop('draft', 'value')).toBe(WORDS)
     await host.press('show:gone')
     expect(marked()).toEqual([S7])
@@ -570,8 +571,9 @@ describe('words over a memory that becomes another one', () => {
       expected_superseded_by: { revision: s6.revision },
     })
     expect(marked()).toEqual([])
-    expect(read(host, 'meanwhile')).toEqual(['IT WAS REPLACED WHILE YOU WROTE'])
+    expect(read(host, 'meanwhile')).toEqual(['IT WAS REPLACED WHILE YOU WROTE', s6.text, 'Keep mine', 'Take these'])
     expect(host.prop('draft', 'value')).toBe(WORDS)
+    expect(host.prop('save', 'enabled')).toBe(false)
     await host.tick(700)
     await host.press('pane-now')
     expect(read(host, 'pane-text')).toEqual([s6.text])
@@ -616,16 +618,15 @@ describe('words over a memory that becomes another one', () => {
     await begin()
     unseen(w, 'memory::delete', { bank: SHOP, id: 's7' })
     if (now) {
-      const { id, created_at } = (unseen(w, 'memory::save', { bank: SITE, text: OLD }) as { memory: Json }).memory
-      expect(created_at).not.toBe(find(w, SHOP, 's7').created_at)
-      // The worker makes an id of the words.
-      Object.assign(find(w, SITE, String(id)), { id: 's7' })
+      unseen(w, 'memory::save', { bank: SITE, text: OLD })
+      expect(find(w, SITE, 's7').created_at).not.toBe(find(w, SHOP, 's7').created_at)
     }
     await host.env({ online: false })
     await host.env({ online: true })
     await host.tick(200)
     expect(read(host, 'pane-where')).toEqual(['acme/shop · releases'])
-    expect(read(host, 'meanwhile')).toEqual(['IT WAS FORGOTTEN WHILE YOU WROTE'])
+    expect(read(host, 'meanwhile')).toEqual(['IT LEFT HERE WHILE YOU WROTE', STAY])
+    expect(read(host, 'pane-meta')).toEqual(['It left here just now. The same words are told in acme/site.'])
     expect(marked()).toEqual([])
     expect((host.items('table') as { key: string }[]).map((x) => x.key)).toContain(SITE7)
   })
@@ -638,7 +639,7 @@ describe('words over a memory that becomes another one', () => {
     await theirs(w, 'memory::save', { bank: SHOP, text: OLD })
     await theirs(w, 'memory::delete', { bank: SITE, id: 's7' })
     expect(read(host, 'pane-where')).toEqual(['acme/site · releases'])
-    expect(read(host, 'meanwhile')).toEqual(['IT WAS FORGOTTEN WHILE YOU WROTE'])
+    expect(read(host, 'meanwhile')).toEqual(['IT LEFT HERE WHILE YOU WROTE', STAY])
     expect([host.prop('draft', 'value'), marked()]).toEqual([WORDS, []])
   })
 
@@ -653,11 +654,14 @@ describe('words over a memory that becomes another one', () => {
     await host.type('wide-find', 'Shelf 2999 is')
     await host.tick(500)
     await begin(`${SHOP}/l2999`, 'Shelf 2999 is counted on Fridays.')
+    const count = Number(read(host, 'show:all')[1])
     unseen(w, 'memory::save', { bank: SHOP, text: 'Shelf 3000 is new.' })
     await host.env({ online: false })
     await host.env({ online: true })
     await host.tick(500)
     expect(marked()).toEqual([`${SHOP}/l2999`])
+    // Read by itself: it is counted once.
+    expect(read(host, 'show:all')).toEqual(['Everything', String(count + 1)])
     expect(shown(host, 'meanwhile')).toBe(false)
     await host.press('save')
     expect(wrote()).toEqual([['l2999', 'Shelf 2999 is counted on Fridays.']])
@@ -871,6 +875,23 @@ describe('what a tap or a key does while words are begun', () => {
     expect(shown(host, 'meanwhile')).toBe(false)
   })
 
+  it('over the keyboard there is only its editor: the way to Ask is back with the words saved, or left', async () => {
+    host = await app(world(), { env: { windowClass: 'compact', width: 390, height: 844 } } as never)
+    await host.mount('root')
+    await host.press(`place:${SHOP}`)
+    await host.press(`text:${S7}`)
+    const ask = () => read(host).includes('What will it be told if I ask…')
+    expect(ask()).toBe(true)
+    for (const by of ['leave', 'save']) {
+      await host.press(`change:${S7}`)
+      await host.type('draft', WORDS)
+      expect(ask()).toBe(false)
+      await host.press(by)
+      await host.tick(200)
+      expect(ask()).toBe(true)
+    }
+  })
+
   it('a page over a list with an open editor leaves the keyboard alone', async () => {
     host = await app(world(), { env: { windowClass: 'compact', width: 390, height: 844 } } as never)
     await host.mount('find')
@@ -1054,6 +1075,78 @@ describe('words begun in “Tell it something”', () => {
     expect(host.prop('keep', 'selected')).toBe(1)
     await host.press('remember')
     expect(called(host, 'memory::supersede')).toMatchObject([{ id: 's5' }])
+  })
+
+  const tells = async (what: string, how: string) => {
+    await host.select('told', what)
+    await host.press(`pick:${how}`)
+  }
+  it('how they are to be told goes with them: the next ones are told as any other', async () => {
+    host = await app(world())
+    const pinned = () => called(host, 'memory::save').map((c) => [c.pinned, c.tags])
+    const first = await sheet({ bank: SHOP })
+    await host.type('text', 'The office is closed on Monday.')
+    await tells('when', 'In every chat')
+    await host.press('remember')
+    await host.press('another')
+    await host.type('text', 'The shop is closed on Tuesday.')
+    await tells('end', 'A week from now')
+    await host.press('remember')
+    await host.press('another')
+    await host.type('text', 'The bar is closed on Thursday.')
+    await host.press('remember')
+    expect(pinned()).toEqual([
+      [true, []],
+      [false, ['transient']],
+      [false, []],
+    ])
+    // Chosen for no words, and closed.
+    await host.press('another')
+    await host.type('text', 'The gym is closed on Sunday.')
+    await tells('when', 'In every chat')
+    await host.type('text', '')
+    await host.unmount(first)
+    const second = await sheet({ bank: SHOP })
+    await host.type('text', 'The gym is closed on Friday.')
+    await tells('end', 'A week from now')
+    await host.type('text', '')
+    await host.unmount(second)
+    await sheet({ bank: SHOP })
+    await host.type('text', 'The gym is closed on Saturday.')
+    await host.press('remember')
+    expect(pinned().slice(3)).toEqual([[false, []]])
+  })
+
+  it.each([
+    ['Undo', 'memory::restore', 'undo'],
+    ['“Replace it now”', 'memory::supersede', 'replace'],
+  ])('%s of a sheet that is closed says nothing of the next one', async (_, fn, tag) => {
+    let hold: Promise<unknown> | undefined
+    const w = world({ wait: (called) => (called === fn ? hold : undefined) })
+    // The one it was to take the place of is told still.
+    w.broken['memory::supersede'] = new HostError('invocation_failed', 'the disk is full')
+    host = await app(w)
+    const first = await sheet({ bank: SHOP })
+    await host.type('text', 'Mira owns billing now. Ask her about invoices.')
+    await host.tick(700)
+    await host.select('keep', 1)
+    await host.press('remember')
+    await host.tick(700)
+    w.broken = {}
+    const answer = gate()
+    hold = answer.hold
+    const asked = called(host, fn).length
+    await host.press(tag)
+    await host.unmount(first)
+    await sheet({ bank: SHOP })
+    await host.type('text', 'The office is closed on Monday.')
+    await host.press('remember')
+    const said = read(host, 'saved')
+    expect(said).toContain('The office is closed on Monday.')
+    answer.open()
+    await host.tick(200)
+    expect(called(host, fn)).toHaveLength(asked + 1)
+    expect(read(host, 'saved')).toEqual(said)
   })
 
   it('taken away by the person, nothing is kept', async () => {

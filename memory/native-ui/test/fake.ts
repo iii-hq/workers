@@ -14,6 +14,8 @@ export interface World {
   /** Every revision of a record, for restore: `<bank>/<id>@<revision>`. */
   revisions: Record<string, Json>
   by: Record<string, string>
+  /** What left by a move, or as what made it was taken back, as its journal says: by the revision that says so. */
+  lines: Record<string, 'moved' | 'undone'>
   semantic: boolean
   learns: boolean
   pins: number
@@ -43,6 +45,8 @@ export interface World {
   tells: boolean
   /** How many records were made, whoever wrote them. */
   made: number
+  /** Each write as it is made, however late its answer comes. */
+  wrote?: (fn: string, payload: Json, answer: Json) => void
 }
 
 /** What a chat is told of how memory works, shorter. */
@@ -86,6 +90,7 @@ export function world(more: Partial<World> = {}): World {
       Object.entries(all).flatMap(([bank, ms]) => ms.map((m) => [`${bank}/${m.id}@${m.revision}`, copy(m)])),
     ),
     by: BY,
+    lines: {},
     semantic: true,
     learns: true,
     pins: 5,
@@ -151,7 +156,11 @@ export function answersOf(w: World, tell: Told = () => undefined): Answers {
     ...(m.tags as string[]).filter((t) => t !== WEEK_TAG),
   ]
   const create = (bank: string, text: string, more: Json, host: { clock: number }): Json => {
-    const m = memoryOf(`new${++w.made}`, text, {
+    // The worker makes an id of the words: the same ones have the same, in every place.
+    const known = Object.values(w.records)
+      .flat()
+      .find((m) => words(m, text))
+    const m = memoryOf(String(known?.id ?? `new${++w.made}`), text, {
       created_at: host.clock,
       updated_at: host.clock,
       stated_at: host.clock,
@@ -239,12 +248,20 @@ export function answersOf(w: World, tell: Told = () => undefined): Answers {
             ...more,
           })
           const note = isNote(m)
-          // One that came to take another's place was not learnt then: the other was replaced.
+          // One that came to take another's place was not learnt then: the other was replaced. New words of the same
+          // memory carry the day it was learnt.
           const renewed = w.records[bank].some(
             (old) => old.superseded_by === m.id && Math.abs(Number(old.invalid_at) - Number(m.created_at)) < 60_000,
           )
-          const out: Json[] = renewed ? [] : [entry(m.created_at, 'learnt', note ? { by: 'agent' } : {})]
+          const now = w.records[bank].find((x) => x.id === m.superseded_by)
+          const out: Json[] =
+            renewed || now?.created_at === m.created_at
+              ? []
+              : [entry(m.created_at, 'learnt', note ? { by: 'agent' } : {})]
           if (Number(m.corroboration) > 0) out.push(entry(m.stated_at, 'said'))
+          // As journal.rs: told in another place now, or as if it had never been.
+          const line = w.lines[`${bank}/${m.id}@${m.revision}`]
+          if (line) return line === 'moved' ? [entry(m.invalid_at, 'moved')] : []
           if (m.invalid_at !== undefined) {
             out.push(
               entry(m.invalid_at, m.superseded_by ? 'replaced' : 'forgotten', {
@@ -374,11 +391,22 @@ export function answersOf(w: World, tell: Told = () => undefined): Answers {
         w.records[to].unshift(memory)
         w.revisions[`${to}/${m.id}@0`] = copy(memory)
         changed('created', to, memory)
-      } else if (!half) {
+      } else {
         const { id: _, revision: __, ...rest } = copy(m)
-        write(to, memory, { invalid_at: undefined, superseded_by: undefined, ...rest, entities }, host, 'created')
+        // The two are one then, and written as any other that comes.
+        const one = half
+          ? {
+              pinned: m.pinned || memory.pinned,
+              corroboration: Math.max(Number(m.corroboration), Number(memory.corroboration)),
+              stated_at: Math.max(Number(m.stated_at), Number(memory.stated_at)),
+            }
+          : {}
+        const live = { invalid_at: undefined, superseded_by: undefined }
+        write(to, memory, { ...live, ...rest, ...one, entities }, host, 'created')
       }
-      return { moved: true, bank: to, memory, left: write(from, m, { invalid_at: host.clock }, host, 'deleted') }
+      const left = write(from, m, { invalid_at: host.clock }, host, 'deleted')
+      w.lines[`${from}/${left.id}@${left.revision}`] = 'moved'
+      return { moved: true, bank: to, memory, left }
     },
     'memory::restore': (p, host) => {
       const wanted = (p.memories as Json[]).map((r) => ({
@@ -389,7 +417,11 @@ export function answersOf(w: World, tell: Told = () => undefined): Answers {
       })[]
       if (wanted.some((r) => r.revision !== r.m.revision)) return { restored: false, memories: [], skipped: 'changed' }
       const memories = wanted.map((r) => {
-        if (r.to === undefined) return write(String(r.bank), r.m, { invalid_at: host.clock }, host, 'deleted')
+        if (r.to === undefined) {
+          const left = write(String(r.bank), r.m, { invalid_at: host.clock }, host, 'deleted')
+          w.lines[`${r.bank}/${left.id}@${left.revision}`] = 'undone'
+          return left
+        }
         const before = w.revisions[`${r.bank}/${r.id}@${r.to}`]
         const was = r.m.invalid_at === undefined
         for (const k of Object.keys(r.m)) if (!(k in before)) r.m[k] = undefined
@@ -478,6 +510,7 @@ export async function app(w: World, options: Partial<TestHostOptions> = {}): Pro
         (payload: unknown, host: TestHost) => {
           if (w.broken[fn]) throw w.broken[fn]
           const said = copy(answer(payload as Json, host))
+          w.wrote?.(fn, payload as Json, said as Json)
           return w.wait(fn, payload as Json)?.then(() => said) ?? said
         },
       ]),

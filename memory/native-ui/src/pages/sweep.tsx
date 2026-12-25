@@ -39,27 +39,25 @@ import { dayTime, ends, heard, type Moment, subject } from '../model/words'
 import { everyStep, useLate } from '../slices'
 import {
   countOf,
-  holds,
+  elsewhere,
   learning,
   learntOn,
   mark,
   memories,
   memory,
   moment,
-  nameOf,
   place,
   places,
   ready,
   recent,
   rulesOf,
-  stillGone,
   unread,
   useGone,
   useJournal,
-  whereabouts,
 } from '../store'
 import { useQuestions } from '../tidying'
 import { Busy, Heading, Open, once, openPage, Rewording, Unread, useOpened } from '../ui'
+import { isIt, stillGone, type Who, whatIs, whoOf } from '../who'
 import { begin, isWriting, NOT_SAVED, unsaved } from '../writing'
 import { AlsoAbout, How, UsedToSay } from './memory'
 import { Goings } from './where'
@@ -71,15 +69,13 @@ const [sort, setSort] = createSignal<Sort>({ id: 'last', dir: 'desc' })
 const [often, setTimes] = createSignal<number | null>(null)
 const times = (): number | null => (often() !== null && laid().ids.includes('said') ? often() : null)
 /** The one beside the table; '': the first one there is, once there is one. */
-const [picked, setPicked] = createSignal('')
-// Of a page or of none: what is picked is there when the page comes back.
-holds((from, to) => void setPicked((key) => (key === from ? to : key)))
+const [picked, setPicked] = createSignal<Who>('')
 /** Changes with each pick of the person's, an answer that goes on to the next one included. */
 const [picks, setPicks] = createSignal(0)
-const pick = (key: string): void => {
+const pick = (m: Memory | undefined): void => {
   batch(() => {
     setPicks((n) => n + 1)
-    setPicked(key)
+    setPicked(m ? whoOf(m) : '')
   })
 }
 
@@ -147,8 +143,8 @@ export function useSweep() {
   })
   /** Where it is in the table; -1: it left, and the pane says how. */
   const at = createMemo(() => {
-    const now = whereabouts(picked())
-    return rows().findIndex((m) => m.key === now)
+    const now = whatIs(picked())
+    return rows().findIndex((m) => m.key === now?.key)
   })
   const kept = useKept(picked)
   const one = createMemo(() => rows()[at()] ?? kept())
@@ -159,57 +155,53 @@ export function useSweep() {
   // The first there is, when none is picked or a page opens on one that is not there, unless its words are being changed.
   createEffect(() => {
     if (!rows().length) return
-    if (!picked() || (!begun && untrack(at) < 0 && !untrack(writing))) setPicked(rows()[0].key)
+    if (!picked() || (!begun && untrack(at) < 0 && !untrack(writing))) setPicked(whoOf(rows()[0]))
     begun = true
   })
   // Other rows, as the person asked for: one that is not among them is not what they look at, unless its words are being
   // changed: what was written stays with its memory, whatever the table shows. A page that is turned brings a filter back.
   createEffect((before: readonly unknown[] | undefined) => {
     const asked = [show(), q(), times()]
-    if (before?.some((x, i) => x !== asked[i]) && untrack(at) < 0 && !untrack(writing)) pick('')
+    if (before?.some((x, i) => x !== asked[i]) && untrack(at) < 0 && !untrack(writing)) pick(undefined)
     return asked
   }, undefined)
-  /** The order there was when it was picked: an answer moves the row, not the reader. */
-  let order: readonly string[] = []
-  onCleanup(
-    holds((from, to) => {
-      order = order.map((key) => (key === from ? to : key))
-    }),
-  )
+  /** The rows there were when it was picked, and where it was: an answer moves the row, not the reader. */
+  let [order, spot]: [readonly Memory[], number] = [[], -1]
   createEffect((before: readonly unknown[] | undefined) => {
     if (!ready()) return
-    const asked = [nameOf(picked()), show(), q(), sort(), times(), gone.all()]
-    // The one picked has another key, and is the same one.
+    const asked = [picked(), show(), q(), sort(), times(), gone.all()]
     if (before?.every((x, i) => x === asked[i])) return asked
-    const now = untrack(rows).map((m) => m.key)
-    const among = new Set(now)
+    const [now, here] = [untrack(rows), untrack(at)]
+    const among = new Set(now.map((m) => m.key))
     // One that left is still where it was, unless none of these was there with it.
-    if (!untrack(picked) || among.has(untrack(picked)) || !order.some((key) => among.has(key))) order = now
+    if (!untrack(picked) || here >= 0 || !order.some((m) => among.has(m.key))) [order, spot] = [now, here]
+    else if (before?.[0] !== asked[0]) spot = order.findIndex((m) => m.key === untrack(kept)?.key)
     return asked
   }, undefined)
   /** The nearest there is after, or before, where one was. */
-  const beside = (key: string, by: number): string | undefined => {
-    const i = order.indexOf(key)
+  const beside = (i: number, by: number): Memory | undefined => {
     const way = by > 0 ? order.slice(i + 1) : order.slice(0, Math.max(0, i)).reverse()
-    return way.find((key) => rows().some((m) => m.key === key))
+    const among = new Set(rows().map((m) => m.key))
+    return way.find((m) => among.has(m.key))
   }
-  const opened = useOpened('', (m) => {
-    pick(beside(m.key, 1) ?? beside(m.key, -1) ?? '')
+  const opened = useOpened((m) => {
+    // Answered late, with another one picked by now: that one stays.
+    if (isIt(picked(), m)) pick(beside(spot, 1) ?? beside(spot, -1))
   })
   /** A place or a kind: the first there is, or, with its words being changed, the one there was. */
   const look = (to: string) => {
     turn(to)
-    if (!writing()) pick('')
+    if (!writing()) pick(undefined)
   }
   /** Shows one memory here, wherever it is asked from. */
   const reveal = (m: Memory) => {
     if (!fitting(show(), moment())(m, learntOn(m))) turn('all')
     setQuery('')
     setTimes(null)
-    pick(m.key)
+    pick(m)
   }
   const step = (by: number) => {
-    const next = at() < 0 ? beside(picked(), by) : rows()[at() + by]?.key
+    const next = at() < 0 ? beside(spot, by) : rows()[at() + by]
     if (next) pick(next)
   }
   /** What the table says with no rows. */
@@ -505,7 +497,7 @@ function Table(props: { sweep: Sweeping }) {
       onSort={(id: string) => setSort((now) => turned(now, id))}
       onFilter={onFilter}
       onEndReached={() => setMost((n) => (n < sweep.rows().length ? n + ROWS : n))}
-      onSelect={(key: string | number) => pick(String(key))}
+      onSelect={(key: string | number) => pick(sweep.rows().find((m) => m.key === key))}
       footer={<Unread count={sweep.beyond()} />}
       empty={
         <Text testTag="table-none" tone="muted" align="center" padding={24}>
@@ -585,6 +577,8 @@ function Gone(props: { memory: Memory; reveal: (m: Memory) => void }) {
   const now = () => (m().into ? memory(keyOf(m().bank, m().into ?? '')) : null)
   const line = () => {
     const when = dayTime(moment(), m().gone ?? 0)
+    const other = elsewhere(m())
+    if (other) return `It left here ${when}. The same words are told in ${other}.`
     if (!m().into) return `Forgotten ${when}. Kept on disk, told to nobody.`
     const by = now()
     return `Replaced ${when}${by ? ` by “${by.text}”` : ''}.`

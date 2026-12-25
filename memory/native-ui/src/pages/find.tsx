@@ -34,7 +34,7 @@ import { hits, inTile, inView, perBank, tiles, VIEWS, type View } from '../model
 import { count } from '../model/time'
 import { marked } from '../model/told'
 import { day, ends, heard } from '../model/words'
-import { mark, memory, moment, named, nameOf, place, places, ready, recent, stillGone, unread, useGone } from '../store'
+import { mark, memory, moment, place, places, ready, recent, unread, useGone } from '../store'
 import {
   Body,
   Busy,
@@ -52,6 +52,7 @@ import {
   useRising,
   Waiting,
 } from '../ui'
+import { stillGone, type Who } from '../who'
 import { NOT_SAVED, unsaved } from '../writing'
 import { newMemory } from './book'
 
@@ -119,14 +120,7 @@ export function FindPage(props: { params: JsonObject }) {
   })
   const some = createMemo(() => drawn(found(), most()))
   const rows = useRising(some, () => JSON.stringify([q(), view(), bank(), tile()]))
-  const keys = useHeld(
-    () =>
-      found()
-        .slice(0, rows())
-        .map((m) => m.key),
-    opened,
-    nameOf,
-  )
+  const keys = useHeld(() => found().slice(0, rows()), opened)
   const label = () => {
     if (!looked().done) return q() === query().trim() ? `${found().length} found so far` : 'Looking…'
     if (view() === 'gone' && !searches()) return 'Not told any more'
@@ -223,7 +217,7 @@ export function FindPage(props: { params: JsonObject }) {
             />
           </Column>
           <Divider />
-          <For each={keys()}>{(key) => <Found id={key} query={q()} opened={opened} />}</For>
+          <For each={keys()}>{(who) => <Found id={who} query={q()} opened={opened} />}</For>
           <Row justify="center" padding={16} visible={found().length > some()}>
             <Button testTag="more" kind="ghost" small onPress={() => setMost((n) => n + ROWS)}>
               {count(found().length - some(), 'more memory', 'more memories')}
@@ -304,8 +298,8 @@ function Where(props: { found: readonly Memory[]; bank: string; pick: (bank: str
   )
 }
 
-function Found(props: { id: string; query: string; opened: Opened }) {
-  const m = useKept(() => named(props.id))
+function Found(props: { id: Who; query: string; opened: Opened }) {
+  const m = useKept(() => props.id)
   return (
     <Show when={m()}>
       {(m) => {
