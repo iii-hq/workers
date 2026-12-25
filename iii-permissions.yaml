@@ -37,13 +37,15 @@ rules:
   # With `spend: true` it pays from the person's account, and it is they who
   # check a key.
   - '!router::provider::check'
-  # The same from Voice's page: a check that asks the service, and a voice that
-  # says its sentence, may be paid by the person.
+  # The same from Voice's page: a check that asks the service, a voice that says
+  # its sentence and a real-time talk may be paid by the person.
   - '!voice::choices::check'
   - '!voice::voices::sample'
+  - '!voice::talk::start'
   - '!router::models::reconcile'
   - '!router::chat'
   - '!router::complete'
+  - '!router::talk'
   - '!router::abort'
   - '!router::route'
   - '!router::on_config_changed'
@@ -599,6 +601,7 @@ rules:
   - voice::choices::list
   - voice::voices::list
   - voice::doctor
+  - voice::talk::options
   # harness::status is read-only (current turn status for a session), and
   # harness::observers::list is the matching read over a session's own
   # observers. The teardown half (harness::observers::dispose) is NOT listed:

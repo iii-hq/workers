@@ -4,6 +4,14 @@
 
 ### Added
 
+- **A side chat in real time: `voice::talk::*`.** In the side chat of a Claude
+  Code conversation a model that hears and speaks at once (OpenAI's GPT-Live, over
+  `router::talk`) talks with the person, and the side chat's own agent looks up what
+  it asks for. `voice::talk::options` says for free whether it can start, and what to
+  ask the person; `start` refuses `not_agreed` before anything leaves. New
+  settings: `talk.provider`, `talk.model`, `talk.voice`, `talk.pause_after_secs`
+  and `talk.limit_minutes`. It needs llm-router, provider-openai and harness of
+  the same release.
 - **`voice::call::stop` takes `discard`**, as `voice::dictation::stop` does, for a
   person who takes back their yes to who listens. What they were saying goes to
   nobody and is not in `turns`. Without it the last words are written as before,

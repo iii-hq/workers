@@ -34,6 +34,7 @@ pub mod sherpa_accel;
 pub mod speech_text;
 pub mod steps;
 pub mod store;
+pub mod talk;
 pub mod tts;
 pub mod ui;
 pub mod utterance;

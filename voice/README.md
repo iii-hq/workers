@@ -818,6 +818,69 @@ iii call voice::call::stop call_id=c_… call_token=…
 Only the app's own function gets the sound. Observers of `voice::on-call` get
 the same events without it.
 
+## Talks: a side chat in real time
+
+The side chat of a Claude Code conversation is a session of iii that
+[consults it](../harness/README.md#side-chats). A talk speaks in it through a
+model that hears and speaks at the same time, OpenAI's GPT-Live, over
+[`router::talk`](../llm-router/README.md). It knows a summary of the
+conversation. What it cannot answer it hands over, and the side chat's own agent
+looks it up, under the conversation's permissions:
+
+```text
+push audio ──▶ router::talk ──▶ its voice, as it comes ──▶ the app
+                 │      ▲
+       "look it up"    the answer, from its first sentence
+                 ▼      │
+     the person's words ──▶ harness::send
+```
+
+```bash
+iii call voice::talk::options session_id=s_…
+iii call voice::talk::start --json '{ "session_id": "s_…", "output_function_id": "my::talk",
+  "language": "pt-BR", "agreed": { "talk": ["openai"], "consult": ["openai"] } }'
+iii call voice::talk::push talk_id=k_… talk_token=… seq=1 pcm16_base64=…
+iii call voice::talk::stop talk_id=k_… talk_token=…
+```
+
+- **It is charged by the minute**, silence included, on the person's own key,
+  from `start` to `ended`. The key stays in the provider: this worker never gets
+  it. `options` is free. It says whether a talk can start, or what is missing
+  (`talk_no_provider`, `talk_no_key`, `talk_key_refused`, `talk_no_model`,
+  `talk_unknown`, `side_chat_no_model`) with the `ways_out`. Nobody takes the
+  place of a service or a model that cannot.
+- **Nothing leaves without a yes.** `agreed.talk` names who may hear the person
+  and get the summary; `agreed.consult` whose model may read the conversation, when
+  it is not the one that has it. `question` in `options` is what to ask, with
+  who gets what and the price, and what a yes puts in `agreed`. `start` refuses
+  `not_agreed` before a link opens or the conversation is read. The yeses of a
+  dictation or a call do not count here.
+- Every step goes to `output_function_id`, and to nobody else: `state`
+  (`connecting`, `listening`, `looking-up`, `speaking`, `needs-tap`, `ended`) and
+  what came with it. `sound_base64` goes at the end of the speaker's queue. A
+  `line` has the words of one of the two so far; the same `id` comes again with
+  more. `look_up` says that a request went to the agent, was taken back, was
+  answered or failed. Order the events by `seq`.
+- **A phrase that goes on is one request.** "At 10… no, at 12": nothing that acts
+  runs, and no card opens, until the person said nothing for a second. What
+  the first half began is taken back, and the whole phrase goes.
+- **Nothing said approves anything.** While something waits for a tap (`approval`)
+  the words reach nobody (`not_delivered`), and the voice only says that it
+  waits.
+- `hush` silences the voice: empty the speaker first, then drop the sound of the
+  events up to `through_seq`. The look-up goes on. Talking over the voice stops it
+  too.
+- **It ends by itself**: after a minute with nobody speaking and nothing looked up
+  (`idle`), after 30 minutes unless a push says `more: true` (`time-limit`;
+  `ends_in_secs` comes 5 minutes before), and 15 seconds without a push
+  (`app-gone`). `start` with `continues` goes on from there, and its time and
+  price go on adding up. A connection that breaks after a minute or more is
+  opened again with what was said; one that breaks sooner ends the talk (`lost`).
+- `bill` has the seconds and the price. The last one, with `settled: true`, is
+  the service's own count; it comes with the answer of `stop`, or in a second
+  `ended`.
+- What both said is in the side chat, as text. No sound is kept.
+
 ## What leaves the machine
 
 The local backends send nothing: recognition and Piper run here. The clean-up of
@@ -836,6 +899,11 @@ What it sends is below, and what the engine's traces keep of it is in
   model on the engine's own machine only, whatever the step says.
 - **A call's words go to the agent**, as messages of the side chat, on the model
   its conversation runs on.
+- **A talk sends more**: the person's voice, silence included, a summary of the
+  conversation, notes of what it does meanwhile and the text of the answers, all
+  to the service that talks. What the side chat's agent reads to answer goes to the
+  model that looks things up. `voice::talk::start` needs
+  [a yes to each](#talks-a-side-chat-in-real-time).
 - **A service or an address you chose gets what it is for**: the sound of a
   dictation, or the text to read aloud. `goes_to` of `voice::choices::list` says
   it before you choose, and [`agreed`](#who-the-person-said-yes-to) holds a call
@@ -884,6 +952,8 @@ endpointing change reloads the recognizer on next use.
 | `tts.chat_controls` | `false` | Show `Read aloud`, `Read selection` and `Voice chat` above the chat composer. The voice page reads aloud either way. |
 | `tts.openai.base_url`, `api_key`, `model`, `voice` | OpenAI defaults | The remote speech endpoint. |
 | `tts.router.model`, `voice`, `voice_name`, `format` | empty, empty, empty, `mp3` | Router model, voice id or name, what a screen calls that voice, and container for `voice::speak`. A call's `language` and `speed` go to the router with the text. |
+| `talk.provider`, `talk.model`, `talk.voice` | `openai`, empty, empty | Who [talks](#talks-a-side-chat-in-real-time). Empty: the provider's own model, and a voice of the person's language. |
+| `talk.pause_after_secs`, `talk.limit_minutes` | `60`, `30` | When a talk ends by itself: seconds with nobody speaking and nothing looked up (10 to 600), and minutes in all (1 to 55). |
 | `max_audio_bytes` | `10485760` | Largest inline (`audio_base64`) file for `voice::transcribe`. |
 | `max_sessions` | `8` | Open dictation sessions across all callers, and open calls. |
 | `session_idle_secs` | `120` | Idle time before a session is closed. |
@@ -898,6 +968,7 @@ the `openai` backend with an empty `api_key`.
 | `voice::transcribe` | A WAV file (path or base64) to text with segments. |
 | `voice::dictation::start` / `push` / `stop` / `list` | Live sessions. `stop` returns the cleaned `text` plus `raw_text` and `cleanup_model` when the clean-up changed it. |
 | `voice::call::start` / `push` / `cut` / `stop` | A side chat spoken aloud: see [Calls](#calls-the-live-side-chat). |
+| `voice::talk::options` / `start` / `push` / `hush` / `stop` | A side chat in real time, through a service: see [Talks](#talks-a-side-chat-in-real-time). |
 | `voice::speak` | Generate audio for the requesting client to play, and say how long it lasts. `language` (BCP-47) chooses an installed Piper voice; on the `router` backend it and `speed` (0.25 to 4.0, 1.0 is the voice's own pace) reach the provider. |
 | `voice::speech::prepare` | Prepare a growing Markdown snapshot without audio; returns plain text and the chunk character cap. |
 | `voice::speak::stop` | Legacy compatibility: returns `stopped: 0`; browser playback is stopped locally. |
@@ -907,10 +978,10 @@ the `openai` backend with an empty `api_key`.
 | `voice::models::inspect_custom` | Check a custom Whisper GGML file on the worker and return its name and size. |
 | `voice::doctor` | Backends, model state, the clean-up model, open sessions, and what the engine's traces [keep](#what-the-traces-keep) of a dictation. |
 
-An agent may call `voice::choices::list`, `voice::voices::list` and
-`voice::doctor` freely. The rest waits for the person's yes, as any function
-does. `voice::choices::check` and `voice::voices::sample` can spend from their
-account, so the rules of [iii-permissions.yaml](./iii-permissions.yaml) refuse
+An agent may call `voice::choices::list`, `voice::voices::list`,
+`voice::talk::options` and `voice::doctor` freely. The rest waits for the
+person's yes, as any function does. `voice::choices::check`,
+`voice::voices::sample` and `voice::talk::start` can spend from their account, so the rules of [iii-permissions.yaml](./iii-permissions.yaml) refuse
 them to an agent; the engine does not read that file by itself, and without its
 rules they wait for a yes too.
 

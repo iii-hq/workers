@@ -66,6 +66,60 @@ pub struct WorkerConfig {
     /// What Voice's own screens put on this engine, and so may take out again.
     #[serde(default, skip_serializing_if = "Added::is_empty")]
     pub added: Added,
+
+    /// Real-time talks in a side chat that consults another program's
+    /// conversation (`voice::talk::*`).
+    // A worker of before refuses the key: it is only there once changed.
+    #[serde(default, skip_serializing_if = "TalkConfig::is_default")]
+    pub talk: TalkConfig,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct TalkConfig {
+    /// Who talks: a provider of `router::talk::options`. Nobody takes its
+    /// place when it cannot.
+    pub provider: String,
+    /// One of its models. Empty: its own choice.
+    pub model: String,
+    /// One of its voices. Empty: one of the person's language.
+    pub voice: String,
+    /// Seconds with nobody speaking and nothing looked up after which a talk
+    /// closes: the service charges for silence too.
+    pub pause_after_secs: u64,
+    /// Minutes after which a talk closes, unless the person asks for more.
+    pub limit_minutes: u64,
+}
+
+impl Default for TalkConfig {
+    fn default() -> Self {
+        Self {
+            provider: crate::talk::trouble::PROVIDER.into(),
+            model: String::new(),
+            voice: String::new(),
+            pause_after_secs: 60,
+            limit_minutes: 30,
+        }
+    }
+}
+
+impl TalkConfig {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.provider.trim().is_empty() {
+            return Err("talk.provider must not be empty".into());
+        }
+        if !(10..=600).contains(&self.pause_after_secs) {
+            return Err("talk.pause_after_secs must be from 10 to 600".into());
+        }
+        if !(1..=55).contains(&self.limit_minutes) {
+            return Err("talk.limit_minutes must be from 1 to 55".into());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, JsonSchema)]
@@ -621,6 +675,7 @@ impl Default for WorkerConfig {
             session_idle_secs: default_session_idle_secs(),
             unload_after_minutes: default_unload_after_minutes(),
             added: Added::default(),
+            talk: TalkConfig::default(),
         }
     }
 }
@@ -758,6 +813,7 @@ impl WorkerConfig {
                 "unload_after_minutes must be at most {MAX_UNLOAD_MINUTES} (a day); 0 keeps the models"
             ));
         }
+        self.talk.validate()?;
         if self.stt.model.trim().is_empty() {
             return Err("stt.model must not be empty".to_string());
         }
@@ -929,6 +985,35 @@ mod tests {
         let json = cfg.to_json();
         assert_eq!(json["stt"]["cleanup"]["enabled"], true);
         assert_eq!(json["tts"]["chat_controls"], false);
+    }
+
+    /// It refuses what it does not know, so an older one gets the settings of
+    /// talks only once somebody changed them.
+    #[test]
+    fn an_older_worker_reads_settings_whose_talks_nobody_changed() {
+        let config = WorkerConfig::default();
+        assert_eq!(config.to_json().get("talk"), None);
+        assert_eq!(
+            (config.talk.pause_after_secs, config.talk.limit_minutes),
+            (60, 30)
+        );
+        use serde_json::json;
+        let changed = json!({ "talk": { "limit_minutes": 10 } });
+        let config = WorkerConfig::from_json(&changed).unwrap();
+        assert_eq!(config.talk.provider, "openai");
+        assert_eq!(config.to_json()["talk"]["limit_minutes"], 10);
+        for bad in [
+            json!({ "limit_minutes": 0 }),
+            json!({ "limit_minutes": 600 }),
+            json!({ "pause_after_secs": 1 }),
+            json!({ "provider": " " }),
+            json!({ "speaker": "x" }),
+        ] {
+            assert!(
+                WorkerConfig::from_json(&json!({ "talk": bad })).is_err(),
+                "{bad}"
+            );
+        }
     }
 
     #[test]
