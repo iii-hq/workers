@@ -110,7 +110,6 @@ pub async fn write(
     }
     let mut max_input_chars = MAX_INPUT_CHARS;
     if let Some(kind) = &kind {
-        rules.template = rules.template.or_else(|| kind.template.clone());
         rules.max_chars = rules.max_chars.or(kind.max_chars).filter(|max| *max > 0);
         max_input_chars = kind
             .max_input_chars
@@ -125,6 +124,10 @@ pub async fn write(
                 .as_ref()
                 .map_or(request.kind.as_str(), |kind| kind.label.as_str()),
             kind: kind.as_ref().map(|kind| kind.instructions.as_str()),
+            kind_template: kind
+                .as_ref()
+                .and_then(|kind| kind.template.as_deref())
+                .filter(|_| rules.template.is_none()),
             rules: &rules,
             once: request.instructions.as_deref(),
             has_previous: previous.is_some(),

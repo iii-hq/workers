@@ -23,7 +23,9 @@ const FALLBACK_MODELS: [&str; 8] = [
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
+// A misspelled `fallback_models` must not quietly mean the standard list, which
+// can hold providers the person left out.
+#[serde(default, deny_unknown_fields)]
 pub struct WritingConfig {
     /// The model that writes, as `provider::model`; without the provider it is
     /// read like an entry of `fallback_models`. Empty picks the first
@@ -54,7 +56,7 @@ pub struct WritingConfig {
 /// What is left out follows the more general settings, then the worker that
 /// brings the kind.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct KindSettings {
     /// The model that writes this kind, as `provider::model`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -75,7 +77,7 @@ pub struct KindSettings {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ScopeSettings {
     /// The style here, instead of the general one.
     #[serde(skip_serializing_if = "Option::is_none")]

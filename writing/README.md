@@ -70,7 +70,7 @@ A worker adds a kind by putting `writing_kind` into the metadata of a function i
 }
 ```
 
-`id` is one short lowercase word of letters, digits and `-`; `id`, `label` and `instructions` are required. Optional are `template`, a text whose structure every draft follows, `max_chars`, the longest draft, and `max_input_chars`, how much of the material is read. A draft over `max_chars` is cut.
+`id` is one short lowercase word of letters, digits and `-`; `id`, `label` and `instructions` are required. Optional are `template`, a text whose structure a draft follows unless the person's style, instructions or template say otherwise, `max_chars`, the longest draft, and `max_input_chars`, how much of the material is read. A draft over `max_chars` is cut.
 
 This worker lists the functions at most every 15 seconds, and sooner when a draft needs a kind it doesn't know yet, so nothing has to be registered again when either side restarts. When two functions bring the same kind, the one whose id sorts first counts. `title` and `chat` are built in and can't be replaced.
 
@@ -104,7 +104,7 @@ The default order is GPT-6 Luna, Claude Haiku 5.5, Composer 2.5, Big Pickle, Ant
 
 ## Configuration
 
-The settings are the worker's entry in the `configuration` worker. The ADE has no form for them yet: change them with `configuration::set`, or in the entry's YAML file under `./config`. A change applies to the next call.
+The settings are the worker's entry in the `configuration` worker. The ADE has no form for them yet: change them with `configuration::set`, or in the entry's YAML file under `./config`. A change applies to the next call. A field that doesn't exist is refused, so that a misspelled one can't leave a default in place.
 
 | Field | Default | Meaning |
 |---|---|---|

@@ -20,6 +20,8 @@ pub struct DraftPrompt<'a> {
     pub label: &'a str,
     /// What the worker that brings the kind says about it.
     pub kind: Option<&'a str>,
+    /// That worker's template, while the person has none of their own.
+    pub kind_template: Option<&'a str>,
     /// The person's settings.
     pub rules: &'a Rules,
     /// The caller's rules for this one text.
@@ -67,6 +69,11 @@ Rules:
         section(&mut prompt, "What a good text of this kind is:", self.kind);
         section(
             &mut prompt,
+            "The usual structure of this kind of text. Fill in its sections, keep its Markdown and leave out its HTML comments:",
+            self.kind_template,
+        );
+        section(
+            &mut prompt,
             "The person's general style:",
             self.rules.style.as_deref(),
         );
@@ -100,9 +107,8 @@ pub fn draft_message(text: &str, previous: Option<&str>, max_input_chars: usize)
 pub fn read_draft(answer: &str, max_chars: Option<usize>) -> Option<String> {
     let start = answer.find(OPEN)? + OPEN.len();
     let text = answer.get(start..answer.rfind(CLOSE)?)?.trim();
-    // Tags named before the draft, or two drafts: which part is it?
-    let twice = text.find(CLOSE).is_some_and(|at| text[at..].contains(OPEN));
-    if text.is_empty() || twice {
+    // A tag named before the draft, or two drafts: which part is it?
+    if text.is_empty() || text.contains(OPEN) || text.contains(CLOSE) {
         return None;
     }
     Some(match max_chars {
