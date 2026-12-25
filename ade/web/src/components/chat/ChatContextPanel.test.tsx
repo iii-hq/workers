@@ -900,6 +900,26 @@ describe('ChatContextPanel', () => {
       })
     })
 
+    it("takes in the tickets of this chat's agents, not of forks", async () => {
+      const view = await render(chat('main'), {
+        kanbanAvailable: true,
+        conversations: [
+          chat('agent', { parentId: 'main', title: 'KAN-117' }),
+          chat('fork', { forkedFrom: 'main' }),
+          chat('its agent', { parentId: 'fork', title: 'KAN-141' }),
+          // A fork copies who started its source.
+          chat('fork of the agent', {
+            parentId: 'main',
+            forkedFrom: 'agent',
+            title: 'KAN-141',
+          }),
+        ],
+      })
+      const section = view.querySelector('section[aria-label="Tickets"]')
+      expect(section?.textContent).toContain('Empty board')
+      expect(section?.textContent).not.toContain('Filters by label')
+    })
+
     it('shows nothing without the kanban worker or a ticket the board knows', async () => {
       let view = await render(chat('main', { messages: worked }))
       expect(view.querySelector('section[aria-label="Tickets"]')).toBeNull()

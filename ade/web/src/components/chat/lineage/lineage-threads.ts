@@ -106,6 +106,7 @@ export function lineageThreads({
 
   // Sub-agents this tab has not loaded, and the fork of a deleted one, which
   // the engine still counts here: it stays reachable under this chat.
+  const listed = new Set(engineSubagents.map(({ session_id }) => session_id))
   for (const item of engineSubagents) {
     const conversation = held.get(item.session_id)
     if (!conversation) {
@@ -113,11 +114,21 @@ export function lineageThreads({
       continue
     }
     const { parentThreadId, relationshipToParent } = lineageOf(conversation)
-    if (isSideChat(conversation) || !parentThreadId || held.has(parentThreadId))
+    if (
+      isSideChat(conversation) ||
+      (parentThreadId &&
+        (held.has(parentThreadId) || listed.has(parentThreadId)))
+    )
       continue
     const index = threads.findIndex(({ id }) => id === conversation.id)
     const thread = threads[index]
-    if (thread)
+    if (!thread) continue
+    if (!parentThreadId) {
+      // A chat that was just created says who started it only with its
+      // metadata. The engine knows until then.
+      if (conversation.hierarchyResolved !== true)
+        threads[index] = engineThread(item, current.id)
+    } else
       threads[index] = {
         ...thread,
         lineage: { parentThreadId: current.id, relationshipToParent },
