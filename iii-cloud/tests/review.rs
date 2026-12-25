@@ -203,13 +203,23 @@ async fn a_check_calls_unsent_only_what_github_has_in_no_commit() {
     let mine = git(folder, &["rev-parse", "HEAD"]);
     git(&ws, &["merge", "-q", "--ff-only", &mine]);
     let made = create(&h.ctx, ready_req()).await.unwrap();
-    let request = CheckRequest {
-        handoff_id: Some(made.id),
+    let request = || CheckRequest {
+        handoff_id: Some(made.id.clone()),
         ..Default::default()
     };
-    let check = check(&h.ctx, request).await.unwrap();
-    let names: Vec<&str> = check.unsent.iter().map(|c| &*c.message).collect();
+    let checked = check(&h.ctx, request()).await.unwrap();
+    let names: Vec<&str> = checked.unsent.iter().map(|c| &*c.message).collect();
     assert_eq!(names, ["zones"]);
+
+    // One more that the agent brought: it goes, by the identifier that it has in their folder (D-244).
+    commits("phone.txt", "phone");
+    let theirs = git(folder, &["rev-parse", "HEAD"]);
+    later(&ws, &["cherry-pick", &theirs]);
+    let brought = git(&ws, &["rev-parse", "HEAD"]);
+    let checked = check(&h.ctx, request()).await.unwrap();
+    let shas: Vec<&str> = checked.unsent.iter().map(|c| &*c.sha).collect();
+    assert_ne!(brought, theirs);
+    assert_eq!(shas, [&theirs, &mine]);
 }
 
 #[tokio::test]

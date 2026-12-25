@@ -876,42 +876,27 @@ async fn of_theirs(
         ))
     })?;
     let (copy, folder) = (Path::new(&copy), Path::new(&folder));
-    // The fix of a failure is not named by them.
-    let theirs = match is_going(fix) {
-        true => crate::check::of_the_person(ctx, copy, commit).await,
-        false => vec![],
-    };
     let served = match &env.current {
         None => None,
         // Code that came with no commit: what is new over it is not known.
         Some(live) => Some(live.sha.as_deref()?),
     };
-    let goes = match theirs.is_empty() {
-        true => vec![],
-        false => {
-            let mut live: Vec<String> = served.map(str::to_owned).into_iter().collect();
-            live.extend(env.current.as_ref().and_then(|c| c.pull_head.clone()));
-            if let Some(served) = served {
-                live.extend(crate::check::in_other_commits(copy, served, commit, &up).await);
-            }
-            let live: Vec<String> = live.iter().map(|sha| format!("^{sha}")).collect();
-            // With nothing live all there is goes, and only the newest is news.
-            let most = if live.is_empty() { "1" } else { "50" };
-            let mut log = vec!["log", "--no-merges", "--format=%H%x1f%s", "-n", most];
-            log.extend(theirs.iter().chain(&live).map(String::as_str));
-            crate::check::commit_lines(&git(copy, &log).await.ok()?)
-        }
+    let mut live: Vec<String> = served.map(str::to_owned).into_iter().collect();
+    live.extend(env.current.as_ref().and_then(|c| c.pull_head.clone()));
+    if let Some(served) = served {
+        live.extend(crate::check::in_other_commits(copy, served, commit, &up).await);
+    }
+    // With nothing live all there is goes, and only the newest is news.
+    let most = if live.is_empty() { 1 } else { 50 };
+    // The fix of a failure is not named by them.
+    let goes = match is_going(fix) {
+        true => crate::check::theirs_in(ctx, copy, commit, &live, most).await?,
+        false => vec![],
     };
     let branch = format!("origin/{}", env.branch.as_deref().unwrap_or("HEAD"));
-    let mut stays = crate::check::only_here(folder, &tip, &branch, served, &up)
-        .await
-        .unwrap_or_default();
-    if !stays.is_empty() {
-        let without = git(folder, &["rev-list", &tip, &format!("^{commit}")])
-            .await
-            .ok()?;
-        stays.retain(|c| without.lines().any(|sha| sha == c.sha));
-    }
+    let on = [Some(&*branch), served, Some(commit)];
+    let stays = crate::check::only_here(folder, &tip, &on, &up).await;
+    let stays = stays.unwrap_or_default();
     Some((goes, stays))
 }
 

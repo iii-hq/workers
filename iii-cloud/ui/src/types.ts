@@ -326,7 +326,10 @@ export type Check = {
   handoff_id?: string | null
   /** `base..commit`, newest first, at most 50; empty when the base was not read or the commit is not here. */
   commits?: CommitLine[]
-  /** Those of `commits` the person made in their folder and GitHub doesn't have yet (absent: none, or an older worker). */
+  /**
+   * Those of `commits` the person made in their folder and GitHub does not have yet (absent: none, or an older worker).
+   * One that the agent brought has here the identifier it has in their folder.
+   */
   unsent?: CommitLine[]
 }
 

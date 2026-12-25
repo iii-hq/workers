@@ -348,7 +348,7 @@ async fn the_files_are_gits_and_the_ones_nobody_spoke_of_come_last() {
         file("old name.ts", 0, 1, Some(FileIs::Deleted)),
     ];
     // Nobody said anything: all of them, and nothing of what they are for.
-    let (all, more) = of(ws, &fix(None, None), &check(&base, &one), &[])
+    let (all, more) = of(ws, &fix(None, None), &check(&base, &one), &[], &[])
         .await
         .unwrap();
     let mut nobody = rest.clone();
@@ -390,7 +390,7 @@ async fn the_files_are_gits_and_the_ones_nobody_spoke_of_come_last() {
     ];
     for (said, seen, tested, with, at) in cases {
         let fix = fix(None, Some(of_server(said, seen)));
-        let (all, _) = of(ws, &fix, &check(&base, &one), &[]).await.unwrap();
+        let (all, _) = of(ws, &fix, &check(&base, &one), &[], &[]).await.unwrap();
         let first = FixChange {
             what: Some("Reads the port".into()),
             files: vec![server.clone()],
@@ -410,7 +410,7 @@ async fn the_files_are_gits_and_the_ones_nobody_spoke_of_come_last() {
     write("server.ts", b"1\n2\nthree\nfour\nfive\n");
     let two = commit(ws);
     let next = fix(Some(&one), Some(of_server(Some("pnpm test"), true)));
-    let (all, _) = of(ws, &next, &check(&base, &two), &[]).await.unwrap();
+    let (all, _) = of(ws, &next, &check(&base, &two), &[], &[]).await.unwrap();
     // And what was said of the commit before is not said of this one.
     let files = vec![file("server.ts", 1, 0, None)];
     assert_eq!(
@@ -428,7 +428,7 @@ async fn the_files_are_gits_and_the_ones_nobody_spoke_of_come_last() {
     run(ws, &["checkout", "-q", "fix"]);
     run(ws, &["merge", "-q", "-m", "m", "main"]);
     let three = run(ws, &["rev-parse", "HEAD"]);
-    let (all, _) = of(ws, &next, &check(&live, &three), &[]).await.unwrap();
+    let (all, _) = of(ws, &next, &check(&live, &three), &[], &[]).await.unwrap();
     let files = vec![file("server.ts", 1, 0, None)];
     assert_eq!(
         all,
@@ -439,8 +439,8 @@ async fn the_files_are_gits_and_the_ones_nobody_spoke_of_come_last() {
     );
 
     // Git does not say.
-    assert_eq!(of(ws, &next, &check("", &two), &[]).await, None);
-    assert_eq!(of(ws, &next, &check("nope", &two), &[]).await, None);
+    assert_eq!(of(ws, &next, &check("", &two), &[], &[]).await, None);
+    assert_eq!(of(ws, &next, &check("nope", &two), &[], &[]).await, None);
 }
 
 #[tokio::test]
@@ -456,7 +456,7 @@ async fn a_long_list_is_counted_and_what_was_said_lasts_while_the_files_do() {
     }
     let one = commit(ws);
     let said = told(&one, &["f03"], Some("no"), false);
-    let (all, more) = of(ws, &fix(None, Some(said.clone())), &check(&base, &one), &[])
+    let (all, more) = of(ws, &fix(None, Some(said.clone())), &check(&base, &one), &[], &[])
         .await
         .unwrap();
     let sizes: Vec<usize> = all.iter().map(|c| c.files.len()).collect();

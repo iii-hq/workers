@@ -727,10 +727,12 @@ pub async fn folder_commits(ctx: &Ctx, project: &Project, fetch: bool) -> Folder
         None => None,
     };
     let (not_served, live_as_another) = told.unzip();
+    // The branch, as this folder last heard of it, can be behind what is live.
+    let on = [Some(&*branch), served.as_deref()];
     FolderCommits {
         not_served,
         live_as_another: live_as_another.unwrap_or_default(),
-        unsent: crate::check::only_here(dir, tip, &branch, served.as_deref(), &sent).await,
+        unsent: crate::check::only_here(dir, tip, &on, &sent).await,
     }
 }
 

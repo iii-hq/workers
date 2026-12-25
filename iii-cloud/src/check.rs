@@ -670,19 +670,18 @@ const ON_GITHUB: [&str; 3] = ["--not", "--exclude=origin/iii-cloud/*", "--remote
 /// More than these are not a commit somebody forgot to send.
 const ONLY_HERE_MAX: usize = 50;
 
-/// The commits of `tip` that only this folder has: not on GitHub, and neither `branch` (the environment's, as
-/// `origin/<name>`) nor `served` (what is live there) has them, nor the same changes in another commit. `sent`: as
-/// in [`in_other_commits`]. None: not known.
+/// The commits of `tip` that only this folder has: not on GitHub, and none of `places` has them, nor the same
+/// changes in another commit: the environment's branch, what is live there, what is about to be. `sent`: as in
+/// [`in_other_commits`]. None: not known.
 pub(crate) async fn only_here(
     dir: &Path,
     tip: &str,
-    branch: &str,
-    served: Option<&str>,
+    places: &[Option<&str>],
     sent: &[(String, String)],
 ) -> Option<Vec<CommitLine>> {
     let mut on = vec![];
-    // The branch, as this folder last heard of it, can be behind what is live.
-    for place in [Some(branch), served].into_iter().flatten() {
+    let places: Vec<&str> = places.iter().copied().flatten().collect();
+    for place in places {
         if has_commit(dir, place).await {
             on.push(place);
         }
@@ -1242,13 +1241,107 @@ pub(crate) async fn of_the_person(ctx: &Ctx, copy: &Path, commit: &str) -> Vec<S
     theirs
 }
 
+/// A commit of the person's that a copy has by another identifier: asked for one more, the agent brings it with
+/// `git cherry-pick`.
+pub(crate) struct Picked {
+    /// In the copy.
+    pub sha: String,
+    /// As it is in their folder.
+    pub made: CommitLine,
+}
+
+/// The commits of `commit` that are the person's by another identifier, newest first (D-244). Their folder proves
+/// each: the same change, with the same author, moment and name, was committed there first. One that they took from
+/// the agent is not theirs, and in doubt nobody says that it is.
+pub(crate) async fn picked(copy: &Path, commit: &str) -> Vec<Picked> {
+    let all = async {
+        let folder = crate::project::main_checkout(copy).await.ok()?;
+        if crate::project::same_path(&folder, copy) {
+            return None;
+        }
+        let head = git(&folder, &["rev-parse", "HEAD"]).await.ok()?;
+        let head = head.trim();
+        let theirs = committed_in(copy, head, commit).await?;
+        let theirs: Vec<_> = theirs.lines().filter_map(committed).collect();
+        if theirs.is_empty() {
+            return None;
+        }
+        let here = committed_in(copy, commit, head).await?;
+        let mut all: Vec<Picked> = vec![];
+        for (sha, at, who) in here.lines().filter_map(committed) {
+            let mut theirs = theirs.iter();
+            if let Some((made, ..)) = theirs.find(|(_, made, by)| *by == who && *made < at) {
+                let name = who.rsplit('\x1f').next().unwrap_or_default();
+                all.push(Picked {
+                    sha: sha.to_owned(),
+                    made: CommitLine {
+                        sha: (*made).to_owned(),
+                        message: name.to_owned(),
+                    },
+                });
+            }
+        }
+        if !all.is_empty() {
+            // `- <sha>`: the folder has the same change.
+            let same = git(copy, &["cherry", head, commit]).await.ok()?;
+            all.retain(|p| same.lines().any(|l| l.strip_prefix("- ") == Some(&p.sha)));
+        }
+        Some(all)
+    };
+    all.await.unwrap_or_default()
+}
+
+/// The commits of `tip` that `not` does not have, one a line, for [`committed`].
+async fn committed_in(copy: &Path, tip: &str, not: &str) -> Option<String> {
+    let not = format!("^{not}");
+    let said = "--format=%H%x1f%ct%x1f%an%x1f%ae%x1f%at%x1f%s";
+    let args = ["log", "--no-merges", said, "-n", "200", tip, &not];
+    git(copy, &args).await.ok()
+}
+
+/// Of a line of [`committed_in`]: the commit, when it was committed, and what a cherry-pick keeps.
+fn committed(line: &str) -> Option<(&str, i64, &str)> {
+    let (sha, rest) = line.split_once('\x1f')?;
+    let (at, who) = rest.split_once('\x1f')?;
+    Some((sha, at.parse().ok()?, who))
+}
+
+/// The person's commits that `commit` of a copy has and none of `not` does, newest first, at most `most`. None: git
+/// did not say.
+pub(crate) async fn theirs_in(
+    ctx: &Ctx,
+    copy: &Path,
+    commit: &str,
+    not: &[String],
+    most: usize,
+) -> Option<Vec<CommitLine>> {
+    let theirs = of_the_person(ctx, copy, commit).await;
+    if theirs.is_empty() {
+        return Some(vec![]);
+    }
+    let not: Vec<String> = not.iter().map(|sha| format!("^{sha}")).collect();
+    let limit = most.to_string();
+    let mut args = vec!["log", "--no-merges", "--format=%H%x1f%s", "-n", &limit];
+    args.extend(theirs.iter().chain(&not).map(String::as_str));
+    let mut lines = commit_lines(&git(copy, &args).await.ok()?);
+    let picked = picked(copy, commit).await;
+    if !picked.is_empty() {
+        let mut args = vec!["rev-list", commit];
+        args.extend(not.iter().map(String::as_str));
+        let goes = git(copy, &args).await.ok()?;
+        let picked = picked.into_iter();
+        let picked = picked.filter(|p| goes.lines().any(|sha| sha == p.sha));
+        // They came after the ones the copy began with.
+        let picked = picked.map(|Picked { sha, made }| CommitLine { sha, ..made });
+        lines.splice(0..0, picked);
+        lines.truncate(most);
+    }
+    Some(lines)
+}
+
 /// The person's commits that a copy takes to `env`, newest first: what the branch it deploys from does not
 /// have, nor the same change in another commit.
 pub(crate) async fn theirs_to_go(ctx: &Ctx, copy: &Path, env: &EnvironmentInfo) -> Vec<CommitLine> {
-    let theirs = of_the_person(ctx, copy, "HEAD").await;
-    if theirs.is_empty() {
-        return vec![];
-    }
     let mut branch = format!("origin/{}", env.branch);
     if git(copy, &["rev-parse", "--verify", "-q", &branch])
         .await
@@ -1260,16 +1353,14 @@ pub(crate) async fn theirs_to_go(ctx: &Ctx, copy: &Path, env: &EnvironmentInfo) 
         let Some((_, sha)) = base else { return vec![] };
         branch = sha;
     }
-    let mut args = vec!["log", "--no-merges", "--format=%H%x1f%s", "-n", "50"];
-    args.extend(theirs.iter().map(String::as_str));
-    args.extend(["--not", &branch]);
-    // Several of them are one commit there after a squash.
     let sent = ctx
         .store
         .read(|s| crate::status::sent_as_another(s, &env.id));
-    let there = in_other_commits(copy, &branch, "HEAD", &sent).await;
-    args.extend(there.iter().map(String::as_str));
-    let mut lines = commit_lines(&git(copy, &args).await.unwrap_or_default());
+    // Several of them are one commit there after a squash.
+    let mut there = in_other_commits(copy, &branch, "HEAD", &sent).await;
+    there.push(branch.clone());
+    let lines = theirs_in(ctx, copy, "HEAD", &there, 50).await;
+    let mut lines = lines.unwrap_or_default();
     if !lines.is_empty() {
         // `- <sha>`: the branch has the same change, as after a squash or a rebase on GitHub.
         let same = git(copy, &["cherry", &branch, "HEAD"]).await;
@@ -1280,7 +1371,7 @@ pub(crate) async fn theirs_to_go(ctx: &Ctx, copy: &Path, env: &EnvironmentInfo) 
 }
 
 /// Of `commits`, the person's that GitHub does not have: this worker's own branches there say nothing of them.
-/// `there`: of [`in_other_commits`].
+/// `there`: of [`in_other_commits`]. One that the agent brought is said by the identifier it has in their folder.
 async fn unsent(
     ctx: &Ctx,
     sel: &Selected,
@@ -1294,13 +1385,17 @@ async fn unsent(
     if theirs.is_empty() {
         return vec![];
     }
+    let mut picked = picked(&sel.workspace, &newest.sha).await;
+    let goes = |sha: &str| commits.iter().any(|x| x.sha == sha);
+    picked.retain(|p| goes(&p.sha));
     let mut args = vec!["log", "--no-merges", "--format=%H%x1f%s"];
+    args.extend(picked.iter().map(|p| p.made.sha.as_str()));
     args.extend(theirs.iter().map(String::as_str));
     args.extend(ON_GITHUB);
     args.extend(there.iter().map(String::as_str));
     let log = git(&sel.workspace, &args).await.unwrap_or_default();
     let mut lines = commit_lines(&log);
-    lines.retain(|c| commits.iter().any(|x| x.sha == c.sha));
+    lines.retain(|c| goes(&c.sha) || picked.iter().any(|p| p.made.sha == c.sha));
     lines
 }
 

@@ -15,7 +15,7 @@ use iii_cloud::store::State;
 use iii_cloud::types::*;
 use serde_json::{Value, json};
 use support::real_engine::RealEngine;
-use support::repo::{Repo, git, repo};
+use support::repo::{Repo, git, later, repo};
 use support::{Fake, Harness, harness};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -8149,6 +8149,103 @@ async fn the_ok_to_publish_names_the_persons_commits() {
     );
     let first = "Point the release at the new script";
     assert_eq!(lines_of(&sends), [its(first, "quiet")]);
+}
+
+/// D-244: with two commits ready, the person asks in the chat for a third of theirs. The agent brings it to the
+/// worktree, where it is another commit: the OK said that it was the agent's change, and the ready line that it
+/// stayed behind.
+#[tokio::test]
+async fn a_commit_they_ask_for_later_is_theirs_in_the_ok_and_in_what_goes() {
+    let w = world(&[]).await;
+    let live = git(&w.repo.checkout, &["rev-parse", "origin/main"]);
+    w.made(&["Say when we open", "List the ways to pay"]);
+    w.publishes(AskedFrom::Cloud).await;
+    let first = w.request().await;
+    w.push(first.clone()).await.unwrap();
+    w.the_run_passed().await;
+    w.push(first).await.unwrap();
+
+    w.commits_in_their_folder("price-1", "Show the phone");
+    let third = git(&w.repo.checkout, &["rev-parse", "HEAD"]);
+    later(&w.worktree(), &["cherry-pick", &third]);
+    let brief = w.brief().await.brief;
+    let names =
+        |all: &[CommitLine]| -> Vec<String> { all.iter().map(|c| c.message.clone()).collect() };
+    let all = ["Show the phone", "List the ways to pay", "Say when we open"];
+    assert_eq!(names(&brief.takes), all);
+    let request = HandoffPushRequest {
+        message: "Send the changes".into(),
+        ..w.request().await
+    };
+    let (_, sends) = w.told_of(&request).await;
+    assert_eq!(
+        sends.title,
+        "Send your 3 commits (the last one is “Show the phone”) to GitHub again, with 1 file changed since, and update pull request #7"
+    );
+    let only = [("Show the phone", "price-1".to_owned(), "yours")];
+    assert_eq!((lines_of(&sends), &sends.message), (only.to_vec(), &None));
+
+    // One more came after the brief was read: what goes is read again as it goes.
+    w.commits_in_their_folder("price-1", "Say the hours");
+    let fourth = git(&w.repo.checkout, &["rev-parse", "HEAD"]);
+    later(&w.worktree(), &["cherry-pick", &fourth]);
+    w.push(request.clone()).await.unwrap();
+    w.the_run_passed().await;
+    w.push(request).await.unwrap();
+    let told = w.status_with(&live).await;
+    assert_eq!((told.state, told.takes), (FixState::Ready, 4));
+    assert_eq!(names(&told.commits)[0], "Say the hours");
+    assert_eq!(names(&told.commits)[1..], all);
+    assert_eq!(names(&told.leaves_out), [""; 0]);
+    let whose: Vec<bool> = told.changes.iter().map(|c| c.yours).collect();
+    assert_eq!(whose, [true], "{:?}", told.changes);
+    // One more, that nobody asked to take, is left out.
+    w.commits_in_their_folder("price-1", "Not yet");
+    assert_eq!(names(&w.status_with(&live).await.leaves_out), ["Not yet"]);
+}
+
+/// Over a change of the agent's, the commit that it brought is still theirs. In doubt none is: one that the person
+/// took from the agent, or that the agent wrote again under the same name.
+#[tokio::test]
+async fn a_commit_is_theirs_only_when_their_folder_had_it_first() {
+    let w = world(&[]).await;
+    w.made(&["Say when we open"]);
+    w.publishes(AskedFrom::Cloud).await;
+    let (copy, folder) = (w.worktree(), w.repo.checkout.clone());
+    let commits = |file: &str, text: &str, message: &str| {
+        std::fs::write(copy.join(file), text).unwrap();
+        git(&copy, &["add", "."]);
+        git(&copy, &["commit", "-qm", message]);
+        git(&copy, &["rev-parse", "HEAD"])
+    };
+    let its = commits("quiet", "x", "Describe the app");
+    w.commits_in_their_folder("phone", "Show the phone");
+    let theirs = git(&folder, &["rev-parse", "HEAD"]);
+    later(&copy, &["cherry-pick", &theirs]);
+    let sends = w.told_of(&w.request().await).await.1;
+    assert_eq!(
+        sends.title,
+        "Send your 2 commits (the last one is “Show the phone”) and the agent's changes to GitHub and open their pull request"
+    );
+    let yours = |sends: &Sends| -> Vec<String> {
+        let all = lines_of(sends).into_iter().filter(|line| line.2 == "yours");
+        all.map(|(what, files, _)| format!("{what}: {files}"))
+            .collect()
+    };
+    let both = [
+        "Show the phone: phone",
+        "Say when we open: price-0 worker-compose.yaml",
+    ];
+    assert_eq!(yours(&sends), both);
+
+    later(&folder, &["cherry-pick", &its]);
+    w.commits_in_their_folder("sizes", "Say the sizes");
+    let theirs = git(&folder, &["rev-parse", "HEAD"]);
+    later(&copy, &["cherry-pick", &theirs]);
+    std::fs::write(copy.join("sizes"), "In another way").unwrap();
+    later(&copy, &["commit", "-qa", "--amend", "--no-edit"]);
+    let sends = w.told_of(&w.request().await).await.1;
+    assert_eq!(yours(&sends), both);
 }
 
 #[tokio::test]

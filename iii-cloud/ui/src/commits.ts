@@ -13,7 +13,9 @@ const LISTED = 50
 export function leftOut(s: Status, c: Check | null): CommitLine[] {
   const has = c?.commits
   if (!c || !has || has.length >= LISTED || c.went_up || c.environment_id !== s.project?.environment?.id) return []
-  return (s.project.checkout.unsent ?? []).filter((x) => !has.some((y) => sameCommit(x.sha, y.sha)))
+  // One that the agent brought has another identifier in `commits`, and its own in `unsent` (D-244).
+  const goes = [...has, ...(c.unsent ?? [])]
+  return (s.project.checkout.unsent ?? []).filter((x) => !goes.some((y) => sameCommit(x.sha, y.sha)))
 }
 
 /**

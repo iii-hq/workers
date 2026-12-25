@@ -18,7 +18,8 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::check::{
-    Selected, check_and, copies_of_the_folders_changes, fix_branch, is_deployable, selected_for,
+    Picked, Selected, check_and, copies_of_the_folders_changes, fix_branch, is_deployable,
+    selected_for,
 };
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
@@ -87,6 +88,7 @@ async fn send_it(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPush
         send(ws, &h.branch, &commit, &lease).await?;
     }
     went(ctx, &h.id);
+    let h = crate::fix::takes_now(ctx, h, &copy.sel).await;
     crate::changes::tell(ctx, &h, ws, &request.changes, &edited, &commit).await;
 
     // What was sent stays sent: what fails from here on is part of the answer.
@@ -241,6 +243,7 @@ pub async fn arguments(ctx: &Arc<Ctx>, handoff_id: &str) -> Option<BriefPush> {
     }
     let h = crate::project::catches_up(ctx, h).await;
     let copy = its_copy(ctx, &h).await.ok()?;
+    let h = crate::fix::takes_now(ctx, h, &copy.sel).await;
     let ws = copy.sel.workspace.as_path();
     let (changed, _) = crate::run::dirty_split(ctx, ws).await?;
     let going: BTreeSet<String> = changed.into_iter().chain(unsent(ws).await.ok()?).collect();
@@ -586,11 +589,12 @@ fn told_of_theirs(h: &Handoff, next: String) -> String {
 
 /// Of the files a sending names, the ones that the agent changed: what is not committed, and what its own commits
 /// that GitHub does not have changed. `theirs`: the newest commits of the person's here. Whether it makes a commit
-/// goes with them.
+/// goes with them. `picked`: theirs too, by another identifier.
 pub(crate) async fn by_the_agent(
     ctx: &Ctx,
     ws: &Path,
     theirs: &[String],
+    picked: &[Picked],
     named: &BTreeSet<String>,
 ) -> Option<(BTreeSet<String>, bool)> {
     let (changed, left) = crate::run::dirty_split(ctx, ws).await?;
@@ -599,9 +603,30 @@ pub(crate) async fn by_the_agent(
     let commits = !its.is_empty();
     let not = theirs.iter().map(String::as_str);
     let not: Vec<&str> = not.chain(["--remotes=origin"]).collect();
-    let own = files_of_commits(ws, &[], &not).await.ok()?;
+    let own = files_but_picked(ws, "HEAD", &not, picked).await.ok()?;
     its.extend(own.into_iter().filter(|file| named.contains(file)));
     Some((its, commits))
+}
+
+/// The files of the commits that `tip` has and `not` doesn't, but for the ones that are the person's by another
+/// identifier.
+pub(crate) async fn files_but_picked(
+    ws: &Path,
+    tip: &str,
+    not: &[&str],
+    picked: &[Picked],
+) -> Res<Vec<String>> {
+    let mut args = vec!["rev-list", tip, "--not"];
+    args.extend(not);
+    let all = git(ws, &args).await?;
+    let its = all
+        .lines()
+        .filter(|sha| !picked.iter().any(|p| p.sha == *sha));
+    let its: Vec<&str> = its.collect();
+    match its.is_empty() {
+        true => Ok(vec![]),
+        false => files_of_commits(ws, &[&["--no-walk"], &its[..]].concat()).await,
+    }
 }
 
 /// The files of the commits that are here and on no branch of origin.
@@ -610,11 +635,12 @@ async fn unsent(ws: &Path) -> Res<Vec<String>> {
 }
 
 async fn files_of_the_unsent(ws: &Path, only: &[&str]) -> Res<Vec<String>> {
-    files_of_commits(ws, only, &["--remotes=origin"]).await
+    let unsent = ["HEAD", "--not", "--remotes=origin"];
+    files_of_commits(ws, &[only, &unsent].concat()).await
 }
 
-/// The files of the commits that are here and not in `not`.
-async fn files_of_commits(ws: &Path, only: &[&str], not: &[&str]) -> Res<Vec<String>> {
+/// The files of the commits that a `git log` with `which` has.
+async fn files_of_commits(ws: &Path, which: &[&str]) -> Res<Vec<String>> {
     // `-c`: of a merge, only what is in neither side.
     let mut args = vec![
         "log",
@@ -624,9 +650,7 @@ async fn files_of_commits(ws: &Path, only: &[&str], not: &[&str]) -> Res<Vec<Str
         "--no-renames",
         "--format=",
     ];
-    args.extend(only);
-    args.extend(["HEAD", "--not"]);
-    args.extend(not);
+    args.extend(which);
     let out = git(ws, &args).await?;
     let files: BTreeSet<String> = out
         .split('\0')

@@ -374,7 +374,10 @@ function commitsWords(s: Status, c: Check | null, env: string): { text: string; 
   const all = c.commits ?? []
   const from = p?.workspace?.from_head
   const at = from ? all.findIndex((x) => x.sha === from) : -1
-  const agent = !from ? all.length : at >= 0 ? at : from === c.base ? all.length : null
+  const above = !from ? all.length : at >= 0 ? at : from === c.base ? all.length : null
+  // One of theirs that the agent brought has its own identifier in `unsent`, and another in `commits` (D-244).
+  const brought = (c.unsent ?? []).filter((x) => !all.some((y) => sameCommit(x.sha, y.sha))).length
+  const agent = above && Math.max(0, above - brought)
   const text = c.commits
     ? all.length
       ? `${plural(all.length, 'commit')} ${deployed(s, c) ? `deployed to ${env}` : `${env} doesn't have`}`

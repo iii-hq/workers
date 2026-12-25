@@ -657,6 +657,17 @@ describe('the confirmation says what the deploy does', () => {
     expect((await confirmation())?.textContent).toContain(one)
   })
 
+  it('knows one of theirs that the agent brought by the identifier it has in their folder (D-244)', async () => {
+    const mine = { sha: 'e41a7c3'.padEnd(40, '0'), message: 'Explica as trocas' }
+    const asked = { sha: 'b'.repeat(40), message: 'Mostra o telefone' }
+    const commits = [{ ...asked, sha: 'c'.repeat(40) }, { sha: 'a'.repeat(40), message: 'Add the lock' }, mine]
+    const checkout = { ...dev.project!.checkout, unsent: [asked, mine] }
+    const check = { ...passed, commits, unsent: [asked, mine] }
+    await stage({ ...dev, project: { ...dev.project!, checkout }, check })
+    expect(text()).toContain("3 commits dev doesn't have, 1 by your agent. Includes your 2 commits")
+    expect(text()).not.toContain('Leaves out')
+  })
+
   it('counts them when there are several, and says nothing when there is none', async () => {
     const unsent = ['One', 'Two', 'Three', 'Four'].map((message, i) => ({ sha: `${i}`.repeat(40), message }))
     await stage({ ...dev, check: { ...passed, commits: unsent, unsent } })
