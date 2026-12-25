@@ -238,9 +238,13 @@ export const becomeReady = () => act(async () => setReady(true))
 export function composerOf(chatId: string): HTMLElement {
   const view = document.body.appendChild(document.createElement('div'))
   view.setAttribute('data-chat-session-id', chatId)
-  view.innerHTML =
-    '<div class="composer-shell"><div contenteditable="true" tabindex="0"></div><button>Model</button></div>'
-  return view.querySelector('[contenteditable]') as HTMLElement
+  const shell = view.appendChild(document.createElement('div'))
+  shell.className = 'composer-shell'
+  const editor = shell.appendChild(document.createElement('div'))
+  editor.setAttribute('contenteditable', 'true')
+  editor.tabIndex = 0
+  shell.appendChild(document.createElement('button'))
+  return editor
 }
 
 export const field = () =>
