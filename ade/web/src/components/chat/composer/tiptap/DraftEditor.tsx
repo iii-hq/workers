@@ -320,12 +320,17 @@ export function DraftEditor(props: DraftEditorProps) {
         if (!onPage(editor)) return
         const write = () => {
           caretToEnd(editor, !inline)
-          const before = editor.state.selection.$from.nodeBefore
+          const { $from } = editor.state.selection
+          const before = $from.nodeBefore
+          // Something but blanks stands there; a chip counts.
+          const goesOn = $from.parent
+            .textBetween(0, $from.parentOffset, null, '\ufffc')
+            .trim()
           const joins = inline && before && !/\s$/.test(before.text ?? '')
           insertDraftText(
             editor,
             inline ? `${joins ? ' ' : ''}${text} ` : text,
-            { sameLine: inline && Boolean(before) && !text.includes('\n') },
+            { sameLine: inline && goesOn !== '' && !text.includes('\n') },
           )
         }
         if (keepCaret && !inline && !isBlank(editor.state.doc)) {

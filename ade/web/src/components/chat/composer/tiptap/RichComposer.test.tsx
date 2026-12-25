@@ -401,7 +401,8 @@ it('keeps a reply whole that a page hands over line by line', async () => {
 it.each([
   ['pears', '- 5', 'pears - 5 '],
   ['pears', '- milk\n- bread', 'pears\n - milk\n- bread '],
-])('to %j a page adds %j within the line', async (initialText, text, all) => {
+  [' ', '- 5', ' \n- 5 '],
+])('to %j a page adds %j behind it', async (initialText, text, all) => {
   await render({ initialText })
   await act(async () => insertIntoComposer(text, { inline: true }))
   expect(onTextChange).toHaveBeenLastCalledWith(all)
