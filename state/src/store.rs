@@ -2,7 +2,6 @@
 
 use std::{
     collections::HashMap,
-    ffi::OsStr,
     io::ErrorKind,
     path::{Path, PathBuf},
     sync::{
@@ -18,6 +17,7 @@ use crate::entries::{EntriesPage, Fit, PageBudget, Selection};
 use crate::fx::Entry;
 use crate::order::{Order, Ordered, clock};
 use crate::structs::{StateEntriesResult, StateEntry, StateScope, StateValue};
+use crate::update_ops::{apply_update_ops, check_stored};
 use anyhow::Context as _;
 use iii_helpers::stream::{StreamDeleteResult, StreamSetResult, StreamUpdateResult, UpdateOp};
 use iii_sdk::fx::{Delete, Fx, Read, Write};
@@ -25,6 +25,10 @@ use serde_json::Value;
 use tokio::sync::RwLock;
 
 const KEY_FILE_EXTENSION: &str = "bin";
+/// What a scope is written to first, before it takes the place of its file.
+const TEMP_FILE_EXTENSION: &str = "tmp";
+/// The longest name the usual filesystems give a file, in bytes.
+const MAX_FILE_NAME: usize = 255;
 /// Next to the scope files: the last place given to a change or a read (see
 /// [`crate::order`]), written with them.
 const ORDER_FILE: &str = "last-order";
@@ -220,7 +224,9 @@ fn load_store_from_dir(dir: &Path) -> HashMap<String, Scope> {
         if !path.is_file() {
             continue;
         }
-        if path.extension() != Some(OsStr::new(KEY_FILE_EXTENSION)) {
+        // Not `extension()`: `.bin`, the file of the scope "", has none.
+        let name = entry.file_name();
+        if !name.to_string_lossy().ends_with(&index_file_name("")) {
             continue;
         }
         let index = match index_from_path(&path) {
@@ -337,7 +343,7 @@ fn write_temp_file(dir: &Path, index: &str, op: DirtyOp, value: &Scope) -> anyho
     std::fs::create_dir_all(dir).fx::<Write<Entry>>()?;
     let file_name = index_file_name(index);
     let path = dir.join(&file_name);
-    let temp_path = dir.join(format!("{}.tmp", file_name));
+    let temp_path = dir.join(format!("{file_name}.{TEMP_FILE_EXTENSION}"));
     let json = serde_json::to_string(value)?;
     let json_len = json.len();
     let write = || -> anyhow::Result<std::fs::File> {
@@ -787,9 +793,19 @@ fn settle_removal(store: &mut HashMap<String, Scope>, index: &str) -> DirtyOp {
     DirtyOp::Delete
 }
 
+/// The settings the built-in store reads, for the log: it shows nothing else of
+/// the adapter's `config`, which can hold the settings of another adapter.
+fn settings_read(config: Option<&Value>) -> String {
+    ["store_method", "file_path", "save_interval_ms"]
+        .iter()
+        .filter_map(|key| Some(format!(" {key}={}", config?.get(key)?)))
+        .collect()
+}
+
 impl KvStore {
     pub fn new(config: Option<Value>) -> Self {
-        tracing::debug!("Initializing KvStore with config: {:?}", config);
+        let settings = settings_read(config.as_ref());
+        tracing::debug!("Initializing KvStore of the kv adapter:{settings}");
         let store_method = config
             .clone()
             .and_then(|cfg| {
@@ -1002,6 +1018,20 @@ impl KvStore {
         .await?
     }
 
+    /// Refuses a new scope that could never be saved: its file would have a name
+    /// the disk does not take.
+    pub(crate) async fn check_scope(&self, index: &str) -> anyhow::Result<()> {
+        // `.bin.tmp`: the scope is written there first.
+        let longest = MAX_FILE_NAME - KEY_FILE_EXTENSION.len() - TEMP_FILE_EXTENSION.len() - 2;
+        let bytes = encode_index(index).len();
+        anyhow::ensure!(
+            bytes <= longest || self.is_volatile() || self.store.read().await.contains_key(index),
+            "the scope's name takes {bytes} bytes as a file name; the disk takes at most {longest} \
+             (a character other than A-Z a-z 0-9 - _ . takes 3 for each of its bytes)"
+        );
+        Ok(())
+    }
+
     /// An in-memory store keeps nothing past the process.
     pub fn is_volatile(&self) -> bool {
         self.file_store_dir.is_none()
@@ -1205,6 +1235,7 @@ impl KvStore {
         if unchanged {
             return Ok(decision);
         }
+        check_stored(&encoded).map_err(|e| format!("barrier `{}`: {e}", cfg.id))?;
         store
             .entry(index.clone())
             .or_insert_with(IndexMap::new)
@@ -1222,18 +1253,22 @@ impl KvStore {
         index: String,
         key: String,
         ops: Vec<UpdateOp>,
-    ) -> Ordered<StreamUpdateResult> {
+    ) -> anyhow::Result<Ordered<StreamUpdateResult>> {
         let mut store = self.store.write().await;
-
-        // Automatically create index_map if it doesn't exist
-        let index_map = store.entry(index.clone()).or_insert_with(IndexMap::new);
 
         // Only one working copy is needed. Keep the original map entry until
         // update completes, then reuse that displaced version in the response
         // when no in-flight persistence/list snapshot still shares it.
-        let current = index_map.get(&key).map(|value| value.as_ref().clone());
-        let (updated_value, errors) = crate::update_ops::apply_update_ops(current, &ops);
-        let previous = index_map.insert(key, Arc::new(updated_value.clone()));
+        let current = store
+            .get(&index)
+            .and_then(|index_map| index_map.get(&key))
+            .map(|value| value.as_ref().clone());
+        let (updated_value, errors) = apply_update_ops(current, &ops);
+        check_stored(&updated_value)?;
+        let previous = store
+            .entry(index.clone())
+            .or_default()
+            .insert(key, Arc::new(updated_value.clone()));
 
         let order = self.order.of_change(clock());
         drop(store);
@@ -1245,14 +1280,14 @@ impl KvStore {
                 .insert(index.clone(), DirtyOp::Upsert);
         }
 
-        Ordered {
+        Ok(Ordered {
             result: StreamUpdateResult {
                 old_value: previous.map(Arc::unwrap_or_clone),
                 new_value: updated_value,
                 errors,
             },
             order: Some(order),
-        }
+        })
     }
 
     /// Capture membership, order and immutable versions under the read lock.
@@ -1370,6 +1405,20 @@ fn in_memory_store() -> KvStore {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn the_log_of_a_new_store_has_only_the_settings_it_reads() {
+        let config = serde_json::json!({
+            "store_method": "in_memory",
+            "save_interval_ms": 500,
+            "redis_url": "redis://user:made-up@host",
+        });
+        assert_eq!(
+            settings_read(Some(&config)),
+            r#" store_method="in_memory" save_interval_ms=500"#
+        );
+        assert_eq!(settings_read(None), "");
+    }
 
     fn temp_store_dir() -> PathBuf {
         let dir = std::env::temp_dir().join(format!("kv_store_{}", uuid::Uuid::new_v4()));

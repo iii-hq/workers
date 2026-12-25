@@ -16,3 +16,21 @@ export declare function errorCode(err: unknown): string | undefined
 export declare function errorMessage(err: unknown): string
 /** Clipboard write with the insecure-origin textarea fallback; true on success, never throws. */
 export declare function copyText(text: string): Promise<boolean>
+
+export interface DateTimePreferences {
+  readonly date: 'system' | 'dmy-dot' | 'dmy' | 'mdy' | 'ymd'
+  readonly clock: 'system' | '12h' | '24h'
+}
+export interface DateTimeOptions {
+  /** System defaults. Set either half to false to omit it. */
+  date?: false | Pick<Intl.DateTimeFormatOptions, 'dateStyle' | 'year' | 'month' | 'day' | 'weekday'>
+  time?: false | Pick<Intl.DateTimeFormatOptions, 'timeStyle' | 'hour' | 'minute' | 'second' | 'fractionalSecondDigits' | 'hourCycle' | 'hour12'>
+  locale?: string
+  timeZone?: string
+}
+/** Numbers are epoch milliseconds. Returns '' for invalid dates. */
+export declare function formatDateTime(input: number | string | Date, options?: DateTimeOptions, preferences?: DateTimePreferences): string
+export declare function getDateTimeFormat(): DateTimePreferences
+export declare function parseDateTime(value: unknown): DateTimePreferences
+/** Console host only. Worker pages consume the snapshot via useDateTimeFormat. */
+export declare function publishDateTimeFormat(value: unknown): void

@@ -322,7 +322,7 @@ function ViewFooter({
 }: {
   following: boolean
   onFollow: () => void
-  copyText: string
+  copyText: (() => string) | null
   onShowInTranscript?: () => void
   finding?: FindState
 }) {
@@ -360,12 +360,13 @@ function ViewFooter({
         variant="ghost"
         size="sm"
         data-background-action="copy"
-        disabled={copyText.length === 0}
-        onClick={() =>
-          void copyTextToClipboard(copyText).then((ok) =>
-            setCopied(ok ? 'copied' : 'failed'),
-          )
-        }
+        disabled={!copyText}
+        onClick={() => {
+          if (copyText)
+            void copyTextToClipboard(copyText()).then((ok) =>
+              setCopied(ok ? 'copied' : 'failed'),
+            )
+        }}
       >
         <Copy aria-hidden="true" data-icon="inline-start" />
         {copied === 'copied'
@@ -648,7 +649,7 @@ function ShellOutput({
       <ViewFooter
         following={following && !output.error}
         onFollow={() => setFollowing(true)}
-        copyText={text}
+        copyText={text ? () => text : null}
         onShowInTranscript={onShowInTranscript}
         finding={finding}
       />
@@ -728,9 +729,16 @@ function MonitorFeed({
       <ViewFooter
         following={following}
         onFollow={() => setFollowing(true)}
-        copyText={shown
-          .map((event) => `${formatEventTime(event.atMs)} ${event.line}`)
-          .join('\n')}
+        copyText={
+          shown.length
+            ? () =>
+                shown
+                  .map(
+                    (event) => `${formatEventTime(event.atMs)} ${event.line}`,
+                  )
+                  .join('\n')
+            : null
+        }
         onShowInTranscript={onShowInTranscript}
         finding={finding}
       />

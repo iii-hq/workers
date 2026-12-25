@@ -59,6 +59,7 @@ use crate::accounts::{AccountError, AccountHome};
 use crate::cli::accounts::{Failure, SessAccount};
 use crate::cli::bg;
 use crate::cli::config::{Config, home_dir};
+use crate::cli::sess::Left;
 use crate::cli::worker::{Worker, slug_for};
 
 /// What a turn's start does with the conversation's background session.
@@ -756,17 +757,22 @@ impl Worker {
                 false
             }
         };
-        if gone {
-            let marked = self.with(id, |s| {
-                if s.bg.as_deref() == Some(bg)
-                    && let Some(launch) = s.launch.as_mut()
-                {
-                    launch.forget();
-                }
-            });
-            if marked.is_some() {
-                self.save_state();
+        let session = Left {
+            folder: config.config_dir.clone(),
+            bg: bg.to_string(),
+        };
+        let marked = self.with(id, |s| {
+            s.left.retain(|l| *l != session);
+            if !gone {
+                s.left.push(session);
+            } else if s.bg.as_deref() == Some(bg)
+                && let Some(launch) = s.launch.as_mut()
+            {
+                launch.forget();
             }
+        });
+        if marked.is_some() {
+            self.save_state();
         }
         gone
     }
@@ -1452,6 +1458,8 @@ mod tests {
                 skip_permissions: None,
                 skip_seen: None,
                 mode_reset: false,
+                waits_ms: None,
+                own_settings: true,
             })
         });
         // Another model, while Claude Code works: typed into as it is.
@@ -1655,7 +1663,7 @@ case "$1" in
 agents) cat 'ROOT/listing' ;;
 stop) echo '[]' > 'ROOT/listing' ;;
 --bg) echo '[{"id":"ef56ab78","pid":8,"kind":"background","sessionId":"u1","status":"idle"}]' > 'ROOT/listing'; echo 'backgrounded · ef56ab78' ;;
-attach) printf '\342\235\257 \n'; sleep 5 ;;
+attach) printf '\033[?2004h\342\235\257 \n'; sleep 5 ;;
 esac
 "#;
 
@@ -1741,12 +1749,18 @@ esac
             !ran.contains(&format!("{team_env} attach ab12cd34")),
             "{ran:?}"
         );
+        // On the settings that name the conversation (`settings.rs`), as
+        // where it was.
+        let settings = w.config.conversation_settings_file("c1");
+        let start = format!("- --bg --resume u1 --settings {} ", settings.display());
         assert!(
             ran.iter()
-                .any(|c| c.starts_with("- --bg --resume u1 ")
-                    && c.contains("--model claude-opus-5-5")),
+                .any(|c| c.starts_with(&start) && c.contains("--model claude-opus-5-5")),
             "{ran:?}"
         );
+        let settings: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+        assert_eq!(settings["env"]["III_SESSION_ID"], "c1");
         assert!(ran.iter().any(|c| c == "- attach ef56ab78"), "{ran:?}");
         let (folder, bg, launched_in) = w
             .with("c1", |s| {

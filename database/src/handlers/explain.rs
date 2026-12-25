@@ -7,14 +7,14 @@
 //! and the same warnings.
 //!
 //! **`ANALYZE` really executes the statement.** `EXPLAIN ANALYZE DELETE FROM
-//! users` deletes users. It is off by default and refused outright for
-//! anything that does not parse as a read — the console's own check is a
-//! convenience, this one is the authority.
+//! users` deletes users. It is off by default and refused for anything that
+//! `database::query` would not send either (`driver::read_sql`); the statement
+//! then runs with that function's read-only guarantees.
 
 use super::AppState;
 use super::query::{self, QueryReq, err_to_str};
-use super::tx_sql_guard;
 use crate::config::DriverKind;
+use crate::driver::read_sql;
 use crate::error::DbError;
 use crate::pool::Pool;
 use schemars::JsonSchema;
@@ -175,9 +175,9 @@ pub async fn handle_explain(state: &AppState, req: ExplainReq) -> Result<Explain
     let db = state.resolve_db(req.db.clone()).await.map_err(err_to_str)?;
     let driver = driver_of(state, &db).await?;
 
-    // The gate that matters. ANALYZE executes; refuse it on anything that is
-    // not unambiguously a read.
-    if req.analyze && !tx_sql_guard::is_read_only_sql(&req.sql) {
+    // ANALYZE executes, and the EXPLAIN in front would hide the statement's
+    // own first keyword from the check in `query`.
+    if req.analyze && read_sql::check(driver, &req.sql).is_err() {
         return Err(err_to_str(DbError::InvalidParam {
             index: 0,
             reason: "analyze runs the statement, so it is only allowed for a single \
@@ -204,7 +204,6 @@ pub async fn handle_explain(state: &AppState, req: ExplainReq) -> Result<Explain
             timeout_ms: req.timeout_ms,
             record_history: false,
             max_rows: None,
-            query_only: false,
         },
     )
     .await?;

@@ -10,17 +10,19 @@ use base64::Engine as _;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use llm_router::provider_scaffold::cache::ScaffoldCache;
+use llm_router::speech::SpokenWord;
 use llm_router::types::credential::Credential;
 use llm_router::types::events::ErrorKind;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
-use crate::answers::{
-    MOST_LIST_BYTES, MOST_SOUND_BYTES, MOST_TRANSCRIPT_BYTES, body, is_text, json, refused,
-};
+use crate::answers::{MOST_LIST_BYTES, MOST_SOUND_BYTES, MOST_TRANSCRIPT_BYTES, json};
 use crate::errors::classify_bus_error;
 use crate::state;
+
+mod synthesis;
+pub use synthesis::speak;
 
 pub const DEFAULT_API_URL: &str = "https://api.elevenlabs.io/v1";
 /// ElevenLabs answers `scribe_v1`, the default until now, with this one, at
@@ -29,6 +31,14 @@ pub const DEFAULT_TRANSCRIBE_MODEL: &str = "scribe_v3";
 pub const DEFAULT_SPEAK_MODEL: &str = "eleven_multilingual_v2";
 /// George, one of the premade voices every account has.
 pub const DEFAULT_VOICE_ID: &str = "JBFqnCBsd6RMkjVDRZzb";
+
+/// The language of a tag, as ElevenLabs takes it: it refuses `pt-BR` with an
+/// HTTP 400 and takes `pt`.
+pub(crate) fn language_code(tag: Option<&str>) -> Option<String> {
+    tag.and_then(|tag| tag.trim().split(['-', '_']).next())
+        .map(str::to_ascii_lowercase)
+        .filter(|code| !code.is_empty())
+}
 /// Scribe accepts files up to 5 GB; the bus does not, and a transcript of
 /// this much audio takes minutes.
 const MAX_AUDIO_BYTES: usize = 100 * 1024 * 1024;
@@ -67,7 +77,8 @@ pub struct TranscribeRequest {
     /// MIME type of the audio; `audio/wav` when omitted.
     #[serde(default)]
     pub mime: Option<String>,
-    /// ISO 639-1 or 639-3 language code; detected when omitted.
+    /// ISO 639-1 or 639-3 language code, or a BCP-47 tag, of which the
+    /// language goes out (`pt-BR` as `pt`); detected when omitted.
     #[serde(default)]
     pub language: Option<String>,
     /// Accepted for the shared contract; Scribe takes no prompt.
@@ -103,21 +114,91 @@ pub struct SpeakRequest {
     /// Text-to-speech model id; `eleven_multilingual_v2` when omitted.
     #[serde(default)]
     pub model: Option<String>,
-    /// Text to speak.
+    /// Text to speak. Audio tags such as `[whispers]` are passed on to the
+    /// models that read them.
     pub text: String,
     /// Voice id, or the name of a voice on the account; George when omitted.
     #[serde(default)]
     pub voice: Option<String>,
-    /// `mp3` (default), `wav`, `pcm16`, `opus`.
+    /// `mp3` (default), `wav`, `pcm16`, `opus` (Ogg with the opus codec; `ogg` is an alias).
     #[serde(default)]
     pub format: Option<String>,
-    /// ISO 639-1 language to enforce; ignored by models that pick it from
-    /// the text.
+    /// ISO 639-1 language to enforce, or a BCP-47 tag, of which the language
+    /// goes out (`pt-BR` as `pt`); ignored by models that pick it from the
+    /// text.
     #[serde(default)]
     pub language: Option<String>,
     /// Speaking-rate multiplier, 0.7 to 1.2; 1.0 is the voice's own pace.
+    /// `voice_settings.speed` wins when both are given.
     #[serde(default)]
     pub speed: Option<f64>,
+    /// Also return `words`: the words of `text` split on whitespace, each
+    /// with its start and end in the audio. Markup interpreted by the
+    /// selected model is left out.
+    #[serde(default)]
+    pub words: Option<bool>,
+    /// ElevenLabs voice settings for this request; settings left out keep
+    /// ElevenLabs' defaults.
+    #[serde(default)]
+    pub voice_settings: Option<VoiceSettings>,
+}
+
+/// The `voice_settings` ElevenLabs takes on a text-to-speech request.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct VoiceSettings {
+    /// 0 to 1: lower is more expressive, higher is steadier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stability: Option<f64>,
+    /// 0 to 1: how closely the output keeps to the original voice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub similarity_boost: Option<f64>,
+    /// 0 to 1: style exaggeration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<f64>,
+    /// Speaking-rate multiplier, 0.7 to 1.2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub use_speaker_boost: Option<bool>,
+    // Keep names only, so the handler can return provider/invalid_input
+    // before resolving a credential. Never forward an unknown setting.
+    #[serde(flatten, skip_serializing)]
+    #[schemars(skip)]
+    unknown: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
+}
+
+impl VoiceSettings {
+    fn validate(&self) -> Result<(), Error> {
+        if self
+            .speed
+            .is_some_and(|speed| !(0.7..=1.2).contains(&speed))
+        {
+            return Err(Error::Handler(
+                "provider/invalid_input: speed must be between 0.7 and 1.2 inclusive".into(),
+            ));
+        }
+        let Some(key) = self.unknown.keys().next() else {
+            return Ok(());
+        };
+        // Show short setting names without copying arbitrary text into errors.
+        let name = if !key.is_empty()
+            && key.len() <= 32
+            && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            format!(" `{key}`")
+        } else {
+            String::new()
+        };
+        Err(Error::Handler(format!(
+            "provider/invalid_input: unknown voice setting{name}. Accepted settings are \
+             stability, similarity_boost, style, speed and use_speaker_boost"
+        )))
+    }
+
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -127,6 +208,20 @@ pub struct SpeakResponse {
     pub mime: String,
     /// The voice id used.
     pub voice: String,
+    /// Playing time measured from the audio. If measurement fails, only
+    /// requests with `words: true` can fall back to an alignment end.
+    /// Omitted when neither is available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<f64>,
+    /// When `words` was asked for: one entry per word of the text, in
+    /// order, times in seconds from the start of the audio. Absent when
+    /// no usable alignment is available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<Vec<SpokenWord>>,
+    /// Characters of quota ElevenLabs charged, from its `character-cost`
+    /// header. Omitted unless the charge is a nonnegative whole number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub characters_billed: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -263,9 +358,9 @@ fn speak_format(format: Option<&str>) -> Result<(&'static str, &'static str, boo
         "mp3" => Ok(("mp3_44100_128", "audio/mpeg", false)),
         "wav" => Ok(("pcm_16000", "audio/wav", true)),
         "pcm16" | "pcm" => Ok(("pcm_16000", "audio/pcm", false)),
-        "opus" => Ok(("opus_48000_64", "audio/ogg", false)),
+        "opus" | "ogg" => Ok(("opus_48000_64", "audio/ogg", false)),
         other => Err(Error::Handler(format!(
-            "provider/invalid_input: format `{other}` is not one of mp3, wav, pcm16, opus"
+            "provider/invalid_input: format `{other}` is not one of mp3, wav, pcm16, opus (ogg)"
         ))),
     }
 }
@@ -291,7 +386,7 @@ fn fits(
     output_format: &'static str,
     speed: Option<f64>,
 ) -> Result<&'static str, Error> {
-    let pace = LETTERS_A_SECOND * speed.filter(|s| *s > 0.0).unwrap_or(1.0);
+    let pace = LETTERS_A_SECOND * speed.unwrap_or(1.0);
     let most = |bytes_a_second: f64| MOST_SOUND_BYTES as f64 / bytes_a_second * pace;
     let letters = letters(text);
     let (output_format, most) = match output_format {
@@ -494,7 +589,7 @@ pub async fn transcribe(
         .text("timestamps_granularity", "word")
         .text("diarize", "false")
         .text("tag_audio_events", "false");
-    if let Some(language) = req.language.filter(|l| !l.trim().is_empty()) {
+    if let Some(language) = language_code(req.language.as_deref()) {
         form = form.text("language_code", language);
     }
     let wire = write_down(http, &resolved, form).await?;
@@ -514,98 +609,9 @@ pub async fn transcribe(
     })
 }
 
-async fn read_aloud(
-    http: &reqwest::Client,
-    resolved: &Resolved,
-    path: &str,
-    request: &serde_json::Value,
-) -> Result<Vec<u8>, Error> {
-    let response = http
-        .post(format!("{}/{path}", resolved.api_url))
-        .header("xi-api-key", &resolved.credential)
-        .timeout(std::time::Duration::from_secs(SPEAK_TIMEOUT_SECS))
-        .json(request)
-        .send()
-        .await
-        .map_err(|e| Error::Handler(format!("provider/upstream: {e}")))?;
-    if !response.status().is_success() {
-        return Err(refused(response, &resolved.credential).await);
-    }
-    if is_text(&response) {
-        return Err(Error::Handler(
-            "provider/bad_response: the answer is text, not sound".into(),
-        ));
-    }
-    let sound = body(response, MOST_SOUND_BYTES, &resolved.credential).await?;
-    if sound.is_empty() {
-        return Err(Error::Handler(
-            "provider/bad_response: empty audio body".into(),
-        ));
-    }
-    Ok(sound)
-}
-
-pub async fn speak(
-    iii: &IIIClient,
-    http: &reqwest::Client,
-    cache: &ScaffoldCache,
-    voices: &Voices,
-    req: SpeakRequest,
-) -> Result<SpeakResponse, Error> {
-    let text = req.text.trim();
-    if text.is_empty() {
-        return Err(Error::Handler(
-            "provider/invalid_input: text is empty".into(),
-        ));
-    }
-    let model = req
-        .model
-        .filter(|m| !m.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_SPEAK_MODEL.to_string());
-    let (output_format, mime, wrap_wav) = speak_format(req.format.as_deref())?;
-    let output_format = fits(text, output_format, req.speed)?;
-    let resolved = resolve(iii, cache).await?;
-    let voice_id = match req
-        .voice
-        .as_deref()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-    {
-        Some(voice) => {
-            let Resolved {
-                credential,
-                api_url,
-            } = &resolved;
-            voices.resolve(http, api_url, credential, voice).await?
-        }
-        None => DEFAULT_VOICE_ID.to_string(),
-    };
-    let mut body = serde_json::json!({ "text": text, "model_id": model });
-    if let Some(language) = req.language.filter(|l| !l.trim().is_empty())
-        && model != "eleven_multilingual_v2"
-    {
-        body["language_code"] = serde_json::json!(language);
-    }
-    if let Some(speed) = req.speed {
-        body["voice_settings"] = serde_json::json!({ "speed": speed });
-    }
-    let path = format!("text-to-speech/{voice_id}?output_format={output_format}");
-    let bytes = read_aloud(http, &resolved, &path, &body).await?;
-    let audio = if wrap_wav {
-        wav_from_pcm16(&bytes, 16_000)
-    } else {
-        bytes
-    };
-    Ok(SpeakResponse {
-        model,
-        audio_base64: base64::engine::general_purpose::STANDARD.encode(audio),
-        mime: mime.to_string(),
-        voice: voice_id,
-    })
-}
-
 #[cfg(test)]
 mod tests {
+    use super::synthesis::{SpeakPlan, synthesize};
     use super::*;
     use crate::test_bus::Bus;
     use crate::test_server::{Asked, IN_BUFFERS, Reply, server};
@@ -653,11 +659,19 @@ mod tests {
     /// What speaking and writing answer there.
     async fn both(resolved: &Resolved) -> [Result<usize, String>; 2] {
         let http = crate::register::http_client();
-        let request = serde_json::json!({ "text": "Hi" });
-        let sound = read_aloud(&http, resolved, "text-to-speech/v", &request).await;
+        let request = serde_json::from_value(serde_json::json!({ "text": "Hi" })).unwrap();
+        let plan = SpeakPlan::new(request).unwrap();
+        let sound = synthesize(&http, &Voices::default(), resolved, plan).await;
         let words = write_down(&http, resolved, reqwest::multipart::Form::new()).await;
         [
-            sound.map(|s| s.len()).map_err(|e| e.to_string()),
+            sound
+                .map(|s| {
+                    base64::engine::general_purpose::STANDARD
+                        .decode(s.audio_base64)
+                        .unwrap()
+                        .len()
+                })
+                .map_err(|e| e.to_string()),
             words.map(|w| w.text.len()).map_err(|e| e.to_string()),
         ]
     }
@@ -880,6 +894,7 @@ mod tests {
             speak_format(Some("opus")).unwrap(),
             ("opus_48000_64", "audio/ogg", false)
         );
+        assert_eq!(speak_format(Some("ogg")).unwrap().0, "opus_48000_64");
         assert!(speak_format(Some("aiff")).is_err());
         assert!(looks_like_voice_id("JBFqnCBsd6RMkjVDRZzb"));
         assert!(!looks_like_voice_id("George"));

@@ -1,0 +1,5033 @@
+{
+  "github::item {\"number\":205,\"repo\":\"acme/billing\"}": {
+    "body": "A refund of R$ 118 for an order with a coupon says R$ 131 on the receipt, the price before the coupon. The money that goes back is right, only the paper is wrong.",
+    "can": {
+      "auto_merge": false,
+      "close": true,
+      "merge": false,
+      "reopen": false,
+      "review": false,
+      "triage": true,
+      "write": true
+    },
+    "card": {
+      "assignees": [
+        {
+          "bot": false,
+          "login": "ana",
+          "name": "Ana"
+        }
+      ],
+      "author": {
+        "bot": false,
+        "login": "leo",
+        "name": "Leo"
+      },
+      "closers": [],
+      "comments": 1,
+      "created_at": "2026-12-16T19:05:00Z",
+      "excerpt": "A refund of R$ 118 for an order with a coupon says R$ 131 on the receipt, the price before the coupon. The money that goes back is right, only the paper is wrong.",
+      "kind": "issue",
+      "labels": [
+        {
+          "color": "d73a4a",
+          "name": "bug"
+        }
+      ],
+      "milestone": null,
+      "number": 205,
+      "pr": null,
+      "repo": "acme/billing",
+      "state": "OPEN",
+      "state_reason": null,
+      "title": "Refund receipt shows the gross total",
+      "updated_at": "2026-12-16T19:20:00Z",
+      "url": "https://github.com/acme/billing/issues/205",
+      "waits": {
+        "at": null,
+        "comment_id": null,
+        "hunk": null,
+        "line": null,
+        "path": null,
+        "question": false,
+        "reason": "assigned",
+        "side": null,
+        "text": null,
+        "who": null
+      }
+    },
+    "closed_at": null,
+    "cut": false,
+    "earlier": null,
+    "host": "github.com",
+    "late": null,
+    "milestone": null,
+    "problems": [],
+    "pull": null,
+    "read_at": "2026-12-18T17:26:00Z",
+    "refresh_ms": 60000,
+    "talk": [
+      {
+        "at": "2026-12-16T19:20:00Z",
+        "body": "I have it. The order in the example is 10418.",
+        "id": 9042,
+        "kind": "comment",
+        "url": "https://github.com/acme/billing/issues/205#issuecomment-9042",
+        "who": {
+          "bot": false,
+          "login": "ana",
+          "name": "Ana"
+        }
+      }
+    ],
+    "ties": [],
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    }
+  },
+  "github::item {\"number\":212,\"repo\":\"acme/billing\"}": {
+    "body": "The footer had the year typed in. It changes in the page and in the plain text version.",
+    "can": {
+      "auto_merge": true,
+      "close": true,
+      "merge": true,
+      "reopen": false,
+      "review": true,
+      "triage": true,
+      "write": true
+    },
+    "card": {
+      "assignees": [],
+      "author": {
+        "bot": true,
+        "login": "acme-agent",
+        "name": null
+      },
+      "closers": [],
+      "comments": 0,
+      "created_at": "2026-12-18T12:12:00Z",
+      "excerpt": "The footer had the year typed in. It changes in the page and in the plain text version.",
+      "kind": "pr",
+      "labels": [],
+      "milestone": null,
+      "number": 212,
+      "pr": {
+        "additions": 2,
+        "auto_merge": false,
+        "checks": {
+          "broken": [],
+          "cancelled": 0,
+          "failed": 0,
+          "passed": 3,
+          "running": 0,
+          "total": 3
+        },
+        "closes": [],
+        "conflicts": false,
+        "decision": "REVIEW_REQUIRED",
+        "deletions": 2,
+        "draft": false,
+        "files": 2,
+        "head_sha": "0199dec000000000000000000000000000000000",
+        "opinions": [],
+        "ready": false,
+        "waits_for": [
+          {
+            "bot": false,
+            "login": "ana",
+            "name": "Ana"
+          }
+        ]
+      },
+      "repo": "acme/billing",
+      "state": "OPEN",
+      "state_reason": null,
+      "title": "Invoice footer for 2027",
+      "updated_at": "2026-12-18T12:12:00Z",
+      "url": "https://github.com/acme/billing/pull/212",
+      "waits": {
+        "at": "2026-12-18T12:20:00Z",
+        "comment_id": null,
+        "hunk": null,
+        "line": null,
+        "path": null,
+        "question": false,
+        "reason": "review",
+        "side": null,
+        "text": null,
+        "who": {
+          "bot": false,
+          "login": "leo",
+          "name": "Leo"
+        }
+      }
+    },
+    "closed_at": null,
+    "cut": false,
+    "earlier": null,
+    "host": "github.com",
+    "late": null,
+    "milestone": null,
+    "problems": [],
+    "pull": {
+      "auto_method": null,
+      "base": "main",
+      "checks": [
+        {
+          "completed_at": "2026-12-18T12:13:12Z",
+          "link": "https://github.com/acme/billing/actions/runs/212001/job/2120010",
+          "name": "Lint",
+          "outcome": "passed",
+          "run_id": 212001,
+          "started_at": "2026-12-18T12:13:00Z",
+          "workflow": "CI"
+        },
+        {
+          "completed_at": "2026-12-18T12:14:04Z",
+          "link": "https://github.com/acme/billing/actions/runs/212001/job/2120011",
+          "name": "Tests",
+          "outcome": "passed",
+          "run_id": 212001,
+          "started_at": "2026-12-18T12:13:00Z",
+          "workflow": "CI"
+        },
+        {
+          "completed_at": "2026-12-18T12:13:41Z",
+          "link": "https://github.com/acme/billing/actions/runs/212001/job/2120012",
+          "name": "PDF",
+          "outcome": "passed",
+          "run_id": 212001,
+          "started_at": "2026-12-18T12:13:00Z",
+          "workflow": "CI"
+        }
+      ],
+      "deletes_branch": false,
+      "fork": false,
+      "head": "acme-agent/212",
+      "in_queue": false,
+      "merge_commit": null,
+      "merge_state": "BLOCKED",
+      "merged_at": null,
+      "merged_by": null,
+      "methods": ["squash", "merge", "rebase"],
+      "my_review": null,
+      "open_threads": 0,
+      "queue": false
+    },
+    "read_at": "2026-12-18T17:26:00Z",
+    "refresh_ms": 60000,
+    "talk": [
+      {
+        "at": "2026-12-18T12:12:00Z",
+        "commits": [
+          {
+            "headline": "Invoice footer for 2027",
+            "sha": "0199dec"
+          }
+        ],
+        "kind": "commits",
+        "who": {
+          "bot": false,
+          "login": "acme-agent",
+          "name": null
+        }
+      },
+      {
+        "at": "2026-12-18T12:20:00Z",
+        "kind": "review_requested",
+        "target": {
+          "bot": false,
+          "login": "ana",
+          "name": "Ana"
+        },
+        "who": {
+          "bot": false,
+          "login": "leo",
+          "name": "Leo"
+        }
+      }
+    ],
+    "ties": [],
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    }
+  },
+  "github::item {\"number\":475,\"repo\":\"acme/shop\"}": {
+    "body": "The page no longer waits for the e-mail to leave.",
+    "can": {
+      "auto_merge": false,
+      "close": false,
+      "merge": false,
+      "reopen": false,
+      "review": false,
+      "triage": true,
+      "write": true
+    },
+    "card": {
+      "assignees": [],
+      "author": {
+        "bot": false,
+        "login": "leo",
+        "name": "Leo"
+      },
+      "closers": [],
+      "comments": 0,
+      "created_at": "2026-12-16T17:26:00Z",
+      "excerpt": "The page no longer waits for the e-mail to leave.",
+      "kind": "pr",
+      "labels": [
+        {
+          "color": "fbca04",
+          "name": "emails"
+        }
+      ],
+      "milestone": {
+        "number": 4,
+        "title": "Release 2.4"
+      },
+      "number": 475,
+      "pr": {
+        "additions": 30,
+        "auto_merge": false,
+        "checks": {
+          "broken": [],
+          "cancelled": 0,
+          "failed": 0,
+          "passed": 5,
+          "running": 0,
+          "total": 5
+        },
+        "closes": [],
+        "conflicts": false,
+        "decision": "REVIEW_REQUIRED",
+        "deletions": 44,
+        "draft": false,
+        "files": 3,
+        "head_sha": "0396575000000000000000000000000000000000",
+        "opinions": [],
+        "ready": false,
+        "waits_for": []
+      },
+      "repo": "acme/shop",
+      "state": "MERGED",
+      "state_reason": null,
+      "title": "Mailer waits its turn in the checkout",
+      "updated_at": "2026-12-16T17:26:00Z",
+      "url": "https://github.com/acme/shop/pull/475",
+      "waits": null
+    },
+    "closed_at": "2026-12-17T17:26:00Z",
+    "cut": false,
+    "earlier": null,
+    "host": "github.com",
+    "late": null,
+    "milestone": {
+      "closed": 11,
+      "due_on": "2026-12-18T21:26:00Z",
+      "number": 4,
+      "open": 3,
+      "title": "Release 2.4"
+    },
+    "problems": [],
+    "pull": {
+      "auto_method": null,
+      "base": "main",
+      "checks": [
+        {
+          "completed_at": "2026-12-16T17:26:18Z",
+          "link": "https://github.com/acme/shop/actions/runs/400475/job/4004750",
+          "name": "Lint",
+          "outcome": "passed",
+          "run_id": 400475,
+          "started_at": "2026-12-16T17:26:00Z",
+          "workflow": "CI"
+        },
+        {
+          "completed_at": "2026-12-16T17:27:12Z",
+          "link": "https://github.com/acme/shop/actions/runs/400475/job/4004751",
+          "name": "Unit tests",
+          "outcome": "passed",
+          "run_id": 400475,
+          "started_at": "2026-12-16T17:26:00Z",
+          "workflow": "CI"
+        },
+        {
+          "completed_at": "2026-12-16T17:28:40Z",
+          "link": "https://github.com/acme/shop/actions/runs/400475/job/4004752",
+          "name": "Integration",
+          "outcome": "passed",
+          "run_id": 400475,
+          "started_at": "2026-12-16T17:26:00Z",
+          "workflow": "CI"
+        },
+        {
+          "completed_at": "2026-12-16T17:27:05Z",
+          "link": "https://github.com/acme/shop/actions/runs/400475/job/4004753",
+          "name": "Build",
+          "outcome": "passed",
+          "run_id": 400475,
+          "started_at": "2026-12-16T17:26:00Z",
+          "workflow": "CI"
+        },
+        {
+          "completed_at": "2026-12-16T17:30:12Z",
+          "link": "https://github.com/acme/shop/actions/runs/400475/job/4004754",
+          "name": "e2e phone",
+          "outcome": "passed",
+          "run_id": 400475,
+          "started_at": "2026-12-16T17:26:00Z",
+          "workflow": "CI"
+        }
+      ],
+      "deletes_branch": false,
+      "fork": false,
+      "head": "leo/475",
+      "in_queue": false,
+      "merge_commit": null,
+      "merge_state": "BLOCKED",
+      "merged_at": "2026-12-17T17:26:00Z",
+      "merged_by": {
+        "bot": false,
+        "login": "ana",
+        "name": "Ana"
+      },
+      "methods": ["squash", "merge", "rebase"],
+      "my_review": null,
+      "open_threads": 0,
+      "queue": false
+    },
+    "read_at": "2026-12-18T17:26:00Z",
+    "refresh_ms": 60000,
+    "talk": [
+      {
+        "at": "2026-12-16T17:26:00Z",
+        "commits": [
+          {
+            "headline": "Mailer waits its turn in the checkout",
+            "sha": "0396575"
+          }
+        ],
+        "kind": "commits",
+        "who": {
+          "bot": false,
+          "login": "leo",
+          "name": "Leo"
+        }
+      }
+    ],
+    "ties": [],
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    }
+  },
+  "github::item {\"number\":477,\"repo\":\"acme/shop\"}": {
+    "body": "The address form was one file of 600 lines that the checkout, the account page and the gift page each used a third of. It is now three pieces.\n\n- `PostcodeField` looks the street up and fills it in\n- `AddressLines` is what everybody shows\n- `WhoReceives` is only in the checkout and in gifts\n\nNothing changes on the screen. Most of the lines only moved: start with `PostcodeField.tsx`, it is the only one with new code.\n",
+    "can": {
+      "auto_merge": true,
+      "close": true,
+      "merge": true,
+      "reopen": false,
+      "review": true,
+      "triage": true,
+      "write": true
+    },
+    "card": {
+      "assignees": [],
+      "author": {
+        "bot": false,
+        "login": "mira",
+        "name": "Mira"
+      },
+      "closers": [],
+      "comments": 0,
+      "created_at": "2026-12-17T20:40:00Z",
+      "excerpt": "The address form was one file of 600 lines that the checkout, the account page and the gift page each used a third of. It is now three pieces.",
+      "kind": "pr",
+      "labels": [
+        {
+          "color": "1d76db",
+          "name": "checkout"
+        }
+      ],
+      "milestone": null,
+      "number": 477,
+      "pr": {
+        "additions": 311,
+        "auto_merge": false,
+        "checks": {
+          "broken": [],
+          "cancelled": 0,
+          "failed": 0,
+          "passed": 5,
+          "running": 0,
+          "total": 5
+        },
+        "closes": [],
+        "conflicts": false,
+        "decision": "REVIEW_REQUIRED",
+        "deletions": 280,
+        "draft": false,
+        "files": 12,
+        "head_sha": "039a353000000000000000000000000000000000",
+        "opinions": [],
+        "ready": false,
+        "waits_for": [
+          {
+            "bot": false,
+            "login": "ana",
+            "name": "Ana"
+          }
+        ]
+      },
+      "repo": "acme/shop",
+      "state": "OPEN",
+      "state_reason": null,
+      "title": "Split the address form",
+      "updated_at": "2026-12-17T20:40:00Z",
+      "url": "https://github.com/acme/shop/pull/477",
+      "waits": {
+        "at": "2026-12-17T20:41:00Z",
+        "comment_id": null,
+        "hunk": null,
+        "line": null,
+        "path": null,
+        "question": false,
+        "reason": "review",
+        "side": null,
+        "text": null,
+        "who": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        }
+      }
+    },
+    "closed_at": null,
+    "cut": false,
+    "earlier": null,
+    "host": "github.com",
+    "late": null,
+    "milestone": null,
+    "problems": [],
+    "pull": {
+      "auto_method": null,
+      "base": "main",
+      "checks": [
+        {
+          "completed_at": "2026-12-17T20:40:18Z",
+          "link": "https://github.com/acme/shop/actions/runs/400477/job/4004770",
+          "name": "Lint",
+          "outcome": "passed",
+          "run_id": 400477,
+          "started_at": "2026-12-17T20:40:00Z",
+          "workflow": "CI"
+        },
+        {
+          "completed_at": "2026-12-17T20:41:12Z",
+          "link": "https://github.com/acme/shop/actions/runs/400477/job/4004771",
+          "name": "Unit tests",
+          "outcome": "passed",
+          "run_id": 400477,
+          "started_at": "2026-12-17T20:40:00Z",
+          "workflow": "CI"
+        },
+        {
+          "completed_at": "2026-12-17T20:42:40Z",
+          "link": "https://github.com/acme/shop/actions/runs/400477/job/4004772",
+          "name": "Integration",
+          "outcome": "passed",
+          "run_id": 400477,
+          "started_at": "2026-12-17T20:40:00Z",
+          "workflow": "CI"
+        },
+        {
+          "completed_at": "2026-12-17T20:41:05Z",
+          "link": "https://github.com/acme/shop/actions/runs/400477/job/4004773",
+          "name": "Build",
+          "outcome": "passed",
+          "run_id": 400477,
+          "started_at": "2026-12-17T20:40:00Z",
+          "workflow": "CI"
+        },
+        {
+          "completed_at": "2026-12-17T20:44:12Z",
+          "link": "https://github.com/acme/shop/actions/runs/400477/job/4004774",
+          "name": "e2e phone",
+          "outcome": "passed",
+          "run_id": 400477,
+          "started_at": "2026-12-17T20:40:00Z",
+          "workflow": "CI"
+        }
+      ],
+      "deletes_branch": false,
+      "fork": false,
+      "head": "mira/477",
+      "in_queue": false,
+      "merge_commit": null,
+      "merge_state": "BLOCKED",
+      "merged_at": null,
+      "merged_by": null,
+      "methods": ["squash", "merge", "rebase"],
+      "my_review": null,
+      "open_threads": 0,
+      "queue": false
+    },
+    "read_at": "2026-12-18T17:26:00Z",
+    "refresh_ms": 60000,
+    "talk": [
+      {
+        "at": "2026-12-17T20:40:00Z",
+        "commits": [
+          {
+            "headline": "Split the address form",
+            "sha": "039a353"
+          }
+        ],
+        "kind": "commits",
+        "who": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        }
+      },
+      {
+        "at": "2026-12-17T20:41:00Z",
+        "kind": "review_requested",
+        "target": {
+          "bot": false,
+          "login": "ana",
+          "name": "Ana"
+        },
+        "who": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        }
+      }
+    ],
+    "ties": [],
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    }
+  },
+  "github::item {\"number\":478,\"repo\":\"acme/shop\"}": {
+    "body": "When `warehouse-api` takes more than a few seconds, the last step of the checkout becomes a blank page with “Something went wrong”. The cart and the address are gone, and going back does not bring them.\n\n## How to see it\n\n1. Put two things in the cart and write an address\n2. Turn the warehouse off: `inventory::pause-warehouse`\n3. Press Continue to payment\n\n<img width=\"390\" height=\"844\" alt=\"The error page on a phone\" src=\"https://github.com/user-attachments/assets/0b5f7a52-9f1c-4d0e-8a33-51a1f0c3d101\">\n\n## What I expected\n\nTo keep what I typed, and to know that **it is the stock** we are waiting for, not me.\n\n> “I wrote my whole address twice and then I went to buy it somewhere else.” From support, this week.\n",
+    "can": {
+      "auto_merge": false,
+      "close": true,
+      "merge": false,
+      "reopen": false,
+      "review": false,
+      "triage": true,
+      "write": true
+    },
+    "card": {
+      "assignees": [
+        {
+          "bot": false,
+          "login": "ana",
+          "name": "Ana"
+        }
+      ],
+      "author": {
+        "bot": false,
+        "login": "leo",
+        "name": "Leo"
+      },
+      "closers": [
+        {
+          "number": 482,
+          "repo": "acme/shop",
+          "title": "Retry warehouse-api with backoff"
+        }
+      ],
+      "comments": 3,
+      "created_at": "2026-12-17T21:12:00Z",
+      "excerpt": "When `warehouse-api` takes more than a few seconds, the last step of the checkout becomes a blank page with “Something went wrong”. The cart and the address are gone, and going back does not bring them.",
+      "kind": "issue",
+      "labels": [
+        {
+          "color": "d73a4a",
+          "name": "bug"
+        },
+        {
+          "color": "1d76db",
+          "name": "checkout"
+        }
+      ],
+      "milestone": null,
+      "number": 478,
+      "pr": null,
+      "repo": "acme/shop",
+      "state": "OPEN",
+      "state_reason": null,
+      "title": "Checkout shows an error page when the warehouse is slow",
+      "updated_at": "2026-12-18T15:02:00Z",
+      "url": "https://github.com/acme/shop/issues/478",
+      "waits": {
+        "at": "2026-12-18T15:02:00Z",
+        "comment_id": null,
+        "hunk": null,
+        "line": null,
+        "path": null,
+        "question": false,
+        "reason": "reply",
+        "side": null,
+        "text": "Three people wrote to support between 11:30 and 11:44. One of them gave up. @ana this should go in 2.4.",
+        "who": {
+          "bot": false,
+          "login": "leo",
+          "name": "Leo"
+        }
+      }
+    },
+    "closed_at": null,
+    "cut": false,
+    "earlier": null,
+    "host": "github.com",
+    "late": null,
+    "milestone": null,
+    "problems": [],
+    "pull": null,
+    "read_at": "2026-12-18T17:26:00Z",
+    "refresh_ms": 60000,
+    "talk": [
+      {
+        "at": "2026-12-18T12:20:00Z",
+        "body": "Me too, twice, always around noon. And the address is gone when I go back.",
+        "id": 9016,
+        "kind": "comment",
+        "url": "https://github.com/acme/shop/issues/478#issuecomment-9016",
+        "who": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        }
+      },
+      {
+        "at": "2026-12-18T14:53:00Z",
+        "body": "I opened #482. The page keeps what was typed, tries 5 times and says what it is waiting for. Pictures and a recording are in its artifacts.",
+        "id": 9017,
+        "kind": "comment",
+        "url": "https://github.com/acme/shop/issues/478#issuecomment-9017",
+        "who": {
+          "bot": true,
+          "login": "acme-agent",
+          "name": null
+        }
+      },
+      {
+        "at": "2026-12-18T15:02:00Z",
+        "body": "Three people wrote to support between 11:30 and 11:44. One of them gave up. @ana this should go in 2.4.",
+        "id": 9018,
+        "kind": "comment",
+        "url": "https://github.com/acme/shop/issues/478#issuecomment-9018",
+        "who": {
+          "bot": false,
+          "login": "leo",
+          "name": "Leo"
+        }
+      }
+    ],
+    "ties": [
+      {
+        "kind": "pr",
+        "number": 482,
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "title": "Retry warehouse-api with backoff"
+      }
+    ],
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    }
+  },
+  "github::item {\"number\":482,\"repo\":\"acme/shop\"}": {
+    "body": "## What changes\n\nThe stock check gave up after 3 quick tries, so a slow `warehouse-api` became an error page in the checkout. Now it waits a little longer before each try, and the page says what is going on.\n\n- **5 tries instead of 3**, with pauses of 1, 2, 4 and 8 seconds and a random part, so two syncs never retry together\n- The checkout keeps the cart and the address\n- After the fifth try the order is reserved, and the person gets an e-mail with the answer\n\n## How to try it\n\n1. Turn the warehouse off in staging: `inventory::pause-warehouse`\n2. Open the checkout with two things in the cart\n3. Turn it on again within 15 seconds\n\n## What I did not touch\n\nThe nightly sync. It has its own retries, and nobody is waiting for it.\n\n> Closes #478. Release 2.4 waits for this one.\n",
+    "can": {
+      "auto_merge": true,
+      "close": true,
+      "merge": true,
+      "reopen": false,
+      "review": true,
+      "triage": true,
+      "write": true
+    },
+    "card": {
+      "assignees": [
+        {
+          "bot": false,
+          "login": "ana",
+          "name": "Ana"
+        }
+      ],
+      "author": {
+        "bot": true,
+        "login": "acme-agent",
+        "name": null
+      },
+      "closers": [],
+      "comments": 2,
+      "created_at": "2026-12-18T14:52:00Z",
+      "excerpt": "The stock check gave up after 3 quick tries, so a slow `warehouse-api` became an error page in the checkout. Now it waits a little longer before each try, and the page says what is going on.",
+      "kind": "pr",
+      "labels": [
+        {
+          "color": "006b75",
+          "name": "inventory"
+        },
+        {
+          "color": "8b5cf6",
+          "name": "release 2.4"
+        }
+      ],
+      "milestone": {
+        "number": 4,
+        "title": "Release 2.4"
+      },
+      "number": 482,
+      "pr": {
+        "additions": 52,
+        "auto_merge": false,
+        "checks": {
+          "broken": [
+            {
+              "name": "e2e phone",
+              "run_id": 482001
+            }
+          ],
+          "cancelled": 0,
+          "failed": 1,
+          "passed": 4,
+          "running": 0,
+          "total": 5
+        },
+        "closes": [
+          {
+            "number": 478,
+            "repo": "acme/shop"
+          }
+        ],
+        "conflicts": false,
+        "decision": "APPROVED",
+        "deletions": 12,
+        "draft": false,
+        "files": 5,
+        "head_sha": "9f2c1ab000000000000000000000000000000000",
+        "opinions": [
+          {
+            "approved": true,
+            "at": "2026-12-18T17:02:00Z",
+            "who": {
+              "bot": false,
+              "login": "mira",
+              "name": "Mira"
+            }
+          }
+        ],
+        "ready": false,
+        "waits_for": []
+      },
+      "repo": "acme/shop",
+      "state": "OPEN",
+      "state_reason": null,
+      "title": "Retry warehouse-api with backoff",
+      "updated_at": "2026-12-18T17:10:00Z",
+      "url": "https://github.com/acme/shop/pull/482",
+      "waits": {
+        "at": null,
+        "comment_id": null,
+        "hunk": null,
+        "line": null,
+        "path": null,
+        "question": false,
+        "reason": "checks",
+        "side": null,
+        "text": null,
+        "who": null
+      }
+    },
+    "closed_at": null,
+    "cut": false,
+    "earlier": null,
+    "host": "github.com",
+    "late": null,
+    "milestone": {
+      "closed": 11,
+      "due_on": "2026-12-18T21:26:00Z",
+      "number": 4,
+      "open": 3,
+      "title": "Release 2.4"
+    },
+    "problems": [],
+    "pull": {
+      "auto_method": null,
+      "base": "main",
+      "checks": [
+        {
+          "completed_at": "2026-12-18T16:48:18Z",
+          "link": "https://github.com/acme/shop/actions/runs/482001/job/4820010",
+          "name": "Lint",
+          "outcome": "passed",
+          "run_id": 482001,
+          "started_at": "2026-12-18T16:48:00Z",
+          "workflow": "CI"
+        },
+        {
+          "completed_at": "2026-12-18T16:49:12Z",
+          "link": "https://github.com/acme/shop/actions/runs/482001/job/4820011",
+          "name": "Unit tests",
+          "outcome": "passed",
+          "run_id": 482001,
+          "started_at": "2026-12-18T16:48:00Z",
+          "workflow": "CI"
+        },
+        {
+          "completed_at": "2026-12-18T16:50:40Z",
+          "link": "https://github.com/acme/shop/actions/runs/482001/job/4820012",
+          "name": "Integration",
+          "outcome": "passed",
+          "run_id": 482001,
+          "started_at": "2026-12-18T16:48:00Z",
+          "workflow": "CI"
+        },
+        {
+          "completed_at": "2026-12-18T16:49:05Z",
+          "link": "https://github.com/acme/shop/actions/runs/482001/job/4820013",
+          "name": "Build",
+          "outcome": "passed",
+          "run_id": 482001,
+          "started_at": "2026-12-18T16:48:00Z",
+          "workflow": "CI"
+        },
+        {
+          "completed_at": "2026-12-18T16:57:50Z",
+          "link": "https://github.com/acme/shop/actions/runs/482001/job/4820014",
+          "name": "e2e phone",
+          "outcome": "failed",
+          "run_id": 482001,
+          "started_at": "2026-12-18T16:48:00Z",
+          "workflow": "CI"
+        }
+      ],
+      "deletes_branch": false,
+      "fork": false,
+      "head": "warehouse-backoff",
+      "in_queue": false,
+      "merge_commit": null,
+      "merge_state": "BLOCKED",
+      "merged_at": null,
+      "merged_by": null,
+      "methods": ["squash", "merge", "rebase"],
+      "my_review": null,
+      "open_threads": 0,
+      "queue": false
+    },
+    "read_at": "2026-12-18T17:26:00Z",
+    "refresh_ms": 60000,
+    "talk": [
+      {
+        "at": "2026-12-18T14:50:00Z",
+        "commits": [
+          {
+            "headline": "Wait longer before each try",
+            "sha": "41d0e7c"
+          }
+        ],
+        "kind": "commits",
+        "who": {
+          "bot": false,
+          "login": "acme-agent",
+          "name": null
+        }
+      },
+      {
+        "at": "2026-12-18T15:31:00Z",
+        "id": 9004,
+        "kind": "review",
+        "state": "COMMENTED",
+        "threads": [
+          {
+            "comment_id": 9008,
+            "comments": [
+              {
+                "at": "2026-12-18T15:31:00Z",
+                "body": "Adds up to 15 seconds. Is it not too long with somebody looking at the page?",
+                "id": 9008,
+                "who": {
+                  "bot": false,
+                  "login": "mira",
+                  "name": "Mira"
+                }
+              },
+              {
+                "at": "2026-12-18T15:40:00Z",
+                "body": "The page does not wait for it: they can go on to the payment. Only the sync waits.",
+                "id": 9009,
+                "who": {
+                  "bot": true,
+                  "login": "acme-agent",
+                  "name": null
+                }
+              }
+            ],
+            "hunk": "-    await sleep(200)\n+    if (n === pauses.length) break\n+    tell({ next: n + 2, of: 5 })\n+    await sleep(pauses[n])",
+            "line": 46,
+            "more": 0,
+            "original_line": 46,
+            "outdated": false,
+            "path": "inventory/src/sync.ts",
+            "resolved": true,
+            "side": "RIGHT",
+            "start_line": null
+          }
+        ],
+        "url": "https://github.com/acme/shop/pull/482#issuecomment-9004",
+        "who": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        }
+      },
+      {
+        "at": "2026-12-18T15:58:00Z",
+        "commits": [
+          {
+            "headline": "Say what is going on, in a sentence",
+            "sha": "a7733e1"
+          }
+        ],
+        "kind": "commits",
+        "who": {
+          "bot": false,
+          "login": "acme-agent",
+          "name": null
+        }
+      },
+      {
+        "at": "2026-12-18T16:20:00Z",
+        "body": "About [Checkout with a slow warehouse](https://github.com/acme/shop/pull/482/artifacts/1), version 2:\n\nThe button must stay on while we wait. People think that the page is stuck.",
+        "id": 9002,
+        "kind": "review",
+        "state": "CHANGES_REQUESTED",
+        "url": "https://github.com/acme/shop/pull/482#issuecomment-9002",
+        "who": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        }
+      },
+      {
+        "at": "2026-12-18T16:44:00Z",
+        "commits": [
+          {
+            "headline": "Keep the button on while we wait",
+            "sha": "9f2c1ab"
+          }
+        ],
+        "kind": "commits",
+        "who": {
+          "bot": false,
+          "login": "acme-agent",
+          "name": null
+        }
+      },
+      {
+        "at": "2026-12-18T16:46:00Z",
+        "body": "Done in `9f2c1ab`. Whoever presses it goes to the payment, and the answer of the stock arrives there. New pictures in [Checkout with a slow warehouse](https://github.com/acme/shop/pull/482/artifacts/1), version 3.",
+        "id": 9006,
+        "kind": "comment",
+        "url": "https://github.com/acme/shop/pull/482#issuecomment-9006",
+        "who": {
+          "bot": true,
+          "login": "acme-agent",
+          "name": null
+        }
+      },
+      {
+        "at": "2026-12-18T17:02:00Z",
+        "body": "Much better. I tried it with the warehouse off and on, on my phone.",
+        "id": 9003,
+        "kind": "review",
+        "state": "APPROVED",
+        "url": "https://github.com/acme/shop/pull/482#issuecomment-9003",
+        "who": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        }
+      },
+      {
+        "at": "2026-12-18T17:10:00Z",
+        "body": "2.4 waits for this, #481 and #470. The freeze starts at 16:00.",
+        "id": 9007,
+        "kind": "comment",
+        "url": "https://github.com/acme/shop/pull/482#issuecomment-9007",
+        "who": {
+          "bot": false,
+          "login": "leo",
+          "name": "Leo"
+        }
+      }
+    ],
+    "ties": [
+      {
+        "kind": "issue",
+        "number": 478,
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "title": "Checkout shows an error page when the warehouse is slow"
+      }
+    ],
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    }
+  },
+  "github::item {\"number\":95,\"repo\":\"acme/mailer\"}": {
+    "body": "Since 13:11 the mail server closes the door on us with `421 too many connections`. Receipts leave, but late: 18 are waiting now, the oldest for 9 minutes.",
+    "can": {
+      "auto_merge": false,
+      "close": true,
+      "merge": false,
+      "reopen": false,
+      "review": false,
+      "triage": true,
+      "write": true
+    },
+    "card": {
+      "assignees": [],
+      "author": {
+        "bot": false,
+        "login": "mira",
+        "name": "Mira"
+      },
+      "closers": [],
+      "comments": 2,
+      "created_at": "2026-12-18T16:24:00Z",
+      "excerpt": "Since 13:11 the mail server closes the door on us with `421 too many connections`. Receipts leave, but late: 18 are waiting now, the oldest for 9 minutes.",
+      "kind": "issue",
+      "labels": [
+        {
+          "color": "d73a4a",
+          "name": "bug"
+        },
+        {
+          "color": "fbca04",
+          "name": "emails"
+        }
+      ],
+      "milestone": null,
+      "number": 95,
+      "pr": null,
+      "repo": "acme/mailer",
+      "state": "OPEN",
+      "state_reason": null,
+      "title": "SMTP 421 too many connections",
+      "updated_at": "2026-12-18T16:51:00Z",
+      "url": "https://github.com/acme/mailer/issues/95",
+      "waits": {
+        "at": "2026-12-18T16:51:00Z",
+        "comment_id": null,
+        "hunk": null,
+        "line": null,
+        "path": null,
+        "question": true,
+        "reason": "reply",
+        "side": null,
+        "text": "@ana is #96 for this? I would rather not restart the mailer by hand while people are at lunch.",
+        "who": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        }
+      }
+    },
+    "closed_at": null,
+    "cut": false,
+    "earlier": null,
+    "host": "github.com",
+    "late": null,
+    "milestone": null,
+    "problems": [],
+    "pull": null,
+    "read_at": "2026-12-18T17:26:00Z",
+    "refresh_ms": 60000,
+    "talk": [
+      {
+        "at": "2026-12-18T16:41:00Z",
+        "body": "It opens one for each e-mail. I am on it.",
+        "id": 9044,
+        "kind": "comment",
+        "url": "https://github.com/acme/mailer/issues/95#issuecomment-9044",
+        "who": {
+          "bot": false,
+          "login": "ana",
+          "name": "Ana"
+        }
+      },
+      {
+        "at": "2026-12-18T16:51:00Z",
+        "body": "@ana is #96 for this? I would rather not restart the mailer by hand while people are at lunch.",
+        "id": 9045,
+        "kind": "comment",
+        "url": "https://github.com/acme/mailer/issues/95#issuecomment-9045",
+        "who": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        }
+      }
+    ],
+    "ties": [],
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    }
+  },
+  "github::item {\"number\":96,\"repo\":\"acme/mailer\"}": {
+    "body": "The mail server refuses the fifth connection with a 421. The mailer now keeps a pool of 4 and lets the rest wait their turn, instead of opening one for each e-mail.",
+    "can": {
+      "auto_merge": true,
+      "close": true,
+      "merge": true,
+      "reopen": false,
+      "review": false,
+      "triage": true,
+      "write": true
+    },
+    "card": {
+      "assignees": [],
+      "author": {
+        "bot": false,
+        "login": "ana",
+        "name": "Ana"
+      },
+      "closers": [],
+      "comments": 0,
+      "created_at": "2026-12-18T16:38:00Z",
+      "excerpt": "The mail server refuses the fifth connection with a 421. The mailer now keeps a pool of 4 and lets the rest wait their turn, instead of opening one for each e-mail.",
+      "kind": "pr",
+      "labels": [
+        {
+          "color": "fbca04",
+          "name": "emails"
+        }
+      ],
+      "milestone": null,
+      "number": 96,
+      "pr": {
+        "additions": 18,
+        "auto_merge": false,
+        "checks": {
+          "broken": [],
+          "cancelled": 0,
+          "failed": 0,
+          "passed": 4,
+          "running": 0,
+          "total": 4
+        },
+        "closes": [],
+        "conflicts": false,
+        "decision": "CHANGES_REQUESTED",
+        "deletions": 4,
+        "draft": false,
+        "files": 2,
+        "head_sha": "c40d1aa000000000000000000000000000000000",
+        "opinions": [
+          {
+            "approved": false,
+            "at": "2026-12-18T17:05:00Z",
+            "who": {
+              "bot": false,
+              "login": "leo",
+              "name": "Leo"
+            }
+          }
+        ],
+        "ready": false,
+        "waits_for": []
+      },
+      "repo": "acme/mailer",
+      "state": "OPEN",
+      "state_reason": null,
+      "title": "Keep at most 4 SMTP connections",
+      "updated_at": "2026-12-18T17:05:00Z",
+      "url": "https://github.com/acme/mailer/pull/96",
+      "waits": {
+        "at": "2026-12-18T17:05:00Z",
+        "comment_id": 9011,
+        "hunk": " const { host, port } = read()\n+// The server refuses the fifth connection.\n const pool = new Pool({\n+  max: 4,",
+        "line": 31,
+        "path": "mailer/src/smtp.ts",
+        "question": true,
+        "reason": "reply",
+        "side": "RIGHT",
+        "text": "Is this 4 for each copy of the mailer, or 4 for all? At lunch we run three copies, so this can still open 12.",
+        "who": {
+          "bot": false,
+          "login": "leo",
+          "name": "Leo"
+        }
+      }
+    },
+    "closed_at": null,
+    "cut": false,
+    "earlier": null,
+    "host": "github.com",
+    "late": null,
+    "milestone": null,
+    "problems": [],
+    "pull": {
+      "auto_method": null,
+      "base": "main",
+      "checks": [
+        {
+          "completed_at": "2026-12-18T16:39:09Z",
+          "link": "https://github.com/acme/mailer/actions/runs/96001/job/960010",
+          "name": "Lint",
+          "outcome": "passed",
+          "run_id": 96001,
+          "started_at": "2026-12-18T16:39:00Z",
+          "workflow": "CI"
+        },
+        {
+          "completed_at": "2026-12-18T16:39:31Z",
+          "link": "https://github.com/acme/mailer/actions/runs/96001/job/960011",
+          "name": "Unit tests",
+          "outcome": "passed",
+          "run_id": 96001,
+          "started_at": "2026-12-18T16:39:00Z",
+          "workflow": "CI"
+        },
+        {
+          "completed_at": "2026-12-18T16:40:28Z",
+          "link": "https://github.com/acme/mailer/actions/runs/96001/job/960012",
+          "name": "Integration",
+          "outcome": "passed",
+          "run_id": 96001,
+          "started_at": "2026-12-18T16:39:00Z",
+          "workflow": "CI"
+        },
+        {
+          "completed_at": "2026-12-18T16:39:22Z",
+          "link": "https://github.com/acme/mailer/actions/runs/96001/job/960013",
+          "name": "Build",
+          "outcome": "passed",
+          "run_id": 96001,
+          "started_at": "2026-12-18T16:39:00Z",
+          "workflow": "CI"
+        }
+      ],
+      "deletes_branch": false,
+      "fork": false,
+      "head": "ana/96",
+      "in_queue": false,
+      "merge_commit": null,
+      "merge_state": "BLOCKED",
+      "merged_at": null,
+      "merged_by": null,
+      "methods": ["squash", "merge", "rebase"],
+      "my_review": null,
+      "open_threads": 1,
+      "queue": false
+    },
+    "read_at": "2026-12-18T17:26:00Z",
+    "refresh_ms": 60000,
+    "talk": [
+      {
+        "at": "2026-12-18T16:36:00Z",
+        "commits": [
+          {
+            "headline": "Keep at most 4 SMTP connections",
+            "sha": "c40d1aa"
+          }
+        ],
+        "kind": "commits",
+        "who": {
+          "bot": false,
+          "login": "ana",
+          "name": "Ana"
+        }
+      },
+      {
+        "at": "2026-12-18T17:05:00Z",
+        "id": 9005,
+        "kind": "review",
+        "state": "CHANGES_REQUESTED",
+        "threads": [
+          {
+            "comment_id": 9011,
+            "comments": [
+              {
+                "at": "2026-12-18T17:05:00Z",
+                "body": "Is this 4 for each copy of the mailer, or 4 for all? At lunch we run three copies, so this can still open 12.",
+                "id": 9011,
+                "who": {
+                  "bot": false,
+                  "login": "leo",
+                  "name": "Leo"
+                }
+              }
+            ],
+            "hunk": " const { host, port } = read()\n+// The server refuses the fifth connection.\n const pool = new Pool({\n+  max: 4,",
+            "line": 31,
+            "more": 0,
+            "original_line": 31,
+            "outdated": false,
+            "path": "mailer/src/smtp.ts",
+            "resolved": false,
+            "side": "RIGHT",
+            "start_line": null
+          }
+        ],
+        "url": "https://github.com/acme/mailer/pull/96#issuecomment-9005",
+        "who": {
+          "bot": false,
+          "login": "leo",
+          "name": "Leo"
+        }
+      }
+    ],
+    "ties": [],
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    }
+  },
+  "github::pending {}": {
+    "host": "github.com",
+    "late": null,
+    "left_out": 0,
+    "next": null,
+    "order": [
+      {
+        "number": 482,
+        "repo": "acme/shop"
+      },
+      {
+        "number": 96,
+        "repo": "acme/mailer"
+      },
+      {
+        "number": 212,
+        "repo": "acme/billing"
+      },
+      {
+        "number": 477,
+        "repo": "acme/shop"
+      },
+      {
+        "number": 95,
+        "repo": "acme/mailer"
+      },
+      {
+        "number": 478,
+        "repo": "acme/shop"
+      },
+      {
+        "number": 205,
+        "repo": "acme/billing"
+      }
+    ],
+    "problems": [],
+    "rate": {
+      "limit": 5000,
+      "remaining": 4210,
+      "reset_at": "2026-12-18T18:00:00Z"
+    },
+    "read_at": "2026-12-18T17:26:00Z",
+    "refresh_ms": 120000,
+    "repos": [
+      {
+        "items": [
+          {
+            "assignees": [
+              {
+                "bot": false,
+                "login": "ana",
+                "name": "Ana"
+              }
+            ],
+            "author": {
+              "bot": true,
+              "login": "acme-agent",
+              "name": null
+            },
+            "closers": [],
+            "comments": 2,
+            "created_at": "2026-12-18T14:52:00Z",
+            "excerpt": "The stock check gave up after 3 quick tries, so a slow `warehouse-api` became an error page in the checkout. Now it waits a little longer before each try, and the page says what is going on.",
+            "kind": "pr",
+            "labels": [
+              {
+                "color": "006b75",
+                "name": "inventory"
+              },
+              {
+                "color": "8b5cf6",
+                "name": "release 2.4"
+              }
+            ],
+            "milestone": {
+              "number": 4,
+              "title": "Release 2.4"
+            },
+            "number": 482,
+            "pr": {
+              "additions": 52,
+              "auto_merge": false,
+              "checks": {
+                "broken": [
+                  {
+                    "name": "e2e phone",
+                    "run_id": 482001
+                  }
+                ],
+                "cancelled": 0,
+                "failed": 1,
+                "passed": 4,
+                "running": 0,
+                "total": 5
+              },
+              "closes": [
+                {
+                  "number": 478,
+                  "repo": "acme/shop"
+                }
+              ],
+              "conflicts": false,
+              "decision": "APPROVED",
+              "deletions": 12,
+              "draft": false,
+              "files": 5,
+              "head_sha": "9f2c1ab000000000000000000000000000000000",
+              "opinions": [
+                {
+                  "approved": true,
+                  "at": "2026-12-18T17:02:00Z",
+                  "who": {
+                    "bot": false,
+                    "login": "mira",
+                    "name": "Mira"
+                  }
+                }
+              ],
+              "ready": false,
+              "waits_for": []
+            },
+            "repo": "acme/shop",
+            "state": "OPEN",
+            "state_reason": null,
+            "title": "Retry warehouse-api with backoff",
+            "updated_at": "2026-12-18T17:10:00Z",
+            "url": "https://github.com/acme/shop/pull/482",
+            "waits": {
+              "at": null,
+              "comment_id": null,
+              "hunk": null,
+              "line": null,
+              "path": null,
+              "question": false,
+              "reason": "checks",
+              "side": null,
+              "text": null,
+              "who": null
+            }
+          },
+          {
+            "assignees": [
+              {
+                "bot": false,
+                "login": "ana",
+                "name": "Ana"
+              }
+            ],
+            "author": {
+              "bot": false,
+              "login": "leo",
+              "name": "Leo"
+            },
+            "closers": [
+              {
+                "number": 482,
+                "repo": "acme/shop",
+                "title": "Retry warehouse-api with backoff"
+              }
+            ],
+            "comments": 3,
+            "created_at": "2026-12-17T21:12:00Z",
+            "excerpt": "When `warehouse-api` takes more than a few seconds, the last step of the checkout becomes a blank page with “Something went wrong”. The cart and the address are gone, and going back does not bring them.",
+            "kind": "issue",
+            "labels": [
+              {
+                "color": "d73a4a",
+                "name": "bug"
+              },
+              {
+                "color": "1d76db",
+                "name": "checkout"
+              }
+            ],
+            "milestone": null,
+            "number": 478,
+            "pr": null,
+            "repo": "acme/shop",
+            "state": "OPEN",
+            "state_reason": null,
+            "title": "Checkout shows an error page when the warehouse is slow",
+            "updated_at": "2026-12-18T15:02:00Z",
+            "url": "https://github.com/acme/shop/issues/478",
+            "waits": {
+              "at": "2026-12-18T15:02:00Z",
+              "comment_id": null,
+              "hunk": null,
+              "line": null,
+              "path": null,
+              "question": false,
+              "reason": "reply",
+              "side": null,
+              "text": "Three people wrote to support between 11:30 and 11:44. One of them gave up. @ana this should go in 2.4.",
+              "who": {
+                "bot": false,
+                "login": "leo",
+                "name": "Leo"
+              }
+            }
+          },
+          {
+            "assignees": [],
+            "author": {
+              "bot": false,
+              "login": "mira",
+              "name": "Mira"
+            },
+            "closers": [],
+            "comments": 0,
+            "created_at": "2026-12-17T20:40:00Z",
+            "excerpt": "The address form was one file of 600 lines that the checkout, the account page and the gift page each used a third of. It is now three pieces.",
+            "kind": "pr",
+            "labels": [
+              {
+                "color": "1d76db",
+                "name": "checkout"
+              }
+            ],
+            "milestone": null,
+            "number": 477,
+            "pr": {
+              "additions": 311,
+              "auto_merge": false,
+              "checks": {
+                "broken": [],
+                "cancelled": 0,
+                "failed": 0,
+                "passed": 5,
+                "running": 0,
+                "total": 5
+              },
+              "closes": [],
+              "conflicts": false,
+              "decision": "REVIEW_REQUIRED",
+              "deletions": 280,
+              "draft": false,
+              "files": 12,
+              "head_sha": "039a353000000000000000000000000000000000",
+              "opinions": [],
+              "ready": false,
+              "waits_for": [
+                {
+                  "bot": false,
+                  "login": "ana",
+                  "name": "Ana"
+                }
+              ]
+            },
+            "repo": "acme/shop",
+            "state": "OPEN",
+            "state_reason": null,
+            "title": "Split the address form",
+            "updated_at": "2026-12-17T20:40:00Z",
+            "url": "https://github.com/acme/shop/pull/477",
+            "waits": {
+              "at": "2026-12-17T20:41:00Z",
+              "comment_id": null,
+              "hunk": null,
+              "line": null,
+              "path": null,
+              "question": false,
+              "reason": "review",
+              "side": null,
+              "text": null,
+              "who": {
+                "bot": false,
+                "login": "mira",
+                "name": "Mira"
+              }
+            }
+          }
+        ],
+        "open_issues": 12,
+        "open_prs": 6,
+        "repo": "acme/shop"
+      },
+      {
+        "items": [
+          {
+            "assignees": [],
+            "author": {
+              "bot": false,
+              "login": "ana",
+              "name": "Ana"
+            },
+            "closers": [],
+            "comments": 0,
+            "created_at": "2026-12-18T16:38:00Z",
+            "excerpt": "The mail server refuses the fifth connection with a 421. The mailer now keeps a pool of 4 and lets the rest wait their turn, instead of opening one for each e-mail.",
+            "kind": "pr",
+            "labels": [
+              {
+                "color": "fbca04",
+                "name": "emails"
+              }
+            ],
+            "milestone": null,
+            "number": 96,
+            "pr": {
+              "additions": 18,
+              "auto_merge": false,
+              "checks": {
+                "broken": [],
+                "cancelled": 0,
+                "failed": 0,
+                "passed": 4,
+                "running": 0,
+                "total": 4
+              },
+              "closes": [],
+              "conflicts": false,
+              "decision": "CHANGES_REQUESTED",
+              "deletions": 4,
+              "draft": false,
+              "files": 2,
+              "head_sha": "c40d1aa000000000000000000000000000000000",
+              "opinions": [
+                {
+                  "approved": false,
+                  "at": "2026-12-18T17:05:00Z",
+                  "who": {
+                    "bot": false,
+                    "login": "leo",
+                    "name": "Leo"
+                  }
+                }
+              ],
+              "ready": false,
+              "waits_for": []
+            },
+            "repo": "acme/mailer",
+            "state": "OPEN",
+            "state_reason": null,
+            "title": "Keep at most 4 SMTP connections",
+            "updated_at": "2026-12-18T17:05:00Z",
+            "url": "https://github.com/acme/mailer/pull/96",
+            "waits": {
+              "at": "2026-12-18T17:05:00Z",
+              "comment_id": 9011,
+              "hunk": " const { host, port } = read()\n+// The server refuses the fifth connection.\n const pool = new Pool({\n+  max: 4,",
+              "line": 31,
+              "path": "mailer/src/smtp.ts",
+              "question": true,
+              "reason": "reply",
+              "side": "RIGHT",
+              "text": "Is this 4 for each copy of the mailer, or 4 for all? At lunch we run three copies, so this can still open 12.",
+              "who": {
+                "bot": false,
+                "login": "leo",
+                "name": "Leo"
+              }
+            }
+          },
+          {
+            "assignees": [],
+            "author": {
+              "bot": false,
+              "login": "mira",
+              "name": "Mira"
+            },
+            "closers": [],
+            "comments": 2,
+            "created_at": "2026-12-18T16:24:00Z",
+            "excerpt": "Since 13:11 the mail server closes the door on us with `421 too many connections`. Receipts leave, but late: 18 are waiting now, the oldest for 9 minutes.",
+            "kind": "issue",
+            "labels": [
+              {
+                "color": "d73a4a",
+                "name": "bug"
+              },
+              {
+                "color": "fbca04",
+                "name": "emails"
+              }
+            ],
+            "milestone": null,
+            "number": 95,
+            "pr": null,
+            "repo": "acme/mailer",
+            "state": "OPEN",
+            "state_reason": null,
+            "title": "SMTP 421 too many connections",
+            "updated_at": "2026-12-18T16:51:00Z",
+            "url": "https://github.com/acme/mailer/issues/95",
+            "waits": {
+              "at": "2026-12-18T16:51:00Z",
+              "comment_id": null,
+              "hunk": null,
+              "line": null,
+              "path": null,
+              "question": true,
+              "reason": "reply",
+              "side": null,
+              "text": "@ana is #96 for this? I would rather not restart the mailer by hand while people are at lunch.",
+              "who": {
+                "bot": false,
+                "login": "mira",
+                "name": "Mira"
+              }
+            }
+          }
+        ],
+        "open_issues": 4,
+        "open_prs": 2,
+        "repo": "acme/mailer"
+      },
+      {
+        "items": [
+          {
+            "assignees": [],
+            "author": {
+              "bot": true,
+              "login": "acme-agent",
+              "name": null
+            },
+            "closers": [],
+            "comments": 0,
+            "created_at": "2026-12-18T12:12:00Z",
+            "excerpt": "The footer had the year typed in. It changes in the page and in the plain text version.",
+            "kind": "pr",
+            "labels": [],
+            "milestone": null,
+            "number": 212,
+            "pr": {
+              "additions": 2,
+              "auto_merge": false,
+              "checks": {
+                "broken": [],
+                "cancelled": 0,
+                "failed": 0,
+                "passed": 3,
+                "running": 0,
+                "total": 3
+              },
+              "closes": [],
+              "conflicts": false,
+              "decision": "REVIEW_REQUIRED",
+              "deletions": 2,
+              "draft": false,
+              "files": 2,
+              "head_sha": "0199dec000000000000000000000000000000000",
+              "opinions": [],
+              "ready": false,
+              "waits_for": [
+                {
+                  "bot": false,
+                  "login": "ana",
+                  "name": "Ana"
+                }
+              ]
+            },
+            "repo": "acme/billing",
+            "state": "OPEN",
+            "state_reason": null,
+            "title": "Invoice footer for 2027",
+            "updated_at": "2026-12-18T12:12:00Z",
+            "url": "https://github.com/acme/billing/pull/212",
+            "waits": {
+              "at": "2026-12-18T12:20:00Z",
+              "comment_id": null,
+              "hunk": null,
+              "line": null,
+              "path": null,
+              "question": false,
+              "reason": "review",
+              "side": null,
+              "text": null,
+              "who": {
+                "bot": false,
+                "login": "leo",
+                "name": "Leo"
+              }
+            }
+          },
+          {
+            "assignees": [
+              {
+                "bot": false,
+                "login": "ana",
+                "name": "Ana"
+              }
+            ],
+            "author": {
+              "bot": false,
+              "login": "leo",
+              "name": "Leo"
+            },
+            "closers": [],
+            "comments": 1,
+            "created_at": "2026-12-16T19:05:00Z",
+            "excerpt": "A refund of R$ 118 for an order with a coupon says R$ 131 on the receipt, the price before the coupon. The money that goes back is right, only the paper is wrong.",
+            "kind": "issue",
+            "labels": [
+              {
+                "color": "d73a4a",
+                "name": "bug"
+              }
+            ],
+            "milestone": null,
+            "number": 205,
+            "pr": null,
+            "repo": "acme/billing",
+            "state": "OPEN",
+            "state_reason": null,
+            "title": "Refund receipt shows the gross total",
+            "updated_at": "2026-12-16T19:20:00Z",
+            "url": "https://github.com/acme/billing/issues/205",
+            "waits": {
+              "at": null,
+              "comment_id": null,
+              "hunk": null,
+              "line": null,
+              "path": null,
+              "question": false,
+              "reason": "assigned",
+              "side": null,
+              "text": null,
+              "who": null
+            }
+          }
+        ],
+        "open_issues": 5,
+        "open_prs": 3,
+        "repo": "acme/billing"
+      },
+      {
+        "items": [],
+        "open_issues": 3,
+        "open_prs": 1,
+        "repo": "acme/docs"
+      }
+    ],
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    }
+  },
+  "github::pr::artifact {\"artifact\":1,\"number\":482,\"repo\":\"acme/shop\",\"version\":1}": {
+    "body": "The first try. It works, but the message is the one of the code, and nobody can touch the form while it waits.\n\n## On a phone\n\n| Before | After |\n|---|---|\n| ![A blank page: the cart and the address were gone](https://github.com/user-attachments/assets/0b5f7a52-9f1c-4d0e-8a33-51a1f0c3d101) | ![Red, with the name of the error. The form is off](https://github.com/user-attachments/assets/72c0e1c9-6083-4475-9baa-c81807304808) |\n",
+    "by": {
+      "bot": false,
+      "login": "acme-agent",
+      "name": null
+    },
+    "cut": false,
+    "kind": "report",
+    "late": null,
+    "media": [
+      {
+        "alt": "A blank page: the cart and the address were gone",
+        "before": true,
+        "kind": "picture",
+        "readable": true,
+        "url": "https://github.com/user-attachments/assets/0b5f7a52-9f1c-4d0e-8a33-51a1f0c3d101"
+      },
+      {
+        "alt": "Red, with the name of the error. The form is off",
+        "before": false,
+        "kind": "picture",
+        "readable": true,
+        "url": "https://github.com/user-attachments/assets/72c0e1c9-6083-4475-9baa-c81807304808"
+      }
+    ],
+    "more_media": 0,
+    "name": "Checkout with a slow warehouse",
+    "number": 1,
+    "read_at": "2026-12-18T17:26:00Z",
+    "url": "https://github.com/acme/shop/pull/482/artifacts/1",
+    "version": 1,
+    "versions": [
+      {
+        "at": "2026-12-18T14:58:00Z",
+        "behind": 2,
+        "by": {
+          "bot": false,
+          "login": "acme-agent",
+          "name": null
+        },
+        "commit": {
+          "headline": "Wait longer before each try",
+          "sha": "41d0e7c"
+        },
+        "version": 1
+      },
+      {
+        "at": "2026-12-18T16:05:00Z",
+        "behind": 1,
+        "by": {
+          "bot": false,
+          "login": "acme-agent",
+          "name": null
+        },
+        "commit": {
+          "headline": "Say what is going on, in a sentence",
+          "sha": "a7733e1"
+        },
+        "version": 2
+      },
+      {
+        "at": "2026-12-18T16:49:00Z",
+        "behind": 0,
+        "by": {
+          "bot": false,
+          "login": "acme-agent",
+          "name": null
+        },
+        "commit": {
+          "headline": "Keep the button on while we wait",
+          "sha": "9f2c1ab"
+        },
+        "version": 3
+      }
+    ]
+  },
+  "github::pr::artifact {\"artifact\":1,\"number\":482,\"repo\":\"acme/shop\",\"version\":2}": {
+    "body": "Now it says what is going on, and the form stays as it was. The button still waits for the stock.\n\n## On a phone\n\n| Before | After |\n|---|---|\n| ![A blank page: the cart and the address were gone](https://github.com/user-attachments/assets/0b5f7a52-9f1c-4d0e-8a33-51a1f0c3d101) | ![A sentence instead of a code. The button is off](https://github.com/user-attachments/assets/83d1f2da-7194-4586-8cbb-d92918415909) |\n\n![It came back on the fourth try](https://github.com/user-attachments/assets/2d7b9c74-1b3e-4f20-8c55-73c3b2e5f303)\n\n![It never came. The order is kept](https://github.com/user-attachments/assets/3e8cad85-2c4f-4031-9d66-84d4c3f60404)\n",
+    "by": {
+      "bot": false,
+      "login": "acme-agent",
+      "name": null
+    },
+    "cut": false,
+    "kind": "report",
+    "late": null,
+    "media": [
+      {
+        "alt": "A blank page: the cart and the address were gone",
+        "before": true,
+        "kind": "picture",
+        "readable": true,
+        "url": "https://github.com/user-attachments/assets/0b5f7a52-9f1c-4d0e-8a33-51a1f0c3d101"
+      },
+      {
+        "alt": "A sentence instead of a code. The button is off",
+        "before": false,
+        "kind": "picture",
+        "readable": true,
+        "url": "https://github.com/user-attachments/assets/83d1f2da-7194-4586-8cbb-d92918415909"
+      },
+      {
+        "alt": "It came back on the fourth try",
+        "before": false,
+        "kind": "picture",
+        "readable": true,
+        "url": "https://github.com/user-attachments/assets/2d7b9c74-1b3e-4f20-8c55-73c3b2e5f303"
+      },
+      {
+        "alt": "It never came. The order is kept",
+        "before": false,
+        "kind": "picture",
+        "readable": true,
+        "url": "https://github.com/user-attachments/assets/3e8cad85-2c4f-4031-9d66-84d4c3f60404"
+      }
+    ],
+    "more_media": 0,
+    "name": "Checkout with a slow warehouse",
+    "number": 1,
+    "read_at": "2026-12-18T17:26:00Z",
+    "url": "https://github.com/acme/shop/pull/482/artifacts/1",
+    "version": 2,
+    "versions": [
+      {
+        "at": "2026-12-18T14:58:00Z",
+        "behind": 2,
+        "by": {
+          "bot": false,
+          "login": "acme-agent",
+          "name": null
+        },
+        "commit": {
+          "headline": "Wait longer before each try",
+          "sha": "41d0e7c"
+        },
+        "version": 1
+      },
+      {
+        "at": "2026-12-18T16:05:00Z",
+        "behind": 1,
+        "by": {
+          "bot": false,
+          "login": "acme-agent",
+          "name": null
+        },
+        "commit": {
+          "headline": "Say what is going on, in a sentence",
+          "sha": "a7733e1"
+        },
+        "version": 2
+      },
+      {
+        "at": "2026-12-18T16:49:00Z",
+        "behind": 0,
+        "by": {
+          "bot": false,
+          "login": "acme-agent",
+          "name": null
+        },
+        "commit": {
+          "headline": "Keep the button on while we wait",
+          "sha": "9f2c1ab"
+        },
+        "version": 3
+      }
+    ]
+  },
+  "github::pr::artifact {\"artifact\":1,\"number\":482,\"repo\":\"acme/shop\"}": {
+    "body": "Recorded on staging with the warehouse off for 7 seconds. The same cart in every picture: two mugs and a lamp.\n\n## On a phone\n\n| Before | After |\n|---|---|\n| ![A blank page: the cart and the address were gone](https://github.com/user-attachments/assets/0b5f7a52-9f1c-4d0e-8a33-51a1f0c3d101) | ![The address stays, and the button stays on](https://github.com/user-attachments/assets/1c6a8b63-0a2d-4e1f-9b44-62b2a1d4e202) |\n\n![It came back on the fourth try](https://github.com/user-attachments/assets/2d7b9c74-1b3e-4f20-8c55-73c3b2e5f303)\n\n![It never came. The order is kept](https://github.com/user-attachments/assets/3e8cad85-2c4f-4031-9d66-84d4c3f60404)\n\n## On a computer\n\n| Before | After |\n|---|---|\n| ![The same blank page](https://github.com/user-attachments/assets/4f9dbe96-3d50-4142-8e77-95e5d4071505) | ![The same message on a computer](https://github.com/user-attachments/assets/50aecfa7-4e61-4253-9f88-a6f6e5182606) |\n\n## The recording\n\nhttps://github.com/user-attachments/assets/94e203eb-82a5-4697-9dcc-ea3a29526a0a\n",
+    "by": {
+      "bot": false,
+      "login": "acme-agent",
+      "name": null
+    },
+    "cut": false,
+    "kind": "report",
+    "late": null,
+    "media": [
+      {
+        "alt": "A blank page: the cart and the address were gone",
+        "before": true,
+        "kind": "picture",
+        "readable": true,
+        "url": "https://github.com/user-attachments/assets/0b5f7a52-9f1c-4d0e-8a33-51a1f0c3d101"
+      },
+      {
+        "alt": "The address stays, and the button stays on",
+        "before": false,
+        "kind": "picture",
+        "readable": true,
+        "url": "https://github.com/user-attachments/assets/1c6a8b63-0a2d-4e1f-9b44-62b2a1d4e202"
+      },
+      {
+        "alt": "It came back on the fourth try",
+        "before": false,
+        "kind": "picture",
+        "readable": true,
+        "url": "https://github.com/user-attachments/assets/2d7b9c74-1b3e-4f20-8c55-73c3b2e5f303"
+      },
+      {
+        "alt": "It never came. The order is kept",
+        "before": false,
+        "kind": "picture",
+        "readable": true,
+        "url": "https://github.com/user-attachments/assets/3e8cad85-2c4f-4031-9d66-84d4c3f60404"
+      },
+      {
+        "alt": "The same blank page",
+        "before": true,
+        "kind": "picture",
+        "readable": true,
+        "url": "https://github.com/user-attachments/assets/4f9dbe96-3d50-4142-8e77-95e5d4071505"
+      },
+      {
+        "alt": "The same message on a computer",
+        "before": false,
+        "kind": "picture",
+        "readable": true,
+        "url": "https://github.com/user-attachments/assets/50aecfa7-4e61-4253-9f88-a6f6e5182606"
+      },
+      {
+        "alt": "",
+        "before": false,
+        "kind": "video",
+        "readable": true,
+        "url": "https://github.com/user-attachments/assets/94e203eb-82a5-4697-9dcc-ea3a29526a0a"
+      }
+    ],
+    "more_media": 0,
+    "name": "Checkout with a slow warehouse",
+    "number": 1,
+    "read_at": "2026-12-18T17:26:00Z",
+    "url": "https://github.com/acme/shop/pull/482/artifacts/1",
+    "version": 3,
+    "versions": [
+      {
+        "at": "2026-12-18T14:58:00Z",
+        "behind": 2,
+        "by": {
+          "bot": false,
+          "login": "acme-agent",
+          "name": null
+        },
+        "commit": {
+          "headline": "Wait longer before each try",
+          "sha": "41d0e7c"
+        },
+        "version": 1
+      },
+      {
+        "at": "2026-12-18T16:05:00Z",
+        "behind": 1,
+        "by": {
+          "bot": false,
+          "login": "acme-agent",
+          "name": null
+        },
+        "commit": {
+          "headline": "Say what is going on, in a sentence",
+          "sha": "a7733e1"
+        },
+        "version": 2
+      },
+      {
+        "at": "2026-12-18T16:49:00Z",
+        "behind": 0,
+        "by": {
+          "bot": false,
+          "login": "acme-agent",
+          "name": null
+        },
+        "commit": {
+          "headline": "Keep the button on while we wait",
+          "sha": "9f2c1ab"
+        },
+        "version": 3
+      }
+    ]
+  },
+  "github::pr::artifact {\"artifact\":2,\"number\":482,\"repo\":\"acme/shop\"}": {
+    "body": null,
+    "by": {
+      "bot": false,
+      "login": "acme-agent",
+      "name": null
+    },
+    "cut": false,
+    "kind": "html",
+    "late": null,
+    "media": [],
+    "more_media": 0,
+    "name": "Orders lost with a slow warehouse",
+    "number": 2,
+    "read_at": "2026-12-18T17:26:00Z",
+    "url": "https://github.com/acme/shop/pull/482/artifacts/2",
+    "version": 1,
+    "versions": [
+      {
+        "at": "2026-12-18T16:06:00Z",
+        "behind": 1,
+        "by": {
+          "bot": false,
+          "login": "acme-agent",
+          "name": null
+        },
+        "commit": {
+          "headline": "Say what is going on, in a sentence",
+          "sha": "a7733e1"
+        },
+        "version": 1
+      }
+    ]
+  },
+  "github::pr::artifact {\"artifact\":3,\"number\":482,\"repo\":\"acme/shop\"}": {
+    "body": "| Suite | Passed | New | Took |\n|---|---|---|---|\n| Unit | 212 | 4 | 0:58 |\n| Integration | 38 | 1 | 2:21 |\n| By hand, staging | 6 of 6 | 6 | 14:00 |\n\nThe new integration test turns the warehouse off for **7 seconds** and checks that the fourth try saves the stock.\n\nNot tested: a warehouse that answers slowly but answers. It behaves as before.\n",
+    "by": {
+      "bot": false,
+      "login": "acme-agent",
+      "name": null
+    },
+    "cut": false,
+    "kind": "report",
+    "late": null,
+    "media": [],
+    "more_media": 0,
+    "name": "Test report",
+    "number": 3,
+    "read_at": "2026-12-18T17:26:00Z",
+    "url": "https://github.com/acme/shop/pull/482/artifacts/3",
+    "version": 2,
+    "versions": [
+      {
+        "at": "2026-12-18T15:06:00Z",
+        "behind": 2,
+        "by": {
+          "bot": false,
+          "login": "acme-agent",
+          "name": null
+        },
+        "commit": {
+          "headline": "Wait longer before each try",
+          "sha": "41d0e7c"
+        },
+        "version": 1
+      },
+      {
+        "at": "2026-12-18T16:49:00Z",
+        "behind": 0,
+        "by": {
+          "bot": false,
+          "login": "acme-agent",
+          "name": null
+        },
+        "commit": {
+          "headline": "Keep the button on while we wait",
+          "sha": "9f2c1ab"
+        },
+        "version": 2
+      }
+    ]
+  },
+  "github::pr::artifacts {\"number\":482,\"repo\":\"acme/shop\"}": {
+    "artifacts": [
+      {
+        "behind": 0,
+        "by": {
+          "bot": false,
+          "login": "acme-agent",
+          "name": null
+        },
+        "commit": "9f2c1ab",
+        "excerpt": "Recorded on staging with the warehouse off for 7 seconds. The same cart in every picture: two mugs and a lamp.",
+        "kind": "report",
+        "media": [
+          {
+            "alt": "The address stays, and the button stays on",
+            "before": false,
+            "kind": "picture",
+            "readable": true,
+            "url": "https://github.com/user-attachments/assets/1c6a8b63-0a2d-4e1f-9b44-62b2a1d4e202"
+          },
+          {
+            "alt": "It came back on the fourth try",
+            "before": false,
+            "kind": "picture",
+            "readable": true,
+            "url": "https://github.com/user-attachments/assets/2d7b9c74-1b3e-4f20-8c55-73c3b2e5f303"
+          },
+          {
+            "alt": "It never came. The order is kept",
+            "before": false,
+            "kind": "picture",
+            "readable": true,
+            "url": "https://github.com/user-attachments/assets/3e8cad85-2c4f-4031-9d66-84d4c3f60404"
+          },
+          {
+            "alt": "The same message on a computer",
+            "before": false,
+            "kind": "picture",
+            "readable": true,
+            "url": "https://github.com/user-attachments/assets/50aecfa7-4e61-4253-9f88-a6f6e5182606"
+          },
+          {
+            "alt": "",
+            "before": false,
+            "kind": "video",
+            "readable": true,
+            "url": "https://github.com/user-attachments/assets/94e203eb-82a5-4697-9dcc-ea3a29526a0a"
+          }
+        ],
+        "name": "Checkout with a slow warehouse",
+        "number": 1,
+        "pictures": 4,
+        "updated_at": "2026-12-18T16:49:00Z",
+        "url": "https://github.com/acme/shop/pull/482/artifacts/1",
+        "videos": 1
+      },
+      {
+        "behind": 0,
+        "by": {
+          "bot": false,
+          "login": "acme-agent",
+          "name": null
+        },
+        "commit": "9f2c1ab",
+        "excerpt": "The new integration test turns the warehouse off for 7 seconds and checks that the fourth try saves the stock. Not tested: a warehouse that answers slowly but answers. It behaves as before.",
+        "kind": "report",
+        "media": [],
+        "name": "Test report",
+        "number": 3,
+        "pictures": 0,
+        "updated_at": "2026-12-18T16:49:00Z",
+        "url": "https://github.com/acme/shop/pull/482/artifacts/3",
+        "videos": 0
+      },
+      {
+        "behind": 1,
+        "by": {
+          "bot": false,
+          "login": "acme-agent",
+          "name": null
+        },
+        "commit": "a7733e1",
+        "excerpt": "",
+        "kind": "html",
+        "media": [],
+        "name": "Orders lost with a slow warehouse",
+        "number": 2,
+        "pictures": 0,
+        "updated_at": "2026-12-18T16:06:00Z",
+        "url": "https://github.com/acme/shop/pull/482/artifacts/2",
+        "videos": 0
+      }
+    ],
+    "available": true,
+    "head_sha": "9f2c1ab000000000000000000000000000000000",
+    "late": null,
+    "read_at": "2026-12-18T17:26:00Z",
+    "why": null
+  },
+  "github::pr::files {\"number\":212,\"patches\":true,\"repo\":\"acme/billing\"}": {
+    "files": [
+      {
+        "additions": 1,
+        "changed_since": false,
+        "deletions": 1,
+        "no_patch": null,
+        "open_threads": 0,
+        "patch": "@@ -14 +14 @@\n-© 2026 Acme Ltda\n+© 2027 Acme Ltda",
+        "path": "invoice/footer.html",
+        "status": "modified",
+        "viewed": false,
+        "was": null
+      },
+      {
+        "additions": 1,
+        "changed_since": false,
+        "deletions": 1,
+        "no_patch": null,
+        "open_threads": 0,
+        "patch": "@@ -9 +9 @@\n-© 2026 Acme Ltda\n+© 2027 Acme Ltda",
+        "path": "invoice/footer.txt",
+        "status": "modified",
+        "viewed": false,
+        "was": null
+      }
+    ],
+    "head_sha": "0199dec000000000000000000000000000000000",
+    "late": null,
+    "read_at": "2026-12-18T17:26:00Z",
+    "threads": [],
+    "total": 2
+  },
+  "github::pr::files {\"number\":482,\"patches\":true,\"repo\":\"acme/shop\"}": {
+    "files": [
+      {
+        "additions": 3,
+        "changed_since": false,
+        "deletions": 6,
+        "no_patch": null,
+        "open_threads": 0,
+        "patch": "@@ -3,2 +3,3 @@\n import { AddressForm } from './AddressForm'\n+import { StockBanner } from './StockBanner'\n import { Summary } from './Summary'\n@@ -12,14 +13,10 @@ Checkout({ cart })\n   const address = useAddress()\n-  const stock = useStock(cart)\n-  if (stock.error) {\n-    clear(cart)\n-    return <ErrorPage code={504} />\n-  }\n   return (\n     <Page step=\"address\">\n+      <StockBanner />\n       <AddressForm value={address} />\n       <Summary cart={cart} />\n-      <Button disabled={stock.loading}>\n+      <Button onPress={goToPayment}>\n         Continue to payment\n       </Button>\n     </Page>",
+        "path": "checkout/src/Checkout.tsx",
+        "status": "modified",
+        "viewed": false,
+        "was": null
+      },
+      {
+        "additions": 19,
+        "changed_since": false,
+        "deletions": 0,
+        "no_patch": null,
+        "open_threads": 0,
+        "patch": "@@ -0,0 +1,19 @@\n+import { useRetry } from './useRetry'\n+\n+const SAY = {\n+  waiting: 'We’re checking the stock again',\n+  ok: 'Everything is in stock',\n+  gaveUp: 'The warehouse isn’t answering',\n+}\n+\n+export function StockBanner() {\n+  const { state, next, of } = useRetry()\n+  if (state === 'idle') return null\n+  return (\n+    <Banner kind={state} title={SAY[state]}>\n+      {state === 'waiting' &&\n+        `Try ${next} of ${of}.`}\n+      Your cart and address are kept.\n+    </Banner>\n+  )\n+}",
+        "path": "checkout/src/StockBanner.tsx",
+        "status": "added",
+        "viewed": false,
+        "was": null
+      },
+      {
+        "additions": 13,
+        "changed_since": false,
+        "deletions": 0,
+        "no_patch": null,
+        "open_threads": 0,
+        "patch": "@@ -0,0 +1,13 @@\n+// Milliseconds to wait before each try.\n+const FIRST = 1_000\n+const MOST = 8_000\n+\n+export const waits = (tries: number) =>\n+  Array.from({ length: tries - 1 }, (_, n) =>\n+    jitter(Math.min(FIRST * 2 ** n, MOST)),\n+  )\n+\n+// Up to a fifth more: never two at once.\n+function jitter(ms: number): number {\n+  return ms + Math.random() * ms * 0.2\n+}",
+        "path": "inventory/src/backoff.ts",
+        "status": "added",
+        "viewed": false,
+        "was": null
+      },
+      {
+        "additions": 7,
+        "changed_since": false,
+        "deletions": 3,
+        "no_patch": null,
+        "open_threads": 0,
+        "patch": "@@ -1,2 +1,3 @@\n import { ask } from './http'\n+import { waits } from './backoff'\n import { save } from './stock'\n@@ -38,8 +39,11 @@ sync(items)\n   const asked = items.map((i) => i.sku)\n-  for (let n = 0; n < 3; n++) {\n+  const pauses = waits(5)\n+  for (let n = 0; ; n++) {\n     const res = await ask(API, asked)\n     if (res.ok) return save(res.stock)\n-    await sleep(200)\n+    if (n === pauses.length) break\n+    tell({ next: n + 2, of: 5 })\n+    await sleep(pauses[n])\n   }\n-  throw new Error('sent no reply')\n+  throw new NoReply(API, 5)\n }",
+        "path": "inventory/src/sync.ts",
+        "status": "modified",
+        "viewed": false,
+        "was": null
+      },
+      {
+        "additions": 10,
+        "changed_since": false,
+        "deletions": 3,
+        "no_patch": null,
+        "open_threads": 0,
+        "patch": "@@ -20,5 +20,12 @@ describe('sync')\n-  it('gives up after 3 tries', async () => {\n-    warehouse.failsTimes(3)\n+  it('gives up after 5 tries', async () => {\n+    warehouse.failsTimes(5)\n     await expect(sync(items)).rejects\n-    expect(warehouse.asked).toBe(3)\n+    expect(warehouse.asked).toBe(5)\n   })\n+\n+  it('saves when the fourth works', async () => {\n+    warehouse.failsTimes(3)\n+    await sync(items)\n+    expect(warehouse.asked).toBe(4)\n+    expect(await stock('mug')).toBe(12)\n+  })",
+        "path": "inventory/test/sync.spec.ts",
+        "status": "modified",
+        "viewed": false,
+        "was": null
+      }
+    ],
+    "head_sha": "9f2c1ab000000000000000000000000000000000",
+    "late": null,
+    "read_at": "2026-12-18T17:26:00Z",
+    "threads": [
+      {
+        "comment_id": 9008,
+        "comments": [
+          {
+            "at": "2026-12-18T15:31:00Z",
+            "body": "Adds up to 15 seconds. Is it not too long with somebody looking at the page?",
+            "id": 9008,
+            "who": {
+              "bot": false,
+              "login": "mira",
+              "name": "Mira"
+            }
+          },
+          {
+            "at": "2026-12-18T15:40:00Z",
+            "body": "The page does not wait for it: they can go on to the payment. Only the sync waits.",
+            "id": 9009,
+            "who": {
+              "bot": true,
+              "login": "acme-agent",
+              "name": null
+            }
+          }
+        ],
+        "hunk": "-    await sleep(200)\n+    if (n === pauses.length) break\n+    tell({ next: n + 2, of: 5 })\n+    await sleep(pauses[n])",
+        "line": 46,
+        "more": 0,
+        "original_line": 46,
+        "outdated": false,
+        "path": "inventory/src/sync.ts",
+        "resolved": true,
+        "side": "RIGHT",
+        "start_line": null
+      }
+    ],
+    "total": 5
+  },
+  "github::pr::files {\"number\":96,\"patches\":true,\"repo\":\"acme/mailer\"}": {
+    "files": [
+      {
+        "additions": 3,
+        "changed_since": false,
+        "deletions": 0,
+        "no_patch": null,
+        "open_threads": 1,
+        "patch": "@@ -27,3 +28,6 @@ import { read } from './config'\n const { host, port } = read()\n+// The server refuses the fifth connection.\n const pool = new Pool({\n+  max: 4,\n+  idle: 30_000,\n   host,",
+        "path": "mailer/src/smtp.ts",
+        "status": "modified",
+        "viewed": false,
+        "was": null
+      },
+      {
+        "additions": 1,
+        "changed_since": false,
+        "deletions": 0,
+        "no_patch": null,
+        "open_threads": 0,
+        "patch": "@@ -8,3 +8,6 @@ describe('smtp')\n   it('sends', async () => {\n     await send(receipt)\n+    expect(server.open).toBeLessThanOrEqual(4)\n   })",
+        "path": "mailer/test/smtp.spec.ts",
+        "status": "modified",
+        "viewed": false,
+        "was": null
+      }
+    ],
+    "head_sha": "00b99a0000000000000000000000000000000000",
+    "late": null,
+    "read_at": "2026-12-18T17:26:00Z",
+    "threads": [
+      {
+        "comment_id": 9011,
+        "comments": [
+          {
+            "at": "2026-12-18T17:05:00Z",
+            "body": "Is this 4 for each copy of the mailer, or 4 for all? At lunch we run three copies, so this can still open 12.",
+            "id": 9011,
+            "who": {
+              "bot": false,
+              "login": "leo",
+              "name": "Leo"
+            }
+          }
+        ],
+        "hunk": " const { host, port } = read()\n+// The server refuses the fifth connection.\n const pool = new Pool({\n+  max: 4,",
+        "line": 31,
+        "more": 0,
+        "original_line": 31,
+        "outdated": false,
+        "path": "mailer/src/smtp.ts",
+        "resolved": false,
+        "side": "RIGHT",
+        "start_line": null
+      }
+    ],
+    "total": 2
+  },
+  "github::repo::choices {\"repo\":\"acme/shop\"}": {
+    "labels": [
+      {
+        "color": "d73a4a",
+        "description": "Something is not working",
+        "name": "bug"
+      },
+      {
+        "color": "1d76db",
+        "description": "From the cart to the payment",
+        "name": "checkout"
+      },
+      {
+        "color": "fbca04",
+        "description": "What we write to people",
+        "name": "emails"
+      },
+      {
+        "color": "0e8a16",
+        "description": "Something new",
+        "name": "enhancement"
+      },
+      {
+        "color": "7057ff",
+        "description": "Small, and well explained",
+        "name": "good first issue"
+      },
+      {
+        "color": "5319e7",
+        "description": "To talk about",
+        "name": "idea"
+      },
+      {
+        "color": "006b75",
+        "description": "What the warehouse counts",
+        "name": "inventory"
+      },
+      {
+        "color": "e11d48",
+        "description": "Too slow, or too heavy",
+        "name": "performance"
+      },
+      {
+        "color": "8b5cf6",
+        "description": "Goes out today",
+        "name": "release 2.4"
+      },
+      {
+        "color": "d4a72c",
+        "description": "Finding things",
+        "name": "search"
+      }
+    ],
+    "milestones": [
+      {
+        "closed": 11,
+        "due_on": "2026-12-18T21:26:00Z",
+        "number": 4,
+        "open": 3,
+        "title": "Release 2.4"
+      },
+      {
+        "closed": 0,
+        "due_on": "2027-01-04T17:26:00Z",
+        "number": 5,
+        "open": 0,
+        "title": "January"
+      }
+    ],
+    "more_labels": 0,
+    "more_people": 0,
+    "people": [
+      {
+        "bot": false,
+        "login": "ana",
+        "name": "Ana"
+      },
+      {
+        "bot": false,
+        "login": "leo",
+        "name": "Leo"
+      },
+      {
+        "bot": false,
+        "login": "mira",
+        "name": "Mira"
+      }
+    ]
+  },
+  "github::repo::options {}": {
+    "options": [
+      {
+        "detail": null,
+        "label": "Any repository",
+        "value": "any"
+      },
+      {
+        "detail": "The shop of Acme: catalogue, cart and checkout",
+        "label": "acme/shop",
+        "value": "acme/shop"
+      },
+      {
+        "detail": "Every e-mail Acme sends",
+        "label": "acme/mailer",
+        "value": "acme/mailer"
+      },
+      {
+        "detail": "Invoices, refunds and cards",
+        "label": "acme/billing",
+        "value": "acme/billing"
+      },
+      {
+        "detail": "How we work",
+        "label": "acme/docs",
+        "value": "acme/docs"
+      }
+    ]
+  },
+  "github::repo::overview {\"closed\":true,\"repo\":\"acme/shop\"}": {
+    "archived": false,
+    "can_triage": true,
+    "description": "The shop of Acme: catalogue, cart and checkout",
+    "has_issues": true,
+    "host": "github.com",
+    "issues": [
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        },
+        "closers": [],
+        "comments": 2,
+        "created_at": "2026-12-15T17:26:00Z",
+        "excerpt": "It was the cookie. Fixed in #475.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "d73a4a",
+            "name": "bug"
+          }
+        ],
+        "milestone": null,
+        "number": 473,
+        "pr": null,
+        "repo": "acme/shop",
+        "state": "CLOSED",
+        "state_reason": "COMPLETED",
+        "title": "The cart forgets the coupon",
+        "updated_at": "2026-12-17T17:26:00Z",
+        "url": "https://github.com/acme/shop/issues/473",
+        "waits": null
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "leo",
+          "name": "Leo"
+        },
+        "closers": [],
+        "comments": 1,
+        "created_at": "2026-12-13T17:26:00Z",
+        "excerpt": "We don’t sell anything by the metre.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "5319e7",
+            "name": "idea"
+          }
+        ],
+        "milestone": null,
+        "number": 467,
+        "pr": null,
+        "repo": "acme/shop",
+        "state": "CLOSED",
+        "state_reason": "NOT_PLANNED",
+        "title": "Sell by the metre",
+        "updated_at": "2026-12-16T05:26:00Z",
+        "url": "https://github.com/acme/shop/issues/467",
+        "waits": null
+      }
+    ],
+    "issues_total": 2,
+    "late": null,
+    "milestones": [
+      {
+        "closed": 11,
+        "due_on": "2026-12-18T21:26:00Z",
+        "number": 4,
+        "open": 3,
+        "title": "Release 2.4"
+      },
+      {
+        "closed": 0,
+        "due_on": "2027-01-04T17:26:00Z",
+        "number": 5,
+        "open": 0,
+        "title": "January"
+      }
+    ],
+    "open_issues": 12,
+    "open_prs": 6,
+    "private": true,
+    "problems": [],
+    "prs": [
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "leo",
+          "name": "Leo"
+        },
+        "closers": [],
+        "comments": 0,
+        "created_at": "2026-12-16T17:26:00Z",
+        "excerpt": "The page no longer waits for the e-mail to leave.",
+        "kind": "pr",
+        "labels": [
+          {
+            "color": "fbca04",
+            "name": "emails"
+          }
+        ],
+        "milestone": {
+          "number": 4,
+          "title": "Release 2.4"
+        },
+        "number": 475,
+        "pr": {
+          "additions": 30,
+          "auto_merge": false,
+          "checks": {
+            "broken": [],
+            "cancelled": 0,
+            "failed": 0,
+            "passed": 5,
+            "running": 0,
+            "total": 5
+          },
+          "closes": [],
+          "conflicts": false,
+          "decision": "REVIEW_REQUIRED",
+          "deletions": 44,
+          "draft": false,
+          "files": 3,
+          "head_sha": "0396575000000000000000000000000000000000",
+          "opinions": [],
+          "ready": false,
+          "waits_for": []
+        },
+        "repo": "acme/shop",
+        "state": "MERGED",
+        "state_reason": null,
+        "title": "Mailer waits its turn in the checkout",
+        "updated_at": "2026-12-16T17:26:00Z",
+        "url": "https://github.com/acme/shop/pull/475",
+        "waits": null
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        },
+        "closers": [],
+        "comments": 0,
+        "created_at": "2026-12-15T17:26:00Z",
+        "excerpt": "The box was too large for one and too small for three.",
+        "kind": "pr",
+        "labels": [],
+        "milestone": null,
+        "number": 471,
+        "pr": {
+          "additions": 12,
+          "auto_merge": false,
+          "checks": {
+            "broken": [],
+            "cancelled": 0,
+            "failed": 0,
+            "passed": 5,
+            "running": 0,
+            "total": 5
+          },
+          "closes": [],
+          "conflicts": false,
+          "decision": "REVIEW_REQUIRED",
+          "deletions": 9,
+          "draft": false,
+          "files": 2,
+          "head_sha": "038e9b9000000000000000000000000000000000",
+          "opinions": [],
+          "ready": false,
+          "waits_for": []
+        },
+        "repo": "acme/shop",
+        "state": "MERGED",
+        "state_reason": null,
+        "title": "Two mugs in one box",
+        "updated_at": "2026-12-15T17:26:00Z",
+        "url": "https://github.com/acme/shop/pull/471",
+        "waits": null
+      }
+    ],
+    "prs_total": 2,
+    "read_at": "2026-12-18T17:26:00Z",
+    "refresh_ms": 120000,
+    "repo": "acme/shop",
+    "url": "https://github.com/acme/shop",
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    }
+  },
+  "github::repo::overview {\"repo\":\"acme/billing\"}": {
+    "archived": false,
+    "can_triage": true,
+    "description": "Invoices, refunds and cards",
+    "has_issues": true,
+    "host": "github.com",
+    "issues": [
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "leo",
+          "name": "Leo"
+        },
+        "closers": [],
+        "comments": 2,
+        "created_at": "2026-12-17T17:26:00Z",
+        "excerpt": "The accountants asked for them in the same year.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "8b5cf6",
+            "name": "release 2.4"
+          }
+        ],
+        "milestone": null,
+        "number": 211,
+        "pr": null,
+        "repo": "acme/billing",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "December invoices leave on the 31st, not the 1st",
+        "updated_at": "2026-12-18T09:26:00Z",
+        "url": "https://github.com/acme/billing/issues/211",
+        "waits": null
+      },
+      {
+        "assignees": [
+          {
+            "bot": false,
+            "login": "ana",
+            "name": "Ana"
+          }
+        ],
+        "author": {
+          "bot": false,
+          "login": "leo",
+          "name": "Leo"
+        },
+        "closers": [],
+        "comments": 1,
+        "created_at": "2026-12-16T19:05:00Z",
+        "excerpt": "A refund of R$ 118 for an order with a coupon says R$ 131 on the receipt, the price before the coupon. The money that goes back is right, only the paper is wrong.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "d73a4a",
+            "name": "bug"
+          }
+        ],
+        "milestone": null,
+        "number": 205,
+        "pr": null,
+        "repo": "acme/billing",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Refund receipt shows the gross total",
+        "updated_at": "2026-12-16T19:20:00Z",
+        "url": "https://github.com/acme/billing/issues/205",
+        "waits": {
+          "at": null,
+          "comment_id": null,
+          "hunk": null,
+          "line": null,
+          "path": null,
+          "question": false,
+          "reason": "assigned",
+          "side": null,
+          "text": null,
+          "who": null
+        }
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "leo",
+          "name": "Leo"
+        },
+        "closers": [],
+        "comments": 1,
+        "created_at": "2026-12-10T17:26:00Z",
+        "excerpt": "Only when the order has exactly 14 items.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "d73a4a",
+            "name": "bug"
+          }
+        ],
+        "milestone": null,
+        "number": 198,
+        "pr": null,
+        "repo": "acme/billing",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "The PDF has an empty second page",
+        "updated_at": "2026-12-14T17:26:00Z",
+        "url": "https://github.com/acme/billing/issues/198",
+        "waits": null
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        },
+        "closers": [],
+        "comments": 0,
+        "created_at": "2026-12-13T17:26:00Z",
+        "excerpt": "Two customers with their own companies asked for it this month.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "0e8a16",
+            "name": "enhancement"
+          }
+        ],
+        "milestone": null,
+        "number": 203,
+        "pr": null,
+        "repo": "acme/billing",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Show the tax by item, not only the sum",
+        "updated_at": "2026-12-13T17:26:00Z",
+        "url": "https://github.com/acme/billing/issues/203",
+        "waits": null
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "ana",
+          "name": "Ana"
+        },
+        "closers": [],
+        "comments": 0,
+        "created_at": "2026-12-02T17:26:00Z",
+        "excerpt": "For who buys and for who pays.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "5319e7",
+            "name": "idea"
+          }
+        ],
+        "milestone": null,
+        "number": 190,
+        "pr": null,
+        "repo": "acme/billing",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Send a copy to a second address",
+        "updated_at": "2026-12-02T17:26:00Z",
+        "url": "https://github.com/acme/billing/issues/190",
+        "waits": null
+      }
+    ],
+    "issues_total": 5,
+    "late": null,
+    "milestones": [],
+    "open_issues": 5,
+    "open_prs": 3,
+    "private": true,
+    "problems": [],
+    "prs": [
+      {
+        "assignees": [],
+        "author": {
+          "bot": true,
+          "login": "acme-agent",
+          "name": null
+        },
+        "closers": [],
+        "comments": 0,
+        "created_at": "2026-12-18T12:12:00Z",
+        "excerpt": "The footer had the year typed in. It changes in the page and in the plain text version.",
+        "kind": "pr",
+        "labels": [],
+        "milestone": null,
+        "number": 212,
+        "pr": {
+          "additions": 2,
+          "auto_merge": false,
+          "checks": {
+            "broken": [],
+            "cancelled": 0,
+            "failed": 0,
+            "passed": 3,
+            "running": 0,
+            "total": 3
+          },
+          "closes": [],
+          "conflicts": false,
+          "decision": "REVIEW_REQUIRED",
+          "deletions": 2,
+          "draft": false,
+          "files": 2,
+          "head_sha": "0199dec000000000000000000000000000000000",
+          "opinions": [],
+          "ready": false,
+          "waits_for": [
+            {
+              "bot": false,
+              "login": "ana",
+              "name": "Ana"
+            }
+          ]
+        },
+        "repo": "acme/billing",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Invoice footer for 2027",
+        "updated_at": "2026-12-18T12:12:00Z",
+        "url": "https://github.com/acme/billing/pull/212",
+        "waits": {
+          "at": "2026-12-18T12:20:00Z",
+          "comment_id": null,
+          "hunk": null,
+          "line": null,
+          "path": null,
+          "question": false,
+          "reason": "review",
+          "side": null,
+          "text": null,
+          "who": {
+            "bot": false,
+            "login": "leo",
+            "name": "Leo"
+          }
+        }
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "leo",
+          "name": "Leo"
+        },
+        "closers": [],
+        "comments": 0,
+        "created_at": "2026-12-17T17:26:00Z",
+        "excerpt": "The customer’s currency first and ours under it, with the rate of the day of the sale.",
+        "kind": "pr",
+        "labels": [
+          {
+            "color": "0e8a16",
+            "name": "enhancement"
+          }
+        ],
+        "milestone": null,
+        "number": 209,
+        "pr": {
+          "additions": 172,
+          "auto_merge": false,
+          "checks": {
+            "broken": [
+              {
+                "name": "Tests",
+                "run_id": 209001
+              }
+            ],
+            "cancelled": 0,
+            "failed": 1,
+            "passed": 2,
+            "running": 0,
+            "total": 3
+          },
+          "closes": [],
+          "conflicts": false,
+          "decision": "REVIEW_REQUIRED",
+          "deletions": 20,
+          "draft": false,
+          "files": 6,
+          "head_sha": "019411f000000000000000000000000000000000",
+          "opinions": [],
+          "ready": false,
+          "waits_for": []
+        },
+        "repo": "acme/billing",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Invoices in two currencies",
+        "updated_at": "2026-12-17T17:26:00Z",
+        "url": "https://github.com/acme/billing/pull/209",
+        "waits": null
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": true,
+          "login": "acme-agent",
+          "name": null
+        },
+        "closers": [],
+        "comments": 0,
+        "created_at": "2026-12-16T17:26:00Z",
+        "excerpt": "After 1 day, 3 days and 7 days, and an e-mail before each one. It stops when the card changes.",
+        "kind": "pr",
+        "labels": [],
+        "milestone": null,
+        "number": 206,
+        "pr": {
+          "additions": 96,
+          "auto_merge": false,
+          "checks": {
+            "broken": [],
+            "cancelled": 0,
+            "failed": 0,
+            "passed": 5,
+            "running": 0,
+            "total": 5
+          },
+          "closes": [],
+          "conflicts": false,
+          "decision": "REVIEW_REQUIRED",
+          "deletions": 8,
+          "draft": false,
+          "files": 5,
+          "head_sha": "018e452000000000000000000000000000000000",
+          "opinions": [],
+          "ready": false,
+          "waits_for": [
+            {
+              "bot": false,
+              "login": "leo",
+              "name": "Leo"
+            }
+          ]
+        },
+        "repo": "acme/billing",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Charge again after a refused card",
+        "updated_at": "2026-12-16T17:26:00Z",
+        "url": "https://github.com/acme/billing/pull/206",
+        "waits": null
+      }
+    ],
+    "prs_total": 3,
+    "read_at": "2026-12-18T17:26:00Z",
+    "refresh_ms": 120000,
+    "repo": "acme/billing",
+    "url": "https://github.com/acme/billing",
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    }
+  },
+  "github::repo::overview {\"repo\":\"acme/docs\"}": {
+    "archived": false,
+    "can_triage": true,
+    "description": "How we work",
+    "has_issues": true,
+    "host": "github.com",
+    "issues": [
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "leo",
+          "name": "Leo"
+        },
+        "closers": [],
+        "comments": 0,
+        "created_at": "2026-12-14T17:26:00Z",
+        "excerpt": "It still talks about the form on paper.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "7057ff",
+            "name": "good first issue"
+          }
+        ],
+        "milestone": null,
+        "number": 57,
+        "pr": null,
+        "repo": "acme/docs",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "The page about refunds is from last year",
+        "updated_at": "2026-12-14T17:26:00Z",
+        "url": "https://github.com/acme/docs/issues/57",
+        "waits": null
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "ana",
+          "name": "Ana"
+        },
+        "closers": [],
+        "comments": 1,
+        "created_at": "2026-12-10T17:26:00Z",
+        "excerpt": "Leo has billing, Mira has the shop at lunch. It is only in our heads.",
+        "kind": "issue",
+        "labels": [],
+        "milestone": null,
+        "number": 55,
+        "pr": null,
+        "repo": "acme/docs",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Write down who answers what",
+        "updated_at": "2026-12-14T17:26:00Z",
+        "url": "https://github.com/acme/docs/issues/55",
+        "waits": null
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        },
+        "closers": [],
+        "comments": 0,
+        "created_at": "2026-12-01T17:26:00Z",
+        "excerpt": "From the click to the courier, on one page.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "5319e7",
+            "name": "idea"
+          }
+        ],
+        "milestone": null,
+        "number": 49,
+        "pr": null,
+        "repo": "acme/docs",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "A drawing of how an order travels",
+        "updated_at": "2026-12-01T17:26:00Z",
+        "url": "https://github.com/acme/docs/issues/49",
+        "waits": null
+      }
+    ],
+    "issues_total": 3,
+    "late": null,
+    "milestones": [],
+    "open_issues": 3,
+    "open_prs": 1,
+    "private": false,
+    "problems": [],
+    "prs": [
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        },
+        "closers": [],
+        "comments": 0,
+        "created_at": "2026-12-17T17:26:00Z",
+        "excerpt": "When it starts, who can lift it, and what still goes in: fixes that somebody is losing money for.",
+        "kind": "pr",
+        "labels": [],
+        "milestone": null,
+        "number": 58,
+        "pr": {
+          "additions": 42,
+          "auto_merge": false,
+          "checks": {
+            "broken": [],
+            "cancelled": 0,
+            "failed": 0,
+            "passed": 1,
+            "running": 0,
+            "total": 1
+          },
+          "closes": [],
+          "conflicts": false,
+          "decision": "REVIEW_REQUIRED",
+          "deletions": 0,
+          "draft": false,
+          "files": 1,
+          "head_sha": "0070226000000000000000000000000000000000",
+          "opinions": [],
+          "ready": false,
+          "waits_for": [
+            {
+              "bot": false,
+              "login": "leo",
+              "name": "Leo"
+            }
+          ]
+        },
+        "repo": "acme/docs",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "How the freeze works",
+        "updated_at": "2026-12-17T17:26:00Z",
+        "url": "https://github.com/acme/docs/pull/58",
+        "waits": null
+      }
+    ],
+    "prs_total": 1,
+    "read_at": "2026-12-18T17:26:00Z",
+    "refresh_ms": 120000,
+    "repo": "acme/docs",
+    "url": "https://github.com/acme/docs",
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    }
+  },
+  "github::repo::overview {\"repo\":\"acme/mailer\"}": {
+    "archived": false,
+    "can_triage": true,
+    "description": "Every e-mail Acme sends",
+    "has_issues": true,
+    "host": "github.com",
+    "issues": [
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        },
+        "closers": [],
+        "comments": 2,
+        "created_at": "2026-12-18T16:24:00Z",
+        "excerpt": "Since 13:11 the mail server closes the door on us with `421 too many connections`. Receipts leave, but late: 18 are waiting now, the oldest for 9 minutes.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "d73a4a",
+            "name": "bug"
+          },
+          {
+            "color": "fbca04",
+            "name": "emails"
+          }
+        ],
+        "milestone": null,
+        "number": 95,
+        "pr": null,
+        "repo": "acme/mailer",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "SMTP 421 too many connections",
+        "updated_at": "2026-12-18T16:51:00Z",
+        "url": "https://github.com/acme/mailer/issues/95",
+        "waits": {
+          "at": "2026-12-18T16:51:00Z",
+          "comment_id": null,
+          "hunk": null,
+          "line": null,
+          "path": null,
+          "question": true,
+          "reason": "reply",
+          "side": null,
+          "text": "@ana is #96 for this? I would rather not restart the mailer by hand while people are at lunch.",
+          "who": {
+            "bot": false,
+            "login": "mira",
+            "name": "Mira"
+          }
+        }
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        },
+        "closers": [],
+        "comments": 3,
+        "created_at": "2026-12-09T17:26:00Z",
+        "excerpt": "“São Paulo” arrives as “S?o Paulo”.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "d73a4a",
+            "name": "bug"
+          }
+        ],
+        "milestone": null,
+        "number": 88,
+        "pr": null,
+        "repo": "acme/mailer",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Accents are broken in old mail programs",
+        "updated_at": "2026-12-16T11:26:00Z",
+        "url": "https://github.com/acme/mailer/issues/88",
+        "waits": null
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "leo",
+          "name": "Leo"
+        },
+        "closers": [],
+        "comments": 1,
+        "created_at": "2026-12-13T17:26:00Z",
+        "excerpt": "We are still writing to 140 addresses that do not exist.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "0e8a16",
+            "name": "enhancement"
+          }
+        ],
+        "milestone": null,
+        "number": 91,
+        "pr": null,
+        "repo": "acme/mailer",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Stop after three refusals from the same address",
+        "updated_at": "2026-12-16T05:26:00Z",
+        "url": "https://github.com/acme/mailer/issues/91",
+        "waits": null
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "ana",
+          "name": "Ana"
+        },
+        "closers": [],
+        "comments": 2,
+        "created_at": "2026-11-28T17:26:00Z",
+        "excerpt": "Send it to me first, then ask.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "5319e7",
+            "name": "idea"
+          }
+        ],
+        "milestone": null,
+        "number": 80,
+        "pr": null,
+        "repo": "acme/mailer",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Preview an e-mail before it goes to everybody",
+        "updated_at": "2026-12-12T01:26:00Z",
+        "url": "https://github.com/acme/mailer/issues/80",
+        "waits": null
+      }
+    ],
+    "issues_total": 4,
+    "late": null,
+    "milestones": [],
+    "open_issues": 4,
+    "open_prs": 2,
+    "private": true,
+    "problems": [],
+    "prs": [
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "ana",
+          "name": "Ana"
+        },
+        "closers": [],
+        "comments": 0,
+        "created_at": "2026-12-18T16:38:00Z",
+        "excerpt": "The mail server refuses the fifth connection with a 421. The mailer now keeps a pool of 4 and lets the rest wait their turn, instead of opening one for each e-mail.",
+        "kind": "pr",
+        "labels": [
+          {
+            "color": "fbca04",
+            "name": "emails"
+          }
+        ],
+        "milestone": null,
+        "number": 96,
+        "pr": {
+          "additions": 18,
+          "auto_merge": false,
+          "checks": {
+            "broken": [],
+            "cancelled": 0,
+            "failed": 0,
+            "passed": 4,
+            "running": 0,
+            "total": 4
+          },
+          "closes": [],
+          "conflicts": false,
+          "decision": "CHANGES_REQUESTED",
+          "deletions": 4,
+          "draft": false,
+          "files": 2,
+          "head_sha": "c40d1aa000000000000000000000000000000000",
+          "opinions": [
+            {
+              "approved": false,
+              "at": "2026-12-18T17:05:00Z",
+              "who": {
+                "bot": false,
+                "login": "leo",
+                "name": "Leo"
+              }
+            }
+          ],
+          "ready": false,
+          "waits_for": []
+        },
+        "repo": "acme/mailer",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Keep at most 4 SMTP connections",
+        "updated_at": "2026-12-18T17:05:00Z",
+        "url": "https://github.com/acme/mailer/pull/96",
+        "waits": {
+          "at": "2026-12-18T17:05:00Z",
+          "comment_id": 9011,
+          "hunk": " const { host, port } = read()\n+// The server refuses the fifth connection.\n const pool = new Pool({\n+  max: 4,",
+          "line": 31,
+          "path": "mailer/src/smtp.ts",
+          "question": true,
+          "reason": "reply",
+          "side": "RIGHT",
+          "text": "Is this 4 for each copy of the mailer, or 4 for all? At lunch we run three copies, so this can still open 12.",
+          "who": {
+            "bot": false,
+            "login": "leo",
+            "name": "Leo"
+          }
+        }
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        },
+        "closers": [],
+        "comments": 0,
+        "created_at": "2026-12-15T17:26:00Z",
+        "excerpt": "Only for who said yes to them. At 9 in the morning of the person’s own zone.",
+        "kind": "pr",
+        "labels": [
+          {
+            "color": "0e8a16",
+            "name": "enhancement"
+          }
+        ],
+        "milestone": null,
+        "number": 93,
+        "pr": {
+          "additions": 120,
+          "auto_merge": false,
+          "checks": {
+            "broken": [],
+            "cancelled": 0,
+            "failed": 0,
+            "passed": 5,
+            "running": 0,
+            "total": 5
+          },
+          "closes": [],
+          "conflicts": false,
+          "decision": "APPROVED",
+          "deletions": 3,
+          "draft": false,
+          "files": 5,
+          "head_sha": "77ab0c3000000000000000000000000000000000",
+          "opinions": [
+            {
+              "approved": true,
+              "at": "2026-12-16T17:26:00Z",
+              "who": {
+                "bot": false,
+                "login": "leo",
+                "name": "Leo"
+              }
+            }
+          ],
+          "ready": true,
+          "waits_for": []
+        },
+        "repo": "acme/mailer",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Birthday e-mails, once a year",
+        "updated_at": "2026-12-16T17:26:00Z",
+        "url": "https://github.com/acme/mailer/pull/93",
+        "waits": null
+      }
+    ],
+    "prs_total": 2,
+    "read_at": "2026-12-18T17:26:00Z",
+    "refresh_ms": 120000,
+    "repo": "acme/mailer",
+    "url": "https://github.com/acme/mailer",
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    }
+  },
+  "github::repo::overview {\"repo\":\"acme/shop\",\"search\":\"address\"}": {
+    "archived": false,
+    "can_triage": true,
+    "description": "The shop of Acme: catalogue, cart and checkout",
+    "has_issues": true,
+    "host": "github.com",
+    "issues": [
+      {
+        "assignees": [
+          {
+            "bot": false,
+            "login": "ana",
+            "name": "Ana"
+          }
+        ],
+        "author": {
+          "bot": false,
+          "login": "leo",
+          "name": "Leo"
+        },
+        "closers": [
+          {
+            "number": 482,
+            "repo": "acme/shop",
+            "title": "Retry warehouse-api with backoff"
+          }
+        ],
+        "comments": 3,
+        "created_at": "2026-12-17T21:12:00Z",
+        "excerpt": "When `warehouse-api` takes more than a few seconds, the last step of the checkout becomes a blank page with “Something went wrong”. The cart and the address are gone, and going back does not bring them.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "d73a4a",
+            "name": "bug"
+          },
+          {
+            "color": "1d76db",
+            "name": "checkout"
+          }
+        ],
+        "milestone": null,
+        "number": 478,
+        "pr": null,
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Checkout shows an error page when the warehouse is slow",
+        "updated_at": "2026-12-18T15:02:00Z",
+        "url": "https://github.com/acme/shop/issues/478",
+        "waits": {
+          "at": "2026-12-18T15:02:00Z",
+          "comment_id": null,
+          "hunk": null,
+          "line": null,
+          "path": null,
+          "question": false,
+          "reason": "reply",
+          "side": null,
+          "text": "Three people wrote to support between 11:30 and 11:44. One of them gave up. @ana this should go in 2.4.",
+          "who": {
+            "bot": false,
+            "login": "leo",
+            "name": "Leo"
+          }
+        }
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "ana",
+          "name": "Ana"
+        },
+        "closers": [],
+        "comments": 5,
+        "created_at": "2026-12-14T17:26:00Z",
+        "excerpt": "One order, three presents, three people. Today it takes three orders.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "0e8a16",
+            "name": "enhancement"
+          }
+        ],
+        "milestone": null,
+        "number": 465,
+        "pr": null,
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Let each gift have its own address",
+        "updated_at": "2026-12-18T01:26:00Z",
+        "url": "https://github.com/acme/shop/issues/465",
+        "waits": null
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        },
+        "closers": [],
+        "comments": 2,
+        "created_at": "2026-12-15T17:26:00Z",
+        "excerpt": "Farms and some new streets have none. Today people type 0 and the courier calls us.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "1d76db",
+            "name": "checkout"
+          }
+        ],
+        "milestone": null,
+        "number": 469,
+        "pr": null,
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Accept an address with no number",
+        "updated_at": "2026-12-17T17:26:00Z",
+        "url": "https://github.com/acme/shop/issues/469",
+        "waits": null
+      }
+    ],
+    "issues_total": 3,
+    "late": null,
+    "milestones": [
+      {
+        "closed": 11,
+        "due_on": "2026-12-18T21:26:00Z",
+        "number": 4,
+        "open": 3,
+        "title": "Release 2.4"
+      },
+      {
+        "closed": 0,
+        "due_on": "2027-01-04T17:26:00Z",
+        "number": 5,
+        "open": 0,
+        "title": "January"
+      }
+    ],
+    "open_issues": 12,
+    "open_prs": 6,
+    "private": true,
+    "problems": [],
+    "prs": [
+      {
+        "assignees": [
+          {
+            "bot": false,
+            "login": "ana",
+            "name": "Ana"
+          }
+        ],
+        "author": {
+          "bot": true,
+          "login": "acme-agent",
+          "name": null
+        },
+        "closers": [],
+        "comments": 2,
+        "created_at": "2026-12-18T14:52:00Z",
+        "excerpt": "The stock check gave up after 3 quick tries, so a slow `warehouse-api` became an error page in the checkout. Now it waits a little longer before each try, and the page says what is going on.",
+        "kind": "pr",
+        "labels": [
+          {
+            "color": "006b75",
+            "name": "inventory"
+          },
+          {
+            "color": "8b5cf6",
+            "name": "release 2.4"
+          }
+        ],
+        "milestone": {
+          "number": 4,
+          "title": "Release 2.4"
+        },
+        "number": 482,
+        "pr": {
+          "additions": 52,
+          "auto_merge": false,
+          "checks": {
+            "broken": [
+              {
+                "name": "e2e phone",
+                "run_id": 482001
+              }
+            ],
+            "cancelled": 0,
+            "failed": 1,
+            "passed": 4,
+            "running": 0,
+            "total": 5
+          },
+          "closes": [
+            {
+              "number": 478,
+              "repo": "acme/shop"
+            }
+          ],
+          "conflicts": false,
+          "decision": "APPROVED",
+          "deletions": 12,
+          "draft": false,
+          "files": 5,
+          "head_sha": "9f2c1ab000000000000000000000000000000000",
+          "opinions": [
+            {
+              "approved": true,
+              "at": "2026-12-18T17:02:00Z",
+              "who": {
+                "bot": false,
+                "login": "mira",
+                "name": "Mira"
+              }
+            }
+          ],
+          "ready": false,
+          "waits_for": []
+        },
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Retry warehouse-api with backoff",
+        "updated_at": "2026-12-18T17:10:00Z",
+        "url": "https://github.com/acme/shop/pull/482",
+        "waits": {
+          "at": null,
+          "comment_id": null,
+          "hunk": null,
+          "line": null,
+          "path": null,
+          "question": false,
+          "reason": "checks",
+          "side": null,
+          "text": null,
+          "who": null
+        }
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        },
+        "closers": [],
+        "comments": 0,
+        "created_at": "2026-12-17T20:40:00Z",
+        "excerpt": "The address form was one file of 600 lines that the checkout, the account page and the gift page each used a third of. It is now three pieces.",
+        "kind": "pr",
+        "labels": [
+          {
+            "color": "1d76db",
+            "name": "checkout"
+          }
+        ],
+        "milestone": null,
+        "number": 477,
+        "pr": {
+          "additions": 311,
+          "auto_merge": false,
+          "checks": {
+            "broken": [],
+            "cancelled": 0,
+            "failed": 0,
+            "passed": 5,
+            "running": 0,
+            "total": 5
+          },
+          "closes": [],
+          "conflicts": false,
+          "decision": "REVIEW_REQUIRED",
+          "deletions": 280,
+          "draft": false,
+          "files": 12,
+          "head_sha": "039a353000000000000000000000000000000000",
+          "opinions": [],
+          "ready": false,
+          "waits_for": [
+            {
+              "bot": false,
+              "login": "ana",
+              "name": "Ana"
+            }
+          ]
+        },
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Split the address form",
+        "updated_at": "2026-12-17T20:40:00Z",
+        "url": "https://github.com/acme/shop/pull/477",
+        "waits": {
+          "at": "2026-12-17T20:41:00Z",
+          "comment_id": null,
+          "hunk": null,
+          "line": null,
+          "path": null,
+          "question": false,
+          "reason": "review",
+          "side": null,
+          "text": null,
+          "who": {
+            "bot": false,
+            "login": "mira",
+            "name": "Mira"
+          }
+        }
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        },
+        "closers": [],
+        "comments": 0,
+        "created_at": "2026-12-14T17:26:00Z",
+        "excerpt": "Two filters over the results. They are kept in the address, so a link opens with them on.",
+        "kind": "pr",
+        "labels": [
+          {
+            "color": "d4a72c",
+            "name": "search"
+          }
+        ],
+        "milestone": null,
+        "number": 463,
+        "pr": {
+          "additions": 210,
+          "auto_merge": false,
+          "checks": {
+            "broken": [],
+            "cancelled": 0,
+            "failed": 0,
+            "passed": 5,
+            "running": 0,
+            "total": 5
+          },
+          "closes": [],
+          "conflicts": false,
+          "decision": "APPROVED",
+          "deletions": 34,
+          "draft": false,
+          "files": 8,
+          "head_sha": "5be0c21000000000000000000000000000000000",
+          "opinions": [
+            {
+              "approved": true,
+              "at": "2026-12-16T17:26:00Z",
+              "who": {
+                "bot": false,
+                "login": "leo",
+                "name": "Leo"
+              }
+            }
+          ],
+          "ready": true,
+          "waits_for": []
+        },
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Search by size and colour",
+        "updated_at": "2026-12-16T17:26:00Z",
+        "url": "https://github.com/acme/shop/pull/463",
+        "waits": null
+      }
+    ],
+    "prs_total": 3,
+    "read_at": "2026-12-18T17:26:00Z",
+    "refresh_ms": 120000,
+    "repo": "acme/shop",
+    "url": "https://github.com/acme/shop",
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    }
+  },
+  "github::repo::overview {\"repo\":\"acme/shop\"}": {
+    "archived": false,
+    "can_triage": true,
+    "description": "The shop of Acme: catalogue, cart and checkout",
+    "has_issues": true,
+    "host": "github.com",
+    "issues": [
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        },
+        "closers": [],
+        "comments": 1,
+        "created_at": "2026-12-18T16:50:00Z",
+        "excerpt": "The brass lamp shows 3 in stock and the warehouse has none since this morning. Two people bought it today. It may be the sync of 11:30 that never came.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "d73a4a",
+            "name": "bug"
+          },
+          {
+            "color": "006b75",
+            "name": "inventory"
+          }
+        ],
+        "milestone": null,
+        "number": 484,
+        "pr": null,
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Stock says 3, the shelf says 0",
+        "updated_at": "2026-12-18T17:08:00Z",
+        "url": "https://github.com/acme/shop/issues/484",
+        "waits": null
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "ana",
+          "name": "Ana"
+        },
+        "closers": [],
+        "comments": 2,
+        "created_at": "2026-12-18T12:26:00Z",
+        "excerpt": "Free shipping starts at R$ 250 and nobody knows until the last page. A line in the cart, “R$ 32 more and shipping is free”.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "0e8a16",
+            "name": "enhancement"
+          },
+          {
+            "color": "1d76db",
+            "name": "checkout"
+          }
+        ],
+        "milestone": null,
+        "number": 480,
+        "pr": null,
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Say how much is missing for free shipping",
+        "updated_at": "2026-12-18T15:46:00Z",
+        "url": "https://github.com/acme/shop/issues/480",
+        "waits": null
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "leo",
+          "name": "Leo"
+        },
+        "closers": [],
+        "comments": 0,
+        "created_at": "2026-12-18T15:26:00Z",
+        "excerpt": "Write a note, go back to change the quantity, come again: the note is empty. It happens on the phone and on the computer.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "d73a4a",
+            "name": "bug"
+          },
+          {
+            "color": "1d76db",
+            "name": "checkout"
+          }
+        ],
+        "milestone": null,
+        "number": 483,
+        "pr": null,
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Gift note is lost when you go back to the cart",
+        "updated_at": "2026-12-18T15:26:00Z",
+        "url": "https://github.com/acme/shop/issues/483",
+        "waits": null
+      },
+      {
+        "assignees": [
+          {
+            "bot": false,
+            "login": "ana",
+            "name": "Ana"
+          }
+        ],
+        "author": {
+          "bot": false,
+          "login": "leo",
+          "name": "Leo"
+        },
+        "closers": [
+          {
+            "number": 482,
+            "repo": "acme/shop",
+            "title": "Retry warehouse-api with backoff"
+          }
+        ],
+        "comments": 3,
+        "created_at": "2026-12-17T21:12:00Z",
+        "excerpt": "When `warehouse-api` takes more than a few seconds, the last step of the checkout becomes a blank page with “Something went wrong”. The cart and the address are gone, and going back does not bring them.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "d73a4a",
+            "name": "bug"
+          },
+          {
+            "color": "1d76db",
+            "name": "checkout"
+          }
+        ],
+        "milestone": null,
+        "number": 478,
+        "pr": null,
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Checkout shows an error page when the warehouse is slow",
+        "updated_at": "2026-12-18T15:02:00Z",
+        "url": "https://github.com/acme/shop/issues/478",
+        "waits": {
+          "at": "2026-12-18T15:02:00Z",
+          "comment_id": null,
+          "hunk": null,
+          "line": null,
+          "path": null,
+          "question": false,
+          "reason": "reply",
+          "side": null,
+          "text": "Three people wrote to support between 11:30 and 11:44. One of them gave up. @ana this should go in 2.4.",
+          "who": {
+            "bot": false,
+            "login": "leo",
+            "name": "Leo"
+          }
+        }
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        },
+        "closers": [],
+        "comments": 4,
+        "created_at": "2026-12-16T17:26:00Z",
+        "excerpt": "Only the first one of the day in each region. After that it is under one second.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "e11d48",
+            "name": "performance"
+          },
+          {
+            "color": "1d76db",
+            "name": "checkout"
+          }
+        ],
+        "milestone": null,
+        "number": 472,
+        "pr": null,
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "The first open of the checkout takes 4 seconds",
+        "updated_at": "2026-12-18T07:50:00Z",
+        "url": "https://github.com/acme/shop/issues/472",
+        "waits": null
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "leo",
+          "name": "Leo"
+        },
+        "closers": [],
+        "comments": 1,
+        "created_at": "2026-12-17T17:26:00Z",
+        "excerpt": "In the filter of sizes: 10, 11, 36, 37, 8, 9.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "d73a4a",
+            "name": "bug"
+          },
+          {
+            "color": "d4a72c",
+            "name": "search"
+          },
+          {
+            "color": "7057ff",
+            "name": "good first issue"
+          }
+        ],
+        "milestone": null,
+        "number": 476,
+        "pr": null,
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Shoe sizes sort as text, 10 before 9",
+        "updated_at": "2026-12-18T05:26:00Z",
+        "url": "https://github.com/acme/shop/issues/476",
+        "waits": null
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "ana",
+          "name": "Ana"
+        },
+        "closers": [],
+        "comments": 5,
+        "created_at": "2026-12-14T17:26:00Z",
+        "excerpt": "One order, three presents, three people. Today it takes three orders.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "0e8a16",
+            "name": "enhancement"
+          }
+        ],
+        "milestone": null,
+        "number": 465,
+        "pr": null,
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Let each gift have its own address",
+        "updated_at": "2026-12-18T01:26:00Z",
+        "url": "https://github.com/acme/shop/issues/465",
+        "waits": null
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        },
+        "closers": [],
+        "comments": 0,
+        "created_at": "2026-12-17T22:26:00Z",
+        "excerpt": "People look for it in their mail by the number. “Your order at Acme” finds all of them.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "fbca04",
+            "name": "emails"
+          },
+          {
+            "color": "7057ff",
+            "name": "good first issue"
+          }
+        ],
+        "milestone": null,
+        "number": 479,
+        "pr": null,
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "The receipt has no order number in its subject",
+        "updated_at": "2026-12-17T22:26:00Z",
+        "url": "https://github.com/acme/shop/issues/479",
+        "waits": null
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        },
+        "closers": [],
+        "comments": 2,
+        "created_at": "2026-12-15T17:26:00Z",
+        "excerpt": "Farms and some new streets have none. Today people type 0 and the courier calls us.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "1d76db",
+            "name": "checkout"
+          }
+        ],
+        "milestone": null,
+        "number": 469,
+        "pr": null,
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Accept an address with no number",
+        "updated_at": "2026-12-17T17:26:00Z",
+        "url": "https://github.com/acme/shop/issues/469",
+        "waits": null
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        },
+        "closers": [],
+        "comments": 3,
+        "created_at": "2026-12-04T17:26:00Z",
+        "excerpt": "A refund of an order that was never shipped takes the item off twice. The count of mugs was -2 on Monday.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "d73a4a",
+            "name": "bug"
+          },
+          {
+            "color": "006b75",
+            "name": "inventory"
+          }
+        ],
+        "milestone": null,
+        "number": 451,
+        "pr": null,
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Stock goes below zero after a refund",
+        "updated_at": "2026-12-15T05:26:00Z",
+        "url": "https://github.com/acme/shop/issues/451",
+        "waits": null
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "leo",
+          "name": "Leo"
+        },
+        "closers": [],
+        "comments": 1,
+        "created_at": "2026-12-09T17:26:00Z",
+        "excerpt": "The pictures already have no background. It would be a day of work and I would like to try.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "5319e7",
+            "name": "idea"
+          }
+        ],
+        "milestone": null,
+        "number": 458,
+        "pr": null,
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "A dark product page",
+        "updated_at": "2026-12-14T05:26:00Z",
+        "url": "https://github.com/acme/shop/issues/458",
+        "waits": null
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "leo",
+          "name": "Leo"
+        },
+        "closers": [],
+        "comments": 2,
+        "created_at": "2026-11-27T17:26:00Z",
+        "excerpt": "In the reviews. The picture is right in the phone and turns when we make the thumbnail.",
+        "kind": "issue",
+        "labels": [
+          {
+            "color": "d73a4a",
+            "name": "bug"
+          }
+        ],
+        "milestone": null,
+        "number": 440,
+        "pr": null,
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Photos from some phones are upside down",
+        "updated_at": "2026-12-11T17:26:00Z",
+        "url": "https://github.com/acme/shop/issues/440",
+        "waits": null
+      }
+    ],
+    "issues_total": 12,
+    "late": null,
+    "milestones": [
+      {
+        "closed": 11,
+        "due_on": "2026-12-18T21:26:00Z",
+        "number": 4,
+        "open": 3,
+        "title": "Release 2.4"
+      },
+      {
+        "closed": 0,
+        "due_on": "2027-01-04T17:26:00Z",
+        "number": 5,
+        "open": 0,
+        "title": "January"
+      }
+    ],
+    "open_issues": 12,
+    "open_prs": 6,
+    "private": true,
+    "problems": [],
+    "prs": [
+      {
+        "assignees": [
+          {
+            "bot": false,
+            "login": "ana",
+            "name": "Ana"
+          }
+        ],
+        "author": {
+          "bot": true,
+          "login": "acme-agent",
+          "name": null
+        },
+        "closers": [],
+        "comments": 2,
+        "created_at": "2026-12-18T14:52:00Z",
+        "excerpt": "The stock check gave up after 3 quick tries, so a slow `warehouse-api` became an error page in the checkout. Now it waits a little longer before each try, and the page says what is going on.",
+        "kind": "pr",
+        "labels": [
+          {
+            "color": "006b75",
+            "name": "inventory"
+          },
+          {
+            "color": "8b5cf6",
+            "name": "release 2.4"
+          }
+        ],
+        "milestone": {
+          "number": 4,
+          "title": "Release 2.4"
+        },
+        "number": 482,
+        "pr": {
+          "additions": 52,
+          "auto_merge": false,
+          "checks": {
+            "broken": [
+              {
+                "name": "e2e phone",
+                "run_id": 482001
+              }
+            ],
+            "cancelled": 0,
+            "failed": 1,
+            "passed": 4,
+            "running": 0,
+            "total": 5
+          },
+          "closes": [
+            {
+              "number": 478,
+              "repo": "acme/shop"
+            }
+          ],
+          "conflicts": false,
+          "decision": "APPROVED",
+          "deletions": 12,
+          "draft": false,
+          "files": 5,
+          "head_sha": "9f2c1ab000000000000000000000000000000000",
+          "opinions": [
+            {
+              "approved": true,
+              "at": "2026-12-18T17:02:00Z",
+              "who": {
+                "bot": false,
+                "login": "mira",
+                "name": "Mira"
+              }
+            }
+          ],
+          "ready": false,
+          "waits_for": []
+        },
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Retry warehouse-api with backoff",
+        "updated_at": "2026-12-18T17:10:00Z",
+        "url": "https://github.com/acme/shop/pull/482",
+        "waits": {
+          "at": null,
+          "comment_id": null,
+          "hunk": null,
+          "line": null,
+          "path": null,
+          "question": false,
+          "reason": "checks",
+          "side": null,
+          "text": null,
+          "who": null
+        }
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "leo",
+          "name": "Leo"
+        },
+        "closers": [],
+        "comments": 0,
+        "created_at": "2026-12-18T12:26:00Z",
+        "excerpt": "Every product page asked for the count again. Now one sync a minute writes it in `state`, and the pages read it there. The home page goes from 31 questions to one.",
+        "kind": "pr",
+        "labels": [
+          {
+            "color": "006b75",
+            "name": "inventory"
+          },
+          {
+            "color": "8b5cf6",
+            "name": "release 2.4"
+          }
+        ],
+        "milestone": {
+          "number": 4,
+          "title": "Release 2.4"
+        },
+        "number": 481,
+        "pr": {
+          "additions": 88,
+          "auto_merge": false,
+          "checks": {
+            "broken": [],
+            "cancelled": 0,
+            "failed": 0,
+            "passed": 5,
+            "running": 0,
+            "total": 5
+          },
+          "closes": [],
+          "conflicts": false,
+          "decision": "REVIEW_REQUIRED",
+          "deletions": 41,
+          "draft": false,
+          "files": 6,
+          "head_sha": "03a1f0f000000000000000000000000000000000",
+          "opinions": [],
+          "ready": false,
+          "waits_for": [
+            {
+              "bot": false,
+              "login": "mira",
+              "name": "Mira"
+            }
+          ]
+        },
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Count the stock once a minute, not on every page",
+        "updated_at": "2026-12-18T12:26:00Z",
+        "url": "https://github.com/acme/shop/pull/481",
+        "waits": null
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        },
+        "closers": [],
+        "comments": 0,
+        "created_at": "2026-12-17T20:40:00Z",
+        "excerpt": "The address form was one file of 600 lines that the checkout, the account page and the gift page each used a third of. It is now three pieces.",
+        "kind": "pr",
+        "labels": [
+          {
+            "color": "1d76db",
+            "name": "checkout"
+          }
+        ],
+        "milestone": null,
+        "number": 477,
+        "pr": {
+          "additions": 311,
+          "auto_merge": false,
+          "checks": {
+            "broken": [],
+            "cancelled": 0,
+            "failed": 0,
+            "passed": 5,
+            "running": 0,
+            "total": 5
+          },
+          "closes": [],
+          "conflicts": false,
+          "decision": "REVIEW_REQUIRED",
+          "deletions": 280,
+          "draft": false,
+          "files": 12,
+          "head_sha": "039a353000000000000000000000000000000000",
+          "opinions": [],
+          "ready": false,
+          "waits_for": [
+            {
+              "bot": false,
+              "login": "ana",
+              "name": "Ana"
+            }
+          ]
+        },
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Split the address form",
+        "updated_at": "2026-12-17T20:40:00Z",
+        "url": "https://github.com/acme/shop/pull/477",
+        "waits": {
+          "at": "2026-12-17T20:41:00Z",
+          "comment_id": null,
+          "hunk": null,
+          "line": null,
+          "path": null,
+          "question": false,
+          "reason": "review",
+          "side": null,
+          "text": null,
+          "who": {
+            "bot": false,
+            "login": "mira",
+            "name": "Mira"
+          }
+        }
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": true,
+          "login": "acme-agent",
+          "name": null
+        },
+        "closers": [],
+        "comments": 0,
+        "created_at": "2026-12-16T17:26:00Z",
+        "excerpt": "Pictures weigh a third of what they did. The old ones stay until the new ones are checked, one folder at a time.",
+        "kind": "pr",
+        "labels": [
+          {
+            "color": "e11d48",
+            "name": "performance"
+          }
+        ],
+        "milestone": null,
+        "number": 474,
+        "pr": {
+          "additions": 140,
+          "auto_merge": false,
+          "checks": {
+            "broken": [],
+            "cancelled": 0,
+            "failed": 0,
+            "passed": 5,
+            "running": 0,
+            "total": 5
+          },
+          "closes": [],
+          "conflicts": false,
+          "decision": "REVIEW_REQUIRED",
+          "deletions": 12,
+          "draft": true,
+          "files": 9,
+          "head_sha": "0394686000000000000000000000000000000000",
+          "opinions": [],
+          "ready": false,
+          "waits_for": []
+        },
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Thumbnails in WebP",
+        "updated_at": "2026-12-16T17:26:00Z",
+        "url": "https://github.com/acme/shop/pull/474",
+        "waits": null
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "mira",
+          "name": "Mira"
+        },
+        "closers": [],
+        "comments": 0,
+        "created_at": "2026-12-14T17:26:00Z",
+        "excerpt": "Two filters over the results. They are kept in the address, so a link opens with them on.",
+        "kind": "pr",
+        "labels": [
+          {
+            "color": "d4a72c",
+            "name": "search"
+          }
+        ],
+        "milestone": null,
+        "number": 463,
+        "pr": {
+          "additions": 210,
+          "auto_merge": false,
+          "checks": {
+            "broken": [],
+            "cancelled": 0,
+            "failed": 0,
+            "passed": 5,
+            "running": 0,
+            "total": 5
+          },
+          "closes": [],
+          "conflicts": false,
+          "decision": "APPROVED",
+          "deletions": 34,
+          "draft": false,
+          "files": 8,
+          "head_sha": "5be0c21000000000000000000000000000000000",
+          "opinions": [
+            {
+              "approved": true,
+              "at": "2026-12-16T17:26:00Z",
+              "who": {
+                "bot": false,
+                "login": "leo",
+                "name": "Leo"
+              }
+            }
+          ],
+          "ready": true,
+          "waits_for": []
+        },
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Search by size and colour",
+        "updated_at": "2026-12-16T17:26:00Z",
+        "url": "https://github.com/acme/shop/pull/463",
+        "waits": null
+      },
+      {
+        "assignees": [],
+        "author": {
+          "bot": false,
+          "login": "leo",
+          "name": "Leo"
+        },
+        "closers": [],
+        "comments": 0,
+        "created_at": "2026-12-15T17:26:00Z",
+        "excerpt": "Needs `backup` to run once before and once after. I will take it out of 2.4 if #482 is late.",
+        "kind": "pr",
+        "labels": [
+          {
+            "color": "8b5cf6",
+            "name": "release 2.4"
+          }
+        ],
+        "milestone": {
+          "number": 4,
+          "title": "Release 2.4"
+        },
+        "number": 470,
+        "pr": {
+          "additions": 61,
+          "auto_merge": false,
+          "checks": {
+            "broken": [],
+            "cancelled": 0,
+            "failed": 0,
+            "passed": 5,
+            "running": 0,
+            "total": 5
+          },
+          "closes": [],
+          "conflicts": true,
+          "decision": "REVIEW_REQUIRED",
+          "deletions": 58,
+          "draft": false,
+          "files": 7,
+          "head_sha": "038caca000000000000000000000000000000000",
+          "opinions": [],
+          "ready": false,
+          "waits_for": []
+        },
+        "repo": "acme/shop",
+        "state": "OPEN",
+        "state_reason": null,
+        "title": "Move to Postgres 17",
+        "updated_at": "2026-12-15T17:26:00Z",
+        "url": "https://github.com/acme/shop/pull/470",
+        "waits": null
+      }
+    ],
+    "prs_total": 6,
+    "read_at": "2026-12-18T17:26:00Z",
+    "refresh_ms": 120000,
+    "repo": "acme/shop",
+    "url": "https://github.com/acme/shop",
+    "viewer": {
+      "bot": false,
+      "login": "ana",
+      "name": "Ana"
+    }
+  },
+  "github::repo::recent {}": {
+    "repos": [
+      {
+        "description": "The shop of Acme: catalogue, cart and checkout",
+        "open_issues": 12,
+        "open_prs": 6,
+        "private": true,
+        "pushed_at": "2026-12-18T16:44:00Z",
+        "repo": "acme/shop"
+      },
+      {
+        "description": "Every e-mail Acme sends",
+        "open_issues": 4,
+        "open_prs": 2,
+        "private": true,
+        "pushed_at": "2026-12-18T16:36:00Z",
+        "repo": "acme/mailer"
+      },
+      {
+        "description": "Invoices, refunds and cards",
+        "open_issues": 5,
+        "open_prs": 3,
+        "private": true,
+        "pushed_at": "2026-12-18T12:12:00Z",
+        "repo": "acme/billing"
+      },
+      {
+        "description": "How we work",
+        "open_issues": 3,
+        "open_prs": 1,
+        "private": false,
+        "pushed_at": "2026-12-17T17:26:00Z",
+        "repo": "acme/docs"
+      }
+    ]
+  },
+  "github::run::failed-log {\"repo\":\"acme/shop\",\"run_id\":482001}": {
+    "steps": [
+      {
+        "errors": [
+          "The banner was still there after 30 s: the warehouse answered 504 five times.",
+          "Process completed with exit code 1."
+        ],
+        "job": "e2e phone",
+        "left_out": 0,
+        "lines": [
+          "checkout.phone.spec.ts",
+          "  40  await page.press('Continue to payment')",
+          "> 41  await page.see('Everything is in stock')",
+          "Not seen after 30 s. The page said:",
+          "Try 5 of 5.",
+          "warehouse-api: 504 504 504 504 504",
+          "The banner was still there after 30 s: the warehouse answered 504 five times.",
+          "Process completed with exit code 1."
+        ],
+        "step": "Run the tests"
+      }
+    ]
+  }
+}

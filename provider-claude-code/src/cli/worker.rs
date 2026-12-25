@@ -54,6 +54,8 @@ pub struct World {
     pub sessions: HashMap<String, Sess>,
     /// Claude Code agent id -> the sub-agent's Chat session id.
     pub by_agent: HashMap<String, String>,
+    /// The deleted conversations a daemon may still list a session of.
+    pub deleted: Vec<crate::cli::sess::Deleted>,
 }
 
 pub struct Worker {
@@ -71,11 +73,17 @@ pub struct Worker {
     /// Why the boot could not finish (its settings file): turns that would
     /// start Claude Code are refused with it.
     boot_error: std::sync::OnceLock<String>,
+    /// What Claude Code starts with (`hooks::settings`), for each
+    /// conversation's own file. Made at the boot.
+    pub(crate) settings: std::sync::OnceLock<Value>,
     /// A save is due, and one writer (a delayed or retrying save) owns it.
     save_pending: AtomicBool,
     /// Held from the snapshot through the rename: one writer of
     /// `sessions.json` (and its temporary file) at a time.
     saving: Mutex<()>,
+    /// Held while an answer keeps what lets later messages through, or the
+    /// person turns it on or off: the later of the two stands.
+    pub(crate) grants: tokio::sync::Mutex<()>,
     /// The last self-check of Claude Code: (its resolved binary, what is missing).
     check: Mutex<Option<(String, Option<String>)>>,
     checking: AtomicBool,
@@ -171,6 +179,7 @@ impl Worker {
             tracing::warn!("sessions.json unreadable; starting without the saved conversations");
             return changed;
         };
+        self.world().deleted = saved.deleted;
         let mut restored = 0;
         for saved in saved.sessions {
             let mut s = Sess::new(&saved.session_id, &saved.cwd);
@@ -183,6 +192,7 @@ impl Worker {
             s.account = saved.account;
             s.config_dir = saved.config_dir;
             s.deleted_children = saved.deleted_children;
+            s.left = saved.left;
             s.delegated = saved.delegated;
             s.steers = saved
                 .steers
@@ -194,6 +204,12 @@ impl Worker {
             s.in_use = saved.in_use;
             s.switch_to = saved.switch_to;
             s.behind = saved.behind;
+            s.held = saved.held;
+            s.let_through = saved.let_through;
+            s.prompt = saved.prompt;
+            s.stop_owed = saved.stop_owed;
+            s.due = saved.due;
+            s.away = saved.away;
             for (call, function) in saved.calls {
                 s.calls.insert(call, function);
             }
@@ -205,11 +221,15 @@ impl Worker {
             // Whatever Claude Code wrote while the worker was away is not
             // replayed; the messages sent into a turn that it ran meanwhile
             // are not on their way any more.
-            self.steers_taken_while_away(&id);
-            for item in self.bg_catch_up(&id) {
-                changed.push((id.clone(), item));
+            // Up to one point for all: what comes after it is read live.
+            if let Some(end) = self.transcript_end(&id) {
+                self.steers_taken_while_away(&id, end);
+                self.peers_while_away(&id, end);
+                for item in self.bg_catch_up(&id, end) {
+                    changed.push((id.clone(), item));
+                }
+                self.skip_to(&id, end);
             }
-            self.skip_to_end(&id).await;
             for child in saved.children {
                 let Some(cid) = self.new_child(&id, &child.agent_id, &child.session_id) else {
                     continue;
@@ -221,7 +241,7 @@ impl Worker {
                     c.seeded = true;
                     c.last_ts = child.last_ts.clone();
                 });
-                self.skip_to_end(&cid).await;
+                self.skip_to_end(&cid);
                 // Its newest line is newer than the one saved: resumed while
                 // the worker was away (`revive_if_resumed`).
                 self.with(&cid, |c| {
@@ -370,7 +390,8 @@ impl Worker {
                 cwd: s.cwd.clone(),
                 bg: s.bg.clone(),
                 claude_session_id: s.claude_session_id.clone(),
-                offset: s.offset,
+                // A line half read is read whole after a restart.
+                offset: s.offset.saturating_sub(s.partial.len() as u64),
                 started: s.started,
                 calls: s
                     .calls
@@ -384,15 +405,25 @@ impl Worker {
                 config_dir: s.config_dir.clone(),
                 children,
                 deleted_children: s.deleted_children.clone(),
+                left: s.left.clone(),
                 delegated: s.delegated,
                 steers: s.steers.clone(),
                 background: s.background.stored(),
                 in_use: s.in_use.clone(),
                 switch_to: s.switch_to.clone(),
                 behind: crate::cli::behind::saved(s),
+                held: s.held.clone(),
+                let_through: s.let_through.clone(),
+                prompt: s.prompt.clone(),
+                stop_owed: s.stop_owed.clone(),
+                due: s.due.clone(),
+                away: s.away.clone(),
             });
         }
-        SavedState { sessions }
+        SavedState {
+            sessions,
+            deleted: w.deleted.clone(),
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -647,8 +678,10 @@ impl Worker {
             stream_on: AtomicBool::new(false),
             resumed,
             boot_error: std::sync::OnceLock::new(),
+            settings: std::sync::OnceLock::new(),
             save_pending: AtomicBool::new(false),
             saving: Mutex::new(()),
+            grants: Default::default(),
             check: Mutex::new(None),
             checking: AtomicBool::new(false),
             bg_base: now_ms(),
@@ -659,7 +692,7 @@ impl Worker {
         })
     }
 
-    async fn boot(self: &Arc<Self>) -> Result<()> {
+    pub(crate) async fn boot(self: &Arc<Self>) -> Result<()> {
         let config = self.config.clone();
         let changed = self.load_state().await;
         // The background items that ended while the worker was away are
@@ -733,21 +766,20 @@ impl Worker {
         let settings = std::env::current_exe()
             .map_err(anyhow::Error::from)
             .and_then(|exe| {
-                hooks::write_settings(
-                    &config.settings_file(),
+                let mut settings = hooks::settings(
                     &exe,
                     socket.as_deref(),
                     proxy_env.as_ref(),
                     config.engine_url.as_deref(),
-                )
-            })
-            // An agent's sub-agents start on their own copy (`delegated.rs`).
-            .and_then(|()| {
-                crate::cli::delegated::write_settings(
-                    &config.settings_file(),
-                    &config.delegated_settings_file(),
-                )
+                );
+                let _ = self.settings.set(settings.clone());
+                hooks::write_settings(&config.settings_file(), &settings)?;
+                // An agent's sub-agents never skip permission questions
+                // (`delegated.rs`).
+                crate::cli::delegated::restrict(&mut settings);
+                hooks::write_settings(&config.delegated_settings_file(), &settings)
             });
+        self.refresh_conversation_settings();
         // Without its settings file a new session would start on stale ones
         // (another proxy or hook socket, or none): turns that start Claude
         // Code are refused, while the sessions already running are still
@@ -766,6 +798,8 @@ impl Worker {
         self.spawn_loops();
         let me = self.clone();
         tokio::spawn(async move { me.in_use_after_boot().await });
+        let me = self.clone();
+        tokio::spawn(async move { me.sweep_conversation_settings().await });
         settings?;
         tracing::info!(claude = %config.claude_bin.display(), "the Claude Code harness is ready");
         Ok(())
@@ -1084,6 +1118,34 @@ fn register_permissions(worker: &Arc<Worker>) {
                 }
             }),
             surface::PERMISSIONS_RETRY_RELAY_ID,
+        )
+        .metadata(internal()),
+    );
+    let w = worker.clone();
+    iii.register_function(
+        surface::INBOX_GET_ID,
+        typed(
+            RegisterFunction::new_async(move |_: Value| {
+                let w = w.clone();
+                async move { w.inbox_get().await }
+            }),
+            surface::INBOX_GET_ID,
+        )
+        .metadata(internal()),
+    );
+    let w = worker.clone();
+    iii.register_function(
+        surface::INBOX_SET_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::InboxSetRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not a set request: {e}")))?;
+                    w.inbox_set(request.always).await
+                }
+            }),
+            surface::INBOX_SET_ID,
         )
         .metadata(internal()),
     );
@@ -1754,6 +1816,8 @@ mod tests {
                 skip_permissions: None,
                 skip_seen: None,
                 mode_reset: false,
+                waits_ms: None,
+                own_settings: true,
             });
         });
         w.save_state();

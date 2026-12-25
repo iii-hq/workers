@@ -30,7 +30,7 @@
 //! ([`QueueStore::save_routes`]), in a file of its own: an older binary, which
 //! does not know the file, still opens the directory.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
@@ -48,6 +48,9 @@ use uuid::Uuid;
 
 use crate::fx::Jobs;
 
+use crate::adapters::builtin::has_envelope;
+use crate::tries::Try;
+
 const STORE_FILE_NAME: &str = "queue_store.json";
 const JOURNAL_FILE_NAME: &str = "queue_store.journal";
 const ROUTES_FILE_NAME: &str = "queue_routes.json";
@@ -59,6 +62,18 @@ pub type TopicRoutes = BTreeMap<String, BTreeSet<String>>;
 /// reads the directory: the last compaction of a dropped store outlives the drop.
 static DIRECTORY_CHANGES: Mutex<()> = Mutex::const_new(());
 
+/// Who wrote what a job holds. A message that is published can hold anything,
+/// what this worker writes for a call among it, so it is not told by its looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WrittenBy {
+    /// This worker, for a call through a named queue: the payload says which
+    /// function runs.
+    Worker,
+    /// Whoever published it: the payload is data, whatever it looks like.
+    Publisher,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Job {
     pub id: String,
@@ -67,6 +82,46 @@ pub struct Job {
     pub enqueued_at_ms: u64,
     #[serde(default)]
     pub(crate) ready_at_ms: u64,
+    /// The deliveries that failed since it was sent or put back, oldest
+    /// first. Empty on a message that failed before they were kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tries: Vec<Try>,
+    /// `None` only in a file of a version that didn't keep it, until
+    /// `FileStore::open` has read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) written_by: Option<WrittenBy>,
+}
+
+impl Job {
+    /// Whether its payload is this worker's own envelope of a call.
+    pub(crate) fn is_call(&self) -> bool {
+        self.written_by == Some(WrittenBy::Worker)
+    }
+}
+
+/// Which of the jobs that wait a reading brings.
+#[derive(Debug, Clone, Copy)]
+pub enum Look<'a> {
+    /// So many, the first to go first.
+    First(usize),
+    /// The ones with these ids, wherever they are in the line.
+    Ids(&'a [String]),
+}
+
+/// What waits in a queue, and how many of its jobs run now.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Waiting {
+    /// The ids of the jobs handed out and not settled yet, without the ones
+    /// that wait all the same (see [`QueueStore::runs`]).
+    pub running: Vec<String>,
+    /// When the oldest of `running` began, epoch ms.
+    pub running_since: Option<u64>,
+    pub waiting: u64,
+    /// How many of `waiting` failed before and wait for their next try.
+    pub retrying: u64,
+    /// The ones to be tried again first, the soonest first, then the others
+    /// in line.
+    pub jobs: Vec<Job>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,11 +130,60 @@ pub struct TopicStats {
     pub dlq_depth: u64,
     pub delivered: u64,
     pub failed: u64,
+    /// When `dlq_depth` was counted.
+    #[serde(default)]
+    pub dlq_counted: Counted,
 }
+
+impl TopicStats {
+    /// How many dead letters there are, or were at the last count; `None` when
+    /// they can't be counted now and never were.
+    pub fn known_dlq_depth(&self) -> Option<u64> {
+        (self.dlq_counted != Counted::Never).then_some(self.dlq_depth)
+    }
+
+    /// When they were counted, epoch ms; `None` when it was just now.
+    pub fn dlq_counted_at(&self) -> Option<u64> {
+        match self.dlq_counted {
+            Counted::At(at) => Some(at),
+            Counted::Now | Counted::Never => None,
+        }
+    }
+}
+
+/// When something was counted, where that can't always be done at once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Counted {
+    #[default]
+    Now,
+    /// Epoch ms: it can't be counted now, and this is the last count.
+    At(u64),
+    /// It can't be counted now, and never was.
+    Never,
+}
+
+impl Counted {
+    /// Of a sum of two counts: as old as the older one.
+    pub fn or_older(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Never, _) | (_, Self::Never) => Self::Never,
+            (Self::At(one), Self::At(other)) => Self::At(one.min(other)),
+            (Self::At(at), Self::Now) | (Self::Now, Self::At(at)) => Self::At(at),
+            (Self::Now, Self::Now) => Self::Now,
+        }
+    }
+}
+
+/// Makes the new payload of a dead letter. An error refuses, and nothing
+/// changes.
+pub type FixPayload<'a> = dyn Fn(&Job) -> anyhow::Result<Value> + Send + Sync + 'a;
 
 #[async_trait]
 pub trait QueueStore: Send + Sync + 'static {
+    /// Store what somebody published.
     async fn enqueue(&self, topic: &str, payload: Value) -> anyhow::Result<String>;
+    /// Store a call through a named queue: `envelope` is this worker's own.
+    async fn enqueue_call(&self, queue: &str, envelope: Value) -> anyhow::Result<String>;
     /// Hand out the next ready job, moving it in flight. An error means the
     /// move could not be made durable: no job is handed out and the store is
     /// unchanged.
@@ -125,6 +229,69 @@ pub trait QueueStore: Send + Sync + 'static {
     async fn redrive_dlq(&self, topic: &str) -> anyhow::Result<u64>;
     async fn redrive_dlq_message(&self, topic: &str, job_id: &str) -> anyhow::Result<bool>;
     async fn discard_dlq_message(&self, topic: &str, job_id: &str) -> anyhow::Result<bool>;
+    /// Put the dead letters with these ids back in line, in this order.
+    /// Answers the ones that were there; the others change nothing.
+    async fn redrive_dlq_messages(
+        &self,
+        topic: &str,
+        job_ids: &[String],
+    ) -> anyhow::Result<Vec<String>> {
+        let mut found = Vec::new();
+        for job_id in job_ids {
+            if self.redrive_dlq_message(topic, job_id).await? {
+                found.push(job_id.clone());
+            }
+        }
+        Ok(found)
+    }
+    /// As [`Self::redrive_dlq_messages`], for good.
+    async fn discard_dlq_messages(
+        &self,
+        topic: &str,
+        job_ids: &[String],
+    ) -> anyhow::Result<Vec<String>> {
+        let mut found = Vec::new();
+        for job_id in job_ids {
+            if self.discard_dlq_message(topic, job_id).await? {
+                found.push(job_id.clone());
+            }
+        }
+        Ok(found)
+    }
+    /// The dead letters with these ids that are there, wherever they are in
+    /// the list.
+    async fn find_dlq_messages(&self, topic: &str, job_ids: &[String]) -> Vec<Job> {
+        let all = self.dlq_messages(topic, u64::MAX).await;
+        all.into_iter()
+            .filter(|job| job_ids.contains(&job.id))
+            .collect()
+    }
+    /// The queues that hold something: messages in line, or dead letters.
+    async fn holding(&self) -> Vec<String> {
+        let dead = self.dlq_topics().await;
+        dead.into_iter().map(|(topic, _)| topic).collect()
+    }
+    /// Put a dead letter back in line with the payload `fixed` makes of its
+    /// own, as one change: there is no moment with both contents, nor with
+    /// neither. `false` when it is not there any more, an error when `fixed`
+    /// refuses: it stays as it was.
+    async fn replace_dlq_message(
+        &self,
+        _topic: &str,
+        _job_id: &str,
+        _fixed: &FixPayload<'_>,
+    ) -> anyhow::Result<bool> {
+        anyhow::bail!("this queue store cannot replace a dead letter")
+    }
+    /// What waits in `topic`, with the jobs `look` asks for. `None` when the
+    /// store cannot tell.
+    async fn waiting(&self, _topic: &str, _look: Look<'_>) -> Option<Waiting> {
+        None
+    }
+    /// Whether a job handed out runs, as one does until this says otherwise,
+    /// or counts as waiting: its function is not called yet. Counts only: the
+    /// job stays handed out.
+    fn runs(&self, _topic: &str, _job_id: &str, _runs: bool) {}
     /// What [`Self::save_routes`] last saved. Empty in a store that ends with
     /// the process, as its jobs do.
     async fn saved_routes(&self) -> anyhow::Result<TopicRoutes> {
@@ -188,6 +355,22 @@ enum Mutation {
         topic: String,
         job_id: String,
     },
+    /// Only ids that are there.
+    RedriveDlqMessages {
+        topic: String,
+        job_ids: Vec<String>,
+        ready_at_ms: u64,
+    },
+    DiscardDlqMessages {
+        topic: String,
+        job_ids: Vec<String>,
+    },
+    ReplaceDlqMessage {
+        topic: String,
+        job_id: String,
+        payload: Value,
+        ready_at_ms: u64,
+    },
 }
 
 /// One journal line.
@@ -205,6 +388,10 @@ struct SharedStore {
     /// on demand by a waiting consumer; an entry no consumer holds any more is
     /// dropped the next time its queue is signalled.
     signals: StdMutex<HashMap<String, Arc<Notify>>>,
+    /// Since when each job in flight runs, epoch ms, by its queue and its id;
+    /// `None` for one that waits all the same. In memory only: a restart puts
+    /// them all back in line.
+    handed_out: StdMutex<HashMap<String, HashMap<String, Option<u64>>>>,
 }
 
 impl SharedStore {
@@ -213,7 +400,50 @@ impl SharedStore {
             inner: Mutex::new(data),
             file_dir,
             signals: StdMutex::new(HashMap::new()),
+            handed_out: StdMutex::default(),
         }
+    }
+
+    fn handed_out(&self, topic: &str, job_id: &str, at: u64) {
+        self.handed_out
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(topic.to_string())
+            .or_default()
+            .insert(job_id.to_string(), Some(at));
+    }
+
+    fn runs(&self, topic: &str, job_id: &str, runs: bool) {
+        let mut all = self
+            .handed_out
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(since) = all.get_mut(topic).and_then(|jobs| jobs.get_mut(job_id)) {
+            *since = runs.then(|| since.unwrap_or_else(now_ms));
+        }
+    }
+
+    /// The job is settled, or back in line.
+    fn taken_back(&self, topic: &str, job_id: &str) {
+        let mut all = self
+            .handed_out
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(jobs) = all.get_mut(topic) {
+            jobs.remove(job_id);
+            if jobs.is_empty() {
+                all.remove(topic);
+            }
+        }
+    }
+
+    /// The jobs of a queue in flight, with since when each one runs.
+    fn in_flight(&self, topic: &str) -> HashMap<String, Option<u64>> {
+        let all = self
+            .handed_out
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        all.get(topic).cloned().unwrap_or_default()
     }
 
     fn ready_signal(&self, topic: &str) -> Arc<Notify> {
@@ -288,7 +518,11 @@ impl FileStore {
 #[async_trait]
 impl QueueStore for InMemoryStore {
     async fn enqueue(&self, topic: &str, payload: Value) -> anyhow::Result<String> {
-        enqueue(&self.shared, topic, payload).await
+        enqueue(&self.shared, topic, payload, WrittenBy::Publisher).await
+    }
+
+    async fn enqueue_call(&self, queue: &str, envelope: Value) -> anyhow::Result<String> {
+        enqueue(&self.shared, queue, envelope, WrittenBy::Worker).await
     }
 
     async fn dequeue(&self, topic: &str) -> anyhow::Result<Option<Job>> {
@@ -347,13 +581,58 @@ impl QueueStore for InMemoryStore {
 
     async fn discard_dlq_message(&self, topic: &str, job_id: &str) -> anyhow::Result<bool> {
         discard_dlq_message(&self.shared, topic, job_id).await
+    }
+
+    async fn redrive_dlq_messages(
+        &self,
+        topic: &str,
+        job_ids: &[String],
+    ) -> anyhow::Result<Vec<String>> {
+        redrive_dlq_messages(&self.shared, topic, job_ids).await
+    }
+
+    async fn discard_dlq_messages(
+        &self,
+        topic: &str,
+        job_ids: &[String],
+    ) -> anyhow::Result<Vec<String>> {
+        discard_dlq_messages(&self.shared, topic, job_ids).await
+    }
+
+    async fn find_dlq_messages(&self, topic: &str, job_ids: &[String]) -> Vec<Job> {
+        find_dlq_messages(&self.shared, topic, job_ids).await
+    }
+
+    async fn holding(&self) -> Vec<String> {
+        holding(&self.shared).await
+    }
+
+    async fn replace_dlq_message(
+        &self,
+        topic: &str,
+        job_id: &str,
+        fixed: &FixPayload<'_>,
+    ) -> anyhow::Result<bool> {
+        replace_dlq_message(&self.shared, topic, job_id, fixed).await
+    }
+
+    async fn waiting(&self, topic: &str, look: Look<'_>) -> Option<Waiting> {
+        Some(waiting(&self.shared, topic, look).await)
+    }
+
+    fn runs(&self, topic: &str, job_id: &str, runs: bool) {
+        self.shared.runs(topic, job_id, runs);
     }
 }
 
 #[async_trait]
 impl QueueStore for FileStore {
     async fn enqueue(&self, topic: &str, payload: Value) -> anyhow::Result<String> {
-        enqueue(&self.shared, topic, payload).await
+        enqueue(&self.shared, topic, payload, WrittenBy::Publisher).await
+    }
+
+    async fn enqueue_call(&self, queue: &str, envelope: Value) -> anyhow::Result<String> {
+        enqueue(&self.shared, queue, envelope, WrittenBy::Worker).await
     }
 
     async fn dequeue(&self, topic: &str) -> anyhow::Result<Option<Job>> {
@@ -412,6 +691,47 @@ impl QueueStore for FileStore {
 
     async fn discard_dlq_message(&self, topic: &str, job_id: &str) -> anyhow::Result<bool> {
         discard_dlq_message(&self.shared, topic, job_id).await
+    }
+
+    async fn redrive_dlq_messages(
+        &self,
+        topic: &str,
+        job_ids: &[String],
+    ) -> anyhow::Result<Vec<String>> {
+        redrive_dlq_messages(&self.shared, topic, job_ids).await
+    }
+
+    async fn discard_dlq_messages(
+        &self,
+        topic: &str,
+        job_ids: &[String],
+    ) -> anyhow::Result<Vec<String>> {
+        discard_dlq_messages(&self.shared, topic, job_ids).await
+    }
+
+    async fn find_dlq_messages(&self, topic: &str, job_ids: &[String]) -> Vec<Job> {
+        find_dlq_messages(&self.shared, topic, job_ids).await
+    }
+
+    async fn holding(&self) -> Vec<String> {
+        holding(&self.shared).await
+    }
+
+    async fn replace_dlq_message(
+        &self,
+        topic: &str,
+        job_id: &str,
+        fixed: &FixPayload<'_>,
+    ) -> anyhow::Result<bool> {
+        replace_dlq_message(&self.shared, topic, job_id, fixed).await
+    }
+
+    async fn waiting(&self, topic: &str, look: Look<'_>) -> Option<Waiting> {
+        Some(waiting(&self.shared, topic, look).await)
+    }
+
+    fn runs(&self, topic: &str, job_id: &str, runs: bool) {
+        self.shared.runs(topic, job_id, runs);
     }
 
     async fn saved_routes(&self) -> anyhow::Result<TopicRoutes> {
@@ -434,7 +754,12 @@ impl QueueStore for FileStore {
     }
 }
 
-async fn enqueue(shared: &SharedStore, topic: &str, payload: Value) -> anyhow::Result<String> {
+async fn enqueue(
+    shared: &SharedStore,
+    topic: &str,
+    payload: Value,
+    written_by: WrittenBy,
+) -> anyhow::Result<String> {
     let now = now_ms();
     let job = Job {
         id: Uuid::new_v4().to_string(),
@@ -442,6 +767,8 @@ async fn enqueue(shared: &SharedStore, topic: &str, payload: Value) -> anyhow::R
         attempts: 0,
         enqueued_at_ms: now,
         ready_at_ms: now,
+        tries: Vec::new(),
+        written_by: Some(written_by),
     };
     let id = job.id.clone();
     let mutation = Mutation::Enqueue {
@@ -476,6 +803,7 @@ async fn dequeue(shared: &SharedStore, topic: &str) -> anyhow::Result<Option<Job
     // A job whose move to in-flight was not journaled is not handed out: it
     // stays waiting, exactly as a restart would find it.
     commit(shared, &mut data, &mutation)?;
+    shared.handed_out(topic, &job.id, now);
     Ok(Some(job))
 }
 
@@ -484,7 +812,21 @@ async fn ack(shared: &SharedStore, topic: &str, job_id: &str) -> anyhow::Result<
         topic: topic.to_string(),
         job_id: job_id.to_string(),
     };
-    commit(shared, &mut *shared.inner.lock().await, &mutation)
+    settle(shared, topic, job_id, &mutation).await
+}
+
+/// Commits what takes a job out of flight.
+async fn settle(
+    shared: &SharedStore,
+    topic: &str,
+    job_id: &str,
+    mutation: &Mutation,
+) -> anyhow::Result<()> {
+    // Under the lock to the end: handed out again, it begins again.
+    let mut data = shared.inner.lock().await;
+    commit(shared, &mut data, mutation)?;
+    shared.taken_back(topic, job_id);
+    Ok(())
 }
 
 async fn nack(
@@ -500,12 +842,13 @@ async fn nack(
         let delay = exponential_backoff_ms(backoff_ms, job.attempts);
         job.ready_at_ms = now_ms().saturating_add(delay);
     }
+    let id = job.id.clone();
     let mutation = Mutation::Nack {
         topic: topic.to_string(),
         job,
         retrying,
     };
-    commit(shared, &mut *shared.inner.lock().await, &mutation)?;
+    settle(shared, topic, &id, &mutation).await?;
     if retrying {
         // The retry is delayed, but waiters must still learn the queue's new
         // earliest due time so they can arm a timer for it.
@@ -516,11 +859,12 @@ async fn nack(
 
 async fn requeue(shared: &SharedStore, topic: &str, mut job: Job) -> anyhow::Result<()> {
     job.ready_at_ms = now_ms();
+    let id = job.id.clone();
     let mutation = Mutation::Requeue {
         topic: topic.to_string(),
         job,
     };
-    commit(shared, &mut *shared.inner.lock().await, &mutation)?;
+    settle(shared, topic, &id, &mutation).await?;
     shared.notify_ready(topic);
     Ok(())
 }
@@ -565,7 +909,9 @@ async fn list_topics(shared: &SharedStore) -> Vec<String> {
 async fn topic_stats(shared: &SharedStore, topic: &str) -> TopicStats {
     let data = shared.inner.lock().await;
     let mut stats = data.stats.get(topic).cloned().unwrap_or_default();
-    stats.depth = data.queues.get(topic).map_or(0, |q| q.len() as u64);
+    let held = shared.in_flight(topic);
+    let held = held.values().filter(|since| since.is_none()).count();
+    stats.depth = (data.queues.get(topic).map_or(0, VecDeque::len) + held) as u64;
     stats.dlq_depth = data.dlqs.get(topic).map_or(0, |q| q.len() as u64);
     stats
 }
@@ -650,6 +996,156 @@ async fn discard_dlq_message(
     Ok(true)
 }
 
+/// The ids of `asked` that are dead letters of `topic`, once each, in the
+/// order they were asked.
+fn dlq_present(data: &StoreData, topic: &str, asked: &[String]) -> Vec<String> {
+    let mut there: HashSet<&str> = data
+        .dlqs
+        .get(topic)
+        .into_iter()
+        .flatten()
+        .map(|job| job.id.as_str())
+        .collect();
+    asked
+        .iter()
+        .filter(|id| there.remove(id.as_str()))
+        .cloned()
+        .collect()
+}
+
+async fn redrive_dlq_messages(
+    shared: &SharedStore,
+    topic: &str,
+    job_ids: &[String],
+) -> anyhow::Result<Vec<String>> {
+    let found = {
+        let mut data = shared.inner.lock().await;
+        let found = dlq_present(&data, topic, job_ids);
+        if found.is_empty() {
+            return Ok(found);
+        }
+        let mutation = Mutation::RedriveDlqMessages {
+            topic: topic.to_string(),
+            job_ids: found.clone(),
+            ready_at_ms: now_ms(),
+        };
+        commit(shared, &mut data, &mutation)?;
+        found
+    };
+    shared.notify_ready(topic);
+    Ok(found)
+}
+
+async fn discard_dlq_messages(
+    shared: &SharedStore,
+    topic: &str,
+    job_ids: &[String],
+) -> anyhow::Result<Vec<String>> {
+    let mut data = shared.inner.lock().await;
+    let found = dlq_present(&data, topic, job_ids);
+    if !found.is_empty() {
+        let mutation = Mutation::DiscardDlqMessages {
+            topic: topic.to_string(),
+            job_ids: found.clone(),
+        };
+        commit(shared, &mut data, &mutation)?;
+    }
+    Ok(found)
+}
+
+async fn find_dlq_messages(shared: &SharedStore, topic: &str, job_ids: &[String]) -> Vec<Job> {
+    let asked: HashSet<&str> = job_ids.iter().map(String::as_str).collect();
+    let data = shared.inner.lock().await;
+    data.dlqs
+        .get(topic)
+        .into_iter()
+        .flatten()
+        .filter(|job| asked.contains(job.id.as_str()))
+        .cloned()
+        .collect()
+}
+
+async fn holding(shared: &SharedStore) -> Vec<String> {
+    let data = shared.inner.lock().await;
+    let waiting = data.queues.iter().filter(|(_, jobs)| !jobs.is_empty());
+    let dead = data.dlqs.iter().filter(|(_, jobs)| !jobs.is_empty());
+    let mut names = waiting
+        .map(|(name, _)| name)
+        .chain(dead.map(|(name, _)| name))
+        .cloned()
+        .collect::<Vec<_>>();
+    names.sort();
+    names.dedup();
+    names
+}
+
+async fn replace_dlq_message(
+    shared: &SharedStore,
+    topic: &str,
+    job_id: &str,
+    fixed: &FixPayload<'_>,
+) -> anyhow::Result<bool> {
+    {
+        let mut data = shared.inner.lock().await;
+        let Some(job) = data
+            .dlqs
+            .get(topic)
+            .and_then(|jobs| jobs.iter().find(|job| job.id == job_id))
+        else {
+            return Ok(false);
+        };
+        let mutation = Mutation::ReplaceDlqMessage {
+            topic: topic.to_string(),
+            job_id: job_id.to_string(),
+            payload: fixed(job)?,
+            ready_at_ms: now_ms(),
+        };
+        commit(shared, &mut data, &mutation)?;
+    }
+    shared.notify_ready(topic);
+    Ok(true)
+}
+
+async fn waiting(shared: &SharedStore, topic: &str, look: Look<'_>) -> Waiting {
+    let (limit, ids) = match look {
+        Look::First(limit) => (limit, None),
+        Look::Ids(ids) => (usize::MAX, Some(ids.iter().collect::<HashSet<_>>())),
+    };
+    let now = now_ms();
+    let data = shared.inner.lock().await;
+    let queue = data.queues.get(topic);
+    let mut later = queue
+        .into_iter()
+        .flatten()
+        .filter(|job| job.ready_at_ms > now)
+        .collect::<Vec<_>>();
+    later.sort_by_key(|job| job.ready_at_ms);
+    let ready = queue
+        .into_iter()
+        .flatten()
+        .filter(|job| job.ready_at_ms <= now);
+    let since = shared.in_flight(topic);
+    let in_flight = data.inflight.get(topic).into_iter().flatten();
+    // Handed out before the ones in line: they go first.
+    let (held, running): (Vec<_>, Vec<_>) =
+        in_flight.partition(|job| since.get(&job.id) == Some(&None));
+    let line = || queue.into_iter().flatten().chain(held.iter().copied());
+    Waiting {
+        running: running.iter().map(|job| job.id.clone()).collect(),
+        running_since: since.values().copied().flatten().min(),
+        waiting: line().count() as u64,
+        retrying: line().filter(|job| job.attempts > 0).count() as u64,
+        jobs: later
+            .into_iter()
+            .chain(held.iter().copied())
+            .chain(ready)
+            .filter(|job| ids.as_ref().is_none_or(|ids| ids.contains(&job.id)))
+            .take(limit)
+            .cloned()
+            .collect(),
+    }
+}
+
 fn dlq_contains(data: &StoreData, topic: &str, job_id: &str) -> bool {
     data.dlqs
         .get(topic)
@@ -721,6 +1217,7 @@ fn apply(data: &mut StoreData, mutation: &Mutation) {
             let mut jobs = data.dlqs.remove(topic).unwrap_or_default();
             for job in &mut jobs {
                 job.attempts = 0;
+                job.tries.clear();
                 job.ready_at_ms = *ready_at_ms;
             }
             data.queues.entry(topic.clone()).or_default().extend(jobs);
@@ -735,12 +1232,48 @@ fn apply(data: &mut StoreData, mutation: &Mutation) {
                 return;
             };
             job.attempts = 0;
+            job.tries.clear();
             job.ready_at_ms = *ready_at_ms;
             data.queues.entry(topic.clone()).or_default().push_back(job);
             sync_depths(data, topic);
         }
         Mutation::DiscardDlqMessage { topic, job_id } => {
             take_dlq_message(data, topic, job_id);
+            sync_depths(data, topic);
+        }
+        Mutation::RedriveDlqMessages {
+            topic,
+            job_ids,
+            ready_at_ms,
+        } => {
+            let jobs = take_dlq_messages(data, topic, job_ids);
+            let queue = data.queues.entry(topic.clone()).or_default();
+            for mut job in jobs {
+                job.attempts = 0;
+                job.tries.clear();
+                job.ready_at_ms = *ready_at_ms;
+                queue.push_back(job);
+            }
+            sync_depths(data, topic);
+        }
+        Mutation::DiscardDlqMessages { topic, job_ids } => {
+            take_dlq_messages(data, topic, job_ids);
+            sync_depths(data, topic);
+        }
+        Mutation::ReplaceDlqMessage {
+            topic,
+            job_id,
+            payload,
+            ready_at_ms,
+        } => {
+            let Some(mut job) = take_dlq_message(data, topic, job_id) else {
+                return;
+            };
+            job.payload = payload.clone();
+            job.attempts = 0;
+            job.tries.clear();
+            job.ready_at_ms = *ready_at_ms;
+            data.queues.entry(topic.clone()).or_default().push_back(job);
             sync_depths(data, topic);
         }
     }
@@ -750,6 +1283,23 @@ fn take_dlq_message(data: &mut StoreData, topic: &str, job_id: &str) -> Option<J
     let jobs = data.dlqs.get_mut(topic)?;
     let index = jobs.iter().position(|job| job.id == job_id)?;
     Some(jobs.remove(index))
+}
+
+/// Takes many out in one pass, and gives them in the order of `job_ids`.
+fn take_dlq_messages(data: &mut StoreData, topic: &str, job_ids: &[String]) -> Vec<Job> {
+    let Some(jobs) = data.dlqs.get_mut(topic) else {
+        return Vec::new();
+    };
+    let place: HashMap<&str, usize> = job_ids
+        .iter()
+        .enumerate()
+        .map(|(place, id)| (id.as_str(), place))
+        .collect();
+    let mut taken: Vec<Job> = jobs
+        .extract_if(.., |job| place.contains_key(job.id.as_str()))
+        .collect();
+    taken.sort_by_key(|job| place[job.id.as_str()]);
+    taken
 }
 
 fn sync_depths(data: &mut StoreData, topic: &str) {
@@ -793,11 +1343,49 @@ fn append_journal(shared: &SharedStore, revision: u64, mutation: &Mutation) -> a
     Ok(())
 }
 
+/// Well above [`crate::functions::MAX_DATA_DEPTH`]: a file written before that
+/// limit can hold deeper jobs. The bound keeps the recursion within a thread's
+/// stack.
+const MAX_STORED_DEPTH: usize = 512;
+
+fn read_stored<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> serde_json::Result<T> {
+    let mut reader = serde_json::Deserializer::from_slice(bytes);
+    if nesting(bytes) <= MAX_STORED_DEPTH {
+        reader.disable_recursion_limit();
+    }
+    let value = T::deserialize(&mut reader)?;
+    reader.end()?;
+    Ok(value)
+}
+
+/// The most arrays and objects open at once in `json`.
+fn nesting(json: &[u8]) -> usize {
+    let (mut open, mut most) = (0_usize, 0);
+    let (mut in_string, mut escaped) = (false, false);
+    for &byte in json {
+        if in_string {
+            in_string = escaped || byte != b'"';
+            escaped = !escaped && byte == b'\\';
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'[' | b'{' => {
+                open += 1;
+                most = most.max(open);
+            }
+            b']' | b'}' => open = open.saturating_sub(1),
+            _ => {}
+        }
+    }
+    most
+}
+
 fn load_store(dir: &Path) -> anyhow::Result<StoreData> {
     let snapshot = dir.join(STORE_FILE_NAME);
     let has_snapshot = snapshot.exists();
     let mut data: StoreData = if has_snapshot {
-        serde_json::from_slice(&std::fs::read(snapshot).fx::<Read<Jobs>>()?)?
+        read_stored(&std::fs::read(snapshot).fx::<Read<Jobs>>()?)?
     } else {
         StoreData::default()
     };
@@ -824,9 +1412,10 @@ fn load_store(dir: &Path) -> anyhow::Result<StoreData> {
         }
         data.stats.entry(topic).or_default().depth = queue.len() as u64;
     }
+    let told = tell_who_wrote(&mut data);
     // The next replay starts from this snapshot, so it must hold the restored
-    // order, and only then can the journals it covers go.
-    if !has_snapshot || !journals.is_empty() || restores_jobs {
+    // order and who wrote each job, and only then can the journals it covers go.
+    if !has_snapshot || !journals.is_empty() || restores_jobs || told {
         write_snapshot(dir, &data)?;
         for journal in &journals {
             std::fs::remove_file(journal).fx::<Delete<Jobs>>()?;
@@ -835,13 +1424,31 @@ fn load_store(dir: &Path) -> anyhow::Result<StoreData> {
     Ok(data)
 }
 
+/// Jobs of a version that didn't keep who wrote them: the ones in an envelope
+/// were calls to it, and still are, or the queues would lose what waits in them
+/// over the update. Whether there were any. From then on each says it itself.
+fn tell_who_wrote(data: &mut StoreData) -> bool {
+    let waiting = data.queues.values_mut().flatten();
+    let mut told = false;
+    for job in waiting.chain(data.dlqs.values_mut().flatten()) {
+        if job.written_by.is_none() {
+            job.written_by = Some(match has_envelope(&job.payload) {
+                true => WrittenBy::Worker,
+                false => WrittenBy::Publisher,
+            });
+            told = true;
+        }
+    }
+    told
+}
+
 fn replay_journal(data: &mut StoreData, path: &Path) -> anyhow::Result<()> {
     let bytes = std::fs::read(path).fx::<Read<Jobs>>()?;
     for line in bytes.split(|byte| *byte == b'\n') {
         if line.is_empty() {
             continue;
         }
-        let entry: JournalEntry<Mutation> = match serde_json::from_slice(line) {
+        let entry: JournalEntry<Mutation> = match read_stored(line) {
             Ok(entry) => entry,
             Err(error) if error.is_eof() => {
                 tracing::warn!(path = %path.display(), "ignoring a queue journal line cut short by a failed write or a crash");
@@ -1298,6 +1905,13 @@ mod tests {
         for payload in ["acked", "retried", "requeued", "one", "discarded", "all"] {
             store.enqueue("demo", json!(payload)).await.unwrap();
         }
+        let mut many = Vec::new();
+        for payload in ["first", "second", "third", "fourth"] {
+            store.enqueue("many", json!(payload)).await.unwrap();
+            let job = store.dequeue("many").await.unwrap().unwrap();
+            many.push(job.id.clone());
+            store.nack_job("many", job, 1, 1).await.unwrap();
+        }
         store.enqueue("other", json!("untouched")).await.unwrap();
 
         let acked = store.dequeue("demo").await.unwrap().unwrap();
@@ -1315,6 +1929,16 @@ mod tests {
         assert!(store.redrive_dlq_message("demo", &dead[1]).await.unwrap());
         assert!(store.discard_dlq_message("demo", &dead[2]).await.unwrap());
         assert_eq!(store.redrive_dlq("demo").await.unwrap(), 2);
+        let back = [many[2].clone(), many[0].clone()];
+        assert_eq!(
+            store.redrive_dlq_messages("many", &back).await.unwrap(),
+            back
+        );
+        let away = [many[1].clone()];
+        assert_eq!(
+            store.discard_dlq_messages("many", &away).await.unwrap(),
+            away
+        );
 
         let live = state(&store).await;
         assert!(
@@ -1331,6 +1955,8 @@ mod tests {
             "RedriveDlq",
             "RedriveDlqMessage",
             "DiscardDlqMessage",
+            "RedriveDlqMessages",
+            "DiscardDlqMessages",
         ] {
             assert!(journal.contains(&format!("\"{variant}\"")), "{variant}");
         }
@@ -1559,6 +2185,76 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// An update from a version that didn't keep who wrote a job: what waits in
+    /// a named queue still runs, and from then on a job's looks say nothing.
+    #[tokio::test]
+    async fn a_store_of_an_older_version_keeps_its_calls_and_learns_who_wrote_what() {
+        let dir = temp_store_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let call = json!({
+            "function_id": "harness::turn", "data": {}, "message_id": "m1",
+            "max_retries": 3, "backoff_ms": 1,
+        });
+        let job = |id: &str, payload: &Value| json!({"id": id, "payload": payload, "attempts": 0, "enqueued_at_ms": 1});
+        let snapshot = json!({
+            "revision": 1, "stats": {}, "dlqs": {"turns": [job("dead", &call)]},
+            "queues": {"turns": [job("waits", &call), job("other", &json!({"to": "x"}))]},
+            "inflight": {"turns": [job("ran", &call)]},
+        });
+        std::fs::write(dir.join(STORE_FILE_NAME), snapshot.to_string()).unwrap();
+        let entry = json!({
+            "revision": 2,
+            "mutation": {"Enqueue": {"topic": "turns", "job": job("last", &call)}},
+        });
+        std::fs::write(dir.join(JOURNAL_FILE_NAME), format!("\n{entry}")).unwrap();
+
+        let store = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        // Published after the update, in the same words.
+        store.enqueue("turns", call.clone()).await.unwrap();
+        drop(store);
+        for _ in 0..2 {
+            let store = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
+            let line = store.waiting("turns", Look::First(9)).await.unwrap().jobs;
+            let calls: Vec<bool> = line.iter().map(Job::is_call).collect();
+            assert_eq!(calls, [true, true, false, true, false], "{line:?}");
+            assert!(store.dlq_messages("turns", 9).await[0].is_call());
+        }
+        let written = std::fs::read_to_string(dir.join(STORE_FILE_NAME)).unwrap();
+        assert_eq!(written.matches("written_by").count(), 6, "{written}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The same where nothing but the snapshot is there, and nothing in it has
+    /// to run again: what was learnt is written down at once. A dead letter that
+    /// is fixed into the looks of a call then stays a message.
+    #[tokio::test]
+    async fn what_an_older_snapshot_teaches_outlives_a_crash() {
+        let dir = temp_store_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        let snapshot = json!({
+            "revision": 1, "stats": {}, "queues": {}, "inflight": {},
+            "dlqs": {"turns": [{"id": "dead", "payload": {}, "attempts": 0, "enqueued_at_ms": 1}]},
+        });
+        std::fs::write(dir.join(STORE_FILE_NAME), snapshot.to_string()).unwrap();
+
+        let store = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let forged = json!({
+            "function_id": "harness::turn", "data": {}, "message_id": "m1",
+            "max_retries": 3, "backoff_ms": 1,
+        });
+        let fixed = store
+            .replace_dlq_message("turns", "dead", &|_| Ok(forged.clone()))
+            .await;
+        assert!(fixed.unwrap());
+        drop(store);
+
+        let store = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let line = store.waiting("turns", Look::First(9)).await.unwrap().jobs;
+        assert_eq!(line[0].payload, forged);
+        assert!(!line[0].is_call(), "{line:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Replay skips only a line that ends early, so a write cut short at any byte
     /// has to read that way or it would refuse the whole store.
     #[test]
@@ -1571,6 +2267,12 @@ mod tests {
                 attempts: 1,
                 enqueued_at_ms: 2,
                 ready_at_ms: 3,
+                tries: vec![Try {
+                    at: 2,
+                    took_ms: 1,
+                    error: "no \"reply\"\u{e9}".to_string(),
+                }],
+                written_by: Some(WrittenBy::Worker),
             },
             retrying: true,
         };
@@ -1595,7 +2297,7 @@ mod tests {
         let dir = temp_store_dir();
         let store = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
         let mut beyond_the_parser_limit = json!(1);
-        for _ in 0..128 {
+        for _ in 0..MAX_STORED_DEPTH {
             beyond_the_parser_limit = json!([beyond_the_parser_limit]);
         }
         store.enqueue("demo", json!("before")).await.unwrap();
@@ -1680,5 +2382,324 @@ mod tests {
         .await
         .expect("the compactor must fold the journal into the snapshot");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn no_reply(at: u64) -> Try {
+        Try {
+            at,
+            took_ms: 30,
+            error: "no reply".to_string(),
+        }
+    }
+
+    async fn dead_letter(store: &dyn QueueStore, payload: Value) -> String {
+        let id = store.enqueue("demo", payload).await.unwrap();
+        let mut job = store.dequeue("demo").await.unwrap().unwrap();
+        job.tries.push(no_reply(7));
+        store.nack_job("demo", job, 1, 1).await.unwrap();
+        id
+    }
+
+    #[tokio::test]
+    async fn a_dead_letter_keeps_its_tries_and_a_put_back_begins_without_them() {
+        for_each_backend(|store| {
+            Box::pin(async move {
+                let id = dead_letter(store.as_ref(), json!(1)).await;
+                assert_eq!(store.dlq_messages("demo", 1).await[0].tries, [no_reply(7)]);
+                assert!(store.redrive_dlq_message("demo", &id).await.unwrap());
+                let job = store.dequeue("demo").await.unwrap().unwrap();
+                assert_eq!((job.attempts, job.tries.len()), (0, 0));
+                store.ack_job("demo", &job.id).await.unwrap();
+
+                dead_letter(store.as_ref(), json!(2)).await;
+                assert_eq!(store.redrive_dlq("demo").await.unwrap(), 1);
+                let job = store.dequeue("demo").await.unwrap().unwrap();
+                assert!(job.tries.is_empty());
+                store
+            })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_replaced_dead_letter_is_in_line_once_with_its_new_payload() {
+        for_each_backend(|store| {
+            Box::pin(async move {
+                let id = dead_letter(store.as_ref(), json!({"to": "casa-lume"})).await;
+                let fixed = json!({"to": "casa-lume.com.br"});
+                assert!(
+                    store
+                        .replace_dlq_message("demo", &id, &|_| Ok(fixed.clone()))
+                        .await
+                        .unwrap()
+                );
+                // A second tap finds nothing: the message exists once.
+                assert!(
+                    !store
+                        .replace_dlq_message("demo", &id, &|_| Ok(fixed.clone()))
+                        .await
+                        .unwrap()
+                );
+                let stats = store.topic_stats("demo").await;
+                assert_eq!((stats.depth, stats.dlq_depth), (1, 0));
+                let job = store.dequeue("demo").await.unwrap().unwrap();
+                assert_eq!((job.id, job.payload), (id, fixed));
+                assert_eq!((job.attempts, job.tries.len()), (0, 0));
+                store
+            })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_replaced_dead_letter_survives_a_restart_once() {
+        let dir = temp_store_dir();
+        let store = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let id = dead_letter(&store, json!("wrong")).await;
+        store
+            .replace_dlq_message("demo", &id, &|was| Ok(json!([was.payload, "right"])))
+            .await
+            .unwrap();
+        drop(store);
+        let reopened = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        assert_eq!(
+            payloads_in_order(&reopened, "demo").await,
+            vec![json!(["wrong", "right"])]
+        );
+        assert_eq!(reopened.topic_stats("demo").await.dlq_depth, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// As many as asked for in one change: in the order asked, and the ones
+    /// that are not there said apart.
+    #[tokio::test]
+    async fn many_dead_letters_go_back_in_order_and_the_gone_are_left_out() {
+        for_each_backend(|store| {
+            Box::pin(async move {
+                let mut ids = Vec::new();
+                for i in 0..6 {
+                    ids.push(dead_letter(store.as_ref(), json!(i)).await);
+                }
+                assert!(store.discard_dlq_message("demo", &ids[1]).await.unwrap());
+                let asked: Vec<String> = [4, 1, 0, 4, 3].map(|i| ids[i].clone()).to_vec();
+                let found = store.redrive_dlq_messages("demo", &asked).await.unwrap();
+                assert_eq!(found, [4, 0, 3].map(|i| ids[i].clone()));
+                assert_eq!(store.topic_stats("demo").await.dlq_depth, 2);
+                for payload in [4, 0, 3] {
+                    let job = store.dequeue("demo").await.unwrap().unwrap();
+                    assert_eq!(job.payload, json!(payload));
+                    assert_eq!((job.attempts, job.tries.len()), (0, 0));
+                }
+                // Asked again, nothing is there and nothing changes.
+                assert!(
+                    store
+                        .redrive_dlq_messages("demo", &asked)
+                        .await
+                        .unwrap()
+                        .is_empty()
+                );
+                let last = [ids[5].clone(), ids[0].clone()];
+                assert_eq!(store.find_dlq_messages("demo", &last).await.len(), 1);
+                let gone = store.discard_dlq_messages("demo", &last).await.unwrap();
+                assert_eq!(gone, [ids[5].clone()]);
+                let left = store.dlq_messages("demo", 9).await;
+                assert_eq!(
+                    left.iter().map(|job| &job.id).collect::<Vec<_>>(),
+                    [&ids[2]]
+                );
+                store
+            })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_fix_leaves_the_dead_letter_as_it_was() {
+        for_each_backend(|store| {
+            Box::pin(async move {
+                let id = dead_letter(store.as_ref(), json!("wrong")).await;
+                let refused = store
+                    .replace_dlq_message("demo", &id, &|_| anyhow::bail!("not like this"))
+                    .await;
+                assert!(refused.unwrap_err().to_string().contains("not like this"));
+                let dead = store.dlq_messages("demo", 9).await;
+                assert_eq!((dead.len(), &dead[0].payload), (1, &json!("wrong")));
+                assert_eq!(dead[0].tries, [no_reply(7)]);
+                assert_eq!(store.topic_stats("demo").await.depth, 0);
+                store
+            })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_queue_that_holds_something_is_known_by_name() {
+        for_each_backend(|store| {
+            Box::pin(async move {
+                dead_letter(store.as_ref(), json!(1)).await;
+                store.enqueue("line", json!(1)).await.unwrap();
+                store.enqueue("done", json!(1)).await.unwrap();
+                let job = store.dequeue("done").await.unwrap().unwrap();
+                store.ack_job("done", &job.id).await.unwrap();
+                assert_eq!(store.holding().await, ["demo", "line"]);
+                store
+            })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn one_handed_out_that_does_not_run_yet_waits() {
+        for_each_backend(|store| {
+            Box::pin(async move {
+                let all = || async { store.waiting("demo", Look::First(9)).await.unwrap() };
+                let depth = || async { store.topic_stats("demo").await.depth };
+                for payload in ["first", "second", "third"] {
+                    store.enqueue("demo", json!(payload)).await.unwrap();
+                }
+                let first = store.dequeue("demo").await.unwrap().unwrap();
+                let second = store.dequeue("demo").await.unwrap().unwrap();
+                assert_eq!((all().await.waiting, depth().await), (1, 1));
+
+                // It keeps its place: before the ones not handed out.
+                store.runs("demo", &first.id, false);
+                let now = all().await;
+                assert_eq!(now.running, std::slice::from_ref(&second.id));
+                assert_eq!((now.waiting, depth().await), (2, 2));
+                let line: Vec<_> = now.jobs.iter().map(|job| job.payload.clone()).collect();
+                assert_eq!(line, ["first", "third"]);
+                store.runs("demo", &second.id, false);
+                assert_eq!((all().await.running_since, depth().await), (None, 3));
+
+                // It is nobody else's meanwhile, and runs from when it does.
+                let third = store.dequeue("demo").await.unwrap().unwrap();
+                assert_eq!(third.payload, "third");
+                store.ack_job("demo", &third.id).await.unwrap();
+                let before = now_ms();
+                store.runs("demo", &first.id, true);
+                let since = all().await.running_since.unwrap();
+                assert!(since >= before);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                store.runs("demo", &first.id, true);
+                assert_eq!(all().await.running_since, Some(since));
+
+                // Settled or back in line, there is nothing to say of it.
+                store.ack_job("demo", &first.id).await.unwrap();
+                store.requeue_job("demo", second.clone()).await.unwrap();
+                store.runs("demo", &first.id, false);
+                store.runs("demo", &second.id, true);
+                let now = all().await;
+                assert_eq!((now.running.len(), now.waiting), (0, 1));
+                assert_eq!((now.running_since, depth().await), (None, 1));
+                store
+            })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn waiting_says_since_when_the_oldest_one_runs() {
+        for_each_backend(|store| {
+            Box::pin(async move {
+                let since = || async {
+                    let all = store.waiting("demo", Look::First(0)).await.unwrap();
+                    (all.running.len(), all.running_since)
+                };
+                for payload in ["first", "second", "third"] {
+                    store.enqueue("demo", json!(payload)).await.unwrap();
+                }
+                assert_eq!(since().await, (0, None));
+                let before = now_ms();
+                let first = store.dequeue("demo").await.unwrap().unwrap();
+                let between = now_ms();
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                let second = store.dequeue("demo").await.unwrap().unwrap();
+                let (running, oldest) = since().await;
+                assert_eq!(running, 2);
+                assert!((before..=between).contains(&oldest.unwrap()));
+                // The one that began later is the oldest once the first is done.
+                store.ack_job("demo", &first.id).await.unwrap();
+                assert!(since().await.1.unwrap() > between);
+                // Taken again, it begins again.
+                store.requeue_job("demo", second).await.unwrap();
+                assert_eq!(since().await, (0, None));
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                let again = now_ms();
+                let second = store.dequeue("demo").await.unwrap().unwrap();
+                assert!(since().await.1.unwrap() >= again);
+                store.nack_job("demo", second, 1, 0).await.unwrap();
+                assert_eq!(since().await, (0, None));
+                store
+            })
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn waiting_says_what_runs_and_what_is_tried_next() {
+        for_each_backend(|store| {
+            Box::pin(async move {
+                for payload in ["later", "sooner", "runs"] {
+                    store.enqueue("demo", json!(payload)).await.unwrap();
+                }
+                for backoff in [90_000, 60_000] {
+                    let mut job = store.dequeue("demo").await.unwrap().unwrap();
+                    job.tries.push(no_reply(7));
+                    store.nack_job("demo", job, 5, backoff).await.unwrap();
+                }
+                let runs = store.dequeue("demo").await.unwrap().unwrap().id;
+                store.enqueue("demo", json!("in line")).await.unwrap();
+
+                let all = store.waiting("demo", Look::First(10)).await.unwrap();
+                assert_eq!((all.waiting, all.retrying), (3, 2));
+                assert_eq!(all.running, [runs]);
+                let payloads = |waiting: &Waiting| {
+                    waiting
+                        .jobs
+                        .iter()
+                        .map(|job| job.payload.clone())
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(payloads(&all), ["sooner", "later", "in line"]);
+                assert_eq!(all.jobs[0].tries.len(), 1);
+                let one = store.waiting("demo", Look::First(1)).await.unwrap();
+                assert_eq!((one.waiting, payloads(&one)), (3, vec![json!("sooner")]));
+                // By its id, one is found however far back it is.
+                let last = [all.jobs[2].id.clone(), "nope".to_string()];
+                let found = store.waiting("demo", Look::Ids(&last)).await.unwrap();
+                assert_eq!(
+                    (found.waiting, payloads(&found)),
+                    (3, vec![json!("in line")])
+                );
+                let none = store.waiting("nothing", Look::First(10)).await.unwrap();
+                assert_eq!(none, Waiting::default());
+                store
+            })
+        })
+        .await;
+    }
+
+    /// A store from before the tries were kept reads as it did.
+    #[tokio::test]
+    async fn a_dead_letter_from_before_has_no_tries() {
+        let dir = temp_store_dir();
+        let job = json!({"id": "old", "payload": 1, "attempts": 5, "enqueued_at_ms": 9, "ready_at_ms": 9});
+        let snapshot = json!({
+            "revision": 1, "queues": {}, "dlqs": {"demo": [job.clone()]}, "stats": {},
+        });
+        std::fs::write(dir.join(STORE_FILE_NAME), snapshot.to_string()).unwrap();
+        let store = FileStore::open_dir(&dir, HUGE_INTERVAL_MS).await.unwrap();
+        let read = store.dlq_messages("demo", 1).await.remove(0);
+        assert!(read.tries.is_empty());
+        // And without them it is written as it was, with who wrote it.
+        let mut written = job;
+        written["written_by"] = json!("publisher");
+        assert_eq!(serde_json::to_value(read).unwrap(), written);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn nesting_counts_no_bracket_inside_a_string() {
+        assert_eq!(nesting(br#"{"a\"[[":["]{\\",{}]}"#), 3);
     }
 }

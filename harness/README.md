@@ -438,6 +438,28 @@ child's does, or its depth is at `max_depth`) and on `/compact`; it applies to
 that send's turn only. The default prompt also treats a person's explicit
 request for sub-agents or parallel work as an instruction.
 
+`options.voice: { heard?, returnable? }` says that the message was said aloud
+and that its reply will be read aloud (the voice worker's calls send it). In a
+side chat a `side-chat-voice` notice, told once while it stays in the window,
+asks for at most three short sentences of plain prose that name file and line in
+brackets, says that the words may be misheard, somebody else's or the agent's
+own from the speaker, and asks to confirm before anything hard to undo; the
+first typed message after it gets one that takes it back. `heard` is the
+end of what the person heard of the last reply before cutting it (`""`:
+nothing), told once in a `side-chat-voice-cut` notice. Notices, not the system
+prompt: the side chat keeps reading its conversation's prompt cache.
+`returnable: true`, for words said aloud, gives the message back when something
+in the side chat waits for the person's tap: the send is refused with
+`waits_for_person` while something waits, and a message the agent has not read
+leaves the queue when something begins to (`harness::on-message-returned`),
+before `harness::on-needs-you` announces it. A "yes" said a moment too early
+never reaches the agent after the person tapped Deny. In any other session the
+option changes nothing. A message sent with it never answers a question card of
+the iii model: that takes a tap. Nor is it ever a command:
+`/compact` said aloud is plain words, and in a conversation of another harness,
+whose terminal would read them as one, such words are refused
+(`spoken_command`).
+
 A conversation in a folder (`metadata.fs_scope.root` on its first send) starts
 with the `folder_preload` contracts in a `<preloaded_functions>` block, those
 the engine lists once in this namespace and the policy allows, merged with an
@@ -1157,7 +1179,8 @@ deduplicated retry answers nothing itself, but closes the card its first send
 answered when the harness died before that; an unkeyed send (the iii CLI, a
 script) settles nothing. A
 card asked after the message was sent stays open, and a worker's card
-(`deliver_to`, or a `permission`, `trust` or `terminal` object) is answered
+(`deliver_to`, or a `permission`, `trust`, `terminal` or `held_message`
+object) is answered
 through `harness::ask::answer` only. A person's send marks its idempotency
 record `person: true`. The legacy `harness::ask::settle` (the console's record
 for cards from before ask entries) closes a card's entry too, with nothing
@@ -1183,9 +1206,10 @@ uses it; the card's own "Let the agent decide" still uses `answer` with
 question for the calling agent's own session. Agents cannot supply another
 session id. Use it as soon as later work makes the decision unnecessary. A
 harness worker withdrawing its own card says why: `reason` is
-`answered_in_terminal` (with `detail` `allowed` or `denied` when known),
-`turn_stopped` or `hook_gone`; a reason this harness does not know is kept as
-`other`, so the card still closes. The entry keeps them as
+`answered_in_terminal` (with `detail` `allowed` or `denied` when known,
+`delivered` or `declined` for a held message), `turn_stopped`, `hook_gone` (the agent stopped asking), or
+`expired` when nobody answered before the agent's own deadline; a reason this
+harness does not know is kept as `other`, so the card still closes. The entry keeps them as
 `withdraw: {reason, detail}` (`detail` at most 2,048 bytes). When the harness
 itself ends a worker's turn, it withdraws that turn's open cards (another
 turn's stay open) with `hook_gone` when the liveness check found the worker
@@ -1202,8 +1226,8 @@ Entries carry `session_id`, `question_id`, `turn_id`, `questions`, `about`,
 agent profile, captured from the session's `metadata.agent_profile.id`.
 Outcomes are `answered`, `dismissed`,
 `withdrawn`, `expired_default`, and `not_delivered`. A harness worker's card
-also carries `deliver_to`, its v2 object (`permission`, `trust` or `terminal`,
-as `harness::ask::open` took it), `relay` once its answer is on the way, and
+also carries `deliver_to`, its v2 object (`permission`, `trust`, `terminal` or
+`held_message`, as `harness::ask::open` took it), `relay` once its answer is on the way, and
 `withdraw` when it was withdrawn with a reason.
 
 `harness::on-ask` fires when an entry is
@@ -1651,7 +1675,7 @@ them.
 | `harness::side-chat::open` | `{ session_id, entry_id?, quote?: { message_id, text, agent? } }` | `{ session_id, meta }` |
 | `harness::side-chat::close` | `{ session_id }` | `{ deleted, operation_id? }` |
 | `harness::side-chat::keep` | `{ session_id }` | `{ meta }` |
-| `harness::side-chat::summarize` | `{ session_id }` | `{ turn_id }` |
+| `harness::side-chat::summarize` | `{ session_id, items? }` | `{ turn_id?, entry_id?, summary?, items?: [{ text, entry_id? }] }` |
 
 **`open`** names the conversation and the entry to fork at (default: its last
 user or assistant message; a reply still streaming is skipped, so a side chat
@@ -1709,7 +1733,18 @@ Plain text, no preamble.` as a turn with `options.metadata.side_chat_summary:
 true`; when that turn completes, the entry id of its reply is appended to the
 side chat's `side_chat_summaries` (the newest 20) before
 `harness::on-turn-completed`. It is refused with `side_chat_busy` while a turn
-runs in the side chat. `close`, `keep` and `summarize` answer `not_found` for
+runs in the side chat. With `items: true` it waits for the reply, up to a
+minute, and returns it line by line: a `side-chat-summary` notice numbers the
+side chat's own messages (the newest 40), the agent ends each line with the
+number of the message it was said in, and `items` has the line without the
+number and that message's entry id. `entry_id` is the reply's, `summary` the
+lines joined, `items: []` a side chat that concluded nothing. One in which the
+person sent nothing answers `{ items: [] }` alone: no model is asked, and no turn
+runs, for it would sum up the conversation before the fork. The side chat keeps
+them too, in `side_chat_summary_items: { <reply entry id>: { summary, items } }`,
+written with `side_chat_summaries`; a reply that takes longer than the minute is
+answered with `turn_id` alone and lands there. A turn that fails or is stopped
+answers `side_chat_summary_failed`. `close`, `keep` and `summarize` answer `not_found` for
 an unknown session and `not_side_chat` for one that is not a side chat. Every
 refusal is one JSON object in the error message, as for projects.
 
@@ -2428,7 +2463,7 @@ that agent has), `<namespace>::background::list`, `::read`, `::stop` or
 `::on-changed` (another agent's background processes, H26),
 `<namespace>::harness::options::get`, `::set`, `::reset` or `::on-changed`
 (the agent options the person picked for a chat),
-`harness::turn::report`, `harness::ask::open`, `harness::ask::relay`,
+`harness::turn::report`, `harness::ask::open`, `harness::agent-named`, `harness::ask::relay`,
 `harness::needs-you::list`,
 `harness::switch`, `session::set-harness`, `harness::handoff::*` or
 `ade::conversations::*` (an import that continues a session, and an attach,
@@ -2447,12 +2482,15 @@ These internal functions serve the owning worker:
   `{ ok: false, stale: true }`; the worker then stops the agent and writes
   nothing more.
 - `harness::ask::open { session_id, turn_id, question_id, request }`: opens a
-  question card for the running turn. Its answer goes to
+  question card for the running turn, or, while another card of the same
+  worker waits in the session, for its last turn (a turn may end on its card,
+  and the agent's sub-agents ask for more meanwhile). Its answer goes to
   `<namespace>::harness::answer`, never into a new turn, with `by` (the
   channel and, from the apps, `by.user`, the answering device's label).
   `request` may carry one v2 object next to the question: `permission`,
-  `trust` or `terminal` (permission-requests §1–3), a JSON object of at most
-  16 KiB. The harness keeps it as given in the entry, `harness::ask::list`
+  `trust` or `terminal` (permission-requests §1–3), or `held_message`, a
+  message another session sent that the agent holds until the person delivers
+  or declines it (held-messages §1); a JSON object of at most 16 KiB. The harness keeps it as given in the entry, `harness::ask::list`
   and the ask events, and reads only what the Needs-you index shows. A model's
   `harness::ask` has no such fields. A worker's card may also ask what a
   model's may not: a question with no `options` is a free-text question (the
@@ -2464,6 +2502,15 @@ These internal functions serve the owning worker:
   question id that is another card already is refused with
   `harness/rejected` code `ask.question_id_taken`, and the same card no longer
   open with `ask.question_closed`.
+- `harness::agent-named { session_id, title?, description? }`: the agent's
+  own name for its conversation, and its one-line summary of the work. The
+  title replaces only an empty one, a client's provisional one (`title_by:
+  "client"`) or the last one written here (`metadata.agent_title`), and is
+  marked `title_by: "agent"`; the description replaces only an empty one or
+  the last one written here (`metadata.agent_description`), with
+  `descriptions.agent_writes` on. A sub-agent's conversation and a side chat
+  keep theirs. The conversation keeps its place in the list. Answers
+  `{ title, description }`: what was written.
 - `harness::ask::relay { session_id, question_id, state, choice?, attach?,
   detail? }`: says how an answered card's answer reached the agent:
   `applying` (the worker took it, typically from its answer handler, while
@@ -2671,6 +2718,7 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::on-turn-completed` | none | as `harness::on-turn-started` | `{ session_id, turn_id, status, terminal, open_asks, timestamp, result?, result_error?, reason?, parent?, parent_session_id?, context?, account? }`: a turn reached `completed` / `cancelled` / `failed`. `terminal` is `false` while the session is still observing — it owns an active observer that notifies it (a turn that spawned children owns a child report per child until it ends, unless it observed for itself in that turn; a claimed one counts until its delivery has seeded the turn its notification starts, and never for the turn that fired it, drained from that turn's queue or merged into it) — or when the turn's finalize drained a queued message and reseeds the session, so consumers finalize an exchange on `terminal: true`. `harness::status` reports the same as `observing: true` (and the deprecated mirror `expects_wake: true`). A turn that ended while observing and was then stopped completes twice: `terminal: false`, then `terminal: true` when its last observer is gone. A turn whose reseed fails also completes twice, the second time with the terminal decision its finalize deferred. A reseed continues the exchange in a new turn, so its terminal completion can carry another `turn_id` than the one `harness::send` returned: correlate on `session_id`. A finalize interrupted before its reseed (the process died), or whose reseed and settle both failed, is finished by a redelivery of the same step: the queue's, or the orphan redrive's, which re-delivers a finished turn that still promises a continuation, or still owes the completion a failed settle or stop left unsent, as it does a running one. |
 | `harness::child-report` | `{ session_id, name, report: "all" \| "failures" }` | `input.session_id`, `input.parent_session_id` | `{ session_id, parent_session_id, turn_id, ended_at }`: a spawned child's turn ended for good. It points at the ending and carries no reply. Internal and for the harness only: it backs the child reports below, and agents can neither call nor observe it. |
 | `harness::on-message-queued` | none | `input.session_id` | `{ session_id, entry_id, queued_at, timestamp }`: a message parked in the session's queue while its turn streams. |
+| `harness::on-message-returned` | none | `input.session_id` | `{ session_id, entry_id, timestamp }`: words said aloud (`options.voice.returnable`) left the queue unread, because something began to wait for the person's tap first. The agent never sees them. |
 | `harness::on-observers-changed` | none | `input.session_id` | `{ session_id, timestamp }`: the session's observers or their fire counts changed; read `harness::observers::list`. |
 | `harness::on-compaction` | none | `input.session_id`, `input.compaction_id` | `{ session_id, compaction_id, phase, timestamp, trigger, source, threshold_tokens?, rule?, ... }`: a compaction started (`phase: started`) or finished (`phase: completed` with `status` ok/busy/empty/failed/cancelled, the user-facing `message`, `tokens_before` / `tokens_after`, `context_before` / `context_after`, `failure?` and the transcript `entry_ids`). `trigger` is `command`, `auto`, `inline` or `limit`; `inline` and `limit` emit only `completed`. |
 | `harness::on-session-tree-deletion` | none | `input.session_id`, `input.operation_id` | `{ operation_id, attempt, session_id, status, deleted_session_ids, error? }`: a subtree deletion changed status; terminal statuses are `completed` and `failed`. |
@@ -2696,6 +2744,7 @@ summary, risk, subagent?, quick? }`:
 | `permission` | an open or answering card with `permission` | `permission.plain` | `normal` only when `permission.risk.level` is `normal` and no mark is `outside_project`, `others_content`, `network`, `folder_trust` or `fresh_clone`, else `high`; `quick` (two `harness::ask::answer` call templates, `allow_once` and `deny` labels; the client adds `by` before it calls) only at `normal`, for an open card with one single-select question (none once its answer is reserved) |
 | `trust` | … with `trust` | `Trust ‹display›` | `high`, none |
 | `terminal` | … with `terminal` | `Needs you in the terminal` | `normal`, none |
+| `message` | … with `held_message` | `Message from ‹sender.name›` | `high`, none: it is read before it is answered |
 | `question` | any other open or answering card | the first question, up to its first `?` | `normal`, none |
 | `relay_failed` | an answered card whose `relay.state` is `failed` | `‹agent› didn't take your answer`, the agent's catalogue name (`Claude Code`) when known, else `The agent` | `normal`, none |
 | `approval` | a call approval-gate holds (`approval::on-pending-created` until `approval::on-pending-resolved`; a record already `approved` is left out) | `Call ‹function_id›`, or `Allow access to ‹root›` | `high`, none; `normal` with `approval::resolve` allow / deny (with the record's `namespace`) only for a record marked `ordinary: true`, which the gate does not set today |

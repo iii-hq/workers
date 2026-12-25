@@ -865,6 +865,37 @@ async fn compact_goes_to_a_foreign_harness_that_takes_it() {
     );
 }
 
+// Prevents: what a microphone heard run as a shell command or a slash command
+// in the terminal of the harness that runs the conversation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn words_said_aloud_are_no_command_of_a_foreign_harness() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let say = |text: &str| {
+        request(json!({ "session_id": "s1", "message": text, "options": { "voice": {} } }))
+    };
+    for text in [
+        "/compact",
+        " !rm -rf build",
+        "# remember this",
+        "& deploy it",
+    ] {
+        let error = handle(&stack.deps, say(text)).await.unwrap_err();
+        assert_eq!(
+            error.rejected_code().as_deref(),
+            Some("spoken_command"),
+            "{text}"
+        );
+    }
+    assert!(stack.calls("session::append").is_empty());
+    assert!(stack.calls("acp-fake::harness::turn").is_empty());
+
+    handle(&stack.deps, say("Slash compact, please."))
+        .await
+        .unwrap();
+    assert_eq!(stack.calls("acp-fake::harness::turn").len(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stored_harness_that_differs_is_a_mismatch() {
     let stack = Stack::new().await.with_fake_worker().await;
@@ -2295,7 +2326,18 @@ async fn ask_open_keeps_one_v2_object_of_at_most_16_kib() {
             .map(Value::Object),
         Some(permission)
     );
+    // A held message goes the same way, whole (held-messages §1).
+    let held = json!({"v": 1, "sender": {"name": "Release checklist"},
+        "body": "The staging build is ready.", "complete": true});
+    let mut req = ask_open_req(&turn, json!({ "held_message": held }));
+    req.question_id = "cc_msg_1".into();
+    let card = ask_open(&stack.deps, req).await.unwrap();
+    assert_eq!(serde_json::to_value(&card).unwrap()["held_message"], held);
     for (extra, why) in [
+        (
+            json!({"permission": {"v": 2}, "held_message": {"v": 1}}),
+            "at most one of",
+        ),
         (
             json!({"permission": {"v": 2}, "trust": {"v": 2}}),
             "at most one of",
@@ -2313,7 +2355,7 @@ async fn ask_open_keeps_one_v2_object_of_at_most_16_kib() {
             "{refused}"
         );
     }
-    assert_eq!(cards(&stack).await.len(), 1);
+    assert_eq!(cards(&stack).await.len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2358,6 +2400,67 @@ async fn ask_open_refuses_a_stale_turn_or_an_iii_session() {
         "{expiring}"
     );
     assert!(cards(&stack).await.is_empty());
+}
+
+// Prevents: the second of two sub-agents that ask for a permission left with
+// no card: the first one's card ended the turn, none starts while it waits,
+// and the open was refused as stale_turn (Claude Code then asked in its
+// terminal alone, 2026-12-24).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ask_open_takes_the_last_turn_while_another_card_of_the_worker_waits() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "hello").await;
+    let open = |turn: &str, question: &str| {
+        let mut req = ask_open_req(turn, json!({}));
+        req.question_id = question.into();
+        req
+    };
+    let ended = |turn: &str| {
+        report_req(json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" }))
+    };
+    ask_open(&stack.deps, open(&turn, "q1")).await.unwrap();
+    report(&stack.deps, ended(&turn)).await.unwrap();
+
+    let second = ask_open(&stack.deps, open(&turn, "q2")).await.unwrap();
+    assert_eq!(second.turn_id, turn);
+    // Another worker's card opens none for this one.
+    let waits = |namespace| crate::ask_store::waits_on_worker(&stack.deps, "s1", namespace);
+    assert!(waits("acp-fake").await.unwrap());
+    assert!(!waits("claude-code").await.unwrap());
+    // Another turn ran since: its cards go there, never to an earlier one.
+    let next = start(&stack, "and this?").await;
+    report(&stack.deps, ended(&next)).await.unwrap();
+    ask_open(&stack.deps, open(&next, "q3")).await.unwrap();
+    let states: Vec<(String, String)> = cards(&stack)
+        .await
+        .into_iter()
+        .filter(|card| card.is_open())
+        .map(|card| (card.question_id, card.turn_id))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            ("q1".into(), turn.clone()),
+            ("q2".into(), turn.clone()),
+            ("q3".into(), next.clone())
+        ]
+    );
+    let refused = |error: HarnessError| error.rejected_code();
+    let earlier = ask_open(&stack.deps, open(&turn, "q4")).await.unwrap_err();
+    assert_eq!(refused(earlier).as_deref(), Some("stale_turn"));
+
+    // With none waiting, a turn that ended takes no card.
+    for question in ["q1", "q2", "q3"] {
+        crate::ask_store::withdraw(
+            &stack.deps,
+            serde_json::from_value(json!({ "session_id": "s1", "question_id": question })).unwrap(),
+        )
+        .await
+        .unwrap();
+    }
+    let ended = ask_open(&stack.deps, open(&next, "q5")).await.unwrap_err();
+    assert_eq!(refused(ended).as_deref(), Some("stale_turn"));
 }
 
 // Prevents: a card read as "Claude Code's hook is gone" when its turn only

@@ -13,7 +13,7 @@ use crate::cli::bg::{self, Started};
 use crate::cli::config::{Config, NS, PROVIDER};
 use crate::cli::folder::{Start, attach_command, start_step};
 use crate::cli::pane::{self, Pane};
-use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Turn, Want};
+use crate::cli::sess::{LAUNCH_VERSION, LastEnd, Launch, Left, Turn, Want};
 use crate::cli::util::{now_ms, sleep_ms};
 use crate::cli::worker::Worker;
 
@@ -24,11 +24,17 @@ The `iii` command line tool is on your PATH, and `III_URL` in your shell points 
 - Call a function: `iii call <function::id> key=value`, or `--json '{"key": "value"}'`.
 - Find functions: `iii call engine::functions::list search=<words>` (or `prefix=<worker>::`). List workers: `iii call engine::workers::list`.
 - See what a function takes: `iii call engine::functions::info function_id=<function::id>`.
+- This conversation's iii session id is in `$III_SESSION_ID` (its harness in `$III_HARNESS_ID`): pass it as `session_id` where a function asks for this conversation. A command with a variable in it may ask the person every time: read the id once with `printenv III_SESSION_ID` and write it out.
 - Never restart `provider-claude-code` or the whole project, nor run `compose::update`, `compose::down` or `compose::stop`: that can end this conversation.
 - Use this engine unless the person asks for another, and never start one on your own. For another project's engine, run that command with `env -u III_URL`.
-Use these only when the person's request is about iii or needs one of its functions."#;
+Use these only when the person's request is about iii or needs one of its functions.
+In every reply, link each file you name by its absolute path, with the line if you know it, so the person can open it: [retry.ts:47](/abs/path/retry.ts:47), a range as :47-51, a space as %20."#;
 
 const READY_TIMEOUT_MS: u64 = if cfg!(test) { 1_500 } else { 45_000 };
+/// How long a prompt on the screen may stay without the input on
+/// ([`Pane::reads_input`]) before the message is typed all the same: a
+/// Claude Code that never says so still gets it.
+const INPUT_WAIT_MS: u64 = if cfg!(test) { 1_000 } else { 10_000 };
 /// How old a turn whose prompt Claude Code has not shown is before
 /// `liveness` asks the daemon whether its session still runs.
 const HELD_PROMPT_MS: u64 = if cfg!(test) { 1 } else { 60_000 };
@@ -52,6 +58,9 @@ const IDLE_END_MS: u64 = 30_000;
 /// running, and how often it asks.
 const HARNESS_WAIT_MS: u64 = 30_000;
 const HARNESS_POLL_MS: u64 = 500;
+/// When a relay the last run left `applying` is surely `failed`: the harness
+/// calls it so 2 minutes after its last word.
+const LEFT_RELAYS_MS: u64 = 150_000;
 /// The idempotency key of a wake's send (and its marker in `Sess::external`).
 const WAKE_PREFIX: &str = "cc_wake_";
 /// How long after Claude Code's sign-in error a wake's turn ends (D396):
@@ -170,6 +179,8 @@ enum Plan {
     Follow { wake: bool, ended: bool },
     /// Answers the question card Claude Code waits on.
     Answer,
+    /// Makes a choice on a held message's card (`message.rs`).
+    Held(String, crate::cli::held::Choice),
     /// Its message waits behind a dialog's card, or behind the messages that
     /// do (`behind.rs`). The card to open again in this turn.
     Behind(Option<String>),
@@ -996,9 +1007,27 @@ impl Worker {
         if listed == Some(false) {
             tracing::info!(session = %id, "the daemon no longer lists the background session: Claude Code starts with every flag");
         }
-        let resume_as_it_was =
+        let mut resume_as_it_was =
             fits_flags && fits_folder && fits_skip && fits_mode && held_by_daemon;
+        // One started before each conversation had its own settings file
+        // would start again on the shared one, which can't say which
+        // conversation it is: its daemon forgets it, and the same session
+        // starts with every flag. One that must not be forgotten goes on as
+        // it was: a copy, for this alone, would cost more than it gives. So
+        // does a restart on its sign-in, which has only so long to start.
+        let own_settings = launch.as_ref().is_some_and(|l| l.own_settings);
+        if resume_as_it_was
+            && restart.is_none()
+            && has_transcript
+            && !own_settings
+            && let Some(bg_id) = &bg_id
+            && self.ended_in(&config, bg_id).await.is_ok()
+            && self.forget_bg(id, &config, bg_id, ran_in.as_deref()).await
+        {
+            resume_as_it_was = false;
+        }
         let plain_resume = has_transcript && resume_as_it_was;
+        let own_settings = own_settings || !plain_resume;
         // Whether the session that starts skips permission questions: as it
         // did, resumed with its saved options (what its start recorded, else
         // nothing recorded now either), else as its flags say.
@@ -1012,6 +1041,12 @@ impl Worker {
             let on = crate::cli::skip::in_flags(&flags);
             (on, Some(on), None)
         };
+        // The deadline of its held messages (`inbox.rs`). It reads its
+        // settings file anew at each start; the one all shared before says
+        // none.
+        let waits_ms = own_settings
+            .then(|| crate::cli::inbox::given_ms(crate::cli::inbox::own_deadline(&target)))
+            .flatten();
         // Claude Code takes `--dangerously-skip-permissions` and
         // `--permission-mode` only at its start, and its daemon resumes a
         // session it knows with its saved options (flags start a copy): the
@@ -1054,6 +1089,11 @@ impl Worker {
             }
             None => self.launch_still_wanted(id, owner, asking.as_deref())?,
         }
+        if own_settings && let Err(error) = self.write_conversation_settings(id, waits_ms) {
+            return Err(EnsureError::Failed(format!(
+                "the harness could not write the conversation's Claude Code settings ({error:#})"
+            )));
+        }
         // Sub-agents last written before this start ran in the process that
         // is gone (stopped above, or ended by itself).
         let launched_at = std::time::SystemTime::now();
@@ -1072,6 +1112,7 @@ impl Worker {
             Ok(Started::Ok { id: b, session_id }) => (b, session_id),
             Ok(Started::NotTrusted) => return Err(EnsureError::NotTrusted),
             Err(error) => {
+                self.keep_unnamed(id, delegated, &target, &error);
                 // Claude Code refused the flag (its warning not accepted,
                 // root): told by who wanted it.
                 let printed = format!("{error:#}");
@@ -1105,6 +1146,8 @@ impl Worker {
                 skip_permissions: skip_recorded,
                 skip_seen,
                 mode_reset: false,
+                waits_ms,
+                own_settings,
             });
             s.restart_held_told = false;
             s.move_held_told = None;
@@ -1120,9 +1163,15 @@ impl Worker {
         if kept.is_none() {
             // The conversation was deleted while Claude Code started: `forget`
             // had no session to stop, so this one ends here.
+            let session = Left {
+                folder: target.config_dir.clone(),
+                bg: new_bg.clone(),
+            };
+            self.world().leave(id, delegated, vec![session.clone()]);
+            self.save_state();
             match bg::stop(&target, &new_bg).await {
                 Ok(()) => match bg::rm_safely(&target, &new_bg, &cwd, None, None).await {
-                    Ok(bg::Forgot::Removed) => {}
+                    Ok(bg::Forgot::Removed) => self.no_longer_left(id, &[session]),
                     Ok(bg::Forgot::NotListed) => {
                         tracing::warn!(bg = %new_bg, "a deleted conversation's background session is not listed as ended: it is left as it is")
                     }
@@ -1405,7 +1454,20 @@ impl Worker {
                 // Claude Code waits in a hook: this message answers its card.
                 turn.prompt_seen = true;
                 Plan::Answer
-            } else if !s.asks.is_empty() || !s.behind.is_empty() {
+            } else if let Some((question, choice)) =
+                crate::cli::message::answered_by(s, &payload["message"])
+            {
+                // It chooses on a held message's card.
+                turn.prompt_seen = true;
+                if let Some(held) = &mut s.held {
+                    held.turn = Some(turn_id.clone());
+                    held.own_turn = true;
+                }
+                Plan::Held(question, choice)
+            } else if !s.asks.is_empty()
+                || !s.behind.is_empty()
+                || crate::cli::message::waits(s)
+            {
                 turn.prompt_seen = true;
                 let entry = Some(entry_id).filter(|e| !e.is_empty()).map(str::to_string);
                 Plan::Behind(crate::cli::behind::add(s, &payload, entry, want.clone()))
@@ -1475,6 +1537,13 @@ impl Worker {
                 tracing::info!(turn = %turn_id, "turn answers a question card");
                 let (me, sid, message) = (self.clone(), session_id.clone(), message.clone());
                 tokio::spawn(async move { me.answer_by_message(&sid, &message).await });
+            }
+            Some(Plan::Held(question, choice)) => {
+                tracing::info!(turn = %turn_id, "turn answers a held message's card");
+                let (me, sid) = (self.clone(), session_id.clone());
+                tokio::spawn(
+                    async move { me.answer_held_by_message(&sid, &question, choice).await },
+                );
             }
             Some(Plan::Behind(card)) => {
                 tracing::info!(turn = %turn_id, "the turn's message waits for Claude Code's question");
@@ -2048,6 +2117,11 @@ impl Worker {
             };
             let stopped = status == "cancelled";
             let mut questions = Vec::new();
+            // A held message waits in the terminal, whatever turn ends; it
+            // goes with Claude Code.
+            if gone && let Some(held) = self.with(id, |s| s.held.clone()).flatten() {
+                self.held_gone(id, &held.question);
+            }
             for (question, mut pending) in asks {
                 questions.push(question);
                 if let Some(tx) = pending.tx.take() {
@@ -2081,7 +2155,8 @@ impl Worker {
                     };
                     let left = (list["entries"].as_array().into_iter().flatten())
                         .filter(|e| e["state"] == "open" && e["turn_id"] == tid.as_str())
-                        .filter_map(|e| e["question_id"].as_str());
+                        .filter_map(|e| e["question_id"].as_str())
+                        .filter(|q| gone || !q.starts_with(crate::cli::held::MSG_PREFIX));
                     futures::future::join_all(left.map(&withdraw)).await;
                 };
                 tokio::join!(own, listed);
@@ -2094,6 +2169,7 @@ impl Worker {
             }
         }
         self.send_end(end_report(id, &turn, status, extra)).await;
+        self.pass_summary_later(id);
     }
 
     /// Sends a turn's end (`end_report`) to the harness, again until it
@@ -2667,9 +2743,23 @@ impl Worker {
         if stopping != Some(true) {
             return json!({ "cancelling": false });
         }
-        if let Some(pane) = self.pane(&id) {
-            let _ = pane.escape();
+        // Never into a held message's dialog, which it would decline.
+        let pressed = match self.pane(&id).map(|pane| pane.escape()) {
+            Some(Ok(pressed)) => pressed,
+            // No terminal to press it in.
+            _ => {
+                self.with(&id, |s| {
+                    !crate::cli::message::waits(s) && s.stop_owed.is_none()
+                }) == Some(true)
+            }
+        };
+        if !pressed {
+            tracing::info!(session = %id, turn = %turn_id, "stopped while Claude Code asks about a held message: Claude stops at its next tool call");
         }
+        self.with(&id, |s| {
+            s.stop_owed = (!pressed).then(|| crate::cli::message::Owed::now(s));
+        });
+        self.save_state();
         let me = self.clone();
         let dropped = self.forget_behind(&id, "stopped");
         if dropped > 0 {
@@ -2945,7 +3035,7 @@ impl Worker {
                         (
                             s.session_id.clone(),
                             t,
-                            !s.asks.is_empty(),
+                            !s.asks.is_empty() || crate::cli::message::waits(s),
                             s.last_activity,
                             s.bg.clone(),
                         )
@@ -3069,6 +3159,7 @@ impl Worker {
         // The engine starts this worker and the harness together, and the
         // harness can come second: its status is waited for, a while.
         let mut wait_ms = HARNESS_WAIT_MS;
+        let any = !ids.is_empty();
         for (id, bg_id) in ids {
             // A terminal card withdrawn here leaves its dialog waiting.
             let stale = self.withdraw_stale_cards(&id).await;
@@ -3085,6 +3176,9 @@ impl Worker {
             };
             // Messages sent into a turn that the last run had not typed yet.
             self.give_up_untyped_steers(&id).await;
+            // Before the turn is told to run: these open none.
+            self.peers_resumed(&id).await;
+            let stale = self.held_resumed(&id).await || stale;
             let Some(turn_id) = status["turn_id"]
                 .as_str()
                 .filter(|_| status["status"] == "running")
@@ -3142,6 +3236,17 @@ impl Worker {
                     if let Some(b) = &bg_id {
                         let _ = self.attach(&id, b).await;
                     }
+                    // Stopped under a held message's dialog: the last run was
+                    // to end it. At its deadline for a Stop the harness does,
+                    // and takes away the message's card, which waits still.
+                    let stopped = self.with(&id, |s| {
+                        let owed = s.stop_owed.as_ref();
+                        owed.is_some_and(|owed| owed.turn.as_deref() == Some(turn_id))
+                    });
+                    if stopped == Some(true) {
+                        self.end_turn(&id, "cancelled", json!({}), false).await;
+                        continue;
+                    }
                     tracing::info!(turn = %turn_id, session = %id, "turn resumed");
                 }
                 // Not known to have ended: the liveness pass asks again and
@@ -3150,6 +3255,15 @@ impl Worker {
                     tracing::warn!(%error, turn = %turn_id, session = %id, "turn resumed; listing the background sessions failed");
                 }
             }
+        }
+        if any {
+            let me = self.clone();
+            tokio::spawn(async move {
+                me.close_left_relays(None).await;
+                // One the last run was giving as it stopped.
+                sleep_ms(LEFT_RELAYS_MS).await;
+                me.close_left_relays(None).await;
+            });
         }
     }
 
@@ -3188,11 +3302,14 @@ impl Worker {
                         }));
                     }
                 }
-                Some((
-                    s.bg.clone(),
-                    self.config.on(s.config_dir.as_deref()),
-                    s.cwd.clone(),
-                ))
+                let config = self.config.on(s.config_dir.as_deref());
+                let running = s.bg.as_ref().map(|bg| Left {
+                    folder: config.config_dir.clone(),
+                    bg: bg.clone(),
+                });
+                let left = s.left.drain(..).chain(running.clone()).collect();
+                w.leave(id, s.delegated, left);
+                Some((running, config, s.cwd.clone(), s.launching.clone()))
             }
         };
         self.save_state();
@@ -3200,14 +3317,15 @@ impl Worker {
             None => {
                 tracing::info!(session = %id, "sub-agent conversation deleted; no longer followed")
             }
-            Some((bg_id, config, cwd)) => {
+            Some((running, config, cwd, launching)) => {
                 self.set_pane(id, None);
-                if let Some(b) = bg_id {
-                    let _ = bg::stop(&config, &b).await;
+                if let Some(session) = running {
+                    let b = &session.bg;
+                    let _ = bg::stop(&config, b).await;
                     // Its worktree, if it entered one, stays (`bg::rm_safely`).
                     let forgot = match &transcript {
                         Ok(transcript) => {
-                            bg::rm_safely(&config, &b, &cwd, None, transcript.as_deref()).await
+                            bg::rm_safely(&config, b, &cwd, None, transcript.as_deref()).await
                         }
                         Err(why) => Ok(bg::Forgot::Kept(why.clone())),
                     };
@@ -3218,11 +3336,15 @@ impl Worker {
                         Ok(bg::Forgot::NotListed) => {
                             tracing::warn!(session = %id, bg = %b, "the deleted conversation's background session is not listed as ended: it is left as it is");
                         }
-                        Ok(bg::Forgot::Removed) => {}
+                        Ok(bg::Forgot::Removed) => {
+                            self.no_longer_left_once_started(id, vec![session], launching)
+                        }
                         Err(error) => {
                             tracing::warn!(session = %id, bg = %b, %error, "forgetting the deleted conversation's background session failed");
                         }
                     }
+                } else {
+                    self.no_longer_left_once_started(id, Vec::new(), launching);
                 }
                 tracing::info!(session = %id, "conversation deleted; its background session ended");
             }
@@ -3293,14 +3415,15 @@ impl Worker {
     }
 
     /// Waits until Claude Code shows its prompt in `pane`, with no dialog
-    /// over it. A prompt pasted before could land in whatever the terminal
-    /// shows (a dialog, a screen still loading), and the turn would wait for
-    /// a prompt that never reached the transcript; a dialog's Enter would
-    /// choose in it (the account question's first option is "Exit Claude
-    /// Code"). The account question of a
-    /// session moved to its account's folder is answered (`owner.rs`), and
-    /// so is Claude Code's Bypass Permissions warning when the person asked
-    /// for no prompts (`expect.asked`, `skip.rs`), at most
+    /// over it, and reads its input ([`Pane::reads_input`]; a prompt that
+    /// stays with the input off counts after [`INPUT_WAIT_MS`]). A prompt
+    /// pasted before could land in whatever the terminal shows (a dialog, a
+    /// screen still loading), and the turn would wait for a prompt that never
+    /// reached the transcript; a dialog's Enter would choose in it (the
+    /// account question's first option is "Exit Claude Code"). The account
+    /// question of a session moved to its account's folder is answered
+    /// (`owner.rs`), and so is Claude Code's Bypass Permissions warning when
+    /// the person asked for no prompts (`expect.asked`, `skip.rs`), at most
     /// [`crate::cli::skip::ACCEPTS`] times; any other dialog that stays
     /// fails the turn, saying what it asks.
     pub(crate) async fn wait_ready(
@@ -3314,6 +3437,8 @@ impl Worker {
         let _waiting = ReadyWait::new(self, id);
         let mut until = now_ms() + READY_TIMEOUT_MS;
         let mut accepted = 0;
+        // Since when the prompt shows with the input still off.
+        let mut deaf_since = None;
         loop {
             // Its message waits behind a card now (`behind.rs`).
             if self.with(id, |s| {
@@ -3344,6 +3469,8 @@ impl Worker {
                     "the background session ended before it showed its prompt".into(),
                 ));
             }
+            // Before the screen: what is drawn after the input came on counts.
+            let reads_input = pane.reads_input();
             let screen = pane.screen();
             if expect.asked && crate::cli::skip::bypass_warning(&screen).is_some() {
                 if accepted >= crate::cli::skip::ACCEPTS {
@@ -3386,8 +3513,18 @@ impl Worker {
             }
             let dialog = pane::open_dialog(&screen);
             if dialog.is_none() && pane::shows_prompt(&screen) {
-                return Ok(());
+                let since = *deaf_since.get_or_insert_with(now_ms);
+                if reads_input {
+                    return Ok(());
+                }
+                if now_ms().saturating_sub(since) >= INPUT_WAIT_MS {
+                    tracing::warn!(session = %id, waited_ms = INPUT_WAIT_MS, "Claude Code shows its prompt but never turned bracketed paste on: the message is typed all the same, and may stay unsent in the input line");
+                    return Ok(());
+                }
+                sleep_ms(50).await;
+                continue;
             }
+            deaf_since = None;
             if now_ms() >= until {
                 return Err(EnsureError::Failed(match dialog {
                     Some(text) => {
@@ -3694,6 +3831,16 @@ mod tests {
             ["--verbose", "--append-system-prompt", III_NOTE]
         );
         assert_eq!(noted(&["--verbose"], None), ["--verbose"]);
+    }
+
+    // Prevents: the file rule read as one of the things to use only for iii.
+    #[test]
+    fn the_iii_note_ends_with_the_file_rule_for_every_reply() {
+        let (iii, files) = III_NOTE.rsplit_once('\n').unwrap();
+        assert!(iii.ends_with("needs one of its functions."), "{iii}");
+        assert!(files.starts_with("In every reply, "), "{files}");
+        // The form the console opens (`parseMarkdownFileLink`).
+        assert!(files.contains("[retry.ts:47](/abs/path/retry.ts:47)"));
     }
 
     // Prevents: the flag passed twice, which loses the person's text or the note.

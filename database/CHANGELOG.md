@@ -1,0 +1,63 @@
+# Changelog
+
+## 0.6.13
+
+Update if you run the SQL that `database::formatSql` returns.
+
+### Fixed
+
+- `database::formatSql` could return a statement that is not the one it got.
+  With a comment directly behind an operator (`price = 2 *-- double`), code of
+  the next line went into the comment. Comments that start with `-- fmt:` were
+  dropped. `0xFF`, `1E5`, `a$b`, `a=@b` and `@@version` were cut in two, and
+  `group_concat(a)` became `group_concat (a)`, which MySQL does not run. Now
+  only white space and the case of keywords change. If the formatter can not
+  keep all the rest, the answer is the input.
+- A name that is also a keyword (`view`, `end`, `offset`) keeps its case for
+  MySQL and SQLite.
+
+### Changed
+
+- `database::formatSql` returns large texts unchanged.
+
+## 0.6.11
+
+Update if an agent or a client that you do not fully trust can call
+`database::query`.
+
+### Changed
+
+- **One read-only rule for every backend.** `database::query`, and the
+  functions that read through it (`explain`, `browseTable`, `distinctValues`,
+  `columnStats`), send only a statement that starts with a reading keyword. The
+  statement runs in a read-only transaction that is rolled back (SQLite: under
+  `query_only`). The README says what a read can still do, and which rights to
+  give the login of a connection.
+- **Refused now, accepted before.** These fail with `inner_code: READ_ONLY`,
+  also when they only read. Run them with `database::execute`. On Postgres and
+  SQLite it gives the rows in `returned_rows`. On MySQL and MariaDB it returns
+  no rows: if you need them, use `database::prepareStatement` and
+  `database::runStatement`.
+  - Postgres: `CALL`, `DO`, `SET`, `RESET`, `LISTEN`, `ANALYZE`,
+    `CHECKPOINT`, and `DECLARE` (a cursor needs `database::beginTransaction`).
+  - MySQL and MariaDB: `CALL`, `DO`, `SET`, `SELECT … INTO @variable` and
+    comments that run as code (`/*!50000 … */`, but not
+    `/*!40001 SQL_NO_CACHE */`). MariaDB also: `USE`, `CHECK TABLE`,
+    `ANALYZE SELECT` and `SET STATEMENT … FOR`.
+  - MySQL and MariaDB: a statement with the word `INTO` in a string can be
+    refused if a string has a `\` before a quote, because the server's
+    `sql_mode` decides where that string ends. Send the value as a parameter.
+  - SQLite: a pragma that sets a value (`PRAGMA foreign_keys = ON`),
+    `PRAGMA optimize`, `PRAGMA wal_checkpoint`.
+  - Every backend: any other statement that does not start with a keyword in
+    the README table ("What a read can still do").
+- A Postgres read is rolled back, no longer committed. `SELECT pg_notify(…)` in
+  `query` still returns, but notifies nobody. Use `database::execute`.
+
+### Fixed
+
+- A Postgres advisory lock that a read takes is released when the read ends. It
+  blocked other clients until the next call on the same connection.
+- A Postgres read that times out or is cancelled is also cancelled on the
+  server.
+- The check that refuses transaction control in a batch covers more forms.

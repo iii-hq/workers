@@ -81,6 +81,24 @@ fn catalog_lists_all_functions_in_registration_order() {
             "github::pr::watch-status",
             "github::pr::event-detail",
             "github::pr::recover",
+            "github::issue::reopen",
+            "github::pr::dismiss-review",
+            "github::pr::disable-auto-merge",
+            "github::pr::revert",
+            "github::pr::viewed",
+            "github::branch::create",
+            "github::commit::create",
+            "github::pending",
+            "github::repo::recent",
+            "github::repo::options",
+            "github::repo::overview",
+            "github::repo::choices",
+            "github::item",
+            "github::pr::files",
+            "github::run::failed-log",
+            "github::pr::artifacts",
+            "github::pr::artifact",
+            "github::pr::artifact-media",
         ]
     );
 }
@@ -152,4 +170,18 @@ fn pr_on_event_schemas_match_goldens() {
         + "\n";
     support::check_golden("schemas/github.pr.on-event.args.json", &args).unwrap();
     support::check_golden("schemas/github.pr.on-event.event.json", &event).unwrap();
+}
+
+/// The GraphQL documents of the reads, whole: they were validated against
+/// GitHub's public schema (docs.github.com/public/fpt/schema.docs.graphql),
+/// which is too large to keep here, so a change to one shows up in review.
+#[test]
+fn graphql_documents_match_goldens() {
+    for (name, document) in github::reads::documents() {
+        let rel = format!(
+            "graphql/{}.graphql",
+            name.replace(", ", "-").replace(' ', "-")
+        );
+        support::check_golden(&rel, &format!("{}\n", document.trim_end())).unwrap();
+    }
 }

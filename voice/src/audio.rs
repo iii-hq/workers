@@ -37,6 +37,16 @@ pub fn pcm16_to_f32(bytes: &[u8]) -> Vec<f32> {
         .collect()
 }
 
+fn sample_to_i16(sample: f32) -> i16 {
+    (sample.clamp(-1.0, 1.0) * 32767.0) as i16
+}
+
+/// Samples as raw 16-bit little-endian PCM.
+pub fn f32_to_pcm16(samples: &[f32]) -> Vec<u8> {
+    let bytes = samples.iter().map(|&s| sample_to_i16(s).to_le_bytes());
+    bytes.flatten().collect()
+}
+
 /// Decoded audio ready for the recognizer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DecodedAudio {
@@ -125,10 +135,9 @@ pub fn encode_wav(samples: &[f32], sample_rate: u32) -> Result<Vec<u8>, String> 
     {
         let mut writer =
             hound::WavWriter::new(&mut cursor, spec).map_err(|e| format!("WAV writer: {e}"))?;
-        for sample in samples {
-            let clamped = sample.clamp(-1.0, 1.0);
+        for &sample in samples {
             writer
-                .write_sample((clamped * 32767.0) as i16)
+                .write_sample(sample_to_i16(sample))
                 .map_err(|e| format!("WAV write: {e}"))?;
         }
         writer
@@ -136,6 +145,87 @@ pub fn encode_wav(samples: &[f32], sample_rate: u32) -> Result<Vec<u8>, String> 
             .map_err(|e| format!("WAV finalize: {e}"))?;
     }
     Ok(cursor.into_inner())
+}
+
+/// Seconds of encoded speech: a WAV by its header, an MP3 by its frames.
+/// `None` for any other format.
+pub fn encoded_secs(bytes: &[u8]) -> Option<f64> {
+    if bytes.starts_with(b"RIFF") {
+        let wav = hound::WavReader::new(Cursor::new(bytes)).ok()?;
+        let spec = wav.spec();
+        let frame = u64::from(spec.channels) * u64::from(spec.bits_per_sample.div_ceil(8));
+        if frame == 0 || spec.sample_rate == 0 {
+            return None;
+        }
+        // A streamed WAV declares a length it never had.
+        let held = bytes.len() as u64 / frame;
+        let frames = u64::from(wav.duration()).min(held);
+        return Some(frames as f64 / f64::from(spec.sample_rate));
+    }
+    mp3_secs(bytes)
+}
+
+/// One MPEG audio layer III frame header: its length in bytes and seconds.
+fn mp3_frame(header: &[u8]) -> Option<(usize, f64)> {
+    const BITRATES_V1: [u32; 16] = [
+        0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0,
+    ];
+    const BITRATES_V2: [u32; 16] = [
+        0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0,
+    ];
+    let [sync, kind, rates, ..] = *header else {
+        return None;
+    };
+    if sync != 0xFF || kind & 0xE0 != 0xE0 || (kind >> 1) & 3 != 1 {
+        return None;
+    }
+    let (v1, divisor) = match (kind >> 3) & 3 {
+        3 => (true, 1),
+        2 => (false, 2),
+        0 => (false, 4),
+        _ => return None,
+    };
+    let table = if v1 { BITRATES_V1 } else { BITRATES_V2 };
+    let bitrate = table[usize::from(rates >> 4)] * 1_000;
+    let rate = [44_100, 48_000, 32_000]
+        .get(usize::from((rates >> 2) & 3))
+        .map(|rate: &u32| rate / divisor)?;
+    if bitrate == 0 {
+        return None;
+    }
+    let samples: u32 = if v1 { 1_152 } else { 576 };
+    let padding = u32::from((rates >> 1) & 1);
+    let length = samples / 8 * bitrate / rate + padding;
+    Some((length as usize, f64::from(samples) / f64::from(rate)))
+}
+
+fn mp3_secs(bytes: &[u8]) -> Option<f64> {
+    let mut at = 0;
+    if let [b'I', b'D', b'3', _, _, _, size @ ..] = bytes
+        && size.len() >= 4
+    {
+        // An ID3v2 tag's size spends seven bits of each byte.
+        at = size[..4]
+            .iter()
+            .fold(0usize, |n, b| n << 7 | usize::from(b & 0x7F))
+            + 10;
+    }
+    let first = at;
+    let mut secs = 0.0;
+    while let Some((length, frame_secs)) = bytes.get(at..).and_then(mp3_frame) {
+        let frame = &bytes[at..bytes.len().min(at + length)];
+        // The first frame may only describe the others.
+        let describes = at == first
+            && frame
+                .windows(4)
+                .take(48)
+                .any(|w| w == b"Xing" || w == b"Info");
+        if !describes {
+            secs += frame_secs;
+        }
+        at += length;
+    }
+    (secs > 0.0).then_some(secs)
 }
 
 #[cfg(test)]
@@ -229,5 +319,32 @@ mod tests {
     #[test]
     fn garbage_is_not_a_wav() {
         assert!(decode_wav(b"definitely not audio").is_err());
+    }
+
+    #[test]
+    fn encoded_speech_tells_its_length() {
+        let wav = encode_wav(&vec![0.1; 24_000], 16_000).unwrap();
+        assert_eq!(encoded_secs(&wav), Some(1.5));
+        // A streamed header claims more than the file holds.
+        let mut streamed = wav.clone();
+        streamed[40..44].copy_from_slice(&0x7FFF_FFF0u32.to_le_bytes());
+        let secs = encoded_secs(&streamed).unwrap();
+        assert!((1.5..1.51).contains(&secs), "{secs}");
+
+        // MPEG-2 layer III at 64 kbit/s and 24 kHz: 192 bytes, 24 ms.
+        let mut frame = vec![0u8; 192];
+        frame[..4].copy_from_slice(&[0xFF, 0xF3, 0x84, 0xC4]);
+        let mut info = frame.clone();
+        info[13..17].copy_from_slice(b"Info");
+        let mut mp3 = b"ID3\x04\x00\x00\x00\x00\x00\x05tag..".to_vec();
+        mp3.extend(info);
+        for _ in 0..50 {
+            mp3.extend(&frame);
+        }
+        let secs = encoded_secs(&mp3).unwrap();
+        assert!((secs - 1.2).abs() < 1e-9, "{secs}");
+
+        assert_eq!(encoded_secs(b"OggS...."), None);
+        assert_eq!(encoded_secs(b""), None);
     }
 }

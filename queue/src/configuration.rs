@@ -457,6 +457,7 @@ mod tests {
                     queue_config: None,
                     group: None,
                 },
+                target: None,
             })
             .await
             .unwrap();
@@ -502,6 +503,7 @@ mod tests {
                     queue_config: None,
                     group: None,
                 },
+                target: None,
             })
             .await
             .unwrap();

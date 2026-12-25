@@ -94,8 +94,8 @@ pub struct FilterSpec {
     /// A SQL boolean expression in the driver's dialect (`price > 10 AND
     /// name ILIKE 'a%'`), ANDed with the other filters inside its own
     /// parentheses. One expression only: no `;`, no comments, no unbalanced
-    /// parentheses, no placeholders — and it runs in a read-only transaction
-    /// (sqlite: `query_only`), so it can never write.
+    /// parentheses, no placeholders — and it runs read-only, like
+    /// `database::query`.
     #[serde(default)]
     pub raw: Option<String>,
     #[serde(default)]
@@ -503,9 +503,9 @@ pub const MAX_RAW_FILTER_LEN: usize = 4_096;
 /// server reads differently; a backslash inside a quoted span is refused
 /// where its meaning depends on server settings.
 ///
-/// This is the outer wall. The inner one is the server: the filter runs in a
-/// read-only transaction (postgres, mysql) or under `query_only` (sqlite),
-/// through the extended / prepared protocol that takes a single statement.
+/// This is the outer wall. The inner one is `database::query`: the filter runs
+/// with its read-only guarantees, through the extended / prepared protocol
+/// that takes a single statement.
 pub fn check_raw_filter(driver: DriverKind, raw: &str) -> Result<(), DbError> {
     let refuse = |why: &str| invalid(format!("raw filter refused: {why}"));
     let text = raw.trim();

@@ -45,8 +45,10 @@ const buttonVariants = cva(
           'bg-primary text-primary-foreground shadow-xs inset-shadow-highlight hover:bg-primary/85 focus-visible:border-primary',
         secondary,
         outline: secondary,
+        // A red wash with red ink, not a solid red slab: danger reads at a
+        // glance without shouting over the primary action.
         destructive:
-          'bg-destructive text-destructive-foreground shadow-xs inset-shadow-highlight hover:bg-destructive/90 focus-visible:border-destructive/40 focus-visible:ring-destructive/30',
+          'bg-destructive/10 text-destructive-ink hover:bg-destructive/15 focus-visible:border-destructive/40 focus-visible:ring-destructive/30 dark:bg-destructive/15 dark:hover:bg-destructive/25',
         ghost:
           'hover:bg-surface-hover hover:text-foreground aria-expanded:bg-surface-selected aria-expanded:text-foreground aria-pressed:bg-surface-selected aria-pressed:text-foreground',
         // A hairline outline on no fill, resting in the faint ink: the

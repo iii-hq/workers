@@ -37,6 +37,10 @@ rules:
   # With `spend: true` it pays from the person's account, and it is they who
   # check a key.
   - '!router::provider::check'
+  # The same from Voice's page: a check that asks the service, and a voice that
+  # says its sentence, may be paid by the person.
+  - '!voice::choices::check'
+  - '!voice::voices::sample'
   - '!router::models::reconcile'
   - '!router::chat'
   - '!router::complete'
@@ -66,6 +70,7 @@ rules:
   # makes those calls on the person's behalf. list/get/status/detect return
   # metadata only (masked hints, fingerprints) and stay at the default.
   - '!secrets::resolve'
+  - '!secrets::backend-references'
   - '!secrets::set'
   # compare-and-set is the atomic twin of set; deny it too.
   - '!secrets::compare-and-set'
@@ -99,6 +104,16 @@ rules:
   # queue's engine event handler (functions/workers available): wakes waits
   # for a target function and the engine-restart check; engine dispatch only.
   - '!queue::on-engine-change'
+  - '!queue::on-config-change'
+  # iii::durable::publish under the queue worker's own name: it calls every
+  # listener of a topic, past what that function's own rule says. The other
+  # queue::* functions have no rule, as engine::queue::* and iii::queue::* have
+  # none: they ask.
+  - '!queue::publish'
+  # The iii app's plumbing: the native app's bundle, and the names a widget's
+  # settings offer.
+  - '!queue::native-ui'
+  - '!queue::options'
   # judge-typesafe's and judge-openai's own secrets::on-changed observers (drop
   # a rotated key).
   - '!judge-typesafe::on-secret-change'
@@ -392,7 +407,7 @@ rules:
   - '!security-scan::on-schedule'
   # sentinel: observer and queue targets only. The console drives grouping
   # through the read surface. Of this worker's own functions, an investigation
-  # may call the four below; everything else it may call is in
+  # may call the five below; everything else it may call is in
   # `INVESTIGATION_ALLOW` (sentinel/src/functions.rs).
   - '!sentinel::ingest'
   - '!sentinel::on-trace-activity'
@@ -401,10 +416,12 @@ rules:
   - '!sentinel::on-schedule'
   - '!sentinel::on-config-change'
   - '!sentinel::ui-content'
+  - '!sentinel::native-ui'
   - 'sentinel::evidence::get'
   - 'sentinel::trace::get'
   - 'sentinel::logs::list'
   - 'sentinel::diagnosis::record'
+  - 'sentinel::diagnosis::note'
   - '!context::on-config-change'
   - '!approval::on-config-change'
   # browser: console-UI plumbing, never agent-callable. pick::* and hint are
@@ -473,6 +490,10 @@ rules:
   # the engine URL / bound port topology is itself sensitive.
   - '!rbac-proxy::on-config-change'
   - '!rbac-proxy::on-functions-changed'
+  # The same handlers of a proxy started with an instance name
+  # (`rbac-proxy::<instance>::...`).
+  - '!rbac-proxy::*::on-config-change'
+  - '!rbac-proxy::*::on-functions-changed'
   - '!telegram-bot::on-config-change'
   - '!telegram-bot::on-message-added'
   - '!telegram-bot::on-message-updated'
@@ -507,6 +528,10 @@ rules:
   # trusted engine plumbing, never direct agent calls. Starting/stopping a
   # watch or acquiring/releasing a public tunnel stays approval-gated.
   - '!github::webhooks::*'
+  # The iii app's plumbing: the bundle of the native UI, and the names a
+  # widget's form offers.
+  - '!github::native-ui'
+  - '!github::repo::options'
   - '!tunnel::on-config-change'
   # openwiki: internal observer targets. cron::refresh-due is the per-wiki
   # cron::on-tick target; on-turn-started/completed observe
@@ -531,11 +556,6 @@ rules:
   # the other on-config-change denies.
   - '!document::on-config-change'
 
-  # canvas: internal target. The hot-reload hook follows the same pattern as
-  # the other on-config-change denies; ui-file serves the whiteboard's fonts to
-  # the ADE.
-  - '!canvas::on-config-change'
-  - '!canvas::ui-file'
   # a2ui: Console action ingress and lifecycle hooks are trusted plumbing.
   # Agents compose/apply surfaces through the public functions below; only the
   # Console may inject a user gesture into an existing Harness session.
@@ -574,6 +594,11 @@ rules:
   - router::models::budget
   - router::models::supports
   - router::provider::list
+  # Who writes what the person says and who reads aloud, and what is missing:
+  # reads, with no key. Choosing, bringing and removing are asked.
+  - voice::choices::list
+  - voice::voices::list
+  - voice::doctor
   # harness::status is read-only (current turn status for a session), and
   # harness::observers::list is the matching read over a session's own
   # observers. The teardown half (harness::observers::dispose) is NOT listed:
@@ -711,6 +736,57 @@ rules:
   - cron::schedules::fires
   - cron::schedules::preview
   - cron::runs::list
+  # canvas: agents draw and answer; a person deletes, sends the notes and
+  # chooses who draws.
+  # A person decides these: what is deleted for good, the engine's settings,
+  # and which agent has a canvas.
+  - '!canvas::delete'
+  - '!canvas::settings'
+  - '!canvas::hand'
+  # What a person wrote and hasn't sent is theirs to change and to send.
+  - '!canvas::notes::edit'
+  - '!canvas::notes::remove'
+  - '!canvas::notes::send'
+  # The iii app's plumbing, and the reload of the settings.
+  - '!canvas::native-ui'
+  - '!canvas::file'
+  - '!canvas::pictures'
+  - '!canvas::on-config-change'
+  # canvas::on-notes and canvas::on-change have no rule: a deny would keep
+  # agents from observing them too, and they carry nothing to hide. A call,
+  # which would make an event up, asks.
+  # canvas::export: no rule, on purpose. It writes files on the engine's
+  # machine, where the call says: each call waits for a person's yes.
+  # canvas::notes::add: no rule, on purpose. A note is a person's word, and an
+  # agent acts on it: each call waits for a person's yes.
+  # In the mode `full` nothing waits but what the gate's `always_ask` lists: to
+  # hold both there too, add them to it.
+  # Drawing is what a canvas is for: a round keeps what was there before.
+  - canvas::create
+  - canvas::list
+  - canvas::get
+  - canvas::update
+  - canvas::find
+  - canvas::plan
+  - canvas::board::write
+  - canvas::board::edit
+  - canvas::board::read
+  - canvas::board::place
+  - canvas::board::remove
+  - canvas::look
+  - canvas::check
+  - canvas::rounds::start
+  - canvas::rounds::finish
+  - canvas::rounds::list
+  - canvas::rounds::get
+  - canvas::rounds::bring-back
+  - canvas::notes::list
+  - canvas::notes::read
+  - canvas::notes::answer
+  - canvas::notes::wait
+  - canvas::agreed::read
+  - canvas::agreed::write
+  - canvas::agents
   # ui-runtime: the iii app's plumbing. It opens, feeds, renews and closes the
   # VMs that draw workers' native UIs on a device; on-vm-event and fence are
   # the worker's own (private: only it calls them). None is for agents.
@@ -732,7 +808,12 @@ rules:
   - tailscale::ip
   - tailscale::netcheck
   - tailscale::ping
-  - tailscale::whois
+  # A whois that names a `capability` reads the tailnet policy's grants to a
+  # machine, so it falls through to needs_approval.
+  - function: tailscale::whois
+    action: allow
+    args:
+      capability: { equals: null }
   - tailscale::dns::status
   - tailscale::dns::query
   - tailscale::peers::list
@@ -795,7 +876,8 @@ rules:
   - fp::countBy
   # github: read-only GitHub queries (list/view/diff/checks/attention/search)
   # are safe reads. Mutations (create/edit/merge/comment/reply/review/close/
-  # rerun/cancel/workflow run/release create) and the escape hatches
+  # rerun/cancel/workflow run/release create/branch create/commit create) and
+  # the escape hatches
   # (github::exec — arbitrary gh commands; github::api — any REST endpoint
   # including writes) stay at the needs_approval default.
   - github::info
@@ -822,6 +904,19 @@ rules:
   - github::search::issues
   - github::search::prs
   - github::search::code
+  # The reads behind its native UI; that UI's writes (issue::reopen,
+  # pr::dismiss-review, pr::disable-auto-merge, pr::revert, pr::viewed) keep
+  # needs_approval.
+  - github::pending
+  - github::item
+  - github::repo::recent
+  - github::repo::overview
+  - github::repo::choices
+  - github::pr::files
+  - github::pr::artifacts
+  - github::pr::artifact
+  - github::pr::artifact-media
+  - github::run::failed-log
   # web::fetch is load-bearing for the system prompt's SDK-reference gate and
   # for verifying `http::on-request` observers; it enforces size/timeout caps
   # and server-side SSRF protection, so it is allowed by default.
@@ -851,23 +946,6 @@ rules:
   - document::detect
   - document::to-markdown
   - document::extract-assets
-
-  # canvas: every function touches only the worker's own store (state scope
-  # "canvas"), sources are size-capped by its configuration, and nothing here
-  # spends, executes, or leaves the machine. Storing and revising a diagram is
-  # the point of the surface, so the write half stays agent-callable too —
-  # gating it would mean an approval prompt to draw a picture.
-  - canvas::create
-  - canvas::get
-  - canvas::list
-  - canvas::update
-  - canvas::delete
-  - canvas::syntax
-  - canvas::validate
-  - canvas::element::add
-  - canvas::element::update
-  - canvas::element::delete
-  - canvas::element::list
 
   # a2ui: generated content is declarative data rendered through the fixed
   # Console catalog, never executable code. Size/component caps and the bounded
@@ -931,6 +1009,8 @@ rules:
   # agent (handoff, handoff::stop) and stopping a local run (check::cancel); the
   # page's live streams and alerts; and the internal on-* functions. The agent
   # reads (api, status, check, values, propose) and prepares; the person confirms.
+  # iii-cloud::auto::* act in an environment as far as the person let the hand-off go:
+  # the worker decides that itself, at each write (`power::may` in iii-cloud).
   # A deny blocks only the agent: the page calls the worker directly.
   - '!iii-cloud::deploy'
   # Opens the pull request from dev into production with the person's gh: the page's.
@@ -939,6 +1019,8 @@ rules:
   # secret::provide takes a secret value: the person types it on the page
   # (a console call bypasses this gate). The agent only sees that it was saved.
   - '!iii-cloud::secret::provide'
+  # Gives a secret a random value, over the one it has when asked to: the person's, on the page.
+  - '!iii-cloud::secret::generate'
   # Stops the agent's turn for a hand-off: the page's button, never the agent's call
   # (it could stop another session's work).
   - '!iii-cloud::handoff::stop'
@@ -946,13 +1028,20 @@ rules:
   - '!iii-cloud::handoff'
   # Ties a chat to a hand-off: the page's, after it opens the chat (another chat's work would be followed).
   - '!iii-cloud::handoff::bind'
-  # The person's words and answers into the agent's chat, from the page's mini chat: never the agent's own call.
+  # How far an agent may go in an environment: the person's word, never an agent's.
+  - '!iii-cloud::handoff::reach'
+  # The page's mini chat: what an agent says and asks, and the person's words and answers into it. Never an agent's call.
+  - '!iii-cloud::agent::feed'
   - '!iii-cloud::agent::send'
   - '!iii-cloud::agent::answer'
   # The page's sign-out and cancel of a waiting sign-in.
   - '!iii-cloud::disconnect'
   # Removing a project from this machine deletes local work: the person's, on the page.
   - '!iii-cloud::project::forget'
+  # Cloning a repository into the home folder with the person's git: the person's, on the page.
+  - '!iii-cloud::clone'
+  # Lists the folders of the home folder, for the person to pick one.
+  - '!iii-cloud::folders'
   # The person's "Stop" of a local run, on the page.
   - '!iii-cloud::check::cancel'
   # Making a project or an environment is the person's explicit choice, on the page.
@@ -962,6 +1051,7 @@ rules:
   - '!iii-cloud::on-change'
   - '!iii-cloud::on-config-change'
   - '!iii-cloud::ui-content'
+  - '!iii-cloud::native-ui'
   # values::save writes the values the person chose (secrets too): the page's.
   - '!iii-cloud::values::save'
   # values::skip is the person's "skip for now", on the page.

@@ -593,16 +593,19 @@ dependencies = [
 
 [[package]]
 name = "github"
-version = "0.6.5"
+version = "0.6.7"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "clap",
  "futures",
  "hex",
  "hmac",
  "iii-console-ui",
+ "iii-function-titles",
  "iii-http",
+ "iii-native-ui",
  "iii-sdk",
  "libc",
  "rand 0.8.8",
@@ -934,6 +937,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-function-titles"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "iii-sdk",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
 name = "iii-helpers"
 version = "0.28.0-alpha.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -978,6 +992,19 @@ dependencies = [
  "tracing-opentelemetry",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "iii-native-ui"
+version = "0.1.0"
+dependencies = [
+ "iii-sdk",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

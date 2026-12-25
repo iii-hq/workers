@@ -23,6 +23,8 @@ pub struct PostgresPool {
 
 pub type PgClient = deadpool_postgres::Object;
 
+const CANCEL_TIMEOUT: Duration = Duration::from_secs(5);
+
 impl PostgresPool {
     /// Live occupancy from deadpool's own counters.
     pub fn stats(&self) -> crate::pool::PoolStats {
@@ -60,11 +62,12 @@ impl PostgresPool {
         let (config, tls) = connector.pg().ok_or_else(|| DbError::ConfigError {
             message: "internal: postgres pool built from a non-postgres connector".into(),
         })?;
-        // `Clean` resets session state when a connection comes back:
+        // `Clean` resets session state when a connection is drawn again:
         // `RESET ALL`, `UNLISTEN *`, `pg_advisory_unlock_all()`, temp tables
         // and sequences, open cursors. Without it one caller's
-        // `set_config(…, false)` or advisory lock (both possible from a
-        // read-only `query`) leaked into whoever drew the connection next.
+        // `set_config(…, false)` or advisory lock leaked into whoever drew the
+        // connection next. Until then a lock blocks other clients, so a read
+        // releases its own (`driver::postgres::ReadClient`).
         // Prepared statements survive (no `DISCARD ALL`).
         let manager_config = || ManagerConfig {
             recycling_method: RecyclingMethod::Clean,
@@ -108,6 +111,29 @@ impl PostgresPool {
     pub fn with_db_name(mut self, name: &str) -> Self {
         self.db_name = Arc::from(name);
         self
+    }
+
+    /// Close `client`, and stop the statement that it may still run: the
+    /// server ends a session, with its locks, only after its statement.
+    pub(crate) fn discard(&self, client: PgClient) {
+        let running = client.cancel_token();
+        drop(PgClient::take(client));
+        // It also keeps the tunnel open for the cancel request.
+        let connector = self.connector.clone();
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        runtime.spawn(async move {
+            let cancel = async {
+                match connector.pg() {
+                    Some((_, Some(tls))) => running.cancel_query(tls.clone()).await,
+                    _ => running.cancel_query(NoTls).await,
+                }
+            };
+            if let Ok(Err(e)) = tokio::time::timeout(CANCEL_TIMEOUT, cancel).await {
+                tracing::warn!(error = %e, "postgres: a statement could not be cancelled");
+            }
+        });
     }
 
     pub async fn acquire(&self) -> Result<PgClient, DbError> {

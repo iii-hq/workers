@@ -34,7 +34,7 @@ const EVENT_ARGS = {
     TimePicker: 'value: string',
     Dial: 'minute: number',
   },
-  press: { Image: 'x: number, y: number' },
+  press: { Image: 'x: number, y: number', Canvas: 'board: string | null, x: number, y: number' },
   submit: { '*': 'text: string' },
   select: {
     CodeView: 'line: number',
@@ -46,13 +46,18 @@ const EVENT_ARGS = {
     HeatGrid: 'row: number, column: number',
     Treemap: 'id: string',
     Flow: 'id: string',
+    Canvas: 'id: string',
     '*': 'index: number',
   },
   focus: { '*': 'focused: boolean' },
-  frame: { '*': 'width: number, height: number, modeChanged: boolean' },
+  frame: {
+    HtmlView: 'w: number, h: number, scale: number',
+    '*': 'width: number, height: number, modeChanged: boolean',
+  },
+  end: { HtmlView: 'w: number, h: number' },
   error: { '*': 'message: string' },
   keyboard: { '*': 'open: boolean' },
-  longPress: { RemoteScreen: 'x: number, y: number' },
+  longPress: { RemoteScreen: 'x: number, y: number', Canvas: 'board: string | null, x: number, y: number' },
   link: { '*': 'href: string' },
   // The SDK hands the source List over as its node (the object a `ref` gives), not the wire id.
   drop: { '*': 'key: string | number, index: number, source: NodeRef | null' },
@@ -60,10 +65,14 @@ const EVENT_ARGS = {
   edit: { '*': 'path: ValuePath, value: JsonValue' },
   sort: { '*': 'column: string' },
   filter: { '*': 'column: string, value: JsonValue' },
-  open: { Markdown: 'href: string', '*': 'id: string' },
+  open: { Markdown: 'href: string', Canvas: 'pin: string', '*': 'id: string' },
+  play: { '*': 'board: string' },
   hold: { '*': 'phase: HoldPhase' },
   shortcut: { '*': 'id: string' },
-  region: { '*': 'x: number, y: number, w: number, h: number' },
+  region: {
+    Canvas: 'x: number, y: number, w: number, h: number, zoom: number',
+    '*': 'x: number, y: number, w: number, h: number',
+  },
   check: { '*': 'keys: (string | number)[]' },
   time: { '*': 'seconds: number, playing: boolean' },
 }
@@ -176,6 +185,18 @@ const ADDED = {
     'Page.shortcuts',
     'Page.onShortcut',
   ],
+  7: [
+    'Canvas',
+    'Compare',
+    'Blocks',
+    'Pin',
+    'HtmlView.page',
+    'HtmlView.resize',
+    'HtmlView.fold',
+    'HtmlView.cover',
+    'HtmlView.onFrame',
+    'HtmlView.onEnd',
+  ],
 }
 
 /** Props an SDK component owns itself instead of passing straight through. */
@@ -222,16 +243,47 @@ const HAND_TYPED = {
   RemoteScreen: { region: 'Prop<PictureRegion>', point: 'Prop<PicturePoint>' },
   Markdown: { images: 'Prop<MarkdownImages>' },
   Video: { src: 'Prop<HostFile>', marks: 'Prop<readonly VideoMark[]>' },
-  HtmlView: { src: 'Prop<HostFile>' },
+  HtmlView: {
+    src: 'Prop<HostFile>',
+    page: 'Prop<PageSize>',
+    resize: 'Prop<PageResize>',
+    cover: 'Prop<HostFile>',
+  },
+  Canvas: {
+    boards: 'Prop<readonly Board[]>',
+    labels: 'Prop<readonly CanvasLabel[]>',
+    pins: 'Prop<readonly CanvasPin[]>',
+    selected: 'Prop<string | readonly string[]>',
+    view: 'Prop<CanvasView>',
+    inset: 'Prop<CanvasInset>',
+    playing: 'Prop<CanvasPlaying>',
+    cursor: 'Prop<CanvasCursor>',
+  },
+  Compare: {
+    before: 'Prop<HostFile>',
+    after: 'Prop<HostFile>',
+    pins: 'Prop<readonly ComparePin[]>',
+    region: 'Prop<PictureRegion>',
+  },
+  Blocks: { items: 'Prop<readonly Block[]>' },
   Page: { shortcuts: 'Prop<readonly PageShortcut[]>' },
 }
 
 /** The types of ../types the hand-typed props name. */
 const HAND_IMPORTS = [
+  'Block',
+  'Board',
+  'CanvasCursor',
+  'CanvasInset',
+  'CanvasLabel',
+  'CanvasPin',
+  'CanvasPlaying',
+  'CanvasView',
   'ChartLive',
   'ChartSeries',
   'ChartThreshold',
   'ChartTones',
+  'ComparePin',
   'DialMark',
   'FlowLink',
   'FlowNode',
@@ -240,7 +292,9 @@ const HAND_IMPORTS = [
   'HostFile',
   'LineMarks',
   'MarkdownImages',
+  'PageResize',
   'PageShortcut',
+  'PageSize',
   'PicturePoint',
   'PictureRegion',
   'SentencePart',
@@ -305,12 +359,15 @@ function literal(value) {
 
 /** The table travels in every bundle: nulls at the end of a spec are left out. */
 function propSpec(prop) {
-  const spec = [String(prop.tag), q(prop.type)]
+  const spec = [String(prop.tag), typeName(prop.type)]
   const fallback = prop.default ?? null
-  if (prop.type === 'enum' || fallback !== null) spec.push(prop.type === 'enum' ? q(prop.enum) : 'null')
-  if (fallback !== null) spec.push(literal(fallback))
+  if (prop.type === 'enum' || fallback !== null) spec.push(literal(fallback))
+  if (prop.type === 'enum') spec.push(q(prop.enum))
   return `[${spec.join(', ')}]`
 }
+
+/** The const that holds a value type's name (T_STRING): the table says each some seventy times, minified to a letter. */
+const typeName = (type) => `T_${type.toUpperCase()}`
 
 /** `head[a, b]tail` on one line, or one item per line when it would pass biome's 120 columns. */
 function list(head, items, tail, indent = '') {
@@ -366,8 +423,8 @@ function genCatalog(catalog) {
   out.push(`export const ROOT_PAGE = ${q(catalog.protocol.rootPage)}\n`)
 
   out.push(...union('export type ValueType =', Object.keys(catalog.valueTypes).map(q)), '')
-  out.push('/** [tag, value type, enum name or null, the default]; not there = null. */')
-  out.push('export type PropSpec = readonly [number, ValueType, (EnumName | null)?, unknown?]\n')
+  out.push('/** [tag, value type, the default, the enum of an enum]; not there = null. */')
+  out.push('export type PropSpec = readonly [number, ValueType, unknown?, EnumName?]\n')
   out.push('/** [slot index, takes many children, is a List template (not there = no)]. */')
   out.push('export type SlotSpec = readonly [number, boolean, boolean?]\n')
   out.push('export interface TypeSpec {')
@@ -378,6 +435,14 @@ function genCatalog(catalog) {
   out.push('  readonly slots: Readonly<Record<string, SlotSpec>>')
   out.push('}\n')
 
+  out.push(
+    '/** The value types by a name each: these tables travel in every bundle, and a name is one letter there. */',
+  )
+  const used = new Set([...catalog.commonProps, ...catalog.types.flatMap((t) => t.props)].map((p) => p.type))
+  for (const type of Object.keys(catalog.valueTypes)) {
+    if (used.has(type)) out.push(`const ${typeName(type)} = ${q(type)}`)
+  }
+  out.push('')
   out.push('/** Props every type has (tags 1–9). */')
   out.push('export const COMMON_PROPS: Readonly<Record<string, PropSpec>> = {')
   for (const p of catalog.commonProps) out.push(`  ${p.name}: ${propSpec(p)},`)

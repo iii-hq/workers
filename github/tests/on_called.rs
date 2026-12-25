@@ -66,6 +66,7 @@ async fn on_called_is_private_and_called_once_per_run_while_observed() {
         "github::pr::list",
         "pr list".into(),
         None,
+        false,
         list_prs(),
     )
     .await
@@ -97,6 +98,7 @@ async fn on_called_is_private_and_called_once_per_run_while_observed() {
         "github::pr::list",
         "pr list --repo=o/r".into(),
         Some("o/r".into()),
+        false,
         list_prs(),
     )
     .await
@@ -186,6 +188,7 @@ async fn an_observed_run_reaches_its_observer_once() {
         "github::pr::view",
         "pr view 1".into(),
         Some("o/r".into()),
+        false,
         async { Ok::<_, Error>(json!({ "value": { "number": 1 } })) },
     )
     .await
@@ -195,6 +198,7 @@ async fn an_observed_run_reaches_its_observer_once() {
         "github::pr::list",
         "pr list --repo=o/r".into(),
         Some("o/r".into()),
+        false,
         list_prs(),
     )
     .await

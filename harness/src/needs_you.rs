@@ -3,9 +3,10 @@
 //! count and notify from.
 //!
 //! - **Asks.** An open (or `answering`) question card is an item: a
-//!   `permission`, `trust` or `terminal` card by its v2 object, any other a
-//!   `question`. An answered card whose answer the worker's agent did not
-//!   take (`relay.state: failed`) is a `relay_failed` item.
+//!   `permission`, `trust`, `terminal` or held-message (`message`) card by
+//!   its v2 object, any other a `question`. An answered card whose answer
+//!   the worker's agent did not take (`relay.state: failed`) is a
+//!   `relay_failed` item.
 //! - **Approvals.** A call approval-gate holds for a person is an `approval`
 //!   item from `approval::on-pending-created` until
 //!   `approval::on-pending-resolved` ([`approvals`]).
@@ -38,7 +39,7 @@ use crate::types::message::AgentMessage;
 pub const LIST_ID: &str = "harness::needs-you::list";
 pub const LIST_DESC: &str = "Internal: what waits on a person across every session of this \
      harness, for the apps' Needs-you counts, rows and notifications: open question cards \
-     (permission, question, trust, terminal), answers a worker's agent did not take \
+     (permission, question, trust, terminal, message), answers a worker's agent did not take \
      (relay_failed) and calls approval-gate holds (approval). Filter by root_session_id or \
      session_id; items are ordered by since_ms. A permission item's quick holds two \
      harness::ask::answer call templates: the caller adds by before it calls. \
@@ -68,7 +69,9 @@ const REVISION_KEY: &str = "revision";
 /// unless a write fails.
 const REVISION_RESERVE: u64 = 1_000;
 
-/// What waits on the person.
+/// What waits on the person. A `message` is another session's, held until the
+/// person delivers or declines it: always high risk, read before it is
+/// answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemKind {
@@ -76,6 +79,7 @@ pub enum ItemKind {
     Question,
     Trust,
     Terminal,
+    Message,
     RelayFailed,
     Approval,
 }
@@ -353,6 +357,15 @@ pub(crate) fn ask_draft(entry: &Entry, agent: Option<&str>) -> Option<Draft> {
         return Some(base(
             ItemKind::Trust,
             format!("Trust {folder}"),
+            Risk::High,
+            entry.asked_at,
+        ));
+    }
+    if let Some(held) = &card.held_message {
+        let sender = text(held, &["sender", "name"]).unwrap_or("another conversation");
+        return Some(base(
+            ItemKind::Message,
+            format!("Message from {sender}"),
             Risk::High,
             entry.asked_at,
         ));
@@ -712,6 +725,15 @@ impl NeedsYou {
         self.index().revision
     }
 
+    /// Whether something waits for the person in the tree of `root`.
+    pub(crate) fn waits(&self, root: &str) -> bool {
+        let index = self.index();
+        index
+            .items
+            .values()
+            .any(|item| item.root_session_id == root)
+    }
+
     pub(crate) fn get(&self, id: &str) -> Option<Item> {
         self.index().items.get(id).cloned()
     }
@@ -924,7 +946,12 @@ async fn announce(deps: &Deps, events: Vec<NeedsYouEvent>) {
     if events.is_empty() {
         return;
     }
+    let mut looked = std::collections::BTreeSet::new();
     for event in &events {
+        // Before anybody can answer it, and once for the whole conversation.
+        if event.op == NeedsYouOp::Set && looked.insert(&event.root_session_id) {
+            crate::side_chat::voice::give_back(deps, &event.root_session_id).await;
+        }
         deps.events.emit_needs_you(event).await;
     }
     persist_revision(deps).await;

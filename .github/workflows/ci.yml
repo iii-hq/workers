@@ -324,20 +324,11 @@ jobs:
       # (presentation, access, schema form); iii-cloud: the page's model and
       # components, plus its biome lint; iii-directory: the composer's
       # run-settings model and menu; acp-client: the Chat cards' parsers and
-      # renderer; canvas: the page, the cards and the scenes. Installed by the
-      # pre-build.
+      # renderer. Installed by the pre-build.
       - name: UI tests
-        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud' || matrix.worker == 'iii-directory' || matrix.worker == 'acp-client' || matrix.worker == 'canvas'
+        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud' || matrix.worker == 'iii-directory' || matrix.worker == 'acp-client'
         working-directory: ${{ matrix.worker }}/ui
         run: pnpm test
-
-      # What a canvas holds asks no other server until the person taps: the
-      # built page in a real browser. Playwright is ade/web's.
-      - name: UI browser test (canvas)
-        if: matrix.worker == 'canvas'
-        run: |
-          (cd ../ade/web && pnpm exec playwright install --with-deps chromium)
-          (cd ui && pnpm test:browser)
 
       - name: UI lint (iii-cloud)
         if: matrix.worker == 'iii-cloud'
@@ -445,6 +436,15 @@ jobs:
           [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
           echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
           iii --version
+
+      # canvas: what canvas::check measures in a page is measured in a real
+      # browser (tests/measure.rs), and skipped where there is none. The one
+      # without a window is enough. Node is there for the native-ui bundle.
+      - name: Install Chromium for the canvas tests
+        if: matrix.worker == 'canvas'
+        run: |
+          npx --yes playwright@1.61.1 install --with-deps --only-shell chromium
+          echo "CANVAS_TEST_REQUIRE_CHROMIUM=1" >> "$GITHUB_ENV"
 
       - name: Run tests
         if: matrix.worker != 'browser' && matrix.worker != 'sandbox-libkrun' && matrix.worker != 'harness'
@@ -590,6 +590,30 @@ jobs:
         with:
           worker: ${{ matrix.worker }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # The smoke action installed the pinned CLI. Use a fresh engine for
+      # the handoff so only the test's workers can answer its calls.
+      - name: Test Web page reader on a dedicated engine
+        if: github.event_name == 'pull_request' && matrix.worker == 'web'
+        run: bash tests/run-page-reader-engine.sh
+
+      # Opens the console the smoke just booted, with 129 worker page files, and
+      # fails when a visit asks for more files or bytes than the limits in
+      # ade/web/e2e/stress/cold-start.spec.ts. The smoke installed the engine.
+      - name: Cold start limits (ade)
+        if: github.event_name == 'pull_request' && matrix.worker == 'ade'
+        working-directory: ade/web
+        env:
+          COLD_START_ADE_BIN: ${{ github.workspace }}/ade/target/debug/ade
+        run: |
+          set -euo pipefail
+          III_ENGINE_BIN="$(command -v iii)"
+          export III_ENGINE_BIN
+          pnpm exec playwright install --with-deps chromium
+          pnpm test:cold-start || {
+            tail -n 100 "$GITHUB_WORKSPACE"/target/console-stress/cold-start-logs/*/*.log
+            exit 1
+          }
 
       # The next push to this pull request skips the worker if nothing it is
       # built or tested from changed (discover). main never skips.
@@ -1439,7 +1463,38 @@ jobs:
       - name: Native apps tests
         # One app at a time: each runs its files side by side already, and five at once
         # on 4 cores took a script past even the scaled deadline.
-        run: pnpm --workspace-concurrency=1 --filter '@iii-workers/*-native-ui' test
+        # iii cloud's are in the job below.
+        run: pnpm --workspace-concurrency=1 --filter '@iii-workers/*-native-ui' --filter '!@iii-workers/iii-cloud-native-ui' test
+
+  # iii cloud's screens open every page in every state and room, 12 minutes here: a job of
+  # its own, beside the one above, so that no other app waits for them. Same gate and setup.
+  native-ui-iii-cloud:
+    name: "native-ui: iii cloud's screens"
+    needs: discover
+    if: needs.discover.outputs.native_ui == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      # As in native-ui: the test host's deadlines are wall time, and a shared runner is slower.
+      III_NATIVE_UI_BUDGET_SCALE: '4'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          cache: 'pnpm'
+          cache-dependency-path: '**/pnpm-lock.yaml'
+
+      - name: Install the SDK and the app
+        run: pnpm --filter '@iii-workers/iii-cloud-native-ui...' install --frozen-lockfile
+
+      - name: Tests
+        run: pnpm --filter '@iii-workers/iii-cloud-native-ui' test
 
   # ──────────────────────────────────────────────────────────────
   # The traces page package (packages/traces-ui, @iii-dev/traces-ui). The rust

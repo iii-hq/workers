@@ -650,6 +650,7 @@ pub async fn send(
                 channel: Some(DeliveryChannel::Direct),
                 written_at: None,
                 turn_opts: Some(opts),
+                voice: None,
                 queued_at: AgentMessage::now_ms(),
             };
             crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
@@ -840,6 +841,7 @@ pub(crate) async fn delegate(
             channel: Some(DeliveryChannel::InvokedAgent),
             written_at: None,
             turn_opts: Some(opts),
+            voice: None,
             queued_at: AgentMessage::now_ms(),
         };
         crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
@@ -885,6 +887,7 @@ async fn queue_notification(
         channel: Some(DeliveryChannel::Notification),
         written_at: None,
         turn_opts: None,
+        voice: None,
         queued_at: AgentMessage::now_ms(),
     };
     crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
@@ -1455,7 +1458,7 @@ async fn refuse_iii_session(deps: &Deps, session_id: &str, what: &str) -> Result
 pub const ASK_OPEN_DESC: &str = "Internal: the owning harness worker opens a question card for its \
 running turn. The answer goes to <namespace>::harness::answer, never into a new turn; a card whose turn \
 the harness ends without the worker is withdrawn. A turn that is not the session's running one is \
-refused with stale_turn.";
+refused with stale_turn, unless it is the last one and another card of that worker waits in the session.";
 
 // No `deny_unknown_fields`: the engine injects `_caller_worker_id`.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -1473,7 +1476,11 @@ pub struct AskOpenRequest {
 }
 
 /// `harness::ask::open`: store a card for the session's running foreign
-/// turn, answered through its namespace's `harness::answer`.
+/// turn, answered through its namespace's `harness::answer`. A turn may end
+/// on its card (the person's answer reaches the agent, which waits), and an
+/// agent whose sub-agents ask for several things at once then asks for the
+/// next with no turn running: while a card of its worker waits, the next one
+/// goes to the session's last turn.
 pub async fn ask_open(
     deps: &Deps,
     req: AskOpenRequest,
@@ -1491,10 +1498,19 @@ pub async fn ask_open(
     // Held so the turn cannot end between the check and the store, which
     // would leave a card nobody withdraws.
     let _guard = deps.locks.guard(session_id).await;
-    let live = get_record(deps, session_id)
+    let last = get_record(deps, session_id)
         .await?
-        .filter(|r| r.status == TurnStatus::Running);
-    let Some(record) = live.filter(|r| r.turn_id == req.turn_id) else {
+        .filter(|r| r.turn_id == req.turn_id);
+    let record = match last {
+        Some(r)
+            if r.status == TurnStatus::Running
+                || crate::ask_store::waits_on_worker(deps, session_id, &r.namespace).await? =>
+        {
+            Some(r)
+        }
+        _ => None,
+    };
+    let Some(record) = record else {
         refuse_iii_session(
             deps,
             session_id,

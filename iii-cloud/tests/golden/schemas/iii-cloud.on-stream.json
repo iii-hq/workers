@@ -26,6 +26,13 @@
               "machines"
             ],
             "type": "string"
+          },
+          {
+            "description": "What happens in the environment: its deployments, and what iii cloud finds broken.",
+            "enum": [
+              "environment"
+            ],
+            "type": "string"
           }
         ]
       }
@@ -36,7 +43,7 @@
         "type": "string"
       },
       "event": {
-        "description": "On `event`: the cloud's DeploymentEvent or MachinesEvent, as it came."
+        "description": "On `event`: iii cloud's own event of that stream, as it came."
       },
       "follow_id": {
         "type": "string"
@@ -58,6 +65,13 @@
           }
         ],
         "description": "`event` carries the cloud's event; `end` closes the follow."
+      },
+      "unhidden": {
+        "description": "As in `LogEvent`, for the words of a log in `event`.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [
@@ -94,6 +108,13 @@
               "machines"
             ],
             "type": "string"
+          },
+          {
+            "description": "What happens in the environment: its deployments, and what iii cloud finds broken.",
+            "enum": [
+              "environment"
+            ],
+            "type": "string"
           }
         ]
       }
@@ -104,7 +125,7 @@
         "type": "string"
       },
       "event": {
-        "description": "On `event`: the cloud's DeploymentEvent or MachinesEvent, as it came."
+        "description": "On `event`: iii cloud's own event of that stream, as it came."
       },
       "follow_id": {
         "type": "string"
@@ -126,6 +147,13 @@
           }
         ],
         "description": "`event` carries the cloud's event; `end` closes the follow."
+      },
+      "unhidden": {
+        "description": "As in `LogEvent`, for the words of a log in `event`.",
+        "type": [
+          "string",
+          "null"
+        ]
       }
     },
     "required": [

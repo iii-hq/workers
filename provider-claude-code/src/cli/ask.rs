@@ -276,7 +276,7 @@ fn header_line(line: &str) -> Option<(&str, &str)> {
 /// one `Header: answer` line per question; a question left out reads as
 /// skipped. A message in any other shape answers every question in words.
 /// The option of `question` that `words` names, ignoring case and a final period.
-fn option_named(question: &Value, words: &str) -> Option<String> {
+pub(crate) fn option_named(question: &Value, words: &str) -> Option<String> {
     let wanted = words.trim().trim_end_matches('.').trim().to_lowercase();
     js::array(question.get("options"))
         .iter()

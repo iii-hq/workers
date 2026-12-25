@@ -3,15 +3,39 @@
 use super::{Grant, Policy};
 use crate::bus::Bus;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
-type Reply = Result<Value, &'static str>;
-const DENIED: &str = "Not an available read. This client cannot perform writes or approve calls.";
+pub(super) type Refusal = Cow<'static, str>;
+type Reply = Result<Value, Refusal>;
+pub(super) const DENIED: &str =
+    "Not an available read. This client cannot perform writes or approve calls.";
 const CLOSED: &str = "Required agent policy unavailable. No read was made.";
 const HELD: &str =
     "This call needs a person's approval. This client cannot resume approvals. Nothing ran.";
 const INFO: &str = "engine::functions::info";
 const PRE: &str = "harness::hook::on-pre-call";
+
+/// Why the guard refused, in its own words, such as which limit was reached
+/// and when it resets. Anything else it answers is a plain refusal.
+fn refused(guard: &Value) -> Refusal {
+    let reason = guard["reason"]
+        .as_str()
+        .filter(|_| guard["decision"] == "deny")
+        .unwrap_or_default();
+    // One line of text first, then the check: dropping a character can put
+    // together what the check looks for.
+    let line: String = reason
+        .chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| !c.is_control())
+        .collect();
+    let why = line.split(' ').filter(|word| !word.is_empty());
+    let why = why.collect::<Vec<_>>().join(" ");
+    if why.is_empty() || sensitive(&json!(why)) {
+        return DENIED.into();
+    }
+    format!("Refused by this server's policy. {why}").into()
+}
 
 pub(super) fn list(grant: &Grant) -> Value {
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
@@ -24,7 +48,7 @@ pub(super) fn list(grant: &Grant) -> Value {
     let mut tools = vec![
         tool(
             "search",
-            "Find reads by capability or worker name. Returns exact function ids and input fields.",
+            "Find reads by capability or worker name. Returns exact function ids and input fields. A `note` says why a list may be short.",
             json!({"query":string,"namespace":string,"offset":{"type":"integer","minimum":0}}),
             &[],
         ),
@@ -53,6 +77,15 @@ pub(super) fn list(grant: &Grant) -> Value {
     json!({"tools":tools})
 }
 
+/// How a private key's header ends in PEM, OpenPGP and SSH2 files, and how a
+/// PuTTY file starts.
+const PRIVATE_KEYS: [&str; 4] = [
+    "PRIVATE KEY-----",
+    "PRIVATE KEY BLOCK-----",
+    "PRIVATE KEY ----",
+    "PuTTY-User-Key-File-",
+];
+
 pub(super) fn sensitive(v: &Value) -> bool {
     match v {
         Value::Object(m) => m.iter().any(|(k, v)| {
@@ -76,7 +109,7 @@ pub(super) fn sensitive(v: &Value) -> bool {
         Value::Array(a) => a.iter().any(sensitive),
         Value::String(s) => {
             s.to_ascii_lowercase().contains("bearer ")
-                || s.contains("PRIVATE KEY-----")
+                || PRIVATE_KEYS.iter().any(|header| s.contains(header))
                 || s.contains("secret://")
         }
         _ => false,
@@ -132,6 +165,53 @@ pub(super) async fn status<B: Bus>(bus: &B, policy: &Policy) -> Value {
     }
 }
 
+const SEARCH_FAILED: &str = "The search failed or timed out, and no name matched. That does not \
+    mean that no function fits. Search again, or list a worker's functions with `namespace`.";
+
+/// What became of ranking a query by capability, which only the directory
+/// does. Without it a search still matches names, so its answer is short for
+/// a reason the client has to know: a short list reads as "does not exist".
+#[derive(Debug, PartialEq)]
+enum Ranking {
+    NotAsked,
+    /// Something this client may read was ranked.
+    Found,
+    /// Nothing this client may read was ranked. Whether the directory found
+    /// nothing or only functions outside the grant is the same answer: the
+    /// difference would tell which functions exist.
+    Nothing,
+    Failed,
+}
+
+impl Ranking {
+    /// Why an answer may be short, empty when nothing is known to be missing.
+    /// `undescribed` functions of the grant matched and have no description now.
+    fn note(&self, undescribed: usize) -> String {
+        let mut notes = Vec::new();
+        match self {
+            Self::NotAsked | Self::Found => {}
+            Self::Failed => notes.push(
+                "Searching by capability failed, so only names were matched. Search again for the \
+                 rest."
+                    .to_owned(),
+            ),
+            Self::Nothing => notes.push(
+                "Nothing you can call was found by capability; only names were matched. That does \
+                 not mean that no function fits: try other words, or list a worker's functions \
+                 with `namespace`."
+                    .to_owned(),
+            ),
+        }
+        if undescribed > 0 {
+            notes.push(format!(
+                "{undescribed} more matched but cannot be described now: not running, or changed \
+                 since this server was set up."
+            ));
+        }
+        notes.join(" ")
+    }
+}
+
 struct Reader<'a, B> {
     bus: &'a B,
     policy: &'a Policy,
@@ -140,7 +220,7 @@ struct Reader<'a, B> {
 }
 
 impl<B: Bus> Reader<'_, B> {
-    async fn check(&self, id: &str, input: &Value) -> Result<(), &'static str> {
+    async fn check(&self, id: &str, input: &Value) -> Result<(), Refusal> {
         hooks(self.bus, self.policy).await.map_err(|_| CLOSED)?;
         let guard = self
             .bus
@@ -152,7 +232,7 @@ impl<B: Bus> Reader<'_, B> {
             .await
             .map_err(|_| CLOSED)?;
         if guard["decision"] != "continue" || guard.get("mutations").is_some() {
-            return Err(DENIED);
+            return Err(refused(&guard));
         }
         // Outside a harness turn there is no owner for a pending approval.
         // Ask the same ladder without creating an orphaned pending record.
@@ -170,9 +250,9 @@ impl<B: Bus> Reader<'_, B> {
             .map_err(|_| CLOSED)?;
         match gate["verdict"].as_str() {
             Some("allow") => Ok(()),
-            Some("needs_approval") => Err(HELD),
-            Some("deny") => Err(DENIED),
-            _ => Err(CLOSED),
+            Some("needs_approval") => Err(HELD.into()),
+            Some("deny") => Err(DENIED.into()),
+            _ => Err(CLOSED.into()),
         }
     }
 
@@ -181,7 +261,7 @@ impl<B: Bus> Reader<'_, B> {
         self.bus
             .call(id, input, Some(15000))
             .await
-            .map_err(|_| "Read failed or timed out.")
+            .map_err(|_| "Read failed or timed out.".into())
     }
 
     fn visible(&self, row: &Value) -> bool {
@@ -207,11 +287,11 @@ impl<B: Bus> Reader<'_, B> {
 
     async fn info(&self, id: &str) -> Reply {
         if self.grant.owner(self.policy, id).is_none() {
-            return Err(DENIED);
+            return Err(DENIED.into());
         }
         let row = self.read(INFO, json!({"function_id":id})).await?;
         if row["function_id"] != id || !self.visible(&row) {
-            return Err(DENIED);
+            return Err(DENIED.into());
         }
         Ok(
             json!({"function_id":id,"description":row["description"],"input":row["request_schema"],"output":row["response_schema"]}),
@@ -228,14 +308,18 @@ impl<B: Bus> Reader<'_, B> {
         let ns = args["namespace"].as_str();
         let offset = args["offset"].as_u64().unwrap_or(0) as usize;
         let mut ids = Vec::new();
+        let mut ranking = Ranking::NotAsked;
         let mut seen = HashSet::new();
+        // Whether this client may read `id` here, taking it into the answer.
         let mut add = |id: &str| {
-            if let Some(worker) = self.grant.owner(self.policy, id)
-                && ns.is_none_or(|n| n == worker)
-                && seen.insert(id.to_owned())
-            {
+            let offered = self
+                .grant
+                .owner(self.policy, id)
+                .is_some_and(|worker| ns.is_none_or(|n| n == worker));
+            if offered && seen.insert(id.to_owned()) {
                 ids.push(id.to_owned());
             }
+            offered
         };
         if !q.is_empty() {
             add(&q);
@@ -244,7 +328,7 @@ impl<B: Bus> Reader<'_, B> {
             for (phrase, preferred) in &self.policy.hints {
                 if !phrase.is_empty() && q.contains(&phrase.to_lowercase()) {
                     for id in preferred {
-                        add(id)
+                        add(id);
                     }
                 }
             }
@@ -258,22 +342,35 @@ impl<B: Bus> Reader<'_, B> {
                 .call(search, payload, Some(15000))
                 .await
                 .unwrap_or(Value::Null);
+            ranking = match result["workers"].as_array() {
+                None => Ranking::Failed,
+                Some(_) => Ranking::Nothing,
+            };
             for group in result["workers"].as_array().into_iter().flatten() {
                 for row in group["functions"].as_array().into_iter().flatten() {
-                    if let Some(id) = row["function_id"].as_str() {
-                        add(id)
+                    if row["function_id"].as_str().is_some_and(&mut add) {
+                        ranking = Ranking::Found;
                     }
                 }
             }
         }
         for (id, worker) in &self.policy.reads {
             if q.is_empty() || ns.is_some() || id.contains(&q) || q.contains(worker) {
-                add(id)
+                add(id);
             }
+        }
+        // With a namespace everything this client may read of that worker is
+        // listed by now, whatever became of the ranking.
+        if ns.is_some() {
+            ranking = Ranking::NotAsked;
+        }
+        if ids.is_empty() && ranking == Ranking::Failed {
+            return Err(SEARCH_FAILED.into());
         }
         let page = ids.iter().skip(offset).take(10).collect::<Vec<_>>();
         let next = (offset.saturating_add(10) < ids.len()).then(|| offset + 10);
         let mut items = Vec::new();
+        let matched = page.len();
         if !page.is_empty() {
             let info = self.read(INFO, json!({"function_ids":page})).await?;
             let rows = info["functions"].as_array().ok_or(CLOSED)?;
@@ -293,7 +390,12 @@ impl<B: Bus> Reader<'_, B> {
                 }
             }
         }
-        Ok(json!({"items":items,"next_offset":next}))
+        let note = ranking.note(matched - items.len());
+        let mut answer = json!({"items":items,"next_offset":next});
+        if !note.is_empty() {
+            answer["note"] = note.into();
+        }
+        Ok(answer)
     }
 
     async fn skills(&self, args: &Value) -> Reply {
@@ -345,7 +447,7 @@ pub(super) async fn run<B: Bus>(
         },
     ) || sensitive(args)
     {
-        return Err(DENIED);
+        return Err(DENIED.into());
     }
     match params["name"].as_str() {
         Some("search") => r.search(args).await,
@@ -357,6 +459,6 @@ pub(super) async fn run<B: Bus>(
             r.info(id).await?;
             r.read(id, input.clone()).await
         }
-        _ => Err(DENIED),
+        _ => Err(DENIED.into()),
     }
 }

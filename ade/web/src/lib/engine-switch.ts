@@ -1,0 +1,502 @@
+/**
+ * Checking an engine, and moving this tab onto one.
+ *
+ * A check opens a short-lived connection of its own (never the page's) and
+ * asks the engine one question only it answers, `engine::workers::list`.
+ * An open socket alone proves nothing: the ADE worker's `/ws` proxy accepts
+ * a socket before it dials its engine, and an auth function may accept a
+ * socket and then close it.
+ *
+ * A switch checks the target, saves it as this tab's engine and reloads the
+ * page, so every socket, observer, query and module of the engine before is
+ * gone; storage is scoped per engine at boot (`engine-storage`).
+ */
+
+import { type ISdk, registerWorker } from 'iii-browser-sdk'
+import { useSyncExternalStore } from 'react'
+import {
+  type CloudComputer,
+  CloudError,
+  cloud,
+  computerGone,
+  computerSettling,
+} from './cloud'
+import { markComputerGone } from './cloud-gone'
+import { bootEngineId, forgetEngineStorageLater } from './engine-storage'
+import {
+  type EngineChoice,
+  engineSocketUrl,
+  HOME_ENGINE_ID,
+  loadSavedEngines,
+  markArriving,
+  mixedContentError,
+  removeSavedEngine,
+  type SavedEngine,
+  setActiveEngine,
+  takeArriving,
+  upsertSavedEngine,
+} from './engines'
+
+export const ENGINE_CHECK_TIMEOUT_MS = 8_000
+/** How long "Connected" shows before the page reloads onto the engine. */
+export const ENGINE_SWITCH_SETTLE_MS = 450
+/**
+ * How long after asking for the reload the page may still be here before
+ * "Stay here" shows: the reload was refused (unsaved edits), or is slow.
+ */
+export const ENGINE_RELOAD_STUCK_MS = 4_000
+
+/** Workers whose namespace is the project's: where an ADE joins. */
+const PROJECT_WORKERS = ['harness', 'ade', 'session-manager', 'llm-router']
+
+export type EngineCheck =
+  | { ok: true; namespace?: string; workers: number }
+  | {
+      ok: false
+      reason: 'insecure' | 'unreachable' | 'closed' | 'refused'
+      message: string
+    }
+
+export interface EngineTarget {
+  url: string
+  token?: string
+  namespace?: string
+}
+
+interface CheckDeps {
+  register: (url: string, options: Parameters<typeof registerWorker>[1]) => ISdk
+  /** The home engine's socket: this ADE worker's `/ws`. */
+  homeSocketUrl: () => string
+}
+
+const defaultDeps: CheckDeps = {
+  register: (url, options) => registerWorker(url, options),
+  homeSocketUrl: () => {
+    const url = new URL('./ws', window.location.href)
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+    return url.href
+  },
+}
+let deps = defaultDeps
+
+/** Test seam. */
+export function __setEngineCheckDepsForTests(next: Partial<CheckDeps> | null) {
+  deps = next ? { ...defaultDeps, ...next } : defaultDeps
+}
+
+/**
+ * The namespace an ADE should join on this engine: where its project's
+ * workers run (the harness first), unless that is `default` or nothing
+ * runs. The browser cannot read the engine's console `/runtime` across
+ * origins, as the iii app does, so it reads the engine's own worker list.
+ */
+export function projectNamespace(listed: unknown): string | undefined {
+  const workers = (listed as { workers?: unknown })?.workers
+  if (!Array.isArray(workers)) return undefined
+  for (const name of PROJECT_WORKERS) {
+    const found = workers.find(
+      (w) =>
+        typeof w === 'object' &&
+        w !== null &&
+        (w as { name?: unknown }).name === name &&
+        typeof (w as { namespace?: unknown }).namespace === 'string',
+    ) as { namespace: string } | undefined
+    if (found?.namespace && found.namespace !== 'default') {
+      return found.namespace
+    }
+  }
+  return undefined
+}
+
+function where(url: string): string {
+  try {
+    const parsed = new URL(url)
+    return parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname
+  } catch {
+    return url
+  }
+}
+
+/** Check that `target` answers, and find its namespace when none is pinned. */
+export async function checkEngine(
+  target: EngineTarget | typeof HOME_ENGINE_ID,
+  timeoutMs = ENGINE_CHECK_TIMEOUT_MS,
+): Promise<EngineCheck> {
+  const home = target === HOME_ENGINE_ID
+  const url = home ? deps.homeSocketUrl() : engineSocketUrl(target)
+  const label = home ? 'this ADE’s engine' : `the engine at ${where(url)}`
+  if (!home) {
+    const insecure = mixedContentError(url)
+    if (insecure) return { ok: false, reason: 'insecure', message: insecure }
+  }
+  let sdk: ISdk
+  try {
+    sdk = deps.register(url, {
+      workerName: `ade-engine-check-${Math.random().toString(36).slice(2, 10)}`,
+      ...(!home && target.namespace ? { namespace: target.namespace } : {}),
+      // One attempt: a check that retries would hang on a dead address.
+      reconnectionConfig: { maxRetries: 0 },
+      invocationTimeoutMs: timeoutMs,
+    })
+  } catch {
+    return {
+      ok: false,
+      reason: 'unreachable',
+      message: `This isn’t an address the browser can open.`,
+    }
+  }
+  let opened = false
+  let closedAfterOpen = false
+  let off: (() => void) | undefined
+  const socket = new Promise<boolean>((resolve) => {
+    off = sdk.addConnectionStateListener((state) => {
+      if (state === 'connected') {
+        opened = true
+        resolve(true)
+      } else if (state === 'failed' || state === 'disconnected') {
+        if (opened) closedAfterOpen = true
+        else if (state === 'failed') resolve(false)
+      }
+    })
+  })
+  const timer = new Promise<boolean>((resolve) =>
+    setTimeout(() => resolve(false), timeoutMs),
+  )
+  try {
+    if (!(await Promise.race([socket, timer]))) {
+      return {
+        ok: false,
+        reason: 'unreachable',
+        message: `Unable to reach ${label}. Check the address and that the engine is running.`,
+      }
+    }
+    let listed: unknown
+    try {
+      listed = await sdk.call({
+        function_id: 'engine::workers::list',
+        payload: {},
+        timeoutMs,
+        namespace: 'default',
+      })
+    } catch (error) {
+      if (closedAfterOpen) {
+        return {
+          ok: false,
+          reason: 'closed',
+          message: home
+            ? 'This ADE’s worker is running, but its engine isn’t answering.'
+            : `${label.charAt(0).toUpperCase()}${label.slice(1)} closed the connection. If it needs an access token, check the token.`,
+        }
+      }
+      const detail =
+        error instanceof Error && error.message ? ` (${error.message})` : ''
+      return {
+        ok: false,
+        reason: 'refused',
+        message: home
+          ? `This ADE’s engine isn’t answering${detail}.`
+          : `${label.charAt(0).toUpperCase()}${label.slice(1)} didn’t answer this ADE${detail}. If it needs an access token, check the token.`,
+      }
+    }
+    const workers = (listed as { workers?: unknown })?.workers
+    const namespace =
+      !home && target.namespace ? target.namespace : projectNamespace(listed)
+    return {
+      ok: true,
+      ...(namespace ? { namespace } : {}),
+      workers: Array.isArray(workers) ? workers.length : 0,
+    }
+  } finally {
+    off?.()
+    void sdk.shutdown().catch(() => undefined)
+  }
+}
+
+// ── the switch, as the overlay shows it ───────────────────────────────────
+
+export type SwitchState =
+  | { phase: 'idle' }
+  | { phase: 'checking'; target: EngineChoice }
+  /** An iii Cloud computer on its way up. */
+  | { phase: 'starting'; target: EngineChoice }
+  | {
+      phase: 'connected'
+      target: EngineChoice
+      /** The page didn't reload: offer to stay on the engine it's on. */
+      stuck?: boolean
+    }
+  | {
+      phase: 'failed'
+      target: EngineChoice
+      message: string
+      /** A stopped iii Cloud computer: the overlay offers to start it. */
+      startable?: boolean
+      /** Its iii Cloud computer was deleted: the overlay offers to remove it. */
+      gone?: boolean
+    }
+
+let state: SwitchState = { phase: 'idle' }
+const listeners = new Set<() => void>()
+
+function set(next: SwitchState) {
+  state = next
+  for (const listener of [...listeners]) listener()
+}
+
+export function getSwitchState(): SwitchState {
+  return state
+}
+
+export function subscribeSwitch(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
+
+export function useEngineSwitch(): SwitchState {
+  return useSyncExternalStore(subscribeSwitch, getSwitchState, getSwitchState)
+}
+
+/**
+ * The switch in flight. Every await re-checks it: a cancelled or newer
+ * switch makes an older one's late answers change nothing.
+ */
+let operation = 0
+
+/** Undo a switch whose reload never came, back to the engine in use. */
+let undoConnected: (() => void) | null = null
+
+/** Leave a failed switch, or stop waiting for a computer to start. */
+export function cancelSwitch(): void {
+  if (state.phase === 'failed' || state.phase === 'starting') {
+    operation++
+    set({ phase: 'idle' })
+  }
+}
+
+/**
+ * The page didn't reload onto the new engine (the person kept unsaved
+ * edits): put this tab's choice back and let them carry on here.
+ */
+export function stayAfterSwitch(): void {
+  if (state.phase !== 'connected') return
+  operation++
+  undoConnected?.()
+  undoConnected = null
+  set({ phase: 'idle' })
+}
+
+let reloadPage = () => window.location.reload()
+
+/** Test seam. */
+export function __setReloadForTests(reload: (() => void) | null) {
+  reloadPage = reload ?? (() => window.location.reload())
+}
+
+/** How often, and how long, a computer that is starting is read. */
+export const COMPUTER_POLL_MS = 3_000
+export const COMPUTER_START_LIMIT_MS = 5 * 60_000
+
+let cloudApi = cloud
+let sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+
+/** Test seam. */
+export function __setCloudForTests(
+  next: Partial<typeof cloud> | null,
+  wait?: (ms: number) => Promise<void>,
+) {
+  cloudApi = next ? { ...cloud, ...next } : cloud
+  sleep = wait ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms)))
+}
+
+function cloudMessage(error: unknown): string {
+  return error instanceof CloudError
+    ? error.text
+    : 'iii Cloud couldn’t answer. Try again.'
+}
+
+/** Why a call about `target`'s computer failed, as the overlay says it. */
+function cloudFailure(target: EngineChoice, error: unknown): SwitchState {
+  if (computerGone(error)) {
+    markComputerGone(target.id)
+    return {
+      phase: 'failed',
+      target,
+      message: `${target.name} was deleted in iii Cloud.`,
+      gone: true,
+    }
+  }
+  return { phase: 'failed', target, message: cloudMessage(error) }
+}
+
+/**
+ * Whether the computer behind `saved` is up, after starting it if `start`.
+ * `null` when it is; otherwise the failed state to show.
+ */
+async function computerReady(
+  target: EngineChoice,
+  ref: NonNullable<SavedEngine['cloud']>,
+  start: boolean,
+  live: () => boolean,
+): Promise<SwitchState | null> {
+  const gone: SwitchState = { phase: 'idle' }
+  let c: CloudComputer
+  try {
+    c = start
+      ? await cloudApi.power(ref.team, ref.computer, 'start')
+      : await cloudApi.computer(ref.team, ref.computer)
+  } catch (error) {
+    if (!live()) return gone
+    return cloudFailure(target, error)
+  }
+  if (!live()) return gone
+  if (c.state === 'running') return null
+  if (!computerSettling(c.state) || c.state === 'stopping') {
+    if (c.state === 'stopping' && start) {
+      // Stopping first, then up: read again until it settles.
+    } else {
+      return {
+        phase: 'failed',
+        target,
+        message:
+          c.state === 'failed'
+            ? `${target.name} failed${c.failure?.message ? `: ${c.failure.message}` : ''}. Start it again to switch.`
+            : `${target.name} is stopped. Start it to switch.`,
+        startable: c.can?.operate !== false,
+      }
+    }
+  }
+  set({ phase: 'starting', target })
+  const until = Date.now() + COMPUTER_START_LIMIT_MS
+  while (Date.now() < until) {
+    await sleep(COMPUTER_POLL_MS)
+    if (!live()) return gone
+    try {
+      c = await cloudApi.computer(ref.team, ref.computer)
+    } catch (error) {
+      if (!live()) return gone
+      return cloudFailure(target, error)
+    }
+    if (!live()) return gone
+    if (c.state === 'running') return null
+    if (c.state === 'stopped' && start) {
+      try {
+        c = await cloudApi.power(ref.team, ref.computer, 'start')
+      } catch (error) {
+        if (!live()) return gone
+        return cloudFailure(target, error)
+      }
+      if (!live()) return gone
+    } else if (!computerSettling(c.state) && c.state !== 'stopping') {
+      return {
+        phase: 'failed',
+        target,
+        message:
+          c.state === 'failed' && c.failure?.message
+            ? `${target.name} failed: ${c.failure.message}`
+            : `${target.name} didn’t start.`,
+        startable: true,
+      }
+    }
+  }
+  return {
+    phase: 'failed',
+    target,
+    message: `${target.name} is taking long to start. Try again in a minute.`,
+    startable: true,
+  }
+}
+
+/**
+ * Move this tab onto `target`: check it, then save the choice and reload.
+ * A failed check leaves this tab where it is and says why. An iii Cloud
+ * computer must be running first; `start` starts a stopped one. `removing`
+ * is the saved engine this tab is on and is leaving for good: it is dropped
+ * only once the switch succeeds, so a failed one leaves it in place.
+ */
+export async function switchEngine(
+  target: EngineChoice,
+  { start = false, removing }: { start?: boolean; removing?: string } = {},
+): Promise<void> {
+  if (
+    state.phase === 'checking' ||
+    state.phase === 'starting' ||
+    state.phase === 'connected'
+  ) {
+    return
+  }
+  const mine = ++operation
+  const live = () => operation === mine
+  set({ phase: start ? 'starting' : 'checking', target })
+  const saved: SavedEngine | undefined = target.home
+    ? undefined
+    : loadSavedEngines().find((e) => e.id === target.id)
+  if (!target.home && !saved) {
+    set({
+      phase: 'failed',
+      target,
+      message: 'This engine was removed in another tab.',
+    })
+    return
+  }
+  if (saved?.cloud) {
+    const blocked = await computerReady(target, saved.cloud, start, live)
+    if (!live()) return
+    if (blocked) {
+      if (blocked.phase !== 'idle') set(blocked)
+      return
+    }
+    set({ phase: 'checking', target })
+  }
+  const result = await checkEngine(saved ?? HOME_ENGINE_ID)
+  if (!live() || getSwitchState().phase !== 'checking') return
+  if (!result.ok) {
+    set({ phase: 'failed', target, message: result.message })
+    return
+  }
+  // Found now and not pinned: remember where its project runs.
+  if (saved && !saved.namespace && result.namespace) {
+    upsertSavedEngine({ ...saved, namespace: result.namespace })
+  }
+  const previous = bootEngineId()
+  if (!setActiveEngine(target.id)) {
+    set({
+      phase: 'failed',
+      target,
+      message:
+        'This browser wouldn’t save the choice (private mode or full storage), so a reload would stay here.',
+    })
+    return
+  }
+  const dropped = removing
+    ? loadSavedEngines().find((e) => e.id === removing)
+    : undefined
+  if (dropped) {
+    removeSavedEngine(dropped.id)
+    // Its keys go on the next load, once this page stops writing them.
+    forgetEngineStorageLater(dropped.id)
+  }
+  undoConnected = () => {
+    if (dropped) upsertSavedEngine(dropped)
+    setActiveEngine(previous)
+    takeArriving()
+  }
+  markArriving(target.name)
+  set({ phase: 'connected', target })
+  setTimeout(() => {
+    if (!live()) return
+    reloadPage()
+    // Still here a while later: the reload was refused or is stuck.
+    setTimeout(() => {
+      if (live() && state.phase === 'connected') {
+        set({ phase: 'connected', target, stuck: true })
+      }
+    }, ENGINE_RELOAD_STUCK_MS)
+  }, ENGINE_SWITCH_SETTLE_MS)
+}
+
+/** Test seam. */
+export function __resetSwitchForTests() {
+  operation++
+  undoConnected = null
+  set({ phase: 'idle' })
+}

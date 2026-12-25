@@ -128,10 +128,6 @@ pub async fn handle_browse(
     };
     let where_clause = filter::compile_where_typed(driver, &req.filters, 1, column_types.as_ref())
         .map_err(err_to_str)?;
-    // Caller-written SQL rides in the WHERE: on sqlite run it under
-    // `query_only` too (postgres and mysql reads are read-only transactions
-    // already).
-    let has_raw = req.filters.iter().any(|f| !f.disabled && f.raw.is_some());
     let predicate = if where_clause.sql.is_empty() {
         String::new()
     } else {
@@ -159,7 +155,6 @@ pub async fn handle_browse(
             timeout_ms: req.timeout_ms,
             record_history: false,
             max_rows: None,
-            query_only: has_raw,
         },
     )
     .await?;
@@ -179,7 +174,6 @@ pub async fn handle_browse(
                 timeout_ms: req.timeout_ms,
                 record_history: false,
                 max_rows: None,
-                query_only: has_raw,
             },
         )
         .await?;

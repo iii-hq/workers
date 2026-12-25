@@ -6,15 +6,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use iii_queue::adapter::{FunctionQueueConfig, QueueAdapter};
+use iii_queue::adapter::{Found, FunctionQueueConfig, LOOK, LookedAt, QueueAdapter, Stage};
 use iii_queue::adapters::rabbitmq::RabbitMQAdapter;
 use iii_queue::subscriber_config::SubscriberQueueConfig;
 use iii_queue::subscribers::{Invoker, Subscriber};
 use iii_sdk::RegisterFunction;
 use iii_sdk::errors::Error;
-use lapin::options::{ExchangeDeclareOptions, QueueBindOptions, QueueDeclareOptions};
+use lapin::options::{
+    BasicGetOptions, BasicNackOptions, BasicPublishOptions, ConfirmSelectOptions,
+    ExchangeDeclareOptions, QueueBindOptions, QueueDeclareOptions,
+};
 use lapin::types::{AMQPValue, FieldTable};
-use lapin::{Channel, Connection, ConnectionProperties, ExchangeKind};
+use lapin::{BasicProperties, Channel, Connection, ConnectionProperties, ExchangeKind};
 use serde_json::{Value, json};
 use serial_test::serial;
 use tokio::sync::Mutex;
@@ -327,6 +330,833 @@ async fn function_queue_retry_then_dlq_then_redrive_connect_or_skip() {
         .await
         .expect("ack should succeed");
 
+    adapter.shutdown().await;
+}
+
+/// A topic has its own exchange, whatever it is called, and the function of a
+/// call is a header: what is published names none, in any words.
+#[tokio::test]
+#[serial]
+async fn a_published_message_never_comes_to_a_named_queue_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    let config = json!({"amqp_url": container.amqp_url()});
+    let adapter = RabbitMQAdapter::from_config(Some(&config), Arc::new(NoopInvoker))
+        .await
+        .expect("rabbitmq adapter should connect");
+    let queue = format!("e2e-rmq-forged-{}", Uuid::new_v4());
+    adapter
+        .setup_function_queue(&queue, &FunctionQueueConfig::default())
+        .await
+        .expect("setup_function_queue should succeed");
+    let mut rx = adapter
+        .consume_function_queue(&queue, 10)
+        .await
+        .expect("consume_function_queue should succeed");
+
+    let forged = json!({
+        "function_id": "forged", "data": {}, "message_id": "m1", "max_retries": 1, "backoff_ms": 1,
+    });
+    for topic in [
+        queue.clone(),
+        format!("__fn_queue::{queue}"),
+        format!("__fn_queue::{queue}::retry"),
+    ] {
+        adapter
+            .enqueue(&topic, forged.clone(), None, None)
+            .await
+            .unwrap();
+    }
+    adapter
+        .publish_to_function_queue(
+            &queue, "sent", forged, "msg-1", 1, 200, None, None, None, None,
+        )
+        .await
+        .expect("publish_to_function_queue should succeed");
+
+    let only = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("the call should arrive")
+        .expect("channel should stay open");
+    assert_eq!(only.function_id, "sent");
+    adapter
+        .ack_function_queue(&queue, only.delivery_id)
+        .await
+        .expect("ack should succeed");
+    let more = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await;
+    assert!(more.is_err(), "{more:?}");
+    assert_eq!(adapter.dlq_count(&queue).await.unwrap(), 0);
+    adapter.shutdown().await;
+}
+
+/// The broker counts no longer what a worker took. Of a queue whose function
+/// nobody runs these wait all the same, and the ones behind them too.
+#[tokio::test]
+#[serial]
+async fn what_waits_for_a_function_nobody_runs_is_counted_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    let config = json!({"amqp_url": container.amqp_url()});
+    let adapter = RabbitMQAdapter::from_config(Some(&config), Arc::new(NoopInvoker))
+        .await
+        .expect("rabbitmq adapter should connect");
+    let queue = format!("e2e-rmq-held-{}", Uuid::new_v4());
+    adapter
+        .setup_function_queue(&queue, &FunctionQueueConfig::default())
+        .await
+        .expect("setup_function_queue should succeed");
+    let mut taken = adapter
+        .consume_function_queue(&queue, 3)
+        .await
+        .expect("consume_function_queue should succeed");
+    for i in 0..4 {
+        let (id, data) = (format!("m-{i}"), json!({"n": i}));
+        adapter
+            .publish_to_function_queue(&queue, "nobody", data, &id, 1, 1, None, None, None, None)
+            .await
+            .expect("publish should succeed");
+    }
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let next = tokio::time::timeout(Duration::from_secs(5), taken.recv()).await;
+        ids.push(next.expect("in time").expect("open").delivery_id);
+    }
+    // One is in line at the broker, however it goes with the three taken.
+    let waits = async |all: u64| {
+        let depth = async || adapter.topic_stats(&queue).await.unwrap().depth;
+        wait_until(async || depth().await == all, Duration::from_secs(5)).await;
+        let topics = adapter.list_topics().await.unwrap();
+        let listed = topics.iter().find(|topic| topic.name == queue).unwrap();
+        assert_eq!(listed.depth, all);
+    };
+    waits(1).await;
+    adapter.note_stage(&queue, ids[0], Stage::Runs).await;
+    adapter.note_stage(&queue, ids[1], Stage::Behind).await;
+    waits(1).await;
+    adapter.note_stage(&queue, ids[2], Stage::Held).await;
+    waits(3).await;
+    adapter.note_stage(&queue, ids[2], Stage::Runs).await;
+    waits(1).await;
+    adapter.note_stage(&queue, ids[2], Stage::Held).await;
+    adapter
+        .nack_function_queue(&queue, ids[2], 1, 1)
+        .await
+        .expect("nack should succeed");
+    // It gave up, and the last one was taken in its place.
+    waits(0).await;
+    adapter.shutdown().await;
+}
+
+/// A named queue with `n` dead letters, `m-0` the first to give up.
+async fn queue_with_dead_letters(adapter: &RabbitMQAdapter, n: usize) -> String {
+    let queue_name = format!("e2e-rmq-dead-{}", Uuid::new_v4());
+    adapter
+        .setup_function_queue(&queue_name, &FunctionQueueConfig::default())
+        .await
+        .expect("setup_function_queue should succeed");
+    let mut rx = adapter
+        .consume_function_queue(&queue_name, 1)
+        .await
+        .expect("consume_function_queue should succeed");
+    for i in 0..n {
+        let id = format!("m-{i}");
+        adapter
+            .publish_to_function_queue(
+                &queue_name,
+                "target-fn",
+                json!({"n": i}),
+                &id,
+                0,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("publish should succeed");
+        let message = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("delivery should arrive")
+            .expect("channel should stay open");
+        adapter
+            .nack_function_queue(&queue_name, message.delivery_id, 0, 0)
+            .await
+            .expect("nack (exhausted) should succeed");
+    }
+    drop(rx);
+    adapter
+        .stop_function_queue_consumer(&queue_name)
+        .await
+        .expect("the consumer should stop");
+    wait_until(
+        || async { adapter.dlq_count(&queue_name).await.unwrap_or(0) == n as u64 },
+        Duration::from_secs(5),
+    )
+    .await;
+    queue_name
+}
+
+async fn dead_ids(adapter: &RabbitMQAdapter, queue_name: &str) -> Vec<String> {
+    let dead = adapter.dlq_peek(queue_name, 0, 100).await.unwrap();
+    dead.iter()
+        .map(|message| message["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+/// The broker gives a queue's messages from its head: one that is not the
+/// one asked for must not come again and again.
+#[tokio::test]
+#[serial]
+async fn any_dead_letter_is_found_by_its_id_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    let adapter = RabbitMQAdapter::from_config(
+        Some(&json!({"amqp_url": container.amqp_url()})),
+        Arc::new(NoopInvoker),
+    )
+    .await
+    .expect("rabbitmq adapter should connect");
+    let queue_name = queue_with_dead_letters(&adapter, 12).await;
+
+    assert!(
+        adapter
+            .redrive_dlq_message(&queue_name, "m-5")
+            .await
+            .unwrap()
+    );
+    assert!(
+        adapter
+            .discard_dlq_message(&queue_name, "m-11")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !adapter
+            .discard_dlq_message(&queue_name, "m-5")
+            .await
+            .unwrap()
+    );
+    let left: Vec<_> = (0..11)
+        .filter(|i| *i != 5)
+        .map(|i| format!("m-{i}"))
+        .collect();
+    assert_eq!(dead_ids(&adapter, &queue_name).await, left);
+    adapter.shutdown().await;
+}
+
+/// Ten of twelve in one call, while something else looks at them.
+#[tokio::test]
+#[serial]
+async fn many_dead_letters_go_back_in_order_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    let adapter = RabbitMQAdapter::from_config(
+        Some(&json!({"amqp_url": container.amqp_url()})),
+        Arc::new(NoopInvoker),
+    )
+    .await
+    .expect("rabbitmq adapter should connect");
+    let queue_name = queue_with_dead_letters(&adapter, 12).await;
+
+    let mut asked: Vec<String> = (2..12).rev().map(|i| format!("m-{i}")).collect();
+    asked.insert(3, "m-gone".to_string());
+    let look = async {
+        for _ in 0..20 {
+            let seen = dead_ids(&adapter, &queue_name).await.len();
+            assert!(
+                seen == 12 || seen == 2,
+                "a look in the middle of a pass: {seen}"
+            );
+            let counted = adapter.topic_stats(&queue_name).await.unwrap().dlq_depth;
+            assert!(
+                counted == 12 || counted == 2,
+                "a count in the middle: {counted}"
+            );
+        }
+    };
+    let (went, ()) = tokio::join!(
+        adapter.redrive_dlq_messages(&queue_name, &asked, LOOK),
+        look
+    );
+    asked.remove(3);
+    assert_eq!(went.unwrap(), Found::from(asked.clone()));
+    assert_eq!(dead_ids(&adapter, &queue_name).await, ["m-0", "m-1"]);
+
+    let mut rx = adapter
+        .consume_function_queue(&queue_name, 20)
+        .await
+        .expect("consume_function_queue should succeed");
+    for id in &asked {
+        let message = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("a redriven delivery should arrive")
+            .expect("channel should stay open");
+        assert_eq!(message.message_id.as_ref(), Some(id));
+        assert_eq!(message.attempt, 0);
+        adapter
+            .ack_function_queue(&queue_name, message.delivery_id)
+            .await
+            .unwrap();
+    }
+
+    let away = ["m-1".to_string(), "m-9".to_string()];
+    let gone = adapter
+        .discard_dlq_messages(&queue_name, &away, LOOK)
+        .await
+        .unwrap();
+    assert_eq!(gone, Found::from(vec!["m-1".to_string()]));
+    assert_eq!(dead_ids(&adapter, &queue_name).await, ["m-0"]);
+    adapter.shutdown().await;
+}
+
+/// `n` dead letters of a named queue, `m-0` the first, straight into its DLQ.
+async fn queue_with_many_dead_letters(adapter: &RabbitMQAdapter, url: &str, n: usize) -> String {
+    queue_with_many(adapter, url, n, |_| FieldTable::default()).await
+}
+
+/// The same, each with its headers.
+async fn queue_with_many(
+    adapter: &RabbitMQAdapter,
+    url: &str,
+    n: usize,
+    headers: impl Fn(usize) -> FieldTable,
+) -> String {
+    let queue_name = format!("e2e-rmq-many-{}", Uuid::new_v4());
+    adapter
+        .setup_function_queue(&queue_name, &FunctionQueueConfig::default())
+        .await
+        .expect("setup_function_queue should succeed");
+    let connection = Connection::connect(url, ConnectionProperties::default())
+        .await
+        .unwrap();
+    let channel = connection.create_channel().await.unwrap();
+    channel
+        .confirm_select(ConfirmSelectOptions::default())
+        .await
+        .unwrap();
+    let dlq = format!("iii.__fn_queue::{queue_name}::dlq.queue");
+    let mut confirms = Vec::new();
+    for i in 0..n {
+        let properties = BasicProperties::default()
+            .with_delivery_mode(2)
+            .with_message_id(format!("m-{i}").into())
+            .with_headers(headers(i));
+        let body = json!({"n": i}).to_string();
+        let options = BasicPublishOptions::default();
+        confirms.push(
+            channel
+                .basic_publish("", &dlq, options, body.as_bytes(), properties)
+                .await
+                .unwrap(),
+        );
+    }
+    for confirm in confirms {
+        confirm.await.unwrap();
+    }
+    connection.close(200, "done").await.unwrap();
+    assert_eq!(adapter.dlq_count(&queue_name).await.unwrap(), n as u64);
+    queue_name
+}
+
+async fn within<T>(seconds: u64, what: &str, work: impl Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(seconds), work)
+        .await
+        .unwrap_or_else(|_| panic!("{what}: no answer in {seconds} s"))
+}
+
+/// The broker is out of memory: it takes nothing, and confirms nothing until
+/// it has some again. Whoever asks must know so in time, and be told what is
+/// true: the one that was on its way may still go back.
+#[tokio::test]
+#[serial]
+async fn a_redrive_in_an_alarm_answers_in_time_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    let adapter = RabbitMQAdapter::from_config(
+        Some(&json!({"amqp_url": container.amqp_url()})),
+        Arc::new(NoopInvoker),
+    )
+    .await
+    .expect("rabbitmq adapter should connect");
+    let queue_name = queue_with_dead_letters(&adapter, 4).await;
+    let other = queue_with_dead_letters(&adapter, 2).await;
+
+    container.alarm(true);
+    let asked = ["m-1".to_string(), "m-2".to_string()];
+    let put_back = within(
+        15,
+        "put back",
+        adapter.redrive_dlq_messages(&queue_name, &asked, LOOK),
+    );
+    // Whoever only looks does not wait for the pass.
+    let look = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        for _ in 0..10 {
+            let here = within(1, "its counts", adapter.topic_stats(&queue_name));
+            let here = here.await.unwrap();
+            assert_eq!(here.known_dlq_depth(), Some(4));
+            assert!(here.dlq_counted_at().is_some(), "counted before the pass");
+            let there = within(1, "the other's counts", adapter.topic_stats(&other));
+            let there = there.await.unwrap();
+            assert_eq!(
+                (there.known_dlq_depth(), there.dlq_counted_at()),
+                (Some(2), None)
+            );
+            assert_eq!(dead_ids(&adapter, &other).await, ["m-0", "m-1"]);
+            within(1, "the queues", adapter.list_topics())
+                .await
+                .unwrap();
+        }
+    };
+    let (went, ()) = tokio::join!(put_back, look);
+    let said = format!("{:#}", went.unwrap_err());
+    assert_eq!(said, "the broker didn't confirm; it may still go back");
+    // The next one is not even sent: that is known, and said.
+    for asked in ["m-2", "m-3"] {
+        let redrive = adapter.redrive_dlq_message(&queue_name, asked);
+        let error = within(2, "the next", redrive).await.unwrap_err();
+        assert!(
+            error.to_string().contains("takes no messages now"),
+            "{error:#}"
+        );
+    }
+    let error = within(2, "all of them", adapter.redrive_dlq(&queue_name));
+    assert!(error.await.is_err());
+    assert_eq!(dead_ids(&adapter, &queue_name).await, ["m-0", "m-2", "m-3"]);
+
+    container.alarm(false);
+    wait_until(
+        || async { adapter.topic_stats(&queue_name).await.unwrap().depth == 1 },
+        Duration::from_secs(20),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let stats = adapter.topic_stats(&queue_name).await.unwrap();
+    assert_eq!(
+        (stats.depth, stats.dlq_depth),
+        (1, 3),
+        "once, and only once"
+    );
+    let mut rx = adapter
+        .consume_function_queue(&queue_name, 20)
+        .await
+        .expect("consume_function_queue should succeed");
+    let message = within(5, "the one that went back", rx.recv())
+        .await
+        .unwrap();
+    assert_eq!(message.message_id.as_deref(), Some("m-1"));
+    adapter
+        .ack_function_queue(&queue_name, message.delivery_id)
+        .await
+        .unwrap();
+    assert_eq!(adapter.redrive_dlq(&queue_name).await.unwrap(), 3);
+    adapter.shutdown().await;
+}
+
+/// What a pass hands back can take the broker a while, and until then it is
+/// neither counted nor given to anybody. A short count is not said to be the
+/// count now, and the next pass waits. Here another connection has one of them
+/// for as long as the test wants, which looks the same.
+#[tokio::test]
+#[serial]
+async fn a_slow_hand_back_is_waited_for_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    let adapter = RabbitMQAdapter::from_config(
+        Some(&json!({"amqp_url": container.amqp_url()})),
+        Arc::new(NoopInvoker),
+    )
+    .await
+    .expect("rabbitmq adapter should connect");
+    let queue_name = queue_with_many_dead_letters(&adapter, &container.amqp_url(), 40).await;
+    let dlq = format!("iii.__fn_queue::{queue_name}::dlq.queue");
+    let connection = Connection::connect(&container.amqp_url(), ConnectionProperties::default())
+        .await
+        .unwrap();
+    let elsewhere = connection.create_channel().await.unwrap();
+
+    // The alarm keeps the pass open: it holds the first ones but m-1, which
+    // waits for a confirm.
+    container.alarm(true);
+    let asked = ["m-1".to_string()];
+    let take = async {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let got = elsewhere.basic_get(&dlq, BasicGetOptions { no_ack: false });
+        got.await.unwrap().expect("it does not hold them all")
+    };
+    let (went, taken) = tokio::join!(
+        adapter.redrive_dlq_messages(&queue_name, &asked, LOOK),
+        take
+    );
+    assert!(went.is_err());
+
+    let stats = within(1, "the counts", adapter.topic_stats(&queue_name));
+    let stats = stats.await.unwrap();
+    assert_eq!(stats.known_dlq_depth(), Some(39));
+    assert!(stats.dlq_counted_at().is_some(), "a short count, as if now");
+    let hand_back = async {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let options = BasicNackOptions {
+            requeue: true,
+            ..Default::default()
+        };
+        taken.delivery.nack(options).await.unwrap();
+    };
+    let (seen, ()) = tokio::join!(dead_ids(&adapter, &queue_name), hand_back);
+    assert_eq!(seen.len(), 39);
+    assert!(!seen.contains(&asked[0]));
+    let stats = adapter.topic_stats(&queue_name).await.unwrap();
+    assert_eq!(
+        (stats.known_dlq_depth(), stats.dlq_counted_at()),
+        (Some(39), None)
+    );
+
+    // Whoever keeps one does not stop the rest for good.
+    let kept = elsewhere.basic_get(&dlq, BasicGetOptions { no_ack: false });
+    assert!(kept.await.unwrap().is_some());
+    let seen = within(3, "the rest", dead_ids(&adapter, &queue_name)).await;
+    assert_eq!(seen.len(), 38);
+    container.alarm(false);
+    connection.close(200, "done").await.unwrap();
+    adapter.shutdown().await;
+}
+
+/// What a pass handed back is there for the next one, and counted, however
+/// many they are and whatever kind of queue holds them. Only a classic queue
+/// takes them back in their places (`in_order`).
+async fn passes_one_after_another(url: &str, n: usize, in_order: bool) {
+    let adapter =
+        RabbitMQAdapter::from_config(Some(&json!({"amqp_url": url})), Arc::new(NoopInvoker))
+            .await
+            .expect("rabbitmq adapter should connect");
+    let queue_name = queue_with_many_dead_letters(&adapter, url, n).await;
+    let ids = |dead: Vec<Value>| -> Vec<String> {
+        let id = |message: &Value| message["id"].as_str().unwrap().to_string();
+        dead.iter().map(id).collect()
+    };
+    for round in 1..=5 {
+        let last = format!("m-{}", n - round);
+        let found = adapter.discard_dlq_message(&queue_name, &last).await;
+        assert!(found.unwrap(), "{last} of {n} is there");
+        let left = (n - round) as u64;
+        assert_eq!(adapter.dlq_count(&queue_name).await.unwrap(), left);
+        let first = adapter.dlq_peek(&queue_name, 0, 2).await.unwrap();
+        assert_eq!(first.len(), 2);
+        if in_order {
+            assert_eq!(ids(first), ["m-0", "m-1"]);
+        }
+        assert_eq!(adapter.dlq_count(&queue_name).await.unwrap(), left);
+    }
+    let mut all = ids(adapter.dlq_peek(&queue_name, 0, 10_000).await.unwrap());
+    if !in_order {
+        all.sort_by_key(|id| id[2..].parse::<usize>().unwrap());
+    }
+    let there: Vec<_> = (0..n - 5).map(|i| format!("m-{i}")).collect();
+    assert_eq!(all, there);
+    // More looks than a quorum queue gives a message back by itself.
+    let few = n.min(10) as u64;
+    for _ in 0..25 {
+        let seen = adapter.dlq_peek(&queue_name, 0, few).await.unwrap();
+        assert_eq!(seen.len() as u64, few.min(n as u64 - 5));
+    }
+    assert_eq!(adapter.dlq_count(&queue_name).await.unwrap(), n as u64 - 5);
+    adapter.shutdown().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn the_last_of_thousands_is_found_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    passes_one_after_another(&container.amqp_url(), 3_000, true).await;
+}
+
+#[tokio::test]
+#[serial]
+async fn passes_over_quorum_queues_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq_version("4").await else {
+        return; // skip: docker not reachable
+    };
+    let url = container.quorum_url();
+    passes_one_after_another(&url, 8, false).await;
+    passes_one_after_another(&url, 1_000, false).await;
+}
+
+fn ids(ids: &[&str]) -> Vec<String> {
+    ids.iter().map(|id| id.to_string()).collect()
+}
+
+/// A search has so much time and no more. Then it says how far it came, and of
+/// the ones it did not find not that they are gone. Everything is handed back.
+#[tokio::test]
+#[serial]
+async fn a_search_that_runs_out_of_time_says_how_far_it_came_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    let url = container.amqp_url();
+    let adapter =
+        RabbitMQAdapter::from_config(Some(&json!({"amqp_url": url})), Arc::new(NoopInvoker))
+            .await
+            .expect("rabbitmq adapter should connect");
+    let n = 20_000;
+    let queue_name = queue_with_many_dead_letters(&adapter, &url, n).await;
+    let short = |short: Option<LookedAt>| {
+        let LookedAt { looked_at, of } = short.expect("it did not get through");
+        assert!(looked_at < of, "{looked_at} of {of}");
+        assert_eq!(of, n as u64);
+    };
+
+    let brief = Duration::from_millis(60);
+    let asked = ids(&["m-19999"]);
+    let found = adapter.dlq_find(&queue_name, &asked, brief).await.unwrap();
+    assert!(found.found.is_empty());
+    short(found.short);
+    for went in [
+        adapter.redrive_dlq_messages(&queue_name, &asked, brief),
+        adapter.discard_dlq_messages(&queue_name, &asked, brief),
+    ] {
+        let went = went.await.unwrap();
+        assert!(went.found.is_empty());
+        short(went.short);
+    }
+    // While somebody else has the turn, it did not even begin.
+    let look = adapter.dlq_peek(&queue_name, 0, n as u64);
+    let find = async {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        adapter.dlq_find(&queue_name, &asked, Duration::ZERO).await
+    };
+    let (seen, found) = tokio::join!(look, find);
+    assert_eq!(seen.unwrap().len(), n);
+    let none = LookedAt {
+        looked_at: 0,
+        of: n as u64,
+    };
+    assert_eq!(found.unwrap().short, Some(none));
+
+    // With the time it takes, it is there, and one that is not is gone.
+    let asked = ids(&["m-19999", "m-gone", "m-3"]);
+    let found = adapter.dlq_find(&queue_name, &asked, LOOK).await.unwrap();
+    let told: Vec<_> = found.found.iter().map(|dead| &dead["payload"]).collect();
+    assert_eq!(told, [&json!({"n": 3}), &json!({"n": 19_999})]);
+    assert_eq!(found.short, None);
+    assert_eq!(adapter.dlq_count(&queue_name).await.unwrap(), n as u64);
+    adapter.shutdown().await;
+}
+
+/// They come faster than anybody reads, and what is looked for is not there:
+/// the search ends all the same, and the queue is whole after it.
+#[tokio::test]
+#[serial]
+async fn a_search_ends_while_more_arrive_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq_version("4").await else {
+        return; // skip: docker not reachable
+    };
+    let url = container.quorum_url();
+    let adapter =
+        RabbitMQAdapter::from_config(Some(&json!({"amqp_url": url})), Arc::new(NoopInvoker))
+            .await
+            .expect("rabbitmq adapter should connect");
+    let queue_name = queue_with_many_dead_letters(&adapter, &url, 500).await;
+    let dlq = format!("iii.__fn_queue::{queue_name}::dlq.queue");
+    let connection = Connection::connect(&url, ConnectionProperties::default())
+        .await
+        .unwrap();
+    let channel = connection.create_channel().await.unwrap();
+    let (stop, mut stopped) = tokio::sync::oneshot::channel();
+    let arrive = tokio::spawn(async move {
+        let mut came = 0;
+        while stopped.try_recv().is_err() {
+            for _ in 0..10 {
+                let options = BasicPublishOptions::default();
+                let properties = BasicProperties::default().with_delivery_mode(2);
+                channel
+                    .basic_publish("", &dlq, options, b"{}", properties)
+                    .await
+                    .unwrap();
+                came += 1;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        came
+    });
+
+    let asked = ids(&["m-gone"]);
+    let brief = Duration::from_secs(2);
+    for _ in 0..3 {
+        let search = adapter.dlq_find(&queue_name, &asked, brief);
+        let found = within(6, "the search", search).await.unwrap();
+        assert!(found.found.is_empty());
+    }
+    let went = adapter.redrive_dlq_messages(&queue_name, &asked, brief);
+    assert!(within(6, "put back", went).await.unwrap().found.is_empty());
+    stop.send(()).unwrap();
+    let all = 500 + arrive.await.unwrap();
+    let whole = || async { adapter.dlq_count(&queue_name).await.unwrap() == all };
+    wait_until(whole, Duration::from_secs(10)).await;
+    connection.close(200, "done").await.unwrap();
+    adapter.shutdown().await;
+}
+
+/// The oldest is the one that gave up first, wherever the broker has it.
+#[tokio::test]
+#[serial]
+async fn dead_letters_come_in_the_order_they_gave_up_in_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    let url = container.amqp_url();
+    let adapter =
+        RabbitMQAdapter::from_config(Some(&json!({"amqp_url": url})), Arc::new(NoopInvoker))
+            .await
+            .expect("rabbitmq adapter should connect");
+    // The first in the queue gave up last, as after a look at a quorum queue.
+    let queue_name = queue_with_many(&adapter, &url, 5, |i| {
+        // All that a broker writes of one: RabbitMQ 3 drops the header without it.
+        let text = |text: &str| AMQPValue::LongString(text.into());
+        let mut death = FieldTable::default();
+        death.insert("time".into(), AMQPValue::Timestamp(1_000 - i as u64));
+        death.insert("count".into(), AMQPValue::LongLongInt(1));
+        for name in ["reason", "queue", "exchange"] {
+            death.insert(name.into(), text("rejected"));
+        }
+        let keys = vec![text("key")];
+        death.insert("routing-keys".into(), AMQPValue::FieldArray(keys.into()));
+        let mut headers = FieldTable::default();
+        let deaths = vec![AMQPValue::FieldTable(death)];
+        headers.insert("x-death".into(), AMQPValue::FieldArray(deaths.into()));
+        headers
+    })
+    .await;
+    assert_eq!(
+        dead_ids(&adapter, &queue_name).await,
+        ["m-4", "m-3", "m-2", "m-1", "m-0"]
+    );
+    let asked = ids(&["m-0", "m-3", "m-1"]);
+    let found = adapter.dlq_find(&queue_name, &asked, LOOK).await.unwrap();
+    let told: Vec<_> = found.found.iter().map(|dead| &dead["id"]).collect();
+    assert_eq!(told, ["m-3", "m-1", "m-0"]);
+    adapter.shutdown().await;
+}
+
+/// Put back together, one that fails again at once has had its turn: it is
+/// not put back over and over.
+#[tokio::test]
+#[serial]
+async fn putting_all_back_ends_when_they_fail_again_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    let adapter = RabbitMQAdapter::from_config(
+        Some(&json!({"amqp_url": container.amqp_url()})),
+        Arc::new(NoopInvoker),
+    )
+    .await
+    .expect("rabbitmq adapter should connect");
+    let queue_name = queue_with_dead_letters(&adapter, 30).await;
+    let first = adapter.dlq_peek(&queue_name, 0, 1).await.unwrap()[0]["failed_at"]
+        .as_u64()
+        .unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!((now - 60..=now + 1).contains(&first), "gave up at {first}");
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+
+    let mut rx = adapter
+        .consume_function_queue(&queue_name, 30)
+        .await
+        .expect("consume_function_queue should succeed");
+    let fail = async {
+        let mut failed = 0;
+        while failed < 30 {
+            let message = rx.recv().await.unwrap();
+            adapter
+                .nack_function_queue(&queue_name, message.delivery_id, 0, 0)
+                .await
+                .unwrap();
+            failed += 1;
+        }
+        // Past the thirty: only what was put back twice.
+        while let Ok(Some(message)) = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await
+        {
+            failed += 1;
+            adapter
+                .nack_function_queue(&queue_name, message.delivery_id, 0, 0)
+                .await
+                .unwrap();
+            assert!(failed < 60, "put back over and over");
+        }
+        failed
+    };
+    let (went, failed) = tokio::join!(
+        within(20, "all of them", adapter.redrive_dlq(&queue_name)),
+        fail
+    );
+    assert_eq!((went.unwrap(), failed), (30, 30));
+    let again = adapter.dlq_peek(&queue_name, 0, 100).await.unwrap();
+    assert_eq!(again.len(), 30);
+    // When it gave up says that it did again.
+    assert!(again[0]["failed_at"].as_u64().unwrap() > first);
+    adapter.shutdown().await;
+}
+
+/// Without its broker the worker knows no count: an error, never zero.
+#[tokio::test]
+#[serial]
+async fn counts_without_a_broker_are_an_error_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    let adapter = RabbitMQAdapter::from_config(
+        Some(&json!({"amqp_url": container.amqp_url()})),
+        Arc::new(NoopInvoker),
+    )
+    .await
+    .expect("rabbitmq adapter should connect");
+    let queue_name = queue_with_dead_letters(&adapter, 1).await;
+    let stats = adapter.topic_stats(&queue_name).await.unwrap();
+    assert_eq!((stats.depth, stats.dlq_depth), (0, 1));
+    // A topic without a queue of its own on the broker: nothing is in it.
+    let none = adapter.topic_stats("e2e-rmq-nothing").await.unwrap();
+    assert_eq!((none.depth, none.dlq_depth), (0, 0));
+
+    drop(container);
+    let error = adapter.topic_stats(&queue_name).await.unwrap_err();
+    assert!(!error.to_string().contains("amqp://"), "{error}");
+    assert!(adapter.dlq_peek(&queue_name, 0, 10).await.is_err());
+    adapter.shutdown().await;
+}
+
+/// More calls at once than the connection has channels: they go on, each.
+#[tokio::test]
+#[serial]
+async fn counts_at_once_do_not_run_out_of_channels_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    let url = format!("{}?channel_max=4", container.amqp_url());
+    let adapter =
+        RabbitMQAdapter::from_config(Some(&json!({"amqp_url": url})), Arc::new(NoopInvoker))
+            .await
+            .expect("rabbitmq adapter should connect");
+    let queue_name = queue_with_dead_letters(&adapter, 1).await;
+    for _ in 0..5 {
+        let counts = (0..20).map(|_| adapter.topic_stats(&queue_name));
+        for stats in futures::future::join_all(counts).await {
+            let stats = stats.unwrap();
+            assert_eq!((stats.depth, stats.dlq_depth), (0, 1));
+        }
+    }
     adapter.shutdown().await;
 }
 

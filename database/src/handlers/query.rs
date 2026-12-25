@@ -27,10 +27,6 @@ pub struct QueryReq {
     /// rewrites the SQL. Absent: every row.
     #[serde(default)]
     pub max_rows: Option<u64>,
-    /// SQLite: run with `PRAGMA query_only` on (raw browse filters).
-    // Internal only — never deserialized.
-    #[serde(skip)]
-    pub query_only: bool,
     /// Whether this run belongs in `database::history`.
     // Internal only — never deserialized, so a statement arriving over the
     // wire always records. The catalog reads behind `describeSchema`,
@@ -122,7 +118,6 @@ async fn read(state: &AppState, req: &QueryReq) -> Result<Ran, String> {
     let opts = driver::ReadOptions {
         timeout_ms: req.timeout_ms,
         max_rows: req.max_rows,
-        query_only: req.query_only,
     };
     let result = match &pool {
         Pool::Sqlite(p) => driver::sqlite::query(p, &req.sql, &params, opts).await,

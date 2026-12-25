@@ -961,6 +961,25 @@ mod tests {
         );
     }
 
+    /// A bundle built with `shortChildren` has its letters as they are, not
+    /// as `\u2019`: the answer carries its bytes unchanged, and counts and
+    /// hashes them, not its characters.
+    #[tokio::test]
+    async fn sends_letters_outside_ascii_as_the_bytes_they_were() {
+        let bundle = "x(\"It isn’t many… · 日本 🙂\u{1b}\u{2028} \\uD83D\");\n";
+        let out = served(bundle)
+            .content_for("browser/native.js")
+            .await
+            .unwrap();
+        let sent = serde_json::to_vec(&out).unwrap();
+        let got: Value = serde_json::from_slice(&sent).unwrap();
+        let content = got["content"].as_str().unwrap();
+        assert_eq!(content.as_bytes(), bundle.as_bytes());
+        assert_eq!(got["size"], bundle.len());
+        assert!(bundle.len() > bundle.chars().count());
+        assert_eq!(got["hash"], sha256_hex(content));
+    }
+
     #[tokio::test]
     async fn refuses_other_paths_with_the_unknown_asset_code() {
         let err = served(BUNDLE)

@@ -2,7 +2,7 @@
 
 [package]
 name = "sentinel"
-version = "0.2.11"
+version = "0.2.12"
 edition = "2024"
 publish = false
 
@@ -17,10 +17,15 @@ path = "src/lib.rs"
 [dependencies]
 anyhow = "1"
 async-trait = "0.1"
+# Only a clock's offsets: `ClockV1` in src/zone.rs.
+chrono = { version = "0.4", default-features = false }
+chrono-tz = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 cron = "0.12"
 iii-config-client = { path = "../crates/config-client" }
 iii-console-ui = { path = "../crates/console-ui" }
+# The native UI for the iii app (src/native_ui.rs).
+iii-native-ui = { path = "../crates/native-ui" }
 iii-helpers = "=0.27.0"
 iii-sdk = "=0.27.0"
 libc = "0.2"
@@ -43,6 +48,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1", features = ["v7"] }
 
 [dev-dependencies]
+iii-function-titles = { path = "../crates/function-titles" }
 # The same driver the `database` worker runs SQLite on, so the store's
 # statements are tested against the engine they will actually meet.
 rusqlite = { version = "0.41", features = ["bundled"] }

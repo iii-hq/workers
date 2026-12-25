@@ -17,6 +17,8 @@ pub struct SqlitePool {
     inner: Arc<R2Pool<SqliteConnectionManager>>,
     db_name: Arc<str>,
     acquire_timeout: Duration,
+    /// The entry has a journal: it gives the rules, see [`authorize_kept`].
+    journal: bool,
     id: super::PoolId,
 }
 
@@ -66,16 +68,85 @@ fn authorize_kept(ctx: rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Aut
     }
 }
 
+/// Pragmas whose argument says what to read. With any other argument a pragma
+/// changes something: the file, or the connection for its next caller.
+const READ_PRAGMAS: [&str; 10] = [
+    "table_info",
+    "table_xinfo",
+    "table_list",
+    "index_info",
+    "index_xinfo",
+    "index_list",
+    "foreign_key_list",
+    "foreign_key_check",
+    "integrity_check",
+    "quick_check",
+];
+
+/// Pragmas that act without an argument.
+const ACTING_PRAGMAS: [&str; 3] = ["optimize", "wal_checkpoint", "incremental_vacuum"];
+
+/// The authorizer of a read: it refuses a pragma that changes something, when
+/// sqlite compiles the statement.
+fn authorize_read(ctx: rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization {
+    use rusqlite::hooks::{AuthAction, Authorization};
+    if let AuthAction::Pragma {
+        pragma_name,
+        pragma_value,
+    } = ctx.action
+    {
+        let is_in = |names: &[&str]| names.iter().any(|n| pragma_name.eq_ignore_ascii_case(n));
+        let reads = match pragma_value {
+            Some(_) => is_in(&READ_PRAGMAS),
+            None => !is_in(&ACTING_PRAGMAS),
+        };
+        if !reads {
+            return Authorization::Deny;
+        }
+    }
+    authorize(ctx)
+}
+
 /// A held connection from the pool. Closures run synchronously; callers wrap
 /// in `tokio::task::spawn_blocking`.
 #[derive(Debug)]
 pub struct SqliteConn {
     conn: PooledConnection<SqliteConnectionManager>,
+    /// The connection keeps its rollback journal, and has the rules for that.
+    journal: bool,
 }
 
 impl SqliteConn {
     pub fn with<R>(&self, f: impl FnOnce(&rusqlite::Connection) -> R) -> R {
         f(&self.conn)
+    }
+
+    /// Run `f` with a connection that cannot write: `query_only` stops every
+    /// write to the file, and [`authorize_read`] every pragma that changes
+    /// something. Both are undone afterwards, also when `f` panics.
+    pub fn read_only<R>(
+        &mut self,
+        f: impl FnOnce(&rusqlite::Connection) -> R,
+    ) -> rusqlite::Result<R> {
+        struct Undo<'a>(&'a mut rusqlite::Connection, bool);
+        impl Drop for Undo<'_> {
+            fn drop(&mut self) {
+                // After a read the connection has the rules of its pool again.
+                let rules = if self.1 { authorize_kept } else { authorize };
+                let undone = self
+                    .0
+                    .authorizer(Some(rules))
+                    .and_then(|()| self.0.pragma_update(None, "query_only", false));
+                if let Err(e) = undone {
+                    // Every later write on this connection fails; say so.
+                    tracing::error!(error = %e, "sqlite: a connection stays read-only");
+                }
+            }
+        }
+        let undo = Undo(&mut self.conn, self.journal);
+        undo.0.pragma_update(None, "query_only", true)?;
+        undo.0.authorizer(Some(authorize_read))?;
+        Ok(f(&*undo.0))
     }
 
     pub fn with_mut<R>(&mut self, f: impl FnOnce(&mut rusqlite::Connection) -> R) -> R {
@@ -218,6 +289,7 @@ impl SqlitePool {
             inner: Arc::new(inner),
             db_name: Arc::from("(unset)"),
             acquire_timeout: Duration::from_millis(pool_cfg.acquire_timeout_ms),
+            journal,
             id: super::PoolId::next(),
         })
     }
@@ -236,6 +308,7 @@ impl SqlitePool {
         let pool = Arc::clone(&self.inner);
         let timeout = self.acquire_timeout;
         let db_name = self.db_name.to_string();
+        let journal = self.journal;
         let res = tokio::task::spawn_blocking(move || {
             let conn = pool
                 .get_timeout(timeout)
@@ -275,7 +348,7 @@ impl SqlitePool {
             failed_index: None,
         })?;
         match res {
-            Ok(conn) => Ok(SqliteConn { conn }),
+            Ok(conn) => Ok(SqliteConn { conn, journal }),
             Err(AcquireFailure::Pool(e)) => {
                 Err(classify_acquire_error(&e.to_string(), db_name, timeout))
             }
@@ -797,5 +870,39 @@ mod tests {
             .unwrap();
         assert_eq!(mode, "wal");
         other.execute_batch("INSERT INTO t VALUES (2)").unwrap();
+    }
+
+    /// A read has its own rules. After it, also when it is refused, the
+    /// connection has its rules again: it writes, and refuses what it refused
+    /// before.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_read_gives_the_connection_its_rules_back() {
+        use crate::driver::sqlite::{execute, query};
+        let one = PoolConfig {
+            max: 1, // each call has the connection of the last one
+            ..PoolConfig::default()
+        };
+        let pool = SqlitePool::new("sqlite::memory:", &one).unwrap();
+        let run = |sql: &'static str| execute(&pool, sql, &[], &[]);
+        run("CREATE TABLE t (a INT)").await.unwrap();
+        for (read, passes) in [
+            ("SELECT a FROM t", true),
+            ("PRAGMA table_info(t)", true),
+            ("SELECT nope FROM t", false),
+            ("PRAGMA user_version = 7", false),
+            ("WITH x AS (SELECT 1) INSERT INTO t SELECT * FROM x", false),
+        ] {
+            let result = query(&pool, read, &[], Default::default()).await;
+            assert_eq!(result.is_ok(), passes, "{read}");
+            run("INSERT INTO t VALUES (1)").await.unwrap();
+            for (sql, refused) in [
+                ("PRAGMA writable_schema = ON", true),
+                ("PRAGMA user_version = 7", false),
+            ] {
+                let err = run(sql).await.err().map(|e| e.to_string());
+                let denied = err.is_some_and(|e| e.contains("not authorized"));
+                assert_eq!(denied, refused, "{sql}, after {read}");
+            }
+        }
     }
 }

@@ -39,7 +39,7 @@ describe('the generated catalog', () => {
     const read = Object.entries(TYPES as unknown as Record<string, TypeSpec>).map(([name, t]) => ({
       name,
       tag: t.tag,
-      props: Object.entries(t.props).map(([n, [tag, type, e, d]]) => ({ n, tag, type, e: e ?? null, d: d ?? null })),
+      props: Object.entries(t.props).map(([n, [tag, type, d, e]]) => ({ n, tag, type, e: e ?? null, d: d ?? null })),
       events: [...tagOf].filter(([, tag]) => t.events & (1 << tag)).map(([n]) => n),
       slots: Object.entries(t.slots).map(([n, [slot, many, template]]) => ({ n, slot, many, template: !!template })),
     }))

@@ -1,6 +1,6 @@
 {
   "function_id": "browser::handoff",
-  "description": "Pause a session for a step only a human can do (CAPTCHA, 2FA, payment): show an in-page continue banner and block until the human clicks it, a browser::handoff::confirm call resolves it, or the timeout elapses. Human acknowledgment is not proof — verify the expected page state after it returns.",
+  "description": "Pause a session for a step only a human can do (CAPTCHA, 2FA, payment, sign-in): ask for it beside the tab's live view and block until the human presses the button there, a browser::handoff::confirm call resolves it, or the timeout elapses. Human acknowledgment is not proof — verify the expected page state after it returns.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "HandoffInput",
@@ -10,8 +10,16 @@
       "session_id"
     ],
     "properties": {
+      "confirm_label": {
+        "description": "The words on the button that confirms, e.g. `I'm signed in`. Defaults to `Continue`.",
+        "default": null,
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "instructions": {
-        "description": "What the human must do before the call continues. Shown in the in-page banner and the handoff-requested event.",
+        "description": "What the human must do before the call continues. Shown beside the live view, and in the page of a tab that has its own window.",
         "type": "string"
       },
       "session_id": {

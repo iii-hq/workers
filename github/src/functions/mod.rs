@@ -4,6 +4,7 @@
 
 pub mod actions;
 pub mod attention;
+pub mod commits;
 pub mod info;
 pub mod issue;
 pub mod passthrough;
@@ -11,6 +12,10 @@ pub mod pr;
 pub mod release;
 pub mod repo;
 pub mod search;
+pub mod writes;
+
+use std::future::Future;
+use std::sync::Arc;
 
 use iii_sdk::errors::Error;
 use iii_sdk::{IIIClient, RegisterFunction};
@@ -18,9 +23,11 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::config::Config;
 use crate::configuration::ConfigCell;
 use crate::events::{self, CalledEmitter};
 use crate::gh::{self, GhError, GhOutcome};
+use crate::titles;
 
 /// Exit codes that mean "the gh operation succeeded" for most commands.
 const OK: &[i32] = &[0];
@@ -41,6 +48,45 @@ pub struct ValueResponse {
 pub struct TextResponse {
     /// gh's stdout, trimmed.
     pub output: String,
+    /// What gh warned about although it ended well, e.g. "Pull request
+    /// acme/shop#482 was already merged".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// True when this call changed nothing, since it was so already: `note`
+    /// says what. A comment sent with it is not on GitHub.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unchanged: bool,
+}
+
+impl TextResponse {
+    /// The answer of a command that ended well. gh also does when there was
+    /// nothing left for it to do, and says so with a warning alone.
+    fn of(out: &GhOutcome) -> Self {
+        let output = out.stdout.trim().to_string();
+        let warned: Vec<&str> = out
+            .stderr
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("! "))
+            .collect();
+        let unchanged = output.is_empty()
+            && warned
+                .iter()
+                .any(|l| l.contains(" is already ") || l.contains(" was already "));
+        Self {
+            output,
+            note: (!warned.is_empty()).then(|| warned.join("\n")),
+            unchanged,
+        }
+    }
+
+    /// Of a call whose answer is only what it printed.
+    fn printed(output: String) -> Self {
+        Self {
+            output,
+            note: None,
+            unchanged: false,
+        }
+    }
 }
 
 /// `github::pr::diff` response.
@@ -55,17 +101,21 @@ pub struct DiffResponse {
 /// Lift a completed invocation into "the gh operation succeeded": a timeout
 /// becomes `Error::Remote("timeout")`; an exit code outside `ok_codes` becomes
 /// `Error::Handler` carrying gh's stderr (that's where gh explains auth
-/// failures, 404s, and validation errors).
+/// failures and 404s), and GitHub's reason, which `gh api` leaves on stdout.
 fn expect_ok(id: &str, out: GhOutcome, ok_codes: &[i32]) -> Result<GhOutcome, Error> {
     if out.timed_out {
         return Err(GhError::timeout(out.duration_ms).into());
     }
+    let why = || match crate::reads::gh::reason(&out) {
+        Some(reason) => format!("{}: {reason}", out.stderr.trim()),
+        None => out.stderr.trim().to_string(),
+    };
     match out.exit_code {
         Some(code) if ok_codes.contains(&code) => Ok(out),
-        Some(code) => Err(Error::Handler(format!(
-            "{id}: gh exited {code}: {}",
-            out.stderr.trim()
-        ))),
+        Some(_) if out.stderr.contains("Head branch was modified") => {
+            Err(GhError::new(writes::HEAD_MOVED, out.stderr.trim()).into())
+        }
+        Some(code) => Err(Error::Handler(format!("{id}: gh exited {code}: {}", why()))),
         None => Err(Error::Handler(format!(
             "{id}: gh was killed before exiting: {}",
             out.stderr.trim()
@@ -119,7 +169,7 @@ fn register_json<Req>(
                 let args = build(&req);
                 let args_summary = events::summarize_args(&args);
                 let repo = events::repo_from_args(&args);
-                events::run_and_emit(&emitter, id, args_summary, repo, async move {
+                events::run_and_emit(&emitter, id, args_summary, repo, false, async move {
                     let cfg = cell.read().await.clone();
                     let out = gh::run(&cfg, &args, None, None)
                         .await
@@ -131,7 +181,8 @@ fn register_json<Req>(
                 .await
             }
         })
-        .description(desc),
+        .description(desc)
+        .metadata(titles::metadata(id)),
     );
 }
 
@@ -158,20 +209,21 @@ fn register_text<Req>(
                 let args = build(&req);
                 let args_summary = events::summarize_args(&args);
                 let repo = events::repo_from_args(&args);
-                events::run_and_emit(&emitter, id, args_summary, repo, async move {
+                events::run_and_emit(&emitter, id, args_summary, repo, true, async move {
                     let cfg = cell.read().await.clone();
                     let out = gh::run(&cfg, &args, None, None)
                         .await
                         .map_err(Error::from)?;
+                    // Even a failed one may have written something.
+                    crate::reads::forget();
                     let out = expect_ok(id, out, OK)?;
-                    Ok::<_, Error>(TextResponse {
-                        output: out.stdout.trim().to_string(),
-                    })
+                    Ok::<_, Error>(TextResponse::of(&out))
                 })
                 .await
             }
         })
-        .description(desc),
+        .description(desc)
+        .metadata(titles::metadata(id)),
     );
 }
 
@@ -190,21 +242,29 @@ fn register_diff(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
                 let args = pr::diff_args(&req);
                 let args_summary = events::summarize_args(&args);
                 let repo = events::repo_from_args(&args);
-                events::run_and_emit(&emitter, pr::DIFF_ID, args_summary, repo, async move {
-                    let cfg = cell.read().await.clone();
-                    let out = gh::run(&cfg, &args, None, None)
-                        .await
-                        .map_err(Error::from)?;
-                    let out = expect_ok(pr::DIFF_ID, out, OK)?;
-                    Ok::<_, Error>(DiffResponse {
-                        truncated: out.stdout_truncated,
-                        diff: out.stdout,
-                    })
-                })
+                events::run_and_emit(
+                    &emitter,
+                    pr::DIFF_ID,
+                    args_summary,
+                    repo,
+                    false,
+                    async move {
+                        let cfg = cell.read().await.clone();
+                        let out = gh::run(&cfg, &args, None, None)
+                            .await
+                            .map_err(Error::from)?;
+                        let out = expect_ok(pr::DIFF_ID, out, OK)?;
+                        Ok::<_, Error>(DiffResponse {
+                            truncated: out.stdout_truncated,
+                            diff: out.stdout,
+                        })
+                    },
+                )
                 .await
             }
         })
-        .description(pr::DIFF_DESC),
+        .description(pr::DIFF_DESC)
+        .metadata(titles::metadata(pr::DIFF_ID)),
     );
 }
 
@@ -229,6 +289,7 @@ fn register_attention(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitte
                     attention::ATTENTION_ID,
                     args_summary,
                     repo,
+                    false,
                     async move {
                         let cfg = cell.read().await.clone();
                         attention::attention(&cfg, &req).await
@@ -237,7 +298,172 @@ fn register_attention(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitte
                 .await
             }
         })
-        .description(attention::ATTENTION_DESC),
+        .description(attention::ATTENTION_DESC)
+        .metadata(titles::metadata(attention::ATTENTION_ID)),
+    );
+}
+
+/// `github::pr::merge` is hand-registered: what the caller saw, the commit and
+/// the branch it goes into, is looked at before gh runs.
+fn register_merge(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
+    let cell = cell.clone();
+    let emitter = emitter.clone();
+    iii.register_function(
+        pr::MERGE_ID,
+        RegisterFunction::new_async(move |mut req: pr::MergeRequest| {
+            let cell = cell.clone();
+            let emitter = emitter.clone();
+            async move {
+                let args = pr::merge_args(&req);
+                let args_summary = events::summarize_args(&args);
+                let repo = events::repo_from_args(&args);
+                events::run_and_emit(
+                    &emitter,
+                    pr::MERGE_ID,
+                    args_summary,
+                    repo,
+                    true,
+                    async move {
+                        let cfg = cell.read().await.clone();
+                        req.head_sha = writes::whole_commit("head_sha", req.head_sha.as_deref())?;
+                        writes::same_base(&cfg, &req).await?;
+                        let out = gh::run(&cfg, &pr::merge_args(&req), None, None)
+                            .await
+                            .map_err(Error::from)?;
+                        crate::reads::forget();
+                        let out = expect_ok(pr::MERGE_ID, out, OK)?;
+                        Ok::<_, Error>(TextResponse::of(&out))
+                    },
+                )
+                .await
+            }
+        })
+        .description(pr::MERGE_DESC)
+        .metadata(titles::metadata(pr::MERGE_ID)),
+    );
+}
+
+/// `github::pr::review` is hand-registered: with a commit or comments on lines
+/// it is a REST call with a JSON body, without them `gh pr review` as before.
+fn register_review(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
+    let cell = cell.clone();
+    let emitter = emitter.clone();
+    iii.register_function(
+        pr::REVIEW_ID,
+        RegisterFunction::new_async(move |req: pr::ReviewRequest| {
+            let cell = cell.clone();
+            let emitter = emitter.clone();
+            async move {
+                let comments = req.comments.as_deref().unwrap_or_default().len();
+                let args = pr::review_args(&req);
+                let mut args_summary = events::summarize_args(&args);
+                if comments > 0 {
+                    args_summary.push_str(&format!(" ({comments} on lines)"));
+                }
+                let repo = events::repo_from_args(&args);
+                events::run_and_emit(
+                    &emitter,
+                    pr::REVIEW_ID,
+                    args_summary,
+                    repo,
+                    true,
+                    async move {
+                        let cfg = cell.read().await.clone();
+                        let output = if comments == 0 && req.commit_sha.is_none() {
+                            let out = gh::run(&cfg, &args, None, None)
+                                .await
+                                .map_err(Error::from)?;
+                            expect_ok(pr::REVIEW_ID, out, OK).map(|out| TextResponse::of(&out))
+                        } else {
+                            writes::review(&cfg, &req).await.map(TextResponse::printed)
+                        };
+                        crate::reads::forget();
+                        output
+                    },
+                )
+                .await
+            }
+        })
+        .description(pr::REVIEW_DESC)
+        .metadata(titles::metadata(pr::REVIEW_ID)),
+    );
+}
+
+/// `github::pr::viewed` is hand-registered: a mutation takes the pull
+/// request's node id, which a read gives first.
+fn register_viewed(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter) {
+    let cell = cell.clone();
+    let emitter = emitter.clone();
+    iii.register_function(
+        writes::VIEWED_ID,
+        RegisterFunction::new_async(move |req: writes::ViewedRequest| {
+            let cell = cell.clone();
+            let emitter = emitter.clone();
+            async move {
+                let args_summary = format!(
+                    "#{} {} {}",
+                    req.number,
+                    req.path,
+                    if req.viewed { "viewed" } else { "not viewed" }
+                );
+                let repo = Some(req.repo.as_str().to_string());
+                events::run_and_emit(
+                    &emitter,
+                    writes::VIEWED_ID,
+                    args_summary,
+                    repo,
+                    true,
+                    async move {
+                        let cfg = cell.read().await.clone();
+                        let output = writes::viewed(&cfg, &req).await;
+                        crate::reads::forget();
+                        output.map(TextResponse::printed)
+                    },
+                )
+                .await
+            }
+        })
+        .description(writes::VIEWED_DESC)
+        .metadata(titles::metadata(writes::VIEWED_ID)),
+    );
+}
+
+/// A write that is more than one gh run: its answer has a shape of its own.
+/// `about` is what `github::on-called` hears of the call, with the repository.
+fn register_write<Req, Resp, F, Fut>(
+    iii: &IIIClient,
+    cell: &ConfigCell,
+    emitter: &CalledEmitter,
+    (id, desc): (&'static str, &'static str),
+    about: fn(&Req) -> (String, String),
+    write: F,
+) where
+    Req: serde::de::DeserializeOwned + JsonSchema + Send + 'static,
+    Resp: Serialize + JsonSchema + Send + 'static,
+    F: Fn(Arc<Config>, Req) -> Fut + Copy + Send + Sync + 'static,
+    Fut: Future<Output = Result<Resp, Error>> + Send,
+{
+    let cell = cell.clone();
+    let emitter = emitter.clone();
+    iii.register_function(
+        id,
+        RegisterFunction::new_async(move |req: Req| {
+            let cell = cell.clone();
+            let emitter = emitter.clone();
+            async move {
+                let (args_summary, repo) = about(&req);
+                events::run_and_emit(&emitter, id, args_summary, Some(repo), true, async move {
+                    let cfg = cell.read().await.clone();
+                    let done = write(cfg, req).await;
+                    // Even a failed one may have written something.
+                    crate::reads::forget();
+                    done
+                })
+                .await
+            }
+        })
+        .description(desc)
+        .metadata(titles::metadata(id)),
     );
 }
 
@@ -279,14 +505,7 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         pr::EDIT_DESC,
         pr::edit_args,
     );
-    register_text(
-        iii,
-        cell,
-        emitter,
-        pr::MERGE_ID,
-        pr::MERGE_DESC,
-        pr::merge_args,
-    );
+    register_merge(iii, cell, emitter);
     register_text(
         iii,
         cell,
@@ -295,14 +514,7 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
         pr::COMMENT_DESC,
         pr::comment_args,
     );
-    register_text(
-        iii,
-        cell,
-        emitter,
-        pr::REVIEW_ID,
-        pr::REVIEW_DESC,
-        pr::review_args,
-    );
+    register_review(iii, cell, emitter);
     register_diff(iii, cell, emitter);
     register_json(
         iii,
@@ -511,6 +723,56 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell, emitter: &CalledEmitter)
 
     passthrough::register(iii, cell, emitter);
     info::register(iii);
+
+    register_text(
+        iii,
+        cell,
+        emitter,
+        issue::REOPEN_ID,
+        issue::REOPEN_DESC,
+        issue::reopen_args,
+    );
+    register_text(
+        iii,
+        cell,
+        emitter,
+        writes::DISMISS_ID,
+        writes::DISMISS_DESC,
+        writes::dismiss_args,
+    );
+    register_text(
+        iii,
+        cell,
+        emitter,
+        writes::DISABLE_AUTO_ID,
+        writes::DISABLE_AUTO_DESC,
+        writes::disable_auto_args,
+    );
+    register_text(
+        iii,
+        cell,
+        emitter,
+        writes::REVERT_ID,
+        writes::REVERT_DESC,
+        writes::revert_args,
+    );
+    register_viewed(iii, cell, emitter);
+    register_write(
+        iii,
+        cell,
+        emitter,
+        (commits::BRANCH_ID, commits::BRANCH_DESC),
+        |r: &commits::BranchRequest| (r.about(), r.repo.as_str().into()),
+        |cfg, r| async move { commits::branch(&cfg, &r).await },
+    );
+    register_write(
+        iii,
+        cell,
+        emitter,
+        (commits::COMMIT_ID, commits::COMMIT_DESC),
+        |r: &commits::CommitRequest| (r.about(), r.repo.as_str().into()),
+        |cfg, r| async move { commits::commit(&cfg, &r).await },
+    );
 }
 
 // ---- argv-building helpers (pure; shared by the group modules) ----
@@ -535,13 +797,16 @@ pub(crate) fn push_bool(a: &mut Vec<String>, flag: &str, v: Option<bool>) {
     }
 }
 
-/// Push `flag value` once per element.
+/// Push `flag value` once per element, for a flag that takes a list: gh reads
+/// each value as a row of a CSV file, where a comma ends a name.
 pub(crate) fn push_each(a: &mut Vec<String>, flag: &str, vs: &Option<Vec<String>>) {
-    if let Some(vs) = vs {
-        for v in vs {
-            a.push(flag.to_string());
-            a.push(v.clone());
-        }
+    for v in vs.iter().flatten() {
+        a.push(flag.to_string());
+        a.push(if v.contains([',', '"', '\n', '\r']) {
+            format!("\"{}\"", v.replace('"', "\"\""))
+        } else {
+            v.clone()
+        });
     }
 }
 
@@ -567,7 +832,7 @@ fn schema_of<T: JsonSchema>() -> schemars::schema::RootSchema {
         .into_root_schema_for::<T>()
 }
 
-fn spec<Req: JsonSchema, Resp: JsonSchema>(
+pub(crate) fn spec<Req: JsonSchema, Resp: JsonSchema>(
     function_id: &'static str,
     description: &'static str,
 ) -> FunctionSpec {
@@ -584,7 +849,7 @@ fn spec<Req: JsonSchema, Resp: JsonSchema>(
 /// `github::on-config-change` and `github::on-secret-change` are internal and
 /// deliberately not listed.
 pub fn catalog() -> Vec<FunctionSpec> {
-    vec![
+    let mut all = vec![
         spec::<pr::ListRequest, ValueResponse>(pr::LIST_ID, pr::LIST_DESC),
         spec::<pr::ViewRequest, ValueResponse>(pr::VIEW_ID, pr::VIEW_DESC),
         spec::<pr::CreateRequest, TextResponse>(pr::CREATE_ID, pr::CREATE_DESC),
@@ -661,5 +926,63 @@ pub fn catalog() -> Vec<FunctionSpec> {
             "github::pr::recover",
             "Manually reconcile watches and request bounded redelivery of failed owned-hook deliveries.",
         ),
-    ]
+        spec::<issue::ReopenRequest, TextResponse>(issue::REOPEN_ID, issue::REOPEN_DESC),
+        spec::<writes::DismissRequest, TextResponse>(writes::DISMISS_ID, writes::DISMISS_DESC),
+        spec::<writes::DisableAutoRequest, TextResponse>(
+            writes::DISABLE_AUTO_ID,
+            writes::DISABLE_AUTO_DESC,
+        ),
+        spec::<writes::RevertRequest, TextResponse>(writes::REVERT_ID, writes::REVERT_DESC),
+        spec::<writes::ViewedRequest, TextResponse>(writes::VIEWED_ID, writes::VIEWED_DESC),
+        spec::<commits::BranchRequest, commits::BranchResponse>(
+            commits::BRANCH_ID,
+            commits::BRANCH_DESC,
+        ),
+        spec::<commits::CommitRequest, commits::CommitResponse>(
+            commits::COMMIT_ID,
+            commits::COMMIT_DESC,
+        ),
+    ];
+    all.extend(crate::reads::catalog());
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ended_well(stdout: &str, stderr: &str) -> GhOutcome {
+        GhOutcome {
+            exit_code: Some(0),
+            stdout: stdout.into(),
+            stderr: stderr.into(),
+            duration_ms: 1,
+            timed_out: false,
+            stdout_truncated: false,
+            stderr_truncated: false,
+        }
+    }
+
+    /// As gh 2.107 says them, with exit code 0.
+    #[test]
+    fn a_command_that_did_nothing_says_so() {
+        for said in [
+            "Pull request acme/shop#482 was already merged",
+            "Pull request acme/shop#482 is already queued to merge",
+            "Issue acme/shop#478 (Checkout) is already closed",
+            "Issue acme/shop#478 (Checkout) is already open",
+        ] {
+            let r = TextResponse::of(&ended_well("", &format!("! {said}\n")));
+            assert_eq!((r.note.as_deref(), r.unchanged), (Some(said), true));
+        }
+        // Warned, and done.
+        let queue = "The merge strategy for main is set by the merge queue";
+        let r = TextResponse::of(&ended_well("", &format!("! {queue}\n")));
+        assert_eq!((r.note.as_deref(), r.unchanged), (Some(queue), false));
+        let r = TextResponse::of(&ended_well("https://github.com/o/r/pull/9\n", ""));
+        assert_eq!(
+            serde_json::to_value(&r).unwrap(),
+            serde_json::json!({ "output": "https://github.com/o/r/pull/9" })
+        );
+    }
 }

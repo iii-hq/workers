@@ -66,6 +66,9 @@ impl MysqlPool {
             })?;
         let opts = PoolOpts::default()
             .with_constraints(constraints)
+            // Undoes what a call left in the session: a read leaves it
+            // read-only, with its own row limit (`driver::mysql::read`).
+            .with_reset_connection(true)
             .with_inactive_connection_ttl(Duration::from_millis(pool_cfg.idle_timeout_ms));
         let (tls, plain) = connector.mysql().ok_or_else(|| DbError::ConfigError {
             message: "internal: mysql pool built from a non-mysql connector".into(),

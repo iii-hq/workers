@@ -12,6 +12,7 @@ pub mod fetch;
 pub mod functions;
 pub mod fx;
 pub mod manifest;
+pub mod page_reader;
 pub mod schemas;
 pub mod ssrf;
 pub mod ui;

@@ -156,7 +156,6 @@ pub async fn handle_distinct_values(
             timeout_ms: req.timeout_ms,
             record_history: false,
             max_rows: None,
-            query_only: false,
         },
     )
     .await?;

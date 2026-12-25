@@ -5,15 +5,17 @@ use crate::fx::{AgentsSkillsFolder, GlobalAgentsSkillsFolder, LocalSkillsFolder,
 use iii_sdk::fx::{Fx, Read};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, Capture, IIIClient, RegisterFunction, Source};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::RwLock;
 use tracing::Instrument;
 
 use crate::config::{FunctionSearchJudgeQuestion, FunctionSearchMode, SharedConfig, SkillsConfig};
+use crate::functions::catalog_rounds::CatalogRounds;
 use crate::functions::registry::{
     self, RegistryCache, Worker, WorkerInfoInput, WorkerInfoOutput, WorkerListInput,
 };
@@ -34,6 +36,9 @@ mod judge_tests;
 const CATALOG_TIMEOUT_MS: u64 = 5_000;
 /// Function ids per `functions::info` batch — the engine's documented max.
 const CATALOG_INFO_BATCH: usize = 32;
+/// `functions::info` batches in flight at a time: each costs the engine CPU, so
+/// a few keep it busy without taking its cores from everyone else's calls.
+const CATALOG_INFO_IN_FLIGHT: usize = 4;
 /// Workers returned by one batch. A batch with more than three lanes may
 /// return two workers per lane instead, so every capability keeps its
 /// runner-up worker (see `select_preordered_ids`).
@@ -139,12 +144,47 @@ const SESSION_BAGGAGE_KEY: &str = "iii.session.id";
 /// OTel baggage key a namespace-aware harness stamps with its own engine
 /// namespace; its presence turns on the namespace fields of a search.
 const OWN_NAMESPACE_BAGGAGE_KEY: &str = "iii.own_namespace";
-static CATALOG_RELOAD: Mutex<()> = Mutex::const_new(());
+/// A worker process has one catalog, so its refreshes share their rounds.
+static CATALOG_ROUNDS: CatalogRounds = CatalogRounds::new();
 
 /// The live catalog: one row per distinct copy of an id, the rows of one id
 /// naming disjoint namespaces. A search ranks one row per id
 /// ([`search_copies`]).
-pub type CatalogCell = Arc<RwLock<Arc<Vec<ToolSchema>>>>;
+#[derive(Clone, Default)]
+pub struct CatalogCell {
+    tools: Arc<RwLock<Arc<Vec<ToolSchema>>>>,
+    /// The last refresh failed; the rows are those of the one before it.
+    failed: Arc<AtomicBool>,
+    /// The rows are what a round read before the engine stopped answering:
+    /// no round has read them all yet. Read it together with the rows.
+    partial: Arc<AtomicBool>,
+}
+
+/// What a round read.
+pub struct FetchedCatalog {
+    tools: Vec<ToolSchema>,
+    /// Whether it asked about every listed function. False when the engine
+    /// stopped answering before that.
+    complete: bool,
+}
+
+impl CatalogCell {
+    pub fn new(tools: Vec<ToolSchema>) -> Self {
+        Self {
+            tools: Arc::new(RwLock::new(Arc::new(tools))),
+            failed: Arc::default(),
+            partial: Arc::default(),
+        }
+    }
+}
+
+impl std::ops::Deref for CatalogCell {
+    type Target = RwLock<Arc<Vec<ToolSchema>>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.tools
+    }
+}
 
 /// Shared dependencies for the search handler and the hint hook. The
 /// registry search runs in-process through [`registry::worker_list`] /
@@ -353,6 +393,23 @@ external capabilities in `capabilities`. Do not search for intrinsic reasoning, 
 planning, or formatting, and do not repeat needs already represented in the conversation or \
 already satisfied. Always write every `capabilities` entry in English, even when the \
 user writes in another language; preserve proper names, URLs, and function IDs.";
+
+/// The whole answer while no catalog was ever read.
+const SEARCH_LOADING_GUIDANCE: &str = "The function catalog is still loading, so nothing was \
+searched: this result does NOT mean that no function matches, and says nothing about what is \
+installed. Call directory::search_functions again with the same `capabilities` in a few seconds. \
+If it is still loading then, use engine::functions::list.";
+
+/// The whole answer when no catalog was ever read and the last try failed.
+const SEARCH_FAILED_GUIDANCE: &str = "Loading the function catalog failed, so nothing was \
+searched: this result does NOT mean that no function matches, and says nothing about what is \
+installed. Use engine::functions::list now. Loading is tried again when a function of the engine \
+changes.";
+
+/// Before the guidance while the rows are those of a round that broke off.
+const SEARCH_PARTIAL_NOTE: &str = "The function catalog is loaded only in part: a function \
+missing here may still exist. Use engine::functions::list to look for it. Loading is tried again \
+when a function of the engine changes.";
 
 const SEARCH_INSTALL_GUIDANCE: &str = "No INSTALLED function matched these capabilities. The \
 `installable` entries are registry workers whose functions WOULD match, \
@@ -1366,6 +1423,12 @@ async fn registry_installable(
     .await
 }
 
+/// Whether the catalog was ever read. This worker's own public functions are
+/// registered before the first read, so a catalog that was is never empty.
+pub(crate) fn catalog_loaded(catalog: &[ToolSchema]) -> bool {
+    !catalog.is_empty()
+}
+
 /// Search the catalog using the configured mode and return compact candidates
 /// for only the selected functions — never a whole worker.
 pub async fn search_functions(
@@ -1392,7 +1455,24 @@ pub async fn search_functions(
         return Err(Error::Handler("capabilities must not be blank".into()));
     }
     let started = Instant::now();
-    let tools = deps.catalog.read().await.clone();
+    let (tools, partial) = {
+        let tools = deps.catalog.read().await;
+        (tools.clone(), deps.catalog.partial.load(Ordering::Relaxed))
+    };
+    if !catalog_loaded(&tools) {
+        return Ok(SearchFunctionsResponse {
+            guidance: match deps.catalog.failed.load(Ordering::Relaxed) {
+                true => SEARCH_FAILED_GUIDANCE.to_string(),
+                false => SEARCH_LOADING_GUIDANCE.to_string(),
+            },
+            workers: Vec::new(),
+            installable: Vec::new(),
+            skills: Vec::new(),
+            observers: Vec::new(),
+            search_mode: FunctionSearchMode::Lexical,
+            latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+        });
+    }
     let cfg = deps.config.load_full();
     // This search's judge route, bound to its own handle: a concurrent search
     // that sees another catalog never reroutes this one's judge calls.
@@ -1603,6 +1683,10 @@ unchanged — reuse the earlier result): {}.",
         guidance
     } else {
         format!("{guidance} {SEARCH_OBSERVERS_NOTE}")
+    };
+    let guidance = match partial {
+        true => format!("{SEARCH_PARTIAL_NOTE} {guidance}"),
+        false => guidance,
     };
     let guidance = if dropped.is_empty() {
         guidance
@@ -2528,14 +2612,29 @@ fn catalog_from_entries(
     catalog
 }
 
-pub async fn fetch_catalog(iii: &IIIClient) -> Result<Vec<ToolSchema>, String> {
-    let list = iii
-        .call(CallRequest {
-            function_id: "engine::functions::list".into(),
-            payload: json!({}),
-            action: None,
-            timeout_ms: Some(CATALOG_TIMEOUT_MS),
-        })
+pub async fn fetch_catalog(iii: &IIIClient) -> Result<FetchedCatalog, String> {
+    fetch_catalog_with(|function_id, payload| {
+        let iii = iii.clone();
+        async move {
+            iii.call(CallRequest {
+                function_id: function_id.into(),
+                payload,
+                action: None,
+                timeout_ms: Some(CATALOG_TIMEOUT_MS),
+            })
+            .await
+        }
+    })
+    .await
+}
+
+/// [`fetch_catalog`] over any `call(function_id, payload)`.
+async fn fetch_catalog_with<C, F>(call: C) -> Result<FetchedCatalog, String>
+where
+    C: Fn(&'static str, Value) -> F,
+    F: Future<Output = Result<Value, Error>> + Send + 'static,
+{
+    let list = call("engine::functions::list", json!({}))
         .await
         .map_err(|_| "catalog list failed".to_string())?;
     let listed = listed_functions(&list)?;
@@ -2547,33 +2646,45 @@ pub async fn fetch_catalog(iii: &IIIClient) -> Result<Vec<ToolSchema>, String> {
             .push(id.clone());
     }
     // Contracts arrive in `functions::info` batches (`function_ids`, engine
-    // max 32 per call, one namespace per call) fired concurrently — fan-out is
-    // bounded to ceil(ids/32) in-flight calls per namespace, each under the
-    // same per-call timeout.
-    let mut batches = tokio::task::JoinSet::new();
+    // max 32 per call, one namespace per call), a few at a time, each under
+    // its own per-call timeout.
+    let mut waiting = Vec::new();
     for (namespace, ids) in by_namespace {
         for chunk in ids.chunks(CATALOG_INFO_BATCH) {
-            let iii = iii.clone();
-            let namespace = namespace.clone();
             let payload = json!({ "function_ids": chunk, "namespace": namespace });
-            batches.spawn(async move {
-                let result = iii
-                    .call(CallRequest {
-                        function_id: "engine::functions::info".into(),
-                        payload,
-                        action: None,
-                        timeout_ms: Some(CATALOG_TIMEOUT_MS),
-                    })
-                    .await;
-                (namespace, result)
-            });
+            waiting.push((namespace.clone(), payload));
         }
     }
+    let mut waiting = waiting.into_iter();
+    let mut batches = tokio::task::JoinSet::new();
     let mut entries: HashMap<(String, String), Value> = HashMap::with_capacity(listed.len());
-    while let Some(joined) = batches.join_next().await {
+    // An engine that answers nothing for one timeout, from the start or from
+    // some batch on, is asked for no more: later changes and the worker's start
+    // wait for this round, and must not wait one timeout per few batches.
+    let mut last_answer = tokio::time::Instant::now();
+    let give_up = std::time::Duration::from_millis(CATALOG_TIMEOUT_MS);
+    loop {
+        while batches.len() < CATALOG_INFO_IN_FLIGHT
+            && last_answer.elapsed() < give_up
+            && let Some((namespace, payload)) = waiting.next()
+        {
+            let response = call("engine::functions::info", payload);
+            batches.spawn(async move { (namespace, response.await) });
+        }
+        let Some(joined) = batches.join_next().await else {
+            break;
+        };
         match joined {
-            Ok((namespace, Ok(response))) => pool_info_entries(&namespace, &response, &mut entries),
+            Ok((namespace, Ok(response))) => {
+                last_answer = tokio::time::Instant::now();
+                pool_info_entries(&namespace, &response, &mut entries);
+            }
             Ok((_, Err(error))) => {
+                // A refusal is the engine's reply, unlike a timeout or a lost
+                // connection.
+                if matches!(error, Error::Remote { .. }) {
+                    last_answer = tokio::time::Instant::now();
+                }
                 tracing::warn!(%error, "catalog info batch failed; skipping its functions")
             }
             Err(error) => {
@@ -2582,12 +2693,15 @@ pub async fn fetch_catalog(iii: &IIIClient) -> Result<Vec<ToolSchema>, String> {
         }
     }
     let catalog = catalog_from_entries(&listed, &entries);
-    // A listed-but-empty catalog means every batch failed: erroring keeps
-    // the previous catalog live instead of activating an empty one.
+    // A listed-but-empty catalog means every batch asked for failed: erroring
+    // keeps the previous catalog live instead of activating an empty one.
     if catalog.is_empty() && !listed.is_empty() {
         return Err("catalog info failed for every function".into());
     }
-    Ok(catalog)
+    Ok(FetchedCatalog {
+        tools: catalog,
+        complete: waiting.len() == 0,
+    })
 }
 
 /// Swap the catalog cell when the fingerprint changed; `true` = changed.
@@ -2595,8 +2709,11 @@ async fn activate_catalog(
     cell: &CatalogCell,
     semantic: &SemanticSearch,
     tools: Vec<ToolSchema>,
+    partial: bool,
 ) -> bool {
     let mut current = cell.write().await;
+    // Under the rows' lock: a search reads both together.
+    cell.partial.store(partial, Ordering::Relaxed);
     let catalog_unchanged = tool_fingerprint(&current) == tool_fingerprint(&tools);
     if catalog_unchanged {
         return false;
@@ -2609,6 +2726,31 @@ async fn activate_catalog(
     true
 }
 
+/// Activate what a refresh fetched, or keep the rows and note that it failed.
+/// A round the engine stopped answering failed too: functions it never asked
+/// about must not drop out of a good catalog. Until there is one, what it read
+/// is better than nothing, and than a smaller part.
+async fn settle_catalog(
+    cell: &CatalogCell,
+    semantic: &SemanticSearch,
+    fetched: Result<FetchedCatalog, String>,
+) -> Result<bool, String> {
+    let failed = || "catalog_fetch_failed".to_string();
+    let whole = matches!(&fetched, Ok(catalog) if catalog.complete);
+    cell.failed.store(!whole, Ordering::Relaxed);
+    let tools = fetched.map_err(|_| failed())?.tools;
+    if whole {
+        return Ok(activate_catalog(cell, semantic, tools, false).await);
+    }
+    let rows = cell.read().await.len();
+    if rows == 0 || (cell.partial.load(Ordering::Relaxed) && tools.len() > rows) {
+        activate_catalog(cell, semantic, tools, true).await;
+    }
+    Err(failed())
+}
+
+/// Fetch the catalog and activate it; `true` = changed. Calls during a running
+/// refresh share the one after it ([`CatalogRounds`]).
 pub async fn refresh_catalog(
     iii: &IIIClient,
     cell: &CatalogCell,
@@ -2617,18 +2759,12 @@ pub async fn refresh_catalog(
     let iii = iii.clone();
     let cell = cell.clone();
     let semantic = semantic.clone();
-    match tokio::spawn(async move {
-        let _reload = CATALOG_RELOAD.lock().await;
-        let tools = fetch_catalog(&iii)
-            .await
-            .map_err(|_| "catalog_fetch_failed".to_string())?;
-        Ok(activate_catalog(&cell, &semantic, tools).await)
-    })
-    .await
-    {
-        Ok(result) => result,
-        Err(_) => Err("catalog_refresh_task_failed".into()),
-    }
+    CATALOG_ROUNDS
+        .refresh(async move {
+            let fetched = fetch_catalog(&iii).await;
+            settle_catalog(&cell, &semantic, fetched).await
+        })
+        .await
 }
 
 /// The engine's function-set changes.
@@ -2639,7 +2775,7 @@ const FUNCTIONS_ON_CHANGED_FN: &str = "engine::on-functions-changed";
 /// observer is NOT here — it follows the `inject_hint` config knob
 /// (crate::hook::apply). The observer lives as long as the worker's
 /// connection.
-pub fn observe_catalog_changes(iii: &IIIClient) {
+fn observe_catalog_changes(iii: &IIIClient) {
     iii.observe(catalog_changes_source(), "directory::on-functions-change");
 }
 
@@ -2648,9 +2784,36 @@ fn catalog_changes_source() -> Source {
     Source::function(FUNCTIONS_ON_CHANGED_FN).capture([Capture::Output])
 }
 
+/// Serve the search and load its catalog, in the background: an engine that
+/// answers slowly must not hold up the rest of the worker's start. A search
+/// says that the catalog is loading until it is.
+pub fn start(iii: &Arc<IIIClient>, deps: &Deps) {
+    let (client, cell, semantic) = (iii.clone(), deps.catalog.clone(), deps.semantic.clone());
+    start_with(iii, deps, async move {
+        refresh_catalog(&client, &cell, &semantic).await
+    });
+}
+
+/// [`start`] with any first refresh.
+fn start_with(
+    iii: &Arc<IIIClient>,
+    deps: &Deps,
+    first_refresh: impl Future<Output = Result<bool, String>> + Send + 'static,
+) {
+    register(iii, deps);
+    observe_catalog_changes(iii);
+    tokio::spawn(async move {
+        if first_refresh.await.is_err() {
+            tracing::warn!(
+                "first search catalog refresh failed; the next change of functions tries again"
+            );
+        }
+    });
+}
+
 /// Register the public search function, the internal catalog listener, and
 /// the internal pre-generate hook.
-pub fn register(iii: &Arc<IIIClient>, deps: &Deps) {
+fn register(iii: &Arc<IIIClient>, deps: &Deps) {
     let specs = catalog();
 
     let search_deps = deps.clone();
@@ -3015,7 +3178,7 @@ mod tests {
         };
         Deps {
             config: config.into_shared(),
-            catalog: Arc::new(RwLock::new(Arc::new(tools))),
+            catalog: CatalogCell::new(tools),
             sessions: Arc::default(),
             registry_cache: RegistryCache::new(std::time::Duration::ZERO),
             semantic: SemanticSearch::default(),
@@ -3162,6 +3325,340 @@ mod tests {
             );
         }
         catalog_from_entries(&listed, &entries)
+    }
+
+    /// An engine with more functions than one round may ask for at once, in
+    /// two namespaces: some of them internal or forbidden.
+    fn many_functions() -> (Value, HashMap<(String, String), Value>) {
+        let mut listed = Vec::new();
+        let mut entries = HashMap::new();
+        for n in 0..600 {
+            let id = format!("worker{}::run-{n}", n % 7);
+            let namespace = if n % 3 == 0 { "proj" } else { "default" };
+            listed.push(json!({ "function_id": id, "namespace": namespace }));
+            let entry = match n % 50 {
+                0 => json!({ "function_id": id, "error": "forbidden" }),
+                1 => json!({ "function_id": id, "metadata": { "internal": true } }),
+                _ => json!({ "function_id": id, "description": format!("Runs {n}.") }),
+            };
+            entries.insert((namespace.to_string(), id), entry);
+        }
+        (json!({ "functions": listed }), entries)
+    }
+
+    /// That engine's answer to one `functions::info` batch.
+    fn info_response(entries: &HashMap<(String, String), Value>, batch: &Value) -> Value {
+        let namespace = batch["namespace"].as_str().unwrap();
+        let ids = batch["function_ids"].as_array().unwrap();
+        assert!(ids.len() <= CATALOG_INFO_BATCH);
+        let functions: Vec<&Value> = ids
+            .iter()
+            .map(|id| &entries[&(namespace.into(), id.as_str().unwrap().into())])
+            .collect();
+        json!({ "functions": functions })
+    }
+
+    fn refusal() -> Error {
+        Error::Remote {
+            code: "FORBIDDEN".into(),
+            message: "not for you".into(),
+            stacktrace: None,
+            details: None,
+        }
+    }
+
+    /// A round against that engine. `info(n, batch)` is what happens to the
+    /// n-th batch: after how many ms, and the error instead of an answer. Also
+    /// returns the batches asked for.
+    async fn fetch_many(
+        info: impl Fn(usize, &Value) -> (u64, Option<Error>),
+    ) -> (Result<FetchedCatalog, String>, usize) {
+        let (list, entries) = many_functions();
+        let entries = Arc::new(entries);
+        let asked = std::cell::Cell::new(0);
+        let result = fetch_catalog_with(|function_id, payload| {
+            let answer = if function_id == "engine::functions::list" {
+                (0, Ok(list.clone()))
+            } else {
+                let (after, error) = info(asked.replace(asked.get() + 1), &payload);
+                (
+                    after,
+                    error.map_or_else(|| Ok(info_response(&entries, &payload)), Err),
+                )
+            };
+            async move {
+                tokio::time::sleep(std::time::Duration::from_millis(answer.0)).await;
+                answer.1
+            }
+        })
+        .await;
+        (result, asked.get())
+    }
+
+    fn whole_catalog() -> Vec<ToolSchema> {
+        let (list, entries) = many_functions();
+        catalog_from_entries(&listed_functions(&list).unwrap(), &entries)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_round_bounds_its_info_batches_and_builds_the_same_catalog() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let (list, entries) = many_functions();
+        let expected = whole_catalog();
+        assert!(expected.len() > CATALOG_INFO_IN_FLIGHT * CATALOG_INFO_BATCH);
+
+        let in_flight = Arc::new(AtomicUsize::new(0));
+        let most = Arc::new(AtomicUsize::new(0));
+        let asked = Arc::new(AtomicUsize::new(0));
+        let entries = Arc::new(entries);
+        let catalog = fetch_catalog_with(|function_id, payload| {
+            let (in_flight, most, asked) = (in_flight.clone(), most.clone(), asked.clone());
+            let (list, entries) = (list.clone(), entries.clone());
+            async move {
+                if function_id == "engine::functions::list" {
+                    return Ok(list);
+                }
+                assert_eq!(function_id, "engine::functions::info");
+                most.fetch_max(in_flight.fetch_add(1, SeqCst) + 1, SeqCst);
+                // Paused time: of the batches in flight, the last answers first.
+                let delay = 1_000 - 10 * asked.fetch_add(1, SeqCst) as u64;
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                in_flight.fetch_sub(1, SeqCst);
+                Ok(info_response(&entries, &payload))
+            }
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(most.load(SeqCst), CATALOG_INFO_IN_FLIGHT);
+        assert!(catalog.complete);
+        assert_eq!(catalog.tools, expected);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_info_batch_drops_only_its_functions() {
+        let (catalog, _) =
+            fetch_many(|_, batch| (0, (batch["namespace"] == "proj").then(refusal))).await;
+        let mut expected = whole_catalog();
+        expected.retain(|tool| tool.namespaces == ["default"]);
+        let catalog = catalog.unwrap();
+        assert!(catalog.complete);
+        assert_eq!(catalog.tools, expected);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_round_no_info_batch_answers_fails_after_one_timeout() {
+        let start = tokio::time::Instant::now();
+        let (catalog, asked) = fetch_many(|_, _| (CATALOG_TIMEOUT_MS, Some(Error::Timeout))).await;
+        assert_eq!(
+            catalog.err().as_deref(),
+            Some("catalog info failed for every function")
+        );
+        let took = start.elapsed().as_millis() as u64;
+        assert!(took < CATALOG_TIMEOUT_MS + 100, "took {took} ms");
+        assert_eq!(asked, CATALOG_INFO_IN_FLIGHT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_round_the_engine_stops_answering_ends_incomplete_after_one_more_timeout() {
+        let start = tokio::time::Instant::now();
+        let (catalog, asked) = fetch_many(|n, _| match n {
+            0 => (0, None),
+            _ => (CATALOG_TIMEOUT_MS, Some(Error::Timeout)),
+        })
+        .await;
+        let took = start.elapsed().as_millis() as u64;
+        assert!(took < CATALOG_TIMEOUT_MS + 100, "took {took} ms");
+        let catalog = catalog.unwrap();
+        assert!(!catalog.complete);
+        assert!(!catalog.tools.is_empty() && catalog.tools.len() < whole_catalog().len());
+        assert_eq!(asked, 1 + CATALOG_INFO_IN_FLIGHT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_refusals_do_not_stop_a_round() {
+        // For longer than the timeout nothing but refusals arrives.
+        let slow = CATALOG_TIMEOUT_MS * 3 / 5;
+        let refused = 3 * CATALOG_INFO_IN_FLIGHT;
+        let (catalog, _) = fetch_many(|n, _| (slow, (n < refused).then(refusal))).await;
+        let catalog = catalog.unwrap();
+        assert!(catalog.complete && !catalog.tools.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_first_refresh_holds_up_neither_the_start_nor_a_search() {
+        let iii = Arc::new(IIIClient::new("ws://127.0.0.1:1"));
+        let deps = search_deps(Vec::new());
+        let cell = deps.catalog.clone();
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        let first_refresh = async move {
+            *cell.write().await = answered.await.unwrap();
+            Ok(true)
+        };
+        let begin = tokio::time::Instant::now();
+        start_with(&iii, &deps, first_refresh);
+        // Registered by now: the client refuses a second registration.
+        let again = std::panic::AssertUnwindSafe(|| register(&iii, &deps));
+        assert!(std::panic::catch_unwind(again).is_err());
+        let search = || async {
+            let request = SearchFunctionsRequest {
+                capabilities: vec!["read a stored state value".into()],
+                namespace: None,
+            };
+            search_functions(&deps, request).await.unwrap()
+        };
+
+        let loading = search().await;
+        assert!(begin.elapsed().is_zero());
+        assert_eq!(loading.guidance, SEARCH_LOADING_GUIDANCE);
+        assert!(loading.workers.is_empty());
+
+        answer
+            .send(Arc::new(vec![ToolSchema {
+                name: "state::get".into(),
+                description: "Read a stored state value".into(),
+                parameters: json!({}),
+                namespaces: vec!["default".into()],
+            }]))
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        let loaded = search().await;
+        assert_eq!(loaded.workers[0].functions[0].function_id, "state::get");
+        assert!(loaded.guidance.starts_with(SEARCH_GUIDANCE));
+    }
+
+    #[tokio::test]
+    async fn a_search_says_that_the_first_load_failed_until_one_succeeds() {
+        let deps = search_deps(Vec::new());
+        let settle = |fetched| settle_catalog(&deps.catalog, &deps.semantic, fetched);
+        let search = || async {
+            let request = SearchFunctionsRequest {
+                capabilities: vec!["read a stored state value".into()],
+                namespace: None,
+            };
+            search_functions(&deps, request).await.unwrap()
+        };
+        assert_eq!(search().await.guidance, SEARCH_LOADING_GUIDANCE);
+        assert!(settle(Err("no answer".into())).await.is_err());
+        assert_eq!(search().await.guidance, SEARCH_FAILED_GUIDANCE);
+
+        let tools = vec![ToolSchema {
+            description: "Read a stored state value".into(),
+            ..namespaced("state::get", &["default"])
+        }];
+        let whole = FetchedCatalog {
+            tools,
+            complete: true,
+        };
+        assert_eq!(settle(Ok(whole)).await, Ok(true));
+        assert!(search().await.guidance.starts_with(SEARCH_GUIDANCE));
+        // A later failure says nothing about the catalog that is there.
+        assert!(settle(Err("no answer".into())).await.is_err());
+        let loaded = search().await;
+        assert_eq!(loaded.workers[0].functions[0].function_id, "state::get");
+        assert!(loaded.guidance.starts_with(SEARCH_GUIDANCE));
+    }
+
+    #[tokio::test]
+    async fn a_load_that_breaks_off_is_kept_only_until_there_is_a_whole_one() {
+        let deps = search_deps(Vec::new());
+        let settle = |ids: &'static [&'static str], complete| {
+            let tools = ids
+                .iter()
+                .map(|id| ToolSchema {
+                    description: "Read a stored state value".into(),
+                    ..namespaced(id, &["default"])
+                })
+                .collect();
+            let fetched = Ok(FetchedCatalog { tools, complete });
+            settle_catalog(&deps.catalog, &deps.semantic, fetched)
+        };
+        let rows = || async { deps.catalog.read().await.len() };
+        let guidance = || async {
+            let request = SearchFunctionsRequest {
+                capabilities: vec!["read a stored state value".into()],
+                namespace: None,
+            };
+            search_functions(&deps, request).await.unwrap().guidance
+        };
+        let one: &[&str] = &["state::get"];
+        let two: &[&str] = &["state::get", "state::list"];
+        let three: &[&str] = &["state::get", "state::list", "state::set"];
+
+        // Nothing to protect yet: what was read is searched, and said to be a part.
+        assert!(settle(two, false).await.is_err());
+        assert_eq!(rows().await, 2);
+        assert!(guidance().await.starts_with(SEARCH_PARTIAL_NOTE));
+        // Another part replaces it only if it holds more.
+        assert!(settle(one, false).await.is_err());
+        assert_eq!(rows().await, 2);
+        assert!(settle(three, false).await.is_err());
+        assert_eq!(rows().await, 3);
+
+        assert_eq!(settle(two, true).await, Ok(true));
+        assert!(!guidance().await.contains(SEARCH_PARTIAL_NOTE));
+        // From here on a round that breaks off changes nothing.
+        assert!(settle(three, false).await.is_err());
+        assert_eq!(rows().await, 2);
+        assert!(!guidance().await.contains(SEARCH_PARTIAL_NOTE));
+    }
+
+    /// The rounds of the process are the ones [`refresh_catalog`] uses.
+    #[tokio::test(start_paused = true)]
+    async fn refresh_catalog_shares_the_rounds_of_the_process() {
+        let (end, ended) = tokio::sync::oneshot::channel::<()>();
+        let running = tokio::spawn(CATALOG_ROUNDS.refresh(async move {
+            ended.await.unwrap();
+            Ok(false)
+        }));
+        tokio::task::yield_now().await;
+        // This client never connects: the round this one brings fails.
+        let cell = CatalogCell::default();
+        let refresh = tokio::spawn({
+            let cell = cell.clone();
+            async move {
+                let iii = IIIClient::new("ws://127.0.0.1:1");
+                refresh_catalog(&iii, &cell, &SemanticSearch::default()).await
+            }
+        });
+        tokio::task::yield_now().await;
+        let sharing = tokio::spawn(CATALOG_ROUNDS.refresh(async { Ok(false) }));
+        tokio::task::yield_now().await;
+        end.send(()).unwrap();
+        assert_eq!(running.await.unwrap(), Ok(false));
+        let failed = Err("catalog_fetch_failed".to_string());
+        assert_eq!(refresh.await.unwrap(), failed);
+        // Answered by the round of `refresh_catalog`, not by its own.
+        assert_eq!(sharing.await.unwrap(), failed);
+        assert!(cell.failed.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refused_batches_do_not_stop_a_round_that_others_answer() {
+        // The first batches are refused at once. The others answer slowly
+        // enough that the round still asks after the timeout has passed.
+        let start = tokio::time::Instant::now();
+        let slow = CATALOG_TIMEOUT_MS * 3 / 4;
+        let (catalog, _) = fetch_many(|n, _| match n {
+            0..8 => (0, Some(refusal())),
+            _ => (slow, None),
+        })
+        .await;
+        let refused: HashSet<String> = {
+            let (list, _) = many_functions();
+            let listed = listed_functions(&list).unwrap();
+            let default = listed.into_iter().filter(|(ns, _)| ns == "default");
+            default
+                .take(8 * CATALOG_INFO_BATCH)
+                .map(|(_, id)| id)
+                .collect()
+        };
+        let mut expected = whole_catalog();
+        expected.retain(|tool| !refused.contains(&tool.name));
+        let catalog = catalog.unwrap();
+        assert!(catalog.complete);
+        assert_eq!(catalog.tools, expected);
+        assert!(start.elapsed().as_millis() as u64 > 2 * CATALOG_TIMEOUT_MS);
     }
 
     #[test]
@@ -4084,7 +4581,7 @@ mod tests {
         };
         let deps = Deps {
             config: config.into_shared(),
-            catalog: Arc::new(RwLock::new(Arc::new(tools))),
+            catalog: CatalogCell::new(tools),
             sessions: Arc::default(),
             registry_cache: RegistryCache::new(std::time::Duration::ZERO),
             semantic: SemanticSearch::default(),
@@ -4302,12 +4799,12 @@ mod tests {
         };
         let deps = Deps {
             config: config.into_shared(),
-            catalog: Arc::new(RwLock::new(Arc::new(vec![ToolSchema {
+            catalog: CatalogCell::new(vec![ToolSchema {
                 name: "mail::send".into(),
                 description: "Send an email message.".into(),
                 parameters: json!({ "type": "object" }),
                 namespaces: Vec::new(),
-            }]))),
+            }]),
             sessions: Arc::default(),
             registry_cache: RegistryCache::new(std::time::Duration::ZERO),
             semantic: SemanticSearch::default(),
@@ -4365,7 +4862,7 @@ mod tests {
             response.installable[0].install.payload,
             json!({ "worker": "mailer" })
         );
-        *deps.catalog.write().await = Arc::new(Vec::new());
+        *deps.catalog.write().await = Arc::new(vec![namespaced("a::b", &[])]);
         let installable_only = search_functions(
             &deps,
             SearchFunctionsRequest {
@@ -4502,7 +4999,7 @@ mod tests {
             namespace: None,
         };
 
-        let response = search_functions(&search_deps(Vec::new()), request)
+        let response = search_functions(&search_deps(vec![namespaced("a::b", &[])]), request)
             .await
             .unwrap();
 
@@ -4522,7 +5019,7 @@ mod tests {
             capabilities: (1..=8).map(|n| format!("cap {n}")).collect(),
         };
 
-        let response = search_functions(&search_deps(Vec::new()), request)
+        let response = search_functions(&search_deps(vec![namespaced("a::b", &[])]), request)
             .await
             .unwrap();
 

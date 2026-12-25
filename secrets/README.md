@@ -123,7 +123,18 @@ directories `0700`). The key file is created the first time a value is stored.
 Each value is sealed with a fresh nonce and bound to its name, so a ciphertext
 moved to another record fails to open. The vault header records a check of the
 key that sealed it: a different key is refused with `KEY_MISMATCH`, and a
-missing key file is reported, never silently replaced.
+missing key file is reported, never silently replaced. A header without that
+check (written before it had one, or edited by hand) gets one only once the
+key has opened a value sealed in vault.json, so a wrong key is never pinned
+over values a key could open; until then `secrets::status` checks the key the same way,
+without writing. A vault with no value a key could open (all kept by another
+worker with `backend: worker`, or sealed values that are malformed or
+truncated) has nothing to check the key against, so it opens and the first key
+used is recorded; a corrupt record then fails on its own when read. If every
+value a key could open is damaged, the right key cannot be told from a wrong
+one and is refused too: restore `vault.json`, or, once you are sure of the key,
+delete the damaged secrets (that takes no key) and store them again with their
+consumers.
 
 Back up the key file, or use `III_SECRETS_KEY` from your CI or container
 secret store. Without the key, stored values cannot be recovered and must be
@@ -158,8 +169,8 @@ file, not only in an environment variable. A home inside the project puts
 the default file there too, so there is no `fix`: set `key_file` to a path
 outside the project, or `III_SECRETS_KEY` from a secret store. `status`
 reads the key without changing anything, permissions included. A key that
-does not match the vault, or a key file that cannot be read, gives
-`ok: false` with no `reason`.
+does not match the vault, or a key file that cannot be read, gives `ok: false`
+with no `reason`.
 
 The env store reads `.env` each time a variable is resolved, so an edit made
 by hand applies at once. It never polls the file: the operating system
@@ -180,6 +191,7 @@ atomically and left owner-only (`0600`).
 | `secrets::access` | Replace a secret's `consumers`; `[]` revokes everyone. With `store: "env"`, shares the variable, whether or not it is set yet. Takes `manager_token` | denied |
 | `secrets::delete` | Delete a secret and revoke all access. With `store: "env"`, stops sharing the variable; it stays in `.env`. Takes `manager_token`, except from the only consumer of a vault secret | denied |
 | `secrets::resolve` | Return `{name, value}` for `secret://NAME` or `env://NAME` to a listed consumer | denied |
+| `secrets::backend-references` | Current item references for the configured backend worker alone | denied |
 | `secrets::get` / `secrets::list` | Metadata: `ref`, `store`, masked `hint`, `fingerprint` (vault), `location` (env), `consumers`, timestamps, last resolver, `created_by` for a secret a worker created for itself. `get` takes `store` too | allowed |
 | `secrets::status` | Vault path, key source (`env` or `file`) and key path, count, vault format version, the `.env` the env store uses and how many variables it shares, and the master key's health as `key {ok, reason, key_file, env_var, fix}` (below), and where the manager token is as `manager {token_source, token_file}` | allowed |
 | `secrets::detect` | Where existing values of the given names are, with masked hints and whether each equals the stored value | approval |
@@ -489,6 +501,20 @@ A backend takes its own credentials at startup.
 | `<worker>::secrets::put` | `{name, value}`; always creates an item, never writes over one | `{reference}`, its own id for the new item |
 | `<worker>::secrets::get` | `{name, reference}` | `{value}`; refuses a `reference` whose item is not `name`'s |
 | `<worker>::secrets::delete` | `{name, reference}` | `{deleted}`, a boolean; `false` for an item already gone |
+
+**Checking for unused items.** Only the configured backend worker in the
+same namespace can call `secrets::backend-references` with `{}`. It returns
+`{"references": [...]}` with just the current references to that worker's
+items. This internal function refuses observers. If `vault.json` is missing
+when the call reads it, or the index cannot be verified, the call fails.
+Treat any error as an unknown result.
+
+At startup, `secrets` can create an empty vault if `vault.json` is missing.
+If the original file was lost or its volume was not mounted at startup,
+the call can return `{"references": []}` even if the original vault
+referenced backend items. A write in progress can also commit a reference
+after this snapshot. Never delete an item just because its reference is
+absent, even if the list is empty.
 
 Before every call, `secrets` checks who would receive it:
 `engine::functions::info` must name the worker `backend` names, and

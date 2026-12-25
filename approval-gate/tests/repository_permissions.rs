@@ -45,6 +45,31 @@ fn mesh_reads_are_allowed_in_root_and_worker_permissions() {
 }
 
 #[test]
+fn a_tailscale_whois_that_names_a_capability_waits_for_a_person() {
+    for permissions in [
+        repository_permissions(),
+        permissions_from_yaml(include_str!("../../tailscale/iii-permissions.yaml")),
+    ] {
+        for mode in [PermissionMode::Manual, PermissionMode::Auto] {
+            let check = |args: Value| permissions.check("tailscale::whois", &args, mode);
+            for args in [
+                json!({ "ip": "100.64.0.9" }),
+                json!({ "ip": "100.64.0.9", "capability": null }),
+            ] {
+                assert!(
+                    matches!(check(args.clone()), Decision::Allow { .. }),
+                    "{args}"
+                );
+            }
+            for capability in ["example.com/cap/app", ""] {
+                let args = json!({ "ip": "100.64.0.9", "capability": capability });
+                assert_eq!(check(args.clone()), Decision::NeedsApproval, "{args}");
+            }
+        }
+    }
+}
+
+#[test]
 fn secret_values_and_writes_are_denied_in_root_and_worker_permissions() {
     for permissions in [
         repository_permissions(),
@@ -52,6 +77,7 @@ fn secret_values_and_writes_are_denied_in_root_and_worker_permissions() {
     ] {
         for id in [
             "secrets::resolve",
+            "secrets::backend-references",
             "secrets::set",
             "secrets::compare-and-set",
             "secrets::delete",
@@ -91,6 +117,67 @@ fn a_providers_key_is_checked_by_the_person() {
     }
 }
 
+/// The queue worker has its functions under two names. Its own give an agent no
+/// more than the engine's names for the same calls, whoever's rules are read.
+#[test]
+fn the_queues_own_names_give_no_more_than_the_engines() {
+    let freedom = |decision: &Decision| match decision {
+        Decision::Deny { .. } => 0,
+        Decision::NeedsApproval => 1,
+        Decision::Allow { .. } => 2,
+    };
+    let root = repository_permissions();
+    let worker = permissions_from_yaml(include_str!("../../queue/iii-permissions.yaml"));
+    for mode in [PermissionMode::Manual, PermissionMode::Auto] {
+        for (own, engines) in [
+            ("queue::publish", "iii::durable::publish"),
+            ("queue::redrive", "iii::queue::redrive"),
+            ("queue::redrive-message", "iii::queue::redrive_message"),
+            ("queue::redrive-messages", "iii::queue::redrive_message"),
+            ("queue::discard", "iii::queue::discard_message"),
+            ("queue::discard-messages", "iii::queue::discard_message"),
+            ("queue::topics", "engine::queue::list_topics"),
+            ("queue::overview", "engine::queue::list_topics"),
+            ("queue::stats", "engine::queue::topic_stats"),
+            ("queue::dead", "engine::queue::dlq_messages"),
+            ("queue::find", "engine::queue::dlq_messages"),
+        ] {
+            let before = root.check(engines, &json!({}), mode);
+            for (file, permissions) in [("root", &root), ("queue", &worker)] {
+                let now = permissions.check(own, &json!({}), mode);
+                assert!(
+                    freedom(&now) <= freedom(&before),
+                    "{file}, {mode:?}: {own} is {now:?}, {engines} is {before:?}"
+                );
+            }
+        }
+        for (file, permissions) in [("root", &root), ("queue", &worker)] {
+            let check = |id: &str| permissions.check(id, &json!({}), mode);
+            // It calls a listener past its rule. The others are the iii app's
+            // plumbing and the worker's own.
+            for id in [
+                "queue::publish",
+                "queue::options",
+                "queue::native-ui",
+                "queue::on-engine-change",
+                "queue::on-config-change",
+            ] {
+                assert!(
+                    matches!(check(id), Decision::Deny { .. }),
+                    "{file}, {mode:?}: {id} should be denied"
+                );
+            }
+            // New, with no older name: the person is asked.
+            for id in ["queue::waiting", "queue::replace"] {
+                assert!(
+                    matches!(check(id), Decision::NeedsApproval),
+                    "{file}, {mode:?}: {id} should ask"
+                );
+            }
+        }
+    }
+}
+
 /// iii-cloud (owner decision, 26/11): the agent may do anything but deploy,
 /// approve, merge, roll back or write to iii cloud. Those are the page's.
 #[test]
@@ -101,8 +188,19 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
     ] {
         for id in [
             "iii-cloud::deploy",
+            "iii-cloud::promote",
             "iii-cloud::api::write",
             "iii-cloud::secret::provide",
+            "iii-cloud::secret::generate",
+            "iii-cloud::clone",
+            "iii-cloud::folders",
+            // How far an agent goes in an environment, and the words it takes for the person's.
+            "iii-cloud::handoff",
+            "iii-cloud::handoff::reach",
+            "iii-cloud::handoff::bind",
+            "iii-cloud::handoff::stop",
+            "iii-cloud::agent::send",
+            "iii-cloud::agent::answer",
             "iii-cloud::values::save",
             "iii-cloud::values::skip",
             "iii-cloud::problem::skip",
@@ -125,9 +223,15 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
             "iii-cloud::values",
             "iii-cloud::watch",
             "iii-cloud::status",
-            // The agent's two powers check the hand-off themselves; `deploy` and `values::save` stay denied.
+            "iii-cloud::handoffs",
+            // What an agent does in an environment checks the hand-off itself; `deploy` and `values::save` stay denied.
             "iii-cloud::auto::deploy",
             "iii-cloud::auto::fill",
+            "iii-cloud::auto::rollback",
+            "iii-cloud::auto::retry",
+            "iii-cloud::auto::cancel",
+            "iii-cloud::auto::restart",
+            "iii-cloud::auto::set",
         ] {
             assert!(
                 matches!(
@@ -136,6 +240,31 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
                 ),
                 "{id} should be allowed"
             );
+        }
+    }
+}
+
+/// The queue calls any function in its own name, for every worker: the person is asked before an agent's call goes in
+/// it. What is only the person's in iii cloud is denied to the agent here, and the worker refuses it from the queue.
+#[test]
+fn what_an_agent_has_called_later_asks_and_what_is_the_persons_is_denied() {
+    for permissions in [
+        repository_permissions(),
+        permissions_from_yaml(include_str!("../../iii-cloud/iii-permissions.yaml")),
+    ] {
+        for id in ["iii-cloud::secret::generate", "iii-cloud::clone"] {
+            for mode in [PermissionMode::Manual, PermissionMode::Full] {
+                let told = permissions.check(id, &json!({}), mode);
+                assert!(matches!(told, Decision::Deny { .. }), "{id}: {told:?}");
+            }
+        }
+        for id in [
+            "engine::queue::enqueue",
+            "iii::queue::redrive",
+            "iii::queue::redrive_message",
+        ] {
+            let told = permissions.check(id, &json!({}), PermissionMode::Manual);
+            assert!(matches!(told, Decision::NeedsApproval), "{id}: {told:?}");
         }
     }
 }

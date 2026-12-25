@@ -23,7 +23,7 @@ use iii_sdk::protocol::{CallRequest, CallRequestWithMetadata};
 use crate::util;
 
 pub const PIPE_ID: &str = "fp::pipe";
-pub const PIPE_DESC: &str = r#"Run a worker-side pipeline: each step calls a function and its result lands in the next step's payload at `into` (default "/value"); fp::* steps thread the bare value and a failing fp::when stops the pipe. The FIRST step gets no threaded value. Returns per-step sizes and a preview, not the value. A pipe is a chain, not a batch: fp::batch and fp::pipe cannot be steps (no nesting), and neither can engine::observers::dispose, configuration::, oauth::, secrets:: (but list/get/status/detect), mcp-client::, acp-client::, claude-code::, router:: (but its catalog reads router::models::list/get/budget/supports and router::provider::list), provider::, harness::, run::, workflow::start, workflow-result::submit, session writes, approval::, or any other call the agent policy denies (hooks, terminals, console UI) except state writes and kanban planning writes. For independent calls use fp::batch. A refusal lists every problem in the request."#;
+pub const PIPE_DESC: &str = r#"Run a worker-side pipeline: each step calls a function and its result lands in the next step's payload at `into` (default "/value"); fp::* steps thread the bare value and a failing fp::when stops the pipe. The FIRST step gets no threaded value. Returns per-step sizes and a preview, not the value. A pipe is a chain, not a batch: fp::batch and fp::pipe cannot be steps (no nesting), and neither can engine::observers::dispose, engine::workers::register, configuration::, oauth::, secrets:: (but list/get/status/detect), mcp-client::, acp-client::, claude-code::, router:: (but its catalog reads router::models::list/get/budget/supports and router::provider::list), provider::, harness::, run::, workflow::start, workflow-result::submit, session writes, approval::, canvas:: (but its reads: list, get, find, look, check, agents, board::read, rounds::list/get, notes::list, agreed::read), or any other call the agent policy denies (hooks, terminals, console UI) except state writes and kanban planning writes. For independent calls use fp::batch. A refusal lists every problem in the request."#;
 // Worked example (fetch → get → take → state::set) lives in the crate README. shell::*/coder::*
 // steps need the harness-stamped fs_scope and database writes are refused while
 // `approval::gate` is registered — both surface as step errors.
@@ -78,6 +78,23 @@ const ROUTER_READS: &[&str] = &[
     "router::models::budget",
     "router::models::supports",
     "router::provider::list",
+];
+
+/// What only reads a canvas. The only `canvas::` steps a pipe accepts: the
+/// worker tells an agent from a person by the mark of the call, a step carries
+/// none, and it would be taken for the person.
+const CANVAS_READS: &[&str] = &[
+    "canvas::list",
+    "canvas::get",
+    "canvas::find",
+    "canvas::look",
+    "canvas::check",
+    "canvas::agents",
+    "canvas::board::read",
+    "canvas::rounds::list",
+    "canvas::rounds::get",
+    "canvas::notes::list",
+    "canvas::agreed::read",
 ];
 
 /// Calls the root iii-permissions.yaml denies that a step may still make, each
@@ -381,13 +398,15 @@ fn forbidden_unprefixed_step(
     }
     // What only the person does on iii cloud's page: deploy, write values and
     // secrets, make a project or an environment, stop a hand-off. The policy
-    // denies them to the agent; the rest of iii-cloud::* stays open.
+    // denies them to the agent; the rest of iii-cloud::* stays open. The list is
+    // `PERSONS` of iii-cloud/src/power.rs, and iii-cloud's tests compare them.
     if matches!(
         function_id,
         "iii-cloud::deploy"
             | "iii-cloud::api::write"
             | "iii-cloud::secret::provide"
             | "iii-cloud::handoff::bind"
+            | "iii-cloud::handoff::reach"
             | "iii-cloud::handoff::stop"
             | "iii-cloud::project::create"
             | "iii-cloud::project::create_environment"
@@ -412,13 +431,46 @@ fn forbidden_unprefixed_step(
             | "iii-cloud::on-change"
             | "iii-cloud::on-config-change"
             | "iii-cloud::ui-content"
+            | "iii-cloud::native-ui"
             | "iii-cloud::on-log"
             | "iii-cloud::on-stream"
+            | "iii-cloud::agent::feed"
+            | "iii-cloud::secret::generate"
+            | "iii-cloud::folders"
+            | "iii-cloud::clone"
     ) {
         return Some(
             "iii cloud's page actions (deploy, values, secrets, a new project or environment) \
              are not supported in a pipe — steps run with worker authority, which would bypass \
              the agent-level deny on them",
+        );
+    }
+    // Choosing who hears the person writes Voice's settings and may send the
+    // microphone to another server; a check that asks the service and a voice
+    // that says its sentence may be paid by the person. All of it is theirs to
+    // allow, one call at a time.
+    if matches!(
+        function_id,
+        "voice::choices::set"
+            | "voice::choices::remove"
+            | "voice::choices::check"
+            | "voice::voices::sample"
+    ) {
+        return Some(
+            "who hears the person, and what may spend from their voice account, is not \
+             supported in a pipe — steps run with worker authority, which would bypass the \
+             yes it needs",
+        );
+    }
+    // A model is hundreds of megabytes, and a deleted one is brought again:
+    // each is a question of its own to the person.
+    if matches!(
+        function_id,
+        "voice::models::download" | "voice::models::remove"
+    ) {
+        return Some(
+            "bringing or deleting a speech model is not supported in a pipe — steps run with \
+             worker authority, which would bypass the yes it needs",
         );
     }
     // Shell control-plane ids sit inside the scoped shell::* prefix but are
@@ -447,6 +499,11 @@ fn forbidden_unprefixed_step(
     if function_id == "engine::observers::dispose" {
         return Some("observer control calls are not supported in a pipe — call them directly");
     }
+    // Workers go by who calls them, and this one makes every step's call: a
+    // step could give it another name.
+    if function_id == "engine::workers::register" {
+        return Some("a step cannot say what this worker is called");
+    }
     // Session READS are at most needs_approval for agents (the policy hard-denies
     // the writes and the raw `session::store::*` protocol), and the pipe call
     // is that approval surface — so, like `database::query`, they may ride a
@@ -465,6 +522,13 @@ fn forbidden_unprefixed_step(
         return Some(
             "only secrets::list/get/status/detect are supported in a pipe — other secrets \
              functions would run with worker authority, past the agent-level deny on them",
+        );
+    }
+    if function_id.starts_with("canvas::") && !CANVAS_READS.contains(&function_id) {
+        return Some(
+            "only what reads a canvas (canvas::list/get/find/look/check/agents, board::read, \
+             rounds::list/get, notes::list, agreed::read) is supported in a pipe — a step doesn't \
+             say who calls, so canvas would take it for the person: call it from the turn",
         );
     }
     if function_id.starts_with("configuration::")
@@ -542,6 +606,18 @@ fn forbidden_unprefixed_step(
                 // It calls any function_id later with the queue worker's
                 // authority, so a step could reach what this list refuses.
                 | "engine::queue::enqueue"
+                // The queue worker's own names for the `iii::` calls: publish,
+                // put back, throw away. `replace` runs a stored call again
+                // with what the step gives it, and `waiting` reads messages no
+                // other name shows.
+                | "queue::publish"
+                | "queue::redrive"
+                | "queue::redrive-message"
+                | "queue::redrive-messages"
+                | "queue::discard"
+                | "queue::discard-messages"
+                | "queue::replace"
+                | "queue::waiting"
         )
     {
         return Some("bus-internal functions are not supported in a pipe");
@@ -584,7 +660,6 @@ fn forbidden_unprefixed_step(
         || matches!(
             function_id,
             "stories::ui-file"
-                | "canvas::ui-file"
                 | "browser::pick::start"
                 | "browser::pick::resolve"
                 | "browser::pick::stop"
@@ -601,6 +676,8 @@ fn forbidden_unprefixed_step(
                 | "computer::frame"
                 | "computer::look"
                 | "computer::journal::picture"
+                // The names a widget's settings offer in the iii app.
+                | "queue::options"
                 | "ios-simulator::touch"
                 | "ios-simulator::watch"
                 | "ios-simulator::frame"
@@ -608,6 +685,8 @@ fn forbidden_unprefixed_step(
                 | "a2ui::binding::apply"
                 | "a2ui::stamp-session"
                 | "slack::interactions"
+                // The names that a widget's form offers.
+                | "github::repo::options"
         )
     {
         return Some(
@@ -1297,6 +1376,7 @@ mod tests {
             ("shell::workspace::roots", "control-plane"),
             ("fp::pipe", "nest"),
             ("engine::observers::dispose", "observer control"),
+            ("engine::workers::register", "what this worker is called"),
             ("session::append", "worker"),
             ("session::put-attachment", "worker"),
             ("session::store::get-attachment", "worker"),
@@ -1655,6 +1735,52 @@ mod tests {
     }
 
     #[test]
+    fn of_a_canvas_only_reads_ride_a_pipe() {
+        for prefix in ["", "laptop::", "a::b::", "laptop:::"] {
+            for read in CANVAS_READS {
+                let id = format!("{prefix}{read}");
+                for gate in [false, true] {
+                    assert_eq!(forbidden_step(&id, gate), None, "{id}");
+                }
+            }
+            for write in [
+                "canvas::board::write",
+                "canvas::board::edit",
+                "canvas::rounds::finish",
+                "canvas::notes::add",
+                "canvas::notes::read",
+                "canvas::notes::send",
+                "canvas::delete",
+                "canvas::hand",
+                "canvas::export",
+                "canvas::settings",
+                "canvas::file",
+                // What it doesn't have yet, and what only looks like a read.
+                "canvas::board::burn",
+                "canvas::list::all",
+                "canvas::lists",
+                "canvas::",
+            ] {
+                let id = format!("{prefix}{write}");
+                for gate in [false, true] {
+                    let reason = forbidden_step(&id, gate).unwrap_or_else(|| panic!("{id}"));
+                    assert!(
+                        reason.contains("only what reads a canvas"),
+                        "{id}: {reason}"
+                    );
+                    let problem = format!("call 12 ({id}): {reason}");
+                    assert!(problem.chars().count() <= MAX_PROBLEM_CHARS, "{problem}");
+                }
+            }
+        }
+        for id in ["canvas::native-ui", "canvas::on-notes"] {
+            assert!(forbidden_step(id, false).is_some(), "{id}");
+        }
+        // Another worker whose name ends alike is none of this.
+        assert_eq!(forbidden_step("my-canvas::write", true), None);
+    }
+
+    #[test]
     fn prefixed_forbidden_rules_preserve_existing_exceptions() {
         for prefix in ["", "laptop::", "a::b::"] {
             for function in [
@@ -1749,13 +1875,15 @@ mod tests {
             ("ui-runtime::post", "console UI"),
             ("ui-runtime::fence", "console UI"),
             ("stories::ui-file", "console UI"),
-            ("canvas::ui-file", "console UI"),
             ("browser::pick::start", "console UI"),
             ("computer::frame", "console UI"),
             ("computer::look", "console UI"),
             ("computer::journal::picture", "console UI"),
+            ("queue::options", "console UI"),
+            ("queue::native-ui", "console UI"),
             ("a2ui::action", "console UI"),
             ("slack::interactions", "console UI"),
+            ("github::repo::options", "console UI"),
             ("shell::scm::commit-message", "policy denies"),
             ("github::webhooks::receive", "policy denies"),
             ("ade::conversations::import", "policy denies"),
@@ -1771,6 +1899,12 @@ mod tests {
             ("computer::resize", "policy denies"),
             ("computer::run::stop", "policy denies"),
             ("computer::journal::keep", "policy denies"),
+            ("voice::choices::set", "hears the person"),
+            ("voice::choices::remove", "hears the person"),
+            ("voice::choices::check", "hears the person"),
+            ("voice::voices::sample", "hears the person"),
+            ("voice::models::download", "a speech model"),
+            ("voice::models::remove", "a speech model"),
         ] {
             for prefix in ["", "laptop::", "a::b::", "laptop:::"] {
                 let id = format!("{prefix}{function}");
@@ -1781,6 +1915,47 @@ mod tests {
                     let problem = format!("call 12 ({id}): {reason}");
                     assert!(problem.chars().count() <= MAX_PROBLEM_CHARS, "{problem}");
                 }
+            }
+        }
+    }
+
+    /// The queue worker has its functions under two names. Its own open no way
+    /// that the engine's names for the same calls keep shut.
+    #[test]
+    fn the_queues_own_names_are_refused_where_the_engines_are() {
+        for (own, engines) in [
+            ("queue::publish", "iii::durable::publish"),
+            ("queue::redrive", "iii::queue::redrive"),
+            ("queue::redrive-message", "iii::queue::redrive_message"),
+            ("queue::redrive-messages", "iii::queue::redrive_message"),
+            ("queue::discard", "iii::queue::discard_message"),
+            ("queue::discard-messages", "iii::queue::discard_message"),
+            // New: it runs a stored call again with what the step gives it.
+            ("queue::replace", "engine::queue::enqueue"),
+        ] {
+            for function in [own, engines] {
+                for prefix in ["", "laptop::", "a::b::"] {
+                    let id = format!("{prefix}{function}");
+                    let args = json!({ "function_id": "approval::resolve", "data": {} });
+                    let step = json!({ "function": id, "payload": args });
+                    let req = parse(json!({ "through": [step] })).unwrap();
+                    let refused = validate(&req).expect_err(&id);
+                    assert!(refused.contains("bus-internal"), "{id}: {refused}");
+                }
+            }
+        }
+        // Messages in line: no function told of them before.
+        assert!(forbidden_step("queue::waiting", false).is_some());
+        // What the engine's names read in a pipe, the queue's do too.
+        for (own, engines) in [
+            ("queue::topics", "engine::queue::list_topics"),
+            ("queue::overview", "engine::queue::list_topics"),
+            ("queue::stats", "engine::queue::topic_stats"),
+            ("queue::dead", "engine::queue::dlq_messages"),
+            ("queue::find", "engine::queue::dlq_messages"),
+        ] {
+            for function in [own, engines] {
+                assert_eq!(forbidden_step(function, false), None, "{function}");
             }
         }
     }

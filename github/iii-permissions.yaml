@@ -3,9 +3,10 @@
 #
 # Read-only queries (list/view/diff/checks/attention/search) are safe reads and
 # allowed without approval. Mutations (create/edit/merge/comment/reply/review/
-# close/rerun/cancel/workflow run/release create) and both escape hatches
-# (github::exec runs arbitrary gh commands; github::api reaches any REST
-# endpoint including writes) deliberately stay at the needs_approval default.
+# close/rerun/cancel/workflow run/release create/branch create/commit create)
+# and both escape hatches (github::exec runs arbitrary gh commands; github::api
+# reaches any REST endpoint including writes) deliberately stay at the
+# needs_approval default.
 # github::on-config-change and github::on-secret-change are internal hooks
 # (configuration reload, a rotated token secret) and are denied.
 # github::on-called and github::pr::on-event are private (only this worker
@@ -28,6 +29,10 @@ rules:
   - '!github::on-secret-change'
   - '!github::on-called'
   - '!github::pr::on-event'
+  # The iii app's plumbing: the bundle of the native UI, and the names a
+  # widget's form offers.
+  - '!github::native-ui'
+  - '!github::repo::options'
   - github::info
   - github::pr::list
   - github::pr::view
@@ -47,3 +52,16 @@ rules:
   - github::search::issues
   - github::search::prs
   - github::search::code
+  # The reads behind the native UI (src/reads). Its writes (issue::reopen,
+  # pr::dismiss-review, pr::disable-auto-merge, pr::revert, pr::viewed) keep
+  # needs_approval.
+  - github::pending
+  - github::item
+  - github::repo::recent
+  - github::repo::overview
+  - github::repo::choices
+  - github::pr::files
+  - github::pr::artifacts
+  - github::pr::artifact
+  - github::pr::artifact-media
+  - github::run::failed-log

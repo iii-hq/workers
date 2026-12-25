@@ -199,7 +199,7 @@ workers:
       targets: *id001
       frontends:
       - workspace_root: .
-        source_path: canvas/ui
+        source_path: canvas/native-ui
         runtime:
           name: node
           version: 22.20.0
@@ -749,6 +749,25 @@ workers:
         - build
         outputs:
         - dist
+      - workspace_root: .
+        source_path: github/native-ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
     publish: true
   grok:
     source:
@@ -832,6 +851,25 @@ workers:
       frontends:
       - workspace_root: .
         source_path: iii-cloud/ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+      - workspace_root: .
+        source_path: iii-cloud/native-ui
         runtime:
           name: node
           version: 22.20.0
@@ -1453,6 +1491,25 @@ workers:
         - build
         outputs:
         - dist
+      - workspace_root: .
+        source_path: memory/native-ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
     publish: true
   memory-consolidate:
     source:
@@ -1923,6 +1980,26 @@ workers:
         version: 1.97.1
       binary: queue
       targets: *id001
+      frontends:
+      - workspace_root: .
+        source_path: queue/native-ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
     publish: true
   tunnel:
     source:
@@ -2112,6 +2189,25 @@ workers:
       frontends:
       - workspace_root: .
         source_path: sentinel/ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+      - workspace_root: .
+        source_path: sentinel/native-ui
         runtime:
           name: node
           version: 22.20.0

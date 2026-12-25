@@ -4,6 +4,19 @@
 
 ### Added
 
+- **A held message is a card** (held-messages §1). `harness::ask::open` takes
+  a fourth object, `held_message`: a message another session sent that an
+  agent holds until the person delivers or declines it. The Needs-you index
+  lists it as kind `message` (`Message from ‹name›`), always high risk and
+  with no quick answer. `harness::ask::withdraw` takes the reason `expired`,
+  for an agent whose own deadline ran out; an earlier harness keeps it as
+  `other`.
+- **A conversation in another harness gets the name its agent gives it.**
+  `harness::agent-named {session_id, title?, description?}`, internal, for
+  the worker that runs the agent: the title replaces a client's provisional
+  one or the agent's last, never one the person typed, and the description
+  an empty one or the agent's last. Neither moves the conversation in the
+  list.
 - **Codex conversations run on their account** (harness-hub W8). A harness
   that describes `account_family` of a family another worker holds (`codex`,
   acp-client's built-in Codex) gets an account at each turn, resolved as
@@ -23,6 +36,14 @@
   then names. A multi-account family's `used_by.conversations` counts each
   account's conversations; a single-account family's counts those its
   turns named too.
+
+### Fixed
+
+- **A worker's card opens while another of its cards waits.** `harness::ask::open`
+  took only the session's running turn, and a card ends the turn it opens in, so
+  an agent whose sub-agents asked for two permissions at once had the second one
+  refused with `stale_turn`: the person saw it only in the agent's terminal. While
+  a card of the same worker waits in the session, its last turn takes the next one.
 
 ### Changed
 
@@ -72,6 +93,18 @@
 
 ### Added
 
+- **Spoken side chats**: `harness::send` takes `options.voice: { heard?, returnable? }`, a message
+  said aloud whose reply is read aloud. In a side chat a notice asks for a short reply that names file and
+  line, once while it stays in the window, and another says how far a cut reply was heard. Such a
+  message never answers a question card and is never a command, and the agent is told that a
+  microphone may hear somebody else.
+  With `returnable: true` the message goes no further than what waits for the person's tap: it is
+  refused (`waits_for_person`), or leaves the queue unread (`harness::on-message-returned`).
+  `harness::side-chat::summarize` takes `items: true`: it
+  waits for the reply, up to a minute, and returns each conclusion with the message it was said in
+  (`{ turn_id?, entry_id?, summary?, items? }`), kept in the side chat's
+  `side_chat_summary_items`. A side chat in which the person sent nothing answers
+  `{ items: [] }` and asks no model. Without them both answer as before.
 - **A worker's question card takes a free-text question, a longer list and a choice with no
   free text.** In the `request` of `harness::ask::open`, a question with no `options` is one
   the person types the answer to, a question may have up to 12 options (it was 4), and

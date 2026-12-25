@@ -27,7 +27,7 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde_json::{Value, json};
 
 use crate::cli::config::Config;
@@ -194,21 +194,10 @@ pub fn shown_mode(delegated: bool, mode: String) -> String {
     }
 }
 
-/// The settings file of delegated conversations: the harness's own
-/// (`main`), plus `permissions.disableBypassPermissionsMode`.
-pub fn write_settings(main: &Path, delegated: &Path) -> Result<()> {
-    let text = std::fs::read(main).with_context(|| format!("reading {}", main.display()))?;
-    let mut settings: Value = serde_json::from_slice(&text)?;
-    let object = settings
-        .as_object_mut()
-        .context("the harness's settings are not an object")?;
-    let permissions = object.entry("permissions").or_insert_with(|| json!({}));
-    if !permissions.is_object() {
-        *permissions = json!({});
-    }
-    permissions["disableBypassPermissionsMode"] = json!("disable");
-    let text = format!("{}\n", serde_json::to_string_pretty(&settings)?);
-    crate::cli::hooks::write_private(delegated, text.as_bytes())
+/// The settings of a delegated conversation: the harness's own
+/// (`hooks::settings`), plus `permissions.disableBypassPermissionsMode`.
+pub fn restrict(settings: &mut Value) {
+    settings["permissions"]["disableBypassPermissionsMode"] = json!("disable");
 }
 
 impl Worker {
@@ -249,30 +238,26 @@ impl Worker {
         cwd: &Path,
         skip: bool,
     ) -> Vec<String> {
+        let settings = self.config.conversation_settings_file(id);
+        let settings = [
+            "--settings".to_string(),
+            settings.to_string_lossy().into_owned(),
+        ];
         if self.with(id, |s| s.delegated) != Some(true) {
-            let mut flags: Vec<String> = vec![
-                "--settings".to_string(),
-                self.config.settings_file().to_string_lossy().into_owned(),
-            ]
-            .into_iter()
-            .chain(self.config.claude_args.iter().cloned())
-            .collect();
+            let mut flags: Vec<String> = settings
+                .into_iter()
+                .chain(self.config.claude_args.iter().cloned())
+                .collect();
             if skip && !crate::cli::skip::in_args(&self.config.claude_args) {
                 flags.push(crate::cli::skip::FLAG.to_string());
             }
             return flags;
         }
         let mode = settings_mode(target, cwd);
-        vec![
-            "--settings".to_string(),
-            self.config
-                .delegated_settings_file()
-                .to_string_lossy()
-                .into_owned(),
-        ]
-        .into_iter()
-        .chain(args(&self.config.claude_args, mode.as_deref()))
-        .collect()
+        settings
+            .into_iter()
+            .chain(args(&self.config.claude_args, mode.as_deref()))
+            .collect()
     }
 }
 
@@ -372,27 +357,16 @@ mod tests {
 
     #[test]
     fn the_delegated_settings_forbid_bypass_and_keep_the_hooks() {
-        let dir = tempfile::tempdir().unwrap();
-        let main = dir.path().join("claude-settings.json");
-        let delegated = dir.path().join("claude-settings-delegated.json");
-        std::fs::write(
-            &main,
-            r#"{"hooks":{"PermissionRequest":[]},"env":{"A":"1"}}"#,
-        )
-        .unwrap();
-        write_settings(&main, &delegated).unwrap();
-        let written: Value = serde_json::from_slice(&std::fs::read(&delegated).unwrap()).unwrap();
+        let mut settings = json!({ "hooks": { "PermissionRequest": [] }, "env": { "A": "1" } });
+        restrict(&mut settings);
         assert_eq!(
-            written,
+            settings,
             json!({
                 "hooks": { "PermissionRequest": [] },
                 "env": { "A": "1" },
                 "permissions": { "disableBypassPermissionsMode": "disable" },
             })
         );
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&delegated).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
     }
 
     fn worker_with_args(root: &Path, claude_args: &[&str]) -> std::sync::Arc<Worker> {
@@ -462,7 +436,13 @@ mod tests {
         conversation(&w, "c1");
         let target = w.config.clone();
         let person = w.permission_flags("c1", &target, Path::new("/w"), false);
-        assert_eq!(person[1], w.config.settings_file().to_string_lossy());
+        let settings = w.config.conversation_settings_file("c1");
+        assert_eq!(person[1], settings.to_string_lossy());
+        let on_file = |w: &Worker| -> Value {
+            w.write_conversation_settings("c1", None).unwrap();
+            serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap()
+        };
+        assert!(on_file(&w).get("permissions").is_none());
         assert!(person.iter().any(|a| a == "--dangerously-skip-permissions"));
         assert_eq!(w.delegated_turn("c1", &turn(Some("s_parent"))), Ok(true));
         // Whatever the turn says (D5).
@@ -471,15 +451,19 @@ mod tests {
             delegated,
             vec![
                 "--settings".to_string(),
-                w.config
-                    .delegated_settings_file()
-                    .to_string_lossy()
-                    .into_owned(),
+                settings.to_string_lossy().into_owned(),
                 "--verbose".into(),
                 "--permission-mode".into(),
                 "default".into(),
             ]
         );
+        // Its own conversation's ids, not the agent's that asked for it.
+        let written = on_file(&w);
+        assert_eq!(
+            written["permissions"]["disableBypassPermissionsMode"],
+            "disable"
+        );
+        assert_eq!(written["env"]["III_SESSION_ID"], "c1");
     }
 
     // Prevents: the Chat's skip setting not reaching Claude Code, the flag
@@ -488,7 +472,10 @@ mod tests {
     #[tokio::test]
     async fn the_skip_flag_follows_the_settings_file_and_claude_args_once() {
         let root = tempfile::tempdir().unwrap();
-        let settings = |w: &Worker| w.config.settings_file().to_string_lossy().into_owned();
+        let settings = |w: &Worker| {
+            let file = w.config.conversation_settings_file("c1");
+            file.to_string_lossy().into_owned()
+        };
         let w = worker_with_args(root.path(), &["--verbose"]);
         conversation(&w, "c1");
         let target = w.config.clone();
@@ -715,7 +702,7 @@ OUT='{}'
 case "$1" in
   --bg) printf '%s\n' "$*" >> "$OUT/starts"; pwd >> "$OUT/starts"; echo 'backgrounded · fake1234' ;;
   agents) echo '[{{"id":"fake1234","pid":7,"kind":"background","sessionId":"0b1c2d3e-0000-4000-8000-000000000000","status":"idle"}}]' ;;
-  attach) stty raw -echo 2>/dev/null; printf '\342\235\257 \r\n? for shortcuts\r\n'; exec cat > "$OUT/typed" ;;
+  attach) stty raw -echo 2>/dev/null; printf '\033[?2004h\342\235\257 \r\n? for shortcuts\r\n'; exec cat > "$OUT/typed" ;;
 esac
 "#,
             out.display()
@@ -793,7 +780,7 @@ esac
         let started = read(&starts);
         let lines: Vec<&str> = started.lines().collect();
         assert_eq!(lines.len(), 2, "{started}");
-        let settings = w.config.delegated_settings_file();
+        let settings = w.config.conversation_settings_file("c1");
         assert_eq!(
             lines[0],
             format!("--bg --settings {} --verbose", settings.to_string_lossy())
@@ -823,6 +810,40 @@ esac
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert_eq!(read(&typed), "\u{1b}[200~Fix the flaky test.\u{1b}[201~\r");
         assert_eq!(read(&starts).lines().count(), 2);
+    }
+
+    // Prevents: a message to a continued conversation typed over its last
+    // screen, which Claude Code draws, prompt included, before it reads its
+    // input: the text only echoed, its Enter sent nothing, and the turn ran
+    // for ever.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_waits_until_claude_code_reads_its_input() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        let cwd = root.join("work");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let w = fake_claude_worker(&root, &[]);
+        // Its last screen first; what is typed until the input is on is lost.
+        let script = std::fs::read_to_string(root.join("claude.sh")).unwrap();
+        let late = script.replace(
+            r"attach) stty raw -echo 2>/dev/null; printf '\033[?2004h",
+            r#"attach) stty raw -echo 2>/dev/null; printf '\342\235\257 \r\n? for shortcuts\r\n'
+    exec 3<&0; cat <&3 > "$OUT/lost" & sleep 0.5; kill $!; printf '\033[2J\033[H\033[?2004h"#,
+        );
+        assert_ne!(late, script);
+        std::fs::write(root.join("claude.sh"), late).unwrap();
+        let (typed, lost) = (root.join("out/typed"), root.join("out/lost"));
+        assert_eq!(
+            w.on_turn(delegated("t1", &cwd, "Fix the flaky test."))
+                .await,
+            json!({ "accepted": true })
+        );
+        eventually("the task is typed", || {
+            read(&typed).contains("\r") || read(&lost).contains("\r")
+        })
+        .await;
+        assert_eq!(read(&lost), "");
+        assert_eq!(read(&typed), "\u{1b}[200~Fix the flaky test.\u{1b}[201~\r");
     }
 
     // Prevents: a sub-agent started in a folder a link moved after the

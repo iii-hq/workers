@@ -12,6 +12,7 @@ use std::time::Duration;
 use crate::entries::{EntriesPage, Fit, PageBudget, Selection};
 use crate::order::Ordered;
 use crate::structs::{StateEntriesResult, StateEntry, StateScope, StateValue};
+use crate::update_ops::{MAX_STORED_DEPTH, RESERVED_KEY, check_stored};
 use async_trait::async_trait;
 use iii_helpers::stream::{StreamSetResult, StreamUpdateResult, UpdateOp};
 use iii_sdk::fx::{Connect, Fx};
@@ -20,7 +21,7 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 
-use crate::config::StateConfig;
+use crate::config::{StateConfig, broker_address};
 use crate::fx::Redis;
 use crate::store::KvStore;
 
@@ -152,6 +153,8 @@ impl StateAdapter for KvStoreAdapter {
         key: &str,
         value: Value,
     ) -> anyhow::Result<Ordered<StreamSetResult>> {
+        check_stored(&value)?;
+        self.storage.check_scope(scope).await?;
         Ok(self
             .storage
             .set(scope.to_string(), key.to_string(), value)
@@ -176,10 +179,10 @@ impl StateAdapter for KvStoreAdapter {
         key: &str,
         ops: Vec<UpdateOp>,
     ) -> anyhow::Result<Ordered<StreamUpdateResult>> {
-        Ok(self
-            .storage
+        self.storage.check_scope(scope).await?;
+        self.storage
             .update(scope.to_string(), key.to_string(), ops)
-            .await)
+            .await
     }
     async fn compare_and_set(
         &self,
@@ -188,6 +191,10 @@ impl StateAdapter for KvStoreAdapter {
         expected: Option<&Value>,
         value: Option<Value>,
     ) -> anyhow::Result<CompareAndSetOutcome> {
+        if let Some(value) = &value {
+            check_stored(value)?;
+            self.storage.check_scope(scope).await?;
+        }
         Ok(self
             .storage
             .compare_and_set(scope.to_string(), key.to_string(), expected, value)
@@ -199,6 +206,8 @@ impl StateAdapter for KvStoreAdapter {
         key: &str,
         value: Value,
     ) -> anyhow::Result<CompareAndSetOutcome> {
+        check_stored(&value)?;
+        self.storage.check_scope(scope).await?;
         Ok(self
             .storage
             .create(scope.to_string(), key.to_string(), value)
@@ -274,6 +283,8 @@ const JSON_UPDATE_SCRIPT: &str = r#"
     local key = KEYS[1]
     local field = ARGV[1]
     local ops_json = ARGV[2]
+    local MAX_STORED_DEPTH = tonumber(ARGV[3])
+    local RESERVED_KEY = ARGV[4]
 
     local old_value_str = redis.call('HGET', key, field)
     local old_value = {}
@@ -725,6 +736,25 @@ const JSON_UPDATE_SCRIPT: &str = r#"
         end
     end
 
+    -- The rule of `check_stored` in update_ops.rs. No depth: the reserved key.
+    local function checked_depth(value)
+        if type(value) ~= 'table' then return 0 end
+        local inside = 0
+        for k, v in pairs(value) do
+            local depth = k ~= RESERVED_KEY and checked_depth(v)
+            if not depth then return nil end
+            if depth > inside then inside = depth end
+        end
+        return 1 + inside
+    end
+    local depth = checked_depth(current)
+    if not depth then
+        return {'false', 'the key `' .. RESERVED_KEY .. '` is reserved'}
+    end
+    if depth > MAX_STORED_DEPTH then
+        return {'false', 'value is nested ' .. depth .. ' levels deep; state stores at most ' .. MAX_STORED_DEPTH}
+    end
+
     local new_value_str = json_encode(current)
     redis.call('HSET', key, field, new_value_str)
 
@@ -950,10 +980,13 @@ impl RedisAdapter {
                 anyhow::anyhow!(
                     "Redis connection timed out after {:?}. Please ensure Redis is running at: {}",
                     REDIS_CONNECTION_TIMEOUT,
-                    redis_url
+                    broker_address(&redis_url)
                 )
             })?
-            .map_err(|e| anyhow::anyhow!("Failed to connect to Redis at {}: {}", redis_url, e))?;
+            .map_err(|e| {
+                let address = broker_address(&redis_url);
+                anyhow::anyhow!("Failed to connect to Redis at {address}: {e}")
+            })?;
 
         let publisher = Arc::new(Mutex::new(manager));
         Ok(Self { publisher })
@@ -1075,6 +1108,7 @@ impl StateAdapter for RedisAdapter {
         let mut write = redis::cmd("EVAL");
         write.arg(SWAP.as_str()).arg(1).arg(&scope_key).arg(key);
         if let Some(value) = &value {
+            check_stored(value)?;
             let next = serde_json::to_string(value)
                 .map_err(|e| anyhow::anyhow!("Failed to serialize value: {}", e))?;
             write.arg(next);
@@ -1147,6 +1181,7 @@ impl StateAdapter for RedisAdapter {
         key: &str,
         value: Value,
     ) -> anyhow::Result<CompareAndSetOutcome> {
+        check_stored(&value)?;
         let encoded = serde_json::to_string(&value)
             .map_err(|e| anyhow::anyhow!("Failed to serialize value: {}", e))?;
         let mut conn = self.publisher.lock().await;
@@ -1213,6 +1248,7 @@ impl StateAdapter for RedisAdapter {
         key: &str,
         value: Value,
     ) -> anyhow::Result<Ordered<StreamSetResult>> {
+        check_stored(&value)?;
         let scope_key: String = format!("state:{}", scope);
         let mut conn = self.publisher.lock().await;
         let serialized = serde_json::to_string(&value)
@@ -1271,6 +1307,8 @@ impl StateAdapter for RedisAdapter {
             .key(&scope_key)
             .arg(key)
             .arg(&ops_json)
+            .arg(MAX_STORED_DEPTH)
+            .arg(RESERVED_KEY)
             .invoke_async(&mut *conn)
             .await;
 
@@ -1501,6 +1539,19 @@ pub async fn build_adapter(config: &StateConfig) -> anyhow::Result<Arc<dyn State
 mod tests {
     use super::*;
     use crate::config::StateConfig;
+
+    #[tokio::test]
+    async fn a_failed_connect_has_no_user_and_no_password_in_its_error() {
+        // Port 1: nothing listens.
+        let url = "redis://user:made-up@127.0.0.1:1".to_string();
+        let error = RedisAdapter::new(url).await.err().unwrap().to_string();
+        assert!(error.contains("Redis"), "{error}");
+        assert!(error.contains("127.0.0.1:1"), "{error}");
+        assert!(
+            !error.contains("made-up") && !error.contains("user"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn cas_uses_json_value_equality() {

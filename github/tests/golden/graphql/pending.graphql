@@ -1,0 +1,12 @@
+query($o0: String!, $n0: String!, $o1: String!, $n1: String!) {
+  viewer { ...Who url }
+  rateLimit { limit remaining resetAt }
+  r0: repository(owner: $o0, name: $n0) { ...Counts }
+  r1: repository(owner: $o1, name: $n1) { ...Counts }
+}
+fragment Who on Actor { __typename login ... on User { name } }
+fragment Counts on Repository {
+  nameWithOwner
+  pullRequests(states: OPEN) { totalCount }
+  issues(states: OPEN) { totalCount }
+}

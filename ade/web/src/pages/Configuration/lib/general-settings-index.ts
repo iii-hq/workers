@@ -9,6 +9,8 @@ import type { SettingsSearchField } from './settings-search'
 export const GENERAL_ANCHOR = {
   appearance: 'settings-general-appearance',
   theme: 'settings-general-theme',
+  date: 'settings-general-date',
+  clock: 'settings-general-clock',
   notifications: 'settings-general-notifications',
   completionBell: 'settings-general-completion-bell',
   uiSounds: 'settings-general-ui-sounds',
@@ -51,6 +53,20 @@ const BASE_FIELDS: SettingsSearchField[] = [
     description: 'System matches your device.',
     keywords: ['light', 'dark', 'system', 'color scheme', 'mode'],
     anchor: A.theme,
+  },
+  {
+    key: 'date',
+    label: 'Date format',
+    trail: ['Appearance'],
+    keywords: ['day', 'month', 'year', 'system', 'dd.mm.yyyy', 'yyyy-mm-dd'],
+    anchor: A.date,
+  },
+  {
+    key: 'clock',
+    label: 'Time format',
+    trail: ['Appearance'],
+    keywords: ['clock', '12-hour', '24-hour', 'AM', 'PM', 'system'],
+    anchor: A.clock,
   },
   {
     key: 'notifications',
@@ -172,8 +188,7 @@ const SKIP_PERMISSION_FIELDS: SettingsSearchField[] = [
     key: 'skip-permissions',
     label: 'Skip permission prompts',
     trail: ['Chat'],
-    description:
-      'Claude Code runs with --dangerously-skip-permissions: it edits files, runs commands and uses tools without asking.',
+    description: 'Claude Code edits files and runs commands without asking.',
     keywords: [
       'claude code',
       'permissions',

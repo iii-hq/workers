@@ -30,6 +30,31 @@ pub enum ContentBlock {
         mime: String,
         size: u64,
     },
+    /// Audio as base64 bytes. The router refuses a request holding one at
+    /// ingress, and a provider build that does not declare `audio` refuses
+    /// it on a direct call (`provider_scaffold::inputs::undeclared_media`);
+    /// no build maps it yet.
+    Audio {
+        mime: String,
+        data: String, // base64
+    },
+    /// Video as base64 bytes, refused like [`ContentBlock::Audio`]: by the
+    /// router, and by a build that does not declare `video`.
+    Video {
+        mime: String,
+        data: String, // base64
+    },
+    /// A document's bytes (a PDF, say) as base64: the `file` input kind.
+    /// Unlike [`ContentBlock::File`], which only names an upload and is
+    /// dropped by every mapping, this carries the bytes. Refused like
+    /// [`ContentBlock::Audio`]: by the router, and by a build that does not
+    /// declare `file`.
+    Document {
+        mime: String,
+        data: String, // base64
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     Thinking {
         text: String,
         #[serde(skip_serializing_if = "Option::is_none")]

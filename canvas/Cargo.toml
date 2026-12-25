@@ -2,15 +2,15 @@
 
 [package]
 name = "canvas"
-version = "0.2.6"
+version = "1.0.1"
 edition = "2024"
-description = "Canvas worker for iii — create, edit and render diagrams stored as editable source (mermaid text or excalidraw scenes), drawn live in chat and on a canvas page (canvas::* functions)"
+description = "Screens an agent draws, kept in folders: played, noted and redrawn in rounds"
 license = "Apache-2.0"
 repository = "https://github.com/iii-hq/workers"
 publish = false
 
 [lib]
-name = "canvas"
+name = "iii_canvas"
 path = "src/lib.rs"
 
 [[bin]]
@@ -19,20 +19,53 @@ path = "src/main.rs"
 
 [dependencies]
 iii-sdk = "=0.27.0"
-# Worker-side injectable console UI (content function + one ade::ui::asset
-# observer per asset + hot-reload watcher) — direct link, never published.
-iii-console-ui = { path = "../crates/console-ui" }
+iii-config-client = { path = "../crates/config-client" }
+iii-worker-paths = { path = "../crates/worker-paths" }
+# The screens in the iii app (src/native_ui.rs).
+iii-native-ui = { path = "../crates/native-ui" }
+async-trait = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde_yaml_ng = "0.10"
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 clap = { version = "4", features = ["derive", "env"] }
+# The same major as iii-sdk's, so that the derived schemas line up.
 schemars = "0.8"
 base64 = "0.22"
-include_dir = "0.7"
+sha2 = "0.10"
+hex = "0.4"
+uuid = { version = "1", features = ["v4"] }
+unicode-normalization = "0.1"
+url = "2"
+# A board's page is rewritten as it streams: what isn't touched stays as it was written, byte for byte.
+lol_html = "2"
+html-escape = "0.2"
+percent-encoding = "2"
+serde_path_to_error = "0.1"
+# How wide and tall a picture is, from its first bytes.
+imagesize = "0.14"
+# The place a note points at, cut out of the picture of its screen.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
+# Google's fonts, the only thing this worker fetches.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+futures-util = "0.3"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# The tz database, compiled in: the times of an answer on the clock of who reads it.
+chrono-tz = "0.10"
+# Deflate alone, in pure Rust.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[target.'cfg(unix)'.dependencies]
+# Folders are opened one from the other, so that no link leads outside.
+rustix = { version = "1", features = ["fs", "std"] }
+
+[dev-dependencies]
+# The rules for agents are patterns.
+globset = "0.4"
+iii-function-titles = { path = "../crates/function-titles" }
+tempfile = "3"
 
 # Release profile for published binaries: thin LTO with one codegen unit runs
 # faster than Cargo's default, and strip drops the symbol table for a smaller

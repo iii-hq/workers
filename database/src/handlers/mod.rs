@@ -2,7 +2,8 @@
 //! payload from the SDK, validates it, dispatches to the configured pool,
 //! and serializes the result.
 
-use crate::config::WorkerConfig;
+use crate::config::{DriverKind, WorkerConfig};
+use crate::driver::read_sql::{skip_noise, word};
 use crate::error::DbError;
 use crate::handle::HandleRegistry;
 use crate::pool::Pool;
@@ -53,6 +54,7 @@ pub mod rollback_transaction;
 pub mod run_statement;
 pub mod saved;
 pub mod schema;
+mod sql_pieces;
 pub mod table_view;
 pub mod transaction;
 pub mod transaction_execute;
@@ -84,23 +86,9 @@ pub(crate) fn reject_tx_control_sql(sql: &str) -> Result<(), DbError> {
     Ok(())
 }
 
-/// The first keyword of a statement, uppercased, past whitespace and comments.
+/// The first keyword of a statement, uppercased, as postgres reads it.
 pub(crate) fn first_keyword(sql: &str) -> String {
-    let mut rest = sql;
-    loop {
-        rest = rest.trim_start();
-        if let Some(after) = rest.strip_prefix("--") {
-            rest = after.split_once('\n').map_or("", |(_, tail)| tail);
-        } else if let Some(after) = rest.strip_prefix("/*") {
-            rest = after.split_once("*/").map_or("", |(_, tail)| tail);
-        } else {
-            break;
-        }
-    }
-    rest.chars()
-        .take_while(|c| c.is_ascii_alphabetic())
-        .collect::<String>()
-        .to_ascii_uppercase()
+    word(skip_noise(DriverKind::Postgres, sql)).to_ascii_uppercase()
 }
 
 /// Server-side prepared statements (`PREPARE` / `EXECUTE` / `DEALLOCATE`)
@@ -297,6 +285,8 @@ mod keyword_tests {
         for sql in [
             "PREPARE p AS SELECT 1",
             "/* x */ execute p",
+            "/* a /* b */ c */ PREPARE p AS SELECT 1",
+            "-- x\rPREPARE p AS SELECT 1",
             "DEALLOCATE ALL",
         ] {
             assert!(super::reject_session_prepared_sql(sql).is_err(), "{sql}");

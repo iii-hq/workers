@@ -17,7 +17,9 @@ use crate::adapters::redis::RedisAdapter;
 use crate::config::{
     DEFAULT_SUBSCRIBER_RETENTION_MS, QueueConfig, RunJobsIn, adapter_config_value,
 };
+use crate::insiders::Insiders;
 use crate::runtime::FunctionQueueRuntime;
+use crate::steps::Steps;
 use crate::store::{FileStore, InMemoryStore, QueueStore};
 use crate::subscribers::{IiiInvoker, Invoker, Subscribers, observe_engine_events};
 
@@ -34,10 +36,14 @@ pub struct BootHandle {
     pub apply_lock: ApplyLock,
     pub runtime: FunctionQueueRuntime,
     connection_supervisor: JoinHandle<()>,
+    recorder: JoinHandle<()>,
+    /// Keeps `queue::native-ui`, the app the iii app draws, registered.
+    _native_ui: iii_native_ui::NativeUiHandle,
 }
 
 impl BootHandle {
     pub async fn shutdown(self) {
+        self.recorder.abort();
         {
             // Under the apply lock, so an adapter rebuild is never cut halfway.
             let _guard = self.apply_lock.write().await;
@@ -54,8 +60,11 @@ pub async fn start(project_iii: Arc<IIIClient>, config: QueueConfig) -> anyhow::
 
     // Deliveries held for an unregistered target or across an engine restart
     // re-check on engine registry changes, never on a timer.
-    let engine_events = observe_engine_events(&project_iii);
-    let mut iii_invoker = IiiInvoker::new(project_iii.clone()).with_engine_events(engine_events);
+    // One for the worker: what leaves and what calls are told to the same.
+    let steps = Steps::new(project_iii.clone());
+    let engine_events = observe_engine_events(&project_iii, steps.clone());
+    let mut iii_invoker =
+        IiiInvoker::new(project_iii.clone()).with_engine_events(engine_events.clone());
     if config.run_jobs_in == RunJobsIn::Worker {
         // A worker without a namespace runs in the engine's `default`.
         let namespace = project_iii
@@ -87,9 +96,21 @@ pub async fn start(project_iii: Arc<IIIClient>, config: QueueConfig) -> anyhow::
     // target function to appear, so starting before dependent workers is safe.
     runtime.start().await?;
 
-    crate::functions::register_all(&project_iii, adapter.clone(), runtime.clone());
+    crate::functions::register_all(&project_iii, adapter.clone(), runtime.clone(), steps);
+    let recent = crate::overview::Recorder::default();
+    let recorder = recent.start(adapter.clone());
+    crate::overview::register(
+        &project_iii,
+        adapter.clone(),
+        runtime.clone(),
+        recent,
+        subscribers.clone(),
+        Insiders::new(project_iii.clone(), engine_events, runtime.asked()),
+    );
     // Every subscriber is a `queue::on-message` observer.
     crate::on_message::register(&project_iii, subscribers.clone());
+    // After the functions it calls.
+    let native_ui = crate::native_ui::register(&project_iii);
 
     let connection_supervisor = tokio::spawn(supervise_connection(
         adapter.clone(),
@@ -104,6 +125,8 @@ pub async fn start(project_iii: Arc<IIIClient>, config: QueueConfig) -> anyhow::
         apply_lock,
         runtime,
         connection_supervisor,
+        recorder,
+        _native_ui: native_ui,
     })
 }
 
