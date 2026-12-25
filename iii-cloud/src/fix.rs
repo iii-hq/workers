@@ -389,19 +389,30 @@ async fn send_first(
     Some((session, text("turn_id")))
 }
 
-/// What a work of the agent is called: the deployment it fixes; else, as the page has it (`workName`), what goes: the
-/// person's commits, or the agent's work alone. In production, the commits only their folder has stay in it.
+/// What a work of the agent is called, in its chat, in Activity, in iii cloud and on its pull request: the deployment
+/// it fixes; else what goes.
 pub(crate) fn name(s: &crate::store::State, h: &Handoff, env: &EnvironmentInfo) -> String {
-    let checkout = s.project.as_ref().map(|p| &p.checkout);
-    let stay = checkout.and_then(|c| c.unsent.as_ref());
+    if let Some(number) = number_of(s, h) {
+        return format!("Fix #{number} · {}", env.name);
+    }
+    // Its own record of the project: the page may show another by now.
+    let shown = s.project.as_ref();
+    let shown = shown.filter(|p| p.environment.as_ref().is_some_and(|e| e.id == env.id));
+    let project = h.fix.as_ref().map(|fix| &fix.project).or(shown);
+    what_goes(project.map(|p| &p.checkout), env)
+}
+
+/// A work that fixes no failure, as the page has it (`workName`): the person's commits, or the agent's work alone. In
+/// production, the commits only their folder has stay in it.
+fn what_goes(folder: Option<&Checkout>, env: &EnvironmentInfo) -> String {
+    let stay = folder.and_then(|c| c.unsent.as_ref());
     let stay = stay.filter(|_| env.production);
     let left = |c: &CommitLine| stay.is_some_and(|all| all.iter().any(|x| x.sha == c.sha));
     // With nothing live, all there is goes.
-    let served = checkout.and_then(|c| c.not_served.as_ref());
-    let what = match number_of(s, h) {
-        Some(number) => format!("Fix #{number}"),
-        None if served.is_none_or(|all| !all.iter().all(left)) => "Publish commits".into(),
-        None => "Prepare the deploy".into(),
+    let served = folder.and_then(|c| c.not_served.as_ref());
+    let what = match served.is_none_or(|all| !all.iter().all(left)) {
+        true => "Publish commits",
+        false => "Prepare the deploy",
     };
     format!("{what} · {}", env.name)
 }
@@ -535,10 +546,19 @@ async fn at(ctx: &Arc<Ctx>, target: &HandoffTarget, kind: HandoffKind) -> Res<Se
                 format!("{} has no such environment.", found.project.name),
             )
         })?;
+    let mut checkout = crate::project::checkout_facts(&top).await?;
+    if kind == HandoffKind::Ready {
+        // They all go with it, `unsent` ones too: only what is live says which are news.
+        let live = crate::power::serves(ctx, &found.team.id, &env.id).await;
+        let live = live.ok().and_then(|now| now.raw);
+        if let Some(served) = live.as_ref().and_then(|d| d["commit"]["sha"].as_str()) {
+            checkout.not_served = crate::status::not_served(&top, served, "HEAD", true).await;
+        }
+    }
     let project = Project {
         path: top.to_string_lossy().into_owned(),
         repository,
-        checkout: crate::project::checkout_facts(&top).await?,
+        checkout,
         teams: vec![],
         cloud_projects: found.of_repository,
         other_cloud_projects: vec![],
@@ -947,7 +967,10 @@ async fn evidence_of(
             };
             (of_live(ctx, sel, request).await?, title)
         }
-        _ => (vec![], format!("Publish commits · {env}")),
+        _ => {
+            let folder = sel.project.as_ref().map(|p| &p.checkout);
+            (vec![], what_goes(folder, &sel.env))
+        }
     };
     // A private key logged line by line: no line of it tells what it is.
     let keys = crate::veil::logged_keys(&lines, |line| (None, line.as_str()));

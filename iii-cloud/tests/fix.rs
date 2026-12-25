@@ -5297,6 +5297,38 @@ async fn a_pull_request_of_merges_only_says_what_it_fixes() {
     );
 }
 
+/// R17b: with none of the person's commits to send, the chat and the pull request said "Publish commits" of what My
+/// work calls "Prepare the deploy".
+#[tokio::test]
+async fn work_with_none_of_the_persons_commits_is_not_called_publishing_them() {
+    let w = world(&[]).await;
+    hub(&w).await;
+    w.ask(HandoffRequest {
+        kind: HandoffKind::Ready,
+        target: Some(w.target(PROD)),
+        ..Default::default()
+    })
+    .await;
+    let name = "Prepare the deploy · production";
+    assert_eq!(w.sent()[0]["session"]["title"], name);
+    // Its only commit is a merge, whose message is git's: the pull request goes by the name of the work.
+    w.a_colleague_commits_on("main");
+    let ws = w.worktree();
+    git(&ws, &["fetch", "-q", "origin"]);
+    let merge = ["merge", "-q", "--no-commit", "--no-ff", "origin/main"];
+    git(&ws, &merge);
+    w.write("worker-compose.yaml", APP);
+    git(&ws, &["add", "-A"]);
+    git(&ws, &["commit", "-q", "--no-edit"]);
+    w.sends_as("Not used").await;
+    let gh = w.asked_gh();
+    let opened = gh.split("gh pr create").last().unwrap();
+    assert!(
+        opened.contains(&format!("--title {name} --body")),
+        "{opened}"
+    );
+}
+
 /// The queue goes on by itself, and what is ready keeps its press: its commit, its branch and its pull
 /// request are the ones that were checked. Once the next one is ready, that one takes both.
 #[tokio::test]

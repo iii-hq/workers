@@ -127,7 +127,7 @@ async fn send_it(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPush
             let with: Vec<String> = with.iter().map(|n| format!("#{n}")).collect();
             report = format!("Includes {}.\n\n{report}", with.join(" and "));
         }
-        let text = (what_it_fixes(ctx, &h, &env.name), report);
+        let text = (what_it_fixes(ctx, &h, &env), report);
         match pull_request(&gh_bin, ws, repository, branches, over, text, &secrets).await {
             Ok((number, url, new)) => {
                 if new {
@@ -843,15 +843,16 @@ async fn live_in_another_commit(ws: &Path, base: &str) -> Option<String> {
 }
 
 /// The title of a pull request whose commits say nothing of their own. Its number has no "#": on
-/// GitHub that is a pull request's.
-fn what_it_fixes(ctx: &Ctx, h: &Handoff, env: &str) -> String {
+/// GitHub that is a pull request's. One that fixes no failure goes by the name its chat has.
+fn what_it_fixes(ctx: &Ctx, h: &Handoff, of: &EnvironmentInfo) -> String {
+    let env = &of.name;
     let number = ctx.store.read(|s| crate::fix::number_of(s, h));
     let worker = h.fix.as_ref().and_then(|fix| fix.worker.as_deref());
     match (h.kind, number, worker) {
         (HandoffKind::DeployFix, Some(n), _) => format!("Fix deployment {n} of {env}"),
         (HandoffKind::LiveFix, _, Some(worker)) => format!("Fix the errors of {worker} in {env}"),
         (HandoffKind::DeployFix | HandoffKind::LiveFix, ..) => format!("Fix {env}"),
-        _ => format!("Publish commits to {env}"),
+        _ => ctx.store.read(|s| crate::fix::name(s, h, of)),
     }
 }
 
