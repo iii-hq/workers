@@ -35,8 +35,8 @@ struct Faults {
     fails: &'static str,
     /// One that takes what it is asked and does not answer.
     busy: &'static str,
-    /// The gate takes an approval, and it fails once the card says so.
-    fails_late: bool,
+    /// The gate takes an approval, and answers this error once the card says so.
+    fails_late: &'static str,
     /// The gate no longer holds the call.
     gone: bool,
 }
@@ -110,7 +110,7 @@ async fn world_where(faults: Faults) -> World {
             return Vec::new();
         }
         let mut answers = Vec::new();
-        if fails_late && function == "approval::resolve" {
+        if !fails_late.is_empty() && function == "approval::resolve" {
             taken = Some(message["invocation_id"].clone());
             return answers;
         }
@@ -120,7 +120,7 @@ async fn world_where(faults: Faults) -> World {
         {
             answers.push(json!({ "type": "invocationresult", "invocation_id": id,
                 "function_id": "approval::resolve",
-                "error": { "code": "E", "message": "the harness is away" } }));
+                "error": { "code": "E", "message": fails_late } }));
         }
         let mut answer = json!({ "type": "invocationresult",
             "invocation_id": message["invocation_id"], "function_id": function });
@@ -306,7 +306,7 @@ async fn an_approval_shows_at_once_however_long_the_call_takes() {
 #[tokio::test]
 async fn an_approval_that_fails_later_gives_the_buttons_back() {
     let world = world_where(Faults {
-        fails_late: true,
+        fails_late: "the harness is away",
         ..Faults::default()
     })
     .await;
@@ -322,6 +322,24 @@ async fn an_approval_that_fails_later_gives_the_buttons_back() {
     assert_eq!(told, "chat.postEphemeral");
     world.click("slack_reject").await;
     assert_eq!(world.times("approval::resolve"), 2, "the buttons work");
+}
+
+/// The gate gives up waiting before a long call is over.
+#[tokio::test]
+async fn an_approved_call_the_gate_stops_waiting_for_stays_approved() {
+    let world = world_where(Faults {
+        fails_late: "harness::function::resolve failed: invocation timed out",
+        ..Faults::default()
+    })
+    .await;
+    world.hold("s1").await;
+    world.click("slack_approve").await;
+    // The gate lets go of the call only when the turn ends.
+    world.resolved("aborted").await;
+    let said = world.said();
+    assert_eq!((said.len(), said[1].0.as_str()), (2, "chat.update"));
+    let text = &foot(&said[1].1)["elements"][0]["text"];
+    assert_eq!(text, "Approved by <@U2>");
 }
 
 /// Its turn ended while the decision was on its way, so no event comes for it.

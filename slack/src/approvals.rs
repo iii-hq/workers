@@ -122,10 +122,17 @@ async fn decide_for(
     };
     let error = match answer {
         Ok(true) => return None,
+        // The gate stopped waiting, and the call it let run goes on.
+        Err(error) if shown && timed_out(&error) => return None,
         Ok(false) => None,
         Err(error) => Some(error),
     };
     Some(Undone { error, shown })
+}
+
+/// Also when it was the gate that waited: its error tells only in words.
+fn timed_out(error: &Error) -> bool {
+    matches!(error, Error::Timeout) || error.to_string().contains("timed out")
 }
 
 /// Wait until the gate marks the call as approved, which it does before it runs it.
