@@ -1,6 +1,8 @@
 //! Route inbound Slack events and interactions: gate harness turns on explicit
 //! mention, capture untagged messages as thread context, and resolve approvals.
 
+use crate::access;
+use crate::attached;
 use crate::clients::{approval, slack};
 use crate::deps::Deps;
 use crate::kv::{self, PendingMsg};
@@ -80,6 +82,7 @@ async fn handle_mention(deps: &Deps, team: Option<&str>, m: MessageEvent) {
         &thread_ts,
         m.user.as_deref(),
         &text,
+        &m.files,
         &ts,
     )
     .await
@@ -89,8 +92,9 @@ async fn handle_mention(deps: &Deps, team: Option<&str>, m: MessageEvent) {
 }
 
 async fn handle_message(deps: &Deps, team: Option<&str>, m: MessageEvent) {
-    // Ignore bot/self messages and edits/joins/etc. (any subtype).
-    if m.bot_id.is_some() || m.subtype.is_some() || is_self(deps, m.user.as_deref()).await {
+    // Ignore bot/self messages and edits/joins/etc.; one with files is a message.
+    let said = m.subtype.as_deref().is_none_or(|kind| kind == "file_share");
+    if m.bot_id.is_some() || !said || is_self(deps, m.user.as_deref()).await {
         return;
     }
     let Some(channel) = m.channel.clone() else {
@@ -109,6 +113,7 @@ async fn handle_message(deps: &Deps, team: Option<&str>, m: MessageEvent) {
             &thread_ts,
             m.user.as_deref(),
             &text,
+            &m.files,
             &ts,
         )
         .await
@@ -132,6 +137,7 @@ async fn handle_message(deps: &Deps, team: Option<&str>, m: MessageEvent) {
             &thread_ts,
             m.user.as_deref(),
             &text,
+            &m.files,
             &ts,
         )
         .await
@@ -148,7 +154,7 @@ async fn handle_message(deps: &Deps, team: Option<&str>, m: MessageEvent) {
         &thread_ts,
         PendingMsg {
             user: m.user.clone(),
-            text,
+            text: text + &attached::names(&m.files),
         },
         deps.cfg().await.backfill_max_messages,
     )
@@ -167,6 +173,18 @@ pub async fn process_interaction(deps: &Deps, payload: InteractionPayload) {
         return;
     }
     let cfg = deps.cfg().await;
+    if cfg.internal_only {
+        let user = payload.user.as_ref().map(|u| u.id.as_str());
+        let Some(channel) = payload.channel.as_ref().map(|c| c.id.as_str()) else {
+            return;
+        };
+        if let Err(refusal) = access::check(deps, user, channel).await {
+            tracing::info!(channel, ?refusal, "approval refused (internal_only)");
+            let message = payload.message.as_ref().and_then(|m| m.ts.as_deref());
+            access::tell(deps, refusal, user, channel, message.unwrap_or_default()).await;
+            return;
+        }
+    }
     for action in &payload.actions {
         let Some(token) = action.value.clone() else {
             continue;

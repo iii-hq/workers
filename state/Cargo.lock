@@ -844,7 +844,7 @@ dependencies = [
 
 [[package]]
 name = "iii-state"
-version = "0.24.4"
+version = "0.24.5"
 dependencies = [
  "anyhow",
  "async-trait",
