@@ -111,6 +111,8 @@ const [sent, setSent] = createSignal('')
 const [busy, setBusy] = createSignal(false)
 const [saved, setSaved] = createSignal<Saved | null>(null)
 const words = () => text().trim()
+/** What came of asking for more of `was`; closed meanwhile, the sheet is another one's, which keeps its own. */
+const after = (was: Saved, now: Saved | null): void => void setSaved((saved) => (saved === was ? now : saved))
 
 const choose = (m: Memory | null): void => {
   setUndone(({ times }) => ({ why: '', times }))
@@ -214,7 +216,8 @@ export function NewPage(props: { params: JsonObject }) {
                     large
                     weight={1}
                     act={async () => {
-                      if (await undo(done().changes)) setSaved(null)
+                      const was = done()
+                      if (await undo(was.changes)) after(was, null)
                     }}
                   >
                     Undo
@@ -279,7 +282,7 @@ export function NewPage(props: { params: JsonObject }) {
             </Body>
           }
         >
-          {(done) => <Done saved={done()} onSaved={setSaved} />}
+          {(done) => <Done saved={done()} />}
         </Show>
       </Show>
     </Page>
@@ -360,7 +363,7 @@ function Keywords(props: { text: string; pinned: boolean }) {
   )
 }
 
-function Done(props: { saved: Saved; onSaved: (saved: Saved) => void }) {
+function Done(props: { saved: Saved }) {
   const m = () => props.saved.memory
   const known = () => props.saved.known
   /** What was to be replaced, as it is now. */
@@ -400,7 +403,10 @@ function Done(props: { saved: Saved; onSaved: (saved: Saved) => void }) {
                   testTag="replace"
                   kind="outline"
                   about={mark(old())}
-                  act={async () => props.onSaved(await replaced(props.saved, old()))}
+                  act={async () => {
+                    const was = props.saved
+                    after(was, await replaced(was, old()))
+                  }}
                 >
                   Replace it now
                 </Busy>
