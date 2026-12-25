@@ -29,6 +29,7 @@ pub const ON_SESSION_STOPPED_FN: &str = "voice::on-session-stopped";
 pub const ON_CALL_FN: &str = "voice::on-call";
 pub const ON_MODEL_PROGRESS_FN: &str = "voice::on-model-progress";
 pub const ON_HOTKEY_FN: &str = "voice::on-hotkey";
+pub const ON_SETTINGS_CHANGED_FN: &str = "voice::on-settings-changed";
 pub const ON_CHOICE_FN: &str = "voice::on-choice";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -39,6 +40,7 @@ pub enum EventKind {
     Call,
     ModelProgress,
     Hotkey,
+    SettingsChanged,
     Choice,
 }
 
@@ -52,11 +54,12 @@ impl EventKind {
             EventKind::Call => ON_CALL_FN,
             EventKind::ModelProgress => ON_MODEL_PROGRESS_FN,
             EventKind::Hotkey => ON_HOTKEY_FN,
+            EventKind::SettingsChanged => ON_SETTINGS_CHANGED_FN,
             EventKind::Choice => ON_CHOICE_FN,
         }
     }
 
-    pub fn all() -> [EventKind; 7] {
+    pub fn all() -> [EventKind; 8] {
         [
             EventKind::Transcript,
             EventKind::SessionStarted,
@@ -64,6 +67,7 @@ impl EventKind {
             EventKind::Call,
             EventKind::ModelProgress,
             EventKind::Hotkey,
+            EventKind::SettingsChanged,
             EventKind::Choice,
         ]
     }
@@ -121,6 +125,15 @@ pub struct SessionStoppedEvent {
     pub session_id: String,
     /// One of `stopped`, `discarded`, `idle`, `shutdown`.
     pub reason: String,
+    pub timestamp_ms: i64,
+}
+
+/// `voice::on-settings-changed` — the speech settings record changed; a
+/// client holding a copy reads it again with `voice::settings::get`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SettingsChangedEvent {
+    /// The record's version after the change.
+    pub version: u64,
     pub timestamp_ms: i64,
 }
 
@@ -206,6 +219,14 @@ pub fn register(iii: &IIIClient) {
         "The fn (globe) key on macOS, which browsers never see: action down, up, or chord \
          when another key was pressed while it was held. The console dictates while it \
          is held. Needs Input Monitoring for the app running iii; see voice::doctor.",
+    );
+    register_source::<SettingsChangedEvent>(
+        iii,
+        ON_SETTINGS_CHANGED_FN,
+        "Speech settings changed",
+        "The speech settings record (presets, per-language voices and models, default \
+         speed) changed, through voice::settings::set, voice::presets::*, or the voice \
+         configuration. Carries the new version; read the record with voice::settings::get.",
     );
     register_source::<ChoiceEvent>(
         iii,
@@ -383,6 +404,7 @@ mod tests {
                 "voice::on-call",
                 "voice::on-model-progress",
                 "voice::on-hotkey",
+                "voice::on-settings-changed",
                 "voice::on-choice",
             ]
         );

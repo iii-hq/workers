@@ -15,6 +15,7 @@ pub mod events;
 pub mod functions;
 pub mod host_voices;
 pub mod hotkey;
+pub mod language;
 pub mod language_choice;
 pub mod line;
 pub mod live;
@@ -22,6 +23,7 @@ pub mod manifest;
 pub mod memory;
 pub mod models;
 mod piper_catalog;
+pub mod preset_speech;
 pub mod problem;
 pub mod refusal;
 pub mod rewrite;
@@ -31,6 +33,7 @@ pub mod session;
 #[cfg(voice_accelerator)]
 #[doc(hidden)]
 pub mod sherpa_accel;
+pub mod speech_settings;
 pub mod speech_text;
 pub mod steps;
 pub mod store;

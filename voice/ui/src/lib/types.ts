@@ -54,6 +54,7 @@ export interface DictationStopResponse {
   text: string
   segments: Segment[]
   duration_secs: number
+  final_models?: string[]
   /** The recognizer's words before the clean-up pass changed them. */
   raw_text?: string
   /** The `provider::model` that cleaned the text up. */
@@ -67,6 +68,7 @@ export interface DictationStopResponse {
 export interface DictationListEntry {
   session_id: string
   model: string
+  final_models?: string[]
   started_at_ms: number
   duration_secs: number
   segments: number
@@ -98,6 +100,12 @@ export interface SetupLanguageResponse {
 }
 
 export type SpeakRequest = {
+  if_speech_version?: number
+  if_instance?: string
+  if_tts_revision?: number
+  require_provider?: boolean
+  if_router_provider?: string
+  local_only?: boolean
   text: string
   /** Markdown prose by default; plain preserves already-rendered selections. */
   text_format?: 'markdown' | 'plain'
@@ -168,13 +176,20 @@ export interface ModelsRemoveResponse {
 }
 
 export interface DoctorResponse {
+  /** Snapshot used for automatic speech routing. Absent on older workers. */
+  speech_version?: number
+  worker_instance?: string
+  tts_revision?: number
+  chat_router_provider?: string
+  chat_problem?: string
   /** Saved by Voice Setup after the selected models are ready. */
   setup_completed?: boolean
   /** The fn key as the dictation key (macOS; needs Input Monitoring). Absent on older workers. */
   fn_key?: { available: boolean; problem?: string }
   stt: {
-    backend: 'local' | 'whisper_cpp' | 'openai' | 'router'
+    backend: 'local' | 'whisper_cpp' | 'openai' | 'router' | 'off'
     model: string
+    dictation_model?: string
     installed: boolean
     loaded: boolean
     whisper_device?: 'cpu' | 'vulkan' | 'metal'
@@ -201,6 +216,17 @@ export interface DoctorResponse {
     available: boolean
     /** Legacy server playback count, now zero; browsers own playback. */
     playing: number
+    /**
+     * Set when a language has a preset: calls naming no preset or voice may
+     * read through llm-router instead of `backend`. Absent on older workers.
+     */
+    presets?: {
+      languages: number
+      renderable_languages?: number
+      max_attempts?: number
+      available: boolean
+      problem?: string
+    }
   }
   /** The clean-up pass over finished dictations; absent on workers before 0.2. */
   cleanup?: {

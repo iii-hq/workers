@@ -7,13 +7,16 @@ use super::AppState;
 use crate::config::{SttBackend, TtsBackend, WorkerConfig};
 use crate::engine::FinalState;
 use crate::models;
+use crate::preset_speech;
 use crate::problem::Service;
+use crate::speech_settings::SpeechSettings;
 use crate::tts;
 
 pub const ID: &str = "voice::doctor";
 pub const DESC: &str = "Report the speech-to-text backend and whether its model is installed and \
-                        loaded, the read-aloud backend and whether its command exists, and how many \
-                        dictation sessions are open.";
+                        loaded, the read-aloud backend and whether its command exists, whether \
+                        language presets read text through llm-router ahead of that backend, and how \
+                        many dictation sessions are open.";
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct Request {}
@@ -23,8 +26,15 @@ pub struct SttReport {
     /// `local`, `whisper_cpp`, `router` or `openai`.
     pub backend: String,
     /// The model that writes final text: bundled local, whisper.cpp GGML,
-    /// router, or OpenAI-compatible endpoint model.
+    /// router, or OpenAI-compatible endpoint model. On `router` this is the
+    /// deployment's `stt.router.model`, which a language's own final model in
+    /// the speech settings replaces.
     pub model: String,
+    /// On `router`, the model a new dictation without a language asks for in its second
+    /// pass, after the speech settings for `stt.router.language`. Sessions
+    /// already open keep the one in `voice::dictation::list`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dictation_model: Option<String>,
     pub installed: bool,
     pub loaded: bool,
     /// Compute backend of the loaded embedded Whisper model.
@@ -70,6 +80,28 @@ pub struct TtsReport {
     /// Requested Piper policy only, not an assertion that GPU is available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device: Option<crate::config::PiperDevice>,
+    /// Set when a language has a preset: `voice::speak` calls that name no
+    /// preset or voice may then read through llm-router instead of the
+    /// backend above, which reads only text no preset covers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub presets: Option<PresetRouting>,
+}
+
+/// Automatic preset routing, without preset ids, models or voices.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PresetRouting {
+    /// Languages whose preset `voice::speak` picks on its own.
+    pub languages: usize,
+    /// How many of those languages have a worker-rendered entry.
+    pub renderable_languages: usize,
+    /// Longest possible chain for an automatically selected language.
+    pub max_attempts: usize,
+    /// One of those presets has an entry this worker renders, and llm-router
+    /// lists text-to-speech models to render it with.
+    pub available: bool,
+    /// Why the presets cannot read now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -121,6 +153,18 @@ impl KeepsReport {
 pub struct Response {
     pub stt: SttReport,
     pub tts: TtsReport,
+    /// Pass to voice::speak as if_speech_version to reject a stale report.
+    pub speech_version: u64,
+    /// Pass to voice::speak as if_instance to reject playback after a restart.
+    pub worker_instance: String,
+    /// Pass as if_tts_revision to refuse a change to the reading route.
+    pub tts_revision: u64,
+    /// Resolved router default for Voice chat. Echo as if_router_provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_router_provider: Option<String>,
+    /// Why automatic reading cannot start. Manual playback is independent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_problem: Option<String>,
     /// Whether the Voice setup has applied the selected models.
     pub setup_completed: bool,
     /// The clean-up pass over finished dictations.
@@ -136,6 +180,7 @@ pub struct Response {
 }
 
 pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String> {
+    let request = state.settings.chat.begin();
     let cfg = state.cfg.read().await.clone();
     let dir = cfg.models_path();
     let spec = models::find(&cfg.stt.model);
@@ -148,6 +193,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
         SttBackend::Local => SttReport {
             backend: "local".into(),
             model: cfg.stt.model.clone(),
+            dictation_model: None,
             installed: live_installed,
             loaded: live_loaded,
             whisper_device: None,
@@ -170,6 +216,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             SttReport {
                 backend: "whisper_cpp".into(),
                 model: cfg.stt.whisper_cpp.model.clone(),
+                dictation_model: None,
                 installed: readiness.installed,
                 loaded: readiness.load_ms.is_some(),
                 whisper_device: readiness.device,
@@ -187,21 +234,23 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             }
         }
         SttBackend::Router => {
-            let live_works = crate::router::writes_live(&state.iii, &cfg).await;
+            let session = crate::session::with_router_model((*cfg).clone(), None);
+            let live_works = crate::router::writes_live(&state.iii, &session).await;
             SttReport {
                 backend: "router".into(),
                 model: if cfg.stt.router.model.trim().is_empty() {
-                    "router picks".into()
+                    ROUTER_PICKS.into()
                 } else {
                     cfg.stt.router.model.clone()
                 },
+                dictation_model: Some(router_dictation_model(&cfg)),
                 installed: true,
                 loaded: true,
                 whisper_device: None,
                 live_model: live_model.clone(),
                 live_installed,
                 live_loaded,
-                live_service: cfg
+                live_service: session
                     .live_service()
                     .filter(|_| live_works)
                     .map(|id| Service::of(id).name),
@@ -216,6 +265,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
         }
         SttBackend::Off => SttReport {
             backend: "off".into(),
+            dictation_model: None,
             model: String::new(),
             installed: false,
             loaded: false,
@@ -235,6 +285,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
         SttBackend::Openai => SttReport {
             backend: "openai".into(),
             model: cfg.stt.openai.model.clone(),
+            dictation_model: None,
             installed: true,
             loaded: true,
             whisper_device: None,
@@ -257,7 +308,8 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             final_load_ms: None,
         },
     };
-    let tts = match cfg.tts.backend {
+    let mut chat_router_provider = None;
+    let mut tts = match cfg.tts.backend {
         TtsBackend::Host => {
             let command = tts::host_command();
             TtsReport {
@@ -268,6 +320,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
                 model: String::new(),
                 problem: None,
                 device: None,
+                presets: None,
             }
         }
         TtsBackend::Piper => {
@@ -280,6 +333,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
                 model: cfg.tts.piper.model.clone(),
                 problem,
                 device: Some(cfg.tts.piper.device),
+                presets: None,
             }
         }
         TtsBackend::Openai => TtsReport {
@@ -290,9 +344,16 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             model: String::new(),
             problem: None,
             device: None,
+            presets: None,
         },
         TtsBackend::Router => {
-            let problem = crate::router::problem(&state.iii, "tts").await;
+            let models = crate::router::models(&state.iii, "tts").await;
+            let problem = crate::router::model_problem(&models, "tts");
+            chat_router_provider = state
+                .settings
+                .chat
+                .resolve(&state.iii, &cfg, models.as_deref().ok())
+                .await;
             TtsReport {
                 backend: "router".into(),
                 command: None,
@@ -301,6 +362,7 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
                 model: String::new(),
                 problem,
                 device: None,
+                presets: None,
             }
         }
         TtsBackend::Off => TtsReport {
@@ -311,12 +373,26 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
             model: String::new(),
             problem: None,
             device: None,
+            presets: None,
         },
     };
+    tts.presets = preset_routing(state, &cfg, &tts).await;
     let cleanup = cleanup_report(state, &cfg).await;
+    let chat_problem = super::chat_route::problem(&cfg, chat_router_provider.as_deref());
+    let tts_revision = state.settings.chat.report(
+        request,
+        cfg.tts_revision,
+        &mut *state.cfg.write().await,
+        chat_router_provider.clone(),
+    );
     Ok(Response {
         stt,
         tts,
+        speech_version: cfg.speech.version,
+        tts_revision,
+        chat_router_provider,
+        chat_problem,
+        worker_instance: super::settings::instance().to_owned(),
         setup_completed: cfg.setup_completed,
         cleanup,
         chat_controls: cfg.tts.chat_controls,
@@ -324,6 +400,63 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
         sessions: state.sessions.count().await,
         version: env!("CARGO_PKG_VERSION").to_string(),
         keeps: KeepsReport::now(&cfg),
+    })
+}
+
+/// Stands in for a model id when the configuration names none.
+const ROUTER_PICKS: &str = "router picks";
+
+fn router_dictation_model(cfg: &crate::config::WorkerConfig) -> String {
+    crate::router::dictation_model(cfg)
+        .unwrap_or(ROUTER_PICKS)
+        .to_string()
+}
+
+/// Count languages, including those whose preset only a device can run.
+/// Automatic requests can select any one of the configured chains.
+fn automatic_presets(speech: &SpeechSettings) -> (usize, usize, usize) {
+    let mut languages = 0;
+    let mut renderable = 0;
+    let mut longest = 0;
+    for preset in speech
+        .languages
+        .values()
+        .filter_map(|language| language.speak.as_deref())
+        .filter_map(|id| speech.presets.get(id))
+    {
+        let attempts = preset_speech::engine_attempts(preset);
+        languages += 1;
+        renderable += usize::from(attempts > 0);
+        longest = longest.max(attempts);
+    }
+    (languages, renderable, longest)
+}
+
+async fn preset_routing(
+    state: &AppState,
+    cfg: &crate::config::WorkerConfig,
+    tts: &TtsReport,
+) -> Option<PresetRouting> {
+    let (languages, renderable_languages, max_attempts) = automatic_presets(&cfg.speech);
+    if languages == 0 {
+        return None;
+    }
+    let problem = if cfg.tts.backend == TtsBackend::Off {
+        Some("read-aloud is off (tts.backend), so presets do not read either".to_string())
+    } else if renderable_languages == 0 {
+        Some("every entry of the language presets is where: device".to_string())
+    } else if cfg.tts.backend == TtsBackend::Router {
+        // Already asked for the backend itself.
+        tts.problem.clone()
+    } else {
+        crate::router::problem(&state.iii, "tts").await
+    };
+    Some(PresetRouting {
+        languages,
+        renderable_languages,
+        max_attempts,
+        available: problem.is_none(),
+        problem,
     })
 }
 
@@ -383,6 +516,41 @@ async fn cleanup_report(state: &AppState, cfg: &crate::config::WorkerConfig) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dictation_model_follows_the_language_override() {
+        let mut cfg = crate::config::WorkerConfig::default();
+        assert_eq!(router_dictation_model(&cfg), ROUTER_PICKS);
+        cfg.stt.router.model = "openai::whisper-1".into();
+        cfg.speech = serde_json::from_value(serde_json::json!({
+            "languages": { "de": { "transcribe": { "final": "elevenlabs::scribe_v2" } } }
+        }))
+        .unwrap();
+        assert_eq!(router_dictation_model(&cfg), "openai::whisper-1");
+        cfg.stt.router.language = "de".into();
+        assert_eq!(router_dictation_model(&cfg), "elevenlabs::scribe_v2");
+    }
+
+    #[test]
+    fn automatic_presets_count_languages_and_skip_device_only_chains() {
+        assert_eq!(automatic_presets(&SpeechSettings::default()), (0, 0, 0));
+        let speech: SpeechSettings = serde_json::from_value(serde_json::json!({
+            "languages": {
+                "en": { "speak": "english" },
+                "fr": { "transcribe": { "final": "openai::whisper-1" } }
+            },
+            "presets": {
+                "english": { "chain": [{ "model": "provider::on-device", "where": "device" }] },
+                "deutsch": { "chain": [{ "model": "elevenlabs::eleven_v3" }, { "model": "second" }] }
+            }
+        }))
+        .unwrap();
+        // A preset no language speaks with is never picked on its own.
+        assert_eq!(automatic_presets(&speech), (1, 0, 0));
+        let mut speech = speech;
+        speech.languages.get_mut("fr").unwrap().speak = Some("deutsch".into());
+        assert_eq!(automatic_presets(&speech), (2, 1, 2));
+    }
 
     #[test]
     fn keeps_says_where_a_dictation_goes() {

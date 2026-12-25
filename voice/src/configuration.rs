@@ -9,11 +9,17 @@ use std::time::Duration;
 
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::IIIConnectionState;
-use iii_sdk::{CallRequest, Capture, IIIClient, ObserverHandle, RegisterFunction, Source};
+use iii_sdk::{
+    CallRequest, Capture, IIIClient, Observed, ObserverHandle, RegisterFunction, Source,
+};
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
 use crate::config::WorkerConfig;
+
+mod speech;
+mod speech_entry;
+pub use speech::{read_speech, store_speech};
 
 /// Hot-swappable config snapshot shared with every handler. A handler takes a
 /// `read().await`, clones the inner `Arc` out, and drops the lock before doing
@@ -47,14 +53,36 @@ const LOOK: Duration = Duration::from_millis(500);
 /// The same, after an engine that is back didn't take the schema.
 const LOOK_LATER: Duration = Duration::from_secs(5);
 
-/// Gets the settings each time they were read again.
-pub type OnReload = Arc<dyn Fn(Arc<WorkerConfig>) + Send + Sync>;
+/// True when the deployment changed. The speech entry reloads independently.
+pub type OnReload = Arc<dyn Fn(bool) + Send + Sync>;
 
-/// Register the schema without replacing an existing value. The optional seed
-/// or built-in default becomes `initial_value` only on the first registration.
-pub async fn register_config(iii: &IIIClient, seed: Option<&WorkerConfig>) -> Result<(), String> {
+/// Only an omitted file permits using built-in defaults as the initial value.
+pub enum Seed {
+    Initial(Box<WorkerConfig>),
+    StoredOnly,
+}
+
+/// Register the schemas without replacing an existing value.
+pub async fn register_config(iii: &IIIClient, seed: &Seed) -> Result<(), String> {
     iii_console_ui::register_configuration_identity(iii, "voice", config_id());
-    ensure_configuration(iii, registration(seed)).await
+    register_entries(iii, seed).await
+}
+
+async fn register_entries(iii: &IIIClient, seed: &Seed) -> Result<(), String> {
+    speech_entry::check_deployment(iii).await?;
+    let initial = match seed {
+        Seed::Initial(config) => Some(config.as_ref()),
+        Seed::StoredOnly => {
+            if stored(iii).await.unwrap_or_default().is_null() {
+                return Err(
+                    "Cannot load --config and no stored Voice deployment is available".into(),
+                );
+            }
+            None
+        }
+    };
+    ensure_configuration(iii, registration(initial)).await?;
+    speech_entry::register_speech(iii, initial.map(|cfg| &cfg.speech)).await
 }
 
 fn registration(seed: Option<&WorkerConfig>) -> Value {
@@ -65,11 +93,11 @@ fn registration(seed: Option<&WorkerConfig>) -> Value {
         "schema": WorkerConfig::json_schema(),
         "metadata": { "ui_form": CONFIG_ID },
     });
-    // The candidate (seed, else the built-in default) is forwarded
-    // unconditionally: `configuration::ensure` installs it atomically ONLY
-    // against an absent/null entry, so a stored operator/Compose override is
-    // preserved without a client-side read-then-register race.
-    payload["initial_value"] = seed.cloned().unwrap_or_default().to_json();
+    // Ensure installs the seed atomically only against an absent/null entry.
+    // In stored-only mode never send one, even if storage changes mid-boot.
+    if let Some(config) = seed {
+        payload["initial_value"] = config.to_json();
+    }
     payload
 }
 
@@ -79,7 +107,7 @@ fn registration(seed: Option<&WorkerConfig>) -> Value {
 /// They may have been edited in between, so they are read again too.
 pub async fn register_at_each_return(
     iii: Arc<IIIClient>,
-    seed: Option<WorkerConfig>,
+    seed: Seed,
     cell: ConfigCell,
     on_reload: OnReload,
 ) {
@@ -91,7 +119,7 @@ pub async fn register_at_each_return(
         if !was_away || !is_there {
             continue;
         }
-        if let Err(error) = ensure_configuration(&iii, registration(seed.as_ref())).await {
+        if let Err(error) = register_entries(&iii, &seed).await {
             tracing::warn!(%error, "the engine is back and didn't take the schema of the settings");
             pause = LOOK_LATER;
             continue;
@@ -101,9 +129,7 @@ pub async fn register_at_each_return(
         let (iii, cell, on_reload) = (iii.clone(), cell.clone(), on_reload.clone());
         // Not waited for: the engine may go away again meanwhile.
         tokio::spawn(async move {
-            if let Some(cfg) = on_config_change(&iii, &cell).await {
-                on_reload(cfg);
-            }
+            on_reload(on_config_change(&iii, &cell).await);
         });
     }
 }
@@ -124,8 +150,7 @@ async fn ensure_configuration(iii: &IIIClient, payload: serde_json::Value) -> Re
 pub async fn fetch_config(iii: &IIIClient) -> Result<WorkerConfig, String> {
     let value = get_config_value(iii).await?;
     if value.is_null() {
-        tracing::info!("no configuration value found; using built-in defaults");
-        return Ok(WorkerConfig::default());
+        return Err("Voice deployment is empty after registration".into());
     }
     WorkerConfig::from_json(&value)
 }
@@ -167,13 +192,19 @@ pub async fn store(iii: &IIIClient, value: Value) -> Result<(), String> {
         .map_err(|_| "the settings of voice could not be saved".to_string())
 }
 
-/// Swap the config snapshot under the write lock.
-pub async fn apply_config(cell: &ConfigCell, cfg: WorkerConfig) {
-    *cell.write().await = Arc::new(cfg);
+/// A deployment reload must not restore an old speech snapshot. Both
+/// paths take the snapshot lock only for their own part of the update.
+pub async fn apply_config(cell: &ConfigCell, mut cfg: WorkerConfig) {
+    let mut current = cell.write().await;
+    cfg.tts_revision = current
+        .tts_revision
+        .wrapping_add(u64::from(cfg.tts != current.tts));
+    cfg.speech = current.speech.clone();
+    *current = Arc::new(cfg);
 }
 
 /// Payload of the internal config-change handler: the `configuration::on-updated`
-/// event, captured as output. The handler re-fetches the authoritative value,
+/// event, captured as input. The handler re-fetches the authoritative value,
 /// so it reads only the advisory id.
 #[derive(Debug, Default, serde::Deserialize, schemars::JsonSchema)]
 pub struct OnConfigChangeEvent {
@@ -202,14 +233,17 @@ pub fn observe_config_changes(
     let engine = iii.clone();
     iii.register_function(
         CONFIG_FN_ID,
-        RegisterFunction::new_async(move |_event: OnConfigChangeEvent| {
+        RegisterFunction::new_async(move |event: Observed<OnConfigChangeEvent>| {
             let cell = cell_for_fn.clone();
             let engine = engine.clone();
             let on_reload = on_reload.clone();
             async move {
-                if let Some(cfg) = on_config_change(&engine, &cell).await {
-                    on_reload(cfg);
-                }
+                // The id is only a hint about which entry to read. Never
+                // apply values from the event. A speech-only change must
+                // leave the deployment and its recognizers alone.
+                let deployment_changed = reload_deployment(&event, speech_entry::speech_id())
+                    && on_config_change(&engine, &cell).await;
+                on_reload(deployment_changed);
                 Ok::<OnConfigChangeResponse, Error>(OnConfigChangeResponse { ok: true })
             }
         })
@@ -222,27 +256,33 @@ pub fn observe_config_changes(
 
     iii.observe(
         Source::function(ON_UPDATED_FN)
-            .filters(config_update_filters(config_id()))
-            .capture([Capture::Output]),
+            .filters(config_update_filters(
+                config_id(),
+                speech_entry::speech_id(),
+            ))
+            .capture([Capture::Input]),
         CONFIG_FN_ID,
     )
 }
 
-/// Selects the `configuration:updated` events of one entry.
-fn config_update_filters(id: &str) -> Value {
+/// Both entries reload through the same handler.
+fn config_update_filters(id: &str, speech_id: &str) -> Value {
     json!({
-        "input.id": { "$eq": id },
+        "input.id": { "$in": [id, speech_id] },
         "input.event_type": { "$eq": "configuration:updated" },
     })
 }
 
-/// Reload from the AUTHORITATIVE configuration. Returns the new snapshot when
-/// one was applied.
+fn reload_deployment(event: &Observed<OnConfigChangeEvent>, speech_id: &str) -> bool {
+    event.input.as_ref().and_then(|change| change.id.as_deref()) != Some(speech_id)
+}
+
+/// Reload from the AUTHORITATIVE configuration. Returns true on success.
 ///
 /// The caller-supplied event payload is deliberately ignored:
 /// `voice::on-config-change` is a bus function, so trusting a `new_value` in
 /// the payload would let any caller repoint the transcription endpoint.
-async fn on_config_change(iii: &IIIClient, cell: &ConfigCell) -> Option<Arc<WorkerConfig>> {
+async fn on_config_change(iii: &IIIClient, cell: &ConfigCell) -> bool {
     let cfg = match fetch_config(iii).await {
         Ok(cfg) => cfg,
         Err(e) => {
@@ -250,12 +290,12 @@ async fn on_config_change(iii: &IIIClient, cell: &ConfigCell) -> Option<Arc<Work
                 error = %e,
                 "config-change: failed to fetch authoritative configuration; keeping previous config"
             );
-            return None;
+            return false;
         }
     };
     apply_config(cell, cfg).await;
     tracing::info!("voice configuration reloaded");
-    Some(cell.read().await.clone())
+    true
 }
 
 /// `true` for the one error that is an answer rather than a failure: the entry
@@ -345,11 +385,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_speech_change_skips_deployment_and_recognizer_reload() {
+        let reload = |input: Value| {
+            let activation = serde_json::from_value(json!({
+                "observer_id": "obs-1",
+                "activation_id": "act-1",
+                "function_id": ON_UPDATED_FN,
+                "invocation_id": "inv-1",
+                "status": "success",
+                "started_at_ms": 1,
+                "duration_ms": 0.5,
+                "input": input,
+            }))
+            .unwrap();
+            reload_deployment(&activation, "speech-id")
+        };
+        assert!(!reload(
+            json!({"id": "speech-id", "event_type": "configuration:updated"})
+        ));
+        assert!(reload(
+            json!({"id": "voice", "event_type": "configuration:updated"})
+        ));
+        assert!(reload(Value::Null));
+    }
+
+    #[test]
     fn config_observer_selects_updates_of_this_entry() {
         assert_eq!(
-            config_update_filters("voice"),
+            config_update_filters("voice", "voice-speech"),
             json!({
-                "input.id": { "$eq": "voice" },
+                "input.id": { "$in": ["voice","voice-speech"] },
                 "input.event_type": { "$eq": "configuration:updated" },
             })
         );
@@ -371,7 +436,9 @@ mod tests {
 
     #[tokio::test]
     async fn apply_config_swaps_the_snapshot() {
-        let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(WorkerConfig::default())));
+        let mut initial = WorkerConfig::default();
+        initial.speech.version = 5;
+        let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(initial)));
         apply_config(
             &cell,
             WorkerConfig {
@@ -381,6 +448,14 @@ mod tests {
         )
         .await;
         assert_eq!(cell.read().await.max_sessions, 3);
+        assert_eq!(cell.read().await.speech.version, 5);
+        assert_eq!(cell.read().await.tts_revision, 0);
+        let mut changed = WorkerConfig::default();
+        changed.tts.router.model = "replacement".into();
+        apply_config(&cell, changed.clone()).await;
+        apply_config(&cell, changed).await;
+        assert_eq!(cell.read().await.tts_revision, 1);
+        assert!(cell.read().await.to_json().get("tts_revision").is_none());
     }
 
     /// The config-change handler must stay off the public catalog.

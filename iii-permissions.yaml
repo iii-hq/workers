@@ -1074,3 +1074,6 @@ rules:
   - '!iii-cloud::on-log'
   - '!iii-cloud::on-stream'
   - 'iii-cloud::*'
+  # Speech records contain free-form provider settings. Like configuration
+  # reads, settings and preset reads and writes wait for approval by default.
+  - '!voice::on-settings-changed'

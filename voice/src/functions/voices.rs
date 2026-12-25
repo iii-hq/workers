@@ -356,6 +356,7 @@ pub async fn sample(state: &AppState, req: SampleRequest) -> Result<SampleRespon
             language: language.as_deref(),
             speed: None,
             rate_wpm: None,
+            words: false,
         },
     )
     .await?;

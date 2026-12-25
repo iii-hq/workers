@@ -6,7 +6,7 @@
 import { useEffect, useState } from 'react'
 import { routerSpeechModels } from './client'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import type { ExtensionIii, RouterSpeechModel } from './types'
+import type { DoctorResponse, ExtensionIii, RouterSpeechModel } from './types'
 
 export interface RouterModelsState {
   models: RouterSpeechModel[] | null
@@ -30,6 +30,15 @@ export function useRouterSpeechModels(iii: ExtensionIii, modality: 'stt' | 'tts'
     }
   }, [iii, modality, enabled])
   return state
+}
+
+/** What a new dictation sends when no language override changes the route. */
+export function dictationNotice(stt: Pick<DoctorResponse['stt'], 'model' | 'dictation_model' | 'live_service'>): string {
+  const model = stt.dictation_model ?? stt.model
+  if (stt.live_service) return `New dictation sessions send audio to ${stt.live_service} while you speak.`
+  return model === 'router picks'
+    ? 'The router chooses a provider for each finished sentence in new sessions.'
+    : `New dictation sessions send finished sentences to ${model}.`
 }
 
 /** The config value for a router model: the console's `provider::model` form. */

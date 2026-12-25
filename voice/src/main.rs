@@ -29,6 +29,7 @@ use voice::config::WorkerConfig;
 use voice::configuration::ConfigCell;
 use voice::engine::{Engine, LoadKey};
 use voice::events::{self, Emitter, IiiDeliverer};
+use voice::functions::settings::SettingsStore;
 use voice::functions::{self, AppState};
 use voice::session::Sessions;
 use voice::steps::Steps;
@@ -115,6 +116,14 @@ fn main() -> anyhow::Result<()> {
     run(cli)
 }
 
+fn seed_from(path: Option<&str>) -> anyhow::Result<Option<WorkerConfig>> {
+    path.map(|file| {
+        WorkerConfig::from_file(file)
+            .map_err(|cause| anyhow::anyhow!("Cannot load --config {file:?}: {cause}"))
+    })
+    .transpose()
+}
+
 #[tokio::main]
 async fn run(cli: Cli) -> anyhow::Result<()> {
     tracing_subscriber::fmt()
@@ -133,6 +142,17 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         return Ok(());
     }
 
+    // Never turn a broken file into a default seed, even on reconnect.
+    let (seed, seed_error) = match seed_from(cli.config.as_deref()) {
+        Ok(config) => (
+            configuration::Seed::Initial(Box::new(config.unwrap_or_default())),
+            None,
+        ),
+        Err(error) => {
+            tracing::warn!(%error, "both Voice entries must already be stored");
+            (configuration::Seed::StoredOnly, Some(error))
+        }
+    };
     let iii = register_worker(
         &cli.url,
         InitOptions {
@@ -150,23 +170,20 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     );
     let iii = Arc::new(iii);
 
-    let seed = cli
-        .config
-        .as_deref()
-        .and_then(|path| match WorkerConfig::from_file(path) {
-            Ok(cfg) => Some(cfg),
-            Err(e) => {
-                tracing::warn!(error = %e, path, "failed to parse config seed; ignoring it");
-                None
-            }
+    if let Err(cause) = configuration::register_config(&iii, &seed).await {
+        let error = anyhow::anyhow!("configuration::register failed: {cause}");
+        // The warning can be filtered out. Keep the seed diagnostic on stderr too.
+        return Err(match seed_error {
+            Some(problem) => error.context(problem),
+            None => error,
         });
-
-    configuration::register_config(&iii, seed.as_ref())
-        .await
-        .map_err(|e| anyhow::anyhow!("configuration::register failed: {e}"))?;
-    let cfg = configuration::fetch_config(&iii)
+    }
+    let mut cfg = configuration::fetch_config(&iii)
         .await
         .map_err(|e| anyhow::anyhow!("configuration::get failed: {e}"))?;
+    cfg.speech = configuration::read_speech(&iii)
+        .await
+        .map_err(|e| anyhow::anyhow!("speech settings unavailable: {e}"))?;
     tracing::info!(
         stt_backend = ?cfg.stt.backend,
         model = %cfg.stt.model,
@@ -174,6 +191,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         models_dir = %cfg.models_path().display(),
         "configuration loaded"
     );
+    let settings = Arc::new(SettingsStore::default());
     let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(cfg)));
 
     events::register(&iii);
@@ -201,6 +219,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         calls: calls.clone(),
         speaker: speaker.clone(),
         emitter,
+        settings,
         steps: Steps::new(iii.clone()),
         desk: Arc::default(),
     });
@@ -237,20 +256,40 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     };
     look_at_the_yes(state.clone(), true).await;
     let reload_engine = engine.clone();
-    let on_reload: configuration::OnReload = Arc::new(move |cfg| {
-        // Another screen may have changed who listens or reads.
-        options.tell();
+    let reload_state = state.clone();
+    let on_reload: configuration::OnReload = Arc::new(move |deployment_changed| {
+        if deployment_changed {
+            options.tell();
+        }
         let engine = reload_engine.clone();
-        tokio::spawn(look_at_the_yes(state.clone(), false));
+        let state = reload_state.clone();
+        if deployment_changed {
+            tokio::spawn(look_at_the_yes(state.clone(), false));
+        }
         tokio::spawn(async move {
-            let now = LoadKey::from_config(&cfg);
-            if engine.live_key().await.is_some_and(|key| key != now) {
-                tracing::info!("speech model settings changed; the recognizer reloads on next use");
-                engine.invalidate().await;
+            if deployment_changed {
+                let cfg = state.cfg.read().await;
+                let now = LoadKey::from_config(&cfg);
+                if engine.live_key().await.is_some_and(|key| key != now) {
+                    tracing::info!(
+                        "speech model settings changed; the recognizer reloads on next use"
+                    );
+                    engine.invalidate().await;
+                }
             }
+            functions::settings::on_reload(&state).await;
         });
     });
-    configuration::observe_config_changes(&iii, cell.clone(), on_reload.clone());
+    let observer = configuration::observe_config_changes(&iii, cell.clone(), on_reload.clone());
+    // An edit between the first read and activation produced no event for us.
+    // A pending observer must not block startup or shutdown.
+    let catch_up = tokio::spawn(async move {
+        if observer.ready().await.is_ok() {
+            functions::settings::on_reload(&state).await;
+        } else {
+            tracing::warn!("configuration observer unavailable; refresh Voice settings manually");
+        }
+    });
     let returns = tokio::spawn(configuration::register_at_each_return(
         iii.clone(),
         seed,
@@ -264,6 +303,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     sweep.abort();
     unload.abort();
     leftovers.abort();
+    catch_up.abort();
     returns.abort();
     calls.stop_all().await;
     sessions.stop_all().await;
@@ -277,6 +317,54 @@ mod tests {
     use std::process::{Command, Stdio};
 
     use super::*;
+
+    #[test]
+    fn only_an_omitted_seed_can_fall_back_to_defaults() {
+        assert!(seed_from(None).unwrap().is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("voice.yaml");
+        let file = Some(path.to_str().unwrap());
+        let missing = seed_from(file).unwrap_err().to_string();
+        assert!(
+            missing.contains("voice.yaml")
+                && missing.contains(&std::io::ErrorKind::NotFound.to_string())
+        );
+        std::fs::write(&path, "speech: {languages: {en: {speak: hidden_preset}}}").unwrap();
+        let error = seed_from(file).unwrap_err().to_string();
+        assert!(
+            error.contains("--config") && error.contains("voice.yaml") && error.contains("speak")
+        );
+        assert!(!error.contains("hidden_preset"));
+        std::fs::write(&path, "speech: {speed: 1.25}").unwrap();
+        assert_eq!(seed_from(file).unwrap().unwrap().speech.speed, 1.25);
+    }
+
+    #[test]
+    fn yaml_errors_locate_the_problem_without_echoing_keys_or_expanded_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("voice.yaml");
+        for (yaml, stage) in [
+            (
+                "speech: {private_key: '${VOICE_TEST_SEED:private_value}'}",
+                "before",
+            ),
+            ("max_sessions: ${VOICE_TEST_SEED:private_value}", "after"),
+            ("tts: [", "after"),
+        ] {
+            std::fs::write(&path, yaml).unwrap();
+            let message = seed_from(path.to_str()).unwrap_err().to_string();
+            assert!(message.contains("voice.yaml") && message.contains(stage));
+            assert!(
+                message.contains("line ") && message.contains("column "),
+                "{message}"
+            );
+            assert!(
+                !message.contains("private_key")
+                    && !message.contains("private_value")
+                    && !message.contains("VOICE_TEST_SEED")
+            );
+        }
+    }
 
     /// A worker of its own that panics three times, run by the tests below.
     #[test]
