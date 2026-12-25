@@ -3045,7 +3045,7 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
     );
     assert!(
         brief.next_step.contains(&format!(
-            "Your fix branch is {}: never push another, one an environment deploys from least of all.",
+            "Your branch is {}: never push another, one an environment deploys from least of all.",
             brief.worktree.as_ref().unwrap().branch
         )),
         "{}",

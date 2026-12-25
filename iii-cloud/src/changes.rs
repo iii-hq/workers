@@ -614,6 +614,11 @@ pub(crate) async fn of(
         let at = chrono::DateTime::parse_from_rfc3339(r.finished_at.as_deref()?);
         Some(at.ok()?.timestamp_millis())
     });
+    let same = match theirs.is_empty() {
+        true => None,
+        false => Some(as_the_person_left(ws, check, theirs).await),
+    };
+    let only_theirs = |file: &str| same.as_ref().is_some_and(|same| same(file));
     let mut left: BTreeSet<&String> = own.keys().collect();
     let mut all = vec![];
     // What was said when another commit was sent is of that one.
@@ -628,7 +633,8 @@ pub(crate) async fn of(
             .filter_map(|f| own.get(f))
             .cloned()
             .collect();
-        if files.is_empty() {
+        // Its words for what only the person did are not of a change of its own (D-236).
+        if files.iter().all(|f| only_theirs(&f.file)) {
             continue;
         }
         files.iter().for_each(|f| {
@@ -660,13 +666,7 @@ pub(crate) async fn of(
             ..FixChange::default()
         });
     }
-    let (yours, quiet) = match left.is_empty() || theirs.is_empty() {
-        true => (BTreeSet::new(), left),
-        false => {
-            let same = as_the_person_left(ws, check, theirs).await;
-            left.into_iter().partition(|name| same(name.as_str()))
-        }
-    };
+    let (yours, quiet): (BTreeSet<_>, _) = left.into_iter().partition(|name| only_theirs(name));
     // The agent's first: what there is no room for is the person's, who knows of it.
     for (names, yours) in [(quiet, false), (yours, true)] {
         all.push(FixChange {

@@ -23,6 +23,9 @@ export const PRESS = {
   other:
     'Your agent edits a copy of your code, runs it on this machine and pushes it to a branch of its own, without asking. Your CI runs on that push. Nothing goes live.',
 }
+/** The press of "Publish with your agent": `it` is what goes. */
+export const PRESS_PUBLISH = (it: string) =>
+  `Your agent runs ${it} here in a copy of your code, changes the copy only if something breaks, pushes it to a branch of its own and opens the pull request, without asking. Your CI runs on that push. You deploy it.`
 /** The same press while "Do it for me" works on the environment: the request goes to its agent. */
 export const TO_AUTO = {
   production: (env: string) =>

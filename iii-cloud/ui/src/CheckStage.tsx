@@ -104,6 +104,7 @@ import {
   plural,
   postgresNote,
   problemTitle,
+  publishAllows,
   RESOURCE_KIND,
   recentDeployRange,
   roleOf,
@@ -3065,6 +3066,10 @@ export function CheckStage(props: CheckStageProps) {
       <>
         <span className="iii-cloud-cs-outdated">{outdated.headline}</span>
         <Acts acts={outdated.acts} deployLocked={deployLocked} />
+        {/* With the check's commit live, the header has the same button and the words of its press. */}
+        {production && !publishes && host.chat?.compose ? (
+          <span className="iii-cloud-desc iii-cloud-pressnote">{publishAllows('the newer commits')}</span>
+        ) : null}
       </>
     ) : (
       <>
@@ -3123,6 +3128,11 @@ export function CheckStage(props: CheckStageProps) {
           <>
             {sub}
             {note ? <p className="iii-cloud-cs-sub iii-cloud-cs-reason">{note}</p> : null}
+            {publishes && !agentOn(s) && host.chat?.compose ? (
+              <p className="iii-cloud-cs-sub">
+                <span className="iii-cloud-desc iii-cloud-pressnote">{publishAllows('your commits')}</span>
+              </p>
+            ) : null}
             {fixFirst && !agentAsks(s) ? (
               <p className="iii-cloud-cs-sub">
                 <PressNote host={host} status={s} kind="ready" envId={envId} />

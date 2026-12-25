@@ -2431,7 +2431,13 @@ fn noted(ctx: &Ctx, key: &str, message: &str) -> Option<String> {
 
 /// `message` without the lines that this worker puts around what is said in it.
 fn words(message: &str) -> String {
-    let own = [SET_ASIDE, crate::fix::STUDY_TEXT, crate::fix::FIX_TEXT];
+    let own = [
+        SET_ASIDE,
+        crate::fix::STUDY_TEXT,
+        crate::fix::FIX_TEXT,
+        crate::fix::PUBLISH_TEXT,
+        crate::fix::PREPARE_TEXT,
+    ];
     let theirs = own
         .iter()
         .fold(message.to_owned(), |text, own| text.replace(own, ""));
@@ -4958,7 +4964,32 @@ pub(crate) const THEIR_WORD: &str = "But if the person asked for no pull request
 
 /// How the agent talks to the person. Without it they read `RUNTIME_LOCK_MISSING`, "tested: no" and "the
 /// hand-off" (D-220).
-pub(crate) const IN_WORDS: &str = "The person reads what you write to them, and knows their app and not this worker: say what a problem is and not its code, what you did and not the field you filled or the function you called, and call this the fix or the work, never a hand-off.";
+pub(crate) const IN_WORDS: &str = "The person reads what you write to them, and knows their app and not this worker: say what a problem is and not its code, what you did and not the field you filled or the function you called, and call this the work, or the fix when something failed, never a hand-off.";
+
+/// What the agent does before it sends: for the person's own commits, which only have to work; else for an
+/// environment that gets ready with none of them.
+fn to_get_ready(h: &Handoff, env: &str) -> String {
+    let takes = h.fix.as_ref().map_or(&[][..], |fix| &fix.takes);
+    let what = match takes {
+        [] => {
+            return format!(
+                "Get {env} ready to deploy: settle in the worktree the problems of its check that are yours. With none, change nothing and go on."
+            );
+        }
+        [one] => format!(
+            "the person's commit in `takes` (\u{201c}{}\u{201d})",
+            one.message
+        ),
+        [last, ..] => format!(
+            "the person's {} commits in `takes` (the last one is \u{201c}{}\u{201d})",
+            takes.len(),
+            last.message
+        ),
+    };
+    format!(
+        "Take {what} to {env}: the worktree has them already, committed as the person made them. See what they change (`git show`) and that the app works with them, and change something only if they break it. With nothing to change, go on: that is the usual case. In the call below, `files` are also the files of those commits, `message` is only for a commit of yours, and `changes` has only what you changed yourself: leave it out when you changed nothing."
+    )
+}
 
 /// How a fix goes from the worktree to GitHub. `said_no`: the person asked for no pull request.
 fn way_out(production: bool, said_no: bool, is_fix: bool) -> String {
@@ -4976,7 +5007,7 @@ fn way_out(production: bool, said_no: bool, is_fix: bool) -> String {
         false => String::new(),
     };
     format!(
-        "Then read `iii-cloud::handoff::brief` again and call `iii-cloud::handoff::push` {}. Use it instead of `git` and `gh` in the shell: that one call commits those files, sends your fix branch, checks and runs the commit here{opens}. When it is not ready, fix what the answer names and call it again.{changes}{word}",
+        "Then read `iii-cloud::handoff::brief` again and call `iii-cloud::handoff::push` {}. Use it instead of `git` and `gh` in the shell: that one call commits those files, sends your branch, checks and runs the commit here{opens}. When it is not ready, settle what the answer names and call it again.{changes}{word}",
         crate::push::ARGUMENTS
     )
 }
@@ -5086,8 +5117,9 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
     let said_no = h.fix.as_ref().and_then(|f| f.said_no);
     let refused = said_no == Some(SaidNo::PullRequest);
     let way_out = way_out(!pushes_directly, refused, h.fix.is_some());
+    let env_name = env.map_or("the environment", |e| e.name.as_str());
     let next_step = match h.kind {
-        HandoffKind::Ready => format!("Fix the problems that are yours in the worktree. {way_out}"),
+        HandoffKind::Ready => format!("{} {way_out}", to_get_ready(h, env_name)),
         HandoffKind::DeployFix => format!("Read the failure, and fix it in the worktree. A variable that is not set is never yours: only the person sets variables, so say which one. {way_out}"),
         HandoffKind::LiveFix if h.fix.is_some() => format!("What is live is not well: read `environment_said` (the health, then the error lines), find the cause in the code, and fix it in the worktree. {way_out}"),
         HandoffKind::Import => "You cannot import the project: the person adds it on the page (Add a project, then Create; the GitHub install is their one click). Wait for that: observe `iii-cloud::on-change` with kind `project`, and call `iii-cloud::project::resolve` until it shows the project. Then call `iii-cloud::project::use`. If the person's message asks you for a compose file instead, write it as step 2 of iii://iii-cloud/onboarding says: on a new branch from the default branch, in a worktree of the folder at `checkout_path`, never in that folder itself; push and open a pull request to the default branch.".to_string(),
@@ -5145,9 +5177,13 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
     } else if h.kind == HandoffKind::LiveFix && h.fix.is_none() {
         crate::live::next_step(crate::power::Reach::of(h), !pushes_directly)
     } else if pushes_directly && h.kind != HandoffKind::Import && !asks {
-        let env = env.map(|e| e.name.as_str()).unwrap_or("the environment");
+        let env = env_name;
+        let first = match h.kind {
+            HandoffKind::Ready => to_get_ready(h, env),
+            _ => "Fix what is yours in the worktree.".to_owned(),
+        };
         format!(
-            "Fix what is yours in the worktree. {way_out} No pull request: {env} gets an assisted deploy. The person confirms it on the page, and the page sends the checked commit to {env}'s own branch, where iii cloud deploys it. Your job ends when the check is ready: tell the person to review and deploy on the page; you never deploy."
+            "{first} {way_out} No pull request: {env} gets an assisted deploy. The person confirms it on the page, and the page sends the checked commit to {env}'s own branch, where iii cloud deploys it. Your job ends when the check is ready: tell the person to review and deploy on the page; you never deploy."
         )
     } else {
         next_step
@@ -5158,7 +5194,7 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         Some(w) if h.kind != HandoffKind::Import => {
             let push = match w.branch.starts_with(FIX_PREFIX) {
                 true => format!(
-                    " Your fix branch is {}: never push another, one an environment deploys from least of all.",
+                    " Your branch is {}: never push another, one an environment deploys from least of all.",
                     w.branch
                 ),
                 false => String::new(),
@@ -5301,6 +5337,7 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         problem_ids: h.agent.problem_ids.clone(),
         deploy,
         environment_said: crate::fix::brief_evidence(h),
+        takes: h.fix.as_ref().map_or(vec![], |fix| fix.takes.clone()),
         intent: h.agent.intent,
         context: h
             .agent

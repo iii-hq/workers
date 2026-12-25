@@ -225,7 +225,7 @@
             ]
           },
           "yours": {
-            "description": "The person's own commits changed these files, and the agent did not: nothing else is said of them.",
+            "description": "The person's own commits changed these files, and the agent did not: nothing else is said of them. Of a sending, one commit of theirs, and `what` is its name.",
             "type": "boolean"
           }
         },

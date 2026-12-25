@@ -80,7 +80,7 @@ pub struct Sends {
     pub more_files: u32,
     pub repository: String,
     pub branch: String,
-    /// The commit's message: the agent's words too.
+    /// The commit's message: the agent's words too. Absent: only commits that are made go, the person's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
@@ -141,13 +141,15 @@ impl Sends {
 
     /// In place of the call's arguments, for who shows those with their names.
     pub fn labelled(&self) -> String {
-        json!({
+        let mut all = json!({
             "What changes": self.lines().join("\n"),
             "Repository": self.repository,
             "Branch": self.branch,
-            "Commit message": self.message,
-        })
-        .to_string()
+        });
+        if let Some(message) = &self.message {
+            all["Commit message"] = json!(message);
+        }
+        all.to_string()
     }
 }
 
@@ -555,6 +557,24 @@ pub(crate) fn clean(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// D-236: a commit of the person's goes by its name; with nothing of the agent's to commit, no message is told.
+    #[test]
+    fn a_sending_of_the_persons_commits_says_their_names_and_no_message() {
+        let sends = Sends::of(&json!({
+            "title": "Send your commit “Set the lead time” to GitHub", "undo": "Nothing goes live.",
+            "changes": [{ "what": "Set the lead time", "yours": true, "files": [{ "file": "frete.py" }] }],
+            "repository": "ada/loja-api", "branch": "iii-cloud/x",
+        }));
+        let sends = sends.unwrap();
+        assert_eq!(sends.lines(), ["Set the lead time · frete.py"]);
+        let labelled: Value = serde_json::from_str(&sends.labelled()).unwrap();
+        assert_eq!(
+            labelled,
+            json!({ "What changes": "Set the lead time · frete.py", "Repository": "ada/loja-api",
+                "Branch": "iii-cloud/x" })
+        );
+    }
 
     fn message(role: &str, text: &str, at: i64) -> TranscriptMessage {
         TranscriptMessage {

@@ -2606,7 +2606,10 @@ async fn what_only_the_person_changed_is_told_as_theirs() {
     w.write("told", "x");
     std::fs::remove_file(w.worktree().join("gone")).unwrap();
     let mut request = w.request().await;
-    request.changes = vec![said("Adds what is told", &["told"], "no")];
+    request.changes = vec![
+        said("Adds what is told", &["told"], "no"),
+        said("Sends their file as it is", &["mine"], "no"),
+    ];
     w.push(request.clone()).await.unwrap();
     w.the_run_passed().await;
     w.push(request).await.unwrap();
@@ -2644,7 +2647,8 @@ async fn what_only_the_person_changed_is_told_as_theirs() {
     git(&w.repo.checkout, &["commit", "-q", "-m", "Other"]);
     let told = changes(&w).await;
     assert!(!told.to_string().contains("yours"), "{told}");
-    assert_eq!(told[1]["files"].as_array().unwrap().len(), 4, "{told}");
+    // The agent's words stay with their file then, and the other three are of nobody's word.
+    assert_eq!(told[2]["files"].as_array().unwrap().len(), 3, "{told}");
 }
 
 /// D-188: what the person asks of a check waits for them as any fix does once it is ready, in any
@@ -5362,7 +5366,16 @@ async fn work_with_none_of_the_persons_commits_is_not_called_publishing_them() {
     })
     .await;
     let name = "Prepare the deploy · production";
-    assert_eq!(w.sent()[0]["session"]["title"], name);
+    let first = &w.sent()[0];
+    assert_eq!(first["session"]["title"], name);
+    // Nor a fix, which it is not either (D-236).
+    let says = first["message"].as_str().unwrap();
+    assert!(says.contains("This work gets the environment ready to deploy."));
+    assert!(!says.contains("Go on with your plan"), "{says}");
+    let brief = w.brief().await.brief;
+    assert_eq!(brief.takes, []);
+    let step = "Get production ready to deploy: settle in the worktree the problems of its check";
+    assert!(brief.next_step.starts_with(step), "{}", brief.next_step);
     // Its only commit is a merge, whose message is git's: the pull request goes by the name of the work.
     w.a_colleague_commits_on("main");
     let ws = w.worktree();
@@ -7947,6 +7960,204 @@ impl World {
 
 const EDIT: &str = "coder::update-file";
 
+impl World {
+    /// The person's folder has these commits, the oldest first; the app is in the first one.
+    fn made(&self, names: &[&str]) {
+        std::fs::write(self.repo.checkout.join("worker-compose.yaml"), APP).unwrap();
+        for (n, name) in names.iter().enumerate() {
+            self.commits_in_their_folder(&format!("price-{n}"), name);
+        }
+    }
+
+    /// "Publish with your agent" here, or "Publish commits" in iii cloud.
+    async fn publishes(&self, button: AskedFrom) {
+        github(self);
+        self.order(Some((true, true)));
+        let request = HandoffRequest {
+            kind: HandoffKind::Ready,
+            target: Some(self.target(PROD)),
+            ..Default::default()
+        };
+        self.begins(button, request).await;
+    }
+
+    /// What the gate is told of this sending, by the chat of the work.
+    async fn told_of(&self, request: &HandoffPushRequest) -> (bool, Sends) {
+        let arguments = serde_json::to_value(request).unwrap();
+        let said = self.said_of_sending("chat-1", &arguments).await;
+        assert_eq!(said.unreadable, None);
+        let goes = self.allows(self.call(PUSH, arguments)).await;
+        (goes, said.sends.expect("it is a sending"))
+    }
+}
+
+/// `(what, files, whose)` of each line of a sending.
+fn lines_of(sends: &Sends) -> Vec<(&str, String, &str)> {
+    let line = |c: &'_ FixChange| {
+        let files: Vec<&str> = c.files.iter().map(|f| &*f.file).collect();
+        assert!(!(c.yours && c.tested.is_some()), "{c:?}");
+        (files.join(" "), if c.yours { "yours" } else { "its" })
+    };
+    let all = sends.changes.iter();
+    all.map(|c| {
+        let (files, whose) = line(c);
+        (c.what.as_deref().unwrap_or_default(), files, whose)
+    })
+    .collect()
+}
+
+/// D-236: the agent was told to go on with a plan and to fix, found nothing to fix, and stopped with the person's
+/// commit unsent; then it asked for an OK that the button does not ask for.
+#[tokio::test]
+async fn publishing_takes_the_persons_commit_to_its_pull_request_with_no_question() {
+    let w = world(&[]).await;
+    w.made(&["Set the default lead time"]);
+    let mine = git(&w.repo.checkout, &["rev-parse", "HEAD"]);
+    w.publishes(AskedFrom::Machine).await;
+
+    let first = &w.sent()[0];
+    let says = first["message"].as_str().unwrap();
+    for said in [
+        "The person's own commits are ready to go out, and this work takes them there.",
+        "in this same turn",
+        "Nothing to change is the usual case and no reason to stop",
+    ] {
+        assert!(says.contains(said), "no {said:?} in {says}");
+    }
+    for other in [
+        "your plan",
+        "what was wrong",
+        "your first turn",
+        "cause_found",
+    ] {
+        assert!(!says.contains(other), "{other:?} in {says}");
+    }
+    assert_eq!(
+        first["options"]["worker_note"],
+        "iii cloud asked your agent to get your commits ready for production."
+    );
+    let brief = w.brief().await;
+    let commit = CommitLine {
+        sha: mine.clone(),
+        message: "Set the default lead time".into(),
+    };
+    assert_eq!(brief.brief.takes, [commit]);
+    let step = &brief.brief.next_step;
+    let begins = "Take the person's commit in `takes` (“Set the default lead time”) to production";
+    assert!(step.starts_with(begins), "{step}");
+    assert!(step.contains(THE_CALL) && step.contains("the usual case"));
+    assert!(!step.contains("Fix the problems"), "{step}");
+
+    let request = w.request().await;
+    assert_eq!(request.files, ["price-0", "worker-compose.yaml"]);
+    assert!(w.told_of(&request).await.0, "the press already said yes");
+    w.push(request.clone()).await.unwrap();
+    w.the_run_passed().await;
+    let done = w.push(request).await.unwrap();
+    assert_eq!(done.pull_request.as_ref().unwrap().number, 7);
+    let says = "What goes live are the person's own commits: name them, and speak of changes of yours only if";
+    assert!(done.next.contains(says), "{}", done.next);
+    // Their commit, as they made it (M14).
+    assert_eq!((done.commit, w.commit()), (mine.clone(), mine));
+}
+
+/// The one of iii cloud asks, and the OK said "the agent's changes", in its words, of what the person did (D-236).
+#[tokio::test]
+async fn the_ok_to_publish_names_the_persons_commits() {
+    let w = world(&[]).await;
+    w.made(&["Set the default lead time"]);
+    w.publishes(AskedFrom::Cloud).await;
+    let mut request = w.request().await;
+    request.changes = vec![said(
+        "Sends the pending price file, as it is",
+        &["price-0", "worker-compose.yaml"],
+        "no",
+    )];
+    let (goes, sends) = w.told_of(&request).await;
+    assert!(!goes);
+    assert_eq!(
+        (&*sends.title, sends.message.as_deref()),
+        (
+            "Send your commit “Set the default lead time” to GitHub and open its pull request",
+            None
+        )
+    );
+    let mine = |files: &str| ("Set the default lead time", files.to_owned(), "yours");
+    assert_eq!(lines_of(&sends), [mine("price-0 worker-compose.yaml")]);
+
+    // Their commits broke, and the agent changed something too: only that is told in its words.
+    w.write("price-0", "Set the default lead time, in days");
+    w.write("quiet", "x");
+    let mut request = w.request().await;
+    request.changes = vec![
+        said("Says it in days", &["price-0"], "no"),
+        said("Describes the app", &["worker-compose.yaml"], "no"),
+    ];
+    let (_, sends) = w.told_of(&request).await;
+    assert_eq!(
+        sends.title,
+        "Send your commit “Set the default lead time” and the agent's changes to GitHub and open their pull request"
+    );
+    assert!(sends.message.unwrap().starts_with("Point the release"));
+    let sends = w.told_of(&request).await.1;
+    let its = |what, files: &str| (what, files.to_owned(), "its");
+    assert_eq!(
+        lines_of(&sends),
+        [
+            its("Says it in days", "price-0"),
+            its("", "quiet"),
+            mine("price-0 worker-compose.yaml"),
+        ]
+    );
+
+    // Once it is there, another sending adds what the agent changed since, and nothing of theirs.
+    w.push(request).await.unwrap();
+    w.write("quiet", "y");
+    let sends = w.told_of(&w.request().await).await.1;
+    assert_eq!(
+        sends.title,
+        "Send your commit “Set the default lead time” and the agent's changes to GitHub again, with 1 file changed since, and open their pull request"
+    );
+    let first = "Point the release at the new script";
+    assert_eq!(lines_of(&sends), [its(first, "quiet")]);
+}
+
+#[tokio::test]
+async fn the_ok_to_publish_many_commits_counts_them_and_names_the_last() {
+    let w = world(&[]).await;
+    let names: Vec<String> = (1..=12).map(|n| format!("Price {n}")).collect();
+    w.made(&names.iter().map(|n| &**n).collect::<Vec<_>>());
+    w.publishes(AskedFrom::Cloud).await;
+    let step = w.brief().await.brief.next_step;
+    let begins =
+        "Take the person's 12 commits in `takes` (the last one is “Price 12”) to production";
+    assert!(step.starts_with(begins), "{step}");
+    let sends = w.told_of(&w.request().await).await.1;
+    assert_eq!(
+        sends.title,
+        "Send your 12 commits (the last one is “Price 12”) to GitHub and open their pull request"
+    );
+    let lines = lines_of(&sends);
+    assert_eq!(lines.len(), 11);
+    assert_eq!(lines[0], ("Price 12", "price-11".into(), "yours"));
+    let rest = "price-0 price-1 worker-compose.yaml".to_owned();
+    assert_eq!(lines[10], ("And 2 more commits of yours", rest, "yours"));
+}
+
+/// It ended its turn with the commits checked and unsent: what it is told to go on with is no fix (D-236).
+#[tokio::test]
+async fn publishing_that_stopped_before_its_pull_request_is_told_to_go_on_with_the_work() {
+    let w = world(&[]).await;
+    w.made(&["Set the default lead time"]);
+    w.publishes(AskedFrom::Machine).await;
+    git(&w.worktree(), &["push", "origin", "HEAD"]);
+    w.stops();
+    let told = w.sends(2).await;
+    let says = told["message"].as_str().unwrap();
+    let missing = "NO_PULL_REQUEST: This work has no pull request yet.";
+    assert!(says.contains(missing) && says.contains(THE_CALL), "{says}");
+}
+
 /// What the person reads before they say yes to a sending: which fix it is, what changes, where it goes and
 /// what can be taken back. No name of a field, no address of a co-author, no secret.
 #[tokio::test]
@@ -7998,8 +8209,10 @@ async fn a_sending_says_to_the_person_what_it_does() {
         "a file the agent said nothing of is said too"
     );
     assert_eq!(
-        sends.message,
-        "Point the release at the new script\n\nSame cause, key [redacted].\n\nCo-authored-by: Ana"
+        sends.message.as_deref(),
+        Some(
+            "Point the release at the new script\n\nSame cause, key [redacted].\n\nCo-authored-by: Ana"
+        )
     );
     assert_eq!(
         (sends.repository, sends.branch),

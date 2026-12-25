@@ -3108,7 +3108,7 @@ async fn a_channel_reads_what_a_fix_sends_and_who_approved_it() {
         seen.push((worker, got));
     }
     let slack = &seen[0];
-    let asks = async |call: &str| {
+    let asks_in = async |call: &str, title: &str| {
         let before = slack.1.lock().unwrap().0.len();
         let id = format!("default:{PROVIDER}:attention:needs-you:ny_a_2_s1.{call}@1700");
         let mut held = attention(&id, "s1", "approval", &["approve", "deny"]);
@@ -3125,6 +3125,7 @@ async fn a_channel_reads_what_a_fix_sends_and_who_approved_it() {
         .await
         .expect("the card")
     };
+    let asks = async |call: &str| asks_in(call, title).await;
     let says = |changes: &[String]| {
         Some(ChannelAsks {
             title: title.into(),
@@ -3143,6 +3144,15 @@ async fn a_channel_reads_what_a_fix_sends_and_who_approved_it() {
     );
     w.share(grants(true, false)).await;
     assert_eq!(asks("c3").await.asks, says(&[]));
+    // The name of a commit of the person's is of their work too (D-236).
+    let commit = "Send your commit “Set the default lead time” to GitHub and open its pull request";
+    let title_of = |card: iii_activity::channel::ChannelItem| card.asks.unwrap().title;
+    assert_eq!(
+        title_of(asks_in("c4", commit).await),
+        "Send your commits to GitHub"
+    );
+    w.share(grants(true, true)).await;
+    assert_eq!(title_of(asks_in("c5", commit).await), commit);
 
     let bob = ChannelReply {
         channel: "slack".into(),

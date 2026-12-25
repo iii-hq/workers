@@ -151,7 +151,9 @@ async fn send_it(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPush
             "The branch is on GitHub. While this went, the fix before this one went live in {}, so this one is checked again on that: call this again with `push` of a new `iii-cloud::handoff::brief`. It brings that in by itself, with nothing for you to merge.",
             env.name
         ),
-        false => nothing.unwrap_or_else(|| next(&done, is_ready, &h.branch, &env)),
+        false => {
+            nothing.unwrap_or_else(|| told_of_theirs(&h, next(&done, is_ready, &h.branch, &env)))
+        }
     };
     Ok(done)
 }
@@ -183,7 +185,7 @@ pub(crate) async fn changed_since(
 }
 
 /// How long the gate waits for what a call would be refused for: past it, the person is asked.
-const LOOKS: Duration = Duration::from_secs(2);
+pub(crate) const LOOKS: Duration = Duration::from_secs(2);
 
 /// Why the call would be refused with nothing sent, looked at before the person is asked about it: their OK is
 /// not spent on that. The call looks again when it runs. None: nothing is in its way, or git, GitHub or iii
@@ -270,6 +272,10 @@ pub(crate) async fn nothing_new(
         return None;
     }
     Some(match fix.over.is_some() {
+        _ if h.kind == HandoffKind::Ready => format!(
+            "There is nothing new to send: {}, or the work before this one, has all that this worktree has. End your turn and tell the person so in one line.",
+            copy.sel.env.branch
+        ),
         true => "This worktree has nothing that the ready fix before it does not have, and that one goes live by itself. If it fixes this failure too, end your turn and tell the person so in one line. If it does not, fix the cause here first, then send it.".to_owned(),
         false => format!(
             "This worktree has nothing that {} does not have. If the cause is in the code, fix it here first, then send it. If it is not, end your turn and tell the person in one line what it is.",
@@ -566,12 +572,47 @@ async fn changed(ctx: &Ctx, copy: &Copy, named: &BTreeSet<String>) -> Res<Vec<St
     Ok(changed)
 }
 
+/// What the agent is told next, with whose the commits are when they are the person's own (D-236).
+fn told_of_theirs(h: &Handoff, next: String) -> String {
+    match crate::fix::takes_none(h) {
+        true => next,
+        false => format!(
+            "{next} What goes live are the person's own commits: name them, and speak of changes of yours only if you made any."
+        ),
+    }
+}
+
+/// Of the files a sending names, the ones that the agent changed: what is not committed, and what its own commits
+/// that GitHub does not have changed. `theirs`: the newest commits of the person's here. Whether it makes a commit
+/// goes with them.
+pub(crate) async fn by_the_agent(
+    ctx: &Ctx,
+    ws: &Path,
+    theirs: &[String],
+    named: &BTreeSet<String>,
+) -> Option<(BTreeSet<String>, bool)> {
+    let (changed, left) = crate::run::dirty_split(ctx, ws).await?;
+    let mut its: BTreeSet<String> = changed.into_iter().chain(left).collect();
+    its.retain(|file| named.contains(file));
+    let commits = !its.is_empty();
+    let not = theirs.iter().map(String::as_str);
+    let not: Vec<&str> = not.chain(["--remotes=origin"]).collect();
+    let own = files_of_commits(ws, &[], &not).await.ok()?;
+    its.extend(own.into_iter().filter(|file| named.contains(file)));
+    Some((its, commits))
+}
+
 /// The files of the commits that are here and on no branch of origin.
 async fn unsent(ws: &Path) -> Res<Vec<String>> {
     files_of_the_unsent(ws, &[]).await
 }
 
 async fn files_of_the_unsent(ws: &Path, only: &[&str]) -> Res<Vec<String>> {
+    files_of_commits(ws, only, &["--remotes=origin"]).await
+}
+
+/// The files of the commits that are here and not in `not`.
+async fn files_of_commits(ws: &Path, only: &[&str], not: &[&str]) -> Res<Vec<String>> {
     // `-c`: of a merge, only what is in neither side.
     let mut args = vec![
         "log",
@@ -582,7 +623,8 @@ async fn files_of_the_unsent(ws: &Path, only: &[&str]) -> Res<Vec<String>> {
         "--format=",
     ];
     args.extend(only);
-    args.extend(["HEAD", "--not", "--remotes=origin"]);
+    args.extend(["HEAD", "--not"]);
+    args.extend(not);
     let out = git(ws, &args).await?;
     let files: BTreeSet<String> = out
         .split('\0')

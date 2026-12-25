@@ -1061,6 +1061,10 @@ export const pressAllows = (s: Status, kind: HandoffKind, envId = s.project?.env
   return `Your agent edits a copy of your code, runs it on this machine${sends}, without asking. Your CI runs on that push. Nothing goes live.`
 }
 
+/** The same beside "Publish with your agent", which is only of production. `it`: the commits that go. */
+export const publishAllows = (it: string): string =>
+  `Your agent runs ${it} here in a copy of your code, changes the copy only if something breaks, pushes it to a branch of its own and opens the pull request, without asking. Your CI runs on that push. You deploy it.`
+
 export const sendLabel = (s: Status, kind: HandoffKind, normal: string) => {
   if (draftFirst(s, kind)) return 'Open chat'
   return followUp(s, kind) && !unsent(s.agent) ? 'Send to your agent' : normal

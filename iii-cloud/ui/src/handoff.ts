@@ -227,9 +227,12 @@ const FIX_TIMEOUT_MS = 120_000
 /** The fix is kept, and the agent it waits for has a question open. */
 const AFTER_THE_ANSWER = 'Answer it in the chat first. This fix starts by itself when your agent ends what it is on.'
 
-/** The commits of the person's folder that production doesn't have (`PublishButton`). */
+/**
+ * The commits of the person's folder that production doesn't have (`PublishButton`). A press, as of any other fix, with
+ * `publishAllows` beside it: it goes to its pull request with no question.
+ */
 export const publish = async (host: Host, status: Status): Promise<boolean> =>
-  hasAgentContext(status) && !isLaunching() && startFix(host, status, 'ready')
+  hasAgentContext(status) && !isLaunching() && startFix(host, status, 'ready', undefined, undefined, undefined, true)
 
 /**
  * The fix of a deployment that failed or that its plan blocks, or of what is live, or the person's commits on their

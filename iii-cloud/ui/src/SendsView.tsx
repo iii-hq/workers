@@ -21,8 +21,12 @@ export function SendsView({ sends }: { sends: Sends }) {
           <dd>{sends.repository}</dd>
           <dt>Branch</dt>
           <dd>{sends.branch}</dd>
-          <dt>Commit message</dt>
-          <dd>{sends.message}</dd>
+          {sends.message && (
+            <>
+              <dt>Commit message</dt>
+              <dd>{sends.message}</dd>
+            </>
+          )}
         </dl>
       </details>
     </div>

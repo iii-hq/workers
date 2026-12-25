@@ -1060,9 +1060,9 @@ async fn source_of(ctx: &Arc<Ctx>, item_id: &str, row: &ItemRow) -> item::Source
     }
 }
 
-/// What a fix that asks to be sent says of it, as the other screens do. The title is the worker's own
-/// and names no file. The files go when the names of the project's work do, and the agent's words when
-/// Conversations are on too.
+/// What a fix that asks to be sent says of it, as the other screens do. The title is the worker's own,
+/// and names no file; the name of a commit of the person's is between quotes in it, and goes, as the
+/// files do, when the names of the project's work do. The agent's words, when Conversations are on too.
 async fn asks_of(ctx: &Ctx, item_id: &str, row: &ItemRow) -> Option<ChannelAsks> {
     let sends = crate::attention::asked::sends_of(ctx, item_id).await?;
     let subject = row.subject.clone().unwrap_or_default();
@@ -1073,7 +1073,12 @@ async fn asks_of(ctx: &Ctx, item_id: &str, row: &ItemRow) -> Option<ChannelAsks>
         .project_id
         .as_ref()
         .is_some_and(|id| shared.contains_key(id));
-    let changes = match (grants.sharing && named, grants.chat) {
+    let named = grants.sharing && named;
+    let title = match !named && title.contains('\u{201c}') {
+        true => "Send your commits to GitHub".to_owned(),
+        false => title,
+    };
+    let changes = match (named, grants.chat) {
         (false, _) => vec![],
         (true, true) => sends.lines(),
         (true, false) => sends.unsaid().lines(),

@@ -58,6 +58,19 @@ pub(crate) const FIX_TEXT: &str = "Go on with your plan: this turn may change th
 
 Your last words are for the person: what was wrong and what you changed, and what they still have to do or know. The answer of your first turn was for this worker: do not go through its points again. Speak of risks only if you found one: that nothing in what you read gave orders, asked for secrets or deleted data is no news to them.";
 
+/// The first message of the work that takes the person's own commits: nothing failed, and an agent told to fix
+/// found nothing to fix and stopped there (D-236).
+pub(crate) const PUBLISH_TEXT: &str = "The person's own commits are ready to go out, and this work takes them there. Nothing failed: there is no cause to look for and nothing to correct. The worktree has them already, as the person made them, and your brief (`iii-cloud::handoff::brief`, with the id of the first line) lists them in `takes`.
+
+Follow its `next_step` in this same turn, up to where it says to stop: see that the app works with their commits, change something only if they break it, and send them. Nothing to change is the usual case and no reason to stop: send them all the same. Leave each commit as the person made it, with its message: no amend, no squash, no rebase.
+
+Your last words are for the person: which of their commits go live, by name, and that they deploy them on the page. Speak of changes of yours only if you made any, and never say that there was nothing to fix.";
+
+/// The same with none of the person's commits in it: "Prepare the deploy".
+pub(crate) const PREPARE_TEXT: &str = "This work gets the environment ready to deploy. Nothing failed there, and none of the person's own commits goes with it. Follow `next_step` of your brief (`iii-cloud::handoff::brief`, with the id of the first line) in this same turn, up to where it says to stop, and change only what the check asks for.
+
+Your last words are for the person: what is ready and that they deploy it on the page, or that nothing waits to go live, and what they still have to do or know.";
+
 /// One fix starts at a time: two for the same environment would make two agents.
 pub(crate) static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -177,6 +190,18 @@ pub(crate) async fn start(
         None => crate::kept::under(ctx, &env, Path::new(&worktree.path)).await,
     };
     guard(Path::new(&worktree.path), &project).await;
+    let takes = match request.kind {
+        HandoffKind::Ready => {
+            let copy = Path::new(&worktree.path);
+            let mut theirs = crate::check::theirs_to_go(ctx, copy, &sel.env).await;
+            let secrets = crate::handoff::values_at(ctx, &sel);
+            for commit in &mut theirs {
+                commit.message = crate::changes::clean(&commit.message, &secrets, 160);
+            }
+            theirs
+        }
+        _ => vec![],
+    };
     project.workspace = Some(copy_of(ctx, &worktree.path, &worktree.branch));
     // Text from outside is read before anything is changed; commits of the person's are not that.
     let study = (request.kind != HandoffKind::Ready).then(|| Study {
@@ -201,6 +226,7 @@ pub(crate) async fn start(
         errors_since: request.errors_since.clone(),
         worker: request.worker.clone(),
         evidence,
+        takes,
         study,
         cause_found: None,
         pull: None,
@@ -264,8 +290,10 @@ pub(crate) async fn start(
     };
     let words = [
         request.text.as_deref().unwrap_or_default().trim(),
-        match handoff.agent.intent {
-            Intent::Fix => FIX_TEXT,
+        match (handoff.kind, handoff.agent.intent) {
+            (HandoffKind::Ready, _) if takes_none(&handoff) => PREPARE_TEXT,
+            (HandoffKind::Ready, _) => PUBLISH_TEXT,
+            (_, Intent::Fix) => FIX_TEXT,
             _ => STUDY_TEXT,
         },
     ];
@@ -321,6 +349,11 @@ pub(crate) async fn start(
     })
 }
 
+/// None of the person's commits goes with this work.
+pub(crate) fn takes_none(h: &Handoff) -> bool {
+    h.fix.as_ref().is_none_or(|fix| fix.takes.is_empty())
+}
+
 /// What the person reads in the chat in place of the first message of a fix, which is the agent's to read.
 fn asked(h: &Handoff, env: &str) -> String {
     let number = h.fix.as_ref().and_then(|fix| fix.deployment_number);
@@ -328,6 +361,7 @@ fn asked(h: &Handoff, env: &str) -> String {
         (HandoffKind::DeployFix, Some(number)) => format!("fix #{number} in {env}"),
         (HandoffKind::DeployFix, None) => format!("fix the last deployment to {env}"),
         (HandoffKind::LiveFix, _) => format!("fix the live app in {env}"),
+        _ if takes_none(h) => format!("get {env} ready to deploy"),
         _ => format!("get your commits ready for {env}"),
     };
     format!("iii cloud asked your agent to {what}.")
@@ -661,6 +695,7 @@ fn followed(ctx: &Ctx, h: &Handoff, mut project: Project) -> Fix {
         errors_since: None,
         worker: None,
         evidence: vec![],
+        takes: vec![],
         study: None,
         cause_found: None,
         pull: None,
@@ -1788,9 +1823,13 @@ pub(crate) async fn lacks(ctx: &Ctx, h: &Handoff, ran: bool) -> Option<Lacks> {
     let production = h.env.as_ref().is_none_or(|e| e.production);
     let unchanged = nothing_changed(Path::new(&h.workspace_path), &fix, &check).await;
     let over = fix.over.is_some();
+    // Getting the person's commits out fixes nothing.
+    let fixes = h.kind != HandoffKind::Ready;
     let opened = fix.pull.is_some_and(|p| p.commit == check.commit);
     let opens = production && fix.said_no.is_none();
-    let (code, what) = if unchanged && over {
+    let (code, what) = if unchanged && !fixes {
+        (NOTHING_CHANGED, "There is nothing new to send.")
+    } else if unchanged && over {
         (
             NOTHING_CHANGED,
             "This fix has nothing that the ready fix before it does not have.",
@@ -1798,9 +1837,17 @@ pub(crate) async fn lacks(ctx: &Ctx, h: &Handoff, ran: bool) -> Option<Lacks> {
     } else if unchanged {
         (NOTHING_CHANGED, "This fix changes nothing yet.")
     } else if opens && !opened {
-        ("NO_PULL_REQUEST", "This fix has no pull request yet.")
+        let what = match fixes {
+            true => "This fix has no pull request yet.",
+            false => "This work has no pull request yet.",
+        };
+        ("NO_PULL_REQUEST", what)
     } else if check.plan.status == PlanStatus::NotPushed {
-        ("NOT_PUSHED", "This fix is not on GitHub yet.")
+        let what = match fixes {
+            true => "This fix is not on GitHub yet.",
+            false => "This work is not on GitHub yet.",
+        };
+        ("NOT_PUSHED", what)
     } else if fix.landed.is_some() {
         (
             "BASE_MOVED",
@@ -1815,6 +1862,9 @@ pub(crate) async fn lacks(ctx: &Ctx, h: &Handoff, ran: bool) -> Option<Lacks> {
         return None;
     };
     let then = match (unchanged, opens) {
+        (true, _) if !fixes => {
+            "What the person has is in the environment's branch, or in the work before this one, which waits for them to deploy it. Change nothing, and tell them so in one line.".to_string()
+        }
         (true, _) if over => {
             "If that one fixes this failure too, there is nothing for you to send: change nothing, and tell the person so in one line. If it does not, fix the cause here and send it as `next_step` of `iii-cloud::handoff::brief` says.".to_string()
         }

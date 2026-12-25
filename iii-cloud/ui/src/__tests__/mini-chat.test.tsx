@@ -923,6 +923,25 @@ describe("a call that waits for the person's OK (D-88)", () => {
     expect(labels()).toEqual(['Approve', 'Deny'])
   })
 
+  it('the commits of the person go by their names, with no message for a commit that is not made (D-236)', async () => {
+    const commits = {
+      ...sends,
+      title: 'Send your commit “Set the default lead time” to GitHub and open its pull request',
+      changes: [{ what: 'Set the default lead time', yours: true, files: [{ file: 'workers/api/frete.py' }] }],
+      message: undefined,
+    }
+    const said = { ...pending, function_id: PUSH_ID, words: commits.title, words_cut: true, sends: commits }
+    await mount(held({ function_id: PUSH_ID }), place, gate(said as never))
+    await settle()
+    const card = el.querySelector('.iii-cloud-mini-ask')
+    expect(card?.textContent).toContain('wants to send your commit “Set the default lead time” to GitHub')
+    expect([...(card?.querySelectorAll('li') ?? [])].map((li) => li.textContent)).toEqual([
+      'Set the default lead time · workers/api/frete.py',
+    ])
+    expect(card?.querySelector('details')?.textContent).toContain('Branch')
+    expect(card?.textContent).not.toContain('Commit message')
+  })
+
   it('the full chat shows the same in place of the arguments', async () => {
     const message = { id: 'm1', role: 'function-call', functionId: PUSH_ID, pendingApproval: true, createdAt: 0 }
     const input = { repository: 'ada/loja-api', branch: 'b', files: ['a.py'], message: 'Fix', handoff_id: 'h1' }

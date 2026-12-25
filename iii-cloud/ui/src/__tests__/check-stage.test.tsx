@@ -31,6 +31,7 @@ import {
   flush,
   lastCall,
   PRESS,
+  PRESS_PUBLISH,
   root,
   TO_AUTO,
   text,
@@ -3425,6 +3426,7 @@ describe('the check, v7: the check under the agent, one list, a confirmation', (
     expect([...(facts?.querySelectorAll('button') ?? [])].map((b) => b.textContent)).toContain(
       'Publish with your agent',
     )
+    expect(facts?.textContent).toContain(PRESS_PUBLISH('the newer commits'))
     expect(text()).not.toMatch(/Check [0-9a-f]{7}/)
   })
 
@@ -3793,10 +3795,12 @@ describe('the review fixes', () => {
       )
       expect(text()).toContain('Leaves out your commit Prepare the offers, not on GitHub yet')
       expect(btn('Deploy to production') ?? btn('Do it for me')).toBeNull()
+      // The press lets it send with no question (D-236), so the page says it, once.
+      expect(text().split(PRESS_PUBLISH('your commits'))).toHaveLength(2)
       await click(btn('Publish with your agent'))
       const asked = h.calls.filter((c) => c.id === 'iii-cloud::handoff').map((c) => c.payload)
       const target = { path: p.path, cloud_project_id: p.cloud_project!.id, environment_id: env.id }
-      expect(asked).toEqual([{ kind: 'ready', target }])
+      expect(asked).toEqual([{ kind: 'ready', pressed: true, target }])
     }
   })
 

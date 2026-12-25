@@ -608,12 +608,20 @@ export type Sends = {
   title: string
   /** What can be taken back, in one line. */
   undo: string
-  /** In the agent's words, with the files and what was tested. Last, the files it said nothing of. */
-  changes: { what?: string; files: { file: string }[]; tested?: 'seen' | 'said' | 'no'; with?: string }[]
+  /** In the agent's words, with the files and what was tested. Then the files it said nothing of, and the person's
+   * own commits by their names. */
+  changes: {
+    what?: string
+    yours?: boolean
+    files: { file: string }[]
+    tested?: 'seen' | 'said' | 'no'
+    with?: string
+  }[]
   more_files?: number
   repository: string
   branch: string
-  message: string
+  /** Absent: it only sends commits that are made. */
+  message?: string
 }
 
 export type AgentRun = {

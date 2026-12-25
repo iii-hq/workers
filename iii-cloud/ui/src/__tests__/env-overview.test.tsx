@@ -24,6 +24,7 @@ import {
   flush,
   mount,
   PRESS,
+  PRESS_PUBLISH,
   text,
   usePage,
   where,
@@ -569,7 +570,7 @@ describe('the next-action card: when two states apply, the first of the order wi
     const at = (x: Status) => nextAction(x, ENV.id, { live: { id: 'x', sha: 'a'.repeat(40) } })
     for (const one of [at(s('a'.repeat(40))), at(s(null))]) {
       expect(one.title).toContain("isn't on production · 87a7c60 Prepare the offers")
-      expect(one.detail).toBe('Your agent checks it here and opens the pull request. You deploy it.')
+      expect(one.detail).toBe(PRESS_PUBLISH('it'))
       expect(one.action).toEqual({ label: 'Publish with your agent', kind: 'publish' })
     }
     // The branch has it: a check takes it from there, as it does with nothing known.

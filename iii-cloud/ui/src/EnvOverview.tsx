@@ -44,6 +44,7 @@ import {
   plural,
   projectName,
   promotedBy,
+  publishAllows,
   roleOf,
   sendingTo,
   sendLabel,
@@ -531,7 +532,7 @@ export function nextAction(
         wait: true,
         primary: true,
         title,
-        detail: `Your agent checks ${it} here and opens the pull request. You deploy it.${files || secrets ? ` ${cap(rest)}.` : ''}`,
+        detail: `${publishAllows(it)}${files || secrets ? ` ${cap(rest)}.` : ''}`,
         action: { label: PUBLISH, kind: 'publish' },
         ...(files && p ? { ide: { type: 'source-control', cwd: p.path } as const } : {}),
       }
@@ -746,7 +747,10 @@ export function NextCard({
         )}
         <div className="iii-cloud-next-text">
           <h3 className="iii-cloud-next-title">{monoShas(next.title)}</h3>
-          <p className={`iii-cloud-desc${next.promote ? '' : ' iii-cloud-clamp4'}`} title={next.detail}>
+          <p
+            className={`iii-cloud-desc${next.promote || act?.kind === 'publish' ? '' : ' iii-cloud-clamp4'}`}
+            title={next.detail}
+          >
             {monoShas(next.detail)}
           </p>
           {fixes && !buttons ? <PressNote host={host} status={status} kind="ready" envId={envId} /> : null}

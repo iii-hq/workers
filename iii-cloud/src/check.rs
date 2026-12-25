@@ -1145,6 +1145,37 @@ pub(crate) async fn of_the_person(ctx: &Ctx, copy: &Path, commit: &str) -> Vec<S
     theirs
 }
 
+/// The person's commits that a copy takes to `env`, newest first: what the branch it deploys from does not
+/// have, nor the same change in another commit.
+pub(crate) async fn theirs_to_go(ctx: &Ctx, copy: &Path, env: &EnvironmentInfo) -> Vec<CommitLine> {
+    let theirs = of_the_person(ctx, copy, "HEAD").await;
+    if theirs.is_empty() {
+        return vec![];
+    }
+    let mut branch = format!("origin/{}", env.branch);
+    if git(copy, &["rev-parse", "--verify", "-q", &branch])
+        .await
+        .is_err()
+    {
+        // Nothing was deployed there yet: what the copy began from.
+        let of = copy.to_string_lossy().into_owned();
+        let base = ctx.store.read(|s| s.worktree_base.get(&of).cloned());
+        let Some((_, sha)) = base else { return vec![] };
+        branch = sha;
+    }
+    let mut args = vec!["log", "--no-merges", "--format=%H%x1f%s", "-n", "50"];
+    args.extend(theirs.iter().map(String::as_str));
+    args.extend(["--not", &branch]);
+    let mut lines = commit_lines(&git(copy, &args).await.unwrap_or_default());
+    if !lines.is_empty() {
+        // `- <sha>`: the branch has the same change, as after a squash or a rebase on GitHub.
+        let same = git(copy, &["cherry", &branch, "HEAD"]).await;
+        let same = same.unwrap_or_default();
+        lines.retain(|c| !same.lines().any(|l| l.strip_prefix("- ") == Some(&c.sha)));
+    }
+    lines
+}
+
 /// Of `commits`, the person's that GitHub does not have: this worker's own branches there say nothing of them.
 async fn unsent(ctx: &Ctx, sel: &Selected, commits: &[CommitLine]) -> Vec<CommitLine> {
     let Some(newest) = commits.first() else {

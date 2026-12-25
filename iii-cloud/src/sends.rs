@@ -4,6 +4,7 @@
 //! push that does anything else is refused.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::Arc;
 
 use crate::changes::{clean, hide, named, said};
@@ -15,11 +16,14 @@ use crate::types::*;
 const FILES_MAX: usize = 60;
 const WHAT_MAX: usize = 160;
 const MESSAGE_MAX: usize = 3_000;
+/// The person's commits told one by one, and how much of a name is in the title.
+const COMMITS_MAX: usize = 10;
+const NAME_MAX: usize = 80;
 
 /// `None`: the arguments can't be read, which is another answer.
 pub(crate) async fn of(ctx: &Arc<Ctx>, call: &HandoffAllowsRequest) -> Option<Sends> {
     let request = parse_request::<HandoffPushRequest>(call.arguments.clone()).ok()?;
-    let (what, its, pull, sent) = ctx.store.read(|s| {
+    let (what, its, pull, sent, h) = ctx.store.read(|s| {
         let its = |h: &&Handoff| {
             h.is(&request.handoff_id) && h.agent.session_id.as_ref() == Some(&call.session_id)
         };
@@ -30,10 +34,28 @@ pub(crate) async fn of(ctx: &Arc<Ctx>, call: &HandoffAllowsRequest) -> Option<Se
         let (what, its) = match h.map(|h| (h.kind, crate::fix::number_of(s, h))) {
             Some((_, Some(number))) => (format!("Fix #{number}"), "its"),
             Some((HandoffKind::LiveFix, _)) => ("the fix for the live app".into(), "its"),
+            // As it began: git, asked below, says it as it is now.
+            _ if fix.is_some_and(|fix| !fix.takes.is_empty()) => {
+                let takes = fix.map_or(&[][..], |fix| &fix.takes);
+                made(takes.len(), &takes[0].message)
+            }
             _ => ("the agent's changes".into(), "their"),
         };
-        (what, its, pull, sent)
+        (what, its, pull, sent, h.cloned())
     });
+    let secrets = env_values(ctx);
+    let theirs = match &h {
+        Some(h) => {
+            let read = Theirs::read(ctx, h, &request, &secrets);
+            tokio::time::timeout(crate::push::LOOKS, read).await
+        }
+        None => Ok(None),
+    };
+    let theirs = theirs.ok().flatten();
+    let (what, its) = match &theirs {
+        Some(theirs) => theirs.title(),
+        None => (what, its),
+    };
     // Another sending adds only what changed since: with nothing, or when git does not say, it is what it names.
     let since = match sent {
         true => crate::push::changed_since(ctx, &request).await,
@@ -67,12 +89,16 @@ pub(crate) async fn of(ctx: &Arc<Ctx>, call: &HandoffAllowsRequest) -> Option<Se
             "It adds to a branch and a pull request, which can be closed. Nothing goes live."
         }
     };
-    let secrets = env_values(ctx);
     let message = hide(&request.message, &secrets);
     let message: Vec<&str> = message.trim().lines().map(str::trim_end).collect();
     let message = message.iter().map(|line| without_address(line));
     let message: String = message.collect::<Vec<_>>().join("\n");
-    let (changes, more_files) = changes_of(&request, since, &secrets);
+    let message = match message.char_indices().nth(MESSAGE_MAX) {
+        Some((at, _)) => format!("{}…", &message[..at]),
+        None => message,
+    };
+    let commits = theirs.as_ref().is_none_or(|theirs| theirs.commits);
+    let (changes, more_files) = changes_of(&request, since, theirs, &secrets);
     Some(Sends {
         title: format!("Send {what} to GitHub{again}{and}"),
         undo: undo.into(),
@@ -80,23 +106,111 @@ pub(crate) async fn of(ctx: &Arc<Ctx>, call: &HandoffAllowsRequest) -> Option<Se
         more_files,
         repository: clean(&request.repository, &secrets, WHAT_MAX),
         branch: clean(&request.branch, &secrets, WHAT_MAX),
-        message: match message.char_indices().nth(MESSAGE_MAX) {
-            Some((at, _)) => format!("{}…", &message[..at]),
-            None => message,
-        },
+        message: commits.then_some(message),
     })
+}
+
+/// The person's own commits that a sending takes, told apart from what the agent changed: they made them, and the
+/// agent's words for them were read as its own work (D-236).
+struct Theirs {
+    /// By its name, with its files; the newest first.
+    made: Vec<(String, BTreeSet<String>)>,
+    /// How many there are.
+    count: usize,
+    /// The files the agent changed.
+    its: BTreeSet<String>,
+    /// The call commits something of the agent's.
+    commits: bool,
+}
+
+impl Theirs {
+    /// `None`: none goes, or git did not say. What fixes a failure begins from what is deployed.
+    async fn read(
+        ctx: &Arc<Ctx>,
+        h: &Handoff,
+        request: &HandoffPushRequest,
+        secrets: &[String],
+    ) -> Option<Self> {
+        if matches!(h.kind, HandoffKind::DeployFix | HandoffKind::LiveFix) {
+            return None;
+        }
+        let copy = crate::push::its_copy(ctx, h).await.ok()?;
+        let ws = copy.sel.workspace.as_path();
+        let all = crate::check::theirs_to_go(ctx, ws, &copy.sel.env).await;
+        if all.is_empty() {
+            return None;
+        }
+        let named = request.files.iter().map(|file| named(file)).collect();
+        let tips = crate::check::of_the_person(ctx, ws, "HEAD").await;
+        let (its, commits) = crate::push::by_the_agent(ctx, ws, &tips, &named).await?;
+        let mut made = vec![];
+        for commit in all.iter().take(COMMITS_MAX) {
+            let files = files_of(ws, &commit.sha).await;
+            let files = files.into_iter().filter(|file| named.contains(file));
+            made.push((clean(&commit.message, secrets, WHAT_MAX), files.collect()));
+        }
+        Some(Self {
+            made,
+            count: all.len(),
+            its,
+            commits,
+        })
+    }
+
+    /// What goes, for the line of the request, and "its" or "their" of it.
+    fn title(&self) -> (String, &'static str) {
+        let (what, its) = made(self.count, &self.made[0].0);
+        match self.its.is_empty() {
+            true => (what, its),
+            false => (format!("{what} and the agent's changes"), "their"),
+        }
+    }
+}
+
+/// The person's commits in a few words: how many, and the name of the last one.
+fn made(count: usize, last: &str) -> (String, &'static str) {
+    let last = clean(last, &[], NAME_MAX);
+    match count {
+        1 => (format!("your commit \u{201c}{last}\u{201d}"), "its"),
+        n => (
+            format!("your {n} commits (the last one is \u{201c}{last}\u{201d})"),
+            "their",
+        ),
+    }
+}
+
+/// The files a commit changed.
+async fn files_of(ws: &Path, sha: &str) -> Vec<String> {
+    let args = [
+        "show",
+        "-z",
+        "--name-only",
+        "--no-renames",
+        "--format=",
+        sha,
+    ];
+    let out = crate::tool::git(ws, &args).await.unwrap_or_default();
+    let files = out.split('\0').map(|f| f.trim_start_matches('\n'));
+    files.filter(|f| !f.is_empty()).map(str::to_owned).collect()
 }
 
 /// One for each change the agent told of, then the files it said nothing of. With none told, the
 /// commit's first line says what they all are. `since`: the only files that another sending adds, and what was
-/// told of the others was told with the one before.
+/// told of the others was told with the one before. `theirs`: the agent's words are of its own changes, and each
+/// commit of the person's comes after them.
 fn changes_of(
     request: &HandoffPushRequest,
     since: Option<BTreeSet<String>>,
+    theirs: Option<Theirs>,
     secrets: &[String],
 ) -> (Vec<FixChange>, u32) {
-    let more = since.is_some();
-    let going = since.unwrap_or_else(|| request.files.iter().map(|file| named(file)).collect());
+    let again = since.is_some();
+    let more = again || theirs.is_some();
+    let mut going = since.unwrap_or_else(|| request.files.iter().map(|file| named(file)).collect());
+    let sent = going.clone();
+    if let Some(theirs) = &theirs {
+        going.retain(|file| theirs.its.contains(file));
+    }
     let mut left = going.clone();
     let file = |name: String| FixFile {
         file: clean(&name, secrets, WHAT_MAX),
@@ -105,7 +219,9 @@ fn changes_of(
         is: None,
     };
     let mut all = vec![];
-    for change in &request.changes {
+    // With nothing of the agent's in it, its words are of what the person did.
+    let own = theirs.is_none() || !going.is_empty();
+    for change in request.changes.iter().filter(|_| own) {
         let files: BTreeSet<String> = change.files.iter().map(|file| named(file)).collect();
         let what = change
             .what
@@ -127,13 +243,44 @@ fn changes_of(
         });
     }
     let first = request.message.lines().find(|line| !line.trim().is_empty());
-    let first = first.filter(|_| all.is_empty());
+    let first = first.filter(|_| own && all.is_empty());
     if first.is_some() || !left.is_empty() {
         all.push(FixChange {
             what: first.map(|line| clean(line, secrets, WHAT_MAX)),
             files: left.into_iter().map(file).collect(),
             ..FixChange::default()
         });
+    }
+    if let Some(theirs) = theirs {
+        let others = theirs.count - theirs.made.len();
+        let mut rest = sent.clone();
+        rest.retain(|file| !going.contains(file));
+        for (name, files) in theirs.made {
+            rest.retain(|file| !files.contains(file));
+            let files: BTreeSet<String> = files.intersection(&sent).cloned().collect();
+            // It went with the sending before this one.
+            if again && files.is_subset(&going) {
+                continue;
+            }
+            all.push(FixChange {
+                what: Some(name),
+                yours: true,
+                files: files.into_iter().map(file).collect(),
+                ..FixChange::default()
+            });
+        }
+        if !rest.is_empty() || others > 0 && !again {
+            all.push(FixChange {
+                what: Some(match others {
+                    0 => "Other files".to_owned(),
+                    1 => "And 1 more commit of yours".to_owned(),
+                    n => format!("And {n} more commits of yours"),
+                }),
+                yours: true,
+                files: rest.into_iter().map(file).collect(),
+                ..FixChange::default()
+            });
+        }
     }
     let (mut room, mut more) = (FILES_MAX, 0);
     for change in &mut all {
