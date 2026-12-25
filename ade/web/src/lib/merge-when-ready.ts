@@ -40,11 +40,14 @@ export function mergeQuestion(pr: PullRequestRef, facts: MergeFacts) {
   const what = `${how}: ${pr.repo}#${pr.number}, commit ${commit} into ${base}.`
   return {
     /** What the second click does. */
-    question: sureLabel(does, head, base, 'github'),
+    question: sureLabel(does, {
+      commit: head,
+      base,
+      method: 'squash',
+      provider: 'github',
+    }),
     /** What the question leaves out. */
-    note: now
-      ? 'It is squashed and merged now.'
-      : `Now at ${commit}, squashed.`,
+    note: now ? 'It is merged now.' : `Now at ${commit}.`,
     /** All of it, before the first click too. */
     what: now ? what : `${what} ${autoMergeWaits('github')}`,
   }

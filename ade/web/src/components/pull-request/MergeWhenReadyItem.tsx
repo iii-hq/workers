@@ -64,9 +64,7 @@ export function MergeWhenReadyItem({
         aria-label={armed?.question ?? 'Merge when ready'}
         aria-describedby={reason ? reasonId : undefined}
         aria-description={asks?.what}
-        // The second click closes the menu. A double click must not: it counts
-        // as the first one, and would hide the question.
-        closeOnClick={false}
+        closeOnClick={armed !== null}
         {...toggle}
         onClick={(event) => {
           toggle.onClick(event)

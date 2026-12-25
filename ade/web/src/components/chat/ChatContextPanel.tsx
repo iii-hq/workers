@@ -2330,14 +2330,10 @@ function PullRequestMenu({
       </span>
     ) : null
   const autoFixReason = autoFixAvailable ? null : 'needs gh'
-  // The second click on "Merge when ready" closes it, not every click there.
-  const [open, setOpen] = useState(false)
   return (
     <DropdownMenu
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next)
-        if (next) onOpen()
+      onOpenChange={(open) => {
+        if (open) onOpen()
       }}
     >
       <Tooltip>
@@ -2396,10 +2392,7 @@ function PullRequestMenu({
               canWrite={canWrite}
               busy={busy}
               problem={problem}
-              onTurnOn={() => {
-                setOpen(false)
-                onAction('merge-when-ready')
-              }}
+              onTurnOn={() => onAction('merge-when-ready')}
               onTurnOff={() => onAction('cancel-merge-when-ready')}
             />
             <DropdownMenuItem

@@ -18,6 +18,12 @@ const asked = {
   head: open.headRefOid,
   base: open.baseRefName,
 }
+const merging = {
+  commit: asked.head,
+  base: 'main',
+  method: 'squash',
+  provider: 'github',
+}
 /** GitHub, with the pull request as it is now and its answer to a merge. */
 const github = (now: object | null, stderr = '') =>
   vi.fn(async (args: string[]) =>
@@ -31,10 +37,8 @@ const merges = (gh: ReturnType<typeof github>) =>
 describe('mergeQuestion', () => {
   it('names the commit, the branch, the way and what a push does', () => {
     const { question, note, what } = mergeQuestion(pr, asked)
-    expect(question).toBe(
-      sureLabel('turn-on-auto-merge', asked.head, 'main', 'github'),
-    )
-    expect(note).toBe('Now at abcdef0, squashed.')
+    expect(question).toBe(sureLabel('turn-on-auto-merge', merging))
+    expect(note).toBe('Now at abcdef0.')
     expect(what).toBe(
       `${autoMergeLabel('squash')}: o/r#7, commit abcdef0 into main. ${autoMergeWaits('github')}`,
     )
@@ -44,8 +48,8 @@ describe('mergeQuestion', () => {
     'is about a merge now when it is %s',
     (status) => {
       const { question, note, what } = mergeQuestion(pr, { ...asked, status })
-      expect(question).toBe(sureLabel('merge', asked.head, 'main', 'github'))
-      expect(note).toContain('merged now')
+      expect(question).toBe(sureLabel('merge', merging))
+      expect(note).toBe('It is merged now.')
       expect(what).toBe('Squash and merge: o/r#7, commit abcdef0 into main.')
     },
   )
