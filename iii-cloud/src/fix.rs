@@ -64,12 +64,12 @@ pub(crate) const PUBLISH_TEXT: &str = "The person's own commits are ready to go 
 
 Follow its `next_step` in this same turn, up to where it says to stop: see that the app works with their commits, change something only if they break it, and send them. Nothing to change is the usual case and no reason to stop: send them all the same. Leave each commit as the person made it, with its message: no amend, no squash, no rebase.
 
-Your last words are for the person: which of their commits go live, by name, and that they deploy them on the page. Speak of changes of yours only if you made any, and never say that there was nothing to fix.";
+Your last words are for the person: which of their commits go live, by name, and that one press is left to them, “Deploy”, which merges the pull request too. Never leave a merge to them. Speak of changes of yours only if you made any, and never say that there was nothing to fix.";
 
 /// The same with none of the person's commits in it: "Prepare the deploy".
 pub(crate) const PREPARE_TEXT: &str = "This work gets the environment ready to deploy. Nothing failed there, and none of the person's own commits goes with it. Follow `next_step` of your brief (`iii-cloud::handoff::brief`, with the id of the first line) in this same turn, up to where it says to stop, and change only what the check asks for.
 
-Your last words are for the person: what is ready and that they deploy it on the page, or that nothing waits to go live, and what they still have to do or know.";
+Your last words are for the person: what is ready and that one press is left to them, “Deploy”, which merges the pull request too when there is one, or that nothing waits to go live, and what they still have to do or know.";
 
 /// One fix starts at a time: two for the same environment would make two agents.
 pub(crate) static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -493,15 +493,17 @@ async fn default_model(ctx: &Ctx) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The machine's projects, as the harness has them.
+pub(crate) async fn projects(ctx: &Ctx) -> Option<Vec<Value>> {
+    let asked = json!({ "version": 2 });
+    let list = ctx.plat.call("harness::projects::list", asked).await.ok()?;
+    list["projects"].as_array().cloned()
+}
+
 /// The machine's project a folder is of: the one with the folder nearest to it. A copy of the
 /// repository that is in none is of the one its main folder is in.
 async fn project_of(ctx: &Ctx, path: &str, main: &Path) -> Option<String> {
-    let list = ctx
-        .plat
-        .call("harness::projects::list", json!({ "version": 2 }))
-        .await
-        .ok()?;
-    let projects = list["projects"].as_array()?;
+    let projects = projects(ctx).await?;
     let of = |path: &Path| {
         projects
             .iter()

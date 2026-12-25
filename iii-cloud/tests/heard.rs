@@ -1,5 +1,6 @@
-//! What the agent of any conversation is told of the person's words that ask to put a fix live (`src/heard.rs`),
-//! before the first step of its turn: a machine with two linked projects, and what waits for the person in it.
+//! What the agent of any conversation is told of the person's words that ask to put a fix live (`src/heard.rs`), or to
+//! publish their commits (`src/publish.rs`), before the first step of its turn: a machine with two linked projects, and
+//! what waits for the person in it.
 
 mod support;
 
@@ -7,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use iii_cloud::types::*;
 use serde_json::{Value, json};
-use support::repo::{Repo, repo};
+use support::repo::{Repo, git, repo};
 use support::{Fake, Harness, harness};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -43,13 +44,17 @@ async fn get(server: &MockServer, route: &str, body: Value) {
         .await;
 }
 
+async fn serve(server: &MockServer, projects: Vec<Value>) {
+    let teams = json!([{ "id": ACME, "name": "Acme", "slug": "acme" }]);
+    get(server, "/me", json!({ "id": "u1", "teams": teams })).await;
+    let board = format!("/teams/{ACME}/projects/summary");
+    get(server, &board, json!({ "projects": projects })).await;
+}
+
 /// `from`: where the person opened the conversation.
 async fn talk(from: &str, projects: Vec<Value>) -> Talk {
     let (server, repo) = (MockServer::start().await, repo());
-    let teams = json!([{ "id": ACME, "name": "Acme", "slug": "acme" }]);
-    get(&server, "/me", json!({ "id": "u1", "teams": teams })).await;
-    let board = format!("/teams/{ACME}/projects/summary");
-    get(&server, &board, json!({ "projects": projects })).await;
+    serve(&server, projects).await;
     let fake = Arc::new(Fake::default()).with_secret("IIICLOUD_SESSION", "iiia_test");
     let h = harness(&server.uri(), fake);
     h.ctx.store.update(|s| {
@@ -431,4 +436,356 @@ async fn a_failure_whose_fix_is_on_its_way_is_not_said_to_have_none() {
         assert!(told.contains("#2 of docs"), "{agent}: {told}");
         assert!(!told.contains("#6 of site-loja"), "{agent}: {told}");
     }
+}
+
+// --- "Publish my commits", of which project (D-243) ---------------------------------------------------------------
+
+impl Talk {
+    /// The person's folder has this commit, and GitHub does not.
+    fn commits(&self, message: &str) -> String {
+        let dir = &self._repo.checkout;
+        std::fs::write(dir.join("more"), message).unwrap();
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-qm", message]);
+        git(dir, &["rev-parse", "HEAD"])
+    }
+
+    /// The projects of their iii cloud, as it says them now.
+    async fn shows(&self, projects: Vec<Value>) {
+        self.server.reset().await;
+        serve(&self.server, projects).await;
+        self.h.ctx.linked.forget();
+        let folders = json!({ "folders": [self._repo.checkout.to_string_lossy()] });
+        let folders = serde_json::from_value(folders).unwrap();
+        iii_cloud::linked::status(&self.h.ctx, folders)
+            .await
+            .unwrap();
+    }
+
+    /// The control plane says what of this machine a conversation of iii cloud hears of.
+    fn shares(&self, projects: &'static [&str]) {
+        self.h.fake.on("control-plane::summary::get", move |_| {
+            let by = iii_activity::ExecutionContext::current().session_id;
+            assert_eq!(by.as_deref(), Some("talk"), "asked as that conversation");
+            let linked = projects.iter().map(|name| {
+                json!({ "project_id": name, "cloud": { "projects": [{ "id": format!("p-{name}") }] } })
+            });
+            Ok(json!({ "projects": linked.collect::<Vec<_>>() }))
+        });
+    }
+
+    /// These are the machine's projects, with their folders, and the conversation is about the one of `about`.
+    fn machine_has(&self, projects: Value, about: Option<&str>, from: &str) {
+        let about = json!(about);
+        self.h.fake.on("harness::projects::list", move |_| {
+            Ok(json!({ "projects": projects }))
+        });
+        let from = json!({ "started_from": from, "started_from_ref": null });
+        self.h.fake.on("session::get", move |_| {
+            Ok(json!({ "meta": { "metadata": { "activity_context": from, "project_id": about } } }))
+        });
+    }
+
+    /// The conversation so far, the newest last: what the agent is told of its last words.
+    async fn hears_after(&self, said: &[(&str, &str, &str)]) -> String {
+        let entries = said.iter().map(|(id, role, text)| {
+            json!({ "entry_id": id, "message": {
+                "role": role, "content": [{ "type": "text", "text": text }], "timestamp": 1,
+            } })
+        });
+        let entries: Vec<Value> = entries.collect();
+        self.h.fake.on("session::messages-tail", move |_| {
+            Ok(json!({ "messages": entries }))
+        });
+        let step = json!({ "session_id": "talk", "turn_id": "t1", "step": 0, "depth": 0 });
+        let answer = iii_cloud::heard::before_first_step(&self.h.ctx, &step).await;
+        let told = answer.pointer("/mutations/append_messages/0/content");
+        let told = told.and_then(Value::as_array).into_iter().flatten();
+        let told: Vec<&str> = told.filter_map(|part| part["text"].as_str()).collect();
+        told.join("\n")
+    }
+
+    /// What was asked for in this test, each with its project and the words that go with it.
+    fn asked_for(&self) -> Vec<(String, String)> {
+        let queue = self.h.ctx.store.read(|s| s.fix_queue.clone());
+        let of = |q: QueuedFix| {
+            assert_eq!(q.request.kind, HandoffKind::Ready);
+            let project = q.request.target.unwrap().cloud_project_id;
+            (project, q.request.text.unwrap_or_default())
+        };
+        queue.into_iter().map(of).collect()
+    }
+}
+
+fn has(told: &str, says: &[&str]) {
+    for says in says {
+        assert!(told.contains(says), "no {says:?} in {told}");
+    }
+}
+
+/// A project whose production serves this commit.
+fn live(name: &str, sha: &str) -> Value {
+    let mut project = project(name, Value::Null);
+    project["environments"][0]["current"] = json!({
+        "id": format!("d-{name}"), "number": 4, "status": "ready", "type": "push",
+        "commit": { "sha": sha, "message": "The first" }, "finished_at": "2026-12-22T10:05:00Z",
+    });
+    project
+}
+
+/// Two projects with commits to go, one that has them all, and one that serves what this machine can't have.
+async fn four(from: &str) -> Talk {
+    let t = talk(from, vec![]).await;
+    let first = git(&t._repo.checkout, &["rev-parse", "HEAD"]);
+    let last = t.commits("Explain the swaps");
+    let away = "c".repeat(40);
+    let all = [
+        ("site-loja", &first),
+        ("loja-api", &first),
+        ("docs", &last),
+        ("courier", &away),
+    ];
+    t.shows(all.map(|(name, sha)| live(name, sha)).into()).await;
+    t
+}
+
+/// The agent asked for the folder, the remote and the branch, which this worker knows. What it does not know is which
+/// project they mean.
+#[tokio::test]
+async fn in_doubt_of_which_project_the_person_is_asked_by_name_and_the_name_is_enough() {
+    let t = four("chat").await;
+    let told = t.hears("Publish my commits").await;
+    has(
+        &told,
+        &[
+            "Nothing began: they do not say of which project.",
+            "With commits that are not live: loja-api (“Explain the swaps”); site-loja (“Explain the swaps”).",
+            "Not known now: courier.",
+            "as in “Publish my commits of loja-api”",
+            "ask for no folder, path, remote or branch",
+            "Never push, merge or deploy their commits yourself",
+        ],
+    );
+    assert!(!told.contains("docs"), "{told}");
+    let told = t
+        .hears("Publique os meus commits do site-loja e da loja-api")
+        .await;
+    has(
+        &told,
+        &["Nothing began: they may mean more than one project"],
+    );
+    assert!(t.asked_for().is_empty());
+
+    let asked = ("e_idem_u1", "user", "Publish my commits");
+    let agent = (
+        "a1",
+        "assistant",
+        "Of which project: loja-api or site-loja?",
+    );
+    // The name says of what only when that was asked for, and only in their own words.
+    let other = ("e_idem_u1", "user", "Read the README");
+    let name = ("e_idem_u2", "user", "O site-loja, por favor");
+    let picked = ("e_idem_ask~3Aq1", "user", "site-loja");
+    let more = ("e_idem_u2", "user", "Read the code of site-loja");
+    for said in [
+        [other, agent, name],
+        [asked, agent, picked],
+        [asked, agent, more],
+    ] {
+        assert_eq!(t.hears_after(&said).await, "", "{said:?}");
+    }
+    assert!(t.asked_for().is_empty());
+    let told = t.hears_after(&[asked, agent, name]).await;
+    has(
+        &told,
+        &["“Publish commits \u{b7} production” of site-loja begins now"],
+    );
+    let words = "Publish my commits\n\nO site-loja, por favor";
+    assert_eq!(t.asked_for(), [("p-site-loja".into(), words.into())]);
+}
+
+#[tokio::test]
+async fn a_conversation_of_iii_cloud_hears_only_of_the_projects_that_are_shared_with_it() {
+    let t = four("cloud").await;
+    t.shares(&["loja-api", "docs"]);
+    let told = t.hears("Publish my commits").await;
+    has(
+        &told,
+        &["With commits that are not live: loja-api (“Explain the swaps”)."],
+    );
+    let hidden = |told: &str| !told.contains("site-loja") && !told.contains("courier");
+    assert!(hidden(&told), "{told}");
+    // Nor by its name, nor what it has.
+    let told = t.hears("Publish my commits of site-loja").await;
+    has(
+        &told,
+        &[
+            "Nothing began: no project that is shared with this conversation has that name.",
+            "loja-api",
+        ],
+    );
+    assert!(
+        hidden(told.split("The language they write in is").next().unwrap()),
+        "{told}"
+    );
+
+    // Which ones are shared is not known: none is named, and the name they write is enough.
+    t.h.fake.on("control-plane::summary::get", |_| {
+        Err(iii_cloud::error::CloudError::invalid("not now"))
+    });
+    let told = t.hears("Publish my commits").await;
+    has(&told, &["as in “Publish my commits of <project>”"]);
+    assert!(hidden(&told) && !told.contains("loja-api"), "{told}");
+    assert!(t.asked_for().is_empty());
+    let told = t.hears("Publique os meus commits do site-loja").await;
+    has(&told, &["of site-loja begins now"]);
+    assert_eq!(t.asked_for().len(), 1);
+}
+
+/// "Send work" goes with a project, and a card says one: it is that one, of the many this machine has.
+#[tokio::test]
+async fn the_project_of_the_conversation_says_which_of_many_it_is() {
+    let t = talk("cloud", vec![]).await;
+    let api = repo();
+    let other = "https://github.com/ada/loja-api.git";
+    git(&api.checkout, &["config", "remote.origin.url", other]);
+    let first = |repo: &Repo| git(&repo.checkout, &["rev-parse", "HEAD"]);
+    let site = live("site-loja", &first(&t._repo));
+    let mut loja = live("loja-api", &first(&api));
+    loja["repository"]["full_name"] = json!("ada/loja-api");
+    for (repo, name) in [(&t._repo, "Explain the swaps"), (&api, "Round the total")] {
+        std::fs::write(repo.checkout.join("more"), name).unwrap();
+        git(&repo.checkout, &["add", "."]);
+        git(&repo.checkout, &["commit", "-qm", name]);
+    }
+    t.server.reset().await;
+    serve(&t.server, vec![site, loja]).await;
+    t.h.ctx.linked.forget();
+    let folder = |repo: &Repo| repo.checkout.to_string_lossy().into_owned();
+    let folders = json!({ "folders": [folder(&t._repo), folder(&api)] });
+    let folders = serde_json::from_value(folders).unwrap();
+    iii_cloud::linked::status(&t.h.ctx, folders).await.unwrap();
+    t.shares(&["site-loja", "loja-api"]);
+    let projects = json!([
+        { "id": "prj_site", "name": "site", "folders": [folder(&t._repo)] },
+        { "id": "prj_api", "name": "api", "folders": [folder(&api)] },
+    ]);
+
+    t.machine_has(projects.clone(), None, "cloud");
+    let told = t.hears("Ponha no ar o que eu commitei").await;
+    has(
+        &told,
+        &["loja-api (“Round the total”); site-loja (“Explain the swaps”)"],
+    );
+    assert!(t.asked_for().is_empty());
+    let card = "<iii-context scope=\"project\" project=\"prj_site\">\nx\n</iii-context>\n\nPublish my commits";
+    for (about, text, name, commit) in [
+        (
+            Some("prj_api"),
+            "Ponha no ar o que eu commitei",
+            "loja-api",
+            "Round the total",
+        ),
+        (None, card, "site-loja", "Explain the swaps"),
+    ] {
+        t.machine_has(projects.clone(), about, "cloud");
+        let told = t.hears(text).await;
+        let begins = format!("of {name} begins now");
+        has(&told, &[&begins, &format!("It takes “{commit}”.")]);
+        let of = t.asked_for().pop().unwrap().0;
+        assert_eq!(of, format!("p-{name}"));
+    }
+}
+
+/// In a project that iii cloud does not have, to publish the commits is to push them, and that is its agent's.
+#[tokio::test]
+async fn the_commits_of_a_project_that_iii_cloud_does_not_have_are_not_taken_for_another() {
+    let t = talk("chat", vec![]).await;
+    let first = git(&t._repo.checkout, &["rev-parse", "HEAD"]);
+    t.commits("Explain the swaps");
+    // With no project of iii cloud here, nothing is asked of this worker.
+    assert_eq!(t.hears("Publish my commits").await, "");
+    t.shows(vec![live("site-loja", &first)]).await;
+    let folder = t._repo.checkout.to_string_lossy().into_owned();
+    let projects = json!([
+        { "id": "prj_shop", "name": "The shop", "folders": [folder] },
+        { "id": "prj_notes", "name": "notes", "folders": ["/nowhere/notes"] },
+        { "id": "prj_iii", "name": "iii", "folders": ["/nowhere/iii"] },
+    ]);
+    t.machine_has(projects.clone(), Some("prj_notes"), "chat");
+    assert_eq!(t.hears("Publish my commits").await, "");
+    t.machine_has(projects.clone(), Some("prj_shop"), "chat");
+    assert_eq!(t.hears("Publish my commits of notes").await, "");
+    // Which project the conversation is of can't be told.
+    t.h.fake.on("harness::projects::list", |_| {
+        Err(iii_cloud::error::CloudError::invalid("not now"))
+    });
+    has(
+        &t.hears("Publish my commits").await,
+        &["so nothing began", "ask again in a moment"],
+    );
+    assert!(t.asked_for().is_empty());
+    // The name wins over the conversation, and "iii cloud" is no project of theirs.
+    t.machine_has(projects, Some("prj_notes"), "chat");
+    has(
+        &t.hears("Publish my commits of the shop on iii cloud").await,
+        &["of site-loja begins now"],
+    );
+}
+
+#[tokio::test]
+async fn words_take_commits_to_production_alone() {
+    let t = talk("chat", vec![]).await;
+    let first = git(&t._repo.checkout, &["rev-parse", "HEAD"]);
+    let mut site = live("site-loja", &first);
+    let staging = json!({
+        "id": "e-staging", "name": "staging", "production": false, "branch": "iii-cloud/staging",
+        "status": "active", "url": null, "current": null, "latest": null, "needs": [],
+    });
+    let mut lab = project("lab", Value::Null);
+    lab["environments"] = json!([staging]);
+    let environments = site["environments"].as_array_mut().unwrap();
+    environments.push(staging);
+    t.commits("Explain the swaps");
+    t.shows(vec![site, lab]).await;
+    let told = t.hears("Publish my commits of site-loja to staging").await;
+    has(
+        &told,
+        &["Nothing began: they name staging, and this only takes commits to production."],
+    );
+    let told = t.hears("Publish my commits of lab").await;
+    has(
+        &told,
+        &["Nothing began: lab has no production in iii cloud"],
+    );
+    assert!(t.asked_for().is_empty());
+    let told = t
+        .hears("Publish my commits of site-loja to production, not to staging")
+        .await;
+    has(&told, &["of site-loja begins now"]);
+}
+
+/// Both in one message: each is heard as if it were alone.
+#[tokio::test]
+async fn publishing_and_putting_a_fix_live_are_two_orders() {
+    let t = four("chat").await;
+    t.waits(&[(10, "loja-api", "deploy")]);
+    let told = t
+        .hears("Publish my commits of site-loja. Deploy the fix.")
+        .await;
+    has(
+        &told,
+        &[
+            "of site-loja begins now",
+            "Then go on with what you were doing.",
+            "One fix is ready to go live: “Fix #10",
+        ],
+    );
+    // Alone, the commits put no ready fix live.
+    let told = t.hears("Publish my commits of loja-api").await;
+    has(&told, &["of loja-api begins now"]);
+    assert!(
+        !told.contains("control-plane::attention::respond"),
+        "{told}"
+    );
 }

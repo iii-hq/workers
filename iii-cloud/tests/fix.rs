@@ -6464,26 +6464,47 @@ impl World {
 
     /// The newest fix, as the control plane reads it, with `served` live in production.
     async fn status_with(&self, served: &str) -> FixStatus {
+        self.shown_with(served).await.fixes.remove(0)
+    }
+
+    /// What the screens are told once production serves this commit.
+    async fn shown_with(&self, served: &str) -> ProjectStatus {
         self.server.reset().await;
+        self.says_it_serves(served, Value::Null).await;
+        self.h.ctx.linked.forget();
+        iii_cloud::linked::status(&self.h.ctx, self.its_folder())
+            .await
+            .unwrap()
+    }
+
+    fn its_folder(&self) -> ProjectStatusRequest {
+        ProjectStatusRequest {
+            folders: vec![self.repo.checkout.to_string_lossy().into_owned()],
+            chosen: vec![],
+            removed: vec![],
+        }
+    }
+
+    /// iii cloud says that production serves this commit, before all that it says besides. `latest`: its newest
+    /// deployment, when that is another one.
+    async fn says_it_serves(&self, served: &str, latest: Value) {
+        let say = async |route: &str, body: Value| {
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v1{route}")))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .with_priority(1)
+                .mount(&self.server)
+                .await;
+        };
         let me = json!({"id": "u1", "teams": [{"id": ACME, "name": "Acme", "slug": "acme"}]});
-        get(&self.server, "/me", me).await;
+        say("/me", me).await;
         let production = json!({ "id": PROD, "name": "production", "production": true, "branch": "main",
-            "current": deployment(LIVE, 40, served, "ready") });
+            "current": deployment(LIVE, 40, served, "ready"), "latest": latest });
         let project = json!({"id": SHOP, "name": "Shop", "endpoint_slug": "shop",
             "repository": {"id": 1, "full_name": "ada/hello-iii", "default_branch": "main"},
             "environments": [production]});
         let board = format!("/teams/{ACME}/projects/summary");
-        get(&self.server, &board, json!({ "projects": [project] })).await;
-        self.h.ctx.linked.forget();
-        let request = ProjectStatusRequest {
-            folders: vec![self.repo.checkout.to_string_lossy().into_owned()],
-            chosen: vec![],
-            removed: vec![],
-        };
-        let mut told = iii_cloud::linked::status(&self.h.ctx, request)
-            .await
-            .unwrap();
-        told.fixes.remove(0)
+        say(&board, json!({ "projects": [project] })).await;
     }
 
     fn commits_in_their_folder(&self, file: &str, message: &str) {
@@ -9566,4 +9587,380 @@ async fn a_pull_request_the_worker_opened_is_told_to_the_page() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("the page never heard of #{opened}");
+}
+
+// --- "Publish my commits", written by the person (D-243) ------------------------------------------------------------
+
+const PROJECT: &str = "prj_shop";
+/// The note of a client on top of the words.
+const MACHINE: &str =
+    "<iii-context scope=\"company\">\nIt is about their work.\n</iii-context>\n\n";
+const THE_SHOP: &str = "<iii-context scope=\"project\" project=\"prj_shop\">\nIt is about their work.\n</iii-context>\n\n";
+
+impl World {
+    /// The person's conversation, by where it was opened and the machine's project it is about. Their folder is of
+    /// `PROJECT`, which iii cloud has, and its production serves what GitHub's `main` had.
+    async fn talks(&self, from: Option<&str>, reference: Option<&str>, project: Option<&str>) {
+        let live = git(&self.repo.checkout, &["rev-parse", "origin/main"]);
+        self.says_it_serves(&live, Value::Null).await;
+        self.links().await;
+        let folder = self.repo.checkout.to_string_lossy().into_owned();
+        self.h.fake.on("harness::projects::list", move |_| {
+            let shop = json!({ "id": PROJECT, "name": "Ada's store", "folders": [folder] });
+            let notes =
+                json!({ "id": "prj_notes", "name": "notes", "folders": ["/nowhere/notes"] });
+            Ok(json!({ "projects": [shop, notes] }))
+        });
+        self.h.fake.on("control-plane::summary::get", |_| {
+            let shop = json!({ "project_id": PROJECT, "cloud": { "projects": [{ "id": SHOP }] } });
+            Ok(json!({ "projects": [shop] }))
+        });
+        let mut chat = opened_by(from, reference);
+        chat["meta"]["metadata"]["project_id"] = json!(project);
+        self.h.fake.on("session::get", move |asked| {
+            Ok(match asked["session_id"] == "talk" {
+                true => chat.clone(),
+                false => json!({ "meta": { "status": "working", "updated_at": now_ms(), "metadata": {} } }),
+            })
+        });
+    }
+
+    /// They write it there: what the agent of that conversation is told.
+    async fn asks(&self, text: &str) -> String {
+        let told = self.writes_elsewhere(text).await;
+        self.agent.lock().unwrap().said = None;
+        told
+    }
+
+    fn nothing_began(&self) -> bool {
+        self.waiting().is_empty()
+            && self.sent().is_empty()
+            && self.h.ctx.store.read(|s| s.handoffs.is_empty())
+    }
+}
+
+fn has(told: &str, says: &[&str]) {
+    for says in says {
+        assert!(told.contains(says), "no {says:?} in {told}");
+    }
+}
+
+fn names(commits: &[CommitLine]) -> Vec<&str> {
+    commits.iter().map(|c| &*c.message).collect()
+}
+
+/// Only the Console had the button. In iii cloud the agent asked for the folder, or pushed to `main` by itself, straight
+/// to production: the same words begin the same work, in every conversation the person opened.
+#[tokio::test]
+async fn the_words_that_ask_to_publish_begin_the_work_of_the_button_in_every_chat() {
+    let button = world(&[]).await;
+    button.made(&["Explain the swaps"]);
+    button.publishes(AskedFrom::Machine).await;
+    let work = |w: &World| {
+        let h = w.handoff();
+        let fix = h.fix.as_ref().unwrap();
+        let of = (h.kind, h.environment_id.clone(), h.agent.intent);
+        (of, names(&fix.takes).join(", "), fix.study.is_some())
+    };
+    let doors = [
+        // The Console: with the project on the card, in the conversation of a project, by its name, and with no more
+        // than the only one there is.
+        ("chat", None, None, format!("{THE_SHOP}Publish my commits")),
+        ("chat", None, Some(PROJECT), "Publish my commits".to_owned()),
+        ("terminal", None, None, "Ship my commits of the shop".into()),
+        ("chat", None, None, "Publique os meus commits.".into()),
+        // "Ask this machine", in iii cloud: the name is enough, in either language, and as either side calls it.
+        (
+            "cloud",
+            Some("m1"),
+            None,
+            format!("{MACHINE}Publish my commits of Shop, please."),
+        ),
+        (
+            "cloud",
+            Some("m1"),
+            None,
+            format!("{MACHINE}Publique os meus commits do Shop"),
+        ),
+        (
+            "cloud",
+            Some("m1"),
+            None,
+            format!("{MACHINE}Publish my commits of Ada's store"),
+        ),
+        // "Send work" there, with the project they chose.
+        (
+            "cloud",
+            Some("w1"),
+            Some(PROJECT),
+            "Ponha no ar o que eu commitei".into(),
+        ),
+    ];
+    for (from, reference, project, text) in doors {
+        let w = world(&[]).await;
+        hub(&w).await;
+        w.made(&["Explain the swaps"]);
+        w.talks(Some(from), reference, project).await;
+        if reference == Some("w1") {
+            w.agent.lock().unwrap().by = Some("e_idem_cp-start~3Aw1".into());
+        }
+        let github = w.on_github();
+        let told = w.asks(&text).await;
+        has(
+            &told,
+            &[
+                "“Publish commits \u{b7} production” of Shop begins now",
+                "It takes “Explain the swaps”.",
+                "ends in “Ready to deploy”: nothing goes live before they press “Deploy”, which merges the pull request too.",
+                "Never push, merge or deploy their commits yourself",
+                "ask for no OK. Then end your turn.",
+            ],
+        );
+        let first = w.sends(1).await;
+        assert_eq!(work(&w), work(&button), "{text}");
+        assert_eq!(
+            first["session"]["title"],
+            button.sent()[0]["session"]["title"]
+        );
+        assert_eq!(first["session"]["metadata"]["project_id"], PROJECT);
+        // In its own copy, with their commit in it.
+        assert_ne!(w.worktree(), w.repo.checkout);
+        assert!(w.worktree().join("price-0").exists());
+        assert_eq!(w.on_github(), github, "nothing left yet");
+
+        // The words are theirs, and not this worker's.
+        let words = iii_activity::without_context(&text).trim().to_owned();
+        let says = first["message"].as_str().unwrap();
+        has(
+            says,
+            &[&words, "The person's own commits are ready to go out"],
+        );
+        assert!(!says.contains("iii-context"), "{says}");
+        assert_eq!(first["options"]["person_text"], json!(words));
+        assert_eq!(first["options"]["worker_note"], Value::Null);
+
+        // The button's sending asks nothing, and the one of words asks for its OK, by the name of the commit.
+        assert_eq!(w.handoff().leave.from, AskedFrom::Unknown);
+        let (goes, sends) = w.told_of(&w.request().await).await;
+        assert!(!goes, "{text}");
+        assert_eq!(
+            sends.title,
+            "Send your commit “Explain the swaps” to GitHub and open its pull request"
+        );
+
+        // Asked for again, it is the one that is there.
+        let told = w.asks(&text).await;
+        has(
+            &told,
+            &["has an agent on it already, with “Explain the swaps”"],
+        );
+        assert!(w.waiting().is_empty() && w.sent().len() == 1);
+    }
+}
+
+/// D-243: the last words were "you still have to merge and deploy on the page", and one button does both.
+#[tokio::test]
+async fn once_it_is_ready_one_press_is_left_and_the_same_words_say_so() {
+    let w = world(&[]).await;
+    hub(&w).await;
+    w.made(&["Explain the swaps"]);
+    w.talks(Some("cloud"), Some("m1"), None).await;
+    w.asks("Publish my commits of Shop").await;
+    let first = w.sends(1).await;
+    let last = "one press is left to them, “Deploy”, which merges the pull request too";
+    has(first["message"].as_str().unwrap(), &[last]);
+    let request = w.request().await;
+    w.push(request.clone()).await.unwrap();
+    w.the_run_passed().await;
+    let next = w.push(request).await.unwrap().next;
+    has(
+        &next,
+        &[
+            "one press is all that is left to them: “Deploy”, in this chat, in Activity on this machine or in iii cloud. It merges the pull request and deploys it, so never ask them to merge.",
+            "name them",
+        ],
+    );
+    assert!(!next.contains("on the page"), "{next}");
+    w.ends(Value::Null);
+    w.until("ready", |f| f.state == FixState::Ready).await;
+
+    let is_ready = "Nothing new began: “Publish commits \u{b7} production” of Shop is ready already, with “Explain the swaps”, and waits for them to press “Deploy”";
+    let told = w.asks("Publique os meus commits do Shop").await;
+    has(
+        &told,
+        &[
+            is_ready,
+            "Never push, merge or deploy their commits yourself",
+        ],
+    );
+    assert!(!told.contains("leaves out"), "{told}");
+    // One more since: the press takes what was checked.
+    w.commits_in_their_folder("later", "Round the total");
+    let told = w.asks("Publish my commits of Shop").await;
+    has(&told, &[is_ready, "It leaves out “Round the total”"]);
+    w.no_more_than(1).await;
+    assert!(w.waiting().is_empty());
+
+    // Activity and iii cloud name them too.
+    let live = git(&w.repo.checkout, &["rev-parse", "origin/main"]);
+    let told = iii_cloud::linked::status(&w.h.ctx, w.its_folder());
+    let there = told.await.unwrap().fixes.remove(0);
+    assert_eq!(there.state, FixState::Ready);
+    assert_eq!(names(&there.commits), ["Explain the swaps"]);
+
+    // They press it: GitHub has the commits then, and no second work takes them there.
+    let up = w.puts_up(&there.handoff_id).await.unwrap();
+    git(&w.repo.checkout, &["reset", "-q", "--hard", "HEAD~1"]);
+    for (status, says) in [
+        ("in_progress", "Deployment #43 is on its way there."),
+        (
+            "failed",
+            "Deployment #43 failed: “fix #43 of Shop”, written here, begins its fix.",
+        ),
+    ] {
+        w.server.reset().await;
+        let latest = deployment(&up.id, 43, &up.commit.sha, status);
+        w.says_it_serves(&live, latest).await;
+        w.h.ctx.linked.forget();
+        let told = w.asks("Publish my commits of Shop").await;
+        has(
+            &told,
+            &["main has “Explain the swaps” on GitHub, not live yet", says],
+        );
+    }
+    assert!(w.waiting().is_empty());
+}
+
+#[tokio::test]
+async fn with_nothing_to_publish_they_hear_what_is_live_and_nothing_begins() {
+    let w = world(&[]).await;
+    w.talks(Some("cloud"), Some("m1"), None).await;
+    let told = w.asks("Publish my commits of Shop").await;
+    has(
+        &told,
+        &[
+            "Nothing began: there is nothing to publish. production of Shop serves #40 (“first”)",
+            "Never push, merge or deploy their commits yourself",
+        ],
+    );
+    // On the branch production deploys from, and not live: there is nothing to take to GitHub.
+    w.commits_in_their_folder("later", "Round the total");
+    let (sent, says) = push(&w.repo.checkout, &["push", "origin", "main"]);
+    assert!(sent, "{says}");
+    let told = w.asks("Publish my commits of Shop").await;
+    has(
+        &told,
+        &[
+            "Nothing began",
+            "main has “Round the total” on GitHub, not live yet",
+        ],
+    );
+    assert!(w.nothing_began());
+
+    // iii cloud does not answer: whether there is one is not known, and nothing is guessed.
+    w.commits_in_their_folder("more", "One more");
+    w.server.reset().await;
+    w.h.ctx.linked.forget();
+    let told = w.asks("Publish my commits of Shop").await;
+    has(&told, &["can't be compared now, so nothing began"]);
+    assert!(w.nothing_began());
+}
+
+/// GitHub made one commit of theirs: the chat says what the screens say, before their folder has that one and after,
+/// and a new commit over them goes alone (D-237, D-245).
+#[tokio::test]
+async fn commits_that_are_live_in_another_one_are_not_published_again() {
+    let w = world(&[]).await;
+    w.talks(Some("cloud"), Some("m1"), None).await;
+    let folder = &w.repo.checkout;
+    for name in ["List the ways to pay", "Show the phone"] {
+        w.commits_in_their_folder("site", name);
+    }
+    let main = git(folder, &["rev-parse", "origin/main"]);
+    let squash = ["commit-tree", "HEAD^{tree}", "-p", &main, "-m", "All (#8)"];
+    let live = git(folder, &squash);
+    let to = format!("{live}:refs/heads/main");
+    git(folder, &["push", "-q", "origin", &to]);
+    let pull = ["pull", "-q", "--no-rebase", "--no-edit", "origin", "main"];
+    for pulls in [false, true] {
+        if pulls {
+            git(folder, &pull);
+        }
+        let shown = w.shown_with(&live).await;
+        let production = &shown.folders[0].projects[0].environments[0];
+        assert_eq!(production.not_live.as_ref().unwrap().count, 0, "{pulls}");
+        let told = w.asks("Publish my commits of Shop").await;
+        has(
+            &told,
+            &["there is nothing to publish. production of Shop serves #40 (“All (#8)”)"],
+        );
+        assert!(w.nothing_began(), "{pulls}");
+    }
+    w.commits_in_their_folder("zones", "Add the zones");
+    w.shown_with(&live).await;
+    let told = w.asks("Publish my commits of Shop").await;
+    has(&told, &["begins now", "It takes “Add the zones”. "]);
+}
+
+/// Whoever writes in a channel, a schedule, an agent, a side chat: the words may be anybody's, and begin nothing.
+#[tokio::test]
+async fn only_the_persons_own_conversations_publish_their_commits() {
+    let text = "Publish my commits of Shop";
+    let w = world(&[]).await;
+    hub(&w).await;
+    w.made(&["Explain the swaps"]);
+    for channel in ["slack", "telegram", "whatsapp", "email"] {
+        w.talks(Some(channel), Some("9f86d081884c7d65"), None).await;
+        let told = w.asks(text).await;
+        has(
+            &told,
+            &[
+                "asks to publish commits in iii cloud, which is never done from this channel",
+                "Call no function for it",
+            ],
+        );
+        let (says, _) = told.split_once("The language they write in is").unwrap();
+        assert!(!says.contains("swaps") && !says.contains("Shop"), "{told}");
+    }
+    for (from, reference) in [
+        (Some("cron"), Some("nightly")),
+        (Some("kanban"), Some("t1")),
+        (Some("webhook"), Some("x")),
+        (Some("chat"), Some("s-other")),
+        (Some("subagent"), Some("s-other")),
+        (None, None),
+    ] {
+        w.talks(from, reference, Some(PROJECT)).await;
+        assert_eq!(w.asks(text).await, "", "{from:?}");
+    }
+    w.h.fake.on("session::get", |_| {
+        Err(iii_cloud::error::CloudError::invalid("the store is away"))
+    });
+    assert_eq!(w.asks(text).await, "", "not known");
+    let mut side = opened_by(Some("chat"), None);
+    side["meta"]["metadata"]["side_chat_of"] = json!("chat-7");
+    w.h.fake.on("session::get", move |_| Ok(side.clone()));
+    assert_eq!(w.asks(text).await, "", "a side chat");
+
+    // In a conversation of theirs, an option they picked is no word of theirs, nor is what a script sent, nor a step
+    // that is not the first.
+    w.talks(Some("chat"), None, Some(PROJECT)).await;
+    for by in [&*iii_activity::answer_entry_id("talk", "q1"), "e_1f00"] {
+        w.agent.lock().unwrap().by = Some(by.into());
+        assert_eq!(w.asks(text).await, "", "{by}");
+    }
+    w.agent.lock().unwrap().by = None;
+    w.agent.lock().unwrap().said = Some(text.into());
+    for other in [json!({ "step": 1 }), json!({ "depth": 1 })] {
+        assert_eq!(w.first_step(other.clone()).await, "", "{other}");
+    }
+    // And a question asks for nothing.
+    for text in [
+        "Tenho commits para publicar?",
+        "Publish my commits?",
+        "What did I commit in Shop?",
+    ] {
+        assert_eq!(w.asks(text).await, "", "{text}");
+    }
+    assert!(w.nothing_began());
 }

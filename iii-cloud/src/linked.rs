@@ -184,21 +184,8 @@ pub async fn status(ctx: &Arc<Ctx>, request: ProjectStatusRequest) -> Res<Projec
     if request.folders.len() > FOLDERS_MAX {
         return Err(CloudError::invalid("at most 20 folders in one call"));
     }
-    let ((account, cloud), iii_version) = tokio::join!(read_cloud(ctx), iii_version(ctx));
-    let mut fixes = crate::fix::list(ctx).await;
-    let known = account == AccountState::Connected || cloud.read_at.is_some();
-    let folders: Vec<FolderStatus> = futures_util::stream::iter(request.folders)
-        .map(|folder| read_folder(ctx, folder, &cloud.projects, &request.chosen, known, &fixes))
-        .buffered(AT_ONCE)
-        .collect()
-        .await;
-    for fix in fixes.iter_mut().filter(|f| f.state == FixState::Ready) {
-        if is_going(fix) && is_up_already(&folders, fix).await {
-            (fix.state, fix.why) = (FixState::Stopped, Some("already_live".into()));
-        } else {
-            (fix.commits, fix.leaves_out) = of_theirs(ctx, &folders, fix).await.unwrap_or_default();
-        }
-    }
+    let told = compared(ctx, request.folders, &request.chosen, FOLDER_WAIT);
+    let ((account, cloud, folders, fixes), iii_version) = tokio::join!(told, iii_version(ctx));
     for folder in &folders {
         ctx.linked.keep(folder, &cloud.projects, &request.removed);
     }
@@ -211,6 +198,42 @@ pub async fn status(ctx: &Arc<Ctx>, request: ProjectStatusRequest) -> Res<Projec
         folders,
         fixes,
     })
+}
+
+/// The projects of these folders with what is live and what is not, and every fix with the commits it takes: what the
+/// screens show, and what a conversation says of the person's commits. `None`: iii cloud does not answer now.
+pub(crate) async fn of_folders(
+    ctx: &Arc<Ctx>,
+    folders: Vec<String>,
+    wait: Duration,
+) -> Option<(Vec<FolderStatus>, Vec<FixStatus>)> {
+    let (account, _, folders, fixes) = compared(ctx, folders, &[], wait).await;
+    (account == AccountState::Connected).then_some((folders, fixes))
+}
+
+/// `wait`: how long a folder may take.
+async fn compared(
+    ctx: &Arc<Ctx>,
+    folders: Vec<String>,
+    chosen: &[String],
+    wait: Duration,
+) -> (AccountState, Read, Vec<FolderStatus>, Vec<FixStatus>) {
+    let (account, cloud) = read_cloud(ctx).await;
+    let mut fixes = crate::fix::list(ctx).await;
+    let known = account == AccountState::Connected || cloud.read_at.is_some();
+    let folders: Vec<FolderStatus> = futures_util::stream::iter(folders)
+        .map(|folder| read_folder(ctx, folder, &cloud.projects, chosen, (known, wait), &fixes))
+        .buffered(AT_ONCE)
+        .collect()
+        .await;
+    for fix in fixes.iter_mut().filter(|f| f.state == FixState::Ready) {
+        if is_going(fix) && is_up_already(&folders, fix).await {
+            (fix.state, fix.why) = (FixState::Stopped, Some("already_live".into()));
+        } else {
+            (fix.commits, fix.leaves_out) = of_theirs(ctx, &folders, fix).await.unwrap_or_default();
+        }
+    }
+    (account, cloud, folders, fixes)
 }
 
 /// One iii cloud project, and every one of its repository.
@@ -515,10 +538,10 @@ async fn read_folder(
     folder: String,
     cloud: &[Seen],
     chosen: &[String],
-    known: bool,
+    (known, wait): (bool, Duration),
     fixes: &[FixStatus],
 ) -> FolderStatus {
-    let until = Instant::now() + FOLDER_WAIT;
+    let until = Instant::now() + wait;
     let mut out = FolderStatus {
         folder: folder.clone(),
         root: None,
