@@ -71,6 +71,7 @@ import {
   startAskEventsSubscription,
   startObserversChangedSubscription,
   startQueuedEventsSubscription,
+  startResumeEventsSubscription,
   startTurnEventsSubscription,
 } from './turn-events-live'
 import type {
@@ -1090,16 +1091,20 @@ async function realSettleAsk(
   })
 }
 
-/** Ask events for a session, with the same reconnect reseed as
+/** Events for a session, with the same reconnect reseed as
  *  `realOnObserversChanged`. */
-function realOnAskChanged(sessionId: string, onEvent: () => void): () => void {
+function reseeded(
+  start: typeof startAskEventsSubscription,
+  sessionId: string,
+  onEvent: () => void,
+): () => void {
   let disposed = false
   let off: (() => void) | null = null
   let offConn: (() => void) | null = null
   getIiiClient()
     .then((client) => {
       if (disposed) return
-      off = startAskEventsSubscription(client, sessionId, onEvent)
+      off = start(client, sessionId, onEvent)
       offConn = client.addConnectionStateListener((state) => {
         if (state === 'connected') onEvent()
       })
@@ -1111,6 +1116,12 @@ function realOnAskChanged(sessionId: string, onEvent: () => void): () => void {
     offConn?.()
   }
 }
+
+const realOnAskChanged = (sessionId: string, onEvent: () => void) =>
+  reseeded(startAskEventsSubscription, sessionId, onEvent)
+
+const realOnResumeChanged = (sessionId: string, onEvent: () => void) =>
+  reseeded(startResumeEventsSubscription, sessionId, onEvent)
 
 async function realListObservers(
   sessionId: string,
@@ -1378,6 +1389,7 @@ export const realBackend: ChatBackend = {
   listQueued: realListQueued,
   resumeQueued: realResumeQueued,
   resumeState: realResumeState,
+  onResumeChanged: realOnResumeChanged,
   resumeTurn: realResumeTurn,
   connected: realConnected,
   hasMessage: realHasMessage,

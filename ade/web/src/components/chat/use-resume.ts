@@ -1,15 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import type {
   ChatBackend,
   ResumeOptions,
   ResumeState,
 } from '@/lib/backend/types'
 
-/** How long a reading that failed waits for the next one. After a few in a row
- *  the harness is likely gone for longer, and it is asked less often. */
-const TRY_AGAIN_MS = 5_000
-const TRIES = 5
-const SELDOM_MS = 60_000
 /** The longest a timer can wait. */
 const LONGEST_MS = 2 ** 31 - 1
 
@@ -22,6 +17,7 @@ export interface ResumeInput {
   held: number
   revision: number
   resumeState: ChatBackend['resumeState']
+  onResumeChanged: ChatBackend['onResumeChanged']
   resumeTurn: ChatBackend['resumeTurn']
   /** What the next turn runs on, as the composer shows it. */
   picked: Omit<ResumeOptions, 'turnId'>
@@ -46,6 +42,7 @@ export function useResume({
   held,
   revision,
   resumeState,
+  onResumeChanged,
   resumeTurn,
   picked,
   releasing,
@@ -56,7 +53,6 @@ export function useResume({
   const [reads, setReads] = useState(0)
   // The chat whose click is not answered yet: another can be open by then.
   const [asking, setAsking] = useState<string | null>(null)
-  const failures = useRef(0)
   const [unread, setUnread] = useState(false)
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: `held`, `revision` and `reads` ask again
@@ -67,33 +63,23 @@ export function useResume({
     }
     let left = false
     let timer: ReturnType<typeof setTimeout> | undefined
-    const readAgainIn = (ms: number) => {
-      timer = setTimeout(
-        () => {
-          // A page nobody sees asks nobody.
-          if (document.hidden) readAgainIn(TRY_AGAIN_MS)
-          else setReads((count) => count + 1)
-        },
-        Math.min(ms, LONGEST_MS),
-      )
-    }
     resumeState(conversationId).then(
       (state) => {
         if (left) return
-        failures.current = 0
         setUnread(false)
         setKnown({ ...state, conversationId })
+        if (!state.untilMs) return
         // The server's clock can be behind: then it still says no at the time.
-        if (state.untilMs)
-          readAgainIn(Math.max(state.untilMs - Date.now(), 1_000))
-        else if (state.passing) readAgainIn(TRY_AGAIN_MS)
+        const wait = Math.max(state.untilMs - Date.now(), 1_000)
+        timer = setTimeout(
+          () => setReads((count) => count + 1),
+          Math.min(wait, LONGEST_MS),
+        )
       },
       () => {
         if (left) return
         setKnown(null)
         setUnread(true)
-        failures.current += 1
-        readAgainIn(failures.current < TRIES ? TRY_AGAIN_MS : SELDOM_MS)
       },
     )
     return () => {
@@ -103,6 +89,14 @@ export function useResume({
   }, [conversationId, idle, resumeState, held, revision, reads])
 
   const state = known?.conversationId === conversationId ? known : null
+  // What stands in the way goes without the chat changing: the harness says when.
+  const waits = idle && (unread || !!state?.passing)
+  useEffect(() => {
+    if (!waits) return
+    return onResumeChanged?.(conversationId, () =>
+      setReads((count) => count + 1),
+    )
+  }, [waits, onResumeChanged, conversationId])
   const busy = asking === conversationId
   const resume = useCallback(async () => {
     if (!resumeTurn || !state?.how || busy) return

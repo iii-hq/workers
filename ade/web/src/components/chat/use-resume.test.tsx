@@ -18,6 +18,12 @@ let state: ResumeState
 let shown: ReturnType<typeof useResume>
 const resumeState = vi.fn(async (_id: string) => state)
 const resumeTurn = vi.fn(async () => {})
+let changed: () => void
+const off = vi.fn()
+const onResumeChanged = vi.fn((_id: string, ring: () => void) => {
+  changed = ring
+  return off
+})
 const said: string[] = []
 const picked = { model: 'openai::gpt-6-astra' }
 
@@ -33,6 +39,7 @@ function Chat(props: {
     revision: props.revision,
     held: props.held,
     resumeState,
+    onResumeChanged,
     resumeTurn,
     picked,
     releasing: async (release, words) => {
@@ -60,6 +67,8 @@ beforeEach(() => {
   said.length = 0
   resumeState.mockReset().mockImplementation(async () => state)
   resumeTurn.mockReset().mockResolvedValue(undefined)
+  onResumeChanged.mockClear()
+  off.mockClear()
   root = createRoot(document.createElement('div'))
 })
 afterEach(async () => {
@@ -142,16 +151,32 @@ it('comes when a limit has ended', async () => {
   expect(shown.resume).toBeDefined()
 })
 
-it('asks seldom where nobody answers, and comes once somebody does', async () => {
-  resumeState.mockRejectedValue(new Error('no harness'))
-  await show()
-  for (let step = 0; step < 10; step++) await pass(5_000)
-  expect(resumeState).toHaveBeenCalledTimes(5)
-  expect(shown.resume).toBeUndefined()
-  resumeState.mockImplementation(async () => state)
-  await pass(60_000)
-  expect(shown.resume).toBeDefined()
-  expect(resumeState).toHaveBeenCalledTimes(6)
+it('asks again when something changed, not on a timer', async () => {
+  for (const unanswered of [true, false]) {
+    state = { ...nothing, passing: true }
+    if (unanswered) resumeState.mockRejectedValue(new Error('no harness'))
+    resumeState.mockClear()
+    onResumeChanged.mockClear()
+    off.mockClear()
+    await show({ id: `s-${unanswered}` })
+    expect(shown.resume).toBeUndefined()
+    expect(shown.reading).toBe(false)
+    await pass(600_000)
+    expect(resumeState).toHaveBeenCalledOnce()
+    expect(onResumeChanged).toHaveBeenCalledOnce()
+
+    // Something else changed: it still can't, and nothing is observed anew.
+    await act(async () => changed())
+    expect(resumeState).toHaveBeenCalledTimes(2)
+    expect(onResumeChanged).toHaveBeenCalledOnce()
+    expect(off).not.toHaveBeenCalled()
+
+    state = stopped
+    resumeState.mockImplementation(async () => state)
+    await act(async () => changed())
+    expect(shown.resume).toBeDefined()
+    expect(off).toHaveBeenCalledOnce()
+  }
 })
 
 it('asks a server whose clock is behind once a second, not without a pause', async () => {
@@ -159,17 +184,4 @@ it('asks a server whose clock is behind once a second, not without a pause', asy
   await show()
   await pass(5_000)
   expect(resumeState.mock.calls.length).toBeLessThanOrEqual(6)
-})
-
-it('comes by itself once a card is gone or the harness is back', async () => {
-  state = { ...nothing, passing: true }
-  await show()
-  expect(shown.resume).toBeUndefined()
-  expect(shown.reading).toBe(false)
-  state = stopped
-  await pass(5_000)
-  expect(shown.resume).toBeDefined()
-  const asked = resumeState.mock.calls.length
-  await pass(60_000)
-  expect(resumeState).toHaveBeenCalledTimes(asked)
 })

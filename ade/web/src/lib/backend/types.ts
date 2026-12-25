@@ -424,6 +424,12 @@ export interface ChatBackend {
   /** Whether a chat that stopped can go on, and how (`harness::resume::get`). */
   resumeState?(sessionId: string): Promise<ResumeState>
   /**
+   * Observe what can change a `resumeState` that is `passing`, or that could
+   * not be read. Also fires once by itself, for what happened before it
+   * observed. Returns an unsubscribe.
+   */
+  onResumeChanged?(sessionId: string, onEvent: () => void): () => void
+  /**
    * The person's Resume (`harness::resume`): the chat goes on where it
    * stopped, then what the harness holds is sent.
    */

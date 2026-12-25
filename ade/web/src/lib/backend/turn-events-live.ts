@@ -34,6 +34,12 @@ const ON_OBSERVERS_CHANGED_FN = 'harness::on-observers-changed'
 const ON_ASK_FN = 'harness::on-ask'
 const ON_ASK_SETTLED_FN = 'harness::on-ask-settled'
 const ASK_SETTLE_FN = 'harness::ask::settle'
+const ON_NEEDS_YOU_FN = 'harness::on-needs-you'
+const ON_FUNCTIONS_CHANGED_FN = 'engine::on-functions-changed'
+const RESUME_CHANGED_HANDLER = 'iii::console::resume_changed'
+/** When to look after an event. More than once: the harness first reads its own
+ *  list of functions anew, and says nothing when it has. */
+const RESUME_LOOKS_MS = [1_000, 5_000, 15_000]
 
 type ClientSubset = Pick<IiiClient, 'browserId' | 'on' | 'observe'>
 
@@ -199,5 +205,52 @@ export function startAskEventsSubscription(
   )
   return () => {
     for (const off of offs) off()
+  }
+}
+
+/**
+ * Observe what can let an idle chat go on (`harness::resume::get`): its turn
+ * is over, a card or an approval came or went (`harness::on-needs-you`, for
+ * the whole tree, so not filtered), or a worker did
+ * (`engine::on-functions-changed`). Rings a few times after the last of them,
+ * and at the start: an event from before is lost. Returns a cleanup.
+ */
+export function startResumeEventsSubscription(
+  client: ClientSubset,
+  sessionId: string,
+  onChanged: () => void,
+): () => void {
+  let looks: ReturnType<typeof setTimeout>[] = []
+  const stop = () => looks.forEach(clearTimeout)
+  const ring = () => {
+    stop()
+    looks = RESUME_LOOKS_MS.map((ms) => setTimeout(onChanged, ms))
+  }
+  const offTurn = bind<unknown>(
+    client,
+    RESUME_CHANGED_HANDLER,
+    ON_TURN_COMPLETED_FN,
+    sessionId,
+    ring,
+  )
+  const offRing = client.on(`${RESUME_CHANGED_HANDLER}_any`, ring)
+  const offs = [ON_NEEDS_YOU_FN, ON_FUNCTIONS_CHANGED_FN].map((functionId) =>
+    client.observe(
+      functionId,
+      `${RESUME_CHANGED_HANDLER}_any::${client.browserId}`,
+    ),
+  )
+  ring()
+  return () => {
+    stop()
+    offTurn()
+    offRing()
+    for (const off of offs) {
+      try {
+        off()
+      } catch {
+        // SDK already disposed; nothing to do.
+      }
+    }
   }
 }
