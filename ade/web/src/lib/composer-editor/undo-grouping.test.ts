@@ -1,4 +1,4 @@
-// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/THIRD_PARTY_NOTICES.md.
+// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 // Changed for ADE.
 import { getSchema } from '@tiptap/core'
 import { history, undo } from '@tiptap/pm/history'

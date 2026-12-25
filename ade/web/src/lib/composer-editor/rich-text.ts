@@ -1,4 +1,4 @@
-// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/THIRD_PARTY_NOTICES.md.
+// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 // Changed for ADE.
 
 export type RichTextMark = 'bold' | 'italic' | 'strike' | 'code'
@@ -195,6 +195,12 @@ function parseInlineMarkdownPieces(
       !/\s/.test(after) &&
       (!punctuation(after) || flanksPunctuation(before)) &&
       (char !== '_' || !wordBefore)
+    // `**a****b**` is one bold run around four stars, not two that touch.
+    if (char === '*' && end - index > 3 && canOpen && canClose) {
+      push(index, end)
+      index = end
+      continue
+    }
     const runStart = index
     while (index < end) {
       const top = stack.at(-1)

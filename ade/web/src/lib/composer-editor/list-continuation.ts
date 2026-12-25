@@ -1,6 +1,7 @@
-// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/THIRD_PARTY_NOTICES.md.
+// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 // Changed for ADE.
 
+import { continuesListItem } from './line-syntax'
 import { splitComposerTokens } from './tokens'
 
 export interface ComposerListEdit {
@@ -310,9 +311,10 @@ export function* listMarkersAbove(
         lineStart = value.lastIndexOf('\n', token.start - 1) + 1
       else break
     }
-    const parsed = parseListMarker(value.slice(lineStart, lineEnd))
-    if (!parsed) return
-    yield parsed
+    const line = value.slice(lineStart, lineEnd)
+    const parsed = parseListMarker(line)
+    if (parsed) yield parsed
+    else if (!continuesListItem(line)) return
   }
 }
 

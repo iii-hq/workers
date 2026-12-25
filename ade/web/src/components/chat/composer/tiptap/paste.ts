@@ -1,4 +1,4 @@
-// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/THIRD_PARTY_NOTICES.md.
+// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 // Changed for ADE.
 
 import type { Editor, JSONContent } from '@tiptap/core'
@@ -12,6 +12,7 @@ import { MARKDOWN_SOURCE_MARK } from '@/lib/composer-editor/rich-text'
 import { findComposerTokens } from '@/lib/composer-editor/tokens'
 import { markAsClipboardEdit } from '@/lib/composer-editor/undo-grouping'
 import { isInCodeBlock } from './code-position'
+import { type DraftChip, withChips } from './draft'
 import { hasAncestor } from './input-rules'
 import { listToPaste } from './paste-list'
 
@@ -38,12 +39,14 @@ function listJsonAtCaret(
  * Insert `text` at the caret as one undo step, read the way a draft is:
  * lists, code blocks and tokens become what they look like in the composer.
  * Into code it goes as it is. With `newLineAt` it gets a line of its own at
- * that place between two blocks.
+ * that place between two blocks. Files' `chips` go to their offsets in `text`
+ * once all of it is read: in pieces, a quote or list would take in the lines
+ * after it.
  */
 export function insertDraftText(
   editor: Editor,
   text: string,
-  newLineAt?: number,
+  { newLineAt, chips = [] }: { newLineAt?: number; chips?: DraftChip[] } = {},
 ): void {
   if (!text) return
   const { view } = editor
@@ -57,6 +60,7 @@ export function insertDraftText(
       // Shown Markdown source is read when the caret leaves it.
       (source?.isInSet($from.marks()) &&
         !text.includes('\n') &&
+        chips.length === 0 &&
         findComposerTokens(text).length === 0))
   if (literal) {
     view.dispatch(
@@ -70,10 +74,14 @@ export function insertDraftText(
   const nested = ['listItem', 'taskItem', 'blockquote'].some((name) =>
     hasAncestor($from, name),
   )
-  const list = ownLine
-    ? undefined
-    : listJsonAtCaret(editor, buildTiptapContent(text) as JSONContent[])
-  const blocks = buildTiptapContent(text, { blocks: !nested }) as JSONContent[]
+  const read = (options?: { blocks: boolean }): JSONContent[] => {
+    const content = buildTiptapContent(text, options) as JSONContent[]
+    if (chips.length === 0) return content
+    const whole = schema.nodeFromJSON({ type: 'doc', content })
+    return withChips(whole, text, chips).toJSON().content
+  }
+  const list = ownLine ? undefined : listJsonAtCaret(editor, read())
+  const blocks = read({ blocks: !nested })
   editor
     .chain()
     .command(({ tr }) => {
@@ -172,7 +180,7 @@ export function dropText(
       const { paragraph } = schema.nodes
       if (!$at.parent.canReplaceWith(index, index, paragraph)) return false
       view.focus()
-      insertDraftText(editor, text, pos)
+      insertDraftText(editor, text, { newLineAt: pos })
       return true
     }
   }

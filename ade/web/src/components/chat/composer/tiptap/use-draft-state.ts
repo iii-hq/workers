@@ -15,9 +15,7 @@ import {
   attachmentsFromFiles,
   splitOversized,
 } from '@/lib/attachments/from-files'
-import { promptPieces } from '@/lib/attachments/placement'
 import {
-  attachmentsFromPromptClipboard,
   hasPromptOffsets,
   promptClipboardEntries,
   promptClipboardPayload,
@@ -62,6 +60,7 @@ export function useDraftState(
     hostRef.current = host
   })
 
+  const [notice, setNotice] = useState<string | null>(null)
   const textRef = useRef(draft.initialText ?? '')
   const [hasText, setHasText] = useState(textRef.current.trim() !== '')
   // A file's place counts for opening the draft only: the text can change.
@@ -112,6 +111,10 @@ export function useDraftState(
   // The draft a send waits for: an Enter while the chat still loads, or an
   // answer with nowhere to go yet. Once it changes, it is the person's again.
   const waiting = useRef<string | null>(null)
+  // Files of a pasted prompt that are still on their way, and the draft whose
+  // send waits for them: without them it would be another message.
+  const arriving = useRef(0)
+  const waitsForFiles = useRef<string | null>(null)
 
   const read = useCallback((): ComposerSubmitPayload => {
     // An unchanged draft keeps its own spelling, unless files sit in it:
@@ -143,6 +146,11 @@ export function useDraftState(
         if (now.holdSubmit && browsed === null && payload.text !== '') {
           waiting.current = textRef.current
         }
+        return
+      }
+      if (arriving.current > 0) {
+        waitsForFiles.current = textRef.current
+        setNotice('This goes out as soon as the pasted files are here.')
         return
       }
       waiting.current = null
@@ -182,6 +190,10 @@ export function useDraftState(
       textRef.current = text
       setHasText(text.trim() !== '')
       if (waiting.current !== text) waiting.current = null
+      if (waitsForFiles.current !== null && waitsForFiles.current !== text) {
+        waitsForFiles.current = null
+        setNotice(null)
+      }
       if (browsedRef.current === null) {
         hostRef.current.draft.onTextChange(text)
       }
@@ -221,19 +233,20 @@ export function useDraftState(
     if (next !== filesRef.current) show(next)
   }, [syncedAttachments, show])
 
-  const [notice, setNotice] = useState<string | null>(null)
+  /** False when one was too big and stayed out; the notice says so. */
   const attach = useCallback(
     (picked: Attachment[], placement: ChipPlacement = 'caret') => {
-      if (picked.length === 0) return
+      if (picked.length === 0) return true
       const { fit, notice: tooBig } = splitOversized(picked)
       setNotice(tooBig)
-      if (fit.length === 0) return
+      if (fit.length === 0) return false
       // In the list first: a chip the list doesn't know is not drawn.
       reportFiles([...filesRef.current, ...fit], { reason: 'attach' })
       editorRef.current?.insertChips(
         fit.map((file) => file.id),
         placement,
       )
+      return tooBig === null
     },
     [editorRef, reportFiles],
   )
@@ -243,6 +256,35 @@ export function useDraftState(
     },
     [attach],
   )
+
+  /** Take a pasted prompt's files in once they are here (`null` = gone). */
+  const receive = useCallback(
+    async <T>(
+      files: Promise<ReadonlyArray<T | null>>,
+      take: (found: ReadonlyArray<T | null>) => boolean | void,
+    ) => {
+      arriving.current += 1
+      const found = await files.catch(() => null)
+      arriving.current -= 1
+      // The files change the draft themselves; only the person's own changes
+      // take the send back.
+      const sends = waitsForFiles.current !== null
+      const whole = take(found ?? []) !== false
+      waitsForFiles.current = null
+      if (!whole) return
+      if (found === null || found.includes(null)) {
+        setNotice('A pasted file is gone. Attach it again, or send without it.')
+      } else if (sends && arriving.current > 0) {
+        waitsForFiles.current = textRef.current
+      } else if (sends) {
+        setNotice(null)
+        submitRef.current()
+      }
+    },
+    [],
+  )
+  const submitRef = useRef(submit)
+  submitRef.current = submit
 
   // A copied prompt brings its files along (`prompt-clipboard`).
   const onCopy = useCallback(
@@ -275,23 +317,22 @@ export function useDraftState(
         // Into an empty draft the chips lead, as above the message they are from.
         const blank =
           textRef.current.trim() === '' && filesRef.current.length === 0
-        void attachmentsFromPromptClipboard(payload).then((files) =>
-          attach(files, blank ? 'start' : 'caret'),
+        void receive(promptClipboardEntries(payload), (found) =>
+          attach(
+            found.filter((file) => file !== null),
+            blank ? 'start' : 'caret',
+          ),
         )
         // Chips alone carry no words; else the words paste as any text.
         return !words
       }
       const ids = payload.attachments.map(() => uid())
-      const pieces = promptPieces(
+      editor.insertText(
         words,
-        payload.attachments.map((file) => file.offset),
+        payload.attachments.map(({ offset }, i) => ({ id: ids[i], offset })),
       )
-      for (const piece of pieces) {
-        if (piece.kind === 'text') editor.insertText(piece.text)
-        else editor.insertChips([ids[piece.index]], 'caret', false)
-      }
       // The chips show once their files are back.
-      void promptClipboardEntries(payload).then((found) => {
+      void receive(promptClipboardEntries(payload), (found) => {
         editor.removeChips(new Set(ids.filter((_, i) => !found[i])))
         // Only into the draft they were pasted in: by now it can be sent, or
         // another one be open. A chip deleted meanwhile keeps its file for an
@@ -310,7 +351,7 @@ export function useDraftState(
       })
       return true
     },
-    [attach, editorRef, reportFiles],
+    [attach, editorRef, receive, reportFiles],
   )
 
   /** Back to an empty draft of the person's own. */
@@ -322,7 +363,8 @@ export function useDraftState(
 
   const load = useCallback(
     (result: HistoryNavResult): boolean => {
-      if (result.kind === 'noop') return false
+      // Files on their way belong to the draft they were pasted in.
+      if (result.kind === 'noop' || arriving.current > 0) return false
       const { target } = result
       const previous = browsedRef.current
       if (previous !== null && previous !== target.id) {

@@ -1,7 +1,8 @@
-// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/THIRD_PARTY_NOTICES.md.
+// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 // Changed for ADE.
 
 import {
+  continuesListItem,
   findClosingFence,
   type ListLinePrefix,
   listKey,
@@ -200,7 +201,17 @@ export function buildTiptapContent(
         entries.push({
           quote: { prefix: quote[1]!, inline: buildInline(quote[2]!) },
         })
-      else entries.push({ line: buildDocLine(line) })
+      else {
+        const above = entries.at(-1)
+        const item = above && 'line' in above ? above.line : null
+        // A soft line break, as the classic composer writes one in an item.
+        if (blockSyntax && item?.list && continuesListItem(line)) {
+          item.inline.push(
+            { type: 'hardBreak' },
+            ...buildInline(line.trimStart()),
+          )
+        } else entries.push({ line: buildDocLine(line) })
+      }
       continue
     }
     const language = restoreSources(opening.language)

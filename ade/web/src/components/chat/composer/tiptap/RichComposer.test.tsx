@@ -139,7 +139,7 @@ const plan: Attachment = {
   type: 'text/plain',
   size: 1,
 }
-const paste = (words: string, offset: number) =>
+const paste = (words: string, offset?: number) =>
   act(async () => {
     const entry = JSON.stringify({
       v: 1,
@@ -186,20 +186,108 @@ it('keeps the editor when a side chat changes its layout', async () => {
   expect(field()).toBe(before)
 })
 
-it('adds a pasted file only to the draft it was pasted in', async () => {
+it.each([
+  ['with words', 'see it here', 4, 'see it here'],
+  ['alone', '', undefined, ''],
+])(
+  'holds a send until the pasted files are here, %s',
+  async (_, words, offset, text) => {
+    let arrive = (_: Attachment[]) => {}
+    stored.mockReturnValue(new Promise((resolve) => (arrive = resolve)))
+    await render(words ? {} : { initialText: 'look' })
+    await paste(words, offset)
+    await click('send message')
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(document.querySelector('[role="alert"]')).not.toBeNull()
+    await act(async () => arrive([plan]))
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    const [sent] = onSubmit.mock.lastCall!
+    expect(sent.text).toBe(text || 'look')
+    expect(sent.attachments).toHaveLength(1)
+    expect(document.querySelector('[role="alert"]')).toBeNull()
+    await type('next')
+    await click('send message')
+    expect(onSubmit).toHaveBeenLastCalledWith({ text: 'next', attachments: [] })
+  },
+)
+
+it('does not send when a pasted file is too big to attach', async () => {
+  let arrive = (_: Attachment[]) => {}
+  stored.mockReturnValue(new Promise((resolve) => (arrive = resolve)))
+  await render({ initialText: 'look' })
+  await paste('')
+  await click('send message')
+  await act(async () => arrive([{ ...plan, size: 10 ** 12 }]))
+  expect(onSubmit).not.toHaveBeenCalled()
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+    'not attached',
+  )
+})
+
+it('waits for the files of every paste, not only the first', async () => {
+  const arrive: Array<(files: Attachment[]) => void> = []
+  stored.mockImplementation(
+    () => new Promise((resolve) => arrive.push(resolve)),
+  )
+  await render()
+  await paste('one here ', 4)
+  await paste('two here', 4)
+  await click('send message')
+  await act(async () => arrive[1]([plan]))
+  expect(onSubmit).not.toHaveBeenCalled()
+  await act(async () => arrive[0]([plan]))
+  expect(onSubmit).toHaveBeenCalledTimes(1)
+  expect(onSubmit.mock.lastCall![0].attachments).toHaveLength(2)
+})
+
+it('does not send what was changed while its files were on their way', async () => {
   let arrive = (_: Attachment[]) => {}
   stored.mockReturnValue(new Promise((resolve) => (arrive = resolve)))
   await render()
   await paste('see it here', 4)
   await click('send message')
-  expect(onSubmit.mock.lastCall?.[0].attachments).toEqual([])
-  onAttachmentsChange.mockClear()
+  await type(' and more')
   await act(async () => arrive([plan]))
-  expect(onAttachmentsChange).not.toHaveBeenCalled()
-  await type('next')
-  await click('send message')
-  expect(onSubmit.mock.lastCall?.[0]).toEqual({ text: 'next', attachments: [] })
+  expect(onSubmit).not.toHaveBeenCalled()
 })
+
+it('says that a pasted file is gone instead of sending without it', async () => {
+  let arrive = (_: null[]) => {}
+  stored.mockReturnValue(new Promise((resolve) => (arrive = resolve)))
+  await render()
+  await paste('see it here', 4)
+  await click('send message')
+  await act(async () => arrive([null]))
+  expect(onSubmit).not.toHaveBeenCalled()
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+    'gone',
+  )
+  await click('send message')
+  expect(onSubmit).toHaveBeenCalledWith({
+    text: 'see it here',
+    attachments: [],
+  })
+})
+
+it.each([
+  ['> quoted ', '\nmy answer', '> quoted \n\nmy answer'],
+  ['- one ', 'two\n- three\n\nafter', '- one two\n- three\n\nafter'],
+  ['1. a\n   more ', 'here\n2. b', '1. a\n   more here\n2. b'],
+  ['so **very** bold\n\n# Head ', 'line', 'so **very** bold\n\n# Head line'],
+  ['```\ncode\n```\nand ', 'this', '```\ncode\n```\nand this'],
+])(
+  'pastes a prompt whole, with its file after %j',
+  async (before, after, text) => {
+    stored.mockResolvedValue([plan])
+    await render()
+    await paste(before + after, before.length)
+    await click('send message')
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
+      text,
+      attachments: [expect.objectContaining({ offset: before.length })],
+    })
+  },
+)
 
 it('takes the place of a pasted file out when the file is gone', async () => {
   stored.mockResolvedValue([null])

@@ -2,7 +2,6 @@ import { Plus, TriangleAlert, X } from '@iii-workers/icons'
 import {
   type PointerEvent,
   type ReactNode,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -76,12 +75,11 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const [settingsOpen, setSettingsOpen] = useState(false)
 
   const state = useDraftState(host, editorRef)
-  // The menu follows the editor, which exists from the first commit on.
+  // The menu and the height follow the editor on the page.
   const [editor, setEditor] =
     useState<ReturnType<DraftEditorHandle['editor']>>(null)
-  useEffect(() => setEditor(editorRef.current?.editor() ?? null), [])
   useLayoutEffect(() => {
-    if (editor && slotRef.current) {
+    if (editor && !editor.isDestroyed && slotRef.current) {
       return animateComposerHeight(slotRef.current, editor.view.dom)
     }
   }, [editor])
@@ -129,6 +127,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const draftEditor = (
     <DraftEditor
       ref={editorRef}
+      onEditor={setEditor}
       initialText={host.draft.initialText ?? ''}
       initialChips={host.draft.initialAttachments ?? []}
       placeholder={placeholder}

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/THIRD_PARTY_NOTICES.md.
+// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 // Changed for ADE.
 
 import type { RichDocMap, RichRun } from './doc-runs'
@@ -41,7 +41,7 @@ export function markdownToFlat(
         }
         return run.flatStart + (within - run.openLen)
       }
-      return run.flatStart + (markdownOffset - run.mdStart)
+      return run.flatStart + Math.min(markdownOffset - run.mdStart, run.docLen)
     }
   }
   return map.docLength

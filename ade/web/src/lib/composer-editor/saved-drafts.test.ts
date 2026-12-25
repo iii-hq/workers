@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-import { getSchema, Node } from '@tiptap/core'
-import { Document } from '@tiptap/extension-document'
-import { Paragraph } from '@tiptap/extension-paragraph'
-import { Text } from '@tiptap/extension-text'
 import { Fragment } from '@tiptap/pm/model'
 import { EditorState } from '@tiptap/pm/state'
 import { createEditor } from 'lexical'
@@ -15,43 +11,8 @@ import {
 import { FileMentionNode } from '@/components/chat/lexical/FileMentionNode'
 import { FunctionMentionNode } from '@/components/chat/lexical/FunctionMentionNode'
 import { SlashCommandNode } from '@/components/chat/lexical/SlashCommandNode'
-import {
-  ComposerBlockExtensions,
-  ComposerCodeBlockExtension,
-  ComposerListExtensions,
-  ComposerTaskItemExtension,
-  ComposerTaskListExtension,
-} from './block-extensions'
-import {
-  ComposerBoldExtension,
-  ComposerCodeExtension,
-  ComposerItalicExtension,
-  ComposerStrikeExtension,
-} from './inline-marks'
+import { schema } from './editor-schema.fixture'
 import { draftText, openDraft } from './opened-draft'
-import { COMPOSER_TOKEN_NODE } from './tokens'
-
-const schema = getSchema([
-  Document,
-  Paragraph,
-  Text,
-  ComposerBoldExtension,
-  ComposerItalicExtension,
-  ComposerStrikeExtension,
-  ComposerCodeExtension,
-  ComposerTaskListExtension,
-  ComposerTaskItemExtension,
-  ComposerCodeBlockExtension,
-  ...ComposerListExtensions,
-  ...ComposerBlockExtensions,
-  Node.create({
-    name: COMPOSER_TOKEN_NODE,
-    group: 'inline',
-    inline: true,
-    atom: true,
-    addAttributes: () => ({ kind: { default: '' }, source: { default: '' } }),
-  }),
-])
 
 /** Open a draft in the TipTap engine and save it again, nothing typed. */
 function throughTiptap(draft: string): string {
@@ -100,6 +61,9 @@ const PIECES = [
   '- two with #file(src/a b.ts:3-9)',
   '  - nested @fn(engine::echo)',
   '1. first',
+  '1. first\n   more\n2. second',
+  '- one\n  - two\n    more of `two`\n    @fn(a::b) too',
+  '**a****b** and ***c******d***',
   '2. second',
   '7. late start',
   '- [ ] open task',
@@ -175,7 +139,7 @@ describe('a saved draft opened in the other composer', () => {
     ['start', 'as written', (draft: string) => draft],
     ['end', 'as written', (draft: string) => draft],
   ] as const)(
-    'keeps every line when it is edited at the %s, %s; only blank lines may come',
+    'keeps every line when it is edited at the %s, %s; only blank lines may come, and a list line move under its item',
     (at, _, asSaved) => {
       const changed = [...PIECES, ...drafts(300)].flatMap((draft) => {
         const saved = asSaved(draft)
@@ -185,9 +149,9 @@ describe('a saved draft opened in the other composer', () => {
             ? ['typed', ...lines]
             : [...lines, ...missingFence(saved), 'typed']
         const after = withoutBlankLines(editedInTiptap(saved, at))
-        return after.join('\n') === expected.join('\n')
-          ? []
-          : [{ saved, after }]
+        const same = (lines: string[]) =>
+          lines.map((line) => line.trimStart()).join('\n')
+        return same(after) === same(expected) ? [] : [{ saved, after }]
       })
       expect({ count: changed.length, first: changed.slice(0, 4) }).toEqual({
         count: 0,
@@ -195,6 +159,20 @@ describe('a saved draft opened in the other composer', () => {
       })
     },
   )
+
+  // Blank lines count here: one in a list would make it two.
+  it.each([
+    '1. first\n   more\n2. second',
+    '- one\n  - two\n    more\n  - three',
+    '- [ ] open\n  more\n- [x] done',
+    '**a****b**\n*a****b*',
+  ])('changes nothing in %j when a line is added below', (draft) => {
+    const saved = throughLexical(draft)
+    expect(saved).toBe(draft)
+    const edited = editedInTiptap(saved, 'end')
+    expect(edited.replace(/\n+typed$/, '')).toBe(draft)
+    expect(throughLexical(edited)).toBe(edited)
+  })
 
   it('keeps a code block with one blank line when something else changes', () => {
     expect(editedInTiptap('```\n\n```', 'end')).toBe('```\n\n```\ntyped')

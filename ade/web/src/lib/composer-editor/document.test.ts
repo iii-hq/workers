@@ -1,4 +1,4 @@
-// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/THIRD_PARTY_NOTICES.md.
+// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 // Changed for ADE.
 
 import { Fragment, Node as ProseMirrorNode } from '@tiptap/pm/model'
@@ -348,6 +348,43 @@ describe('composer rich text document model', () => {
       '  ````\na\n```\n  ````',
     )
   })
+
+  it('keeps an indented line in the list item it follows', () => {
+    const doc = ProseMirrorNode.fromJSON(
+      schema,
+      buildDocJson(
+        '9. nine\n  more **bold**\n10. ten\n\tand @fn(a::b)\n\n  prose',
+      ),
+    )
+    doc.check()
+    expect(doc.children.map((block) => block.type.name)).toEqual([
+      'orderedList',
+      'paragraph',
+    ])
+    expect(doc.firstChild!.childCount).toBe(2)
+    // It is saved under the item's text.
+    expect(serializeEditorDoc(doc).value).toBe(
+      '9. nine\n   more **bold**\n10. ten\n    and @fn(a::b)\n\n  prose',
+    )
+  })
+
+  it.each([
+    ['1. first\n   mid\n   more\n2. second', '1. first\n   more\n2. second'],
+    ['- [ ] first\n  mid\n- [ ] second', '- [ ] first\n- [ ] second'],
+  ])('keeps the list whole when a line in %j is emptied', (value, saved) => {
+    const doc = ProseMirrorNode.fromJSON(schema, buildDocJson(value))
+    let at = 0
+    doc.descendants((node, pos) => {
+      if (node.text === 'mid') at = pos
+    })
+    const { tr } = EditorState.create({ doc })
+    expect(serializeEditorDoc(tr.delete(at, at + 3).doc).value).toBe(saved)
+  })
+
+  it.each(['**`c`**`c`', '`c`**`c`**', '*`a`***`b`**~~`c`~~', '**a `b`** `c`'])(
+    'keeps the marks around code in %j',
+    (value) => expect(roundTrip(value).value).toBe(value),
+  )
 
   it('keeps a fence-like line far inside the code', () => {
     expect(blockTypes('```\na: |\n    ```\n```')).toEqual(['codeBlock'])

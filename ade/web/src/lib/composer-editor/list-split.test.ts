@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/THIRD_PARTY_NOTICES.md.
+// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 // Changed for ADE.
 import { Editor } from '@tiptap/core'
 import { TaskList } from '@tiptap/extension-task-list'

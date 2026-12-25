@@ -6,7 +6,7 @@ import { buildDocJson } from '@/lib/composer-editor/from-markdown'
  * Runs a test written for the classic composer on the rich one: call this,
  * then import that test. One test file each, or their mocks and hooks mix.
  */
-export function onRichComposer(): void {
+export async function onRichComposer(): Promise<void> {
   vi.doMock('../../../Composer', async () => {
     const { RichComposerFromProps } = await import('./props.fixture')
     return { Composer: RichComposerFromProps }
@@ -57,6 +57,9 @@ export function onRichComposer(): void {
       getBoundingClientRect: () => nowhere,
     })
   }
+  // The chat loads it when it is needed. Here it is there before the first
+  // test, so none depends on how long that takes.
+  await import('../RichComposer')
 }
 
 const richEditor = (): Editor => {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
 import { onRichComposer } from './rich.fixture'
 
-onRichComposer()
+await onRichComposer()
 await import('../../../Composer.draft-send.test')

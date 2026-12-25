@@ -1,4 +1,4 @@
-// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/THIRD_PARTY_NOTICES.md.
+// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 // Changed for ADE.
 import { describe, expect, it } from 'vitest'
 
@@ -270,5 +270,39 @@ describe('nextOrderedMarkerText', () => {
     ['1)', '2)'],
   ])('counts %s up to %s', (marker, expected) => {
     expect(nextOrderedMarkerText(marker)).toBe(expected)
+  })
+})
+
+describe('a list item that goes on in the next line', () => {
+  const tab = (value: string, at: string, edit = listIndentForTab) => {
+    const cursor = value.indexOf(at)
+    const result = edit(value, cursor, cursor)
+    if (!result) return null
+    const { start, end, replacement, cursorAfter } = result
+    const next = value.slice(0, start) + replacement + value.slice(end)
+    expect(next.slice(cursorAfter)).toMatch(new RegExp(`^${at}`))
+    return next
+  }
+
+  it('is nested under and numbered on across its lines', () => {
+    expect(tab('1. a\n   more\n2. b\n3. c', 'b')).toBe(
+      '1. a\n   more\n   1. b\n2. c',
+    )
+  })
+
+  it('is nested like the items selected with it', () => {
+    const value = '- x\n    - kid\n- a\n  more\n- b'
+    const edit = listIndentForTab(value, value.indexOf('a'), value.length)!
+    expect(
+      value.slice(0, edit.start) + edit.replacement + value.slice(edit.end),
+    ).toBe('- x\n    - kid\n    - a\n  more\n    - b')
+  })
+
+  it.each(['b', 'more'])('is moved from either line: %s', (at) => {
+    const nested = tab('1. a\n2. b\n   more\n3. c', at)
+    expect(nested).toBe('1. a\n   1. b\n   more\n2. c')
+    expect(tab(nested!, at, listOutdentForTab)).toBe(
+      '1. a\n2. b\n   more\n3. c',
+    )
   })
 })

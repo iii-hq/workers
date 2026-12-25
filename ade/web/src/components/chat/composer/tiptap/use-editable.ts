@@ -1,4 +1,4 @@
-// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/THIRD_PARTY_NOTICES.md.
+// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 // Changed for ADE.
 
 import type { Editor } from '@tiptap/core'
@@ -8,7 +8,8 @@ import { useEffect, useRef } from 'react'
 export function useEditable(editor: Editor | null, disabled: boolean): void {
   const resume = useRef(false)
   useEffect(() => {
-    if (!editor) return
+    // One that TipTap took away; the next one comes with this state.
+    if (!editor || editor.isDestroyed) return
     const { dom } = editor.view
     const page = dom.ownerDocument
     if (disabled && editor.isEditable) resume.current = editor.view.hasFocus()
