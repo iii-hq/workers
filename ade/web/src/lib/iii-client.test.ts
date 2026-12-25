@@ -51,6 +51,7 @@ function fakeSdk() {
         },
       }
     },
+    currentInvocation: () => undefined,
     addConnectionStateListener: () => () => {},
     shutdown: async () => {},
   } as unknown as ISdk
