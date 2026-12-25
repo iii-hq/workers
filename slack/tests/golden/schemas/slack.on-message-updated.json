@@ -67,6 +67,9 @@
           },
           {
             "properties": {
+              "arguments": {
+                "default": null
+              },
               "function_id": {
                 "type": "string"
               },

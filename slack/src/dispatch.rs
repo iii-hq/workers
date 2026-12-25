@@ -2,13 +2,12 @@
 //! mention, capture untagged messages as thread context, and resolve approvals.
 
 use crate::access;
+use crate::approvals;
 use crate::attached;
-use crate::clients::{approval, slack};
 use crate::deps::Deps;
 use crate::kv::{self, PendingMsg};
 use crate::turn;
 use crate::types::{EventCallback, InteractionPayload, MessageEvent, SlackEvent};
-use serde_json::json;
 
 /// Slack retries a failed delivery for a few minutes; keep the dedupe window a
 /// bit longer, and evict beyond it so the map cannot grow unbounded.
@@ -189,69 +188,8 @@ pub async fn process_interaction(deps: &Deps, payload: InteractionPayload) {
         let Some(token) = action.value.clone() else {
             continue;
         };
-        let Some(cb) = kv::load_approval_cb(deps, &token).await else {
-            continue;
-        };
-        let result = match action.action_id.as_str() {
-            "slack_approve" => {
-                approval::resolve(
-                    &deps.iii,
-                    &cb.session_id,
-                    &cb.function_call_id,
-                    true,
-                    cb.namespace.as_deref(),
-                    cfg.timeout_ms,
-                )
-                .await
-            }
-            "slack_reject" => {
-                approval::resolve(
-                    &deps.iii,
-                    &cb.session_id,
-                    &cb.function_call_id,
-                    false,
-                    cb.namespace.as_deref(),
-                    cfg.timeout_ms,
-                )
-                .await
-            }
-            "slack_approve_always" => {
-                let _ = approval::resolve(
-                    &deps.iii,
-                    &cb.session_id,
-                    &cb.function_call_id,
-                    true,
-                    cb.namespace.as_deref(),
-                    cfg.timeout_ms,
-                )
-                .await;
-                approval::approve_always(
-                    &deps.iii,
-                    &cb.session_id,
-                    &cb.function_id,
-                    cb.namespace.as_deref(),
-                    cfg.timeout_ms,
-                )
-                .await
-            }
-            _ => continue,
-        };
-        if let Err(e) = result {
-            tracing::warn!(error = %e, "approval resolve failed");
-        }
-        // Clear the buttons.
-        let _ = slack::call(
-            deps,
-            "chat.update",
-            json!({
-                "channel": cb.channel,
-                "ts": cb.message_ts,
-                "text": format!("Approval resolved: {}", action.action_id.trim_start_matches("slack_")),
-                "blocks": [],
-            }),
-        )
-        .await;
-        kv::delete_approval_cb(deps, &token).await;
+        let user = payload.user.as_ref().map(|user| user.id.as_str());
+        approvals::decide(deps, &action.action_id, &token, user).await;
     }
 }
 

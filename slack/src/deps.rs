@@ -9,6 +9,7 @@ use serde::Serialize;
 use tokio::sync::{Mutex, RwLock};
 
 use crate::configuration::ConfigCell;
+use crate::kv::Target;
 use crate::secrets::{Fetch, SecretCache, bus_fetch};
 
 pub const STATE_SCOPE: &str = "slack";
@@ -55,6 +56,14 @@ pub struct StreamState {
 
 /// What reached Slack of an entry that is not the current one; `ts` only for a
 /// message that can still be edited.
+/// What a running turn is at, as its thread shows it.
+#[derive(Debug, Clone)]
+pub struct Step {
+    pub words: String,
+    pub since: Instant,
+    pub target: Target,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SentEntry {
     pub ts: Option<String>,
@@ -79,6 +88,10 @@ pub struct RuntimeState {
     pub streams: DashMap<String, StreamState>,
     /// Per-session lock serializing the stream read-modify-write across awaits.
     pub stream_locks: DashMap<String, Arc<Mutex<()>>>,
+    /// session_id -> the step its running turn is at.
+    pub steps: DashMap<String, Step>,
+    /// Held calls a click is deciding right now.
+    pub deciding: DashSet<String>,
     /// Sessions asked for the reply their last turn ended without.
     pub asked_for_reply: DashSet<String>,
     /// Seen Slack `event_id`s -> first-seen time (retry dedupe, time-windowed).

@@ -41,14 +41,24 @@ pub async fn handle_addressed(
     }
 
     let session = kv::thread_session(deps, team, channel, thread_ts).await;
-    let is_new = session.is_none();
-    let session_id = session.unwrap_or_else(|| kv::new_thread_session_id(team, channel, thread_ts));
-
     let user_text = strip_mention(raw_text, deps.bot_user_id().await.as_deref());
+
+    if is_stop(&user_text) {
+        let sessions = match session {
+            Some(session) => vec![session],
+            // Written on its own, not in a thread.
+            None if thread_ts == event_ts => running(deps, channel, user_id).await,
+            None => Vec::new(),
+        };
+        stop(deps, sessions, channel, thread_ts, event_ts).await;
+        return Ok(());
+    }
 
     // Build context from captured (untagged) messages, plus the full thread on
     // the first mention. A `/compact` goes bare, so the harness runs it as the
     // command and the pending buffer waits for the next mention.
+    let is_new = session.is_none();
+    let session_id = session.unwrap_or_else(|| kv::new_thread_session_id(team, channel, thread_ts));
     let mut context: Vec<PendingMsg> = Vec::new();
     if !is_compact(&user_text) {
         if is_new && cfg.backfill_thread {
@@ -115,6 +125,59 @@ pub async fn handle_addressed(
     .await;
 
     Ok(())
+}
+
+/// The whole message is a word for stop, in one of the team's languages.
+fn is_stop(text: &str) -> bool {
+    let word = text.trim().trim_end_matches(['.', '!']).to_lowercase();
+    [
+        "stop", "/stop", "cancel", "para", "pare", "parar", "cancela", "cancele", "cancelar",
+    ]
+    .contains(&word.as_str())
+}
+
+/// The sessions `user` has running in `channel`.
+async fn running(deps: &Deps, channel: &str, user: Option<&str>) -> Vec<String> {
+    let turns = deps.runtime.turns.iter();
+    let all: Vec<String> = turns.map(|turn| turn.key().clone()).collect();
+    let mut theirs = Vec::new();
+    for session in all {
+        if let Some(target) = kv::session_target(deps, &session).await
+            && target.channel == channel
+            && target.recipient_user_id.as_deref() == user
+        {
+            theirs.push(session);
+        }
+    }
+    theirs
+}
+
+/// Stop them. Each thread says so when its turn ends; the message that asked
+/// gets a mark.
+async fn stop(deps: &Deps, sessions: Vec<String>, channel: &str, thread_ts: &str, event_ts: &str) {
+    let timeout_ms = deps.cfg().await.timeout_ms;
+    let mut stopped = false;
+    for session in sessions {
+        match harness::stop(&deps.iii, &session, timeout_ms).await {
+            Ok(stopping) => stopped |= stopping,
+            Err(error) => tracing::warn!(%error, session, "harness::stop failed"),
+        }
+    }
+    let (method, params) = if stopped {
+        (
+            "reactions.add",
+            json!({ "channel": channel, "timestamp": event_ts, "name": "octagonal_sign" }),
+        )
+    } else {
+        (
+            "chat.postMessage",
+            json!({ "channel": channel, "thread_ts": thread_ts,
+                "text": "Nothing is running here." }),
+        )
+    };
+    if let Err(error) = slack::call(deps, method, params).await {
+        tracing::warn!(%error, method, "could not answer the stop");
+    }
 }
 
 fn options(
@@ -413,6 +476,12 @@ mod tests {
     fn only_a_leading_compact_word_is_the_command() {
         assert!(is_compact("/compact") && is_compact(" /compact keep the plan "));
         assert!(!is_compact("/compaction") && !is_compact("please /compact"));
+    }
+
+    #[test]
+    fn only_a_message_that_is_the_word_alone_stops() {
+        assert!(is_stop("stop") && is_stop(" Para! ") && is_stop("CANCELA."));
+        assert!(!is_stop("para o deploy") && !is_stop("stop the deploy") && !is_stop(""));
     }
 
     #[test]

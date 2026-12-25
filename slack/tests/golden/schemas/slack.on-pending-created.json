@@ -3,7 +3,31 @@
   "function_id": "slack::on-pending-created",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "AccessRequest": {
+        "properties": {
+          "requested_root": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "requested_root"
+        ],
+        "type": "object"
+      }
+    },
     "properties": {
+      "access_request": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/AccessRequest"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Set when the call waits for access to a folder."
+      },
       "arguments_excerpt": {
         "default": null
       },

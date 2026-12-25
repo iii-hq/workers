@@ -139,6 +139,11 @@ pub struct ApprovalCallback {
     pub message_ts: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// The card's question and arguments, to write its outcome under them.
+    #[serde(default)]
+    pub head: String,
+    #[serde(default)]
+    pub detail: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -213,6 +218,8 @@ pub enum ContentBlock {
     },
     FunctionCall {
         function_id: String,
+        #[serde(default)]
+        arguments: Value,
     },
     #[serde(other)]
     Other,
@@ -240,6 +247,14 @@ pub struct PendingApprovalRecord {
     pub arguments_excerpt: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// Set when the call waits for access to a folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_request: Option<AccessRequest>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct AccessRequest {
+    pub requested_root: String,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
