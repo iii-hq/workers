@@ -339,7 +339,8 @@ body. Never change a file of another app.
 When the brief has `takes`, nothing failed: they are the person's own commits,
 and the work is to take them out. See that the app works with them and send them
 as `next_step` says, in the same turn. With nothing broken you change nothing,
-and send them all the same.
+and send them all the same. `leaves_out` are the ones that came after the work
+began: they go with it only when the person asks for them, as `next_step` says.
 
 1. `iii-cloud::handoff::brief {handoff_id}`.
 2. Work only in `worktree.path`. When it is the person's folder (its path is
@@ -347,8 +348,9 @@ and send them all the same.
    `iii-cloud::handoff::worktree {handoff_id}` first and use the path it
    answers. Its branch starts at the base with the person's own commits, which go
    in the deploy too: never take one out, never reset the branch onto another,
-   never `gh pr reopen`, never cherry-pick commits you did not make, never edit
-   a vendored binary (fix the compose file).
+   never `gh pr reopen`, never cherry-pick commits you did not make (but the
+   ones in `leaves_out`, once the person asks for them), never edit a vendored
+   binary (fix the compose file).
 3. ONE `shell::exec` that prints what the brief does not carry: the compose
    file, the manifests of the workers it names, and `git status --short`. Not
    one call per file.

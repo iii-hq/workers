@@ -221,7 +221,7 @@ pub(crate) async fn commits(
         let shared = timeout_at(until, shared).await.ok()??;
         projects.retain(|id| shared.contains(id));
     }
-    let mut all = crate::publish::away(ctx, &projects, session, of_a_fix, until).await;
+    let mut all = crate::publish::away(ctx, &projects, session, until).await;
     // Whoever asks has gone by now, and would not know what this says it was told.
     if Instant::now() >= until {
         return None;
@@ -248,16 +248,21 @@ pub(crate) async fn commits(
             forget(s);
         });
     }
+    all.retain(|away| !away.says.is_empty());
     if all.is_empty() {
         return None;
     }
-    let says: Vec<String> = all.into_iter().map(|away| away.says).collect();
-    let not_you = match of_a_fix {
-        true => String::new(),
-        false => format!(" {}", crate::publish::NOT_YOU),
-    };
+    let says: Vec<&str> = all.iter().map(|away| &*away.says).collect();
+    let mut then: Vec<&str> = all
+        .iter()
+        .filter_map(|a| a.once_they_ask.as_deref())
+        .collect();
+    if !of_a_fix {
+        then.push(crate::publish::NOT_YOU);
+    }
+    let then: String = then.into_iter().map(|then| format!(" {then}")).collect();
     Some(format!(
-        "The worker iii-cloud says which commits of the person's own are not live now, in the projects this conversation dealt with. {} It is newer than what was said of them here, and their screens show it: go by it whenever you speak of them. It asks for nothing: say it only where it answers them.{not_you}",
+        "The worker iii-cloud says which commits of the person's own are not live now, in the projects this conversation dealt with. {} It is newer than what was said of them here, and their screens show it: go by it whenever you speak of them. It asks for nothing: say it only where it answers them.{then}",
         says.join(" ")
     ))
 }

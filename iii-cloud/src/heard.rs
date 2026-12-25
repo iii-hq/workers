@@ -30,6 +30,7 @@ use crate::handoff::{
 };
 use crate::minichat::{FIX, LIVE, asks_to_fix, asks_to_go_live, numbers};
 use crate::power::Caller;
+use crate::publish::Told;
 use crate::queue::{self, now_ms};
 use crate::store::State;
 use crate::types::*;
@@ -204,6 +205,9 @@ fn answer(notes: Option<Vec<String>>) -> Value {
 }
 
 /// What the agent of a fix is told of the words that are not for it, or that another message follows up.
+///
+/// "Publish my commits" is heard here as in every other conversation of theirs: the work of this one takes the ones it
+/// leaves out, or another begins ([`crate::publish`]).
 async fn notes(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
     let (session, turn) = (step["session_id"].as_str()?, step["turn_id"].as_str()?);
     let h = ctx.store.read(|s| {
@@ -213,18 +217,51 @@ async fn notes(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
     })?;
     let now = Instant::now();
     let until = now + READS;
-    let new = new_words(ctx, session, until).await?;
+    let (new, before) = words_and_before(ctx, session, until).await?;
     let begins = step["step"].as_u64() == Some(0);
-    if let Some(told) = its_own_fix(ctx, &h, step, &new, (until, now + PRESSES)).await {
+    let on_the_page = ctx.live_words.lock().unwrap().get(session).cloned();
+    let on_the_page = |entry: &Value| is_ours(entry) && on_the_page == Some(words_of(entry));
+    let theirs = |entry: &&Value| is_typed(entry) || on_the_page(entry);
+    let before = before.as_ref().map(words_of);
+    let to_publish =
+        |entry: &Value| crate::publish::asked(ctx, &words_of(entry), before.as_deref());
+    let last = new.last().filter(theirs);
+    let publishes = last.is_some_and(|last| to_publish(last).is_some());
+    let its_own = async || its_own_fix(ctx, &h, step, &new, (until, now + PRESSES)).await;
+    let own = if publishes { None } else { its_own().await };
+    if let Some(told) = own {
         return Some(vec![told, their_language(ctx, &new)]);
     }
-    let mut notes = vec![];
-    for entry in new.iter().filter(|entry| is_typed(entry)) {
+    let (mut notes, mut takes) = (vec![], vec![]);
+    for entry in new.iter().filter(theirs) {
         let text = first_text(&entry["message"]);
-        let text = iii_activity::without_context(&text);
-        if let Some(what) = other_fix(ctx, &h, text, until).await {
+        if let Some(asked) = to_publish(entry) {
+            let Some(mut chat) = persons_chat(ctx, session, true, until).await else {
+                continue;
+            };
+            let project = project_of(ctx, &h).and_then(|(project, _)| project.cloud_project);
+            chat.works_on = project.map(|project| project.id);
+            match crate::publish::begin(ctx, &text, &asked, &chat, until).await {
+                Some(Told::Says(what)) => notes.push(what),
+                Some(Told::Takes(what)) => takes.push(what),
+                None => {}
+            }
+        } else if is_typed(entry)
+            && let text = iii_activity::without_context(&text)
+            && let Some(what) = other_fix(ctx, &h, text, until).await
+        {
             notes.push(what);
         }
+    }
+    if notes.is_empty() && !takes.is_empty() {
+        return Some(takes);
+    }
+    // With nothing left out, they are the name of what its button puts live.
+    if notes.is_empty()
+        && publishes
+        && let Some(told) = its_own().await
+    {
+        return Some(vec![told, their_language(ctx, &new)]);
     }
     if notes.is_empty() {
         let (stands, commits) = match new.iter().any(|entry| is_a_word(ctx, entry)) {
@@ -258,6 +295,7 @@ async fn notes(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
         });
     }
     notes.extend([tell(only), their_language(ctx, &new)]);
+    notes.extend(takes);
     Some(notes)
 }
 
@@ -304,13 +342,8 @@ fn tell(only: bool) -> String {
     )
 }
 
-/// What was sent to a chat since its agent last spoke: before that, an earlier step heard it.
-async fn new_words(ctx: &Ctx, session: &str, until: Instant) -> Option<Vec<Value>> {
-    let (new, _) = words_and_before(ctx, session, until).await?;
-    Some(new)
-}
-
-/// The same, with the last thing the person typed before that.
+/// What was sent to a chat since its agent last spoke, as an earlier step heard what is before that; and the last thing
+/// the person typed before it.
 async fn words_and_before(
     ctx: &Ctx,
     session: &str,
@@ -385,7 +418,8 @@ async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
         };
         let told = notes.len();
         if let Some(asked) = &to_publish {
-            notes.extend(crate::publish::begin(ctx, &text, asked, &chat, until).await);
+            let begins = crate::publish::begin(ctx, &text, asked, &chat, until).await;
+            notes.extend(begins.map(Told::text));
         }
         if to_go_live {
             ready = to_put_live(ctx, &others, &chat, until).await;
@@ -452,6 +486,8 @@ pub(crate) struct Chat {
     cloud: bool,
     /// The machine's project it is about.
     pub project: Option<String>,
+    /// The iii cloud project that the work of this conversation is of, when it is the chat of one.
+    pub works_on: Option<String>,
 }
 
 impl Chat {
@@ -492,6 +528,7 @@ async fn opened_from(ctx: &Ctx, session: &str, of_a_fix: bool, until: Instant) -
             session: session.to_owned(),
             cloud: from == Some(CLOUD),
             project: kept["project_id"].as_str().map(str::to_owned),
+            works_on: None,
         })
     })
 }
@@ -1075,22 +1112,33 @@ async fn its_own_fix(
     })
 }
 
-/// The person writes this on the page, in the chat of `h`. Whether it is about putting its fix live: the message goes
-/// to the chat from this worker, and what they wrote is kept, for the press to be theirs there too.
-pub(crate) fn on_the_page(ctx: &Ctx, h: &Handoff, text: &str) -> bool {
-    let Some(session) = h.agent.session_id.clone().filter(|_| h.fix.is_some()) else {
-        return false;
+/// The person writes this on the page, in the chat of `h`. What its turn may do when it is about putting its fix live,
+/// or about publishing their commits: the message goes to the chat from this worker, and what they wrote is kept, for
+/// the press, or the work that begins, to be theirs there too.
+pub(crate) async fn on_the_page(ctx: &Ctx, h: &Handoff, text: &str) -> Option<Intent> {
+    let session = h.agent.session_id.clone().filter(|_| h.fix.is_some())?;
+    let publishes = crate::publish::asked(ctx, text, None).is_some();
+    let is_order = || {
+        let order = order_of(text, &Own::of(ctx, h));
+        matches!(order, Some(Order::This | Order::Another))
     };
-    let is_it = matches!(
-        order_of(text, &Own::of(ctx, h)),
-        Some(Order::This | Order::Another)
-    );
+    let intent = match publishes && crate::publish::takes_more(h) {
+        // Its agent brings the ones it left out.
+        true => {
+            let left = crate::publish::left_out(ctx, h).await;
+            Some(match left.is_some_and(|left| !left.is_empty()) {
+                true => Intent::Fix,
+                false => Intent::Ask,
+            })
+        }
+        false => (publishes || is_order()).then_some(Intent::Ask),
+    };
     let mut words = ctx.live_words.lock().unwrap();
-    match is_it {
-        true => words.insert(session, text.to_owned()),
-        false => words.remove(&session),
+    match intent {
+        Some(_) => words.insert(session, text.to_owned()),
+        None => words.remove(&session),
     };
-    is_it
+    intent
 }
 
 /// What somebody wrote, without what a screen or this worker puts around it.

@@ -920,7 +920,7 @@ async fn of_theirs(
     let branch = format!("origin/{}", env.branch.as_deref().unwrap_or("HEAD"));
     let on = [Some(&*branch), served, Some(commit)];
     let stays = crate::check::only_here(folder, &tip, &on, &up).await;
-    let stays = stays.unwrap_or_default();
+    let stays = crate::check::not_in_copy(copy, commit, stays.unwrap_or_default()).await;
     Some((goes, stays))
 }
 

@@ -5383,6 +5383,8 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         deploy,
         environment_said: crate::fix::brief_evidence(h),
         takes: h.fix.as_ref().map_or(vec![], |fix| fix.takes.clone()),
+        // `publish::says_what_stays` has them.
+        leaves_out: vec![],
         intent: h.agent.intent,
         context: h
             .agent
@@ -5465,6 +5467,11 @@ pub async fn brief_for(ctx: &Arc<Ctx>, request: HandoffBriefRequest) -> Res<Hand
             ..told
         });
     let mut told = told.ok_or_else(|| CloudError::invalid("no such hand-off"))?;
+    let its = |h: &&Handoff| h.id == told.brief.handoff_id;
+    let h = ctx.store.read(|s| s.handoffs.iter().find(its).cloned());
+    if let Some(h) = h {
+        crate::publish::says_what_stays(ctx, &h, &mut told.brief).await;
+    }
     crate::agent_log::brief(ctx, &mut told.brief, Look::to_hide());
     Ok(told)
 }

@@ -6524,6 +6524,11 @@ impl World {
     /// iii cloud says that production serves this commit, before all that it says besides. `latest`: its newest
     /// deployment, when that is another one.
     async fn says_it_serves(&self, served: &str, latest: Value) {
+        self.says_it_serves_beside(&[], served, latest).await;
+    }
+
+    /// The same, with these projects of the same repository, which serve nothing yet.
+    async fn says_it_serves_beside(&self, others: &[&str], served: &str, latest: Value) {
         let say = async |route: &str, body: Value| {
             Mock::given(method("GET"))
                 .and(path(format!("/api/v1{route}")))
@@ -6539,8 +6544,17 @@ impl World {
         let project = json!({"id": SHOP, "name": "Shop", "endpoint_slug": "shop",
             "repository": {"id": 1, "full_name": "ada/hello-iii", "default_branch": "main"},
             "environments": [production]});
+        let mut projects = vec![project];
+        for name in others {
+            let mut other = projects[0].clone();
+            other["id"] = json!(format!("p-{name}"));
+            (other["name"], other["endpoint_slug"]) = (json!(name), json!(name));
+            other["environments"][0]["id"] = json!(format!("e-{name}"));
+            other["environments"][0]["current"] = Value::Null;
+            projects.push(other);
+        }
         let board = format!("/teams/{ACME}/projects/summary");
-        say(&board, json!({ "projects": [project] })).await;
+        say(&board, json!({ "projects": projects })).await;
     }
 
     fn commits_in_their_folder(&self, file: &str, message: &str) {
@@ -8458,10 +8472,11 @@ async fn a_commit_they_ask_for_later_is_theirs_in_the_ok_and_in_what_goes() {
     w.talks(Some("chat"), None, None).await;
     w.h.ctx.linked.forget();
     let told = w.talks_of_it("z").await;
-    has(
-        &told,
-        &["Shop has 1 commit of theirs that is not live on production: “Not yet”."],
+    let one = format!(
+        "Shop has 1 commit of theirs that is not live on production: “Not yet” ({}).",
+        w.newest()
     );
+    has(&told, &[&one]);
 }
 
 /// Over a change of the agent's, the commit that it brought is still theirs. In doubt none is: one that the person
@@ -10439,11 +10454,23 @@ async fn the_chat_of_a_work_hears_of_the_commits_that_it_leaves_out() {
     has(
         &told,
         &[
-            "Shop has 1 commit of theirs that is not live on production: “Explain the swaps”.",
-            "“Publish my commits of Shop”, written by them in a conversation of theirs that is no fix's",
-            "“Publish with your agent” in the Console of this machine",
+            &format!(
+                "Shop has 1 commit of theirs that is not live on production: “Explain the swaps” ({}).",
+                w.newest()
+            ),
+            "Your work leaves it out. Only when they ask for it too, in whatever words, take it along.",
+            "`git cherry-pick` in your worktree",
+            "Look for nothing in the person's folder.",
         ],
     );
+    // Its own work takes it: nobody is sent elsewhere, nor told to press another button.
+    for not in [
+        "Publish my commits",
+        "Publish with your agent",
+        "Never push",
+    ] {
+        assert!(!told.contains(not), "{not}: {told}");
+    }
     assert_eq!(w.talks_of_it("c").await, "");
     let told = asks("t2").await;
     has(
@@ -10456,6 +10483,261 @@ async fn the_chat_of_a_work_hears_of_the_commits_that_it_leaves_out() {
     );
     assert_eq!(asks("t3").await, "");
     assert_eq!(w.waiting().len(), 0, "a question begins nothing");
+}
+
+impl World {
+    /// The newest commit of their folder, as an agent is told of it.
+    fn newest(&self) -> String {
+        git(&self.repo.checkout, &["rev-parse", "HEAD"])[..7].to_owned()
+    }
+
+    /// They write it in the chat of the work: what its agent is told.
+    async fn asks_its_agent(&self, turn: &str, text: &str) -> String {
+        self.types(text);
+        let told = self.step(turn, 0).await;
+        told.as_str().unwrap_or_default().to_owned()
+    }
+
+    /// Its agent brings these there, the oldest first. False: one conflicts.
+    fn brings(&self, commits: &[&str]) -> bool {
+        let all = [&["cherry-pick"], commits].concat();
+        let mut git = std::process::Command::new("git");
+        let git = git.arg("-C").arg(self.worktree()).args(all);
+        let later = (chrono::Utc::now() + chrono::Duration::seconds(5)).to_rfc3339();
+        git.env("GIT_COMMITTER_DATE", later)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    }
+
+    /// "Publish my commits" in a conversation of theirs, until the work it begins is ready.
+    async fn has_their_commits_ready(&self, commits: &[&str]) -> FixStatus {
+        hub(self).await;
+        self.made(commits);
+        self.talks(Some("chat"), None, None).await;
+        self.asks("Publish my commits of Shop").await;
+        self.sends(1).await;
+        self.sends_as("Send the commits").await;
+        self.ends(Value::Null);
+        self.until("ready", |f| f.state == FixState::Ready).await
+    }
+}
+
+/// D-259: with a work ready, "send my new commit too" took nothing: its agent read the person's folder, one OK more, and
+/// said that a work takes only what comes with its beginning. It is told which are left out and how they go, in the
+/// brief too, and the words that publish mean the same there.
+#[tokio::test]
+async fn the_commits_that_came_after_go_with_the_work_when_they_ask_in_its_chat() {
+    let w = world(&[]).await;
+    let first = w.has_their_commits_ready(&["Explain the swaps"]).await;
+    let brief = w.brief().await.brief;
+    assert_eq!(names(&brief.leaves_out), [""; 0]);
+    assert!(
+        !brief.next_step.contains("cherry-pick"),
+        "{}",
+        brief.next_step
+    );
+
+    w.commits_in_their_folder("hours", "Say the hours");
+    let hours = w.newest();
+    w.commits_in_their_folder("pay", "List the ways to pay");
+    let pay = w.newest();
+    w.h.ctx.linked.forget();
+    let brief = w.brief().await.brief;
+    let left = ["List the ways to pay", "Say the hours"];
+    assert_eq!(
+        (names(&brief.leaves_out), names(&brief.takes)),
+        (left.to_vec(), vec!["Explain the swaps"])
+    );
+    let rule = "Only when they ask for them too, in whatever words, take them along. `git cherry-pick` in your worktree, the oldest first";
+    has(
+        &brief.next_step,
+        &[
+            "`leaves_out` has 2 commits of the person's that came after",
+            rule,
+        ],
+    );
+
+    let told = w.asks_its_agent("a", "Publish my commits").await;
+    let both = format!("“List the ways to pay” ({pay}), “Say the hours” ({hours})");
+    has(
+        &told,
+        &[
+            "“Publish commits · production” of Shop, the work of this conversation, is not live yet",
+            &format!("leaves out {both}. Take them along now. `git cherry-pick`"),
+            "same pull request, one OK",
+            "`git cherry-pick --skip` leaves out only that one",
+            "Nothing goes live by it",
+        ],
+    );
+    for not in ["Never push", "one short sentence", "end your turn"] {
+        assert!(!told.contains(not), "{not}: {told}");
+    }
+    assert!(w.waiting().is_empty(), "no other work begins");
+    assert!(w.brings(&[&hours, &pay]));
+    assert_eq!(w.talks_of_it("b").await, "", "its agent brought them");
+    let brief = w.brief().await.brief;
+    let all = ["List the ways to pay", "Say the hours", "Explain the swaps"];
+    assert_eq!(
+        (names(&brief.leaves_out), names(&brief.takes)),
+        (vec![], all.to_vec())
+    );
+    let sends = w.told_of(&w.request().await).await.1;
+    has(
+        &sends.title,
+        &["Send your 3 commits", "update pull request #41"],
+    );
+    w.sends_as("Send the commits").await;
+    w.ends(Value::Null);
+    let live = git(&w.repo.checkout, &["rev-parse", "origin/main"]);
+    w.until("ready", |f| {
+        f.state == FixState::Ready && f.commit != first.commit
+    })
+    .await;
+    let now = w.status_with(&live).await;
+    assert_eq!(
+        (now.handoff_id, now.pull_request),
+        (first.handoff_id, first.pull_request)
+    );
+    assert_eq!(
+        (names(&now.commits), names(&now.leaves_out)),
+        (all.to_vec(), vec![])
+    );
+
+    // With none left out, they are what its button puts live, as before.
+    let told = w.asks_its_agent("c", "Publish my commits").await;
+    assert!(!told.contains("cherry-pick"), "{told}");
+    has(
+        &told,
+        &["It asks to put “Publish commits · production” of Shop live"],
+    );
+}
+
+/// One that does not go in takes nothing back of what was ready; settled, it is not said to stay behind.
+#[tokio::test]
+async fn a_commit_that_conflicts_stays_out_alone_or_goes_as_it_was_settled() {
+    let w = world(&[]).await;
+    w.has_their_commits_ready(&["Explain the swaps"]).await;
+    w.write("price-0", "In the agent's words");
+    w.sends_as("Say it shorter").await;
+    w.ends(Value::Null);
+    let live = git(&w.repo.checkout, &["rev-parse", "origin/main"]);
+    let its = git(&w.worktree(), &["rev-parse", "HEAD"]);
+    let is_its = |f: &FixStatus| f.state == FixState::Ready && f.commit.as_ref() == Some(&its);
+    let ready = w.until("ready", is_its).await;
+    w.commits_in_their_folder("price-0", "Explain them better");
+    let theirs = w.newest();
+    w.h.ctx.linked.forget();
+
+    let told = w
+        .asks_its_agent("a", "Leve tamb\u{e9}m o meu commit novo")
+        .await;
+    has(
+        &told,
+        &[
+            &format!("“Explain them better” ({theirs})"),
+            "Only when they ask for it too",
+        ],
+    );
+    assert!(!w.brings(&[&theirs]));
+    git(&w.worktree(), &["cherry-pick", "--skip"]);
+    w.stops();
+    w.is(AgentPhase::Done).await;
+    w.until("ready still", is_its).await;
+    let left = names(&w.brief().await.brief.leaves_out).join(", ");
+    assert_eq!(left, "Explain them better");
+    assert_eq!(w.talks_of_it("b").await, "", "it stays as it was said");
+
+    assert!(!w.brings(&[&theirs]));
+    std::fs::write(w.worktree().join("price-0"), "Both").unwrap();
+    git(&w.worktree(), &["add", "."]);
+    git(&w.worktree(), &["cherry-pick", "--continue"]);
+    w.h.ctx.linked.forget();
+    assert_eq!(w.talks_of_it("c").await, "", "its agent settled it");
+    assert_eq!(names(&w.brief().await.brief.leaves_out), [""; 0]);
+    w.sends_as("Send the commits").await;
+    w.ends(Value::Null);
+    w.until("ready", |f| {
+        f.state == FixState::Ready && f.commit != ready.commit
+    })
+    .await;
+    assert_eq!(names(&w.status_with(&live).await.leaves_out), [""; 0]);
+}
+
+/// The words mean the same in every conversation of theirs: in the chat of a fix the work begins too, after that turn,
+/// and what was ready there stays so. The page's chat is that chat.
+#[tokio::test]
+async fn the_words_that_publish_begin_the_work_in_the_chat_of_a_fix_too() {
+    let of_a_fix = async || {
+        let (w, ready) = one_ready_on_the_page().await;
+        w.commits_in_their_folder("swaps", "Explain the swaps");
+        w.talks(Some("chat"), None, None).await;
+        (w, ready)
+    };
+    let says = [
+        "“Publish commits · production” of Shop is next in line, and begins by itself once this turn is over.",
+        "What was ready to deploy stays ready.",
+        "“Explain the swaps”",
+        "Then end your turn.",
+    ];
+    let (w, ready) = of_a_fix().await;
+    let told = w.asks_its_agent("theirs", "Publique os meus commits").await;
+    has(&told, &says);
+    let queue = w.waiting();
+    assert_eq!(
+        (queue.len(), queue[0].request.kind),
+        (1, HandoffKind::Ready)
+    );
+    // That turn is not of its work.
+    let is_it = |f: &FixStatus| f.handoff_id == ready.handoff_id && f.commit == ready.commit;
+    w.until("ready still", |f| is_it(f) && f.state == FixState::Ready)
+        .await;
+
+    // Without a name, they are of the project of the work of that chat, and not of another one here.
+    let (w, _) = of_a_fix().await;
+    w.server.reset().await;
+    let live = git(&w.repo.checkout, &["rev-parse", "origin/main"]);
+    w.says_it_serves_beside(&["loja-api"], &live, Value::Null)
+        .await;
+    w.h.ctx.linked.forget();
+    w.links().await;
+    let told = w.asks_its_agent("theirs", "Publish my commits").await;
+    has(&told, &says);
+    let told = w
+        .asks_its_agent("other", "Publish my commits of loja-api")
+        .await;
+    has(&told, &["“Publish commits · production” of loja-api"]);
+
+    // What an agent or a script sent begins nothing, nor does a question.
+    let (w, _) = of_a_fix().await;
+    w.agent.lock().unwrap().by = Some("e_1f00".into());
+    let told = w.asks_its_agent("a", "Publish my commits").await;
+    assert!(!told.contains("asks to publish"), "{told}");
+    w.agent.lock().unwrap().by = None;
+    let told = w.asks_its_agent("b", "Publish my commits?").await;
+    assert!(!told.contains("asks to publish"), "{told}");
+    assert!(w.waiting().is_empty());
+
+    // On the page they go to the chat from this worker, and are the person's all the same.
+    let request = AgentSendRequest {
+        text: "Publish my commits".into(),
+        intent: None,
+        context: None,
+        handoff_id: Some(w.handoff().id),
+        environment_id: None,
+    };
+    let before = w.sent().len();
+    iii_cloud::minichat::send(&w.h.ctx, request).await.unwrap();
+    let sent = w.sends(before + 1).await;
+    assert!(!may_change(&sent), "it is no work for this agent");
+    let key = sent["idempotency_key"].as_str().unwrap();
+    w.agent.lock().unwrap().by = Some(format!("e_idem_{key}"));
+    let told = w
+        .asks_its_agent("d", sent["message"].as_str().unwrap())
+        .await;
+    has(&told, &says);
+    assert_eq!(w.waiting().len(), 1);
 }
 
 /// "What is left is to press Deploy" was half of it: writing it there is the press too. The words that the person hears

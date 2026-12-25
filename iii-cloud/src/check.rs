@@ -1302,6 +1302,35 @@ pub(crate) async fn picked(copy: &Path, commit: &str) -> Vec<Picked> {
     all.await.unwrap_or_default()
 }
 
+/// The ones of `all`, commits of the person's folder, that `commit` of a copy of it does not have: neither the commit
+/// itself, nor one with its author, moment and name. Brought over a conflict it is another change, and still that one.
+pub(crate) async fn not_in_copy(
+    copy: &Path,
+    commit: &str,
+    mut all: Vec<CommitLine>,
+) -> Vec<CommitLine> {
+    if all.is_empty() {
+        return all;
+    }
+    let said = "--format=%H%x1f%an%x1f%ae%x1f%at%x1f%s";
+    let there = git(copy, &["log", "--no-merges", said, "-n", "500", commit]).await;
+    let there = there.unwrap_or_default();
+    let there: Vec<_> = there.lines().filter_map(|l| l.split_once('\x1f')).collect();
+    let mut args = vec!["show", "-s", said];
+    args.extend(all.iter().map(|c| c.sha.as_str()));
+    let made = git(copy, &args).await.unwrap_or_default();
+    let made: Vec<_> = made.lines().filter_map(|l| l.split_once('\x1f')).collect();
+    all.retain(|c| {
+        let who = made
+            .iter()
+            .find(|(sha, _)| *sha == c.sha)
+            .map(|(_, who)| who);
+        let is_it = |(sha, by): &(&str, &str)| *sha == c.sha || who == Some(by);
+        !there.iter().any(is_it)
+    });
+    all
+}
+
 /// The commits of `tip` that `not` does not have, one a line, for [`committed`].
 async fn committed_in(copy: &Path, tip: &str, not: &str) -> Option<String> {
     let not = format!("^{not}");
