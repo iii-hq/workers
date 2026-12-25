@@ -4,6 +4,7 @@
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 
+use crate::access;
 use crate::attached;
 use crate::clients::{harness, router, slack};
 use crate::config::{ModelRef, WorkerConfig};
@@ -29,6 +30,13 @@ pub async fn handle_addressed(
 
     if !allowed(&cfg, channel, team) {
         tracing::info!(channel, "message ignored (not in allowlist)");
+        return Ok(());
+    }
+    if cfg.internal_only
+        && let Err(refusal) = access::check(deps, user_id, channel).await
+    {
+        tracing::info!(channel, ?refusal, "message refused (internal_only)");
+        access::tell(deps, refusal, user_id, channel, thread_ts).await;
         return Ok(());
     }
 

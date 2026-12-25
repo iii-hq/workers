@@ -1,6 +1,7 @@
 //! Route inbound Slack events and interactions: gate harness turns on explicit
 //! mention, capture untagged messages as thread context, and resolve approvals.
 
+use crate::access;
 use crate::attached;
 use crate::clients::{approval, slack};
 use crate::deps::Deps;
@@ -172,6 +173,18 @@ pub async fn process_interaction(deps: &Deps, payload: InteractionPayload) {
         return;
     }
     let cfg = deps.cfg().await;
+    if cfg.internal_only {
+        let user = payload.user.as_ref().map(|u| u.id.as_str());
+        let Some(channel) = payload.channel.as_ref().map(|c| c.id.as_str()) else {
+            return;
+        };
+        if let Err(refusal) = access::check(deps, user, channel).await {
+            tracing::info!(channel, ?refusal, "approval refused (internal_only)");
+            let message = payload.message.as_ref().and_then(|m| m.ts.as_deref());
+            access::tell(deps, refusal, user, channel, message.unwrap_or_default()).await;
+            return;
+        }
+    }
     for action in &payload.actions {
         let Some(token) = action.value.clone() else {
             continue;

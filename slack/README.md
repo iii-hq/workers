@@ -146,6 +146,7 @@ require_mention: true        # channels fire only on @bot mention (DMs always)
 backfill_thread: true        # pull prior thread replies into the session on first mention
 default_model: null          # optional; else the first model from router::models::list
 functions_allow: ["slack::*"]
+internal_only: false         # true: no guests, no shared channels (see below)
 ```
 
 Point the Slack app's **Event Subscriptions** request URL at
@@ -171,6 +172,12 @@ engine or namespace (two `slack` workers on one namespace register the same
 own `III_CONFIG_NAME`, whose configuration has only a bot token: no
 `user_token`, no `workspaces`, and no `SLACK_USER_TOKEN` in its environment
 (the env fallback would fill the blank `user_token`).
+
+**Who can start one:** everybody who can write to the bot, guests and people of
+other organizations in shared channels included. Set `internal_only: true` to
+answer only full members of the workspace, outside shared channels. Do it before
+you allow more than `slack::*`. A member can still bring outside text into a
+turn, for example by asking about a page or a pull request.
 
 ## Functions
 
