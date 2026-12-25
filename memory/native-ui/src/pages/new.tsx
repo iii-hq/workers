@@ -95,40 +95,52 @@ function useClosest(words: () => string, bank: () => string, first: Memory | nul
   return found
 }
 
-/** What was written, or picked, and not remembered: the sheet opens on it again, while the app runs. */
-interface Begun {
-  text: string
-  /** What the person chose of how it is told; null: nothing. */
-  bank: string | null
-  pins: boolean | null
-  weeks: boolean | null
-  /** The one it takes the place of. */
-  instead: Memory | null
+// The sheet as it was left, while the app runs: closed and opened again, whoever opens it, it goes on from there.
+const [text, setText] = createSignal('')
+/** Where it is told: where the sheet was opened from, or the place chosen since. */
+const [at, setPlace] = createSignal<string | null>(null)
+/** What the person chose; null: nothing, and it is told as what it knows is, or as any new one. */
+const [pins, setPins] = createSignal<boolean | null>(null)
+const [weeks, setWeeks] = createSignal<boolean | null>(null)
+/** The one the new words take the place of, as it was when that was chosen. */
+const [instead, setInstead] = createSignal<Memory | null>(null)
+/** Why that is asked again ('': it is not), and how many times it was. */
+const [undone, setUndone] = createSignal({ why: '', times: 0 })
+/** The words being remembered, or that were, and what came of them. */
+const [sent, setSent] = createSignal('')
+const [busy, setBusy] = createSignal(false)
+const [saved, setSaved] = createSignal<Saved | null>(null)
+const words = () => text().trim()
+
+const choose = (m: Memory | null): void => {
+  setUndone(({ times }) => ({ why: '', times }))
+  setInstead(m)
 }
-let begun: Begun | null = null
+/** Another one: it begins with what was typed on while the last one was being remembered, if anything was. */
+const again = (): void => {
+  const more = words() !== sent()
+  setSaved(null)
+  choose(null)
+  if (more) return
+  setText('')
+  setPins(null)
+  setWeeks(null)
+}
 
 export function NewPage(props: { params: JsonObject }) {
   const page = usePage()
-  const had = begun
-  const given = typeof props.params.text === 'string' ? props.params.text : ''
-  const [text, setText] = createSignal(had?.text ?? given)
-  const [chosen, setChosen] = createSignal(had?.bank ?? null)
-  /** What the person chose; null: nothing, and it is told as what it knows is, or as any new one. */
-  const [pins, setPins] = createSignal<boolean | null>(had?.pins ?? null)
-  const [weeks, setWeeks] = createSignal<boolean | null>(had?.weeks ?? null)
-  /** The one the new words take the place of, as it was when that was chosen. */
-  const [instead, setInstead] = createSignal(had?.instead ?? null)
-  /** Why that is asked again ('': it is not), and how many times it was. */
-  const [undone, setUndone] = createSignal({ why: '', times: 0 })
-  const [saved, setSaved] = createSignal<Saved | null>(null)
-
-  const words = () => text().trim()
+  untrack(() => {
+    // Remembered since: this is another one.
+    if (saved()) again()
+    if (words()) return
+    setText(typeof props.params.text === 'string' ? props.params.text : '')
+    setPlace(typeof props.params.bank === 'string' ? props.params.bank : null)
+    setPins(null)
+    setWeeks(null)
+  })
   const full = () => !tooShort(words())
-  // The place chosen, or the one it was opened from, when it is there; else about the person.
-  const bank = () => {
-    const at = chosen() ?? props.params.bank
-    return places().find((p) => p.bank === at)?.bank ?? settings().main
-  }
+  // When it is there; else about the person.
+  const bank = () => places().find((p) => p.bank === at())?.bank ?? settings().main
   const known = useClosest(words, bank, untrack(instead))
   /** It knows these very words: they are not kept twice, but said again. */
   const same = () => {
@@ -157,30 +169,17 @@ export function NewPage(props: { params: JsonObject }) {
     const why = now?.key === is?.key ? `It ${what}. Choose again.` : `The one you chose ${what}. This is another.`
     setUndone(({ times }) => ({ why, times: times + 1 }))
   })
-  const choose = (m: Memory | null) => {
-    setUndone(({ times }) => ({ why: '', times }))
-    setInstead(m)
-  }
-  createEffect(() => {
-    const now = { text: text(), bank: chosen(), pins: pins(), weeks: weeks(), instead: instead() }
-    begun = saved() || !words() || words() === given.trim() ? null : now
-  })
   const until = () => (!pinned() && (week() || namesWork(words())) ? moment().now + WEEK : null)
   const save = async () => {
     const chose = { pinned: pins() !== null, week: weeks() !== null }
     const how = { bank: bank(), pinned: pinned(), week: week(), chose }
-    const [m, kept] = [same(), words()]
-    const done = await (m ? sayAgain(m, how) : remember(kept, how, settings().main, instead()))
-    if (!done) return
-    // The sheet can be closed by now.
-    if (begun?.text.trim() === kept) begun = null
-    setSaved(done)
-  }
-  const again = () => {
-    setSaved(null)
-    setText('')
-    setPins(null)
-    setWeeks(null)
+    const m = same()
+    setSent(words())
+    setBusy(true)
+    const done = await (m ? sayAgain(m, how) : remember(words(), how, settings().main, instead())).finally(() =>
+      setBusy(false),
+    )
+    if (done) setSaved(done)
   }
 
   return (
@@ -199,7 +198,7 @@ export function NewPage(props: { params: JsonObject }) {
                   kind="primary"
                   large
                   weight={1}
-                  enabled={full() && !tooLong(words())}
+                  enabled={full() && !tooLong(words()) && !busy()}
                   about={`choice ${undone().times}`}
                   act={save}
                 >
@@ -270,7 +269,7 @@ export function NewPage(props: { params: JsonObject }) {
                   <Telling
                     how={{ pinned: pinned(), bank: bank(), until: until(), names: namesWork(words()) }}
                     onWhen={setPins}
-                    onWhere={setChosen}
+                    onWhere={setPlace}
                     onEnd={setWeeks}
                   />
                 </Column>

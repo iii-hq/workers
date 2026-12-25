@@ -958,6 +958,74 @@ describe('words begun in “Tell it something”', () => {
     expect(host.prop('text', 'value')).toBe('')
   })
 
+  it.each([
+    ['one', { bank: SHOP }, {}, 'shop-a1b2c3'],
+    ['none', {}, { bank: SHOP }, 'main'],
+  ])('are told where the sheet said, opened from %s place, whoever opens it next', async (_, from, next, bank) => {
+    host = await app(world())
+    const first = await sheet(from)
+    await host.type('text', 'The office is closed on Monday.')
+    const told = read(host, 'told')
+    await host.unmount(first)
+    await sheet(next)
+    expect(read(host, 'told')).toEqual(told)
+    await host.press('remember')
+    expect(called(host, 'memory::save')).toMatchObject([{ text: 'The office is closed on Monday.', bank }])
+  })
+
+  it('typed on while they are being remembered: that is the next one’s', async () => {
+    const { hold, open } = gate()
+    host = await app(world({ wait: (fn) => (fn === 'memory::save' ? hold : undefined) }))
+    const first = await sheet({ bank: SHOP })
+    await host.type('text', 'The office is closed on Monday.')
+    await host.press('remember')
+    const more = 'The office is closed on Monday. So is the shop.'
+    await host.type('text', more)
+    open()
+    await host.tick(200)
+    expect(shown(host, 'text')).toBe(false)
+    await host.press('another')
+    expect(host.prop('text', 'value')).toBe(more)
+    // And when the sheet is closed on what was remembered.
+    await host.press('remember')
+    await host.tick(200)
+    await host.unmount(first)
+    await sheet({ bank: SHOP })
+    expect(host.prop('text', 'value')).toBe('')
+  })
+
+  it('typed on, and closed on what was remembered: they are there the next time', async () => {
+    const { hold, open } = gate()
+    host = await app(world({ wait: (fn) => (fn === 'memory::save' ? hold : undefined) }))
+    const first = await sheet({ bank: SHOP })
+    await host.type('text', 'The office is closed on Monday.')
+    await host.press('remember')
+    await host.type('text', 'The office is closed on Monday. So is the shop.')
+    open()
+    await host.tick(200)
+    await host.press('done')
+    await host.unmount(first)
+    await sheet({})
+    expect(host.prop('text', 'value')).toBe('The office is closed on Monday. So is the shop.')
+  })
+
+  it('opened again before they are remembered, they are not remembered twice', async () => {
+    const { hold, open } = gate()
+    host = await app(world({ wait: (fn) => (fn === 'memory::save' ? hold : undefined) }))
+    const first = await sheet({ bank: SHOP })
+    await host.type('text', 'The office is closed on Monday.')
+    await host.press('remember')
+    await host.unmount(first)
+    await sheet({ bank: SHOP })
+    expect(host.prop('remember', 'enabled')).toBe(false)
+    open()
+    await host.tick(200)
+    expect(shown(host, 'another')).toBe(true)
+    expect(called(host, 'memory::save')).toHaveLength(1)
+    await host.press('another')
+    expect(host.prop('text', 'value')).toBe('')
+  })
+
   it('closed while they are being saved: the next one begins with nothing', async () => {
     const { hold, open } = gate()
     host = await app(world({ wait: (fn) => (fn === 'memory::save' ? hold : undefined) }))
