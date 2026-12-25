@@ -181,9 +181,13 @@ impl World {
     }
 
     async fn click(&self, action: &str) {
+        self.click_on("9.9", action).await;
+    }
+
+    async fn click_on(&self, message_ts: &str, action: &str) {
         let payload: InteractionPayload = serde_json::from_value(json!({
             "type": "block_actions", "user": { "id": "U2" }, "channel": { "id": "D1" },
-            "message": { "ts": "9.9" },
+            "message": { "ts": message_ts },
             "actions": [{ "action_id": action, "value": "c1" }] }))
         .unwrap();
         dispatch::process_interaction(&self.deps, payload).await;
@@ -358,6 +362,33 @@ async fn a_decision_on_a_call_that_is_gone_takes_the_buttons_away() {
     assert_eq!((said.len(), said[1].0.as_str()), (2, "chat.update"));
     let text = &foot(&said[1].1)["elements"][0]["text"];
     assert_eq!(text, "No longer waiting");
+}
+
+/// Somebody approved it elsewhere, and it runs.
+#[tokio::test]
+async fn a_rejection_that_comes_second_does_not_say_rejected() {
+    let world = world_where(Faults {
+        busy: "approval::resolve",
+        ..Faults::default()
+    })
+    .await;
+    world.hold("s1").await;
+    let clicked = tokio::time::timeout(Duration::from_secs(2), world.click("slack_reject"));
+    assert!(clicked.await.is_err());
+    assert_eq!(world.said().len(), 1, "only the card");
+}
+
+#[tokio::test]
+async fn a_late_click_on_an_old_card_decides_nothing() {
+    let world = world("").await;
+    world.hold("s1").await;
+    world.click_on("1.1", "slack_approve").await;
+    assert_eq!(
+        (world.times("approval::resolve"), world.said().len()),
+        (0, 1)
+    );
+    world.click("slack_approve").await;
+    assert_eq!(world.times("approval::resolve"), 1);
 }
 
 /// A call can be held again, for a folder, under the same id.

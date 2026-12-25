@@ -185,12 +185,13 @@ pub async fn process_interaction(deps: &Deps, payload: InteractionPayload) {
             return;
         }
     }
+    let message = payload.message.as_ref().and_then(|m| m.ts.as_deref());
     for action in &payload.actions {
         let Some(token) = action.value.clone() else {
             continue;
         };
         let user = payload.user.as_ref().map(|user| user.id.as_str());
-        approvals::decide(deps, &action.action_id, &token, user).await;
+        approvals::decide(deps, &action.action_id, &token, message, user).await;
     }
 }
 

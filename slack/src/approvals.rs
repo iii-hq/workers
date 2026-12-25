@@ -50,8 +50,14 @@ pub async fn ask(deps: &Deps, rec: &PendingApprovalRecord) -> Result<(), Error> 
     kv::store_approval_cb(deps, token, &cb).await
 }
 
-/// A click on one of the buttons.
-pub async fn decide(deps: &Deps, action: &str, token: &str, user: Option<&str>) {
+/// A click on one of the buttons of the card `message_ts`.
+pub async fn decide(
+    deps: &Deps,
+    action: &str,
+    token: &str,
+    message_ts: Option<&str>,
+    user: Option<&str>,
+) {
     let allow = match action {
         "slack_approve" | "slack_approve_always" => true,
         "slack_reject" => false,
@@ -61,7 +67,9 @@ pub async fn decide(deps: &Deps, action: &str, token: &str, user: Option<&str>) 
     if !deps.runtime.deciding.insert(token.to_string()) {
         return;
     }
+    // A late click on an old card is not for a later hold of the same call.
     let cb = kv::load_approval_cb(deps, token).await;
+    let cb = cb.filter(|cb| message_ts == Some(cb.message_ts.as_str()));
     let undone = match &cb {
         Some(cb) => decide_for(deps, action, allow, token, cb, user).await,
         None => None,
@@ -97,7 +105,11 @@ async fn decide_for(
     tokio::pin!(answer);
     let first = tokio::select! {
         answer = &mut answer => Some(answer),
-        taken = taken(deps, cb, timeout_ms) => taken.err().map(Err),
+        // The mark is of an approval: a rejection that finds one came second.
+        taken = taken(deps, cb, timeout_ms), if allow => taken.err().map(Err),
+        () = tokio::time::sleep(Duration::from_millis(timeout_ms)), if !allow => {
+            Some(Err(Error::Timeout))
+        }
     };
     let shown = matches!(first, None | Some(Ok(true)));
     if shown {
