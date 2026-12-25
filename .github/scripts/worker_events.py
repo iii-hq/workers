@@ -15,7 +15,8 @@ write and it can be wrong. A worker with nothing to announce is listed with its
 reason in ``.github/workers-without-events.txt``.
 
 A finding fails the job. The workers in ``KNOWN_GAPS`` lacked an event when the
-rule became required: theirs stay warnings until the event is there.
+rule became required: for them that one finding is a warning. Every other one
+fails, also that a worker has its event now and is still in ``KNOWN_GAPS``.
 """
 
 from __future__ import annotations
@@ -84,24 +85,30 @@ def read_exempt(path: pathlib.Path = EXEMPT_FILE) -> dict[str, str]:
     return exempt
 
 
+def missing_event(worker: str, functions: list[dict], exempt: dict[str, str]) -> str | None:
+    """The finding that a worker changes data and has no event, unless it has a reason."""
+    writers = sorted(function["name"] for function in functions if _is_writer(function))
+    if worker in exempt or not writers or any(_is_event(function) for function in functions):
+        return None
+    named = ", ".join(writers[:NAMED_WRITERS]) + (" and more" if len(writers) > NAMED_WRITERS else "")
+    return (
+        f"{worker} changes data ({named}) but has no event: call a private {worker}::on-<what> after each "
+        f"change, or say why not in .github/{EXEMPT_FILE.name}. See {GUIDE}"
+    )
+
+
 def event_findings(worker: str, functions: list[dict], exempt: dict[str, str]) -> list[str]:
     """What the worker's functions lack, one sentence each."""
     findings = []
     events = [function["name"] for function in functions if _is_event(function)]
-    writers = sorted(function["name"] for function in functions if _is_writer(function))
     if worker in KNOWN_GAPS and events:
         findings.append(
             f"{worker} has the event {events[0]}: take it out of KNOWN_GAPS in {pathlib.Path(__file__).name}"
         )
-    if worker in exempt:
-        if events:
-            findings.append(f"{worker} has the event {events[0]}: take it off .github/{EXEMPT_FILE.name}")
-    elif writers and not events:
-        named = ", ".join(writers[:NAMED_WRITERS]) + (" and more" if len(writers) > NAMED_WRITERS else "")
-        findings.append(
-            f"{worker} changes data ({named}) but has no event: call a private {worker}::on-<what> after each "
-            f"change, or say why not in .github/{EXEMPT_FILE.name}. See {GUIDE}"
-        )
+    if worker in exempt and events:
+        findings.append(f"{worker} has the event {events[0]}: take it off .github/{EXEMPT_FILE.name}")
+    if missing := missing_event(worker, functions, exempt):
+        findings.append(missing)
 
     names = {function["name"] for function in functions}
     for function in functions:
@@ -121,15 +128,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--worker", required=True)
     parser.add_argument("--interface", required=True, type=pathlib.Path)
     args = parser.parse_args(argv)
-    level = "warning" if args.worker in KNOWN_GAPS else "error"
+    known_gap = None
     try:
         functions = json.loads(args.interface.read_text(encoding="utf-8")).get("functions") or []
-        findings = event_findings(args.worker, functions, read_exempt())
+        exempt = read_exempt()
+        findings = event_findings(args.worker, functions, exempt)
+        if args.worker in KNOWN_GAPS:
+            known_gap = missing_event(args.worker, functions, exempt)
     except (OSError, ValueError) as error:
         findings = [f"{args.worker}: could not check its events: {error}"]
     for finding in findings:
-        print(f"::{level}::{finding}")
-    return 1 if findings and level == "error" else 0
+        print(f"::{'warning' if finding == known_gap else 'error'}::{finding}")
+    return 1 if any(finding != known_gap for finding in findings) else 0
 
 
 if __name__ == "__main__":
