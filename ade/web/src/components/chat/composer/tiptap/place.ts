@@ -50,7 +50,7 @@ export const ComposerPlacesExtension = Extension.create({
           const set: Places | undefined = tr.getMeta(PLACES)
           if (set) return set
           if (!tr.docChanged || places.size === 0) return places
-          const nested = sameLetters(tr)
+          const nested = sameLines(tr)
           return new Map(
             [...places].map(([id, { from, to, words: placed }]) => {
               if (nested) {
@@ -95,12 +95,25 @@ const words = (doc: ProseMirrorNode, from: number, to: number) =>
 const letters = (doc: ProseMirrorNode, from: number, to: number) =>
   words(doc, from, to).replace(/[*_~`]/g, '')
 
+/** The lines of a draft, and where the letters of each begin. */
+function linesOf(doc: ProseMirrorNode) {
+  const lines: Array<{ node: ProseMirrorNode; start: number }> = []
+  doc.descendants((node, at) => {
+    if (node.isTextblock) lines.push({ node, start: at + 1 })
+    return !node.isTextblock
+  })
+  return lines
+}
+
+const withoutSpaces = (text: string) => text.replace(/\s/g, '')
+
 /**
  * Nesting an item builds the whole draft again, and so does its undo: no
- * position in it survives. The letters are the same ones, so a place is where
- * as many stand before it. Null for any other change.
+ * position in it survives. The lines and their letters are the same ones, but
+ * for a space beside a file, so a place is found by them. Null for any other
+ * change.
  */
-function sameLetters({
+function sameLines({
   before,
   doc,
   docs,
@@ -112,32 +125,47 @@ function sameLetters({
       rebuilt ||= from === 0 && to === docs[step].content.size
     })
   })
-  const all = (each: ProseMirrorNode) => letters(each, 0, each.content.size)
-  if (!rebuilt || all(before) !== all(doc)) return null
+  if (!rebuilt) return null
+  const upTo = (node: ProseMirrorNode, end: number) => letters(node, 0, end)
+  const [old, now] = [linesOf(before), linesOf(doc)]
+  const same =
+    old.length === now.length &&
+    old.every(
+      ({ node }, i) =>
+        withoutSpaces(upTo(node, node.content.size)) ===
+        withoutSpaces(upTo(now[i].node, now[i].node.content.size)),
+    )
+  if (!same) return null
   return (pos) => {
-    const count = letters(before, 0, pos).length
-    let start = 0
-    let found = TextSelection.atEnd(doc).from
-    let reached = false
-    doc.descendants((node, at) => {
-      if (reached) return false
-      if (!node.isTextblock) return true
-      const size = all(node).length
-      if (count <= start + size) {
-        reached = true
-        let [low, high] = [0, node.content.size]
-        while (low < high) {
-          const middle = (low + high) >> 1
-          if (letters(node, 0, middle).length < count - start) low = middle + 1
-          else high = middle
-        }
-        found = at + 1 + low
-      }
-      // And the new line behind it.
-      start += size + 1
-      return false
-    })
-    return found
+    const at = inlineAt(before, pos)
+    const line = old.findIndex(
+      ({ node, start }) => at >= start && at <= start + node.content.size,
+    )
+    if (line < 0) return TextSelection.atEnd(doc).from
+    const said = upTo(old[line].node, at - old[line].start)
+    const count = withoutSpaces(said).length
+    const { node, start } = now[line]
+    let [low, high] = [0, node.content.size]
+    while (low < high) {
+      const middle = (low + high) >> 1
+      if (withoutSpaces(upTo(node, middle)).length < count) low = middle + 1
+      else high = middle
+    }
+    // Behind a space, or at the start of the line: right before the next letter.
+    if (said === '' || /\s$/.test(said)) {
+      while (
+        /^\s$/.test(
+          node.textBetween(
+            low,
+            Math.min(low + 1, node.content.size),
+            '\n',
+            '\uFFFC',
+          ),
+        )
+      )
+        low += 1
+    }
+    return start + low
   }
 }
 
@@ -218,8 +246,8 @@ export function markPlace(
     const { doc: current } = editor.state
     const same =
       words(current, at.from, at.to) === kept ||
-      // The marks of a bold word were shown while it was selected.
-      (kept !== '' && words(current, at.from, at.to) === unmarked)
+      // The marks of a bold word are shown or not, by where the caret is.
+      (unmarked !== '' && letters(current, at.from, at.to) === unmarked)
     return same ? at : { from: at.to, to: at.to }
   }
   return {

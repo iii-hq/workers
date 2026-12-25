@@ -25,7 +25,6 @@ import {
 import { type OpenedDraft, openDraft } from '@/lib/composer-editor/opened-draft'
 import { serializeEditorDoc } from '@/lib/composer-editor/to-markdown'
 import { COMPOSER_ATTACHMENT_NODE } from './nodes'
-import { placesOf, setPlaces } from './place'
 
 export type ChipPlacement = 'caret' | 'start' | 'end'
 
@@ -231,7 +230,6 @@ export function withChips(
  * Listeners hear of it as of any other change, so none keeps old positions.
  */
 export function loadDraft(editor: Editor, { doc }: OpenedDraft): void {
-  const places = placesOf(editor.state)
   editor.view.updateState(
     EditorState.create({
       doc,
@@ -246,15 +244,6 @@ export function loadDraft(editor: Editor, { doc }: OpenedDraft): void {
     transaction: editor.state.tr,
     appendedTransactions: [],
   })
-  if (places.size === 0) return
-  // The words a place was in are gone: it goes behind the new ones.
-  const { from } = Selection.atEnd(doc)
-  editor.view.dispatch(
-    setPlaces(
-      editor.state.tr,
-      new Map([...places.keys()].map((id) => [id, { from, to: from }])),
-    ),
-  )
 }
 
 /** Take chips out whose files are gone. It is no undo step of its own. */

@@ -566,6 +566,24 @@ export function describePlaces(
       expect(draft()).toBe('Check the log now \uE001 and keep this')
     })
 
+    it.each([
+      // Today's box opens the text before its files, which then lead.
+      ...(driver.nest ? [['in front of', 0] as const] : []),
+      ['behind', 1] as const,
+    ])('writes %s a file, on its side', async (_name, at) => {
+      const files = { initialAttachments: [plan] }
+      drafts.set('one', 'see now')
+      await show(chat('one', files))
+      await select(at)
+      const place = await hold()
+      await show(chat('two'))
+      await show(chat('one', files))
+      await put(place, 'X')
+      const shown = box().textContent ?? ''
+      expect(shown.indexOf('X') < shown.indexOf('plan.txt')).toBe(at === 0)
+      expect(draft()?.replace(/\s/g, '')).toBe('Xseenow')
+    })
+
     it('writes beside a file, and the file stays', async () => {
       drafts.set('one', 'see now')
       await show(chat('one', { initialAttachments: [{ ...plan, offset: 4 }] }))
@@ -681,6 +699,8 @@ export function describePlaces(
       ['its own', '- one\n- check now\n- three', 'now', 'check'],
       ['another one', '- aa\n- cc\n  second line\n- bbbb', 'bb', 'cc'],
       ['beside bold words', '- one\n- check **this** now\n- b', 'now', 'his'],
+      ['at the start of a line', '- one\n- check now', 'check', 'now'],
+      ['behind an empty item', '- one\n- \n- check now', 'now', 'check'],
     ])('keeps the place: %s', async (_name, text, word, item) => {
       const plain = (each?: string) => each?.replace(/[*\s]/g, '')
       const want = plain(text.replace(word, `X${word}`))
@@ -1136,13 +1156,14 @@ export function describePlaces(
       }
     })
 
-    it('a list swapped for the sentence, with the caret behind it', async () => {
-      await open('')
+    it('the caret behind a list is behind the sentence it is swapped for', async () => {
+      await open('\n\nand more')
       await select(0)
       const words = await dictate('- milk\n- bread')
+      await select((await lettersNow()).indexOf('bread') + 5)
       await swap(words, 'uh milk and bread')
       await type('X')
-      expect(draft()).toBe('uh milk and breadX')
+      expect(draft()).toContain('uh milk and breadX\n')
     })
 
     it('another chat with the same words keeps its own', async () => {

@@ -151,6 +151,27 @@ export function connectStoredDrafts(next: StoredDrafts): () => void {
  */
 function placeIn(text: string, saved: SavedPlace | null): SavedPlace | null {
   if (!saved || saved.text === text) return saved
+  const said = saved.text.trim()
+  if (said !== '' && said === text.trim()) {
+    // A file at its edge brings a space that the stored draft doesn't have.
+    const [lead, tail] = text.split(said)
+    const cut = saved.text.indexOf(said)
+    const over = saved.text.length - cut - said.length
+    const within = ({ before, after }: { before: string; after: string }) => {
+      const whole = before + after
+      const at = Math.min(Math.max(before.length, cut), whole.length - over)
+      return {
+        before: lead + whole.slice(cut, at),
+        after: whole.slice(at, whole.length - over) + tail,
+      }
+    }
+    return {
+      text,
+      start: within(saved.start),
+      end: within(saved.end),
+      behind: saved.behind,
+    }
+  }
   const at = saved.text === '' ? -1 : `\n${text}\n`.indexOf(`\n${saved.text}\n`)
   if (at < 0 || text.indexOf(saved.text, at + 1) >= 0) return null
   const lead = text.slice(0, at)
