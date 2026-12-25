@@ -309,8 +309,11 @@ async fn a_held_notice_that_is_told_again_stays_held() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_stopped_outside_iii_holds_the_queue() {
     for (by, goes_on) in [
-        (None, false),
+        // A worker from before the field.
+        (None, true),
         (Some("person"), false),
+        // One from after this harness.
+        (Some("somebody"), false),
         (Some("switch"), true),
         (Some("agent"), true),
     ] {

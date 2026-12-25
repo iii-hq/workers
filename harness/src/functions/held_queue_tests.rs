@@ -627,3 +627,22 @@ async fn a_stop_during_a_release_leaves_them_held() {
         assert!(!written.contains(&"e_idem_k1".to_string()), "{written:?}");
     }
 }
+
+// Prevents: what is paused sending itself because the store could not say
+// whether the message answers a card.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_leaves_them_held_while_the_cards_cannot_be_read() {
+    for after in [TurnStatus::Completed, TurnStatus::Running] {
+        let stack = restarted(after).await;
+        stack.data.lock().unwrap().unlisted = Some(crate::ask_store::SCOPE);
+
+        write(&stack, "What about the hedge?", "k3").await;
+
+        let still = held(&stack).await;
+        assert_eq!(still, ["e_idem_k1", "e_idem_k2"], "{after:?}");
+        // The next one takes them along.
+        stack.data.lock().unwrap().unlisted = None;
+        write(&stack, "And the gate?", "k4").await;
+        assert!(held(&stack).await.is_empty(), "{after:?}");
+    }
+}

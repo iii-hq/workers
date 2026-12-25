@@ -1330,9 +1330,9 @@ pub struct TurnReportRequest {
     /// For `completed`; absent means `completed`.
     #[serde(default)]
     pub status: Option<ReportStatus>,
-    /// For a `cancelled` end that `harness::stop` did not ask for. The queue goes on
-    /// after `switch` and `agent`. Otherwise, and when absent, what waits is held: a held message
-    /// can still be sent, a sent one cannot be taken back.
+    /// For a `cancelled` end that `harness::stop` did not ask for: after `person` what
+    /// waits is held. After `switch` and `agent` the queue goes on, and so it does when
+    /// this is absent, as for a worker from before it.
     #[serde(default)]
     pub stopped_by: Option<StoppedBy>,
     #[serde(default)]
@@ -1475,7 +1475,7 @@ pub async fn report(
             }
             if status == TurnStatus::Cancelled
                 && !record.stopping
-                && !matches!(req.stopped_by, Some(StoppedBy::Switch | StoppedBy::Agent))
+                && matches!(req.stopped_by, Some(StoppedBy::Person | StoppedBy::Other))
             {
                 let now = deps.cancels.tick(None);
                 if let Err(error) = crate::held_queue::hold_all(deps, session_id, now).await {

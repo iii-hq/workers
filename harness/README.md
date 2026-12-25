@@ -2464,9 +2464,13 @@ queued before this one, a send from the harness's own worker and a
 notification are never steered. When the queue cannot be read as a turn ends,
 the end is still announced, as `terminal: true`, and the queued messages start
 when the session's next turn ends. Every stop of such a turn holds what waits then,
-also `harness::stop` and a parent's, and so does an agent that somebody stops in its
-own terminal, unless its worker reports `stopped_by: "switch"` or `"agent"`. The person's next
-message takes it along, and so does `harness::resume_queued`. The contract is in
+also `harness::stop` and a parent's, and whether or not the sender set
+`hold_on_restart`: a stop that starts the next message has not stopped the agent. So
+does an agent that somebody stops in its own terminal, when its worker reports
+`stopped_by: "person"`; with `switch`, `agent` or nothing the queue goes on. The
+person's next typed message takes it along, from any client, and so does
+`harness::resume_queued`. A message from an agent does not: a parent that stopped its
+sub-agent sends a task again that is still wanted. The contract is in
 the spec, [sections 6 to 9](../tech-specs/2026-12-chat-harnesses/README.md#part-2-running-a-turn-in-another-harness-harness-1150):
 [sending](../tech-specs/2026-12-chat-harnesses/README.md#6-sending-to-another-harness),
 [what the owning worker registers](../tech-specs/2026-12-chat-harnesses/README.md#7-what-the-owning-worker-registers),
