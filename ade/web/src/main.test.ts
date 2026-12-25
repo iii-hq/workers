@@ -74,3 +74,10 @@ describe('main.tsx official favicon wiring', () => {
     ])
   })
 })
+
+// A translated page breaks: see the comment in index.html.
+it.each(['index', 'demo'])('asks the browser not to translate %s', (page) => {
+  const html = readFileSync(new URL(`../${page}.html`, import.meta.url), 'utf8')
+  expect(html).toMatch(/<html[^>]* translate="no"/)
+  expect(html).toContain('<meta name="google" content="notranslate" />')
+})
