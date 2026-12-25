@@ -29,7 +29,8 @@ The `iii` command line tool is on your PATH, and `III_URL` in your shell points 
 - This conversation's iii session id is in `$III_SESSION_ID` (its harness in `$III_HARNESS_ID`): pass it as `session_id` where a function asks for this conversation. A command with a variable in it may ask the person every time: read the id once with `printenv III_SESSION_ID` and write it out.
 - Never restart `provider-claude-code` or the whole project, nor run `compose::update`, `compose::down` or `compose::stop`: that can end this conversation.
 - Use this engine unless the person asks for another, and never start one on your own. For another project's engine, run that command with `env -u III_URL`.
-Use these only when the person's request is about iii or needs one of its functions."#;
+Use these only when the person's request is about iii or needs one of its functions.
+In every reply, link each file you name by its absolute path, with the line if you know it, so the person can open it: [retry.ts:47](/abs/path/retry.ts:47), a range as :47-51, a space as %20."#;
 
 const READY_TIMEOUT_MS: u64 = if cfg!(test) { 1_500 } else { 45_000 };
 /// How long a prompt on the screen may stay without the input on
@@ -3848,6 +3849,16 @@ mod tests {
             ["--verbose", "--append-system-prompt", III_NOTE]
         );
         assert_eq!(noted(&["--verbose"], None), ["--verbose"]);
+    }
+
+    // Prevents: the file rule read as one of the things to use only for iii.
+    #[test]
+    fn the_iii_note_ends_with_the_file_rule_for_every_reply() {
+        let (iii, files) = III_NOTE.rsplit_once('\n').unwrap();
+        assert!(iii.ends_with("needs one of its functions."), "{iii}");
+        assert!(files.starts_with("In every reply, "), "{files}");
+        // The form the console opens (`parseMarkdownFileLink`).
+        assert!(files.contains("[retry.ts:47](/abs/path/retry.ts:47)"));
     }
 
     // Prevents: the flag passed twice, which loses the person's text or the note.

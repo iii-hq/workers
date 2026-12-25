@@ -79,9 +79,11 @@ and costs nothing).
   Completions still exposes only `completion_tokens_details.reasoning_tokens`
   as `usage.reasoning`. OpenAI's Chat Completions
   calls functions of models from GPT-5.4 on only with `reasoning_effort: none`,
-  so a request with function tools sends that on the models that take it. At
-  another endpoint a level somebody named is kept, except on GPT-6 Sol and the
-  Luna models.
+  so a request with function tools sends that on the models that take it, with a
+  warning when a named level, or the model's own default, is lost to it. At
+  another endpoint a level somebody named is kept, except on `gpt-6-sol` and the
+  Luna models. An id with the gateway's own prefix (`openai/gpt-5.5`,
+  `openai/gpt-6-sol`) keeps it too and gets no `none` by itself, but for Luna's.
 - **Prompt caching:** automatic on OpenAI's side — no request markers.
   `prompt_cache_key` routes requests that share a prefix to one cache shard:
   a caller's `provider_options.openai.prompt_cache_key` wins, else a key

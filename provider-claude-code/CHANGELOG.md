@@ -31,6 +31,11 @@
 - **A picked effort wins over `CLAUDE_CODE_EFFORT_LEVEL`** in the `env` of your
   settings, for that conversation. Before, Claude Code ran at the variable's.
 
+- **Files in a reply open on a click.** The note sessions get about iii asks
+  for each file a reply names as a link to its absolute path, with the line,
+  as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
+  asking which folder it is in. A conversation that already has the note keeps
+  the old one until it is compacted or you start a new one.
 - **Messages from other Claude Code sessions** (held-messages). A message
   Claude Code holds ("Held message from another session") is a `cc_msg_` card
   with `held_message`: the sender, the text, and Deliver, Always deliver in
@@ -317,8 +322,9 @@
 - **No 1M context window for a model nobody described.** Models Claude Code
   has a smaller window for (Opus 4.6, Sonnet 4.6, the 4.5 ones) get 200k, and
   a gateway's model none, unless Claude Code's settings size it; the context
-  meter then shows no limit. `[1m]` stays on a model that needs it to have
-  that window.
+  meter then shows no limit in a conversation that starts on one, and the last
+  model's in one that moves there. `[1m]` stays on a model that needs it to
+  have that window.
 
 - **A command alone in a message takes its whole name.** The Enter picked the
   one most like it from Claude Code's list, so these ran and don't any more:

@@ -359,8 +359,9 @@ tool. The worker gives it three things:
   session_id=$III_SESSION_ID …`. A session that already ran when you updated
   the worker may have another conversation's; see below.
 - **A short note**, added to the system prompt with `--append-system-prompt`:
-  how to call and find iii functions, and what not to run. It is sent only
-  when `iii` is on the PATH the worker gives `claude`. Your own
+  how to call and find iii functions, what not to run, and to link each file
+  a reply names by its absolute path, which the console opens on a click. It
+  is sent only when `iii` is on the PATH the worker gives `claude`. Your own
   `--append-system-prompt` in `claude_args` keeps its text and the note
   follows it. With `--append-system-prompt-file` there, no note is sent.
 

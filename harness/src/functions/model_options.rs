@@ -104,8 +104,8 @@ struct Route {
     speed: Option<String>,
 }
 
-/// What the picks say to iii's own loop. An option left out is at its default;
-/// one the loop does not have is another harness's, and is left alone.
+/// What the picks say to iii's own loop. An option left out is at its default,
+/// one the loop does not have is refused.
 fn picked(picks: &[ModelOptionPick]) -> Result<Route, HarnessError> {
     let named = |choice: &str| {
         let choice = choice.trim().to_ascii_lowercase();
@@ -125,7 +125,13 @@ fn picked(picks: &[ModelOptionPick]) -> Result<Route, HarnessError> {
                     json!(value)
                 )));
             }
-            (other, _) => tracing::debug!(option = other, "not an option of iii's own loop"),
+            // Dropped, the turn would run at the defaults and nobody would know.
+            (other, _) => {
+                return Err(HarnessError::InvalidRequest(format!(
+                    "options.model_options: iii has no option {other:?}; it takes \
+                     {EFFORT}, {FAST_MODE} and {SERVICE_TIER}"
+                )));
+            }
         }
     }
     Ok(route)
@@ -210,6 +216,26 @@ mod tests {
         json!([{ "id": "effort", "value": level }])
     }
 
+    // Prevents: what a client leaves out going on from an older field or the
+    // turn before. A client sends only what somebody picked.
+    #[test]
+    fn what_a_list_leaves_out_is_at_the_models_default() {
+        let before = json!({ "p": { "reasoning_effort": "max", "speed": "fast", "kept": 1 } });
+        let fast = json!([{ "id": "fastMode", "value": true }]);
+        for (picks, level, left) in [
+            (json!([]), json!(null), json!({ "kept": 1 })),
+            (fast, json!(null), json!({ "kept": 1, "speed": "fast" })),
+            (
+                effort("low"),
+                json!("low"),
+                json!({ "kept": 1, "reasoning_effort": "low" }),
+            ),
+        ] {
+            let sent = json!({ "model_options": picks, "thinking_level": "high", "provider_options": before });
+            assert_eq!(applied(sent), (level, json!({ "p": left })), "{picks}");
+        }
+    }
+
     #[test]
     fn picks_become_what_the_loop_runs_on() {
         let fast =
@@ -232,12 +258,6 @@ mod tests {
             (slow, json!("off"), json!({})),
             (tier, json!(null), json!({ "p": { "speed": "ultrafast" } })),
             (rest, json!(null), json!({})),
-            // Another harness's options stay with it.
-            (
-                json!([{ "id": "ultracode", "value": true }]),
-                json!(null),
-                json!({}),
-            ),
             (json!([]), json!(null), json!({})),
         ] {
             let got = applied(json!({ "model_options": picks }));
@@ -266,6 +286,9 @@ mod tests {
         let max = json!({ "model_options": effort("max") });
         assert!(apply(&mut options(max), None).is_err());
         for pick in [
+            // Another harness's, or misspelt.
+            json!({ "id": "ultracode", "value": true }),
+            json!({ "id": "efort", "value": "max" }),
             json!({ "id": "effort", "value": true }),
             json!({ "id": "fastMode", "value": "on" }),
         ] {
