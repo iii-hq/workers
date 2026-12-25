@@ -1,43 +1,63 @@
-//! Files people send with a message. A small text file goes to the model in the
-//! ADE's `<attached-file …>` envelope; of any other the model gets the name and
-//! the id, to read it with `slack::files::download`.
+//! Files people send with a message. A small text file and a PDF go to the model
+//! as text in the ADE's `<attached-file …>` envelope, a picture as a picture; of
+//! any other the model gets the name and the id, for `slack::files::read`.
 
-use base64::Engine;
+use futures_util::future::join_all;
 
 use crate::deps::Deps;
-use crate::functions::download::{DownloadReq, download};
+use crate::functions::read::{self, Block};
 use crate::types::SlackFile;
 
-/// Largest text file whose content goes with the message.
+/// Largest text file whose content goes with the message, and most of a PDF's text.
 const INLINE_BYTES: u64 = 100 * 1024;
 /// Most files whose content goes with one message.
 const INLINE_FILES: usize = 5;
 
-/// One block per file, in order.
-pub async fn blocks(deps: &Deps, files: &[SlackFile]) -> String {
-    let mut out = String::new();
-    let mut inlined = 0;
-    for file in files {
-        let content = if is_text(file) && inlined < INLINE_FILES {
-            read(deps, file).await
-        } else {
-            None
-        };
-        out.push('\n');
-        match content {
-            Some(content) => {
-                inlined += 1;
-                out.push_str(&format!(
-                    "<attached-file {}>\n{}\n</attached-file>",
-                    attributes(file),
-                    content.replace("</attached-file", "<\\/attached-file")
-                ));
+/// The files of a message: an envelope for each, in order, and the pictures.
+#[derive(Debug, Default)]
+pub struct Attached {
+    pub text: String,
+    pub pictures: Vec<Block>,
+}
+
+pub async fn attached(deps: &Deps, files: &[SlackFile]) -> Attached {
+    let mut left = INLINE_FILES;
+    let contents = join_all(files.iter().map(|file| {
+        let wanted = goes_along(file) && left > 0;
+        left -= usize::from(wanted);
+        async move {
+            if !wanted {
+                return None;
             }
-            None => out.push_str(&format!(
-                "<attached-file {} read-with=\"slack::files::download\" />",
-                attributes(file)
-            )),
+            match read::content(deps, &file.id, None, read::MESSAGE_PICTURE).await {
+                Ok(content) => Some(content),
+                Err(error) => {
+                    tracing::warn!(%error, file = file.id, "an attached file could not be read");
+                    None
+                }
+            }
         }
+    }))
+    .await;
+    let mut out = Attached::default();
+    for (file, content) in files.iter().zip(contents) {
+        let attributes = attributes(file);
+        let Some(content) = content else {
+            out.text.push_str(&format!(
+                "\n<attached-file {attributes} read-with=\"slack::files::read\" />"
+            ));
+            continue;
+        };
+        out.pictures.extend(content.picture.clone());
+        let picture = match content.picture {
+            Some(_) => format!(" picture=\"{}\"", out.pictures.len()),
+            None => String::new(),
+        };
+        out.text.push_str(&format!(
+            "\n<attached-file {attributes}{picture}>\n{}\n</attached-file>",
+            read::window(&content.text, 0, INLINE_BYTES as usize, char::len_utf8)
+                .replace("</attached-file", "<\\/attached-file")
+        ));
     }
     out
 }
@@ -66,7 +86,8 @@ fn attributes(file: &SlackFile) -> String {
     out
 }
 
-fn is_text(file: &SlackFile) -> bool {
+/// Whether its content goes with the message.
+fn goes_along(file: &SlackFile) -> bool {
     let mime = file.mimetype.as_deref().unwrap_or_default();
     let text = mime.starts_with("text/")
         || ["json", "yaml", "xml", "toml", "javascript", "x-sh", "sql"]
@@ -74,24 +95,7 @@ fn is_text(file: &SlackFile) -> bool {
             .any(|kind| {
                 mime == format!("application/{kind}") || mime.ends_with(&format!("+{kind}"))
             });
-    text && file.size.is_some_and(|size| size <= INLINE_BYTES)
-}
-
-async fn read(deps: &Deps, file: &SlackFile) -> Option<String> {
-    let request = DownloadReq {
-        file: file.id.clone(),
-        workspace: None,
-        use_user_token: false,
-        max_bytes: Some(INLINE_BYTES),
-    };
-    let bytes = match download(deps, request).await {
-        Ok(got) => base64::engine::general_purpose::STANDARD
-            .decode(got.content_base64)
-            .ok()?,
-        Err(error) => {
-            tracing::warn!(%error, file = file.id, "an attached file could not be read");
-            return None;
-        }
-    };
-    String::from_utf8(bytes).ok()
+    read::is_picture(mime)
+        || read::is_pdf(mime)
+        || text && file.size.is_some_and(|size| size <= INLINE_BYTES)
 }

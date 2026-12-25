@@ -9,8 +9,10 @@ use crate::attached;
 use crate::clients::{harness, router, slack};
 use crate::config::{ModelRef, WorkerConfig};
 use crate::deps::Deps;
+use crate::functions::read::Block;
 use crate::kv::{self, PendingMsg};
 use crate::types::SlackFile;
+use crate::usage::Asked;
 
 const CHANNEL_CONTEXT: &str = include_str!("../prompts/channel-context.txt");
 
@@ -80,8 +82,9 @@ pub async fn handle_addressed(
     // The words alone, for every chat and for who reads what the person asks: the
     // message says who wrote them too, and more.
     let person_text = (!is_compact(&user_text)).then(|| user_text.clone());
-    let message = compose_message(&context, &signed(user_id, user_text))
-        + &attached::blocks(deps, files).await;
+    let files = attached::attached(deps, files).await;
+    let text = compose_message(&context, &signed(user_id, user_text)) + &files.text;
+    let message = with_pictures(text, files.pictures);
 
     let Some(model) = resolve_model(deps, &cfg).await else {
         let _ = slack::call(
@@ -128,6 +131,14 @@ pub async fn handle_addressed(
             }
         };
 
+    if let Some(user) = user_id {
+        // A message to a turn that runs already is not another one.
+        let asked = deps.runtime.asked.entry(resp.turn_id);
+        asked.or_insert_with(|| Asked {
+            user: user.to_string(),
+            new: is_new,
+        });
+    }
     kv::set_thread_session(deps, team, channel, thread_ts, &resp.session_id, user_id).await?;
     crate::channel::remember_origin(
         deps,
@@ -265,7 +276,7 @@ pub async fn ask_for_reply(deps: &Deps, session_id: &str, turn_id: &str, target:
     {
         let req = harness::SendRequest {
             session_id: Some(session_id.to_string()),
-            message: NO_REPLY.into(),
+            message: json!(NO_REPLY),
             model: model.id.clone(),
             provider: model.provider.clone(),
             idempotency_key: Some(format!("slack-reply-{turn_id}")),
@@ -396,6 +407,17 @@ fn signed(user_id: Option<&str>, text: String) -> String {
         Some(id) if !is_compact(&text) => format!("<@{id}>: {text}"),
         _ => text,
     }
+}
+
+/// Plain text, or a user message whose pictures follow the text.
+fn with_pictures(text: String, pictures: Vec<Block>) -> Value {
+    if pictures.is_empty() {
+        return json!(text);
+    }
+    let mut content = vec![Block::Text { text }];
+    content.extend(pictures);
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+    json!({ "role": "user", "content": content, "timestamp": now.as_millis() as u64 })
 }
 
 /// The typed text first, then the thread in the ADE's `<attached-file …>`

@@ -22,7 +22,7 @@ use crate::types::{
     MessageAddedEvent, MessageUpdatedEvent, PendingApprovalRecord, PendingResolvedEvent,
     TurnCompletedEvent, TurnStartedEvent,
 };
-use crate::{approvals, progress, stream, turn};
+use crate::{approvals, progress, stream, turn, usage};
 
 pub const ON_MESSAGE_ADDED_ID: &str = "slack::on-message-added";
 pub const ON_MESSAGE_UPDATED_ID: &str = "slack::on-message-updated";
@@ -124,9 +124,18 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
                 .runtime
                 .turns
                 .remove_if(&evt.session_id, |_, turn| turn.turn_id == evt.turn_id);
+            let asked = d.runtime.asked.remove(&evt.turn_id).map(|(_, asked)| asked);
             if bridge_off(&d, ON_TURN_COMPLETED_ID, &evt.session_id).await {
                 return Ok(BindingAck { ok: true });
             }
+            tokio::spawn({
+                let (d, session_id) = (d.clone(), evt.session_id.clone());
+                async move {
+                    if let Err(error) = usage::count(&d, &session_id, asked).await {
+                        tracing::warn!(%error, session_id, "the turn's usage was not counted");
+                    }
+                }
+            });
             if ended.is_some() {
                 progress::clear(&d, &evt.session_id).await;
             }
