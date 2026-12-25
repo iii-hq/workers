@@ -84,8 +84,8 @@
 - **A file that changed in nearly every line no longer freezes the console.** Its diff compared each
   old line with each new one: 3,000 re-indented lines took two seconds, 6,000 ten, 20,000 minutes,
   with the whole page standing still, in the chat, the IDE and every worker page. After 1,000 edits
-  only the lines both sides have are compared, which is quick and gives as good a diff. What is
-  still too much after 1.5 seconds, like a long file sorted anew, is shown as removed, then added.
+  only the lines both sides have are compared, which is quick and gives as good a diff. What still
+  needs more than 3,000, like a long file sorted anew, is shown as removed, then added.
   Above some 6,000 changed lines, or 25 of 1,000 characters each, the changed words aren't marked.
   A line above the diff says so. In a file with many long lines those have no code colours. A file
   that is this slow to compare is edited above its diff instead of in it.
