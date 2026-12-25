@@ -22,7 +22,7 @@ use crate::types::{
     MessageAddedEvent, MessageUpdatedEvent, PendingApprovalRecord, PendingResolvedEvent,
     TurnCompletedEvent, TurnStartedEvent,
 };
-use crate::{stream, types::ApprovalCallback};
+use crate::{stream, turn, types::ApprovalCallback};
 
 pub const ON_MESSAGE_ADDED_ID: &str = "slack::on-message-added";
 pub const ON_MESSAGE_UPDATED_ID: &str = "slack::on-message-updated";
@@ -129,11 +129,19 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
             // Non-terminal completion (the session is observing): the run continues in a
             // later turn — flush the stream above but hold outcome reporting
             // for the terminal turn.
+            let well = evt.status == "completed" || evt.status == "ok";
+            let silent = well && evt.result.as_ref().and_then(Value::as_str) == Some("");
+            if !silent {
+                d.runtime.asked_for_reply.remove(&evt.session_id);
+            }
             if evt.terminal
-                && evt.status != "completed"
-                && evt.status != "ok"
+                && (silent || !well)
                 && let Some(target) = kv::session_target(&d, &evt.session_id).await
             {
+                if silent {
+                    turn::ask_for_reply(&d, &evt.session_id, &evt.turn_id, &target).await;
+                    return Ok(BindingAck { ok: true });
+                }
                 let reason = evt
                     .result_error
                     .or(evt.reason)

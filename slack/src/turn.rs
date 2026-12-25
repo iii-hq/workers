@@ -5,10 +5,12 @@ use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 
 use crate::access;
+use crate::attached;
 use crate::clients::{harness, router, slack};
 use crate::config::{ModelRef, WorkerConfig};
 use crate::deps::Deps;
 use crate::kv::{self, PendingMsg};
+use crate::types::SlackFile;
 
 const CHANNEL_CONTEXT: &str = include_str!("../prompts/channel-context.txt");
 
@@ -21,6 +23,7 @@ pub async fn handle_addressed(
     thread_ts: &str,
     user_id: Option<&str>,
     raw_text: &str,
+    files: &[SlackFile],
     event_ts: &str,
 ) -> Result<(), Error> {
     let cfg = deps.cfg().await;
@@ -49,12 +52,22 @@ pub async fn handle_addressed(
     let mut context: Vec<PendingMsg> = Vec::new();
     if !is_compact(&user_text) {
         if is_new && cfg.backfill_thread {
-            context.extend(fetch_thread(deps, channel, thread_ts, cfg.backfill_max_messages).await);
+            context.extend(
+                fetch_thread(
+                    deps,
+                    channel,
+                    thread_ts,
+                    event_ts,
+                    cfg.backfill_max_messages,
+                )
+                .await,
+            );
         }
         context.extend(kv::take_pending(deps, team, channel, thread_ts).await);
         truncate_front(&mut context, cfg.backfill_max_messages as usize);
     }
-    let message = compose_message(&context, &user_text);
+    let message = compose_message(&context, &signed(user_id, user_text))
+        + &attached::blocks(deps, files).await;
 
     let Some(model) = resolve_model(deps, &cfg).await else {
         let _ = slack::call(
@@ -67,22 +80,13 @@ pub async fn handle_addressed(
         return Ok(());
     };
 
-    let system_prompt = build_system_prompt(&cfg, channel, thread_ts, &session_id);
-    let options = harness::SendOptions {
-        system_prompt: Some(system_prompt),
-        functions: Some(harness::FunctionsPolicy {
-            allow: cfg.functions_allow.clone(),
-        }),
-        metadata: Some(harness::metadata(channel, thread_ts, &model)),
-    };
-
     let req = harness::SendRequest {
+        options: Some(options(&cfg, channel, thread_ts, &session_id, &model)),
         session_id: Some(session_id),
         message,
         model: model.id.clone(),
         provider: model.provider.clone(),
         idempotency_key: Some(format!("slack-{channel}-{event_ts}")),
-        options: Some(options),
     };
 
     let resp = match harness::send(&deps.iii, req, cfg.timeout_ms).await {
@@ -111,6 +115,56 @@ pub async fn handle_addressed(
     .await;
 
     Ok(())
+}
+
+fn options(
+    cfg: &WorkerConfig,
+    channel: &str,
+    thread_ts: &str,
+    session_id: &str,
+    model: &ModelRef,
+) -> harness::SendOptions {
+    harness::SendOptions {
+        system_prompt: Some(build_system_prompt(cfg, channel, thread_ts, session_id)),
+        functions: Some(harness::FunctionsPolicy {
+            allow: cfg.functions_allow.clone(),
+        }),
+        metadata: Some(harness::metadata(channel, thread_ts, model)),
+    }
+}
+
+const NO_REPLY: &str = "[automatic] Your last turn ended without reply text, so the person in \
+    Slack saw no answer. Write the answer now, from what you already found.";
+
+/// A turn ended well but without a reply: the model stopped after its last
+/// function call. Ask for the reply once; if that turn has none either, say so.
+pub async fn ask_for_reply(deps: &Deps, session_id: &str, turn_id: &str, target: &kv::Target) {
+    let (channel, thread_ts) = (target.channel.as_str(), target.thread_ts.as_str());
+    let cfg = deps.cfg().await;
+    if deps.runtime.asked_for_reply.insert(session_id.to_string())
+        && let Some(model) = resolve_model(deps, &cfg).await
+    {
+        let req = harness::SendRequest {
+            session_id: Some(session_id.to_string()),
+            message: NO_REPLY.into(),
+            model: model.id.clone(),
+            provider: model.provider.clone(),
+            idempotency_key: Some(format!("slack-reply-{turn_id}")),
+            options: Some(options(&cfg, channel, thread_ts, session_id, &model)),
+        };
+        match harness::send(&deps.iii, req, cfg.timeout_ms).await {
+            Ok(_) => return,
+            Err(e) => tracing::warn!(error = %e, session_id, "asking for the reply failed"),
+        }
+    }
+    deps.runtime.asked_for_reply.remove(session_id);
+    let _ = slack::call(
+        deps,
+        "chat.postMessage",
+        json!({ "channel": channel, "thread_ts": thread_ts,
+            "text": "The turn ended without an answer. Please ask again." }),
+    )
+    .await;
 }
 
 fn allowed(cfg: &WorkerConfig, channel: &str, team: Option<&str>) -> bool {
@@ -148,7 +202,14 @@ async fn resolve_model(deps: &Deps, cfg: &WorkerConfig) -> Option<ModelRef> {
     })
 }
 
-async fn fetch_thread(deps: &Deps, channel: &str, thread_ts: &str, max: u32) -> Vec<PendingMsg> {
+/// What the thread says besides the message being answered (`event_ts`).
+async fn fetch_thread(
+    deps: &Deps,
+    channel: &str,
+    thread_ts: &str,
+    event_ts: &str,
+    max: u32,
+) -> Vec<PendingMsg> {
     let resp: Value = match slack::call(
         deps,
         "conversations.replies",
@@ -165,7 +226,11 @@ async fn fetch_thread(deps: &Deps, channel: &str, thread_ts: &str, max: u32) -> 
     let Some(messages) = resp.get("messages").and_then(Value::as_array) else {
         return Vec::new();
     };
-    messages.iter().filter_map(backfill_msg).collect()
+    messages
+        .iter()
+        .filter(|m| m.get("ts").and_then(Value::as_str) != Some(event_ts))
+        .filter_map(backfill_msg)
+        .collect()
 }
 
 /// One thread reply as context; bots are skipped, as on the live path.
@@ -173,13 +238,22 @@ fn backfill_msg(m: &Value) -> Option<PendingMsg> {
     if m.get("bot_id").and_then(Value::as_str).is_some() {
         return None;
     }
-    let text = m.get("text").and_then(Value::as_str)?.trim();
+    let files: Vec<SlackFile> = m
+        .get("files")
+        .and_then(|files| serde_json::from_value(files.clone()).ok())
+        .unwrap_or_default();
+    let text = m
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim();
+    let text = text.to_string() + &attached::names(&files);
     if text.is_empty() {
         return None;
     }
     Some(PendingMsg {
         user: m.get("user").and_then(Value::as_str).map(str::to_string),
-        text: text.to_string(),
+        text,
     })
 }
 
@@ -189,6 +263,16 @@ fn is_compact(text: &str) -> bool {
     text.trim()
         .strip_prefix("/compact")
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+}
+
+/// The text with who wrote it, for a thread has many voices. It goes in the
+/// message because the system prompt must stay the same for the whole thread. A
+/// `/compact` goes bare, so the harness runs it as the command.
+fn signed(user_id: Option<&str>, text: String) -> String {
+    match user_id {
+        Some(id) if !is_compact(&text) => format!("<@{id}>: {text}"),
+        _ => text,
+    }
 }
 
 /// The typed text first, then the thread in the ADE's `<attached-file …>`
@@ -329,6 +413,13 @@ mod tests {
     fn only_a_leading_compact_word_is_the_command() {
         assert!(is_compact("/compact") && is_compact(" /compact keep the plan "));
         assert!(!is_compact("/compaction") && !is_compact("please /compact"));
+    }
+
+    #[test]
+    fn a_message_names_who_wrote_it_and_a_command_goes_bare() {
+        assert_eq!(signed(Some("U1"), "my PRs?".into()), "<@U1>: my PRs?");
+        assert_eq!(signed(None, "my PRs?".into()), "my PRs?");
+        assert_eq!(signed(Some("U1"), "/compact".into()), "/compact");
     }
 
     #[test]

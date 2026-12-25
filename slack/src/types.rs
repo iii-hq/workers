@@ -57,12 +57,27 @@ pub struct MessageEvent {
     /// `im`, `channel`, `group`, `mpim` — present on `message` events.
     #[serde(default)]
     pub channel_type: Option<String>,
-    /// Set on edits, joins, bot messages, etc. We ignore messages with a subtype.
+    /// Set on edits, joins, bot messages, etc. We ignore messages with a subtype,
+    /// except `file_share`: a person's message with files.
     #[serde(default)]
     pub subtype: Option<String>,
     /// Present when the message was posted by a bot (including ourselves).
     #[serde(default)]
     pub bot_id: Option<String>,
+    #[serde(default)]
+    pub files: Vec<SlackFile>,
+}
+
+/// A file of a message; Slack leaves out all but the id of some.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SlackFile {
+    pub id: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub mimetype: Option<String>,
+    #[serde(default)]
+    pub size: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -159,6 +174,9 @@ pub struct TurnCompletedEvent {
     pub session_id: String,
     pub turn_id: String,
     pub status: String,
+    /// The reply; an empty string when the turn ended without writing one.
+    #[serde(default)]
+    pub result: Option<Value>,
     #[serde(default)]
     pub result_error: Option<String>,
     #[serde(default)]

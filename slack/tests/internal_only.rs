@@ -167,6 +167,7 @@ async fn a_guest_is_told_and_no_turn_starts() {
             "1.2",
             Some("U1"),
             "<@UBOT> run something",
+            &[],
             "1.2",
         )
         .await
