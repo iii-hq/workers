@@ -1,0 +1,59 @@
+import { describe, expect, it, vi } from 'vitest'
+import {
+  adeWorkerIds,
+  engineReturned,
+  nothingRestarted,
+  onEngineReturned,
+} from './engine-return'
+
+const list = (...workers: [name: string | null, id: string][]) =>
+  adeWorkerIds({ workers: workers.map(([name, id]) => ({ name, id })) })
+
+describe('nothingRestarted', () => {
+  const before = list(['ade', 'a1'], ['harness', 'h1'])
+
+  it('is sure when the ADE kept its connection, whatever others did', () => {
+    expect(
+      nothingRestarted(before, list(['ade', 'a1'], ['harness', 'h2'])),
+    ).toBe(true)
+  })
+
+  it.each([
+    ['the engine or the ADE was started anew', list(['ade', 'a2'])],
+    ['the ADE is not back yet', list(['harness', 'h1'])],
+    ['the list says nothing', adeWorkerIds(null)],
+  ])('is not when %s', (_, now) => {
+    expect(nothingRestarted(before, now)).toBe(false)
+  })
+
+  it('is not when nobody knew the ADE before', () => {
+    expect(nothingRestarted(list(['harness', 'h1']), before)).toBe(false)
+  })
+
+  it('wants every ADE back: which one serves this page is not known', () => {
+    const two = list(['ade', 'a1'], ['ade', 'b1'])
+    expect(nothingRestarted(two, list(['ade', 'a1'], ['ade', 'b2']))).toBe(
+      false,
+    )
+  })
+})
+
+describe('onEngineReturned', () => {
+  it('tells everybody, also after one that fails, until they leave', () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const last = vi.fn()
+    const offs = [
+      onEngineReturned(() => {
+        throw new Error('broken')
+      }),
+      onEngineReturned(last),
+    ]
+    engineReturned()
+    expect(last).toHaveBeenCalledOnce()
+    expect(errors).toHaveBeenCalledOnce()
+    for (const off of offs) off()
+    engineReturned()
+    expect(last).toHaveBeenCalledOnce()
+    errors.mockRestore()
+  })
+})

@@ -16,6 +16,7 @@ import {
   onComposerInsert,
   registerComposer,
 } from './composer-insert'
+import { engineReturned } from './engine-return'
 import type { IiiClient } from './iii-client'
 import {
   getPanelContext,
@@ -814,6 +815,34 @@ describe('injectable UI script updates', () => {
     expect(warn).not.toHaveBeenCalled()
 
     harness.stop()
+  })
+
+  it('sets a script up anew after a break, without loading it again', async () => {
+    const teardown = vi.fn()
+    let visit = 0
+    const importModule = vi.fn(async () => ({
+      default(host: Parameters<SetupFn>[0]) {
+        const label = `visit ${++visit}`
+        host.configForms.register('llm-router', () => <p>{label}</p>)
+        return () => teardown(label)
+      },
+    }))
+    const harness = createHarness({ importModule })
+    harness.emit({
+      op: 'sync',
+      assets: [{ path: 'llm-router/page.js', kind: 'script', hash: 'one' }],
+    })
+    await vi.waitFor(() => expect(renderCurrentForm()).toContain('visit 1'))
+
+    engineReturned()
+    await vi.waitFor(() => expect(renderCurrentForm()).toContain('visit 2'))
+    expect(importModule).toHaveBeenCalledOnce()
+    expect(teardown).toHaveBeenCalledExactlyOnceWith('visit 1')
+
+    harness.stop()
+    engineReturned()
+    await Promise.resolve()
+    expect(visit).toBe(2)
   })
 
   it('retains the last good form when a replacement fails', async () => {

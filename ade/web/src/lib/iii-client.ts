@@ -29,6 +29,7 @@ import {
   type ObserveSource as SdkObserveSource,
 } from 'iii-browser-sdk'
 import { cloudConsoleBase } from '@/lib/cloud'
+import { onEngineReturned } from '@/lib/engine-return'
 import {
   activeSavedEngine,
   engineSocketUrl,
@@ -330,17 +331,51 @@ export function wrapSdk(
     return controlPlaneNamespace(functionId)
   }
 
+  // The engine answers on the connection a call came in on. When that one is
+  // gone the answer is too, and the SDK waits for it until the timeout, five
+  // minutes by default. Calls made while it is away are sent afterwards.
+  type Waiting = { sent: boolean; giveUp: (error: Error) => void }
+  const waiting = new Set<Waiting>()
+  const unanswerable = new Set<Waiting>()
+  let connected = false
+  sdk.addConnectionStateListener?.((state) => {
+    connected = state === 'connected'
+    if (connected) for (const call of waiting) call.sent = true
+    else for (const call of waiting) if (call.sent) unanswerable.add(call)
+  })
+  const offReturned = onEngineReturned(() => {
+    const lost = [...unanswerable]
+    unanswerable.clear()
+    for (const { giveUp } of lost)
+      giveUp(
+        Object.assign(
+          new Error('The connection was lost before the answer came.'),
+          { code: 'TIMEOUT' },
+        ),
+      )
+  })
+
   function sdkCall<T>(
     functionId: string,
     payload: Record<string, unknown>,
     timeoutMs: number,
     namespace: string | undefined,
   ): Promise<T> {
-    return sdk.call<unknown, T>({
-      function_id: functionId,
-      payload,
-      timeoutMs,
-      ...(namespace === undefined ? {} : { namespace }),
+    return new Promise<T>((resolve, reject) => {
+      const call: Waiting = { sent: connected, giveUp: reject }
+      waiting.add(call)
+      sdk
+        .call<unknown, T>({
+          function_id: functionId,
+          payload,
+          timeoutMs,
+          ...(namespace === undefined ? {} : { namespace }),
+        })
+        .then(resolve, reject)
+        .finally(() => {
+          waiting.delete(call)
+          unanswerable.delete(call)
+        })
     })
   }
 
@@ -497,6 +532,7 @@ export function wrapSdk(
   }
 
   async function dispose(): Promise<void> {
+    offReturned()
     for (const unregister of [...handlerUnregisters]) {
       unregister()
     }

@@ -20,6 +20,7 @@ import {
   setChatSettings,
 } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { onEngineReturned } from '@/lib/engine-return'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   type ClaudeCodeSettings,
@@ -59,6 +60,7 @@ function start(): void {
       const client = await getIiiClient()
       if (!active) return
       const localFnId = `${WATCH_FN}::${Math.random().toString(36).slice(2, 10)}`
+      off.push(onEngineReturned(() => void read()))
       off.push(
         client.on(localFnId, (payload: unknown) => {
           const settings = (payload as { settings?: unknown } | null)?.settings

@@ -12,6 +12,11 @@ import {
 } from '@/components/workspace/EngineIndicator'
 import { getDefaultBackend } from '@/lib/backend'
 import {
+  adeWorkerIds,
+  engineReturned,
+  nothingRestarted,
+} from '@/lib/engine-return'
+import {
   getSwitchState,
   subscribeSwitch,
   useEngineSwitch,
@@ -22,6 +27,7 @@ import {
   type IIIConnectionState,
   type IiiClient,
 } from '@/lib/iii-client'
+import { anyDirty } from '@/lib/workspace-guards'
 
 /** A drop shorter than this heals on its own: no overlay, no reload. */
 export const ENGINE_LOST_GRACE_MS = 1_000
@@ -35,7 +41,8 @@ export const ENGINE_PROBE_RETRY_MS = 2_000
 export const ENGINE_CLIENT_RETRY_MS = 2_000
 
 /**
- * A call only the engine answers. An open socket is not proof: the ADE
+ * A call only the engine answers, and whose answer says whether it is the
+ * same one as before (`nothingRestarted`). An open socket is not proof: the ADE
  * worker's `/ws` proxy accepts the browser's socket before it dials the
  * engine, so with the worker up and the engine down every retry opens,
  * reports `connected`, and closes again. Reloading on that would loop.
@@ -45,10 +52,13 @@ const PROBE_FUNCTION = 'engine::workers::list'
 type Phase = 'connected' | 'lost' | 'back'
 
 /**
- * The engine went away after the ADE had it: cover the workspace, wait for
- * the engine, and reload once it answers again, so every page, worker and
- * observer comes back from the engine as it is now. The boot-time case (the
- * ADE opened with no engine) stays with `ConnectionNotice`.
+ * The engine went away after the ADE had it: cover the workspace and wait for
+ * the engine. When only the connection was gone (a network change, a laptop
+ * that slept), the page stays and reads again what it may have missed
+ * (`onEngineReturned`). When the engine or the ADE was started anew, or that
+ * is not certain, it reloads, so every page, worker and observer comes back
+ * from the engine as it is now. The boot-time case (the ADE opened with no
+ * engine) stays with `ConnectionNotice`.
  */
 export function EngineDisconnectOverlay({
   enabled = getDefaultBackend().id === 'real',
@@ -79,6 +89,8 @@ export function EngineDisconnectOverlay({
     let probing = false
     // The engine answered during this outage: no more probes until the next.
     let recovered = false
+    /** The ADE's workers when the engine last answered. */
+    let known: ReadonlySet<string> = new Set()
 
     // A switch owns navigation: its own reload goes to the new engine.
     const switching = () => getSwitchState().phase !== 'idle'
@@ -99,11 +111,21 @@ export function EngineDisconnectOverlay({
       void client
         .call(PROBE_FUNCTION, {}, { timeoutMs: ENGINE_PROBE_TIMEOUT_MS })
         .then(
-          () => {
+          (answer) => {
             probing = false
             if (cancelled || !lost || recovered) return
-            recovered = true
             window.clearTimeout(probeTimer)
+            const now = adeWorkerIds(answer)
+            // A worker's page opens anew when the workspace stays, and would
+            // lose unsaved work without a word: a reload asks first.
+            if (nothingRestarted(known, now) && !anyDirty()) {
+              lost = false
+              known = now
+              setPhase('connected')
+              engineReturned()
+              return
+            }
+            recovered = true
             setPhase('back')
             reloadSoon()
           },
@@ -129,8 +151,10 @@ export function EngineDisconnectOverlay({
       void client
         .call(PROBE_FUNCTION, {}, { timeoutMs: ENGINE_PROBE_TIMEOUT_MS })
         .then(
-          () => {
-            if (!cancelled) hasConnected = true
+          (answer) => {
+            if (cancelled) return
+            hasConnected = true
+            known = adeWorkerIds(answer)
           },
           () => undefined,
         )
@@ -229,8 +253,8 @@ export function EngineDisconnectOverlay({
         back
           ? 'Reloading the ADE.'
           : offline
-            ? `You are offline, so the ADE can't reach ${name}. It reloads on its own once the engine answers again.`
-            : `The ADE lost ${name}. It reloads on its own once the engine is running again.`
+            ? `You are offline, so the ADE can't reach ${name}. It goes on by itself once the engine answers again.`
+            : `The ADE lost ${name}. It goes on by itself once the engine answers again.`
       }
     >
       {back ? null : (

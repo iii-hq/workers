@@ -3,7 +3,9 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { engineUi } from '@/components/engine/engine-ui'
+import { onEngineReturned } from '@/lib/engine-return'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
+import { setPaneDirty } from '@/lib/workspace-guards'
 import {
   ENGINE_BACK_RELOAD_MS,
   ENGINE_LOST_GRACE_MS,
@@ -120,6 +122,64 @@ describe('engine disconnect overlay', () => {
     expect(reload).not.toHaveBeenCalled()
     await advance(ENGINE_BACK_RELOAD_MS)
     expect(reload).toHaveBeenCalledOnce()
+  })
+
+  describe('back after a break of the connection alone', () => {
+    const ade = (id: string) => ({ workers: [{ name: 'ade', id }] })
+    const returned = vi.fn()
+    let stop: () => void
+
+    beforeEach(() => {
+      returned.mockClear()
+      stop = onEngineReturned(returned)
+      call.mockResolvedValue(ade('a1'))
+    })
+    afterEach(() => stop())
+
+    async function outage() {
+      await change('disconnected')
+      await advance(ENGINE_LOST_GRACE_MS)
+      expect(overlay()?.textContent).toContain('Engine disconnected')
+      await change('connected')
+    }
+
+    it('stays, uncovers the workspace and has everybody read again', async () => {
+      await mount()
+      await change('connected')
+      await outage()
+      expect(overlay()).toBeNull()
+      expect(host.inert).toBe(false)
+      expect(returned).toHaveBeenCalledOnce()
+      await advance(ENGINE_BACK_RELOAD_MS * 2)
+      expect(reload).not.toHaveBeenCalled()
+
+      // And the next one, too.
+      await outage()
+      expect(returned).toHaveBeenCalledTimes(2)
+      expect(reload).not.toHaveBeenCalled()
+    })
+
+    it('reloads when the engine was started anew', async () => {
+      await mount()
+      await change('connected')
+      call.mockResolvedValue(ade('a2'))
+      await outage()
+      expect(overlay()?.textContent).toContain('Engine is back')
+      await advance(ENGINE_BACK_RELOAD_MS)
+      expect(reload).toHaveBeenCalledOnce()
+      expect(returned).not.toHaveBeenCalled()
+    })
+
+    it('reloads, and so asks, when a pane has unsaved work', async () => {
+      setPaneDirty('tab', 'pane', 'Unsaved query')
+      await mount()
+      await change('connected')
+      await outage()
+      await advance(ENGINE_BACK_RELOAD_MS)
+      setPaneDirty('tab', 'pane', false)
+      expect(reload).toHaveBeenCalledOnce()
+      expect(returned).not.toHaveBeenCalled()
+    })
   })
 
   it('does not reload on a socket that opens without an engine behind it', async () => {

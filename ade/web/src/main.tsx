@@ -22,6 +22,7 @@ import {
 import { sideChatsLeftByClosedTabs } from '@/lib/chat-aside'
 import { buildConsoleApi } from '@/lib/console-api'
 import { installRandomUUIDPolyfill } from '@/lib/crypto-polyfill'
+import { onEngineReturned } from '@/lib/engine-return'
 import { getIiiClient } from '@/lib/iii-client'
 import { installRefreshTurn } from '@/lib/refresh-turn'
 import { registerServiceWorker } from '@/lib/register-service-worker'
@@ -142,6 +143,9 @@ const queryClient = new QueryClient({
     },
   },
 })
+
+// What the queries hold may be old after a break in the connection.
+onEngineReturned(() => void queryClient.invalidateQueries())
 
 createRoot(root).render(
   <StrictMode>

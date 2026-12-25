@@ -13,10 +13,12 @@ import type {
   RemoteFunctionHandler,
 } from 'iii-browser-sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { engineReturned } from './engine-return'
 import {
   __resetIiiClientForTests,
   __setIiiClientDepsForTests,
   getIiiClient,
+  type IIIConnectionState,
   wrapSdk,
 } from './iii-client'
 
@@ -67,6 +69,57 @@ function namespaceOf(request: CallRequest): string | undefined {
 const LEGACY_DELIVER_INPUT = 'input' as const
 const FN = 'iii::console::turn_completed'
 const SDK_ID = `${FN}::${BROWSER_ID}`
+
+describe('a call whose connection breaks', () => {
+  /** An SDK that never answers, and whose connection the test holds. */
+  function hanging() {
+    let state: (state: IIIConnectionState) => void = () => {}
+    const sdk = Object.assign(fakeSdk().sdk, {
+      call: () => new Promise(() => {}),
+      addConnectionStateListener: (listener: typeof state) => {
+        state = listener
+        listener('connected')
+        return () => {}
+      },
+    }) as unknown as ISdk
+    return {
+      client: wrapSdk(sdk, BROWSER_ID),
+      state: (s: IIIConnectionState) => state(s),
+    }
+  }
+
+  it('is given up once the page stays, as a timeout', async () => {
+    const { client, state } = hanging()
+    const answer = client.call('session::list')
+    state('disconnected')
+    state('connected')
+    engineReturned()
+    await expect(answer).rejects.toMatchObject({ code: 'TIMEOUT' })
+    await client.dispose()
+  })
+
+  it('goes on when it was made during the break: it is sent afterwards', async () => {
+    const { client, state } = hanging()
+    const settled = vi.fn()
+    state('disconnected')
+    client.call('session::list').then(settled, settled)
+    // The first try to come back fails.
+    state('reconnecting')
+    state('disconnected')
+    state('connected')
+    client.call('session::get').then(settled, settled)
+    engineReturned()
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(settled).not.toHaveBeenCalled()
+
+    // It was sent now, so the next break loses its answer.
+    state('disconnected')
+    state('connected')
+    engineReturned()
+    await vi.waitFor(() => expect(settled).toHaveBeenCalledTimes(2))
+    await client.dispose()
+  })
+})
 
 describe('wrapSdk on() fan-out', () => {
   it('allows two listeners on the same function id and delivers to both', async () => {

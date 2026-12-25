@@ -4,6 +4,10 @@
 
 ### Changed
 
+- **A break in the connection no longer reloads the console.** After a network change or a sleeping
+  laptop the page stays, with what was written, the open dialog and the place in the chat, and
+  reads again what it may have missed. It reloads as before when the engine or the ADE was started
+  anew, or when a worker's page has unsaved work.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
