@@ -1,9 +1,10 @@
 //! An effort that goes on from the turn before, in a chat that moved to
 //! another model: the levels are each model's own, so the new one may not have
-//! it. Sent anyway, its provider would refuse the turn over something nobody
-//! asked for in it. The turn runs at the new model's default instead, and the
-//! chat says so. An effort named for the model it is sent to is not touched: a
-//! typo is still refused there.
+//! it, and some providers would refuse the turn over something nobody asked for
+//! in it. The turn runs at the nearest level below instead, or at the model's
+//! default where nobody knows how high the level is, and the chat says so. The
+//! same effort sent again counts as carried, since clients repeat it with every
+//! message. Another one is not touched: a typo is still refused there.
 use serde_json::{Value, json};
 
 use crate::deps::Deps;
@@ -11,6 +12,14 @@ use crate::types::model::{Model, ThinkingLevel};
 use crate::types::turn::TurnOptions;
 
 const EFFORT: &str = "reasoning_effort";
+
+/// The levels whose order everybody agrees on, least first. A model can have
+/// others.
+const KNOWN: [&str; 6] = ["minimal", "low", "medium", "high", "xhigh", "max"];
+
+fn rank(effort: &str) -> Option<usize> {
+    KNOWN.iter().position(|known| *known == effort)
+}
 
 /// The exact effort `options` have for the provider they run on.
 fn exact(options: &TurnOptions) -> Option<&str> {
@@ -29,22 +38,53 @@ fn carried(options: &TurnOptions, before: &TurnOptions) -> Option<String> {
     Some(effort.to_string())
 }
 
-/// Whether `model` says which efforts it has, and `effort` is none of them.
-fn lacks(model: &Model, effort: &str) -> bool {
-    let listed = model.reasoning_efforts.as_deref().unwrap_or_default();
-    !listed.is_empty() && listed.iter().all(|own| own.effort != effort)
+/// What becomes of a carried effort in a model that does not list it.
+#[derive(Debug, PartialEq)]
+enum Instead {
+    Level(String),
+    Default,
 }
 
-/// Leaves the effort to the model; what else its provider was told stays.
-fn drop_effort(options: &mut TurnOptions) {
-    if options.thinking_level != Some(ThinkingLevel::Off) {
-        options.thinking_level = None;
+/// `None` for an effort the model lists, a model that lists none, and the words
+/// for no thinking or none chosen, which no list has.
+fn instead(model: &Model, effort: &str) -> Option<Instead> {
+    let listed = model.reasoning_efforts.as_deref().unwrap_or_default();
+    let has = listed.iter().any(|own| own.effort == effort);
+    if has || listed.is_empty() || ["none", "off", "default"].contains(&effort) {
+        return None;
+    }
+    let Some(asked) = rank(effort) else {
+        return Some(Instead::Default);
+    };
+    let own = || (listed.iter()).filter_map(|own| Some((rank(&own.effort)?, &own.effort)));
+    let nearest = own().filter(|(rank, _)| *rank < asked).max();
+    let nearest = nearest.or_else(|| own().min());
+    Some(nearest.map_or(Instead::Default, |(_, level)| Instead::Level(level.clone())))
+}
+
+/// Runs the turn at `now`; what else its provider was told stays.
+fn replace(options: &mut TurnOptions, now: &Instead) {
+    if options
+        .thinking_level
+        .is_some_and(|level| level != ThinkingLevel::Off)
+    {
+        options.thinking_level = match now {
+            Instead::Level(level) => serde_json::from_value(json!(level)).ok(),
+            Instead::Default => None,
+        };
     }
     let Some(all) = options.provider_options.as_mut() else {
         return;
     };
     for slice in all.values_mut().filter_map(Value::as_object_mut) {
-        slice.remove(EFFORT);
+        match now {
+            Instead::Level(level) if slice.contains_key(EFFORT) => {
+                slice.insert(EFFORT.into(), json!(level));
+            }
+            _ => {
+                slice.remove(EFFORT);
+            }
+        }
     }
     all.retain(|_, slice| slice.as_object().is_none_or(|slice| !slice.is_empty()));
     if all.is_empty() {
@@ -52,7 +92,7 @@ fn drop_effort(options: &mut TurnOptions) {
     }
 }
 
-/// Drops an effort the turn's model does not have; answers what to tell the
+/// Replaces an effort the turn's model does not have; answers what to tell the
 /// chat.
 pub(crate) async fn fit(
     deps: &Deps,
@@ -64,13 +104,15 @@ pub(crate) async fn fit(
     let model = router
         .models_get(options.provider.as_deref(), &options.model)
         .await?;
-    if !lacks(&model, &effort) {
-        return None;
-    }
-    drop_effort(options);
+    let now = instead(&model, &effort)?;
+    replace(options, &now);
     let name = model.display_name.as_deref().unwrap_or(&model.id);
+    let runs = match now {
+        Instead::Level(level) => format!("\"{level}\""),
+        Instead::Default => "its default".into(),
+    };
     Some(format!(
-        "{name} has no effort level \"{effort}\", so it runs at its default."
+        "{name} has no effort level \"{effort}\", so it runs at {runs}."
     ))
 }
 
@@ -137,29 +179,56 @@ mod tests {
         assert_eq!(moved.as_deref(), Some("warp"));
     }
 
+    // Prevents: reasoning coming back on with a chat that turned it off, and a
+    // chat at a high level falling to a low default.
     #[test]
-    fn what_a_model_lists_decides_and_a_silent_one_is_left_alone() {
-        let listed = json!([{ "effort": "low" }, { "effort": "warp" }]);
-        assert!(!lacks(&model(listed.clone()), "warp"));
-        assert!(lacks(&model(listed), "persistent"));
-        assert!(!lacks(&model(json!([])), "warp"));
-        assert!(!lacks(&model(json!(null)), "warp"));
+    fn what_a_model_lists_decides_and_a_known_level_goes_to_the_nearest_below() {
+        let levels = |list: &[&str]| {
+            let list = list.iter().map(|level| json!({ "effort": level }));
+            model(list.collect())
+        };
+        let level = |level: &str| Some(Instead::Level(level.into()));
+        let all = levels(&["low", "medium", "high", "warp"]);
+        for (model, effort, now) in [
+            (&all, "warp", None),
+            (&all, "xhigh", level("high")),
+            (&all, "max", level("high")),
+            (&all, "minimal", level("low")),
+            (&levels(&["high", "low"]), "medium", level("low")),
+            // Nobody knows how high these are.
+            (&all, "persistent", Some(Instead::Default)),
+            (&levels(&["warp"]), "max", Some(Instead::Default)),
+            // Its list does not say whether it can be off.
+            (&all, "none", None),
+            (&all, "off", None),
+            (&all, "default", None),
+            (&levels(&[]), "warp", None),
+            (&model(json!(null)), "warp", None),
+        ] {
+            assert_eq!(instead(model, effort), now, "{effort}");
+        }
     }
 
     #[test]
-    fn only_the_effort_goes() {
+    fn only_the_effort_changes() {
         let sent = json!({
-            "thinking_level": "high",
-            "provider_options": { "p": { "reasoning_effort": "high", "speed": "fast" } },
+            "thinking_level": "xhigh",
+            "provider_options": { "p": { "reasoning_effort": "xhigh", "speed": "fast" } },
         });
+        let mut lowered = options("small", Some("p"), sent.clone());
+        replace(&mut lowered, &Instead::Level("high".into()));
+        assert_eq!(lowered.thinking_level, Some(ThinkingLevel::High));
+        let left = json!({ "p": { "reasoning_effort": "high", "speed": "fast" } });
+        assert_eq!(json!(lowered.provider_options), left);
+
         let mut both = options("small", Some("p"), sent);
-        drop_effort(&mut both);
+        replace(&mut both, &Instead::Default);
         assert_eq!(both.thinking_level, None);
         let left = json!({ "p": { "speed": "fast" } });
         assert_eq!(json!(both.provider_options), left);
 
         let mut alone = options("small", Some("p"), at("warp"));
-        drop_effort(&mut alone);
+        replace(&mut alone, &Instead::Default);
         assert_eq!(alone.provider_options, None);
     }
 }
