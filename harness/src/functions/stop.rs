@@ -139,6 +139,7 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
     } else {
         FREE_WITHIN
     };
+    let failed = !done.errors.is_empty();
     let notes = plan.notes(&running);
     let sessions: Vec<_> = plan.turns.iter().map(|(id, _)| id.clone()).collect();
     let swept = plan.swept.clone();
@@ -146,7 +147,8 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
         let deps = deps.clone();
         async move { settle(&deps, &plan, running, done).await }
     };
-    if let Some(answer) = within(rest, accepted.then_some(patience)).await? {
+    // A session that could not be read or flagged is said, so the caller waits for it.
+    if let Some(answer) = within(rest, (accepted && !failed).then_some(patience)).await? {
         return answer;
     }
     // Now, not when the locks are free: the jobs of the turns that were stopped must
@@ -325,27 +327,23 @@ pub(super) async fn within<T: Send + 'static>(
         .map_err(|error| HarnessError::State(format!("the stop broke off: {error}")))
 }
 
-/// Nobody hears of an error once a stop is answered, so what fails later than that is
-/// tried again.
+/// A session whose stop fails is tried again: the answer can be out already, or go out
+/// while another session of the tree is busy, and then nobody hears of the error.
 pub(super) struct Tries {
-    since: tokio::time::Instant,
     left: u8,
 }
 
 impl Tries {
     pub(super) fn new() -> Self {
-        Self {
-            since: tokio::time::Instant::now(),
-            left: 2,
-        }
+        Self { left: 2 }
     }
 
     pub(super) async fn again(&mut self, session_id: &str, error: &HarnessError) -> bool {
-        if self.left == 0 || self.since.elapsed() < BUSY_WITHIN {
+        if self.left == 0 {
             return false;
         }
         self.left -= 1;
-        tracing::warn!(session_id, %error, "a stop that may be answered already failed; trying again");
+        tracing::warn!(session_id, %error, "a stop failed; trying again");
         tokio::time::sleep(Duration::from_millis(500)).await;
         true
     }

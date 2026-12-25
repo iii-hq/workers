@@ -4967,6 +4967,36 @@ mod after_a_stop {
         assert_eq!(stop::flag_cut_at_boot(&next).await.len(), 1);
     }
 
+    // Prevents: a sub-agent that works on, because its stop failed quickly while the answer
+    // still waited for the parent's lock.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_that_fails_quickly_beside_a_busy_one_is_tried_again() {
+        let stack = running().await;
+        stack.reset("c", TurnStatus::Running).await;
+        {
+            let mut data = stack.data.lock().unwrap();
+            data.children.insert("s".into(), vec!["c".into()]);
+            // The walk through the tree reads it, the stop then can't.
+            data.fail_turn_gets.insert("c".into());
+            data.pass_turn_gets = 1;
+        }
+        let _step = stack.deps.locks.guard("s").await;
+        assert!(stop(&stack).await);
+
+        stack.data.lock().unwrap().fail_turn_gets.clear();
+        let stopped = async {
+            loop {
+                let read = crate::state::get_turn_unhydrated(&stack.deps.iii, "c", 1_000);
+                if read.await.unwrap().unwrap().abort {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        let stopped = tokio::time::timeout(std::time::Duration::from_secs(20), stopped);
+        stopped.await.expect("the sub-agent is stopped too");
+    }
+
     // Prevents: a stop that failed after its answer being forgotten as if it were through.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stop_that_failed_after_its_answer_keeps_its_note() {

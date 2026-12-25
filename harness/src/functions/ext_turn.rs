@@ -2035,15 +2035,15 @@ pub(super) async fn stop_soon(
     };
     let rest = {
         let (deps, mut req) = (deps.clone(), req.clone());
-        let turn_id = record.turn_id.clone();
+        // Only this turn: by the time the lock is free the person can have gone on.
+        if runs {
+            req.turn_id = Some(record.turn_id.clone());
+        }
         async move {
             let mut tries = Tries::new();
             loop {
                 match stop(&deps, &req).await {
-                    // By then the person can have gone on: only this turn.
-                    Err(error) if tries.again(&req.session_id, &error).await => {
-                        req.turn_id = Some(turn_id.clone());
-                    }
+                    Err(error) if tries.again(&req.session_id, &error).await => {}
                     answer => return answer,
                 }
             }
