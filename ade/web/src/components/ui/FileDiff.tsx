@@ -215,21 +215,31 @@ function largeDiffNote(
   return notes.join(' ')
 }
 
+/** So long nobody types before the diff below compares again. */
+const REST_MS = 400
+
 /** Edits a file whose diff is too slow to compare with every change. */
 function EditAbove({
   file,
   onChange,
+  onRest,
 }: {
   file: FileDiffSide
   onChange?(contents: string): void
+  /** Once nobody types for a moment. */
+  onRest(contents: string): void
 }) {
   const [text, setText] = useState(file.contents)
+  const rest = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useEffect(() => () => clearTimeout(rest.current), [])
   return (
     <CodeEditor
       value={text}
       onChange={(next) => {
         setText(next)
         onChange?.(next)
+        clearTimeout(rest.current)
+        rest.current = setTimeout(() => onRest(next), REST_MS)
       }}
       language="plaintext"
       aria-label={`Edit ${file.name}`}
@@ -317,7 +327,7 @@ export function FileDiff({
 
   // Callers pass inline `{ name, contents }`: keyed on their values, an
   // unrelated render or a style or theme switch reuses the diff there is.
-  const parsed = useMemo(
+  const given = useMemo(
     () =>
       parseFileDiff(
         { name: oldFile.name, contents: oldFile.contents },
@@ -332,9 +342,34 @@ export function FileDiff({
       ignoreWhitespace,
     ],
   )
+  // Pierre's editor compares the files again, in full, while one types. What
+  // the file was given as decides, so no editor goes away under the cursor.
+  const editsAbove = edit && !given.quick
+  const [draft, setDraft] = useState<FileDiffSide | null>(null)
+  const newText =
+    editsAbove && draft?.name === newFile.name
+      ? draft.contents
+      : newFile.contents
+  const parsed = useMemo(
+    () =>
+      newText === newFile.contents
+        ? given
+        : parseFileDiff(
+            { name: oldFile.name, contents: oldFile.contents },
+            { name: newFile.name, contents: newText },
+            ignoreWhitespace,
+          ),
+    [
+      given,
+      oldFile.name,
+      oldFile.contents,
+      newFile.name,
+      newFile.contents,
+      newText,
+      ignoreWhitespace,
+    ],
+  )
   const { fileDiff, simplified, tokenizeMaxLineLength } = parsed
-  // Pierre's editor compares the files again, in full, while one types.
-  const editsAbove = edit && !parsed.quick
   const editState = resolveFileDiffEditState(
     edit,
     editsAbove || EditorConstructor !== null,
@@ -353,13 +388,13 @@ export function FileDiff({
       ...(editing ? cloneFileDiffMetadata(fileDiff) : fileDiff),
       cacheKey: editing
         ? undefined
-        : [
+        : JSON.stringify([
             oldFile.name,
             oldFile.contents,
             newFile.name,
-            newFile.contents,
+            newText,
             ignoreWhitespace,
-          ].join('\0'),
+          ]),
     }),
     [
       fileDiff,
@@ -367,7 +402,7 @@ export function FileDiff({
       oldFile.name,
       oldFile.contents,
       newFile.name,
-      newFile.contents,
+      newText,
       ignoreWhitespace,
     ],
   )
@@ -478,7 +513,12 @@ export function FileDiff({
     <>
       {note && <p className="px-3 py-2 text-meta text-ink-faint">{note}</p>}
       {editsAbove && !collapsed && (
-        <EditAbove key={newFile.name} file={newFile} onChange={onChange} />
+        <EditAbove
+          key={newFile.name}
+          file={newFile}
+          onChange={onChange}
+          onRest={(contents) => setDraft({ name: newFile.name, contents })}
+        />
       )}
       {diff}
       {edit && !editsAbove && (
