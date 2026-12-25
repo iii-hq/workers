@@ -1,13 +1,15 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use dashmap::DashMap;
+use dashmap::{DashMap, DashSet};
 use iii_sdk::IIIClient;
 use reqwest::Client;
 use serde::Serialize;
 use tokio::sync::{Mutex, RwLock};
 
 use crate::configuration::ConfigCell;
+use crate::kv::Target;
 use crate::secrets::{Fetch, SecretCache, bus_fetch};
 
 pub const STATE_SCOPE: &str = "slack";
@@ -23,7 +25,8 @@ pub struct Identity {
     pub enterprise_id: Option<String>,
 }
 
-/// In-flight native stream for one harness turn.
+/// One harness turn's replies in Slack: a message per transcript entry, the
+/// current one streaming.
 #[derive(Debug, Clone, Default)]
 pub struct StreamState {
     pub channel: String,
@@ -35,21 +38,66 @@ pub struct StreamState {
     pub recipient_team_id: Option<String>,
     /// Whether the target is a DM (no recipients sent).
     pub is_dm: bool,
+    /// The transcript entry `ts`, `last_text` and `last_revision` are of: a turn
+    /// can write several pieces of prose, each an entry of its own.
+    pub entry_id: String,
+    /// The turn's other entries, by id: their streams are closed.
+    pub earlier: HashMap<String, SentEntry>,
     /// ts of the streaming message once `chat.startStream` has run.
     pub ts: Option<String>,
+    /// Where in the entry's text the message `ts` begins (bytes): a long reply
+    /// goes on in another message.
+    pub start: usize,
     /// Full assistant text already sent, to compute the next append delta.
     pub last_text: String,
     /// Highest `message-updated` revision applied (drop older/stale revisions).
     pub last_revision: u64,
 }
 
+/// What a running turn is at, as its thread shows it.
+#[derive(Debug, Clone)]
+pub struct Step {
+    /// The transcript entry that said so, and when it was written (epoch ms).
+    pub entry_id: String,
+    pub at: i64,
+    pub words: String,
+    pub since: Instant,
+    /// Not shown: the turn waits for a person, or speaks.
+    pub paused: bool,
+    pub target: Target,
+}
+
+/// What reached Slack of an entry that is not the current one; `ts` only for a
+/// message that can still be edited.
+#[derive(Debug, Clone, Default)]
+pub struct SentEntry {
+    pub ts: Option<String>,
+    pub start: usize,
+    pub text: String,
+    pub revision: u64,
+}
+
+/// A session's running turn.
+#[derive(Debug, Clone, Default)]
+pub struct RunningTurn {
+    pub turn_id: String,
+    /// Epoch ms.
+    pub started_at: i64,
+}
+
 #[derive(Default)]
 pub struct RuntimeState {
+    /// session_id -> its running turn, as the harness announced it.
+    pub turns: DashMap<String, RunningTurn>,
     /// session_id -> active stream.
     pub streams: DashMap<String, StreamState>,
     /// Per-session lock serializing the stream read-modify-write across awaits.
     /// An approval card has one too, as `cb:<call>` (`kv::alone_with_card`).
     pub stream_locks: DashMap<String, Arc<Mutex<()>>>,
+    /// session_id -> the step its running turn is at.
+    pub steps: DashMap<String, Step>,
+    /// Sessions asked for the reply their last turn ended without.
+    pub asked_for_reply: DashSet<String>,
     /// Seen Slack `event_id`s -> first-seen time (retry dedupe, time-windowed).
     pub seen_events: DashMap<String, Instant>,
     /// What the inbound messages path learned from Slack (who the person is,

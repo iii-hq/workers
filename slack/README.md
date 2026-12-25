@@ -147,6 +147,7 @@ bridge_users: []             # Slack user ids besides the person that may use th
 backfill_thread: true        # pull prior thread replies into the session on first mention
 default_model: null          # optional; else the first model from router::models::list
 functions_allow: ["slack::*"]
+internal_only: false         # true: no guests, no shared channels (see below)
 ```
 
 Point the Slack app's **Event Subscriptions** request URL at
@@ -172,6 +173,33 @@ engine or namespace (two `slack` workers on one namespace register the same
 own `III_CONFIG_NAME`, whose configuration has only a bot token: no
 `user_token`, no `workspaces`, and no `SLACK_USER_TOKEN` in its environment
 (the env fallback would fill the blank `user_token`).
+
+**Who can start one:** everybody who can write to the bot, guests and people of
+other organizations in shared channels included. Set `internal_only: true` to
+answer only full members of the workspace, outside shared channels. Do it before
+you allow more than `slack::*`. A member can still bring outside text into a
+turn, for example by asking about a page or a pull request.
+
+**Approving a call:** with the `approval-gate` worker connected, a call it holds
+is a card in the thread: what the call does and to what, in one line that
+approval-gate writes from the arguments ("Delete shop/dist, with everything in
+it"), the function, and **Approve**, **Reject** and **Always in this thread**
+(that function, in that session; not offered for one the person is asked about
+every time). The arguments are under the line when it does not tell all of the
+call. The card keeps the call and says who decided; only a decision approval-gate
+took is said to be one. A sub-agent's call is asked for in the thread of the
+session it works for. Who decides is whoever the channel posts to (see
+[Where it posts](#attention-channel)), and everybody who may start a turn while it
+posts nowhere, so use `internal_only` with it. Everybody in the conversation reads
+the card: approval-gate masks the fields it knows to be secret, not a password
+written inside a command. What is held is approval-gate's configuration, not this
+worker's.
+
+**Stopping a turn:** a message that is only `stop`, `cancel`, `para`, `pare` or
+`cancela` stops the turn that runs in its thread, in a channel without a mention
+too, from whoever may talk to the agent. Written to the bot outside a thread, it stops what the person has running in
+that conversation. While a turn runs, the thread shows
+the step it is at and, past a minute, for how long.
 
 ## Functions
 
@@ -379,6 +407,7 @@ until that worker registers the function.
 | `http::on-request` | args `{ method: "POST", path: "/slack/interactions" }` | `slack::interactions` | the HTTP request; streams the response |
 | `session::on-message-added` | filters `{ "input.message.role": { "$in": ["assistant"] } }` | `slack::on-message-added` | `MessageAddedEvent` (envelope `output`, `capture: [output]`) |
 | `session::on-message-updated` | filters as above | `slack::on-message-updated` | `MessageUpdatedEvent` (envelope `output`, `capture: [output]`) |
+| `harness::on-turn-started` | none | `slack::on-turn-started` | `TurnStartedEvent` (envelope `output`, `capture: [output]`) |
 | `harness::on-turn-completed` | none | `slack::on-turn-completed` | `TurnCompletedEvent` (envelope `output`, `capture: [output]`) |
 | `approval::on-pending-created` | none | `slack::on-pending-created` | `PendingApprovalRecord` (envelope `output`, `capture: [output]`) |
 | `approval::on-pending-resolved` | none | `slack::on-pending-resolved` | `PendingResolvedEvent` (envelope `output`, `capture: [output]`) |

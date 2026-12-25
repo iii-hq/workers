@@ -698,7 +698,7 @@
         "description": "Why this is an older answer, when GitHub did not give a new one: `offline`, `rate_limited`, `timeout` or `github_error`."
       },
       "left_out": {
-        "description": "Open items GitHub's search found that are neither here nor in the pages before: not looked at, so some may not wait.",
+        "description": "Open items GitHub's search found that are neither here nor in the pages before: not looked at, kept back, or not worked out by GitHub yet, so some may not wait.",
         "format": "uint64",
         "minimum": 0.0,
         "type": "integer"
@@ -718,7 +718,7 @@
         "type": "array"
       },
       "problems": {
-        "description": "What GitHub kept back, such as an organization the token is not authorized for.",
+        "description": "What GitHub kept back, such as an organization the token is not authorized for. Also `unsettled`: it has not worked out yet whether some pull requests can be merged, and asking again in a moment gives them; and `too_many`: more were updated in one second than one read takes.",
         "items": {
           "$ref": "#/definitions/Problem"
         },

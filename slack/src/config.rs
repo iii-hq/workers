@@ -86,6 +86,14 @@ pub struct WorkerConfig {
     #[serde(default)]
     pub allowed_teams: Vec<String>,
 
+    /// Bridge: answer only full members of the bot's own workspace, and only in
+    /// conversations no other organization is in. Guests and outside people are
+    /// told so, and their approval clicks do nothing. Read from Slack on every
+    /// message (scopes `users:read` and `channels:read`, `groups:read`, `im:read`,
+    /// `mpim:read`); what cannot be read is refused. Default false.
+    #[serde(default)]
+    pub internal_only: bool,
+
     /// Bridge: fire a harness turn in channels only on an explicit @bot mention.
     /// DMs always run a turn. Default true.
     #[serde(default = "default_true")]
@@ -187,6 +195,7 @@ impl Default for WorkerConfig {
             allowed_channels: Vec::new(),
             allowed_teams: Vec::new(),
             bridge_users: Vec::new(),
+            internal_only: false,
             require_mention: true,
             backfill_thread: true,
             backfill_max_messages: default_backfill_max(),

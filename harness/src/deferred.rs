@@ -468,20 +468,29 @@ async fn settle(
             // Held calls resume outside the inline loop, so use the same
             // invocation chokepoint to keep subscription session injection/owner
             // checks.
-            let raw = crate::functions::observe::invoke(
-                deps,
-                &engine.in_a_turn(checkpoint.by_person),
-                &policy,
-                &function_id,
-                checkpoint.namespace.as_deref(),
-                &arguments,
-                &record.session_id,
-                true, // resolve holds this session's lock
-                Some(crate::functions::observe::CallerModel::from_options(
-                    &record.options,
-                )),
+            let call = crate::policy::PlannedCall {
+                id: req.function_call_id.clone(),
+                function_id: function_id.clone(),
+                arguments: arguments.clone(),
+                kind: crate::policy::CallKind::Call,
+                namespace: checkpoint.namespace.clone(),
+            };
+            let in_turn = engine.in_a_turn(checkpoint.by_person);
+            let Some(raw) = crate::turn_loop::invoke_unless_stopped(
+                deps, &in_turn, &policy, &record, &call, &arguments,
             )
-            .await;
+            .await
+            else {
+                // The stop waits for this session's lock to end the turn. If it
+                // cannot, the step this resumes sees the same signal.
+                crate::turn_loop::append_stopped(&session, &mut record, &call).await?;
+                let turn_resumed = persist_and_maybe_resume(deps, &cfg, &mut record).await?;
+                return Ok(FunctionResolveResponse {
+                    resolved: true,
+                    turn_resumed,
+                    answer: None,
+                });
+            };
             // An error may be a refusal that never reached the function.
             if !raw.is_error {
                 note_ran(&mut record, &req);

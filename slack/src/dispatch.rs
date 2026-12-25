@@ -1,17 +1,17 @@
 //! Route inbound Slack events and interactions: gate harness turns on explicit
 //! mention, capture untagged messages as thread context, and resolve approvals.
 
-use iii_activity::channel;
 use iii_sdk::errors::Error;
 
+use crate::access;
+use crate::approvals;
+use crate::attached;
 use crate::catch_up;
-use crate::clients::{approval, slack};
 use crate::deps::Deps;
 use crate::inbound::{self, Event, Verdict};
 use crate::kv::{self, PendingMsg};
 use crate::turn;
-use crate::types::{ApprovalCallback, EventCallback, InteractionPayload, MessageEvent, SlackEvent};
-use serde_json::json;
+use crate::types::{EventCallback, InteractionPayload, MessageEvent, SlackEvent};
 
 /// Slack retries a failed delivery for a few minutes; keep the dedupe window a
 /// bit longer, and evict beyond it so the map cannot grow unbounded.
@@ -119,7 +119,7 @@ async fn address(
     }
     let text = m.text.as_deref().unwrap_or_default();
     let user = m.user.as_deref();
-    match turn::handle_addressed(deps, team, channel, thread_ts, user, text, ts).await {
+    match turn::handle_addressed(deps, team, channel, thread_ts, user, text, &m.files, ts).await {
         Err(error) if iii_activity::channel::unreachable(&error) => Err(error),
         Err(error) => {
             tracing::warn!(%error, channel, "handle_addressed failed");
@@ -161,18 +161,9 @@ async fn handle_message(
     m: MessageEvent,
     replayed: bool,
 ) -> Result<(), Error> {
-    // Ignore bot/self messages and edits/joins/etc. (any subtype) ...
-    let file_share = m.subtype.as_deref() == Some("file_share");
-    if m.bot_id.is_some()
-        || (m.subtype.is_some() && !file_share)
-        || is_self(deps, m.user.as_deref()).await
-    {
-        return Ok(());
-    }
-    // ... except a message with a file, which is a message for the person like
-    // any other. The agent never took it, and still does not.
-    if file_share {
-        inbound::route(deps, team, &m, Event::Message).await?;
+    // Ignore bot/self messages and edits/joins/etc.; one with files is a message.
+    let said = m.subtype.as_deref().is_none_or(|kind| kind == "file_share");
+    if m.bot_id.is_some() || !said || is_self(deps, m.user.as_deref()).await {
         return Ok(());
     }
     let Some(channel) = m.channel.clone() else {
@@ -189,7 +180,7 @@ async fn handle_message(
         team,
         m.user.as_deref(),
         &channel,
-        &text,
+        &(text.clone() + &attached::names(&m.files)),
         &ts,
         m.thread_ts.as_deref(),
     )
@@ -201,7 +192,7 @@ async fn handle_message(
     // `start` asks to receive what needs the person here.
     if m.channel_type.as_deref() == Some("im")
         && let Some(user) = m.user.as_deref()
-        && crate::channel::on_start(deps, user, &channel, &text).await?
+        && crate::channel::on_start(deps, user, &channel, &text, &ts).await?
     {
         return Ok(());
     }
@@ -233,8 +224,13 @@ async fn handle_message(
     if replayed {
         return Ok(());
     }
-    // With require_mention disabled, every channel message runs a turn.
-    if !deps.cfg().await.require_mention {
+    // With require_mention disabled, every channel message runs a turn; and a turn
+    // that runs is stopped without a mention, by who may talk to the agent.
+    let user = m.user.as_deref();
+    if !deps.cfg().await.require_mention
+        || turn::stops(deps, &channel, &thread_ts, &text).await
+            && inbound::may_stop(deps, user).await
+    {
         return address(deps, team, &channel, &thread_ts, &m, replayed).await;
     }
     // Otherwise capture it as context for the next mention.
@@ -245,7 +241,7 @@ async fn handle_message(
         &thread_ts,
         PendingMsg {
             user: m.user.clone(),
-            text,
+            text: text + &attached::names(&m.files),
         },
         deps.cfg().await.backfill_max_messages,
     )
@@ -264,112 +260,23 @@ pub async fn process_interaction(deps: &Deps, payload: InteractionPayload) {
     if payload.kind != "block_actions" {
         return;
     }
+    let user = payload.user.as_ref().map(|user| user.id.as_str());
+    let channel = payload.channel.as_ref().map(|channel| channel.id.as_str());
+    let message = payload.message.as_ref().and_then(|m| m.ts.as_deref());
+    let (channel, message) = (channel.unwrap_or_default(), message.unwrap_or_default());
+    if access::refused(deps, user, channel, message).await {
+        return;
+    }
     for action in &payload.actions {
         let Some(token) = action.value.clone() else {
             continue;
         };
         // The buttons of an item delivered by the control plane.
-        if crate::channel::is_channel_action(&action.action_id) {
-            crate::channel::on_click(deps, &payload, &action.action_id, &token).await;
-            continue;
+        match crate::channel::is_channel_action(&action.action_id) {
+            true => crate::channel::on_click(deps, &payload, &action.action_id, &token).await,
+            false => approvals::decide(deps, &payload, &action.action_id, &token).await,
         }
-        let (call, read) = ApprovalCallback::read(&token);
-        let answer = answer_card(deps, &payload, &action.action_id, call, read);
-        kv::alone_with_card(deps, call, answer).await;
     }
-}
-
-/// A click on the card of a held call, which shows its hold since `read`.
-async fn answer_card(
-    deps: &Deps,
-    payload: &InteractionPayload,
-    action_id: &str,
-    call: &str,
-    read: Option<i64>,
-) {
-    let (allow, always) = match action_id {
-        "slack_approve" => (true, false),
-        "slack_approve_always" => (true, true),
-        "slack_reject" => (false, false),
-        _ => return,
-    };
-    let cb = match kv::load_approval_cb(deps, call).await {
-        Ok(Some(cb)) => cb,
-        Ok(None) => return,
-        Err(e) => {
-            tracing::warn!(error = %e, "approval card not read");
-            return crate::channel::ephemeral(deps, payload, channel::NOT_DECIDED).await;
-        }
-    };
-    // On an old card too: only whoever the channel posts to now decides.
-    let place = payload.channel.as_ref().map(|c| c.id.as_str());
-    let user = payload.user.as_ref().map(|user| user.id.as_str());
-    if !crate::channel::may_decide(deps, place.unwrap_or_default(), user).await {
-        return crate::channel::ephemeral(deps, payload, channel::CANNOT_ANSWER).await;
-    }
-    // The call is held again, for something else, and a newer card asks
-    // for it: this click was on what the older one showed.
-    if read != cb.pending_at {
-        if let (Some(channel), Some(ts)) = (
-            payload.channel.as_ref(),
-            payload.message.as_ref().and_then(|m| m.ts.as_deref()),
-        ) {
-            close_card(
-                deps,
-                &channel.id,
-                ts,
-                "Nothing was decided: this request changed. Answer the newer one.",
-            )
-            .await;
-        }
-        return;
-    }
-    let timeout_ms = deps.cfg().await.timeout_ms;
-    let answer = match approval::resolve(&deps.iii, &cb, allow, timeout_ms).await {
-        Ok(answer) => answer,
-        // The card stays as it is: to try again, and for the end of its hold
-        // to close it if the answer counted.
-        Err(e) => {
-            tracing::warn!(error = %e, "approval resolve failed");
-            return crate::channel::ephemeral(deps, payload, channel::unanswered(&e)).await;
-        }
-    };
-    kv::delete_approval_cb(deps, call).await;
-    // What was approved may still run.
-    let mut said = match (answer.counted, allow, always) {
-        (false, ..) => channel::decided_before(answer.standing.as_deref())
-            .unwrap_or("Nothing was decided: this request was already answered, or changed."),
-        (_, true, true) => "Approved always",
-        (_, true, false) => "Approved",
-        _ => "Rejected",
-    }
-    .to_owned();
-    // Only an answer that counted makes the rule.
-    if answer.counted
-        && always
-        && let Err(e) = approval::approve_always(
-            &deps.iii,
-            &cb.session_id,
-            &cb.function_id,
-            cb.namespace.as_deref(),
-            timeout_ms,
-        )
-        .await
-    {
-        tracing::warn!(error = %e, "approve always failed");
-        said = format!("Approved. {}", channel::rule_not_saved(&e));
-    }
-    close_card(deps, &cb.channel, &cb.message_ts, &said).await;
-}
-
-/// Takes the buttons off an approval card and says what came of it.
-async fn close_card(deps: &Deps, channel: &str, ts: &str, text: &str) {
-    let _ = slack::call(
-        deps,
-        "chat.update",
-        json!({ "channel": channel, "ts": ts, "text": text, "blocks": [] }),
-    )
-    .await;
 }
 
 #[cfg(test)]

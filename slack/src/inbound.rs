@@ -215,6 +215,12 @@ pub(crate) async fn talks_to_the_agent(deps: &Deps, user: Option<&str>) -> bool 
     person(deps).await.as_deref() == Some(user) || may_bridge(&*deps.cfg().await, user)
 }
 
+/// Whether `user` may stop a turn: who may talk to the agent, and anybody while
+/// nobody knows who the person is, as for every message ([`route`]).
+pub(crate) async fn may_stop(deps: &Deps, user: Option<&str>) -> bool {
+    person(deps).await.is_none() || talks_to_the_agent(deps, user).await
+}
+
 /// Whether the bot is a member of `channel`. A DM between two other people
 /// answers `channel_not_found` to the bot's token. Any other failure leaves it
 /// unknown, and unknown counts as a member (what happened before this module),

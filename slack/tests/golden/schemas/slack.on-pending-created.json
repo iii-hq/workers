@@ -3,15 +3,51 @@
   "function_id": "slack::on-pending-created",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "AccessRequest": {
+        "properties": {
+          "requested_root": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "requested_root"
+        ],
+        "type": "object"
+      }
+    },
     "properties": {
+      "access_request": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/AccessRequest"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Set when the call waits for access to a folder."
+      },
       "arguments_excerpt": {
         "default": null
+      },
+      "every_time": {
+        "default": false,
+        "description": "The person is asked about this function every time: no rule spares it.",
+        "type": "boolean"
       },
       "function_call_id": {
         "type": "string"
       },
       "function_id": {
         "type": "string"
+      },
+      "implicit_namespace": {
+        "description": "Where a call that names no namespace runs.",
+        "type": [
+          "string",
+          "null"
+        ]
       },
       "namespace": {
         "type": [
@@ -29,6 +65,18 @@
       },
       "session_id": {
         "type": "string"
+      },
+      "words": {
+        "description": "What the call does, and to what, in one line the gate writes; none from an older gate.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "words_cut": {
+        "default": false,
+        "description": "The call does something `words` does not say, or says shortened.",
+        "type": "boolean"
       }
     },
     "required": [

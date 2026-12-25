@@ -333,10 +333,18 @@ fn click_in(channel: &str, user: &str, action_id: &str, value: &str) -> Interact
         "user": { "id": user, "team_id": "T1" },
         "team": { "id": "T1" },
         "channel": { "id": channel },
-        "message": { "ts": "1.1" },
+        "message": { "ts": "100.1" },
         "actions": [{ "action_id": action_id, "value": value }]
     }))
     .unwrap()
+}
+
+/// What a card says came of it: the foot in place of its buttons, or all that is
+/// left of an older one.
+fn outcome(update: &Value) -> &str {
+    let blocks = update["blocks"].as_array().unwrap();
+    let foot = blocks.last().map(|foot| &foot["elements"][0]["text"]);
+    foot.unwrap_or(&update["text"]).as_str().unwrap()
 }
 
 async fn settle() {
@@ -529,7 +537,7 @@ async fn a_disconnected_slack_takes_nobody_until_the_person_connects_it() {
         rig.store(
             "cb:c_1",
             json!({ "session_id": "s_9", "function_call_id": "c_1",
-                    "function_id": "shell::exec", "channel": DEST, "message_ts": "5.5" }),
+                    "function_id": "shell::exec", "channel": DEST, "message_ts": "100.1" }),
         );
         for away in [false, true] {
             rig.bus.lock().unwrap().away = away;
@@ -704,7 +712,7 @@ async fn a_session_threads_buttons_accept_anybody_where_the_channel_posts() {
     rig.store(
         "cb:c_1",
         json!({ "session_id": "s_9", "function_call_id": "c_1",
-                "function_id": "shell::exec", "channel": "C9", "message_ts": "5.5" }),
+                "function_id": "shell::exec", "channel": "C9", "message_ts": "100.1" }),
     );
     slack::dispatch::process_interaction(&rig.deps, click("UBOB", "slack_approve", "c_1")).await;
     assert_eq!(rig.calls_of("approval::resolve").len(), 1);
@@ -725,7 +733,7 @@ async fn a_card_answers_only_the_hold_it_shows() {
     };
     // The same call is held twice: the second time for something else.
     for at in [1_700, 1_800] {
-        slack::functions::bindings::post_approval(&rig.deps, &hold(at))
+        slack::approvals::ask(&rig.deps, &hold(at))
             .await
             .unwrap();
     }
@@ -747,7 +755,7 @@ async fn a_card_answers_only_the_hold_it_shows() {
     let told = rig.slack_calls("chat.update").pop().unwrap();
     assert_eq!(
         (&told["channel"], &told["ts"]),
-        (&json!("D1"), &json!("1.1"))
+        (&json!("D1"), &json!("100.1"))
     );
     assert!(
         told["text"]
@@ -764,22 +772,17 @@ async fn a_card_answers_only_the_hold_it_shows() {
         1_800
     );
     let told = rig.slack_calls("chat.update").pop().unwrap();
-    assert_eq!(told["text"], "Approved");
+    assert_eq!(outcome(&told), "Approved by <@UANA>");
 
     // Held again before its card came: the gate refuses, and the card does not say approved.
-    slack::functions::bindings::post_approval(&rig.deps, &hold(1_900))
+    slack::approvals::ask(&rig.deps, &hold(1_900))
         .await
         .unwrap();
     let last = rig.slack_calls("chat.postMessage").pop().unwrap();
     let value = last["blocks"][1]["elements"][0]["value"].as_str().unwrap();
     slack::dispatch::process_interaction(&rig.deps, click("UANA", "slack_approve", value)).await;
     let told = rig.slack_calls("chat.update").pop().unwrap();
-    assert!(
-        told["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("Nothing was decided")
-    );
+    assert!(outcome(&told).starts_with("Nothing was decided"));
 }
 
 /// The call can be held again, for something else, while the gate is asked: the
@@ -802,7 +805,7 @@ async fn a_newer_card_that_comes_during_an_answer_keeps_its_buttons() {
                 &rig.deps,
                 click("UANA", "slack_approve_always", "c_1@1800"),
             ),
-            slack::functions::bindings::post_approval(&rig.deps, &newer),
+            slack::approvals::ask(&rig.deps, &newer),
         );
         posted.unwrap();
         assert_eq!(rig.calls_of("approval::resolve").len(), 1);
@@ -819,12 +822,12 @@ async fn only_an_answer_that_counted_makes_a_rule() {
         rig.store(
             "cb:c_1",
             json!({ "session_id": "s_9", "function_call_id": "c_1", "function_id": "shell::exec",
-                    "pending_at": pending_at, "channel": "C9", "message_ts": "5.5" }),
+                    "pending_at": pending_at, "channel": "C9", "message_ts": "100.1" }),
         );
         let click = click("UANA", "slack_approve_always", &format!("c_1@{pending_at}"));
         slack::dispatch::process_interaction(&rig.deps, click).await;
         let told = rig.slack_calls("chat.update").pop();
-        told.map(|t| t["text"].as_str().unwrap().to_owned())
+        told.map(|told| outcome(&told).to_owned())
     };
     let rules = || rig.calls_of("approval::approve-always");
 
@@ -839,7 +842,8 @@ async fn only_an_answer_that_counted_makes_a_rule() {
     assert!(rules().is_empty(), "nobody took the answer");
 
     rig.bus.lock().unwrap().fail.clear();
-    assert_eq!(press(1_800).await.unwrap(), "Approved always");
+    let always = "Approved by <@UANA>, and every later `shell::exec` in this thread";
+    assert_eq!(press(1_800).await.unwrap(), always);
     assert_eq!(rules().len(), 1);
     assert_eq!(rules()[0].data["function_id"], "shell::exec");
 
@@ -854,21 +858,22 @@ async fn an_approval_resolved_elsewhere_loses_its_buttons_in_the_thread() {
     rig.store(
         "cb:c_1",
         json!({ "session_id": "s_9", "function_call_id": "c_1",
-                "function_id": "shell::exec", "channel": "C9", "message_ts": "5.5" }),
+                "function_id": "shell::exec", "channel": "C9", "message_ts": "100.1" }),
     );
     let event = serde_json::from_value(json!({
-        "session_id": "s_9", "function_call_id": "c_1", "outcome": "approved" }))
+        "session_id": "s_9", "function_call_id": "c_1", "outcome": "allow" }))
     .unwrap();
-    slack::functions::bindings::clear_prompt(&rig.deps, &event).await;
+    slack::approvals::resolved(&rig.deps, &event).await;
     let update = &rig.slack_calls("chat.update")[0];
     assert_eq!(
         (update["channel"].as_str(), update["ts"].as_str()),
-        (Some("C9"), Some("5.5"))
+        (Some("C9"), Some("100.1"))
     );
-    assert_eq!(update["blocks"], json!([]));
+    assert_eq!(outcome(update), "Approved outside Slack");
+    assert!(!update.to_string().contains("slack_approve"), "{update}");
     assert!(rig.stored("cb:c_1").is_none());
     // Nothing left to clear the second time.
-    slack::functions::bindings::clear_prompt(&rig.deps, &event).await;
+    slack::approvals::resolved(&rig.deps, &event).await;
     assert_eq!(rig.slack_calls("chat.update").len(), 1);
 }
 
@@ -884,7 +889,7 @@ async fn the_end_of_a_hold_leaves_the_card_of_the_next_one() {
     let held = serde_json::from_value(json!({ "session_id": "s_9", "function_call_id": "c_1",
         "function_id": "shell::fs::rm", "pending_at": 1_800 }))
     .unwrap();
-    slack::functions::bindings::post_approval(&rig.deps, &held)
+    slack::approvals::ask(&rig.deps, &held)
         .await
         .unwrap();
     let end = async |mut event: Value| {
@@ -892,7 +897,7 @@ async fn the_end_of_a_hold_leaves_the_card_of_the_next_one() {
         event["function_call_id"] = json!("c_1");
         event["outcome"] = json!("allow");
         let event = serde_json::from_value(event).unwrap();
-        slack::functions::bindings::clear_prompt(&rig.deps, &event).await;
+        slack::approvals::resolved(&rig.deps, &event).await;
         rig.slack_calls("chat.update").len()
     };
     // The first hold's: named by the gate, and by an older one, which gives
@@ -917,12 +922,12 @@ async fn the_end_an_older_gate_tells_closes_the_card_that_was_open_by_then() {
     rig.store(
         "cb:c_1",
         json!({ "session_id": "s_9", "function_call_id": "c_1", "function_id": "shell::exec",
-                "channel": "C9", "message_ts": "5.5", "pending_at": 1_700 }),
+                "channel": "C9", "message_ts": "100.1", "pending_at": 1_700 }),
     );
     let event = serde_json::from_value(json!({ "session_id": "s_9", "function_call_id": "c_1",
         "outcome": "allow", "resolved_at": 1_790 }))
     .unwrap();
-    slack::functions::bindings::clear_prompt(&rig.deps, &event).await;
+    slack::approvals::resolved(&rig.deps, &event).await;
     assert_eq!(rig.slack_calls("chat.update").len(), 1);
     assert!(rig.stored("cb:c_1").is_none());
 }
@@ -932,14 +937,14 @@ async fn a_card_posted_while_the_last_one_closes_still_answers() {
     let rig = rig(true).await;
     let card = |at: i64| {
         json!({ "session_id": "s_9", "function_call_id": "c_1", "function_id": "shell::exec",
-                "channel": "C9", "message_ts": "5.5", "pending_at": at })
+                "channel": "C9", "message_ts": "100.1", "pending_at": at })
     };
     rig.store("cb:c_1", card(1_700));
     rig.bus.lock().unwrap().during_update = Some(("cb:c_1".into(), card(1_800)));
     let event = serde_json::from_value(json!({ "session_id": "s_9", "function_call_id": "c_1",
         "outcome": "allow", "pending_at": 1_700, "resolved_at": 1_790 }))
     .unwrap();
-    slack::functions::bindings::clear_prompt(&rig.deps, &event).await;
+    slack::approvals::resolved(&rig.deps, &event).await;
     assert_eq!(rig.stored("cb:c_1"), Some(card(1_800)));
 }
 
@@ -953,7 +958,7 @@ async fn approve_always_on_a_hold_that_is_over_saves_no_rule() {
         rig.store(
             "cb:c_1",
             json!({ "session_id": "s_9", "function_call_id": "c_1", "function_id": "shell::exec",
-                    "channel": "C9", "message_ts": "5.5", "pending_at": at }),
+                    "channel": "C9", "message_ts": "100.1", "pending_at": at }),
         );
         let token = format!("c_1@{at}");
         slack::dispatch::process_interaction(
@@ -974,25 +979,25 @@ async fn a_click_that_came_second_is_told_the_decision_that_stands() {
     for (action, said) in [
         ("slack_reject", "It was already approved, and it ran."),
         // The same decision again: it counted.
-        ("slack_approve", "Approved"),
+        ("slack_approve", "Approved by <@UANA>"),
     ] {
         rig.store(
             "cb:c_1",
             json!({ "session_id": "s_9", "function_call_id": "c_1", "function_id": "shell::exec",
-                    "channel": "C9", "message_ts": "5.5", "pending_at": 1_600 }),
+                    "channel": "C9", "message_ts": "100.1", "pending_at": 1_600 }),
         );
         slack::dispatch::process_interaction(&rig.deps, click("UANA", action, "c_1@1600")).await;
         let told = rig.slack_calls("chat.update").pop().unwrap();
-        assert_eq!(told["text"], said);
+        assert_eq!(outcome(&told), said);
     }
 }
 
-/// The card of the call held since 1800, on record as `post_approval` leaves it.
+/// The card of the call held since 1800, on record as `approvals::ask` leaves it.
 fn waiting(rig: &Rig) {
     rig.store(
         "cb:c_1",
         json!({ "session_id": "s_9", "function_call_id": "c_1", "function_id": "shell::exec",
-                "channel": "C9", "message_ts": "5.5", "pending_at": 1_800 }),
+                "channel": "C9", "message_ts": "100.1", "pending_at": 1_800 }),
     );
 }
 
@@ -1062,7 +1067,7 @@ async fn a_click_the_gate_did_not_answer_leaves_the_card_to_try_again() {
     rig.bus.lock().unwrap().fail.clear();
     press().await;
     let told = rig.slack_calls("chat.update").pop().unwrap();
-    assert_eq!(told["text"], "Approved always");
+    assert!(outcome(&told).starts_with("Approved by <@UANA>, and every later"));
     assert_eq!(rig.calls_of("approval::approve-always").len(), 1);
     assert!(rig.stored("cb:c_1").is_none());
 }
@@ -1075,8 +1080,12 @@ async fn the_end_heard_during_an_answer_closes_the_card_once() {
         "pending_at": 1_800, "resolved_at": 1_850 });
     let ended = serde_json::from_value(ended).unwrap();
     for (error, said) in [
-        (Some(Value::Null), "Approval resolved: allow"),
-        (None, "Approved always"),
+        // It may be that very answer: it is not said to come from elsewhere.
+        (Some(Value::Null), "Approved"),
+        (
+            None,
+            "Approved by <@UANA>, and every later `shell::exec` in this thread",
+        ),
     ] {
         let rig = rig(true).await;
         wait_up_to(&rig, 300).await;
@@ -1088,11 +1097,11 @@ async fn the_end_heard_during_an_answer_closes_the_card_once() {
                 &rig.deps,
                 click("UANA", "slack_approve_always", "c_1@1800"),
             ),
-            slack::functions::bindings::clear_prompt(&rig.deps, &ended),
+            slack::approvals::resolved(&rig.deps, &ended),
         );
         let told = rig.slack_calls("chat.update");
         assert_eq!(told.len(), 1, "{said}");
-        assert_eq!(told[0]["text"], said);
+        assert_eq!(outcome(&told[0]), said);
         assert!(rig.stored("cb:c_1").is_none());
     }
 }
@@ -1102,11 +1111,11 @@ async fn an_approval_whose_rule_was_not_saved_says_so() {
     for (error, said) in [
         (
             json!({ "code": "function_not_found", "message": "approval::approve-always" }),
-            "Approved. The rule for later calls was not saved.",
+            "Approved by <@UANA>. The rule for later calls was not saved.",
         ),
         (
             json!({ "code": "TIMEOUT", "message": "invocation timed out" }),
-            "Approved. The rule for later calls may not have been saved.",
+            "Approved by <@UANA>. The rule for later calls may not have been saved.",
         ),
     ] {
         let rig = rig(true).await;
@@ -1114,7 +1123,7 @@ async fn an_approval_whose_rule_was_not_saved_says_so() {
         rig.bus.lock().unwrap().fail = HashMap::from([("approval::approve-always", error)]);
         let click = click("UANA", "slack_approve_always", "c_1@1800");
         slack::dispatch::process_interaction(&rig.deps, click).await;
-        assert_eq!(rig.slack_calls("chat.update")[0]["text"], said);
+        assert_eq!(outcome(&rig.slack_calls("chat.update")[0]), said);
     }
 }
 
@@ -1380,7 +1389,7 @@ async fn a_click_from_elsewhere_decides_nothing_even_on_an_old_card() {
         rig.store(
             "cb:c_1",
             json!({ "session_id": "s_9", "function_call_id": "c_1",
-                    "function_id": "shell::exec", "channel": "C9", "message_ts": "5.5" }),
+                    "function_id": "shell::exec", "channel": "C9", "message_ts": "100.1" }),
         );
     };
     let refused = async |rig: &Rig, channel: &str, user: &str| {
@@ -1443,7 +1452,7 @@ async fn work_somebody_else_started_waits_for_the_person_without_buttons_there()
             json!({ "channel": "C9", "thread_ts": "5.0", "recipient_user_id": who }),
         );
         let held = serde_json::from_value(held.clone()).unwrap();
-        slack::functions::bindings::post_approval(&rig.deps, &held)
+        slack::approvals::ask(&rig.deps, &held)
             .await
             .unwrap();
         let card = rig.slack_calls("chat.postMessage").pop().unwrap();
@@ -1545,4 +1554,42 @@ async fn a_destination_written_by_name_still_answers() {
     let reply = &rig.calls_of("control-plane::channels::reply")[0].data;
     assert_eq!(reply["given_in"], "#alerts");
     assert!(rig.slack_calls("chat.postEphemeral").is_empty());
+}
+
+/// `internal_only`: a guest answers nothing and links nothing, by a button, in an
+/// item's thread or with a word, and is told so each time.
+#[tokio::test]
+async fn who_may_not_use_the_app_answers_nothing_and_links_nothing() {
+    // The stand-in's `users.info` does not say that anybody is a full member.
+    let rig = rig(true).await;
+    with_config(&rig, |cfg| cfg.internal_only = true);
+    assert!(channel::deliver(&rig.deps, question("r_1")).await.delivered);
+    waiting(&rig);
+    for (action, value) in [("iii_approve", "r_1"), ("slack_approve", "c_1@1800")] {
+        let before = rig.slack_calls("chat.postMessage").len();
+        slack::dispatch::process_interaction(&rig.deps, click("UBOB", action, value)).await;
+        assert_eq!(rig.slack_calls("chat.postMessage").len(), before + 1);
+    }
+    let reply = message("UBOB", "yes", "100.2", Some("100.1"));
+    slack::dispatch::process_event(&rig.deps, reply).await;
+    // With nowhere to post yet, the first one to write would make it that DM.
+    let hello = message_in("DBOB", "UBOB", "hello", "2.1", None);
+    slack::dispatch::process_event(&rig.deps, hello).await;
+    rig.store("channel:sender", json!(DEST));
+    let start = message_in("DBOB", "UBOB", "start", "3.1", None);
+    slack::dispatch::process_event(&rig.deps, start).await;
+    settle().await;
+
+    for of in [
+        "control-plane::channels::reply",
+        "control-plane::channels::pair",
+        "approval::resolve",
+        "harness::send",
+    ] {
+        assert!(rig.calls_of(of).is_empty(), "{of}");
+    }
+    assert!(rig.stored("cb:c_1").is_some(), "it still waits");
+    let told = rig.slack_calls("chat.postMessage");
+    let refusal = slack::access::Refusal::Person.text();
+    assert_eq!(told.iter().filter(|m| m["text"] == refusal).count(), 5);
 }

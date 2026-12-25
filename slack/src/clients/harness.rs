@@ -29,6 +29,14 @@ pub struct SendOptions {
     pub functions: Option<FunctionsPolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Value>,
+    /// What the person typed, of a message with more in it; empty when nothing in
+    /// it is theirs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub person_text: Option<String>,
+    /// The message is this worker's own word to the agent: what it tells it, in a
+    /// sentence for the person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -61,15 +69,17 @@ pub async fn send(
     serde_json::from_value(value).map_err(|e| Error::Handler(format!("harness::send: {e}")))
 }
 
-pub async fn stop(iii: &IIIClient, session_id: &str, timeout_ms: u64) -> Result<(), Error> {
-    iii.call(CallRequest {
-        function_id: "harness::stop".into(),
-        payload: json!({ "session_id": session_id }),
-        action: None,
-        timeout_ms: Some(timeout_ms),
-    })
-    .await?;
-    Ok(())
+/// Whether there was a turn to stop.
+pub async fn stop(iii: &IIIClient, session_id: &str, timeout_ms: u64) -> Result<bool, Error> {
+    let answer = iii
+        .call(CallRequest {
+            function_id: "harness::stop".into(),
+            payload: json!({ "session_id": session_id }),
+            action: None,
+            timeout_ms: Some(timeout_ms),
+        })
+        .await?;
+    Ok(answer["stopping"] == true)
 }
 
 pub fn metadata(channel: &str, thread_ts: &str, model: &ModelRef) -> Value {

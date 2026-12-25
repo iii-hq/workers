@@ -160,7 +160,11 @@ async fn dispatch_frame(deps: &Arc<Deps>, frame: &SocketFrame) {
             Err(e) => tracing::warn!(error = %e, "socket events_api payload"),
         },
         Some("interactive") => match serde_json::from_value::<InteractionPayload>(payload) {
-            Ok(p) => dispatch::process_interaction(deps, p).await,
+            // Not in line with the messages: a decision can take a while.
+            Ok(p) => {
+                let deps = deps.clone();
+                tokio::spawn(async move { dispatch::process_interaction(&deps, p).await });
+            }
             Err(e) => tracing::warn!(error = %e, "socket interactive payload"),
         },
         _ => {}

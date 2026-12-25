@@ -62,14 +62,38 @@ vendor names are baked in. The Slack channel-context prompt
 ### Streaming back
 
 `session::on-message-*` events for the bound session reach `stream.rs`, which opens
-`chat.startStream` once, sends each text delta via `chat.appendStream`, and closes
-with `chat.stopStream` on `harness::on-turn-completed` (with a `chat.update` fallback
-for workspaces without AI-app streaming). The assistant-thread "thinking" status
-is set best-effort via `assistant.threads.setStatus`.
+`chat.startStream` once per transcript entry, sends each text delta via
+`chat.appendStream`, and closes with `chat.stopStream` when the turn's next entry
+brings text or on `harness::on-turn-completed` (with a `chat.update` fallback for
+workspaces without AI-app streaming). So the prose before and after a function call
+are two messages in the thread. A message that was written before the session's
+running turn began (`harness::on-turn-started`), or over a minute ago when no turn is
+known, starts nothing: session-manager replays every stored entry when its storage
+changes. So after a restart of this worker in the middle of a turn, a reply that was
+begun over a minute before arrives when it is finished, not word by word. The
+assistant-thread "thinking" status is set best-effort via
+`assistant.threads.setStatus`.
 
 ### Approvals
 
 When the optional `approval-gate` worker is present, `approval::on-pending-created`
-posts a Block Kit message with Approve / Reject / Approve-always buttons; the
-`block_actions` interaction resolves the held call via `approval::*` and clears
-the buttons.
+posts a card (`approvals.rs`) with the line approval-gate writes of what the call
+does (`words`), the function and Approve / Reject / Always buttons, and with the
+arguments in a block of plain text when the line does not tell all of the call
+(`words_cut`) or an older gate gives none; for a sub-agent's session it goes to the
+thread of the session it works for. Where nobody may decide it is one sentence
+without buttons. The `block_actions` interaction resolves the held call via
+`approval::resolve`, which answers at once and says whether the decision counted,
+and writes who decided in place of the buttons; `approval::on-pending-resolved` does
+it for a call decided elsewhere or whose turn ended. A decision the gate did not take
+leaves the card as it is, and the person is told. A click, the end of a hold and a
+newer card of the same call wait for each other (`kv::alone_with_card`), and each
+card answers only the hold it shows (`pending_at`).
+
+### Steps and stop
+
+The words the model gives each call (`agent_call`'s `description`) are the thread's
+status while the call runs (`progress.rs`), sent again every minute because Slack
+drops a status after two. A message that is only a word for stop calls
+`harness::stop` instead of starting a turn (`turn.rs`); in a channel it needs no
+mention while a turn runs in its thread.

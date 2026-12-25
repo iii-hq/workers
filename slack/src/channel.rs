@@ -28,6 +28,7 @@ use iii_sdk::errors::Error;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::access;
 use crate::catch_up;
 use crate::clients::{slack, state};
 use crate::deps::{Deps, STATE_SCOPE};
@@ -382,7 +383,7 @@ pub(crate) async fn ephemeral(deps: &Deps, payload: &InteractionPayload, text: &
 // ---------------------------------------------------------------------------
 
 /// Escapes what Slack reads as markup in `mrkdwn`.
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -843,13 +844,24 @@ pub async fn link_first_dm(deps: &Deps, user: &str, dm: &str) -> bool {
     if !known.is_null() || target(deps).await.is_some() {
         return false;
     }
+    // Who may not use the app is told so where the agent is asked ([`crate::turn`]).
+    if deps.cfg().await.internal_only && access::check(deps, Some(user), dm).await.is_err() {
+        return false;
+    }
     let _ = link_dm(deps, user, dm, PairedBy::Message).await;
     true
 }
 
 /// `start` in a DM with the bot, while the channel posts somewhere else, asks
-/// the person to make it post here. Returns whether it was that.
-pub async fn on_start(deps: &Deps, user: &str, dm: &str, text: &str) -> Result<bool, Error> {
+/// the person to make it post here. Returns whether it was that. `ts` is the
+/// message's.
+pub async fn on_start(
+    deps: &Deps,
+    user: &str,
+    dm: &str,
+    text: &str,
+    ts: &str,
+) -> Result<bool, Error> {
     let word = text.trim().trim_start_matches('/');
     if !word.eq_ignore_ascii_case("start") {
         return Ok(false);
@@ -860,7 +872,9 @@ pub async fn on_start(deps: &Deps, user: &str, dm: &str, text: &str) -> Result<b
     if known.is_null() || known == dm || !crate::inbound::bot_in(deps, dm).await {
         return Ok(false);
     }
-    link_dm(deps, user, dm, PairedBy::Request).await?;
+    if !access::refused(deps, Some(user), dm, ts).await {
+        link_dm(deps, user, dm, PairedBy::Request).await?;
+    }
     Ok(true)
 }
 
@@ -934,6 +948,9 @@ pub async fn on_thread_reply(
     else {
         return Ok(false);
     };
+    if access::refused(deps, Some(user), channel, thread).await {
+        return Ok(true);
+    }
     let given_in = given_in(deps, &item_ref, channel).await;
     let reply = ChannelReply {
         channel: CHANNEL.to_string(),

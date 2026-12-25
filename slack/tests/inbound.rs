@@ -785,8 +785,8 @@ async fn a_file_in_a_dm_the_bot_is_not_in_is_reported_with_its_name_and_other_su
                    "text": "here is the log", "channel": "D0BOB", "channel_type": "im",
                    "ts": "100.000100",
                    "files": [
-                       { "name": "build.log", "mimetype": "text/plain" },
-                       { "title": "Screenshot", "mimetype": "image/png" },
+                       { "id": "F1", "name": "build.log", "mimetype": "text/plain" },
+                       { "id": "F2", "title": "Screenshot", "mimetype": "image/png" },
                        { "id": "F3" }
                    ] }
     }))

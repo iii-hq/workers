@@ -1,6 +1,7 @@
 //! Durable bridge state in `iii-state`: thread↔session mapping, the per-thread
 //! pending context buffer, and approval-button callbacks.
 
+use iii_sdk::CallRequest;
 use iii_sdk::errors::Error;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -93,6 +94,29 @@ pub async fn session_target(deps: &Deps, session_id: &str) -> Option<Target> {
     )
     .await?;
     serde_json::from_value(v).ok()
+}
+
+/// The thread a session answers in, or for a sub-agent's session the thread of
+/// the one it works for, with that session's id.
+pub async fn root_target(deps: &Deps, session_id: &str) -> Option<(String, Target)> {
+    let mut session_id = session_id.to_string();
+    // More than the harness nests, and an end to a loop.
+    for _ in 0..64 {
+        if let Some(target) = session_target(deps, &session_id).await {
+            return Some((session_id, target));
+        }
+        let request = CallRequest {
+            function_id: "session::get".into(),
+            payload: json!({ "session_id": session_id }),
+            action: None,
+            timeout_ms: Some(deps.cfg().await.timeout_ms),
+        };
+        let session = deps.iii.call(request).await.ok()?;
+        session_id = session["meta"]["metadata"]["parent_session_id"]
+            .as_str()?
+            .to_string();
+    }
+    None
 }
 
 pub async fn push_pending(
