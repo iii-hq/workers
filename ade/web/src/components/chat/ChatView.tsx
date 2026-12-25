@@ -2679,21 +2679,38 @@ export function ChatView({
     },
     [conversationsCtx, putBack, conversation.id],
   )
+  // Whether this view is still there when something it started answers.
+  const onScreenRef = useRef(false)
+  useEffect(() => {
+    onScreenRef.current = true
+    return () => {
+      onScreenRef.current = false
+    }
+  }, [])
   const chatCommands = useChatCommands({
     conversationId: conversation.id,
+    harness: harnessUi ? harnessId : undefined,
     enabled: backend.id === 'real' && !readOnly,
+    loading: !chatCaps.loaded,
     inSideChat: Boolean(side),
     sideChats: chatCaps.sideChats,
     hasReply: conversation.messages.some((m) => m.role === 'assistant'),
     modelFixed: side
       ? "A side chat keeps its conversation's model."
-      : modelLocked
-        ? "This chat's agent sets its model."
-        : streamingIndicator
-          ? 'The model can be changed once this reply has ended.'
-          : null,
+      : !harnessControls.model
+        ? `${harness.name} chooses its model itself.`
+        : modelLocked
+          ? "This chat's agent sets its model."
+          : streamingIndicator
+            ? 'The model can be changed once this reply has ended.'
+            : modelSwitch.pending || harnessSwitch.pending
+              ? 'This chat is changing its model or harness right now.'
+              : null,
     openModelPicker: handleOpenModelPicker,
-    showSideChat: openSideChat,
+    showSideChat: (id) => {
+      if (onScreenRef.current) openSideChat(id)
+      return onScreenRef.current
+    },
     addToDraft: (id, typed) => {
       putBack(id, [{ id: 'side-chat', ...typed }])
       return conversationsCtx?.getDraftText(id)
@@ -2704,6 +2721,7 @@ export function ChatView({
     },
     warn: (text) =>
       onAppendMessage(conversation.id, makeSystemNotice(text, 'warn')),
+    say: (text) => onAppendMessage(conversation.id, makeSystemNotice(text)),
   })
   const runChatCommandRef = useRef(chatCommands.run)
   runChatCommandRef.current = chatCommands.run
@@ -2725,8 +2743,6 @@ export function ChatView({
         )
         return
       }
-      const command = runChatCommandRef.current(payload)
-      if (command) return command
       const conversationId = conversation.id
       // A message never runs in a mode other than the one just picked.
       const harnessBefore = harnessSendRef.current.harness
@@ -3723,6 +3739,8 @@ export function ChatView({
   const onQuoteSent = side?.onQuoteSent
   const submitWithQuote = useCallback(
     async (payload: ComposerSubmitPayload) => {
+      const command = runChatCommandRef.current(payload)
+      if (command && (await command)) return
       if (!sideQuote) return submit(payload)
       const prefix = sideChatQuote(sideQuote.text, sideQuote.full)
       sendingQuoteRef.current = {

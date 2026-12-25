@@ -9,19 +9,22 @@ import type { SlashCommand } from '@/lib/slash-commands'
  * The tiers are T3 Code's (composerSlashCommandSearch.ts, commit 04013154f47),
  * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE. Here a tier
  * always comes before the next, however long the name; the shorter name goes
- * first within one.
+ * first within one, and what can't run now goes last.
  */
 
 /** What a skill's entry starts with. */
 export const SKILL_PREFIX = '/skill:'
 
-/** Scores from here on are not of the name. */
-const IN_DESCRIPTION = 20
+/** The whole name, or that without its accents. */
+const EXACT = 1
+/** Scores from here on are not of the name; every spelling of one is below. */
+const IN_DESCRIPTION = 100_000
 
 /** Lower case, accents off Latin letters: `/resume` finds `/résumé`. */
 function fold(text: string): string {
-  return text
-    .toLowerCase()
+  const lower = text.toLowerCase()
+  if (!/[\u0080-\uffff]/.test(lower)) return lower
+  return lower
     .normalize('NFC')
     .replace(/\p{Script=Latin}\p{M}*/gu, (letter) =>
       letter.normalize('NFD').replace(/\p{M}/gu, ''),
@@ -70,7 +73,23 @@ export function searchSlash(
   entries: readonly SlashCommand[],
 ): SlashCommand[] {
   const typed = query.trim().normalize('NFC').toLowerCase()
-  if (!typed) return [...entries]
+  const hits = typed
+    ? ranked(typed, entries)
+    : entries.map((entry) => ({ entry, found: IN_DESCRIPTION }))
+  // One that can't run now never takes the Enter of one that can, unless it
+  // is the one typed in full: then nothing else may take it.
+  const last = ({ entry, found }: Hit) => entry.disabled && found > EXACT
+  return [...hits.filter((hit) => !last(hit)), ...hits.filter(last)].map(
+    ({ entry }) => entry,
+  )
+}
+
+interface Hit {
+  entry: SlashCommand
+  found: number
+}
+
+function ranked(typed: string, entries: readonly SlashCommand[]): Hit[] {
   return entries
     .flatMap((entry) => {
       const found = score(entry, typed)
@@ -84,5 +103,4 @@ export function searchSlash(
           ? a.entry.command.length - b.entry.command.length
           : 0),
     )
-    .map(({ entry }) => entry)
 }

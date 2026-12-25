@@ -7,7 +7,8 @@
 - **The `/` menu lists everything at once, best match first.** In a chat with Claude Code, Codex or
   another agent it has the agent's own commands and your skills; before, it had only the first. The
   exact name comes first, then names that start with what you typed, a word inside a name, a part of
-  one, a close spelling, and descriptions last; accents don't matter. Behind other words it offers
+  one, a close spelling, and descriptions last; accents don't matter, and what can't run now is at
+  the end. Behind other words it offers
   only skills, the one thing that works there. It opens with what it already knows, says when nothing
   matches or a list could not be loaded, and a list that lands late no longer moves the highlighted
   row. A skill in a draft from before a reload is attached again instead of going out as bare words.
@@ -30,6 +31,11 @@
 
 ### Added
 
+- **Workers bring commands of their own.** A function with a `command` in its metadata is in the
+  `/` menu while its worker runs, with the worker's name beside it. It gets what you write after
+  the command and answers with words for the composer, which you send yourself, or a line in the
+  chat. When iii, the chat's agent or another worker has the same name, it is written
+  `/worker:name`. How to add one: the skill `ade/commands`.
 - **`/side` and `/model`.** `/side why is it red?` opens a new side chat, asks there and shows it,
   while this chat goes on, also in the middle of a reply; files go along, and `/btw` does the same.
   `/model` opens the model picker, also behind other words, and leaves the draft alone. Where one

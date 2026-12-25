@@ -41,6 +41,7 @@ beforeEach(() => {
     configurable: true,
     value: () => new DOMRect(),
   })
+  Element.prototype.scrollIntoView = () => {}
   vi.stubGlobal(
     'ResizeObserver',
     class {
@@ -133,18 +134,22 @@ const highlighted = () =>
 const calls = (fn: string) => call.mock.calls.filter(([id]) => id === fn).length
 
 // Prevents: a chat with Claude Code or Codex that can't reach the skills, or a
-// skill listed twice because the agent has it itself.
+// skill that can't be picked because the agent has a command of its name.
 it('lists the commands of the harness and the skills together', async () => {
   answers = {
     [SKILLS]: () => skills('coder/index', 'review'),
     [COMMANDS]: () => commands('init', 'review'),
   }
   await open('/', 'acp-one')
-  expect(rows()).toEqual(['init', 'review', 'coder/index'])
+  expect(rows()).toEqual(['init', 'review', 'coder/index', 'review'])
 })
 
 // Prevents: a failed read that empties the menu.
 it('keeps the skills it has when they cannot be read again, and says so', async () => {
+  answers = { [SKILLS]: () => skills('coder/index', 'review') }
+  await open('/')
+  await act(async () => root.render(null))
+  now += 60_000
   answers = {
     [SKILLS]: () => {
       throw new Error('no directory')
@@ -294,4 +299,75 @@ it('labels each skill with where it comes from', async () => {
     undefined,
     undefined,
   ])
+})
+
+// Prevents: a note at every opening on an engine that never had the list.
+it('is silent about a list the engine does not have', async () => {
+  answers = {
+    [SKILLS]: () => skills('review'),
+    [COMMANDS]: () => {
+      throw Object.assign(new Error('nobody offers it'), {
+        code: 'function_not_found',
+      })
+    },
+  }
+  await open('/', 'acp-without')
+  expect(rows()).toEqual(['review'])
+  expect(document.body.textContent).not.toContain('Could not load')
+})
+
+it('names the highlighted row to a screen reader', async () => {
+  answers = { [SKILLS]: () => skills('review') }
+  await open('/')
+  await press('ArrowDown')
+  const editable = container.querySelector('[aria-label="message composer"]')
+  const active = editable?.getAttribute('aria-activedescendant')
+  expect(document.getElementById(active ?? '')?.textContent).toContain('review')
+})
+
+// Prevents: a menu that waits for the commands of the harness the chat has left.
+it("reads the new harness's commands when it changes under the open menu", async () => {
+  answers = {
+    [SKILLS]: () => skills('review'),
+    [COMMANDS]: () => commands('init'),
+  }
+  await open('/', 'acp-before')
+  answers[COMMANDS] = () => commands('login')
+  await act(async () =>
+    root.render(
+      <LexicalShell
+        clearToken={0}
+        onChange={() => {}}
+        onSubmit={() => {}}
+        slashCompact={false}
+        slashHarness="acp-after"
+      />,
+    ),
+  )
+  await settle()
+  expect(rows()).toEqual(['login', 'review'])
+})
+
+it('lists what workers bring, under names of their own', async () => {
+  const brought = (worker: string, name: string) => ({
+    function_id: `${worker}::command`,
+    worker_name: worker,
+    metadata: { command: { name, description: `from ${worker}` } },
+  })
+  answers = {
+    [SKILLS]: () => skills('review'),
+    [COMMANDS]: () => commands('init'),
+    'engine::functions::list': () => ({
+      functions: [brought('kanban', 'standup'), brought('notes', 'init')],
+    }),
+  }
+  await open('/', 'acp-workers')
+  expect(rows()).toEqual(['init', 'standup', 'notes:init', 'review'])
+  await act(async () => root.render(null))
+  const { editor } = await open('/stand', 'acp-workers')
+  expect(rows()).toEqual(['standup'])
+  await press('Enter')
+  expect(editor.getEditorState().read(() => $getRoot().getTextContent())).toBe(
+    '/standup ',
+  )
 })

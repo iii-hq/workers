@@ -199,6 +199,8 @@ export function FlipMenu<T extends MenuOption>({
               {header}
               <div
                 role="option"
+                // The id Lexical names in the editor's aria-activedescendant.
+                id={`typeahead-item-${i}`}
                 tabIndex={-1}
                 aria-selected={active}
                 aria-disabled={isDisabled?.(opt) || undefined}
@@ -222,7 +224,10 @@ export function FlipMenu<T extends MenuOption>({
         })}
       </div>
       {footer ? (
-        <div className="shrink-0 border-t border-border px-3 py-1 font-mono text-xs text-ink-faint">
+        <div
+          role="status"
+          className="shrink-0 border-t border-border px-3 py-1 font-mono text-xs text-ink-faint"
+        >
           {footer}
         </div>
       ) : null}

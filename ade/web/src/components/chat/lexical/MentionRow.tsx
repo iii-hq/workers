@@ -94,7 +94,10 @@ export function SlashRow({
         {name}
       </span>
       {detail ? (
-        <span className="min-w-0 flex-1 truncate font-inter text-sm text-muted-foreground">
+        <span
+          title={detail}
+          className="min-w-0 flex-1 truncate font-inter text-sm text-muted-foreground"
+        >
           {detail}
         </span>
       ) : null}

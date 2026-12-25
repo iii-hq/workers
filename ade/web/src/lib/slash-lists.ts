@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import { isFunctionNotFound } from '@/lib/errors'
 import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
 import {
   COMPACT_COMMAND,
@@ -9,36 +10,50 @@ import {
   SLASH_COMMANDS,
   type SlashCommand,
 } from '@/lib/slash-commands'
+import {
+  type FoundWorkerCommand,
+  fetchWorkerCommands,
+  findWorkerCommand,
+  leadingCommand,
+  type TakenNames,
+  type WorkerCommand,
+  workerCommandText,
+} from '@/lib/worker-commands'
 
 /**
- * What the `/` menu lists: iii's own commands, those of the chat's harness and
- * the skills. The two that are fetched are kept for every composer of the
- * page, so a menu opens with what is known and a failed read costs nothing.
+ * What the `/` menu lists: iii's own commands, those of the chat's harness, of
+ * the workers, and the skills. Those that are fetched are kept for every
+ * composer of the page, so a menu opens with what is known and a failed read
+ * costs nothing.
  */
 
 /** A list this old is read again when a menu opens. */
 const FRESH_MS = 30_000
+/** The longest a message waits for the lists that say whose command it is. */
+const LOOK_MS = 3_000
 
-interface SlashList {
+interface SlashList<Entry = SlashCommand> {
   /** What the last read that worked brought. */
-  entries: SlashCommand[] | null
+  entries: Entry[] | null
   /** The last read failed; `entries` are from before it. */
   failed: boolean
   loading: boolean
   readAt: number
 }
 
-const NOTHING: SlashList = {
+const NOTHING: SlashList<never> = {
   entries: null,
   failed: false,
   loading: false,
   readAt: Number.NEGATIVE_INFINITY,
 }
 const SKILLS = 'skills'
+const WORKERS = 'workers'
 const NO_COMMANDS: readonly SlashCommand[] = []
 /** By source: `skills`, or a harness's id behind `harness:`. */
-const lists = new Map<string, SlashList>()
+const lists = new Map<string, SlashList<SlashCommand | WorkerCommand>>()
 const listeners = new Set<() => void>()
+const reading = new Map<string, Promise<void>>()
 
 function subscribe(listener: () => void) {
   listeners.add(listener)
@@ -47,14 +62,35 @@ function subscribe(listener: () => void) {
   }
 }
 
-function put(source: string, patch: Partial<SlashList>) {
+function put(
+  source: string,
+  patch: Partial<SlashList<SlashCommand | WorkerCommand>>,
+) {
   lists.set(source, { ...(lists.get(source) ?? NOTHING), ...patch })
   for (const listener of listeners) listener()
 }
 
-async function refresh(source: string, read: () => Promise<SlashCommand[]>) {
+/** Reads a list that is missing or old. Resolves once it has been read. */
+function refresh(
+  source: string,
+  read: () => Promise<(SlashCommand | WorkerCommand)[]>,
+): Promise<void> {
+  const running = reading.get(source)
+  if (running) return running
   const list = lists.get(source) ?? NOTHING
-  if (list.loading || Date.now() - list.readAt < FRESH_MS) return
+  if (Date.now() - list.readAt < FRESH_MS) return Promise.resolve()
+  const done = readList(source, list, read).finally(() =>
+    reading.delete(source),
+  )
+  reading.set(source, done)
+  return done
+}
+
+async function readList(
+  source: string,
+  list: SlashList<SlashCommand | WorkerCommand>,
+  read: () => Promise<(SlashCommand | WorkerCommand)[]>,
+) {
   put(source, { loading: true })
   try {
     const entries = await read()
@@ -64,17 +100,78 @@ async function refresh(source: string, read: () => Promise<SlashCommand[]>) {
       loading: false,
       readAt: Date.now(),
     })
-  } catch {
-    put(source, { failed: true, loading: false })
+  } catch (error) {
+    // An engine that never had this list has nothing to say about it.
+    const never = !list.entries && isFunctionNotFound(error)
+    put(source, { failed: !never, loading: false })
   }
 }
 
-function useList(source: string): SlashList {
+/** `source` holds entries of this kind only: each is filled by one reader. */
+function listOf<Entry = SlashCommand>(source: string): SlashList<Entry> {
+  return (lists.get(source) as SlashList<Entry> | undefined) ?? NOTHING
+}
+
+function useList<Entry = SlashCommand>(source: string): SlashList<Entry> {
   return useSyncExternalStore(
     subscribe,
-    () => lists.get(source) ?? NOTHING,
+    () => listOf<Entry>(source),
     () => NOTHING,
   )
+}
+
+function agentOf(harness: string | undefined): string | null {
+  return harness && harness !== DEFAULT_HARNESS_ID ? harness : null
+}
+
+/** `agent`: the commands of the chat's agent, null while they are unknown. */
+function takenNames(
+  page: readonly SlashCommand[],
+  agent: readonly SlashCommand[] | null,
+): TakenNames {
+  if (!agent) return null
+  const names = [...page, ...SLASH_COMMANDS, ...agent].map((e) => e.command)
+  // An agent that has one of its own, as Claude Code does, need not list it.
+  return new Set([...names, '/goal'])
+}
+
+function readCommands(agent: string | null): Promise<unknown> {
+  return Promise.all([
+    refresh(WORKERS, fetchWorkerCommands),
+    agent && refresh(`harness:${agent}`, () => fetchHarnessCommands(agent)),
+  ])
+}
+
+/**
+ * The worker command `text` leads with in a chat of `harness`. Reads the lists
+ * when they don't have it: no menu may have opened yet (a draft from before a
+ * reload, a paste), or its worker started since.
+ */
+export async function findListedWorkerCommand(
+  text: string,
+  harness: string | undefined,
+  page: readonly SlashCommand[],
+): Promise<FoundWorkerCommand | null> {
+  const word = leadingCommand(text)?.word
+  if (!word || word.startsWith(SKILL_PREFIX)) return null
+  const agent = agentOf(harness)
+  const taken = () =>
+    takenNames(page, agent ? listOf(`harness:${agent}`).entries : [])
+  const find = () =>
+    findWorkerCommand(
+      text,
+      listOf<WorkerCommand>(WORKERS).entries ?? [],
+      taken(),
+    )
+  const known = find()
+  if (known || taken()?.has(word)) return known
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const tooLong = new Promise((resolve) => {
+    timer = setTimeout(resolve, LOOK_MS)
+  })
+  await Promise.race([readCommands(agent), tooLong])
+  clearTimeout(timer)
+  return find()
 }
 
 export interface SlashEntries {
@@ -102,9 +199,10 @@ export function useSlashEntries({
   page?: readonly SlashCommand[]
   leads: boolean
 }): SlashEntries {
-  const other = harness && harness !== DEFAULT_HARNESS_ID ? harness : null
+  const other = agentOf(harness)
   const skills = useList(SKILLS)
   const own = useList(`harness:${other ?? ''}`)
+  const workers = useList<WorkerCommand>(WORKERS)
   const entries = useMemo(() => {
     if (!leads) {
       return [
@@ -113,13 +211,18 @@ export function useSlashEntries({
       ]
     }
     const commands = other ? (own.entries ?? []) : []
-    // A skill the harness has itself comes as its own command.
-    const known = new Set(commands.map((entry) => entry.command))
-    const skillEntries = (skills.entries ?? []).filter(
-      (entry) => !known.has(`/${entry.command.slice(SKILL_PREFIX.length)}`),
+    const taken = takenNames(page, other ? own.entries : [])
+    const all = workers.entries ?? []
+    const brought = all.map(
+      (command): SlashCommand => ({
+        command: workerCommandText(command, all, taken),
+        description: command.description,
+        origin: { kind: 'worker', label: command.worker },
+        text: true,
+      }),
     )
     return mergeSlashEntries(
-      [...commands, ...skillEntries],
+      [...commands, ...brought, ...(skills.entries ?? [])],
       [
         ...page,
         ...SLASH_COMMANDS.filter(
@@ -127,16 +230,23 @@ export function useSlashEntries({
         ),
       ],
     )
-  }, [other, own.entries, skills.entries, compact, page, leads])
+  }, [
+    other,
+    own.entries,
+    workers.entries,
+    skills.entries,
+    compact,
+    page,
+    leads,
+  ])
   const refreshAll = useCallback(() => {
     void refresh(SKILLS, fetchSkillEntries)
-    if (other) {
-      void refresh(`harness:${other}`, () => fetchHarnessCommands(other))
-    }
+    void readCommands(other)
   }, [other])
   const missing = [
     ...(skills.failed ? ['your skills'] : []),
     ...(other && own.failed && leads ? ["this agent's commands"] : []),
+    ...(workers.failed && leads ? ["the workers' commands"] : []),
   ]
   const loading =
     (skills.loading && !skills.entries) ||

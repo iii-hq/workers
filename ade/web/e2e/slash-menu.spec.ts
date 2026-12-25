@@ -72,7 +72,9 @@ test('lists, finds, and carries out what the page does itself', async ({
   await page.keyboard.press('Backspace')
 
   // The question goes to a new side chat and is answered there.
-  await page.keyboard.type('/side Why five attempts and not eight?')
+  await page.keyboard.type('/side Why five attempts and not eight?', {
+    delay: 40,
+  })
   await page.keyboard.press('Enter')
   const side = page.locator('[data-side-chat-view]')
   await expect(side).toContainText(SIDE_REPLY)

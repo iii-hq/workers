@@ -61,10 +61,11 @@ interface SlashCommandsPluginProps {
  The query is a plain slug or the `/skill:<id>` form (ids are
    `/`-separated paths); a bare second `/` ("/home/…") disarms the palette
  at once instead of shadowing a typed path. */
-const SLASH_PATTERN = /(^|\s|\()(\/(skill:[\w./-]*|[\w-]*))$/
+const SLASH_PATTERN = /(^|\s|\()(\/(skill:[\w./-]*|[\p{L}\p{M}\p{N}_:-]*))$/u
 /* Another harness's agent names its commands with `:` and `.`
  (`plugin:cmd`, `mcp:server:prompt`). */
-const AGENT_SLASH_PATTERN = /(^|\s|\()(\/(skill:[\w./-]*|[\w.:-]*))$/
+const AGENT_SLASH_PATTERN =
+  /(^|\s|\()(\/(skill:[\w./-]*|[\p{L}\p{M}\p{N}_.:-]*))$/u
 
 function triggerOf(pattern: RegExp) {
   return (text: string, _editor: LexicalEditor) => {
@@ -169,6 +170,10 @@ export function SlashCommandsPlugin({
  Written only while this menu is open, so a fetch landing late never
  clears another menu's claim. */
   const openRef = useRef(false)
+  // The chat moved to another harness under the open menu.
+  useEffect(() => {
+    if (openRef.current) refresh()
+  }, [refresh])
   useEffect(() => {
     if (menuOpenRef && openRef.current) {
       menuOpenRef.current = options.length > 0
@@ -239,7 +244,7 @@ export function SlashCommandsPlugin({
             note={
               note ??
               (options.length === 0
-                ? 'No matching command. Enter sends it as text.'
+                ? 'No matching command. It goes out as text.'
                 : null)
             }
             options={options}

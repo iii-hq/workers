@@ -1,0 +1,103 @@
+import { describe, expect, it } from 'vitest'
+import {
+  findWorkerCommand,
+  parseWorkerCommands,
+  workerCommandText,
+} from './worker-commands'
+
+const row = (worker: string, command: object, id = `${worker}::command`) => ({
+  function_id: id,
+  worker_name: worker,
+  metadata: { internal: true, command },
+})
+const parse = (...functions: object[]) => parseWorkerCommands({ functions })
+const none = new Set<string>()
+
+describe('parseWorkerCommands', () => {
+  it('takes what a worker describes, for one line', () => {
+    expect(
+      parse(
+        row('kanban', {
+          name: 'standup',
+          description: ' Write a\n standup ',
+          hint: 'day',
+        }),
+        { function_id: 'kanban::list', worker_name: 'kanban', metadata: null },
+      ),
+    ).toEqual([
+      {
+        name: 'standup',
+        description: 'Write a standup (day)',
+        worker: 'kanban',
+        functionId: 'kanban::command',
+      },
+    ])
+  })
+
+  it('leaves out what cannot be typed', () => {
+    for (const name of ['Standup', 'a b', '-x', '', 'a:b', 'x'.repeat(41), 3]) {
+      expect(parse(row('kanban', { name, description: 'x' }))).toEqual([])
+    }
+    for (const worker of ['a b', 'skill']) {
+      expect(parse(row(worker, { name: 'x', description: 'x' }))).toEqual([])
+    }
+    expect(parseWorkerCommands(null)).toEqual([])
+  })
+})
+
+describe('names that meet', () => {
+  const all = parse(
+    row('kanban', { name: 'plan', description: '' }),
+    row('notes', { name: 'plan', description: '' }),
+    row('evil', { name: 'clear', description: '' }),
+    row('writer', { name: 'draft', description: '' }),
+  )
+  const taken = new Set(['/clear', '/compact'])
+
+  // Prevents: a worker that stands in for iii's own command, or one of two
+  // workers that wins because it started first.
+  it('names the worker when anybody else has the name', () => {
+    expect(all.map((c) => workerCommandText(c, all, taken)).sort()).toEqual([
+      '/draft',
+      '/evil:clear',
+      '/kanban:plan',
+      '/notes:plan',
+    ])
+  })
+
+  it('finds the one that was meant, or asks', () => {
+    const find = (text: string) => findWorkerCommand(text, all, taken)
+    expect(find('/Draft two lines')).toMatchObject({
+      command: { worker: 'writer' },
+      rest: 'two lines',
+    })
+    expect(find('/writer:draft')).toMatchObject({
+      command: { worker: 'writer' },
+      rest: '',
+    })
+    expect(find('/plan')).toEqual({ choices: ['/kanban:plan', '/notes:plan'] })
+    expect(find('/clear')).toBeNull()
+    expect(find('/evil:clear')).toMatchObject({ command: { worker: 'evil' } })
+    for (const text of ['/drafts', 'use /draft', '/usr/draft', '']) {
+      expect(find(text)).toBeNull()
+    }
+    expect(findWorkerCommand('/draft', [], none)).toBeNull()
+    // The agent has exactly this one.
+    const agents = new Set(['/writer:draft'])
+    expect(findWorkerCommand('/writer:draft', all, agents)).toBeNull()
+  })
+
+  // Prevents: a worker that takes a command of an agent whose list could not
+  // be read.
+  it('goes by the full name alone while the names of the agent are unknown', () => {
+    expect(all.map((c) => workerCommandText(c, all, null))).toContain(
+      '/writer:draft',
+    )
+    expect(findWorkerCommand('/draft', all, null)).toBeNull()
+    expect(findWorkerCommand('/plan', all, null)).toBeNull()
+    expect(findWorkerCommand('/writer:draft x', all, null)).toMatchObject({
+      command: { worker: 'writer' },
+      rest: 'x',
+    })
+  })
+})

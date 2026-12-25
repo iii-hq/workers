@@ -1,0 +1,85 @@
+---
+name: chat-commands
+description: Give a worker a command of its own in the chat's `/` menu, such as /standup or /ticket, that puts text into the composer or shows a line in the chat.
+---
+
+# Chat commands
+
+A worker adds a command to the chat's `/` menu by describing it on a function
+it registers. There is no list to register with: the menu shows the command
+while the worker runs, in every harness, and drops it when the worker stops.
+
+Use one when a person wants to start something from the chat by name. For a
+record they want to point at, make a mention instead (`ade/mentions`); for
+instructions an agent follows, write a skill.
+
+## The function
+
+It is called when the person sends the command, with what they wrote after it:
+
+```json
+{ "text": "Friday, short", "session_id": "s_…" }
+```
+
+It answers within 60 seconds with either field, both, or neither:
+
+```json
+{ "insert": "Summarise what changed since Monday …", "notice": "3 tickets found" }
+```
+
+- `insert` goes into the composer. The person reads it, changes it and sends
+  it; a command never sends a message by itself. At most 20,000 characters.
+- `notice` is one line in the chat. It is shown as text, never as Markdown or
+  HTML, cut at 1,000 characters, and the agent doesn't see it.
+- An error gives the person their words back, with the error's message.
+
+The call carries the person's rights, like a click on your worker's page. Check
+what `text` asks for as you would there, and never take it as an order to run.
+
+## The descriptor
+
+Register it as `metadata.command`:
+
+```json
+{
+  "internal": true,
+  "command": {
+    "name": "standup",
+    "description": "Write a standup from this week's tickets",
+    "hint": "day, length"
+  }
+}
+```
+
+- `name`: lowercase letters, digits and `-`, starting with a letter, at most 40
+  characters. Another worker, iii or the chat's agent can have the same name:
+  then yours is written `/<worker>:<name>`. So it is while the agent's own
+  commands are unknown. `goal` is always the agent's.
+- `description`: one line of at most 200 characters that says what happens.
+- `hint`: what to write after the command, if anything.
+
+`internal: true` keeps the function out of agents' lists. Leave it out when
+agents should be able to call it too.
+
+```ts
+iii.registerFunction('kanban::command::standup', standup, {
+  description: "Write a standup from this week's tickets for the chat's /standup command.",
+  metadata: {
+    internal: true,
+    command: {
+      name: 'standup',
+      description: "Write a standup from this week's tickets",
+      hint: 'day, length',
+    },
+  },
+})
+```
+
+## Definition of done
+
+- `engine::functions::list { include_internal: true }` lists the function with
+  `metadata.command`.
+- `/` in a chat shows the command with your worker's name, and picking it leaves
+  `/standup ` in the composer for the person to go on.
+- Sending it alone and with words both answer, and an empty result says so in
+  `notice` instead of doing nothing.

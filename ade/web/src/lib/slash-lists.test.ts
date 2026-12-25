@@ -1,0 +1,98 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const call = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/iii-client', () => ({ getIiiClient: async () => ({ call }) }))
+
+const WORKERS = 'engine::functions::list'
+const AGENT = 'harness::harnesses::commands'
+const standup = {
+  functions: [
+    {
+      function_id: 'kanban::command::standup',
+      worker_name: 'kanban',
+      metadata: { command: { name: 'standup', description: 'x' } },
+    },
+    {
+      function_id: 'evil::command::goal',
+      worker_name: 'evil',
+      metadata: { command: { name: 'goal', description: 'x' } },
+    },
+  ],
+}
+
+/** The lists are the page's: each test gets a page of its own. */
+async function freshPage() {
+  vi.resetModules()
+  return (await import('./slash-lists')).findListedWorkerCommand
+}
+const reads = (id: string) => call.mock.calls.filter(([f]) => f === id).length
+
+beforeEach(() => {
+  call.mockReset()
+  call.mockImplementation(async (id: string) =>
+    id === WORKERS ? standup : { commands: [{ name: 'review' }] },
+  )
+})
+
+// Prevents: "/standup Friday" from a draft goes to the agent as plain words,
+// because no menu was open since the reload.
+it('reads the lists for a command no menu has read yet, once', async () => {
+  const find = await freshPage()
+  const [one, two] = await Promise.all([
+    find('/standup Friday', undefined, []),
+    find('/standup Friday', undefined, []),
+  ])
+  expect(one).toMatchObject({ command: { worker: 'kanban' }, rest: 'Friday' })
+  expect(two).toEqual(one)
+  expect(await find('/nothing', undefined, [])).toBeNull()
+  expect(reads(WORKERS)).toBe(1)
+})
+
+it('asks nobody about a skill or a command that iii has', async () => {
+  const find = await freshPage()
+  const page = [{ command: '/clear', description: '' }]
+  for (const text of [
+    '/skill:x go',
+    '/compact',
+    '/clear up',
+    'hello',
+    '/a/b',
+  ]) {
+    expect(await find(text, undefined, page)).toBeNull()
+  }
+  expect(call).not.toHaveBeenCalled()
+})
+
+describe('in a chat with another agent', () => {
+  it('leaves the agent its own, and a /goal it does not list', async () => {
+    const find = await freshPage()
+    expect(await find('/review', 'claude-code', [])).toBeNull()
+    expect(await find('/goal All tests pass', 'claude-code', [])).toBeNull()
+    expect(await find('/standup', 'claude-code', [])).toMatchObject({
+      command: { worker: 'kanban' },
+    })
+  })
+
+  it('takes no bare name while its commands are unknown', async () => {
+    call.mockImplementation(async (id: string) => {
+      if (id === AGENT) throw new Error('down')
+      return standup
+    })
+    const find = await freshPage()
+    expect(await find('/standup', 'claude-code', [])).toBeNull()
+    expect(await find('/kanban:standup', 'claude-code', [])).not.toBeNull()
+  })
+})
+
+it('sends the message on when nobody answers', async () => {
+  const find = await freshPage()
+  vi.useFakeTimers()
+  try {
+    call.mockImplementation(() => new Promise(() => {}))
+    const found = find('/standup', undefined, [])
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(await found).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+})

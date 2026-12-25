@@ -8,6 +8,8 @@ import type { Attachment } from '@/types/chat'
 import { useChatCommands } from './use-chat-commands'
 
 const call = vi.hoisted(() => vi.fn())
+const listed = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/slash-lists', () => ({ findListedWorkerCommand: listed }))
 vi.mock('@/lib/iii-client', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   getIiiClient: async () => ({ call }),
@@ -22,20 +24,24 @@ let host: {
     | 'showSideChat'
     | 'addToDraft'
     | 'giveBack'
-    | 'warn']: ReturnType<typeof vi.fn<Host[K]>>
+    | 'warn'
+    | 'say']: ReturnType<typeof vi.fn<Host[K]>>
 }
 let current: ReturnType<typeof useChatCommands>
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   call.mockReset()
+  listed.mockReset()
+  listed.mockResolvedValue(null)
   call.mockResolvedValue({ session_id: 'side-1', meta: {} })
   host = {
     openModelPicker: vi.fn(),
-    showSideChat: vi.fn(),
+    showSideChat: vi.fn(() => true),
     addToDraft: vi.fn((_id, typed) => typed.text),
     giveBack: vi.fn(async () => {}),
     warn: vi.fn(),
+    say: vi.fn(),
   }
   root = createRoot(document.createElement('div'))
 })
@@ -50,7 +56,9 @@ async function chat(over: Partial<Host> = {}) {
   function Probe() {
     current = useChatCommands({
       conversationId: 'main',
+      harness: undefined,
       enabled: true,
+      loading: false,
       inSideChat: false,
       sideChats: true,
       hasReply: true,
@@ -65,9 +73,7 @@ async function chat(over: Partial<Host> = {}) {
 
 /** Whether `text` was a command; it is carried out by then. */
 async function run(text: string, attachments: Attachment[] = []) {
-  const running = current.run({ text, attachments })
-  await running
-  return running !== null
+  return (await current.run({ text, attachments })) ?? false
 }
 const file = (over: Partial<Attachment> = {}): Attachment => ({
   id: 'f1',
@@ -133,16 +139,33 @@ describe('/side', () => {
     expect(host.warn).toHaveBeenCalledWith(expect.stringContaining('plan.pdf'))
   })
 
-  it('says why not before the first reply and in a side chat', async () => {
-    for (const over of [{ hasReply: false }, { inSideChat: true }]) {
+  it('says why not, and never leaves it to the agent', async () => {
+    const cases = [
+      { hasReply: false },
+      { inSideChat: true },
+      { sideChats: false },
+      { loading: true },
+    ]
+    for (const over of cases) {
       await chat(over)
       const entry = current.commands.find((c) => c.command === '/side')
       expect(entry?.disabled).toBeTruthy()
       expect(await run('/side why?')).toBe(true)
       expect(host.warn).toHaveBeenLastCalledWith(entry?.disabled)
     }
-    expect(host.giveBack).toHaveBeenCalledTimes(2)
+    expect(host.giveBack).toHaveBeenCalledTimes(cases.length)
     expect(call).not.toHaveBeenCalled()
+  })
+
+  // Prevents: a question that waits where nobody knows of it.
+  it('says where the question is when the person left the chat meanwhile', async () => {
+    host.showSideChat.mockReturnValue(false)
+    await chat()
+    await run('/side why?')
+    expect(claimDraftSend('side-1')).toBe('why?')
+    expect(host.warn).toHaveBeenCalledWith(
+      expect.stringContaining('waits in its side chat'),
+    )
   })
 })
 
@@ -167,14 +190,66 @@ describe('/model', () => {
   })
 })
 
+describe('a command of a worker', () => {
+  const command = {
+    name: 'standup',
+    description: '',
+    worker: 'kanban',
+    functionId: 'kanban::command::standup',
+  }
+  beforeEach(() => listed.mockResolvedValue({ command, rest: 'Friday' }))
+
+  it('puts its answer into the composer and never sends it', async () => {
+    call.mockResolvedValue({ insert: 'Since Monday …', notice: '3 tickets' })
+    await chat()
+    expect(await run('/standup Friday')).toBe(true)
+    expect(call).toHaveBeenCalledWith(
+      'kanban::command::standup',
+      { text: 'Friday', session_id: 'main' },
+      expect.anything(),
+    )
+    expect(host.giveBack).toHaveBeenCalledWith({
+      text: 'Since Monday …',
+      attachments: [],
+    })
+    expect(host.say).toHaveBeenCalledWith('kanban: 3 tickets')
+  })
+
+  it('says so when it has nothing to say', async () => {
+    call.mockResolvedValue({ insert: 7 })
+    await chat()
+    await run('/standup Friday')
+    expect(host.giveBack).not.toHaveBeenCalled()
+    expect(host.say).toHaveBeenCalledWith('kanban: done, with no answer.')
+  })
+
+  it('gives the words back when it fails, or nobody knows which is meant', async () => {
+    call.mockRejectedValue(new Error('no tickets'))
+    await chat()
+    const typed = { text: '/standup Friday', attachments: [] }
+    await current.run(typed)
+    expect(host.giveBack).toHaveBeenLastCalledWith(typed)
+    expect(host.warn).toHaveBeenLastCalledWith(
+      expect.stringContaining('no tickets'),
+    )
+    call.mockClear()
+    listed.mockResolvedValue({ choices: ['/a:plan', '/b:plan'] })
+    await run('/plan')
+    expect(call).not.toHaveBeenCalled()
+    expect(host.warn).toHaveBeenLastCalledWith(
+      expect.stringContaining('/a:plan, /b:plan'),
+    )
+  })
+})
+
 it('leaves every other message alone', async () => {
   await chat()
+  // At once: only what could be a command is looked up.
+  expect(current.run({ text: 'use /side', attachments: [] })).toBeNull()
+  expect(listed).not.toHaveBeenCalled()
   for (const text of ['/sideways', 'use /side', '/usr/side', '/compact', '']) {
     expect(await run(text)).toBe(false)
   }
   await chat({ enabled: false })
   expect(await run('/side why?')).toBe(false)
-  await chat({ sideChats: false })
-  expect(await run('/side why?')).toBe(false)
-  expect(current.commands.map((c) => c.command)).toEqual(['/model'])
 })

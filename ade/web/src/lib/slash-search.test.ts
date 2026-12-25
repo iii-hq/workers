@@ -28,8 +28,8 @@ describe('searchSlash', () => {
   })
 
   it('finds a close spelling, after every real match', () => {
-    const entries = list(['/review'], ['/rvw'])
-    expect(found('rvw', entries)).toEqual(['/rvw', '/review'])
+    const entries = list(['/other', 'does rvw too'], ['/review'], ['/rvw'])
+    expect(found('rvw', entries)).toEqual(['/rvw', '/review', '/other'])
     expect(found('zzz', entries)).toEqual([])
   })
 
@@ -55,6 +55,22 @@ describe('searchSlash', () => {
       '/skills',
       '/skill:long',
       '/skill:b',
+    ])
+  })
+
+  // Prevents: Enter on a command that can't run, next to one that can.
+  it('puts what cannot run now last', () => {
+    const entries = [
+      ...list(['/clear']).map((c) => ({ ...c, disabled: 'Not now.' })),
+      ...list(['/compact']),
+    ]
+    expect(found('c', entries)).toEqual(['/compact', '/clear'])
+    expect(found('', entries)).toEqual(['/compact', '/clear'])
+    // Typed in full, no other row gets its Enter.
+    const other = list(['/skill:docs', 'Write clear docs'])
+    expect(found('clear', [...other, ...entries])).toEqual([
+      '/clear',
+      '/skill:docs',
     ])
   })
 

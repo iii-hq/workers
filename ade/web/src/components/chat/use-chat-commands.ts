@@ -2,12 +2,22 @@ import { useMemo } from 'react'
 import { shiftOffsets } from '@/lib/attachments/placement'
 import { describeSideChatError, openSideChat } from '@/lib/backend/side-chats'
 import { sendDraftWhenReady } from '@/lib/composer-insert'
+import { errText } from '@/lib/errors'
 import {
   type OwnCommand,
   parseOwnCommand,
   type SlashCommand,
 } from '@/lib/slash-commands'
+import { findListedWorkerCommand } from '@/lib/slash-lists'
+import {
+  type FoundWorkerCommand,
+  leadingCommand,
+  runWorkerCommand,
+} from '@/lib/worker-commands'
 import type { Attachment } from '@/types/chat'
+
+/** A worker that takes longer than this gets a line in the chat. */
+const SLOW_MS = 3_000
 
 interface Typed {
   text: string
@@ -16,42 +26,55 @@ interface Typed {
 
 interface ChatCommandsHost {
   conversationId: string
+  /** The harness that runs the chat; iii when absent. */
+  harness: string | undefined
   /** The commands are the console's own: none in a story or a read-only chat. */
   enabled: boolean
+  /** The page doesn't know yet what this harness can. */
+  loading: boolean
   /** This chat is a side chat itself. */
   inSideChat: boolean
-  /** The engine keeps side chats; without them there is no `/side`. */
+  /** The engine keeps side chats; without them `/side` says so. */
   sideChats: boolean
   hasReply: boolean
   /** Why the model can't be changed now. */
   modelFixed: string | null
   openModelPicker: () => void
-  showSideChat: (id: string) => void
+  /** False when this chat is not on screen any more. */
+  showSideChat: (id: string) => boolean
   /** Puts a message into the draft of a chat, and answers its text there. */
   addToDraft: (conversationId: string, typed: Typed) => string | undefined
   /** Back into this chat's composer, once that has cleared itself. */
   giveBack: (typed: Typed) => Promise<void>
   warn: (text: string) => void
+  /** A line in the chat that is no warning. */
+  say: (text: string) => void
 }
 
 /**
- * The `/` commands this page carries out itself: `/model` opens the picker,
- * `/side` (or `/btw`) asks in a new side chat while this one goes on.
+ * The `/` commands this page carries out itself: `/model` opens the picker, and
+ * `/side` (or `/btw`) asks in a new side chat while this one goes on. A command
+ * that a worker brings runs there, for the person, and only fills the composer.
  */
 export function useChatCommands(host: ChatCommandsHost): {
   commands: SlashCommand[]
-  /** Carries `typed` out when it is one of them; null when it is a message. */
-  run: (typed: Typed) => Promise<void> | null
+  /** Carries `typed` out when it is one of them. Null or false: a message. */
+  run: (typed: Typed) => Promise<boolean> | null
 } {
-  const { enabled, inSideChat, sideChats, hasReply, modelFixed } = host
+  const { enabled, loading, inSideChat, sideChats, hasReply, modelFixed } = host
   const { openModelPicker } = host
   const commands = useMemo((): SlashCommand[] => {
     if (!enabled) return []
+    const notYet = loading
+      ? 'This page is still loading. Try again in a moment.'
+      : undefined
     const sideFixed = inSideChat
       ? 'This is already a side chat. Ask in it directly.'
-      : hasReply
-        ? undefined
-        : 'A side chat starts from a reply, and this chat has none yet.'
+      : !sideChats
+        ? 'Needs a newer harness worker.'
+        : hasReply
+          ? undefined
+          : 'A side chat starts from a reply, and this chat has none yet.'
     return [
       {
         command: '/model',
@@ -60,25 +83,29 @@ export function useChatCommands(host: ChatCommandsHost): {
         disabled: modelFixed ?? undefined,
         run: openModelPicker,
       },
-      ...(sideChats || inSideChat
-        ? [
-            {
-              command: '/side',
-              description:
-                'Ask a question in a new side chat; add it after the command',
-              disabled: sideFixed,
-              text: true,
-            },
-            {
-              command: '/btw',
-              description: 'Same as /side',
-              disabled: sideFixed,
-              text: true,
-            },
-          ]
-        : []),
+      {
+        command: '/side',
+        description:
+          'Ask a question in a new side chat; add it after the command',
+        disabled: notYet ?? sideFixed,
+        text: true,
+      },
+      {
+        command: '/btw',
+        description: 'Same as /side',
+        disabled: notYet ?? sideFixed,
+        text: true,
+      },
     ]
-  }, [enabled, inSideChat, sideChats, hasReply, modelFixed, openModelPicker])
+  }, [
+    enabled,
+    loading,
+    inSideChat,
+    sideChats,
+    hasReply,
+    modelFixed,
+    openModelPicker,
+  ])
 
   const carryOut = async (own: OwnCommand, typed: Typed) => {
     const lead = typed.text.length - own.rest.length
@@ -113,14 +140,64 @@ export function useChatCommands(host: ChatCommandsHost): {
         ),
       })
       if (rest.text && text) sendDraftWhenReady(side.session_id, text)
-      host.showSideChat(side.session_id)
+      if (!host.showSideChat(side.session_id) && text) {
+        host.warn(
+          'Your question waits in its side chat, because you left this chat before it opened. It goes out when you open that side chat.',
+        )
+      }
     } catch (error) {
       return refuse(`Side chat not started. ${describeSideChatError(error)}`)
     }
   }
+  const askWorker = async (found: FoundWorkerCommand, typed: Typed) => {
+    const refuse = async (why: string) => {
+      await host.giveBack(typed)
+      host.warn(why)
+    }
+    if ('choices' in found) {
+      return refuse(
+        `Several workers have this command: ${found.choices.join(', ')}. Write the one you mean.`,
+      )
+    }
+    const { command, rest } = found
+    const written = `/${command.worker}:${command.name}`
+    if (typed.attachments.length > 0) {
+      return refuse(`${written} takes no files.`)
+    }
+    const slow = setTimeout(
+      () => host.say(`${written} is still working…`),
+      SLOW_MS,
+    )
+    try {
+      const answer = await runWorkerCommand(command, rest, host.conversationId)
+      if (answer.insert) {
+        await host.giveBack({ text: answer.insert, attachments: [] })
+      }
+      if (answer.notice || !answer.insert) {
+        host.say(
+          `${command.worker}: ${answer.notice ?? 'done, with no answer.'}`,
+        )
+      }
+    } catch (error) {
+      await refuse(`${written} failed: ${errText(error)}`)
+    } finally {
+      clearTimeout(slow)
+    }
+  }
+  const ofWorker = async (typed: Typed) => {
+    const found = await findListedWorkerCommand(
+      typed.text,
+      host.harness,
+      commands,
+    )
+    if (found) await askWorker(found, typed)
+    return found !== null
+  }
   const run = (typed: Typed) => {
     const own = parseOwnCommand(typed.text, commands)
-    return own ? carryOut(own, typed) : null
+    if (own) return carryOut(own, typed).then(() => true)
+    // Null at once for all that can't be one: a message must not wait.
+    return enabled && leadingCommand(typed.text) ? ofWorker(typed) : null
   }
   return { commands, run }
 }
