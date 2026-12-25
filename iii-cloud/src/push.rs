@@ -205,6 +205,7 @@ pub(crate) async fn refusal(
     request: &HandoffPushRequest,
 ) -> Option<CloudError> {
     let (ws, env) = (copy.sel.workspace.as_path(), &copy.sel.env);
+    let until = tokio::time::Instant::now() + LOOKS;
     let here = async {
         as_it_says(h, &copy.repository, env, request)?;
         fix_branch(&copy.sel).await?;
@@ -226,20 +227,21 @@ pub(crate) async fn refusal(
         if env.production && !request.pull_request {
             return Ok(());
         }
-        let stops = crate::check::stops_here(ctx, &copy.sel).await;
+        let stops = crate::check::stops_here(ctx, &copy.sel, until).await;
         match stops.is_empty() {
             true => Ok(()),
             false => Err(refused(would_stop(&stops))),
         }
     };
     let (in_cloud, there, here, checked) = tokio::join!(
-        tokio::time::timeout(LOOKS, in_cloud),
-        tokio::time::timeout(LOOKS, there),
-        tokio::time::timeout(LOOKS, here),
-        tokio::time::timeout(LOOKS, checked)
+        tokio::time::timeout_at(until, in_cloud),
+        tokio::time::timeout_at(until, there),
+        tokio::time::timeout_at(until, here),
+        // It ends by then by itself, with what it knows.
+        checked
     );
-    let all = [in_cloud, there, here, checked].into_iter().flatten();
-    all.filter_map(Res::err).find(is_refusal)
+    let all = [in_cloud, there, here].into_iter().flatten();
+    all.chain([checked]).filter_map(Res::err).find(is_refusal)
 }
 
 /// What the check would stop at, with the way out of each.
@@ -316,8 +318,9 @@ pub(crate) async fn nothing_new(
         ),
         true => "This worktree has nothing that the ready fix before it does not have, and that one goes live by itself. If it fixes this failure too, end your turn and tell the person so in one line. If it does not, fix the cause here first, then send it.".to_owned(),
         false => format!(
-            "This worktree has nothing that {} does not have. If the cause is in the code, fix it here first, then send it. If it is not, end your turn and tell the person in one line what it is.",
-            copy.sel.env.branch
+            "This worktree has nothing that {} does not have. If the cause is in the code, fix it here first, then send it. {}",
+            copy.sel.env.branch,
+            crate::handoff::NOT_IN_CODE
         ),
     })
 }

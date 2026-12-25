@@ -30,7 +30,10 @@ use crate::handoff::{
 };
 use crate::minichat::{FIX, LIVE, asks_to_fix, asks_to_go_live, numbers};
 use crate::power::Caller;
+use crate::publish::Told;
 use crate::queue::{self, now_ms};
+use crate::stand::At;
+use crate::store::State;
 use crate::types::*;
 
 const HOOK_FN: &str = "harness::hook::on-pre-generate";
@@ -79,7 +82,7 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
             "type": "object",
             "properties": { "decision": { "type": "string" }, "mutations": { "type": "object" } },
         }))
-        .description("Internal: the harness asks before each step of a chat; in the chat of a fix, the person's words that ask for the fix of another deployment begin that one, the answer about a risk says what comes next, and its agent hears where its work stands.")
+        .description("Internal: the harness asks before each step of a chat; in the chat of a fix, the person's words that ask for the fix of another deployment begin that one, the answer about a risk says what comes next, and its agent hears where its work stands. There, and in a conversation in which this worker spoke of a project, the agent hears which of the person's commits are not live.")
         .metadata(json!({ "internal": true })),
     );
     iii.register_function(
@@ -168,14 +171,25 @@ pub fn as_the_harness_says(mut step: Value, by: &Caller) -> Value {
     step
 }
 
-/// The answer to the hook of a step of the chat of a fix.
+/// The answer to the hook of a step of the chat of a fix, or of a conversation in which this worker spoke of a project.
 pub async fn before_step(ctx: &Arc<Ctx>, step: &Value) -> Value {
-    answer(notes(ctx, step).await)
+    let session = step["session_id"].as_str().unwrap_or_default();
+    let of_a_fix = |s: &State| crate::store::chats_of_works(s).contains(session);
+    answer(match ctx.store.read(of_a_fix) {
+        true => notes(ctx, step).await,
+        false => elsewhere(ctx, step).await,
+    })
 }
 
 /// The answer to the hook of the first step of a turn in any other conversation.
 pub async fn before_first_step(ctx: &Arc<Ctx>, step: &Value) -> Value {
-    answer(elsewhere(ctx, step).await)
+    let session = step["session_id"].as_str().unwrap_or_default();
+    // Every step of those is heard already.
+    let heard = ctx.store.chats().borrow().contains(session);
+    answer(match heard {
+        true => None,
+        false => elsewhere(ctx, step).await,
+    })
 }
 
 fn answer(notes: Option<Vec<String>>) -> Value {
@@ -192,6 +206,9 @@ fn answer(notes: Option<Vec<String>>) -> Value {
 }
 
 /// What the agent of a fix is told of the words that are not for it, or that another message follows up.
+///
+/// "Publish my commits" is heard here as in every other conversation of theirs: the work of this one takes the ones it
+/// leaves out, or another begins ([`crate::publish`]).
 async fn notes(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
     let (session, turn) = (step["session_id"].as_str()?, step["turn_id"].as_str()?);
     let h = ctx.store.read(|s| {
@@ -201,25 +218,61 @@ async fn notes(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
     })?;
     let now = Instant::now();
     let until = now + READS;
-    let new = new_words(ctx, session, until).await?;
+    let (new, before) = words_and_before(ctx, session, until).await?;
     let begins = step["step"].as_u64() == Some(0);
-    if let Some(told) = its_own_fix(ctx, &h, step, &new, (until, now + PRESSES)).await {
+    let on_the_page = ctx.live_words.lock().unwrap().get(session).cloned();
+    let on_the_page = |entry: &Value| is_ours(entry) && on_the_page == Some(words_of(entry));
+    let theirs = |entry: &&Value| is_typed(entry) || on_the_page(entry);
+    let before = before.as_ref().map(words_of);
+    let to_publish =
+        |entry: &Value| crate::publish::asked(ctx, &words_of(entry), before.as_deref());
+    let last = new.last().filter(theirs);
+    let publishes = last.is_some_and(|last| to_publish(last).is_some());
+    let its_own = async || its_own_fix(ctx, &h, step, &new, (until, now + PRESSES)).await;
+    let own = if publishes { None } else { its_own().await };
+    if let Some(told) = own {
         return Some(vec![told, their_language(ctx, &new)]);
     }
-    let mut notes = vec![];
-    for entry in new.iter().filter(|entry| is_typed(entry)) {
+    let (mut notes, mut takes) = (vec![], vec![]);
+    for entry in new.iter().filter(theirs) {
         let text = first_text(&entry["message"]);
-        let text = iii_activity::without_context(&text);
-        if let Some(what) = other_fix(ctx, &h, text, until).await {
+        if let Some(asked) = to_publish(entry) {
+            let Some(mut chat) = persons_chat(ctx, session, true, until).await else {
+                continue;
+            };
+            let project = project_of(ctx, &h).and_then(|(project, _)| project.cloud_project);
+            chat.works_on = project.map(|project| project.id);
+            match crate::publish::begin(ctx, &text, &asked, &chat, until).await {
+                Some(Told::Says(what)) => notes.push(what),
+                Some(Told::Takes(what)) => takes.push(what),
+                None => {}
+            }
+        } else if is_typed(entry)
+            && let text = iii_activity::without_context(&text)
+            && let Some(what) = other_fix(ctx, &h, text, until).await
+        {
             notes.push(what);
         }
     }
+    if notes.is_empty() && !takes.is_empty() {
+        return Some(takes);
+    }
+    // With nothing left out, they are the name of what its button puts live.
+    if notes.is_empty()
+        && publishes
+        && let Some(told) = its_own().await
+    {
+        return Some(vec![told, their_language(ctx, &new)]);
+    }
     if notes.is_empty() {
-        let stands = match new.iter().any(|entry| is_a_word(ctx, entry)) {
-            true => timeout_at(until, crate::stand::news(ctx, session, step, until)).await,
-            false => Ok(None),
+        let news = match new.iter().any(|entry| is_a_word(ctx, entry)) {
+            true => {
+                let chat = persons_chat(ctx, session, true, until);
+                crate::stand::news(ctx, session, step, true, chat, until).await
+            }
+            false => None,
         };
-        let mut notes: Vec<String> = stands.ok().flatten().into_iter().collect();
+        let mut notes: Vec<String> = news.into_iter().collect();
         let theirs = begins && new.iter().any(|entry| !is_ours(entry));
         if theirs
             && let answer = crate::fix::after_the_answer(ctx, &h, session)
@@ -239,6 +292,7 @@ async fn notes(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
         });
     }
     notes.extend([tell(only), their_language(ctx, &new)]);
+    notes.extend(takes);
     Some(notes)
 }
 
@@ -285,13 +339,8 @@ fn tell(only: bool) -> String {
     )
 }
 
-/// What was sent to a chat since its agent last spoke: before that, an earlier step heard it.
-async fn new_words(ctx: &Ctx, session: &str, until: Instant) -> Option<Vec<Value>> {
-    let (new, _) = words_and_before(ctx, session, until).await?;
-    Some(new)
-}
-
-/// The same, with the last thing the person typed before that.
+/// What was sent to a chat since its agent last spoke, as an earlier step heard what is before that; and the last thing
+/// the person typed before it.
 async fn words_and_before(
     ctx: &Ctx,
     session: &str,
@@ -311,16 +360,27 @@ async fn words_and_before(
 
 /// What the agent of a conversation that is no fix's is told of the words that ask for one, to put one live or to
 /// publish the person's commits: it would look for the code in the person's folder (D-215), push it (D-243), or say
-/// that nobody may.
+/// that nobody may. Of a project that this worker spoke of there, it hears which of their commits are not live too, and
+/// of a work that they asked for there, where it stands: it answered both from memory (D-258, D-260).
 async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
     let session = step["session_id"].as_str()?;
-    let first = step["step"].as_u64() == Some(0) && step["depth"].as_u64() == Some(0);
-    let of_a_fix = || ctx.store.chats().borrow().contains(session);
-    if !first || of_a_fix() {
+    let first = step["step"].as_u64() == Some(0);
+    let known = || ctx.store.read(|s| s.talks.contains_key(session));
+    if step["depth"].as_u64() != Some(0) || !(first || known()) {
         return None;
     }
     let until = Instant::now() + READS;
     let (new, before) = words_and_before(ctx, session, until).await?;
+    let is_theirs = new.iter().any(is_typed);
+    let news = async || {
+        let chat = persons_chat(ctx, session, false, until);
+        let told = crate::stand::news(ctx, session, step, false, chat, until);
+        let told = if is_theirs { told.await } else { None };
+        Some(told.into_iter().collect::<Vec<String>>())
+    };
+    if !first {
+        return news().await;
+    }
     let before = before.map(|entry| first_text(&entry["message"]));
     let before = before.as_deref().map(iii_activity::without_context);
     let linked = !ctx.linked.here().is_empty();
@@ -355,14 +415,18 @@ async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
         };
         let told = notes.len();
         if let Some(asked) = &to_publish {
-            notes.extend(crate::publish::begin(ctx, &text, asked, &chat, until).await);
+            let begins = crate::publish::begin(ctx, &text, asked, &chat, until).await;
+            notes.extend(begins.map(Told::text));
         }
         if to_go_live {
-            ready = to_put_live(ctx, &others, chat.in_cloud(), until).await;
+            ready = to_put_live(ctx, &others, &chat, until).await;
         } else if to_fix {
-            notes.extend(of_a_project(ctx, &text, until).await);
+            notes.extend(of_a_project(ctx, &text, session, until).await);
         }
         taken += usize::from(notes.len() > told && !to_go_live);
+    }
+    if notes.is_empty() && ready.is_none() {
+        return news().await;
     }
     let only = taken == new.len();
     if !notes.is_empty() {
@@ -380,8 +444,16 @@ async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
 /// schedule, a webhook, another worker or an agent opened, the words may be anybody's, and its fix would go by
 /// what a fix may do. Not when it can't be told now. The chat `of_a_fix` this worker opens says nothing of it.
 async fn is_the_persons(ctx: &Ctx, session: &str, of_a_fix: bool, until: Instant) -> bool {
-    let from = opened_from(ctx, session, of_a_fix, until).await;
-    matches!(from, Some(Opened::Person(_)))
+    let chat = persons_chat(ctx, session, of_a_fix, until).await;
+    chat.is_some()
+}
+
+/// The conversation, when it is the person's ([`is_the_persons`]).
+async fn persons_chat(ctx: &Ctx, session: &str, of_a_fix: bool, until: Instant) -> Option<Chat> {
+    match opened_from(ctx, session, of_a_fix, until).await? {
+        Opened::Person(chat) => Some(chat),
+        Opened::Channel => None,
+    }
 }
 
 /// What the harness says of a conversation that iii cloud opened, for the person.
@@ -411,9 +483,15 @@ pub(crate) struct Chat {
     cloud: bool,
     /// The machine's project it is about.
     pub project: Option<String>,
+    /// The iii cloud project that the work of this conversation is of, when it is the chat of one.
+    pub works_on: Option<String>,
 }
 
 impl Chat {
+    pub(crate) fn session(&self) -> &str {
+        &self.session
+    }
+
     /// Its session, when it is one of iii cloud: it is told only of what is shared with it.
     pub(crate) fn in_cloud(&self) -> Option<&str> {
         self.cloud.then_some(&self.session)
@@ -447,6 +525,7 @@ async fn opened_from(ctx: &Ctx, session: &str, of_a_fix: bool, until: Instant) -
             session: session.to_owned(),
             cloud: from == Some(CLOUD),
             project: kept["project_id"].as_str().map(str::to_owned),
+            works_on: None,
         })
     })
 }
@@ -497,6 +576,7 @@ struct Waits {
     ready: bool,
     /// The deployment it is the fix of.
     about: Option<String>,
+    environment: Option<String>,
     /// The environment and the commit that go.
     goes: Option<(String, String)>,
 }
@@ -529,6 +609,7 @@ impl Waits {
             about: of
                 .as_ref()
                 .and_then(|of| of["about"].as_str().map(str::to_owned)),
+            environment: environment.map(str::to_owned),
             goes: environment
                 .zip(of.as_ref().and_then(|of| of["commit"].as_str()))
                 .map(|(environment, commit)| (environment.to_owned(), commit.to_owned())),
@@ -548,6 +629,17 @@ impl Waits {
         let places = ctx.linked.environments();
         let items = open["items"].as_array()?.iter();
         Some(items.filter_map(|i| Self::read(i, &places)).collect())
+    }
+
+    /// The work that is ready with the commit that goes.
+    fn handoff(&self, s: &State) -> Option<String> {
+        let (environment, commit) = self.goes.as_ref()?;
+        let mut all = s.ready_fixes.iter().chain(&s.handoffs);
+        let is_it = |h: &&Handoff| {
+            let check = crate::kept::check(s, h).or_else(|| crate::fix::ready_by(s, h));
+            h.environment_id == *environment && check.is_some_and(|c| c.commit == *commit)
+        };
+        all.find(is_it).map(|h| h.id.clone())
     }
 
     /// The ready ones that these words may mean.
@@ -588,14 +680,23 @@ impl Waits {
 /// that it asks nothing when there is one and looks for nothing. `None` when the control plane does not say, or
 /// when the words are of something else and no fix waits. A conversation of iii `cloud` hears only of what is
 /// shared with it: the control plane reads it as that conversation.
-async fn to_put_live(
-    ctx: &Arc<Ctx>,
-    words: &str,
-    cloud: Option<&str>,
-    until: Instant,
-) -> Option<String> {
+async fn to_put_live(ctx: &Arc<Ctx>, words: &str, chat: &Chat, until: Instant) -> Option<String> {
+    let cloud = chat.in_cloud();
     let waits = Waits::all(ctx, cloud, until).await?;
     let these = Waits::meant(ctx, &waits, words);
+    for (_, place) in ctx.linked.environments() {
+        let is_its = |w: &&Waits| w.environment.as_ref() == Some(&place.environment_id);
+        if let Some(project) = place.cloud_project_id.as_ref()
+            && these.iter().any(is_its)
+        {
+            crate::stand::spoke_of(ctx, chat.session(), project, None);
+        }
+    }
+    for one in &these {
+        if let Some(id) = ctx.store.read(|s| one.handoff(s)) {
+            crate::stand::asked(ctx, chat.session(), &id, &one.says(), At::Ready);
+        }
+    }
     let (lower, numbered) = (words.to_lowercase(), numbers(words));
     let list = |all: &[&Waits]| all.iter().map(|w| w.says()).collect::<Vec<_>>().join("; ");
     let took = "The worker iii-cloud read the person's message above, and what waits for them.";
@@ -820,7 +921,12 @@ pub(crate) async fn filed_under(ctx: &Ctx, links: &[LinkedHere], ids: &[&str]) -
 /// The person's words, in no fix's chat, ask for the fix of a failed deployment: it begins, as with its
 /// button, when they say without doubt which one it is. What to tell them of it; `None` when the words
 /// are of something else, as an issue of the code.
-async fn of_a_project(ctx: &Arc<Ctx>, message: &str, until: Instant) -> Option<String> {
+async fn of_a_project(
+    ctx: &Arc<Ctx>,
+    message: &str,
+    session: &str,
+    until: Instant,
+) -> Option<String> {
     let text = iii_activity::without_context(message);
     let numbers = numbers(text);
     let (first, lower) = (*numbers.first()?, text.to_lowercase());
@@ -878,6 +984,11 @@ async fn of_a_project(ctx: &Arc<Ctx>, message: &str, until: Instant) -> Option<S
             .map(move |(id, number)| (*link, *place, id, *number))
     });
     let failed: Vec<_> = failed.collect();
+    if !failed.is_empty() || of_the_cloud {
+        for link in &here {
+            crate::stand::spoke_of(ctx, session, &link.cloud_project_id, None);
+        }
+    }
     let (link, place, id, number) = match failed.as_slice() {
         [one] => *one,
         [] if !of_the_cloud => return None,
@@ -911,7 +1022,7 @@ async fn of_a_project(ctx: &Arc<Ctx>, message: &str, until: Instant) -> Option<S
         "The fix of #{number} of {} · {}",
         place.project, place.environment
     );
-    let place = in_line(ctx, &request, Some(number), &what, false);
+    let place = in_line(ctx, (session, false), &request, Some(number), &what);
     let then = "When it is ready it waits for them: it goes live only when they say so.";
     Some(format!("{took} {place} {then}"))
 }
@@ -1014,22 +1125,33 @@ async fn its_own_fix(
     })
 }
 
-/// The person writes this on the page, in the chat of `h`. Whether it is about putting its fix live: the message goes
-/// to the chat from this worker, and what they wrote is kept, for the press to be theirs there too.
-pub(crate) fn on_the_page(ctx: &Ctx, h: &Handoff, text: &str) -> bool {
-    let Some(session) = h.agent.session_id.clone().filter(|_| h.fix.is_some()) else {
-        return false;
+/// The person writes this on the page, in the chat of `h`. What its turn may do when it is about putting its fix live,
+/// or about publishing their commits: the message goes to the chat from this worker, and what they wrote is kept, for
+/// the press, or the work that begins, to be theirs there too.
+pub(crate) async fn on_the_page(ctx: &Ctx, h: &Handoff, text: &str) -> Option<Intent> {
+    let session = h.agent.session_id.clone().filter(|_| h.fix.is_some())?;
+    let publishes = crate::publish::asked(ctx, text, None).is_some();
+    let is_order = || {
+        let order = order_of(text, &Own::of(ctx, h));
+        matches!(order, Some(Order::This | Order::Another))
     };
-    let is_it = matches!(
-        order_of(text, &Own::of(ctx, h)),
-        Some(Order::This | Order::Another)
-    );
+    let intent = match publishes && crate::publish::takes_more(h) {
+        // Its agent brings the ones it left out.
+        true => {
+            let left = crate::publish::left_out(ctx, h).await;
+            Some(match left.is_some_and(|left| !left.is_empty()) {
+                true => Intent::Fix,
+                false => Intent::Ask,
+            })
+        }
+        false => (publishes || is_order()).then_some(Intent::Ask),
+    };
     let mut words = ctx.live_words.lock().unwrap();
-    match is_it {
-        true => words.insert(session, text.to_owned()),
-        false => words.remove(&session),
+    match intent {
+        Some(_) => words.insert(session, text.to_owned()),
+        None => words.remove(&session),
     };
-    is_it
+    intent
 }
 
 /// What somebody wrote, without what a screen or this worker puts around it.
@@ -1459,18 +1581,19 @@ async fn other_fix(ctx: &Arc<Ctx>, h: &Handoff, text: &str, until: Instant) -> O
         context: Some(place),
         ..request
     };
-    let place = in_line(ctx, &request, number, &what, true);
+    let place = in_line(ctx, (session, true), &request, number, &what);
     Some(format!("{took} {place}"))
 }
 
-/// Puts the fix a request asks for in its line, unless it is there already. What to say of it. `here`: in
-/// the chat of a fix of the same environment, whose turn goes before it.
+/// Puts the fix a request asks for in its line, unless it is there already. What to say of it, in the conversation
+/// `session`, which hears where it stands from then on. `here`: it is the chat of a fix of the same environment, whose
+/// turn goes before it.
 pub(crate) fn in_line(
     ctx: &Arc<Ctx>,
+    (session, here): (&str, bool),
     request: &HandoffRequest,
     number: Option<u64>,
     what: &str,
-    here: bool,
 ) -> String {
     let env = request.target.as_ref().map_or("", |t| &t.environment_id);
     let there = ctx.store.read(|s| {
@@ -1481,27 +1604,33 @@ pub(crate) fn in_line(
                 && (request.deployment_id.is_some() || x.kind == request.kind)
         };
         let up = |x: &Handoff| x.fix.as_ref().is_some_and(|fix| fix.up.is_some());
-        let ready = s.ready_fixes.iter().filter(of).any(|x| !up(x));
-        let works = s.in_line(env).filter(of).is_some_and(crate::fix::at_work);
-        (ready, works)
+        let ready = s.ready_fixes.iter().filter(of).find(|x| !up(x));
+        let works = s.in_line(env).filter(of).filter(|x| crate::fix::at_work(x));
+        (ready.map(|x| x.id.clone()), works.map(|x| x.id.clone()))
     });
+    let asked = |id: &str, at| crate::stand::asked(ctx, session, id, what, at);
     match there {
-        (true, _) => {
+        (Some(id), _) => {
+            asked(&id, At::Ready);
             return format!("{what} is ready already, and waits for them to deploy it.");
         }
-        (_, true) => return format!("{what} has an agent on it already."),
+        (_, Some(id)) => {
+            asked(&id, At::AtWork);
+            return format!("{what} has an agent on it already.");
+        }
         _ => {}
     }
     let press = Leave {
         at_ms: now_ms(),
         ..Leave::default()
     };
-    let ahead = ctx.store.update(|s| {
+    let (id, ahead) = ctx.store.update(|s| {
         let id = queue::put(s, env, &new_id(), (request, number), &press);
         let place = queue::waiting(s, env).position(|q| q.id == id);
         let busy = !here && queue::ahead(s, env).is_some();
-        place.unwrap_or_default() + usize::from(busy)
+        (id, place.unwrap_or_default() + usize::from(busy))
     });
+    asked(&id, At::AtWork);
     queue::follow(ctx, env);
     let place = match ahead {
         1.. => format!("waits in line, after {ahead} other"),

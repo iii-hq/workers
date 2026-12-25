@@ -1247,6 +1247,13 @@ fn own_file(dir: &Path) -> Option<Value> {
     crate::yaml::read(&bytes).ok()
 }
 
+/// The worker's files say its runtime by name: `cloud.runtimes`, or `runtime` in its own `iii.worker.yaml`. Its
+/// `language` says none, as `declared_runtime` tells.
+pub(crate) fn names_its_runtime(manifest: &Manifest, name: &str, dir: &Path) -> bool {
+    declared_runtime(manifest, name, None).is_some()
+        || own_file(dir).is_some_and(|own| own["runtime"].is_string())
+}
+
 pub fn worker_runtime(
     manifest: &Manifest,
     name: &str,

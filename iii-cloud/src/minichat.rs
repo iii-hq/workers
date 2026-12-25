@@ -374,9 +374,9 @@ pub async fn send(ctx: &Arc<Ctx>, request: AgentSendRequest) -> Res<AgentSent> {
     )?
     .ok_or_else(no_agent)?;
     // "Deploy the fix" is the press of its button, wherever they write it, and no work for its agent.
-    let intent = match crate::heard::on_the_page(ctx, &h, text) {
-        true => Intent::Ask,
-        false => request
+    let intent = match crate::heard::on_the_page(ctx, &h, text).await {
+        Some(intent) => intent,
+        None => request
             .intent
             .unwrap_or_else(|| intent_of(text, h.agent.intent)),
     };

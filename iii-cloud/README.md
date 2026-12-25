@@ -347,6 +347,12 @@ and the machine's approvals are what hold the agent's terminal. `iii-cloud::proj
 (`fixes`), and in `cause` whether the agent saw the cause or only took a guess at it: the first turn answers that, and a
 later check corrects it (`cause_found`).
 
+A failure that no change to the code settles is one of two things, and the brief, the message after a turn that changed
+nothing and the answer of a sending with nothing in it say both. The cause is outside the code: the agent changes nothing
+and says so in one line (`nothing_changed`, "The cause isn't in the code"). A value or a decision that only the person has
+is missing: it asks for it (`harness::ask`), so the fix is `asking` and waits for them, never `nothing_changed`. A secret or
+the value of a variable is never asked for there: the person sets those.
+
 An agent that ends its turn while its check fails is sent on, three times at most. A question of its own that is open
 (`harness::ask`) ends that: the fix is `asking`, and the agent hears nothing until the person answers. So each of those
 messages says that what the agent left to the person stays theirs, and is asked. After the last one the fix is `failed`,
@@ -459,9 +465,10 @@ chat is about, or because this machine is linked to one alone. What this machine
 cloud first. In doubt nothing begins, and the agent asks which one it is; it never goes for the code in the person's folder.
 The harness asks this worker (`iii-cloud::on-first-step`) only before the first step of a turn, and only in a conversation
 with a message that begins by asking for a fix, to put one live or to publish commits, or with the note of what of the
-person's work it is about: no other conversation is read, or waits for this worker. A side chat is not one of them.
+person's work it is about. A conversation in which this worker spoke of a project is asked about at every step from then
+on, as the chat of a fix is. No other one is read, or waits for this worker. A side chat is not one of them.
 
-**"Publish my commits"**, or "Publique os meus commits do site-loja", in any other conversation of the person's, begins the
+**"Publish my commits"**, or "Publique os meus commits do site-loja", in any conversation of the person's, begins the
 same work as "Publish with your agent": their commits that are not live, in a copy of their own, to a pull request of
 production. It ends in "Ready to deploy" and puts nothing live: "Deploy" does, and merges the pull request too. Its
 sending asks for one OK, by the name of the commit.
@@ -476,9 +483,26 @@ sending asks for one OK, by the name of the commit.
   by its button or by words written there, and they hear which: "Deploy it", or with the project's name when more than
   one work is ready ("Deploy Shop"). They are read first as the person's would be, and said only when they put that very
   work live.
+- In the chat of a fix, or of a work that is live, the work begins once that turn is over, and what was ready stays so.
+- In the chat of such a work that is not live yet, they ask it to take the commits that came after it began too, in the same
+  pull request. Any other words of the person's that ask for that do the same: `leaves_out` of the brief says which are left
+  out, `next_step` and the note below say how they go (`git cherry-pick` in the work's own copy and the usual sending, one
+  OK, and nothing read in the person's folder), and only when they ask. One that conflicts is settled, or left out by name,
+  and what was ready stays. With none left out, the words are the press of its button, as "Deploy the fix" is.
 - The agent is told that this work takes the commits, so that it pushes nothing by itself. It is guidance, and no lock.
-- A question ("Do I have commits to publish?") begins nothing, "Deploy the fix" is still the press of a fix's button, and the
-  commits of a project that iii cloud does not have are its agent's to send.
+- A question ("Do I have commits to publish?") begins nothing. `iii-cloud::project::status` has the answer, and the
+  briefing of the control plane gives it to the agent of the person's conversation: how many, their names and, in
+  `to_publish_they_write`, the words that publish them, which are left out when GitHub has them all. "Deploy the fix" is
+  still the press of a fix's button, and the commits of a project that iii cloud does not have are its agent's to send.
+
+**Which commits are not live** is told to the agent without being asked, when the person writes: it answered "nothing is
+pending" from memory, with a new commit in their folder. It hears it only of the projects that its conversation dealt with,
+because it has a work there or this worker spoke of the project in it: how many, up to three names, and the words that publish
+them. It is said once for each change, back to none too (`talks` in the state keeps the commits it knows, of the 50 newest
+conversations besides the fixes'). It is the same reading as the screens' and as the one that "Publish my commits" goes by.
+What the conversation's own works take is said by where they stand. The agent of a work that takes the person's commits is
+told which it leaves out, by name and commit, and how they go when they ask. Nobody else hears a name: no channel, schedule, side chat or sub-agent, and in iii cloud only
+of what is shared with the conversation. What can't be read before the step goes on is not said, and is still news later.
 
 **"Deploy the fix"**, in any other conversation of the person's, is the press of that button. The control plane
 is who takes it, from the agent of that conversation (`control-plane::attention::respond`, its README, "Attention"). This
@@ -514,6 +538,14 @@ the agent's last words, and nobody else says so to it. One line for each work of
 shows: ready, on its way (in which deployment), waiting for an OK, live in which deployment, failed and where, or live
 already by another way. It is said once for each change (`stands` in the state keeps what the agent knows; the answer to its
 own sending counts), and only when they write. Of the works that are over in that chat, only the ones that are live are said.
+Two that take the person's commits are told apart by the names of the commits.
+
+The agent of the conversation where the person asked for the work hears the same, once for each change ("Publish my commits",
+"Fix #N", "Deploy the fix" and the works that it was told of there; `works` of `talks` in the state): it had only the
+beginning, and said "not live yet" long after it was. It hears also what the work's own agent knows by itself: that it waits
+for the person's answer, in its own chat, that it ended with nothing ready, that it could not begin, or that it is over. In
+iii cloud, only of what is shared with the conversation. That, and the commits that are not live, come as one text, and the
+commits that such a work takes are not said a second time.
 An agent in another program has no such step: `iii-cloud::status` has the deployments, and its brief does not say it.
 
 Whatever this worker tells an agent of the person's words says in which language to answer them: the one the harness
@@ -678,6 +710,13 @@ the worktree and with GitHub before the first commit, whether a person was asked
   already has does not. The answer says the file, the line and the kind of value, never the value.
 
 A secret can still pass in a form nobody recognizes: a short password only the code has, one split in two or encoded.
+
+**What its check would stop at is said before you are asked**, all at once, so that no OK goes on a sending that ends
+there: a missing or invalid healthcheck, and a worker with no file that its dependencies are installed from
+(`requirements.txt`, a lock). Which file that is depends on the worker's runtime. When its own files do not name one, it is
+the runtime that iii cloud said, in the newest plan of that environment that this machine kept, or in the one of its
+branch, read within the same two seconds. This worker guesses none: with no plan that has the worker, or one that comes
+late, the check says it after the sending. A branch that is sent alone, with no pull request, is not held for any of it.
 
 ### What the fix changed, and what was tested
 

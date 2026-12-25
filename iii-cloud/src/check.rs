@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
+use tokio::time::timeout_at;
 
 use crate::cloud::Req;
 use crate::ctx::{Ctx, new_id, now, short};
@@ -336,6 +337,16 @@ pub fn confirmations(plan: &Value) -> Confirmations {
         resources,
         overrides,
     }
+}
+
+/// The workers of a plan of iii cloud, each with the runtime it runs with there.
+pub(crate) fn plan_workers(plan: &Value) -> Option<Vec<(String, Option<String>)>> {
+    let workers = plan.get("workers")?.as_array()?.iter();
+    let each = workers.filter_map(|w| {
+        let runtime = w["runtime"].as_str().map(str::to_owned);
+        Some((w["name"].as_str()?.to_owned(), runtime))
+    });
+    Some(each.collect())
 }
 
 /// The plan part of a 200 answer.
@@ -1291,6 +1302,35 @@ pub(crate) async fn picked(copy: &Path, commit: &str) -> Vec<Picked> {
     all.await.unwrap_or_default()
 }
 
+/// The ones of `all`, commits of the person's folder, that `commit` of a copy of it does not have: neither the commit
+/// itself, nor one with its author, moment and name. Brought over a conflict it is another change, and still that one.
+pub(crate) async fn not_in_copy(
+    copy: &Path,
+    commit: &str,
+    mut all: Vec<CommitLine>,
+) -> Vec<CommitLine> {
+    if all.is_empty() {
+        return all;
+    }
+    let said = "--format=%H%x1f%an%x1f%ae%x1f%at%x1f%s";
+    let there = git(copy, &["log", "--no-merges", said, "-n", "500", commit]).await;
+    let there = there.unwrap_or_default();
+    let there: Vec<_> = there.lines().filter_map(|l| l.split_once('\x1f')).collect();
+    let mut args = vec!["show", "-s", said];
+    args.extend(all.iter().map(|c| c.sha.as_str()));
+    let made = git(copy, &args).await.unwrap_or_default();
+    let made: Vec<_> = made.lines().filter_map(|l| l.split_once('\x1f')).collect();
+    all.retain(|c| {
+        let who = made
+            .iter()
+            .find(|(sha, _)| *sha == c.sha)
+            .map(|(_, who)| who);
+        let is_it = |(sha, by): &(&str, &str)| *sha == c.sha || who == Some(by);
+        !there.iter().any(is_it)
+    });
+    all
+}
+
 /// The commits of `tip` that `not` does not have, one a line, for [`committed`].
 async fn committed_in(copy: &Path, tip: &str, not: &str) -> Option<String> {
     let not = format!("^{not}");
@@ -1819,19 +1859,7 @@ pub(crate) async fn check_and(
                 let codes = crate::values::skipped_problems_of(ctx, &sel.env.id);
                 mark_skipped(&body, &mut part, &mut problems, &skipped, &codes);
                 plan_value = body.get("plan").cloned();
-                let workers = body
-                    .pointer("/plan/workers")
-                    .and_then(Value::as_array)
-                    .map(|ws| {
-                        ws.iter()
-                            .filter_map(|w| {
-                                Some((
-                                    w.get("name")?.as_str()?.to_string(),
-                                    w.get("runtime").and_then(Value::as_str).map(str::to_owned),
-                                ))
-                            })
-                            .collect::<Vec<_>>()
-                    });
+                let workers = plan_value.as_ref().and_then(plan_workers);
                 (part, problems, workers)
             }
             // Only a 404 about the commit is "the cloud can't see it yet"; another
@@ -2552,17 +2580,42 @@ pub fn emit_check(ctx: &Ctx, check: &Check) {
 }
 
 /// What a check of the worktree, as its files are now, would stop at for its agent to settle in them: it takes no
-/// commit there, nor iii cloud's plan. Empty when iii cloud did not say how the environment is set.
-pub(crate) async fn stops_here(ctx: &Ctx, sel: &Selected) -> Vec<Problem> {
+/// commit there, nor a plan of what they are now. What iii cloud has not said by `until` is not waited for, and
+/// without how the environment is set there it is empty.
+pub(crate) async fn stops_here(
+    ctx: &Ctx,
+    sel: &Selected,
+    until: tokio::time::Instant,
+) -> Vec<Problem> {
     let route = format!("/teams/{}/environments/{}", sel.team_id, sel.env.id);
     let route = Req::get(route);
-    let (env, matrix) = tokio::join!(ctx.call(&route), support_matrix(ctx));
-    let Ok(env) = env else { return vec![] };
+    let (env, matrix, said) = tokio::join!(
+        timeout_at(until, ctx.call(&route)),
+        timeout_at(until, support_matrix(ctx)),
+        timeout_at(until, runtimes_said(ctx, sel)),
+    );
+    let Ok(Ok(env)) = env else { return vec![] };
+    let matrix = matrix.ok().flatten();
     let settings = &env["settings"];
     let own = env["manifest"].as_str();
     let work = ctx.store.read(|s| s.work_file(&sel.env.id, own));
     let file = work.as_deref().or(own);
     let manifest = Manifest::load(&sel.workspace, file);
+    // The folder of each worker, and the runtime iii cloud said of the ones whose files, as they are now, name none.
+    let containers = manifest.iter().flat_map(|m| {
+        let workers = m.containers().into_iter();
+        workers.filter_map(move |(name, c)| Some((m, name, m.path_worker_dir(c)?)))
+    });
+    let (mut folders, mut unnamed) = (vec![], vec![]);
+    let mut said = said.ok().flatten().unwrap_or_default();
+    for (m, name, dir) in containers {
+        if crate::local::names_its_runtime(m, &name, &dir) {
+            said.retain(|(worker, _)| *worker != name);
+        } else {
+            unnamed.push(dir.clone());
+        }
+        folders.push(dir);
+    }
     let mut stops = local_checks(&LocalInput {
         workspace: &sel.workspace,
         manifest: manifest.as_ref(),
@@ -2572,20 +2625,25 @@ pub(crate) async fn stops_here(ctx: &Ctx, sel: &Selected) -> Vec<Problem> {
         settings,
         matrix: matrix.as_ref(),
         local_iii: None,
-        plan_workers: None,
+        plan_workers: Some(&said),
     });
-    let unlocked = |dir: &String| {
-        let places = [&sel.workspace, &sel.workspace.join(dir)];
-        !places
-            .iter()
-            .any(|at| Lock::ALL.iter().any(|l| l.present(at)))
+    // A problem of one worker names its folder, and one of more of them none.
+    let unlocked = |of: &Option<String>| {
+        let one = of.as_ref().map(|dir| vec![sel.workspace.join(dir)]);
+        let places = one.as_ref().unwrap_or(&folders).iter();
+        let mut places = places.chain([&sel.workspace]);
+        !places.any(|at| Lock::ALL.iter().any(|l| l.present(at)))
     };
-    // Two of them are the plan's to say: the databases iii cloud has, and the runtime of a worker whose lock is for
-    // another one than its folder tells.
+    // Three of them are the plan of these files to say: the databases iii cloud has, and the runtime of a worker that
+    // now has the lock or the command of another one than was said.
     stops.retain(|p| {
         let known = match &*p.code {
             "DATABASE_NOT_MANAGED" => false,
-            "RUNTIME_LOCK_MISSING" => p.file.as_ref().is_some_and(unlocked),
+            "RUNTIME_LOCK_MISSING" => unlocked(&p.file),
+            "RUN_COMMAND_NOT_IN_IMAGE" => {
+                let of = p.file.as_ref().map(|dir| sel.workspace.join(dir));
+                !of.is_some_and(|dir| unnamed.contains(&dir))
+            }
             _ => true,
         };
         known && p.severity == Severity::Block && p.owner == Owner::Agent
@@ -2603,6 +2661,25 @@ pub(crate) async fn stops_here(ctx: &Ctx, sel: &Selected) -> Vec<Problem> {
         ));
     }
     stops
+}
+
+/// The runtime of each worker as iii cloud last said it: in the newest plan of the environment this machine kept, or
+/// else in the one of its branch as it is there now. This machine makes no guess of its own.
+async fn runtimes_said(ctx: &Ctx, sel: &Selected) -> Option<Vec<(String, Option<String>)>> {
+    let checks: Vec<String> = ctx.store.read(|s| {
+        let of_it = s.checks.iter().filter(|c| c.environment_id == sel.env.id);
+        of_it.map(|c| c.id.clone()).collect()
+    });
+    let kept = checks.iter().find_map(|id| {
+        let plan = std::fs::read(crate::deploy::plan_file(ctx, id)).ok()?;
+        plan_workers(&serde_json::from_slice(&plan).ok()?).filter(|all| !all.is_empty())
+    });
+    if kept.is_some() {
+        return kept;
+    }
+    let env = format!("/teams/{}/environments/{}", sel.team_id, sel.env.id);
+    let answer = ctx.call(&Req::get(format!("{env}/plan"))).await.ok()?;
+    plan_workers(&answer["plan"])
 }
 
 async fn support_matrix(ctx: &Ctx) -> Option<Value> {

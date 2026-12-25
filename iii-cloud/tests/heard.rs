@@ -113,8 +113,18 @@ impl Talk {
         self.h.fake.on("session::messages-tail", move |_| {
             Ok(json!({ "messages": [entry.clone()] }))
         });
-        let step = json!({ "session_id": "talk", "turn_id": "t1", "step": 0, "depth": 0 });
-        let answer = iii_cloud::heard::before_first_step(&self.h.ctx, &step).await;
+        self.step("t1", 0, 0).await
+    }
+
+    /// The harness asks of a step: both hooks, of which one alone answers for a conversation. What the agent is told.
+    async fn step(&self, turn: &str, step: u64, depth: u64) -> String {
+        let step = json!({ "session_id": "talk", "turn_id": turn, "step": step, "depth": depth });
+        let first = iii_cloud::heard::before_first_step(&self.h.ctx, &step).await;
+        let known = self.h.ctx.store.read(|s| s.talks.contains_key("talk"));
+        let answer = match first.get("mutations") {
+            None if known => iii_cloud::heard::before_step(&self.h.ctx, &step).await,
+            _ => first,
+        };
         assert_eq!(answer["decision"], "continue");
         let told = answer.pointer("/mutations/append_messages/0/content");
         let told = told.and_then(Value::as_array).into_iter().flatten();
@@ -497,12 +507,7 @@ impl Talk {
         self.h.fake.on("session::messages-tail", move |_| {
             Ok(json!({ "messages": entries }))
         });
-        let step = json!({ "session_id": "talk", "turn_id": "t1", "step": 0, "depth": 0 });
-        let answer = iii_cloud::heard::before_first_step(&self.h.ctx, &step).await;
-        let told = answer.pointer("/mutations/append_messages/0/content");
-        let told = told.and_then(Value::as_array).into_iter().flatten();
-        let told: Vec<&str> = told.filter_map(|part| part["text"].as_str()).collect();
-        told.join("\n")
+        self.step("t1", 0, 0).await
     }
 
     /// What was asked for in this test, each with its project and the words that go with it.
@@ -788,4 +793,258 @@ async fn publishing_and_putting_a_fix_live_are_two_orders() {
         !told.contains("control-plane::attention::respond"),
         "{told}"
     );
+}
+
+// --- what is not live, said without being asked (D-258) --------------------------------------------------------------
+
+const TELLS: &str = "says which commits of the person's own are not live now";
+
+impl Talk {
+    /// They write it in a later turn: the harness asks this worker at every step only of the conversations it hears,
+    /// and of any other when the words begin as an order does, which these do not.
+    async fn asks_later(&self, turn: &str, step: u64, text: &str) -> String {
+        self.asks_as(turn, step, json!({ "role": "user", "content": [{ "type": "text", "text": text }], "timestamp": 1 }))
+            .await
+    }
+
+    async fn asks_as(&self, turn: &str, step: u64, message: Value) -> String {
+        if !self.h.ctx.store.read(|s| s.talks.contains_key("talk")) {
+            return String::new();
+        }
+        let entry = json!({ "entry_id": "e_idem_u9", "message": message });
+        self.h.fake.on("session::messages-tail", move |_| {
+            Ok(json!({ "messages": [entry.clone()] }))
+        });
+        let asked = json!({ "session_id": "talk", "turn_id": turn, "step": step, "depth": 0 });
+        let first = iii_cloud::heard::before_first_step(&self.h.ctx, &asked).await;
+        assert!(first.get("mutations").is_none(), "said twice: {first}");
+        self.step(turn, step, 0).await
+    }
+}
+
+const ASKS: &str = "Tenho commits para publicar?";
+
+/// "Nothing is pending", from memory, with a commit not live on the screen.
+#[tokio::test]
+async fn the_agent_hears_once_of_each_change_of_the_commits_that_are_not_live() {
+    let t = talk("chat", vec![]).await;
+    let first = git(&t._repo.checkout, &["rev-parse", "HEAD"]);
+    t.shows(vec![live("site-loja", &first)]).await;
+    let told = t.hears("Publish my commits of site-loja").await;
+    has(&told, &["there is nothing to publish"]);
+    assert_eq!(t.asks_later("t2", 0, ASKS).await, "", "nothing changed");
+
+    t.commits("Explain the swaps");
+    let one =
+        "site-loja has 1 commit of theirs that is not live on production: “Explain the swaps”.";
+    let told = t.asks_later("t3", 0, ASKS).await;
+    let way = "“Publish my commits of site-loja”, written by them here in these very words";
+    has(
+        &told,
+        &[
+            TELLS,
+            one,
+            way,
+            "It asks for nothing",
+            "Never push, merge or deploy",
+        ],
+    );
+    // No folder, remote nor branch goes with it.
+    let folder = t._repo.checkout.to_string_lossy().into_owned();
+    for not in [&*folder, "origin", "main", "github.com"] {
+        assert!(!told.contains(not), "{not}: {told}");
+    }
+    assert!(t.asked_for().is_empty(), "a question begins nothing");
+    // The harness may ask twice of one step, and the next one knows.
+    assert_eq!(t.asks_later("t3", 0, ASKS).await, told);
+    assert_eq!(t.asks_later("t3", 1, ASKS).await, "");
+    assert_eq!(t.asks_later("t4", 0, ASKS).await, "");
+
+    let mut last = String::new();
+    for name in ["Round the total", "Name the fees", "Sort the list"] {
+        last = t.commits(name);
+    }
+    let told = t.asks_later("t5", 0, ASKS).await;
+    let four = "4 commits of theirs that are not live on production: “Sort the list”, “Name the fees”, “Round the total” and 1 more.";
+    has(&told, &[four]);
+    assert_eq!(t.asks_later("t6", 0, ASKS).await, "");
+
+    // They are live: that is a change too, once.
+    t.shows(vec![live("site-loja", &last)]).await;
+    let told = t.asks_later("t7", 0, ASKS).await;
+    has(
+        &told,
+        &[
+            "no commit of theirs left that is not live on production",
+            "nothing to publish",
+        ],
+    );
+    assert!(!told.contains("Publish my commits"), "{told}");
+    assert_eq!(t.asks_later("t8", 0, ASKS).await, "");
+}
+
+/// The words it gives are heard, in the very same conversation, and what is on GitHub has another way.
+#[tokio::test]
+async fn the_words_that_the_note_gives_publish_the_commits() {
+    let t = four("chat").await;
+    let told = t.hears("Publish my commits").await;
+    has(&told, &["they do not say of which project"]);
+    assert_eq!(t.asks_later("t2", 0, ASKS).await, "", "it has just said so");
+    t.commits("Round the total");
+    let told = t.asks_later("t3", 0, ASKS).await;
+    has(
+        &told,
+        &["site-loja has 2 commits", "loja-api has 2 commits"],
+    );
+    // What it can't compare is not said to be up, and the answer said nothing of the one that had them all.
+    assert!(
+        !told.contains("courier") && !told.contains("docs"),
+        "{told}"
+    );
+    let words = "Publish my commits of loja-api";
+    has(&told, &[&format!("“{words}”")]);
+    has(
+        &t.asks_later("t4", 0, words).await,
+        &["of loja-api begins now"],
+    );
+    assert_eq!(t.asked_for().len(), 1);
+
+    let t = talk("chat", vec![]).await;
+    let first = git(&t._repo.checkout, &["rev-parse", "HEAD"]);
+    t.shows(vec![live("site-loja", &first)]).await;
+    t.hears("Publish my commits").await;
+    t.commits("Explain the swaps");
+    git(&t._repo.checkout, &["push", "-q", "origin", "HEAD:main"]);
+    let told = t.asks_later("t2", 0, ASKS).await;
+    has(
+        &told,
+        &[
+            "1 commit of theirs that is on GitHub already and not live on production: “Explain the swaps”",
+            "page in iii cloud",
+        ],
+    );
+    assert!(!told.contains("Publish my commits"), "{told}");
+}
+
+/// It is only of what was spoken of there, and only for the person.
+#[tokio::test]
+async fn a_conversation_hears_of_no_commit_of_a_project_it_did_not_deal_with() {
+    // Nothing was said of any project: nothing is heard, nor kept.
+    let t = four("chat").await;
+    assert_eq!(t.asks_later("t1", 0, ASKS).await, "");
+    assert_eq!(t.hears("What is live now?").await, "");
+    assert!(t.h.ctx.store.read(|s| s.talks.is_empty()));
+    // One was: only that one.
+    t.hears("Publish my commits of docs").await;
+    t.commits("Round the total");
+    let told = t.asks_later("t2", 0, ASKS).await;
+    has(&told, &["docs has 1 commit"]);
+    assert!(
+        !told.contains("site-loja") && !told.contains("loja-api"),
+        "{told}"
+    );
+
+    // The words of a worker, of an agent or of a schedule in it are not theirs.
+    t.commits("Sort the list");
+    let said = |role: &str, more: Value| {
+        let mut said =
+            json!({ "role": role, "content": [{ "type": "text", "text": ASKS }], "timestamp": 1 });
+        said.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        said
+    };
+    let custom = json!({ "custom_type": "schedule", "display": true });
+    assert_eq!(t.asks_as("t3", 0, said("custom", custom)).await, "");
+    // Nor is a channel, a schedule, an agent's or a side chat a conversation of theirs.
+    let context = |from: &str, by: Value| json!({ "activity_context": { "started_from": from, "started_from_ref": by } });
+    let mut beside = context("chat", Value::Null);
+    beside["side_chat_of"] = json!("another");
+    let others = [
+        context("slack", json!("c1")),
+        context("cron", json!("job")),
+        context("chat", json!("a:agent")),
+        beside,
+    ];
+    for metadata in others {
+        let chat = json!({ "meta": { "metadata": metadata } });
+        t.h.fake.on("session::get", move |_| Ok(chat.clone()));
+        assert_eq!(t.asks_later("t4", 0, ASKS).await, "", "{metadata}");
+    }
+    let theirs = json!({ "meta": { "metadata": context("chat", Value::Null) } });
+    t.h.fake.on("session::get", move |_| Ok(theirs.clone()));
+    assert_eq!(t.step("t5", 0, 1).await, "", "a sub-agent's");
+    has(&t.asks_later("t5", 0, ASKS).await, &["docs has 2 commits"]);
+}
+
+/// In iii cloud, only what is shared with it.
+#[tokio::test]
+async fn a_conversation_of_iii_cloud_hears_of_no_commit_that_is_not_shared_with_it() {
+    let t = four("cloud").await;
+    t.shares(&["site-loja", "loja-api"]);
+    t.hears("Publish my commits").await;
+    t.commits("Round the total");
+    t.shares(&["loja-api"]);
+    let told = t.asks_later("t2", 0, ASKS).await;
+    has(&told, &["loja-api has 2 commits"]);
+    assert!(!told.contains("site-loja"), "{told}");
+    t.commits("Sort the list");
+    // It can't be told what is.
+    t.h.fake.on("control-plane::summary::get", |_| {
+        Err(iii_cloud::error::CloudError::invalid("not now"))
+    });
+    assert_eq!(t.asks_later("t3", 0, ASKS).await, "");
+    t.shares(&["loja-api"]);
+    has(
+        &t.asks_later("t4", 0, ASKS).await,
+        &["loja-api has 3 commits"],
+    );
+}
+
+/// Said late, it would be of before: nothing is said then, and the next turn says it.
+#[tokio::test]
+async fn commits_that_can_not_be_read_in_time_are_not_said_and_are_still_news() {
+    let t = four("chat").await;
+    t.hears("Publish my commits of site-loja").await;
+    t.commits("Round the total");
+    let kept = t.h.ctx.store.read(|s| s.talks.clone());
+    t.server.reset().await;
+    t.h.ctx.linked.forget();
+    let late = ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(4));
+    Mock::given(method("GET"))
+        .respond_with(late)
+        .mount(&t.server)
+        .await;
+    let began = std::time::Instant::now();
+    assert_eq!(t.asks_later("t2", 0, ASKS).await, "");
+    assert!(began.elapsed().as_millis() < 2_900, "{:?}", began.elapsed());
+    assert_eq!(t.h.ctx.store.read(|s| s.talks.clone()), kept);
+
+    let first = git(&t._repo.checkout, &["rev-parse", "HEAD~2"]);
+    t.shows(vec![live("site-loja", &first)]).await;
+    has(
+        &t.asks_later("t3", 0, ASKS).await,
+        &["site-loja has 2 commits"],
+    );
+}
+
+/// Of the conversations that are no fix's, the newest are remembered.
+#[tokio::test]
+async fn the_oldest_conversations_are_forgotten() {
+    let t = four("chat").await;
+    let old = |at: i64| iii_cloud::stand::Talk {
+        at,
+        ..Default::default()
+    };
+    t.h.ctx
+        .store
+        .update(|s| s.talks.extend((0..60).map(|n| (format!("s{n}"), old(n)))));
+    t.hears("Publish my commits of docs").await;
+    let kept =
+        t.h.ctx
+            .store
+            .read(|s| s.talks.keys().cloned().collect::<Vec<_>>());
+    assert_eq!(kept.len(), 50);
+    assert!(kept.contains(&"talk".into()) && kept.contains(&"s59".into()));
+    assert!(!kept.contains(&"s10".into()));
 }

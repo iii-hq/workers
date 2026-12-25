@@ -1,13 +1,15 @@
-//! "Publish my commits", written by the person in a conversation of theirs that is no fix's: the work that the button
-//! "Publish with your agent" begins, by the same request and in the same line (`heard::in_line`). The agent of that
-//! conversation looked for the code, asked for a folder, or pushed to `main` by itself, straight to production (D-243).
-//! Here is which words ask for it and of which project they are; what of it is not live is what the screens say
+//! "Publish my commits", written by the person in any conversation of theirs: the work that the button "Publish with
+//! your agent" begins, by the same request and in the same line (`heard::in_line`). The agent of that conversation
+//! looked for the code, asked for a folder, or pushed to `main` by itself, straight to production (D-243). In the chat
+//! of such a work that is not live yet, they ask it to take the commits that came after too, with the same pull request
+//! (D-259). Here is which words ask for it and of which project they are; what of it is not live is what the screens say
 //! (`linked::of_folders`). Nothing goes live by it: the work ends in "Ready to deploy". In doubt nothing begins, and the
 //! person is asked which project.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use iii_activity::{ExecutionContext, with_context};
 use serde_json::json;
@@ -21,6 +23,7 @@ use crate::heard::{
     says, without,
 };
 use crate::minichat::{LIVE, begins_with, numbers};
+use crate::stand::{At, Commits};
 use crate::types::*;
 
 /// What a conversation may read of this machine's projects, with what each is in iii cloud.
@@ -162,6 +165,29 @@ enum Which {
     Unread,
 }
 
+/// The ones that a text, in lowercase, names. "On iii cloud" names no project of this machine that is called "iii" or
+/// "cloud".
+fn named_in<'a>(all: &'a [LinkedHere], text: &str) -> Vec<&'a LinkedHere> {
+    let text = without(text, "iii cloud");
+    all.iter().filter(|link| is_named(&text, link)).collect()
+}
+
+/// What the person writes to publish the commits of this project: the first words that are read here as of it, and of
+/// no other. `None`: the button is the only way.
+fn words_for(ctx: &Ctx, cloud_project_id: &str) -> Option<String> {
+    let all = begins_in(ctx);
+    let its = |link: &&LinkedHere| link.cloud_project_id == cloud_project_id;
+    let link = all.iter().find(its)?;
+    let names = [&link.cloud_project_name, &link.cloud_project_slug];
+    let mut each = names
+        .map(|name| format!("Publish my commits of {name}"))
+        .into_iter();
+    each.find(|words| {
+        let named = named_in(&all, &words.to_lowercase());
+        named.len() == 1 && its(&named[0]) && asked(ctx, words, None).is_some()
+    })
+}
+
 /// The project that the words are of: the one they name, else the one on the card of the message, else the one of the
 /// conversation, else the only one there is.
 async fn which(ctx: &Ctx, message: &str, asked: &Asked, chat: &Chat) -> Which {
@@ -191,14 +217,11 @@ async fn which(ctx: &Ctx, message: &str, asked: &Asked, chat: &Chat) -> Which {
             links,
         ),
     };
-    // "On iii cloud" names no project of this machine that is called "iii" or "cloud".
-    let texts =
-        [&asked.sentence, &asked.text].map(|text| without(&text.to_lowercase(), "iii cloud"));
+    let texts = [&asked.sentence, &asked.text].map(|text| text.to_lowercase());
     for text in &texts {
-        let named = all.iter().filter(|link| is_named(text, link));
-        let named: Vec<LinkedHere> = named.cloned().collect();
+        let named = named_in(&all, text);
         if !named.is_empty() {
-            return one(named);
+            return one(named.into_iter().cloned().collect());
         }
     }
     // By the name that this machine gives it.
@@ -213,6 +236,10 @@ async fn which(ctx: &Ctx, message: &str, asked: &Asked, chat: &Chat) -> Which {
             return one(filed_under(ctx, &all, &named).await);
         }
     }
+    if let Some(its) = &chat.works_on {
+        let is_its = |link: &&LinkedHere| link.cloud_project_id == *its;
+        return one(all.iter().filter(is_its).cloned().collect());
+    }
     match card_of(message).or(chat.project.as_deref()) {
         Some(_) if projects.is_none() => Which::Unread,
         Some(id) => one(filed_under(ctx, &all, &[id]).await),
@@ -223,7 +250,7 @@ async fn which(ctx: &Ctx, message: &str, asked: &Asked, chat: &Chat) -> Which {
 
 /// The iii cloud projects that a conversation of iii cloud may hear of: the control plane answers as to that
 /// conversation. `None`: it does not say.
-async fn shared_with(ctx: &Ctx, session: &str) -> Option<BTreeSet<String>> {
+pub(crate) async fn shared_with(ctx: &Ctx, session: &str) -> Option<BTreeSet<String>> {
     let reader = ExecutionContext {
         session_id: Some(session.to_owned()),
         ..ExecutionContext::default()
@@ -275,7 +302,7 @@ fn production(environments: &[LinkedEnvironment]) -> Option<&LinkedEnvironment> 
     environments.iter().find(|env| env.production)
 }
 
-/// `None`: it can't be told.
+/// By names that can be shown. `None`: it can't be told.
 async fn news(ctx: &Ctx, folder: &str, env: &LinkedEnvironment) -> Option<News> {
     let branch = format!("origin/{}", env.branch.as_deref()?);
     let sent = ctx
@@ -289,6 +316,7 @@ async fn news(ctx: &Ctx, folder: &str, env: &LinkedEnvironment) -> Option<News> 
         (None, None) => away.clone()?,
         (None, Some(_)) => return None,
     };
+    let all = shown(ctx, folder, all);
     let is_away = |c: &CommitLine| match &away {
         Some(away) => away.iter().any(|x| x.sha == c.sha),
         // Its branch was never sent there.
@@ -298,14 +326,29 @@ async fn news(ctx: &Ctx, folder: &str, env: &LinkedEnvironment) -> Option<News> 
     Some(News { to_go, on_github })
 }
 
+/// The names of commits of a folder, without what is known for a secret, in it or anywhere on this machine.
+fn shown(ctx: &Ctx, folder: &str, mut all: Vec<CommitLine>) -> Vec<CommitLine> {
+    if !all.is_empty() {
+        let secrets = crate::handoff::values_in(ctx, &[folder.into()]);
+        for commit in &mut all {
+            commit.message = crate::changes::clean(&commit.message, &secrets, 200);
+        }
+    }
+    all
+}
+
 /// The commits by what they say.
 fn named(ctx: &Ctx, commits: &[CommitLine]) -> String {
+    first_of(ctx, commits, SHOWN)
+}
+
+fn first_of(ctx: &Ctx, commits: &[CommitLine], shown: usize) -> String {
     let secrets = env_values(ctx);
     let name = |c: &CommitLine| format!("“{}”", crate::changes::clean(&c.message, &secrets, 100));
-    let shown: Vec<String> = commits.iter().take(SHOWN).map(name).collect();
-    match commits.len().saturating_sub(SHOWN) {
-        0 => shown.join(", "),
-        more => format!("{} and {more} more", shown.join(", ")),
+    let names: Vec<String> = commits.iter().take(shown).map(name).collect();
+    match commits.len().saturating_sub(shown) {
+        0 => names.join(", "),
+        more => format!("{} and {more} more", names.join(", ")),
     }
 }
 
@@ -313,26 +356,172 @@ fn named(ctx: &Ctx, commits: &[CommitLine]) -> String {
 
 const TOOK: &str = "The worker iii-cloud read the person's message above: it asks to publish commits of theirs in iii cloud.";
 /// Its agent pushed them to the branch production deploys from, and they went live with no check.
-const NOT_YOU: &str = "Never push, merge or deploy their commits yourself, whatever you have for it: only a work of this worker takes them to GitHub.";
+pub(crate) const NOT_YOU: &str = "Never push, merge or deploy their commits yourself, whatever you have for it: only a work of this worker takes them to GitHub.";
 const ENDS: &str = "It checks them, opens the pull request and ends in “Ready to deploy”: nothing goes live before they press “Deploy”, which merges the pull request too.";
 const LATER: &str = "What is live and what their folder has can't be compared now, so nothing began. They can ask again in a moment, or press “Publish with your agent” in the Console of this machine.";
 
-/// Begins it, or says why nothing began. What to tell the agent; `None` when the words are for it.
+/// What the agent of the conversation is told of these words.
+pub(crate) enum Told {
+    /// What came of them, which is all there is to do about it: it says so.
+    Says(String),
+    /// They are for its own work, which takes the commits: it does so now.
+    Takes(String),
+}
+
+impl Told {
+    pub(crate) fn text(self) -> String {
+        match self {
+            Self::Says(text) | Self::Takes(text) => text,
+        }
+    }
+}
+
+/// Begins it, or says why nothing began. `None` when the words are for its agent, or ask to put its own work live.
 pub(crate) async fn begin(
     ctx: &Arc<Ctx>,
     message: &str,
     asked: &Asked,
     chat: &Chat,
     until: Instant,
-) -> Option<String> {
+) -> Option<Told> {
     let told = match timeout_at(until, which(ctx, message, asked, chat)).await {
         Err(_) | Ok(Which::Unread) => LATER.to_owned(),
         Ok(Which::NotHere) => return None,
-        Ok(Which::Doubt(why, links)) => of_which(ctx, why, &links, until).await,
-        Ok(Which::One(link)) => of_one(ctx, &link, &asked.text, chat, until).await?,
+        Ok(Which::Doubt(why, links)) => of_which(ctx, why, &links, chat, until).await,
+        Ok(Which::One(link)) => match its_own(ctx, chat.session(), &link.cloud_project_id) {
+            Some(h) if !names_another_place(&h, &asked.text) => {
+                match timeout_at(until, left_out(ctx, &h)).await {
+                    Err(_) | Ok(None) => LATER.to_owned(),
+                    Ok(Some(left)) if left.is_empty() => return None,
+                    Ok(Some(left)) => {
+                        let work = crate::heard::full_name(ctx, &h);
+                        return Some(Told::Takes(format!(
+                            "{TOOK} {work}, the work of this conversation, is not live yet and leaves out {}. Take {} along now. {HOW_TO_TAKE} Nothing goes live by it: it ends in “Ready to deploy”.",
+                            by_sha(ctx, &left),
+                            them(&left)
+                        )));
+                    }
+                }
+            }
+            _ => of_one(ctx, &link, &asked.text, chat, until).await?,
+        },
     };
-    Some(format!("{TOOK} {told} {NOT_YOU}"))
+    Some(Told::Says(format!("{TOOK} {told} {NOT_YOU}")))
 }
+
+// --- in the chat of a work that takes them (D-259) ------------------------------------------------------------------
+
+/// How many commits a work is told of one by one.
+const BY_SHA: usize = 10;
+/// How its agent takes the commits that came after it began. It read the person's folder for them, one OK more, and said
+/// that a work takes only what comes with its beginning.
+const HOW_TO_TAKE: &str = "`git cherry-pick` in your worktree, the oldest first, and then the sending of your brief, as always: same branch, same pull request, one OK. Look for nothing in the person's folder. One that conflicts, settle, and go on with `git cherry-pick --continue`; when you can't, `git cherry-pick --skip` leaves out only that one and keeps all that was ready: tell them which.";
+
+/// Whether the person's commits that came after this work began can still go with it.
+pub(crate) fn takes_more(h: &Handoff) -> bool {
+    h.kind == HandoffKind::Ready
+        && h.went_up.is_none()
+        && h.agent.state != AgentPhase::Stopped
+        && h.fix.as_ref().is_some_and(|fix| fix.up.is_none())
+}
+
+/// The work of this conversation that takes the commits of this project, while it is not live.
+fn its_own(ctx: &Ctx, session: &str, cloud_project_id: &str) -> Option<Handoff> {
+    ctx.store.read(|s| {
+        let is_it = |h: &&Handoff| {
+            let project = h
+                .fix
+                .as_ref()
+                .and_then(|f| f.project.cloud_project.as_ref());
+            takes_more(h)
+                && h.agent.session_id.as_deref() == Some(session)
+                && project.is_some_and(|p| p.id == cloud_project_id)
+        };
+        s.handoffs.iter().find(is_it).cloned()
+    })
+}
+
+/// The words name an environment of the project, and not the one of this work.
+fn names_another_place(h: &Handoff, text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let is_said = |name: &str| says(&lower, &name.to_lowercase());
+    let all = h.fix.iter().flat_map(|fix| &fix.project.environments);
+    let mut others = all.filter(|env| env.id != h.environment_id);
+    !h.env.as_ref().is_some_and(|env| is_said(&env.name)) && others.any(|env| is_said(&env.name))
+}
+
+/// The person's commits that a work leaves out: neither its copy nor the branch of its environment has them. Newest
+/// first, by names that can be shown. `None`: git does not say.
+pub(crate) async fn left_out(ctx: &Ctx, h: &Handoff) -> Option<Vec<CommitLine>> {
+    let (project, env) = (&h.fix.as_ref()?.project, h.env.as_ref()?);
+    let folder = Path::new(&project.path);
+    let (sent, base) = ctx.store.read(|s| {
+        let base = s.worktree_base.get(&h.workspace_path);
+        let base = base.map(|(_, sha)| sha.clone());
+        (crate::status::sent_as_another(s, &env.id), base)
+    });
+    let branch = format!("origin/{}", env.branch);
+    // Nothing was sent there yet: what the copy began from.
+    let from = match crate::check::has_commit(folder, &branch).await {
+        true => branch,
+        false => base?,
+    };
+    let (left, _) = crate::status::not_served(folder, &from, "HEAD", &sent, false).await?;
+    let left = crate::check::not_in_copy(Path::new(&h.workspace_path), "HEAD", left).await;
+    Some(shown(ctx, &project.path, left))
+}
+
+/// The commits by what they say and by what git calls them.
+fn by_sha(ctx: &Ctx, commits: &[CommitLine]) -> String {
+    let secrets = env_values(ctx);
+    let one = |c: &CommitLine| {
+        let name = crate::changes::clean(&c.message, &secrets, 100);
+        format!("“{name}” ({})", crate::ctx::short(&c.sha))
+    };
+    let all: Vec<String> = commits.iter().take(BY_SHA).map(one).collect();
+    match commits.len().saturating_sub(BY_SHA) {
+        0 => all.join(", "),
+        more => format!(
+            "{} and {more} more, all in `leaves_out` of your brief",
+            all.join(", ")
+        ),
+    }
+}
+
+/// What the agent of a work does with the commits that it leaves out. Only the person says that they go.
+fn once_they_ask(left: &[CommitLine]) -> String {
+    let them = them(left);
+    format!(
+        "Your work leaves {them} out. Only when they ask for {them} too, in whatever words, take {them} along. {HOW_TO_TAKE}"
+    )
+}
+
+/// The brief of a work that the person's commits can still go with says which it leaves out.
+pub(crate) async fn says_what_stays(ctx: &Ctx, h: &Handoff, brief: &mut HandoffBrief) {
+    if !takes_more(h) || h.agent.intent != Intent::Fix {
+        return;
+    }
+    let left = left_out(ctx, h).await.unwrap_or_default();
+    if left.is_empty() {
+        return;
+    }
+    let count = match left.len() {
+        1 => "1 commit of the person's that came".to_owned(),
+        n => format!("{n} commits of the person's that came"),
+    };
+    brief.next_step = format!(
+        "{} `leaves_out` has {count} after this work began. {}",
+        brief.next_step,
+        once_they_ask(&left)
+    );
+    brief.leaves_out = left;
+}
+
+fn them(all: &[CommitLine]) -> &'static str {
+    if all.len() == 1 { "it" } else { "them" }
+}
+
+// --- the work that begins -------------------------------------------------------------------------------------------
 
 async fn of_one(
     ctx: &Arc<Ctx>,
@@ -343,8 +532,10 @@ async fn of_one(
 ) -> Option<String> {
     let (project, folder) = (&link.cloud_project_name, link.path.as_deref()?);
     let seen = seen(ctx, std::slice::from_ref(link), until).await;
+    let spoke = |news: Option<&News>| spoke_of(ctx, chat.session(), &link.cloud_project_id, news);
     let Some((seen, environments)) = seen.as_ref().and_then(|s| Some((s, s.environments(link)?)))
     else {
+        spoke(None);
         return Some(LATER.to_owned());
     };
     let Some(env) = production(environments) else {
@@ -362,6 +553,7 @@ async fn of_one(
         ));
     }
     let news = news(ctx, folder, env).await;
+    spoke(news.as_ref());
     let to_go = news.as_ref().map(|news| news.to_go.as_slice());
     if let Some(fix) = takes_them(env, &seen.fixes) {
         let words = match fix.state {
@@ -371,8 +563,15 @@ async fn of_one(
             }
             _ => None,
         };
-        if let Some(told) = is_there(ctx, project, fix, to_go, words) {
-            return Some(told);
+        let work = in_hand(ctx, folder, fix, to_go.unwrap_or_default()).await;
+        if let Some(work) = work {
+            let at = match fix.state {
+                FixState::Ready => At::Ready,
+                FixState::Asking => At::Question,
+                _ => At::AtWork,
+            };
+            crate::stand::asked(ctx, chat.session(), &fix.handoff_id, &work.name, at);
+            return Some(is_there(ctx, project, fix, work, words));
         }
     }
     let to_go = match &news {
@@ -396,7 +595,14 @@ async fn of_one(
         ..Default::default()
     };
     let what = format!("“Publish commits · {}” of {project}", env.name);
-    let place = in_line(ctx, &request, None, &what, false);
+    // Its turn is over before the next work of the same environment begins.
+    let here = ctx.store.read(|s| {
+        let its = s
+            .in_line(&env.id)
+            .and_then(|h| h.agent.session_id.as_deref());
+        its == Some(chat.session())
+    });
+    let place = in_line(ctx, (chat.session(), here), &request, None, &what);
     let together = if to_go.len() > 1 {
         ", all together"
     } else {
@@ -418,27 +624,67 @@ fn takes_them<'a>(env: &LinkedEnvironment, fixes: &'a [FixStatus]) -> Option<&'a
     })
 }
 
-/// What it has, what of `to_go` it does not, and what is left to do. `words`: the ones that put it live, once it is ready.
-fn is_there(
-    ctx: &Ctx,
-    project: &str,
-    fix: &FixStatus,
-    to_go: Option<&[CommitLine]>,
-    words: Option<String>,
-) -> Option<String> {
-    // One that waits in line has none yet, and the line says so.
-    let (name, takes) = ctx.store.read(|s| {
+/// A work that takes the person's commits.
+struct InHand {
+    name: String,
+    has: Vec<CommitLine>,
+    /// What it does not take of the ones to go.
+    left: Vec<CommitLine>,
+}
+
+/// `None`: it waits in line and has none yet, and the line says so.
+async fn in_hand(ctx: &Ctx, folder: &str, fix: &FixStatus, to_go: &[CommitLine]) -> Option<InHand> {
+    let (name, has) = ctx.store.read(|s| {
         let mut all = s.handoffs.iter().chain(&s.ready_fixes);
         let h = all.find(|h| h.id == fix.handoff_id)?;
         let name = crate::fix::name(s, h, h.env.as_ref()?);
         Some((name, h.fix.as_ref()?.takes.clone()))
     })?;
-    let mut left = to_go.unwrap_or_default().to_vec();
-    left.retain(|c| takes.iter().all(|x| x.sha != c.sha));
-    let (has, left) = match fix.state {
-        FixState::Ready => (fix.commits.clone(), fix.leaves_out.clone()),
-        _ => (takes, left),
+    if fix.state == FixState::Ready {
+        return Some(InHand {
+            name,
+            has: fix.commits.clone(),
+            left: fix.leaves_out.clone(),
+        });
+    }
+    let mut left = to_go.to_vec();
+    leave_out(folder, &mut left, &has).await;
+    Some(InHand { name, has, left })
+}
+
+/// Takes out of `all` what a work has. One that its agent brought is another commit in its copy (D-244), with the
+/// author, the moment and the name of the person's: a name alone is no proof, for they write the same one twice.
+async fn leave_out(folder: &str, all: &mut Vec<CommitLine>, has: &[CommitLine]) {
+    all.retain(|c| has.iter().all(|x| x.sha != c.sha));
+    if all.is_empty() || has.is_empty() {
+        return;
+    }
+    let mut args = vec!["show", "-s", "--format=%H%x1f%an%x1f%ae%x1f%at%x1f%s"];
+    args.extend(all.iter().chain(has).map(|c| c.sha.as_str()));
+    let made = crate::tool::git(Path::new(folder), &args).await;
+    let made = made.unwrap_or_default();
+    let made: Vec<_> = made
+        .lines()
+        .filter_map(|line| line.split_once('\x1f'))
+        .collect();
+    let who = |c: &CommitLine| {
+        made.iter()
+            .find(|(sha, _)| *sha == c.sha)
+            .map(|(_, who)| who)
     };
+    let theirs: Vec<_> = has.iter().filter_map(who).collect();
+    all.retain(|c| who(c).is_none_or(|who| !theirs.contains(&who)));
+}
+
+/// What it has, what of `to_go` it does not, and what is left to do. `words`: the ones that put it live, once it is ready.
+fn is_there(
+    ctx: &Ctx,
+    project: &str,
+    fix: &FixStatus,
+    work: InHand,
+    words: Option<String>,
+) -> String {
+    let InHand { name, has, left } = work;
     let with = match has.is_empty() {
         true => "none of these commits".to_owned(),
         false => named(ctx, &has),
@@ -467,9 +713,7 @@ fn is_there(
             named(ctx, &left)
         ),
     };
-    Some(format!(
-        "Nothing new began: “{name}” of {project} {is}{left}"
-    ))
+    format!("Nothing new began: “{name}” of {project} {is}{left}")
 }
 
 /// Why there is nothing to take there, with what is live.
@@ -499,7 +743,16 @@ fn nothing_to_go(
         true => "all that their folder has".to_owned(),
         false => named(ctx, on_github),
     };
-    let then = match env.latest.as_ref().map(|d| (d.status.as_str(), d.number)) {
+    format!(
+        "Nothing began, for there is nothing to take to GitHub: {serves}, and {} has {has} on GitHub, not live yet. {}",
+        env.branch.as_deref().unwrap_or("its branch"),
+        from_github(project, env)
+    )
+}
+
+/// How what its branch has on GitHub goes live.
+fn from_github(project: &str, env: &LinkedEnvironment) -> String {
+    match env.latest.as_ref().map(|d| (d.status.as_str(), d.number)) {
         Some(("queued" | "in_progress", number)) => {
             format!("Deployment #{number} is on its way there.")
         }
@@ -507,17 +760,20 @@ fn nothing_to_go(
             "Deployment #{number} failed: “fix #{number} of {project}”, written here, begins its fix."
         ),
         _ => "The way to put them live is on that environment's page in iii cloud.".to_owned(),
-    };
-    format!(
-        "Nothing began, for there is nothing to take to GitHub: {serves}, and {} has {has} on GitHub, not live yet. {then}",
-        env.branch.as_deref().unwrap_or("its branch")
-    )
+    }
 }
 
 /// It is in doubt of which project they are: the ones that have commits to go, for the person to say.
-async fn of_which(ctx: &Arc<Ctx>, why: &str, links: &[LinkedHere], until: Instant) -> String {
+async fn of_which(
+    ctx: &Arc<Ctx>,
+    why: &str,
+    links: &[LinkedHere],
+    chat: &Chat,
+    until: Instant,
+) -> String {
     let seen = seen(ctx, links, until).await;
     let (mut to_go, mut unread, mut up) = (vec![], vec![], vec![]);
+    let mut all = vec![];
     for link in links {
         let name = link.cloud_project_name.as_str();
         let environments = seen.as_ref().and_then(|seen| seen.environments(link));
@@ -527,13 +783,21 @@ async fn of_which(ctx: &Arc<Ctx>, why: &str, links: &[LinkedHere], until: Instan
             (Some(Some(env)), Some(folder)) => news(ctx, folder, env).await,
             _ => None,
         };
-        match news {
+        match &news {
             None => unread.push(name),
             Some(news) if news.to_go.is_empty() => up.push(name),
             Some(news) => to_go.push((name, format!("{name} ({})", named(ctx, &news.to_go)))),
         }
+        all.push((link, news));
     }
-    if to_go.is_empty() && unread.is_empty() && !up.is_empty() {
+    let nothing = to_go.is_empty() && unread.is_empty() && !up.is_empty();
+    for (link, news) in &all {
+        // Of the ones that have it all up, only an answer that names them speaks.
+        if nothing || news.as_ref().is_none_or(|news| !news.to_go.is_empty()) {
+            spoke_of(ctx, chat.session(), &link.cloud_project_id, news.as_ref());
+        }
+    }
+    if nothing {
         return format!(
             "Nothing began: there is nothing to publish. None of the projects of this machine has a commit that is neither live nor on its production's branch on GitHub: {}.",
             up.join(", ")
@@ -552,6 +816,224 @@ async fn of_which(ctx: &Arc<Ctx>, why: &str, links: &[LinkedHere], until: Instan
     format!(
         "Nothing began: {why}{there} Ask them to write which project it is, by its name, as in “Publish my commits of {first}”. The name is all that is missing: ask for no folder, path, remote or branch, and look for them nowhere."
     )
+}
+
+// --- said without being asked ---------------------------------------------------------------------------------------
+
+/// How many commits a note names.
+const NOTED: usize = 3;
+
+/// These commits by what they say, as a note names them.
+pub(crate) fn noted(ctx: &Ctx, commits: &[CommitLine]) -> String {
+    first_of(ctx, commits, NOTED)
+}
+
+impl News {
+    fn commits(&self) -> Commits {
+        let shas = |all: &[CommitLine]| all.iter().map(|c| c.sha.clone()).collect();
+        Commits {
+            to_go: shas(&self.to_go),
+            on_github: shas(&self.on_github),
+        }
+    }
+}
+
+/// The agent of this conversation hears of the project, and of these commits when they could be told.
+fn spoke_of(ctx: &Ctx, session: &str, cloud_project_id: &str, news: Option<&News>) {
+    crate::stand::spoke_of(ctx, session, cloud_project_id, news.map(News::commits));
+}
+
+/// What of the person's is not live in one project.
+pub(crate) struct Away {
+    pub cloud_project_id: String,
+    pub commits: Commits,
+    /// Empty when all there is to know is what the agent of this conversation did.
+    pub says: String,
+    /// What its agent does when they ask for the ones that its own work leaves out.
+    pub once_they_ask: Option<String>,
+}
+
+/// What of the person's is not live in these iii cloud projects, for the agent of one conversation of theirs: what its
+/// own works take is not said here, as where they stand says it. The ones that can't be told now are not there.
+pub(crate) async fn away(
+    ctx: &Arc<Ctx>,
+    projects: &BTreeSet<String>,
+    session: &str,
+    until: Instant,
+) -> Vec<Away> {
+    let mut links = begins_in(ctx);
+    links.retain(|link| projects.contains(&link.cloud_project_id));
+    let Some(seen) = seen(ctx, &links, until).await else {
+        return vec![];
+    };
+    let mut all = vec![];
+    for link in &links {
+        let one = away_of(ctx, &seen, link, session);
+        all.extend(timeout_at(until, one).await.ok().flatten());
+    }
+    all
+}
+
+async fn away_of(ctx: &Ctx, seen: &Seen, link: &LinkedHere, session: &str) -> Option<Away> {
+    let env = production(seen.environments(link)?)?;
+    let folder = link.path.as_deref()?;
+    let mut news = news(ctx, folder, env).await?;
+    let own = its_own(ctx, session, &link.cloud_project_id);
+    let own = own.filter(|h| h.environment_id == env.id);
+    let nothing = news.to_go.is_empty();
+    let work = takes_them(env, &seen.fixes).filter(|fix| fix.session_id != session);
+    let work = match work {
+        Some(fix) => in_hand(ctx, folder, fix, &news.to_go).await,
+        None => None,
+    };
+    let of_this = taken_in(ctx, session, &seen.fixes);
+    for all in [&mut news.to_go, &mut news.on_github] {
+        leave_out(folder, all, &of_this).await;
+    }
+    if let Some(h) = &own {
+        let left = std::mem::take(&mut news.to_go);
+        news.to_go = crate::check::not_in_copy(Path::new(&h.workspace_path), "HEAD", left).await;
+    }
+    let mut away = Away {
+        cloud_project_id: link.cloud_project_id.clone(),
+        commits: news.commits(),
+        says: String::new(),
+        once_they_ask: None,
+    };
+    let (is_own, left) = (own.is_some(), !news.to_go.is_empty());
+    away.once_they_ask = (is_own && left).then(|| once_they_ask(&news.to_go));
+    // That its own work takes them all is no news to who took them.
+    if nothing || left || !news.on_github.is_empty() {
+        away.says = says_away(ctx, link, env, &news, work, is_own);
+    }
+    Some(away)
+}
+
+/// The person's commits that the works of a conversation take, or took, and the ones they asked for in it: it hears
+/// where those stand ([`crate::stand`]).
+fn taken_in(ctx: &Ctx, session: &str, fixes: &[FixStatus]) -> Vec<CommitLine> {
+    let asked = ctx.store.read(|s| {
+        let talk = s.talks.get(session).into_iter();
+        talk.flat_map(|t| t.works.keys().cloned())
+            .collect::<BTreeSet<_>>()
+    });
+    let over = |f: &&FixStatus| matches!(f.state, FixState::Failed | FixState::Stopped);
+    let its = fixes
+        .iter()
+        .filter(|f| f.session_id == session || asked.contains(&f.handoff_id))
+        .filter(|f| !over(f));
+    let its: Vec<&FixStatus> = its.collect();
+    let mut all: Vec<CommitLine> = its.iter().flat_map(|f| f.commits.clone()).collect();
+    ctx.store.read(|s| {
+        let works = s.handoffs.iter().chain(&s.ready_fixes);
+        let works = works.filter(|h| its.iter().any(|f| f.handoff_id == h.id));
+        all.extend(works.flat_map(|h| h.fix.iter().flat_map(|fix| fix.takes.clone())));
+    });
+    all
+}
+
+fn says_away(
+    ctx: &Ctx,
+    link: &LinkedHere,
+    env: &LinkedEnvironment,
+    news: &News,
+    work: Option<InHand>,
+    is_own: bool,
+) -> String {
+    let (project, to_go, up) = (&link.cloud_project_name, &news.to_go, &news.on_github);
+    let count = |all: &[CommitLine]| match all.len() {
+        1 => "1 commit of theirs that is".to_owned(),
+        n => format!("{n} commits of theirs that are"),
+    };
+    let mut says = vec![];
+    if !to_go.is_empty() {
+        let names = match is_own {
+            true => by_sha(ctx, to_go),
+            false => noted(ctx, to_go),
+        };
+        says.push(format!(
+            "{project} has {} not live on {}: {names}.",
+            count(to_go),
+            env.name
+        ));
+    }
+    // What its own work leaves out goes with it.
+    if !to_go.is_empty() && !is_own {
+        let left = work.as_ref().map_or(to_go, |work| &work.left);
+        if let Some(work) = &work {
+            let takes = match left.len() {
+                0 => format!("takes {} there already", them(to_go)),
+                n if n == to_go.len() => {
+                    format!("is there already, and does not take {}", them(to_go))
+                }
+                _ => format!(
+                    "takes the others there already, and leaves out {}",
+                    noted(ctx, left)
+                ),
+            };
+            says.push(format!("A work of this machine, “{}”, {takes}.", work.name));
+        }
+        if !left.is_empty() {
+            let after = if work.is_some() {
+                "Once it is live, w"
+            } else {
+                "W"
+            };
+            let (button, them) = (
+                "“Publish with your agent” in the Console of this machine",
+                them(left),
+            );
+            says.push(match words_for(ctx, &link.cloud_project_id) {
+                Some(words) => format!(
+                    "{after}hat takes {them} there is “{words}”, written by them here in these very words."
+                ),
+                None => format!("{after}hat takes {them} there is {button}."),
+            });
+        }
+    }
+    if !up.is_empty() {
+        says.push(format!(
+            "{project} has {} on GitHub already and not live on {}: {}. {}",
+            count(up),
+            env.name,
+            noted(ctx, up),
+            from_github(project, env)
+        ));
+    }
+    if says.is_empty() {
+        says.push(format!(
+            "{project} has no commit of theirs left that is not live on {}: there is nothing to publish.",
+            env.name
+        ));
+    }
+    says.join(" ")
+}
+
+/// Puts with the commits that production does not have the words that take them there, as long as GitHub does not have
+/// them all, and takes out of every name what this machine knows for a secret: agents read them too.
+pub(crate) async fn say_how(ctx: &Ctx, folders: &mut [FolderStatus], wait: Duration) {
+    let until = Instant::now() + wait;
+    for folder in folders {
+        for project in &mut folder.projects {
+            for env in &mut project.environments {
+                let Some(away) = env.not_live.as_mut().filter(|away| away.count > 0) else {
+                    continue;
+                };
+                away.commits = shown(ctx, &folder.folder, std::mem::take(&mut away.commits));
+                if !env.production || away.count == away.on_github {
+                    continue;
+                }
+                let Some(words) = words_for(ctx, &project.id) else {
+                    continue;
+                };
+                let news = timeout_at(until, news(ctx, &folder.folder, env)).await;
+                let goes = matches!(news, Ok(Some(news)) if !news.to_go.is_empty());
+                if let Some(away) = env.not_live.as_mut().filter(|_| goes) {
+                    away.to_publish_they_write = Some(words);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

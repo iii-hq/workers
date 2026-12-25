@@ -158,14 +158,18 @@ pub fn env_values(ctx: &Ctx) -> Vec<String> {
 
 /// `env_values`, with the ones of the folder `sel` works in, whatever the page shows.
 pub(crate) fn values_at(ctx: &Ctx, sel: &crate::check::Selected) -> Vec<String> {
+    values_in(ctx, &env_dirs(sel))
+}
+
+/// `env_values`, with the ones of these folders.
+pub(crate) fn values_in(ctx: &Ctx, dirs: &[PathBuf]) -> Vec<String> {
     let mut out = env_values(ctx);
-    let dirs = env_dirs(sel);
-    for dir in &dirs {
+    for dir in dirs {
         if let Ok(text) = std::fs::read_to_string(dir.join(".env")) {
             out.extend(crate::local::parse_env(&text).into_iter().map(|(_, v)| v));
         }
     }
-    out.extend(crate::place::secrets_beside(&dirs));
+    out.extend(crate::place::secrets_beside(dirs));
     out
 }
 
@@ -4999,6 +5003,10 @@ pub(crate) fn check_baseline(
 /// The person's word on the pull request comes before every text of this worker that asks for one.
 pub(crate) const THEIR_WORD: &str = "But if the person asked for no pull request, in their message or in this chat, open none, whatever `push` says: send `pull_request: false`, and end your turn by telling them what you did, the branch it is on, and that its pull request waits for them.";
 
+/// What an agent does with a failure that no change to the code settles. One that needed the closing time of a shop
+/// changed nothing and said so, and the person who had it read "The cause isn't in the code" (D-265).
+pub(crate) const NOT_IN_CODE: &str = "If the cause is outside the code, change nothing, and tell the person in one line what it is. If what is missing is a value or a decision that only they have, ask them for it with `harness::ask`, which shows on their screens with a place to answer, and go on with the answer. Never ask for a password, a key or the value of a variable there: only the person sets variables, so say which one.";
+
 /// How the agent talks to the person. Without it they read `RUNTIME_LOCK_MISSING`, "tested: no" and "the
 /// hand-off" (D-220).
 pub(crate) const IN_WORDS: &str = "The person reads what you write to them, and knows their app and not this worker: say what a problem is and not its code, what you did and not the field you filled or the function you called, and call this the work, or the fix when something failed, never a hand-off.";
@@ -5157,8 +5165,8 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
     let env_name = env.map_or("the environment", |e| e.name.as_str());
     let next_step = match h.kind {
         HandoffKind::Ready => format!("{} {way_out}", to_get_ready(h, env_name)),
-        HandoffKind::DeployFix => format!("Read the failure, and fix it in the worktree. A variable that is not set is never yours: only the person sets variables, so say which one. {way_out}"),
-        HandoffKind::LiveFix if h.fix.is_some() => format!("What is live is not well: read `environment_said` (the health, then the error lines), find the cause in the code, and fix it in the worktree. {way_out}"),
+        HandoffKind::DeployFix => format!("Read the failure, and fix it in the worktree. {NOT_IN_CODE} {way_out}"),
+        HandoffKind::LiveFix if h.fix.is_some() => format!("What is live is not well: read `environment_said` (the health, then the error lines), find the cause in the code, and fix it in the worktree. {NOT_IN_CODE} {way_out}"),
         HandoffKind::Import => "You cannot import the project: the person adds it on the page (Add a project, then Create; the GitHub install is their one click). Wait for that: observe `iii-cloud::on-change` with kind `project`, and call `iii-cloud::project::resolve` until it shows the project. Then call `iii-cloud::project::use`. If the person's message asks you for a compose file instead, write it as step 2 of iii://iii-cloud/onboarding says: on a new branch from the default branch, in a worktree of the folder at `checkout_path`, never in that folder itself; push and open a pull request to the default branch.".to_string(),
         HandoffKind::PullRequest => way_out.clone(),
         // The whole way, from an imported environment: Ready's work, and on a non-production
@@ -5172,7 +5180,7 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
     };
     let next_step = if diagnosed && h.kind == HandoffKind::DeployFix {
         format!(
-            "{next_step} iii cloud's diagnosis (deploy.diagnosis) is a read-only lead, not proof: confirm it against the log before you change anything. A missing variable is never yours: only the person sets variables."
+            "{next_step} iii cloud's diagnosis (deploy.diagnosis) is a read-only lead, not proof: confirm it against the log before you change anything."
         )
     } else {
         next_step
@@ -5379,6 +5387,8 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         deploy,
         environment_said: crate::fix::brief_evidence(h),
         takes: h.fix.as_ref().map_or(vec![], |fix| fix.takes.clone()),
+        // `publish::says_what_stays` has them.
+        leaves_out: vec![],
         intent: h.agent.intent,
         context: h
             .agent
@@ -5461,6 +5471,11 @@ pub async fn brief_for(ctx: &Arc<Ctx>, request: HandoffBriefRequest) -> Res<Hand
             ..told
         });
     let mut told = told.ok_or_else(|| CloudError::invalid("no such hand-off"))?;
+    let its = |h: &&Handoff| h.id == told.brief.handoff_id;
+    let h = ctx.store.read(|s| s.handoffs.iter().find(its).cloned());
+    if let Some(h) = h {
+        crate::publish::says_what_stays(ctx, &h, &mut told.brief).await;
+    }
     crate::agent_log::brief(ctx, &mut told.brief, Look::to_hide());
     Ok(told)
 }

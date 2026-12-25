@@ -83,7 +83,19 @@ pub struct NotLive {
     pub count: u32,
     /// How many of them are on GitHub already.
     pub on_github: u32,
+    /// What the newest of them are called, at most 5. Only for the agent of a conversation the person opened, in a
+    /// turn that goes by their words.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commits: Option<Vec<String>>,
+    /// The person publishes the ones that are not on GitHub by writing these very words in a conversation of theirs.
+    /// Tell them so: the words begin it, and no agent pushes, merges or deploys these commits by itself. It goes with
+    /// `commits`, and is absent when they all are on GitHub.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to_publish_they_write: Option<String>,
 }
+
+/// Names of commits in one answer.
+const NAMES_MAX: usize = 5;
 
 /// The iii cloud projects of a project of the machine, each once. Two folders may say the same
 /// one: what git could not tell in the first comes from the next.
@@ -122,8 +134,9 @@ pub(crate) fn projects(status: &Status) -> Vec<Project> {
 }
 
 /// The line of a project, or why there is none: the code of the first folder that says one, else
-/// the state of the account (`signed_out`, `api_key`, `unreachable`), else nothing is known.
-pub fn line(status: &Status) -> Result<Linked, Option<String>> {
+/// the state of the account (`signed_out`, `api_key`, `unreachable`), else nothing is known. `named`: with what the
+/// commits that are not live are called, which is only for the person ([`has_names`]).
+pub fn line(status: &Status, named: bool) -> Result<Linked, Option<String>> {
     let projects = projects(status);
     if projects.is_empty() {
         let folder = status.folders.iter().find_map(|f| f.why.clone());
@@ -145,8 +158,8 @@ pub fn line(status: &Status) -> Result<Linked, Option<String>> {
                     .filter(|e| deployed(e) && !environment.as_ref().is_some_and(deployed))
                     .max_by_key(|e| e.current.as_ref().map(|d| d.finished_at.clone()));
                 LinkedProject {
-                    environment: environment.map(said),
-                    elsewhere: elsewhere.map(said),
+                    environment: environment.map(|e| said(e, named)),
+                    elsewhere: elsewhere.map(|e| said(e, named)),
                     id: p.id,
                     name: p.name,
                     team_slug: p.team_slug,
@@ -156,6 +169,13 @@ pub fn line(status: &Status) -> Result<Linked, Option<String>> {
             })
             .collect(),
     })
+}
+
+/// Whether [`line`] has a name to say.
+pub fn has_names(status: &Status) -> bool {
+    let projects = projects(status);
+    let mut all = projects.iter().flat_map(|p| &p.environments);
+    all.any(|e| e.not_live.as_ref().is_some_and(|n| !n.commits.is_empty()))
 }
 
 /// The folder [`line`] says is not in iii cloud yet, for putting it there without asking which one it is.
@@ -169,7 +189,7 @@ fn deployed(environment: &Environment) -> bool {
     environment.current.is_some() || environment.latest.is_some()
 }
 
-fn said(environment: Environment) -> Production {
+fn said(environment: Environment, named: bool) -> Production {
     Production {
         id: environment.id,
         name: environment.name,
@@ -194,9 +214,15 @@ fn said(environment: Environment) -> Production {
             status: d.status,
             stage: d.stage,
         }),
-        not_live: environment.not_live.map(|n| NotLive {
-            count: n.count,
-            on_github: n.on_github,
+        not_live: environment.not_live.map(|n| {
+            let mut commits = subjects(&n.commits);
+            commits.truncate(NAMES_MAX);
+            NotLive {
+                count: n.count,
+                on_github: n.on_github,
+                commits: Some(commits).filter(|all| named && !all.is_empty()),
+                to_publish_they_write: n.to_publish_they_write.filter(|_| named),
+            }
         }),
     }
 }
@@ -556,20 +582,22 @@ mod tests {
                       "not_live": not_live },
                 ] })
         };
-        let said = line(&status(json!({
+        let all = status(json!({
             "account": "connected", "read_at": "2026-12-22T10:00:00Z",
             "folders": [
                 { "folder": "/a", "projects": [shop(Value::Null)] },
                 { "folder": "/b", "why": null, "projects": [
-                    shop(json!({ "served": "abc", "count": 3, "on_github": 1, "commits": [] })),
+                    shop(json!({ "served": "abc", "count": 7, "on_github": 1,
+                        "commits": (1..=7).map(|n| json!({ "sha": n.to_string(), "message": format!("Commit {n}\nwhy") })).collect::<Vec<_>>(),
+                        "to_publish_they_write": "Publish my commits of Shop" })),
                     { "id": "docs", "name": "Docs", "how": "repository", "environments": [] },
                 ] },
                 { "folder": "/c", "why": "no_git" },
             ],
-        })))
-        .unwrap();
+        }));
+        let said = |named: bool| serde_json::to_value(line(&all, named).unwrap()).unwrap();
         assert_eq!(
-            serde_json::to_value(said).unwrap(),
+            said(false),
             json!({ "account": "connected", "read_at": "2026-12-22T10:00:00Z", "projects": [
                 { "id": "shop", "name": "Shop", "team_slug": "acme", "slug": "shop", "how": "chosen",
                   "environment": {
@@ -578,11 +606,19 @@ mod tests {
                     "needs": [{ "kind": "deployment_failed", "count": 1 }],
                     "live": { "number": 41, "at": "2026-12-22T09:00:00Z" },
                     "latest": { "number": 42, "status": "failed", "stage": "build" },
-                    "not_live": { "count": 3, "on_github": 1 },
+                    "not_live": { "count": 7, "on_github": 1 },
                   }, "elsewhere": null },
                 { "id": "docs", "name": "Docs", "team_slug": "", "slug": "", "how": "repository",
                   "environment": null, "elsewhere": null },
             ] })
+        );
+        // To the person, what they are called and the words that publish them, and nothing of where they are.
+        assert!(has_names(&all));
+        assert_eq!(
+            said(true)["projects"][0]["environment"]["not_live"],
+            json!({ "count": 7, "on_github": 1,
+                "commits": ["Commit 1", "Commit 2", "Commit 3", "Commit 4", "Commit 5"],
+                "to_publish_they_write": "Publish my commits of Shop" })
         );
     }
 
@@ -632,9 +668,12 @@ mod tests {
     fn while_production_has_no_deployment_the_environment_that_has_one_is_said() {
         let said = |environments: Value| {
             let project = json!({ "id": "docs", "name": "Docs", "how": "chosen", "environments": environments });
-            let said = line(&status(json!({
-                "account": "connected", "folders": [{ "folder": "/a", "projects": [project] }],
-            })));
+            let said = line(
+                &status(json!({
+                    "account": "connected", "folders": [{ "folder": "/a", "projects": [project] }],
+                })),
+                false,
+            );
             let project = said.unwrap().projects.remove(0);
             let name = |e: Option<Production>| e.map(|e| e.name);
             (name(project.environment), name(project.elsewhere))
@@ -674,7 +713,11 @@ mod tests {
     #[test]
     fn without_a_link_it_says_why_and_never_makes_one_up() {
         let why = |account: &str, folders: Value| {
-            line(&status(json!({ "account": account, "folders": folders }))).unwrap_err()
+            line(
+                &status(json!({ "account": account, "folders": folders })),
+                false,
+            )
+            .unwrap_err()
         };
         let silent = json!({ "folder": "/a" });
         assert_eq!(

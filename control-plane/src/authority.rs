@@ -220,6 +220,19 @@ pub async fn reads_conversations(ctx: &Ctx) -> Result<(), Error> {
     }
 }
 
+/// Whether what this call reads goes to the person alone: the harness makes it for the agent of a conversation they
+/// opened, in a turn that goes by their words. `false` when it can't be told now.
+pub async fn answers_the_person(ctx: &Ctx) -> bool {
+    let Some(session) = current().actor.session_id else {
+        return false;
+    };
+    if !asked_in_a_turn_of(&session) {
+        return false;
+    }
+    let opened = tokio::time::timeout(OPENED_MS, is_the_persons(ctx, &session)).await;
+    matches!(opened, Ok(Ok(true)))
+}
+
 const HARNESS: &str = "harness";
 const TURN_STAMP: &str = "__harness_turn";
 /// What it says when the person typed the last words that turn heard: the
