@@ -32,6 +32,8 @@ uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 iii-function-titles = { path = "../crates/function-titles" }
+# Only for the engine fixture that tests/e2e shares with llm-router.
+uuid = { version = "1", features = ["v4"] }
 
 [profile.release]
 opt-level = "z"

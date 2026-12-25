@@ -136,6 +136,18 @@ scopes:
 
 The text goes to the provider of each model that is asked, through `llm-router`, and to no provider outside `model` and `fallback_models`. This worker keeps it out of its own logs, errors and traces. It can't do that for the others: the worker that calls it, `llm-router` and the provider's worker record their calls in traces with the text, unless they run with `III_DISABLE_TRACE_PAYLOADS=1`.
 
+## Tests
+
+`tests/e2e/run-tests.sh` runs this worker on a real iii engine with the real `state`, `llm-router` and `provider-openai` workers, built from this repository. Only the model's HTTP server is made up, to answer with a used-up limit, a refusal or a cut-off answer on demand. It needs no key, and CI runs it when one of these workers changes.
+
+`tests/prompts` has fixed cases for the prompts, to be written by a real model: four languages, code identifiers, a planted instruction, your own rules, a template and more. Run them before and after a change to a prompt, on an engine with `llm-router` and a provider:
+
+```bash
+III_URL=ws://127.0.0.1:<port> III_NAMESPACE=<ns> WRITING_MODEL=<provider::model> cargo test --test prompts -- --ignored --nocapture
+```
+
+Each case is written three times, and the run fails when fewer than 90 % of the texts pass the checks of their case. The checks are plain code, such as the length or a word that must or must not be there, so they don't say whether a title is a good one. With `WRITING_WITHOUT_RULES=1` the editorial rules are left out of the prompts, and the run should fail: if it passes, the cases don't notice the rules. CI doesn't run these cases, because this repository has no model key for this worker.
+
 ## License
 
 Apache-2.0. The rules for titles and drafts and the fallback order are adapted from T3 Code (MIT); see [NOTICE](https://github.com/iii-hq/workers/blob/main/writing/NOTICE).
