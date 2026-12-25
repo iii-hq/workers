@@ -2590,6 +2590,77 @@ async fn the_names_go_sealed_for_each_browser_when_they_change_and_never_in_the_
     }
 }
 
+/// The sealed names go by project, and an agent of the machine itself is of none: the chat has its line.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_in_the_chat_of_the_whole_machine_says_what_it_does() {
+    let Some(w) = rig().await else { return };
+    w.share(json!({ "chat": true })).await;
+    let a = w.a.clone();
+    w.keys(&[&a]).await;
+    let machine = w
+        .open_conversation(json!({ "type": "machine" }), "Tidy the tests")
+        .await;
+    let external = w.external_of(&machine);
+    let words = format!(
+        "Delete loja-api/testes/{}, with everything in it",
+        sentinel("line")
+    );
+    let ask = |call: &str, subject: Option<(Option<&str>, bool)>| {
+        let id = format!(
+            "default:{PROVIDER}:attention:needs-you:ny_a_{}_{external}.{call}@1700",
+            external.len()
+        );
+        let mut record = attention(&id, &external, "approval", &["approve", "deny"]);
+        record.activity_id = Some(machine.clone());
+        record.title = "Stop “Dev server”".into();
+        record.description = "It would stop 2 more.".into();
+        record.subject = subject.map(|(words, words_cut)| AttentionSubject {
+            kind: "function_id".into(),
+            value: "shell::fs::rm".into(),
+            words: words.map(str::to_owned),
+            words_cut,
+        });
+        (id, record)
+    };
+    *w.pending.lock().unwrap() = json!({ "pending": { "function_id": "shell::fs::rm",
+        "pending_at": 1700, "arguments_excerpt": { "path": "testes" } } });
+    let whole = json!(words);
+    for (call, subject, said, cut) in [
+        (
+            "c1",
+            Some((Some(words.as_str()), false)),
+            &whole,
+            &Value::Null,
+        ),
+        (
+            "c2",
+            Some((Some(words.as_str()), true)),
+            &whole,
+            &json!(true),
+        ),
+        // A gate of before says nothing of the call, and its title is no ground to decide on.
+        ("c3", Some((None, false)), &Value::Null, &Value::Null),
+        // An approval of no call: its title is the question, and its description the rest.
+        ("c4", None, &json!("Stop “Dev server”"), &json!(true)),
+    ] {
+        let (id, record) = ask(call, subject);
+        w.raise(record).await;
+        let (msg, answer) = until(10, || async {
+            let (msg, answer) = w.chat("item", json!({ "item_id": id })).await;
+            (answer["status"] == "completed").then_some((msg, answer))
+        })
+        .await
+        .expect("the item is there");
+        let item = w.reply(&a, &msg).await[0]["item"].clone();
+        assert_eq!((&item["words"], &item["cut"]), (said, cut), "{call} {item}");
+        assert_eq!(item["function_id"], "shell::fs::rm");
+        assert!(
+            !answer.to_string().contains(&words),
+            "only sealed: {answer}"
+        );
+    }
+}
+
 /// D-73: whoever answers an approval sees what it does, and to what, on every screen; iii cloud
 /// carries the line and cannot read it.
 #[tokio::test(flavor = "multi_thread")]

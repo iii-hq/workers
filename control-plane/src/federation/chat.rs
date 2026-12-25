@@ -2196,6 +2196,13 @@ async fn item_body(
                 item["function_id"] = json!(function_id);
             }
         }
+        // As the sealed names say it. They go by project, and an agent of the machine itself is of none.
+        if let Some((words, cut)) = approval_words(ctx, id) {
+            item["words"] = json!(words);
+            if cut {
+                item["cut"] = json!(true);
+            }
+        }
         return Some(item);
     }
     // A question that has no `answer` action is answered on the machine.
@@ -2220,6 +2227,25 @@ async fn item_body(
             "multiple": question["multi_select"].as_bool().unwrap_or(false),
         }
     }))
+}
+
+/// What an open approval does, in one line, and whether what runs has more to it.
+fn approval_words(ctx: &Ctx, id: &str) -> Option<(String, bool)> {
+    let (subject, title, description): (String, String, String) = ctx
+        .store
+        .with_conn(|c| {
+            c.query_row(
+                "SELECT COALESCE(subject, 'null'), COALESCE(title, ''), COALESCE(description, '')
+                 FROM attention WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()?;
+    let subject = serde_json::from_str(&subject).unwrap_or_default();
+    crate::attention::words_of(&subject, &title, &description)
 }
 
 /// What the observer of `session::on-message-added` hands over: only that it fired matters.
