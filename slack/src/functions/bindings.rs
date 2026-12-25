@@ -1,6 +1,6 @@
 //! Bridge observers: drive Slack streaming and approvals from the events of
 //! session-manager (`session::on-message-*`), the harness
-//! (`harness::on-turn-completed`) and approval-gate (`approval::on-pending-*`).
+//! (`harness::on-turn-started`, `harness::on-turn-completed`) and approval-gate (`approval::on-pending-*`).
 //! Each observer captures `[output]`: its target receives the Observed
 //! envelope and reads the event from its `output`. The observers
 //! are created at boot and stay `pending` while their worker is absent; an
@@ -16,16 +16,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::clients::slack;
-use crate::deps::Deps;
+use crate::deps::{Deps, RunningTurn};
 use crate::kv;
 use crate::types::{
     MessageAddedEvent, MessageUpdatedEvent, PendingApprovalRecord, PendingResolvedEvent,
-    TurnCompletedEvent,
+    TurnCompletedEvent, TurnStartedEvent,
 };
 use crate::{stream, types::ApprovalCallback};
 
 pub const ON_MESSAGE_ADDED_ID: &str = "slack::on-message-added";
 pub const ON_MESSAGE_UPDATED_ID: &str = "slack::on-message-updated";
+pub const ON_TURN_STARTED_ID: &str = "slack::on-turn-started";
 pub const ON_TURN_COMPLETED_ID: &str = "slack::on-turn-completed";
 pub const ON_PENDING_CREATED_ID: &str = "slack::on-pending-created";
 pub const ON_PENDING_RESOLVED_ID: &str = "slack::on-pending-resolved";
@@ -33,6 +34,7 @@ pub const ON_PENDING_RESOLVED_ID: &str = "slack::on-pending-resolved";
 /// The observed functions of session-manager, the harness and approval-gate.
 pub const SESSION_MESSAGE_ADDED_FN: &str = "session::on-message-added";
 pub const SESSION_MESSAGE_UPDATED_FN: &str = "session::on-message-updated";
+pub const HARNESS_TURN_STARTED_FN: &str = "harness::on-turn-started";
 pub const HARNESS_TURN_COMPLETED_FN: &str = "harness::on-turn-completed";
 pub const APPROVAL_PENDING_CREATED_FN: &str = "approval::on-pending-created";
 pub const APPROVAL_PENDING_RESOLVED_FN: &str = "approval::on-pending-resolved";
@@ -54,11 +56,10 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
             }
             if let Some(msg) = &evt.message
                 && msg.role == "assistant"
+                && let Err(e) =
+                    stream::on_assistant_message(&d, &evt.session_id, &evt.entry_id, msg, 0).await
             {
-                let text = msg.text();
-                if let Err(e) = stream::on_assistant_text(&d, &evt.session_id, &text, 0).await {
-                    tracing::warn!(error = %e, "on-message-added stream failed");
-                }
+                tracing::warn!(error = %e, "on-message-added stream failed");
             }
             Ok::<_, Error>(BindingAck { ok: true })
         },
@@ -73,12 +74,36 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
             if bridge_off(&d, ON_MESSAGE_UPDATED_ID, &evt.session_id).await {
                 return Ok(BindingAck { ok: true });
             }
-            if evt.message.role == "assistant" {
-                let text = evt.message.text();
-                if let Err(e) =
-                    stream::on_assistant_text(&d, &evt.session_id, &text, evt.revision).await
-                {
-                    tracing::warn!(error = %e, "on-message-updated stream failed");
+            if evt.message.role == "assistant"
+                && let Err(e) = stream::on_assistant_message(
+                    &d,
+                    &evt.session_id,
+                    &evt.entry_id,
+                    &evt.message,
+                    evt.revision,
+                )
+                .await
+            {
+                tracing::warn!(error = %e, "on-message-updated stream failed");
+            }
+            Ok::<_, Error>(BindingAck { ok: true })
+        },
+    );
+
+    super::register_observed(
+        iii,
+        deps,
+        ON_TURN_STARTED_ID,
+        "Note when a session's turn began.",
+        |d, evt: TurnStartedEvent| async move {
+            if !bridge_off(&d, ON_TURN_STARTED_ID, &evt.session_id).await {
+                // A turn's first step can run twice: the first start counts.
+                let mut turn = d.runtime.turns.entry(evt.session_id).or_default();
+                if turn.turn_id != evt.turn_id {
+                    *turn = RunningTurn {
+                        turn_id: evt.turn_id,
+                        started_at: evt.timestamp,
+                    };
                 }
             }
             Ok::<_, Error>(BindingAck { ok: true })
@@ -91,6 +116,10 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         ON_TURN_COMPLETED_ID,
         "Finalize the Slack stream and report turn errors.",
         |d, evt: TurnCompletedEvent| async move {
+            // Not one that started meanwhile: the two events can swap.
+            d.runtime
+                .turns
+                .remove_if(&evt.session_id, |_, turn| turn.turn_id == evt.turn_id);
             if bridge_off(&d, ON_TURN_COMPLETED_ID, &evt.session_id).await {
                 return Ok(BindingAck { ok: true });
             }
@@ -224,7 +253,7 @@ fn assistant_messages() -> Value {
 }
 
 /// `(source, target, filters)` of the session and harness observers.
-pub fn session_observers() -> [(&'static str, &'static str, Option<Value>); 3] {
+pub fn session_observers() -> [(&'static str, &'static str, Option<Value>); 4] {
     [
         (
             SESSION_MESSAGE_ADDED_FN,
@@ -236,6 +265,7 @@ pub fn session_observers() -> [(&'static str, &'static str, Option<Value>); 3] {
             ON_MESSAGE_UPDATED_ID,
             Some(assistant_messages()),
         ),
+        (HARNESS_TURN_STARTED_FN, ON_TURN_STARTED_ID, None),
         (HARNESS_TURN_COMPLETED_FN, ON_TURN_COMPLETED_ID, None),
     ]
 }
@@ -328,7 +358,7 @@ mod tests {
         let added: MessageAddedEvent = decode(envelope(
             SESSION_MESSAGE_ADDED_FN,
             json!({ "session_id": "s1", "entry_id": "e1",
-                    "message": { "role": "assistant", "content": [] } }),
+                    "message": { "role": "assistant", "content": [], "timestamp": 7 } }),
         ))
         .unwrap();
         assert_eq!(added.session_id, "s1");
@@ -337,7 +367,7 @@ mod tests {
         let updated: MessageUpdatedEvent = decode(envelope(
             SESSION_MESSAGE_UPDATED_FN,
             json!({ "session_id": "s1", "entry_id": "e1", "revision": 4,
-                    "message": { "role": "assistant", "content": [] } }),
+                    "message": { "role": "assistant", "content": [], "timestamp": 7 } }),
         ))
         .unwrap();
         assert_eq!(updated.revision, 4);
@@ -373,6 +403,20 @@ mod tests {
         assert!(err.to_string().contains(HARNESS_TURN_COMPLETED_FN), "{err}");
     }
 
+    /// Without its time nobody can tell a new reply from a replayed one, so it is
+    /// an error and not an old message that goes missing.
+    #[test]
+    fn a_message_without_a_time_is_refused() {
+        let message = json!({ "role": "assistant", "content": [] });
+        let event = json!({ "session_id": "s1", "entry_id": "e1", "revision": 4,
+            "message": message });
+        let added = serde_json::from_value::<MessageAddedEvent>(event.clone()).unwrap_err();
+        let updated = serde_json::from_value::<MessageUpdatedEvent>(event).unwrap_err();
+        for err in [added, updated] {
+            assert!(err.to_string().contains("timestamp"), "{err}");
+        }
+    }
+
     #[test]
     fn message_observers_select_assistant_messages() {
         for (source, _, filters) in session_observers() {
@@ -398,6 +442,7 @@ mod tests {
             vec![
                 ("session::on-message-added", "slack::on-message-added"),
                 ("session::on-message-updated", "slack::on-message-updated"),
+                ("harness::on-turn-started", "slack::on-turn-started"),
                 ("harness::on-turn-completed", "slack::on-turn-completed"),
                 ("approval::on-pending-created", "slack::on-pending-created"),
                 (
