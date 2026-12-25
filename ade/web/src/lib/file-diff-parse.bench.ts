@@ -7,7 +7,8 @@ import { FILE_DIFF_THEME } from './file-diff-theme'
  * The files that stood still before the limits in `file-diff-parse.ts`. A case
  * over its budget fails. By hand, with `pnpm bench` in `ade/web`: budgets are
  * in processor time, so that a busy machine doesn't count, and leave a slow
- * one room. Without the limits these take many times as long, or minutes.
+ * one room. Without the limits these take many times as long, or minutes. No
+ * warmup: what it throws is lost.
  */
 const lines = (count: number, line: (index: number) => string) =>
   Array.from({ length: count }, (_, index) => line(index)).join('')
@@ -47,7 +48,7 @@ const within = (budgetMs: number, name: string, run: () => unknown) =>
       if (process.env.BENCH_SAY) console.log(name, took)
       if (took > budgetMs) throw new Error(`${name} took ${took} ms`)
     },
-    { iterations: 3, time: 0, warmupIterations: 1, warmupTime: 0 },
+    { iterations: 3, time: 0, warmupIterations: 0, warmupTime: 0 },
   )
 
 describe('comparing 20,000 lines', () => {
