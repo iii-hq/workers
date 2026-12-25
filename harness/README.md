@@ -1148,7 +1148,9 @@ its turn recorded in the conversation, and the entry it writes for the answer
 makes a second one lose like any other. One answered before that is refused
 where the harness can tell: by its settlement, or by a later message that is
 what the card sent (`Header: option` or `(skipped)` lines, or a dismissal), not
-by an answer in the person's own words. Answer text is one line per question:
+by an answer in the person's own words. Such a message is then recorded as the
+question's settlement, so that every client closes the card. Answer text is one
+line per question:
 
 - a single choice sends `Approach: End the turn`;
 - a multi-select sends `Channels: Console, Slack`;

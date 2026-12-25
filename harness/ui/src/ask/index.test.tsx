@@ -45,15 +45,20 @@ const LATE = 'Your last choice was not sent.'
 function harness() {
   const entries: Record<string, unknown>[] = []
   const answers: unknown[] = []
-  const state = { loseReply: false, failReads: false }
+  const state = { loseReply: false, failReads: false, inChat: false, settlements: [] as unknown[] }
   const call = vi.fn(async (id: string, input: Record<string, unknown>) => {
     if (id === 'harness::ask::list') {
       if (state.failReads) throw new Error('offline')
       return { entries: [...entries] }
     }
-    if (id === 'harness::ask::settlements') return { settlements: [] }
+    if (id === 'harness::ask::settlements') return { settlements: state.settlements }
     if (id !== 'harness::ask::answer') throw new Error(`unexpected ${id}`)
     answers.push(input)
+    if (state.inChat) {
+      // Found in the conversation only: the harness keeps that and refuses.
+      state.settlements = [{ question_id: input.question_id, outcome: 'answered', settled_at: 1 }]
+      throw new Error('already answered')
+    }
     if (entries.length > 0) throw new Error('already answered by chat')
     const picked = input.answers as { header: string; choice: string }[] | undefined
     entries.push({
@@ -141,6 +146,17 @@ it('shows the answer that counted, and that this one did not, when another view 
   await second.answer('Plum')
   expect(second.chosen()).toBe('Chosen: Pear')
   expect(second.box.textContent).toContain(LATE)
+})
+
+it('closes when the harness finds the answer in the conversation only', async () => {
+  const { host, state, answers } = harness()
+  state.inChat = true
+  const card = await open(host)
+  await card.answer('Pear')
+  expect(card.box.querySelector('[data-badge]')?.textContent).toBe('Answered')
+  expect(card.box.textContent).toContain(LATE)
+  expect(card.box.querySelector('button[type=submit]')).toBeNull()
+  expect(answers).toHaveLength(1)
 })
 
 it('says so when the agent already has an answer and the person dismisses', async () => {
