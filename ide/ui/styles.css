@@ -3369,6 +3369,16 @@
   }
   .shui-markdown-preview :first-child { margin-top: 0; }
   .shui-markdown-preview :last-child { margin-bottom: 0; }
+  .shui-media-preview { display: flex; align-items: center; justify-content: center; height: 100%; padding: 16px; box-sizing: border-box; }
+  .shui-media-preview audio { width: 100%; max-width: 560px; }
+  .shui-media-preview video { max-width: 100%; max-height: 100%; }
+  /* A font may draw far outside its line; it stays on its own sheet. */
+  .shui-font-preview { min-height: 100%; background: var(--color-panel); }
+  .shui-font-sheet { padding: 24px; overflow: hidden; color: var(--color-ink); }
+  .shui-font-sheet p { margin: 0; line-height: 1.4; overflow-wrap: anywhere; }
+  .shui-font-characters { padding-bottom: 20px; font-size: 24px; }
+  .shui-font-line { padding: 14px 0; border-top: 1px solid var(--color-edge); }
+  .shui-font-size { font: 400 12px / 16px var(--font-sans); color: var(--color-ink-faint); }
   /* Image preview — centered, contained, own scroll for oversized zooms. */
   .shui-image-wrap {
     flex: 1;

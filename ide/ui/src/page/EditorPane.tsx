@@ -11,7 +11,7 @@
    Sizes: text reads carry an editor-sized budget (8 MiB) and the editor
    owns its viewport (`fill`), so a file of tens of thousands of lines
    renders only what is on screen; a file over the budget opens as a
-   read-only window of its first lines. Raster images stream in bounded
+   read-only window of its first lines. Pictures, sound, video and fonts stream in bounded
    chunks into a Blob and never cross the socket as one frame.
 
    `RevisionPane` shows a file as a commit left it, read-only: nothing in
@@ -41,20 +41,20 @@ import {
   joinPath,
 } from './coder'
 import { loadRevisionFile } from './diff-load'
-import { rememberedViewState, rememberViewState } from './editor-cache'
+import { readOnlyReason, rememberedViewState, rememberViewState } from './editor-cache'
 import { useEditorPrefs } from './editor-prefs'
-import { readFileBytes } from './file-bytes'
 import { referenceWarning } from './reference-warning'
-import { ImagePreview } from './image-preview'
+import { readBinaryFile } from './binary-load'
+import { type BinaryFile, BinaryPreview } from './BinaryPreview'
 import {
   EDITOR_FULL_READ_BUDGET,
-  IMAGE_PREVIEW_MAX_BYTES,
   isTooLargeError,
   LARGE_FILE_PREVIEW_LINES,
 } from './large-file'
 import { isMissingFileError, loadErrorMessage } from './load-error'
-import { imageMimeFromPath, monacoLangFromPath } from './file-kinds'
+import { binaryFileOf, monacoLangFromPath } from './file-kinds'
 import { PaneNotice } from './PaneNotice'
+import { PreviewGuard } from './PreviewGuard'
 import { dirname } from './paths'
 import { isQuickOpenKey, quickOpenPlatform } from './quick-open'
 import { resolveQuickEditModel, runQuickEdit } from './quick-edit'
@@ -89,10 +89,12 @@ export interface EditorCacheEntry {
   readOnly: ReadOnlyReason
   mode: number | null
   size: number | null
-  /** Object (or data) URL when the file rendered as an image preview. */
-  image?: string | null
+  /** Set when the file is shown from its bytes: a picture, sound, video, font. */
+  file?: BinaryFile | null
   /** User/source override survives tab remounts until the global preference changes. */
   preview?: { choice: boolean; preference: boolean }
+  /** Written on disk while it played: read again when that is over. */
+  stale?: boolean
   /** What the preview made of the text, and the reader's place in it. */
   previewState?: PreviewState
   /** Set when only the first lines of a large file were read. */
@@ -123,8 +125,13 @@ interface EditorPaneProps {
       watcher saw it written, a discard or revert put it back): the pane
       refills in place. A save needs no word: the watcher reports it. */
   cacheEpoch?: number
+  /** The file was written while this pane read it: what it shows now may be
+      older, and the page reads it once more. */
+  onOutdated?: (relPath: string) => void
   /** Hands out object URLs for streamed images; the page revokes them. */
   createObjectUrl: (blob: Blob) => string
+  /** Lets go of one that `createObjectUrl` made. */
+  releaseUrl: (url: string | null | undefined) => void
   /** Dirty-flag transitions — the page pins the tab on first edit. */
   onDirtyChange: (relPath: string, dirty: boolean) => void
   /** Global review-pane preference; the header toggle overrides it per file. */
@@ -176,7 +183,9 @@ function EditorPaneView({
   relPath,
   cache,
   cacheEpoch = 0,
+  onOutdated,
   createObjectUrl,
+  releaseUrl,
   richPreview = false,
   wordWrap = true,
   reveal = null,
@@ -231,6 +240,11 @@ function EditorPaneView({
   const seqRef = useRef(0)
   // Bumped by "Try again" and by the file coming back: re-runs the load.
   const [loadAttempt, setLoadAttempt] = useState(0)
+  const retryLoad = useCallback(() => setLoadAttempt((attempt) => attempt + 1), [])
+  /** The load that runs, and whether the file was written meanwhile. */
+  const loadRef = useRef<{ outdated: boolean } | null>(null)
+  const onOutdatedRef = useRef(onOutdated)
+  onOutdatedRef.current = onOutdated
   const onMissingRef = useRef(onMissing)
   onMissingRef.current = onMissing
   const protectedRef = useRef(protectedPath)
@@ -241,6 +255,12 @@ function EditorPaneView({
   const failLoad = useCallback(
     (seq: number, err: unknown) => {
       if (seqRef.current !== seq) return
+      const outdated = loadRef.current?.outdated
+      loadRef.current = null
+      if (outdated) {
+        retryLoad()
+        return
+      }
       const raw = errorMessage(err)
       const unreadable = isMissingFileError(raw)
       // A protected file is there; the worker just never reads it.
@@ -249,15 +269,23 @@ function EditorPaneView({
       setPane({ phase: 'error', message: loadErrorMessage(raw), missing: gone, locked })
       onMissingRef.current?.(relPath, gone)
     },
-    [relPath],
+    [relPath, retryLoad],
   )
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: loadAttempt and cacheEpoch re-run the load on demand
+  // biome-ignore lint/correctness/useExhaustiveDependencies: loadAttempt re-runs the load on demand
   useEffect(() => {
     const seq = ++seqRef.current
-    const cancel = () => { seqRef.current += 1 }
+    const cancel = () => {
+      seqRef.current += 1
+      loadRef.current = null
+    }
     setSaveError(null)
-    const cached = cache.get(relPath)
+    let cached = cache.get(relPath)
+    if (cached?.stale && !(cached.previewState?.place as { playing?: boolean } | undefined)?.playing) {
+      releaseUrl(cached.file?.url)
+      cache.delete(relPath)
+      cached = undefined
+    }
     if (cached) {
       setDraftState(cached.draft)
       setSavedContent(cached.savedContent)
@@ -265,84 +293,102 @@ function EditorPaneView({
       return cancel
     }
     setPane(PANE_LOADING)
-    const mime = imageMimeFromPath(relPath)
-    if (mime) {
-      readFileBytes(host, absPath, mime, {
-        maxBytes: IMAGE_PREVIEW_MAX_BYTES,
+    loadRef.current = { outdated: false }
+    const finish = (fresh: EditorCacheEntry) => {
+      if (seqRef.current !== seq) return
+      const outdated = loadRef.current?.outdated
+      loadRef.current = null
+      cache.set(relPath, fresh)
+      setDraftState(fresh.draft)
+      setSavedContent(fresh.savedContent)
+      setPane(PANE_READY)
+      onMissingRef.current?.(relPath, false)
+      if (outdated) onOutdatedRef.current?.(relPath)
+    }
+    const readText = () => {
+      coderReadFile(host, absPath, { maxOutputBytes: EDITOR_FULL_READ_BUDGET })
+        .then((out) => {
+          const content = out.content ?? ''
+          finish({
+            savedContent: content,
+            draft: content,
+            revision: out.revision ?? undefined,
+            readOnly: readOnlyReason(out),
+            mode: out.mode ?? null,
+            size: out.size ?? null,
+          })
+        })
+        .catch(async (err: unknown) => {
+          if (seqRef.current !== seq) return
+          const message = errorMessage(err)
+          if (!isTooLargeError(message)) {
+            failLoad(seq, err)
+            return
+          }
+          // Over the editor budget: the first lines, read-only.
+          try {
+            const out = await coderReadWindow(host, absPath, 1, LARGE_FILE_PREVIEW_LINES)
+            const content = out.content ?? ''
+            finish({
+              savedContent: content,
+              draft: content,
+              readOnly: 'truncated',
+              mode: out.mode ?? null,
+              size: out.size ?? null,
+              window: {
+                lineTo: out.lines_returned ?? LARGE_FILE_PREVIEW_LINES,
+                totalLines: out.total_lines ?? null,
+                lossy: out.is_utf8 === false,
+              },
+            })
+          } catch (windowError: unknown) {
+            failLoad(seq, windowError)
+          }
+        })
+    }
+    const binary = binaryFileOf(relPath)
+    if (binary) {
+      const reading = new AbortController()
+      readBinaryFile(host, absPath, binary, {
+        signal: reading.signal,
         onProgress: (received, total) => {
           if (seqRef.current === seq) setPane({ phase: 'loading', progress: { received, total } })
         },
       })
         .then((bytes) => {
           if (seqRef.current !== seq) return
-          const fresh: EditorCacheEntry = {
+          if (bytes === null) {
+            readText()
+            return
+          }
+          finish({
             savedContent: '',
             draft: '',
             readOnly: 'binary',
             mode: null,
             size: bytes.size,
-            image: createObjectUrl(bytes.blob),
-          }
-          cache.set(relPath, fresh)
-          setDraftState('')
-          setSavedContent('')
-          setPane(PANE_READY)
-          onMissingRef.current?.(relPath, false)
+            file: { kind: binary.kind, url: createObjectUrl(bytes.blob) },
+          })
         })
         .catch((err: unknown) => failLoad(seq, err))
-      return cancel
+      return () => {
+        cancel()
+        reading.abort()
+      }
     }
-    const finish = (fresh: EditorCacheEntry) => {
-      if (seqRef.current !== seq) return
-      cache.set(relPath, fresh)
-      setDraftState(fresh.draft)
-      setSavedContent(fresh.savedContent)
-      setPane(PANE_READY)
-      onMissingRef.current?.(relPath, false)
-    }
-    coderReadFile(host, absPath, { maxOutputBytes: EDITOR_FULL_READ_BUDGET })
-      .then((out) => {
-        const content = out.content ?? ''
-        finish({
-          savedContent: content,
-          draft: content,
-          revision: out.revision ?? undefined,
-          readOnly: out.is_utf8 === false ? 'binary' : out.more_lines ? 'truncated' : null,
-          mode: out.mode ?? null,
-          size: out.size ?? null,
-        })
-      })
-      .catch(async (err: unknown) => {
-        if (seqRef.current !== seq) return
-        const message = errorMessage(err)
-        if (!isTooLargeError(message)) {
-          failLoad(seq, err)
-          return
-        }
-        // Over the editor budget: the first lines, read-only.
-        try {
-          const out = await coderReadWindow(host, absPath, 1, LARGE_FILE_PREVIEW_LINES)
-          const content = out.content ?? ''
-          finish({
-            savedContent: content,
-            draft: content,
-            readOnly: 'truncated',
-            mode: out.mode ?? null,
-            size: out.size ?? null,
-            window: {
-              lineTo: out.lines_returned ?? LARGE_FILE_PREVIEW_LINES,
-              totalLines: out.total_lines ?? null,
-              lossy: out.is_utf8 === false,
-            },
-          })
-        } catch (windowError: unknown) {
-          failLoad(seq, windowError)
-        }
-      })
+    readText()
     return cancel
-  }, [host, absPath, relPath, cache, createObjectUrl, failLoad, loadAttempt, cacheEpoch])
+  }, [host, absPath, relPath, cache, createObjectUrl, releaseUrl, failLoad, loadAttempt])
 
-  const retryLoad = useCallback(() => setLoadAttempt((attempt) => attempt + 1), [])
+  // The cache changed under this pane. A load that runs goes on: a file that is
+  // written faster than it is read would never open.
+  const epochSeen = useRef(cacheEpoch)
+  useEffect(() => {
+    if (epochSeen.current === cacheEpoch) return
+    epochSeen.current = cacheEpoch
+    if (loadRef.current) loadRef.current.outdated = true
+    else retryLoad()
+  }, [cacheEpoch, retryLoad])
   // The file came back (the live feed saw it created) while this pane was
   // showing it gone: load it without being asked.
   useEffect(() => {
@@ -542,8 +588,36 @@ function EditorPaneView({
   }, [cacheEpoch, showPreview, ready, cache, relPath, draft, setPreviewChoice])
   const loadingLabel =
     pane.phase === 'loading' && pane.progress
-      ? `loading image ${formatBytes(pane.progress.received)} of ${formatBytes(pane.progress.total)}…`
+      ? `loading ${relPath}: ${formatBytes(pane.progress.received)} of ${formatBytes(pane.progress.total)}…`
       : `loading ${relPath}…`
+
+  /** What a file that cannot be shown leaves to do. */
+  const waysOn = (onRetry: () => void) => (
+    <>
+      <Button type="button" variant="ghost" size="sm" onClick={onRetry}>
+        <RefreshCw aria-hidden="true" />
+        Try again
+      </Button>
+      {dirname(relPath) !== '' ? (
+        <Button type="button" variant="ghost" size="sm" onClick={() => onRevealDir(dirname(relPath))}>
+          <FolderOpen aria-hidden="true" />
+          Show folder
+        </Button>
+      ) : null}
+      {onClose ? (
+        <Button type="button" variant="ghost" size="sm" onClick={onClose}>
+          <X aria-hidden="true" />
+          Close tab
+        </Button>
+      ) : null}
+    </>
+  )
+  // Read again: the bytes a preview could not use are let go of first.
+  const reloadFile = () => {
+    releaseUrl(cache.get(relPath)?.file?.url)
+    cache.delete(relPath)
+    retryLoad()
+  }
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the pane relays the save chord bubbling out of the editor and header
@@ -557,8 +631,8 @@ function EditorPaneView({
         ) : null}
         {readOnly ? (
           <span className="shui-ro-note">
-            {entry?.image
-              ? 'image'
+            {entry?.file
+              ? entry.file.kind
               : readOnly === 'binary'
                 ? 'binary — read-only'
                 : entry?.window
@@ -569,7 +643,7 @@ function EditorPaneView({
         <span className="spacer" />
         {saveError ? <span className="shui-ro-note warn">{saveError}</span> : null}
         {prefs.showFileInfo && entry?.size != null ? <span className="meta">{formatBytes(entry.size)}</span> : null}
-        {ready && !entry?.image && !showPreview ? (
+        {ready && !entry?.file && !showPreview ? (
           gotoOpen ? (
             <form
               className="shui-goto"
@@ -611,7 +685,7 @@ function EditorPaneView({
             </button>
           ) : null
         ) : null}
-        {!entry?.image ? (
+        {!entry?.file ? (
           <IconButton label="Compare with" onClick={() => onCompare(relPath)}>
             <FileDiff aria-hidden />
           </IconButton>
@@ -694,31 +768,25 @@ function EditorPaneView({
                   ? 'It was deleted or moved outside the editor. The tab stays until you close it, in case the file comes back.'
                   : pane.message
             }
-            actions={
-              <>
-                <Button type="button" variant="ghost" size="sm" onClick={retryLoad}>
-                  <RefreshCw aria-hidden="true" />
-                  Try again
-                </Button>
-                {dirname(relPath) !== '' ? (
-                  <Button type="button" variant="ghost" size="sm" onClick={() => onRevealDir(dirname(relPath))}>
-                    <FolderOpen aria-hidden="true" />
-                    Show folder
-                  </Button>
-                ) : null}
-                {onClose ? (
-                  <Button type="button" variant="ghost" size="sm" onClick={onClose}>
-                    <X aria-hidden="true" />
-                    Close tab
-                  </Button>
-                ) : null}
-              </>
-            }
+            actions={waysOn(retryLoad)}
           />
-        ) : entry?.image ? (
-          <ImagePreview src={entry.image} name={relPath} description={entry.size != null ? formatBytes(entry.size) : undefined} />
+        ) : entry?.file ? (
+          <PreviewGuard key={absPath} path={absPath} name={relPath}>
+            <BinaryPreview
+              key={entry.file.url}
+              file={entry.file}
+              name={relPath}
+              size={entry.size}
+              state={(entry.previewState ??= {})}
+              waysOn={waysOn(reloadFile)}
+            />
+          </PreviewGuard>
         ) : showPreview ? (
-          <div className="shui-editor-preview">{preview}</div>
+          <div className="shui-editor-preview">
+            <PreviewGuard key={absPath} path={absPath} name={relPath} source={() => setPreviewChoice(false)}>
+              {preview}
+            </PreviewGuard>
+          </div>
         ) : (
           <CodeEditor
             ref={editorRef}

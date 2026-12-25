@@ -98,6 +98,7 @@ async function show(path: string, reveal?: { line: number; seq: number }) {
         relPath={path}
         cache={cache}
         createObjectUrl={() => ''}
+        releaseUrl={() => {}}
         onDirtyChange={noop}
         onRevealDir={noop}
         onCompare={noop}
@@ -140,6 +141,7 @@ function RevealPage({
       relPath={path}
       cache={cache}
       createObjectUrl={noImage}
+      releaseUrl={() => {}}
       onDirtyChange={noop}
       onRevealDir={noop}
       onCompare={noop}
@@ -349,6 +351,7 @@ function PreviewPage({
       relPath={path}
       cache={cache}
       createObjectUrl={noImage}
+      releaseUrl={() => {}}
       onDirtyChange={noop}
       onRevealDir={noop}
       onCompare={noop}
@@ -357,6 +360,9 @@ function PreviewPage({
     />
   )
 }
+
+/** A preview is drawn in a task of its own, after the note about it. */
+const drawn = () => act(() => new Promise<void>((done) => setTimeout(done, 0)))
 
 describe('explorer Open preview', () => {
   it('opens an HTML file rendered, once, and keeps a later Show source', async () => {
@@ -368,6 +374,7 @@ describe('explorer Open preview', () => {
     await act(async () =>
       root.render(<PreviewPage path="site/index.html" request={request} />),
     )
+    await drawn()
     expect(
       container.querySelector('iframe[title="preview site/index.html"]'),
     ).not.toBeNull()
@@ -385,6 +392,7 @@ describe('explorer Open preview', () => {
         <PreviewPage path="site/index.html" request={request} bump={1} />,
       ),
     )
+    await drawn()
     expect(container.querySelector('iframe')).toBeNull()
     expect(
       container.querySelector('[aria-label="Show preview"]'),
@@ -399,6 +407,7 @@ describe('explorer Open preview', () => {
         />,
       ),
     )
+    await drawn()
     expect(container.querySelector('iframe')).not.toBeNull()
   })
 
@@ -416,6 +425,7 @@ describe('explorer Open preview', () => {
         />,
       ),
     )
+    await drawn()
     expect(container.querySelector('[role="note"]')?.textContent).toContain(
       "scripts don't run",
     )
@@ -434,6 +444,7 @@ describe('explorer Open preview', () => {
       b.textContent?.includes('Try again'),
     )
     await act(async () => retry?.click())
+    await drawn()
     expect(
       container.querySelector('iframe[title="preview page.htm"]'),
     ).not.toBeNull()

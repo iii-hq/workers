@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { type EditorCache, EditorPane } from '../EditorPane'
+import { PreviewGuard } from '../PreviewGuard'
 import { mount } from './bare-hooks'
 
 vi.mock('react', async (original) => ({
@@ -30,7 +31,7 @@ vi.mock('../editor-prefs', async (original) => {
 type Props = Record<string, unknown>
 
 /** The props of the first element in `node` that `test` accepts. */
-function find(node: unknown, test: (props: Props) => boolean): Props | null {
+function find(node: unknown, test: (props: Props, type: unknown) => boolean): Props | null {
   if (Array.isArray(node)) {
     for (const child of node) {
       const hit = find(child, test)
@@ -38,9 +39,9 @@ function find(node: unknown, test: (props: Props) => boolean): Props | null {
     }
     return null
   }
-  const props = (node as { props?: Props } | null)?.props
+  const { props, type } = (node ?? {}) as { props?: Props; type?: unknown }
   if (typeof node !== 'object' || props === undefined) return null
-  return test(props) ? props : find(props.children, test)
+  return test(props, type) ? props : find(props.children, test)
 }
 
 function open(relPath: string, file: object, more: Props = {}, windowed?: object) {
@@ -57,6 +58,7 @@ function open(relPath: string, file: object, more: Props = {}, windowed?: object
     relPath,
     cache,
     createObjectUrl: () => 'blob:x',
+    releaseUrl: () => {},
     onDirtyChange: vi.fn(),
     onRevealDir: () => {},
     onCompare: () => {},
@@ -67,10 +69,13 @@ function open(relPath: string, file: object, more: Props = {}, windowed?: object
     cache,
     call,
     preview: () => find(pane.result, (p) => 'onShowSource' in p),
+    guard: () => find(pane.result, (_, type) => type === PreviewGuard),
     editor: () => find(pane.result, (p) => 'onViewStateChange' in p),
     toggle: () => find(pane.result, (p) => p.label === 'Show source' || p.label === 'Show preview'),
     goto: () => find(pane.result, (p) => p.className === 'shui-goto'),
     again: (next: Props) => pane.rerender({ ...props, ...next }),
+    leave: () => pane.unmount(),
+    save: () => (pane.result as { props: { onKeyDown: (event: object) => void } }).props.onKeyDown({ key: 's', ctrlKey: true, metaKey: true, altKey: false, shiftKey: false, preventDefault: () => {} }),
   }
 }
 
@@ -92,6 +97,18 @@ describe('a file with a preview in the editor', () => {
     }
   })
 
+  it('has a guard around each kind of preview that knows the whole path, so no two files share a note', async () => {
+    const bytes = { size: 6, offset: 0, length: 6, content: btoa('\0\0ftyp'), mtime: 1, eof: true }
+    for (const root of ['/w', '/other']) {
+      const table = open('in/a.csv', text('a,b\n'), { root })
+      await vi.waitFor(() => expect(table.guard()).toMatchObject({ path: `${root}/in/a.csv` }))
+      expect(find(table.guard()?.children, (p) => 'onShowSource' in p)).not.toBeNull()
+      const film = open('in/a.mp4', bytes, { root })
+      await vi.waitFor(() => expect(film.guard()).toMatchObject({ path: `${root}/in/a.mp4` }))
+      expect(find(film.guard()?.children, (p) => 'file' in p)).toMatchObject({ file: { kind: 'video' } })
+    }
+  })
+
   it('goes to the source and back with the edits made there', async () => {
     const table = open('a.csv', text('a\n'))
     await vi.waitFor(() => expect(table.preview()).not.toBeNull())
@@ -100,6 +117,127 @@ describe('a file with a preview in the editor', () => {
     ;(table.toggle()?.onClick as () => void)()
     expect(table.preview()).toMatchObject({ contents: 'a\n1\n' })
     expect(table.cache.get('a.csv')).toMatchObject({ draft: 'a\n1\n', savedContent: 'a\n' })
+  })
+
+  it('opens a file of plain text in the editor, whatever its name says', async () => {
+    const text = 'version https://git-lfs.github.com/spec/v1'
+    const read = vi.fn(async (id: string, _input: object) =>
+      id === 'coder::read-file'
+        ? { content: text, size: text.length, is_utf8: true, revision: 'r1' }
+        : { size: text.length, offset: 0, length: text.length, content: btoa(text), mtime: 1, eof: true },
+    )
+    const film = open('a.mp4', {}, { host: { iii: { call: read } } })
+    await vi.waitFor(() => expect(film.editor()).toMatchObject({ value: text, readOnly: false }))
+  })
+
+  it('reads a file again that changed while it played, once its tab comes back', async () => {
+    const bytes = '\0\0ftyp'
+    const read = vi.fn(async () => ({ size: 6, offset: 0, length: 6, content: btoa(bytes), mtime: 1, eof: true }))
+    const releaseUrl = vi.fn()
+    const film = open('a.mp4', {}, { host: { iii: { call: read } }, releaseUrl })
+    await vi.waitFor(() => expect(film.cache.get('a.mp4')?.file?.url).toBe('blob:x'))
+    const entry = film.cache.get('a.mp4')
+    if (entry) Object.assign(entry, { stale: true, previewState: { place: { playing: true } } })
+    film.again({ cacheEpoch: 1 })
+    expect(read).toHaveBeenCalledTimes(1)
+    if (entry?.previewState) entry.previewState.place = { playing: false }
+    film.again({ cacheEpoch: 2 })
+    await vi.waitFor(() => expect(film.cache.get('a.mp4')?.stale).toBeUndefined())
+    expect(read).toHaveBeenCalledTimes(2)
+    // The page made the address and keeps a list of them, so it lets go of it.
+    expect(releaseUrl.mock.calls).toEqual([['blob:x']])
+  })
+
+  it('lets the page go of the old bytes when the person tries again', async () => {
+    const read = vi.fn(async () => ({ size: 6, offset: 0, length: 6, content: btoa('\0\0ftyp'), mtime: 1, eof: true }))
+    const releaseUrl = vi.fn()
+    const film = open('a.mp4', {}, { host: { iii: { call: read } }, releaseUrl })
+    await vi.waitFor(() => expect(film.guard()).not.toBeNull())
+    const waysOn = find(film.guard()?.children, (p) => 'waysOn' in p)?.waysOn
+    ;(find(waysOn, (p) => 'onClick' in p)?.onClick as () => void)()
+    expect(releaseUrl.mock.calls).toEqual([['blob:x']])
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2))
+  })
+
+  it('saves nothing over a file that changed underneath', async () => {
+    const write = vi.fn()
+    const call = vi.fn(async (id: string, input: Props) => {
+      if (id !== 'coder::read-file') {
+        write(input)
+        return { results: [{ success: false, error: { code: 'C409', message: 'the file changed' } }] }
+      }
+      return text('pointer')
+    })
+    const file = open('a.txt', {}, { host: { iii: { call } } })
+    await vi.waitFor(() => expect(file.editor()).not.toBeNull())
+    ;(file.editor()?.onChange as (next: string) => void)('mine')
+    file.save()
+    await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(1))
+    expect(JSON.stringify(write.mock.calls[0])).toContain('"r1"')
+    expect(file.cache.get('a.txt')).toMatchObject({ draft: 'mine', savedContent: 'pointer' })
+  })
+
+  it('opens a file that is written faster than it is read, and asks for it once more', async () => {
+    const waiting: (() => void)[] = []
+    let line = 0
+    const read = vi.fn(async () => {
+      const file = text(`line ${line}`)
+      await new Promise<void>((done) => waiting.push(done))
+      return file
+    })
+    const onOutdated = vi.fn()
+    const log = open('app.log', {}, { host: { iii: { call: read } }, onOutdated })
+    for (line = 1; line <= 3; line++) log.again({ cacheEpoch: line })
+    expect(read).toHaveBeenCalledTimes(1)
+    waiting.shift()?.()
+    await vi.waitFor(() => expect(log.editor()).toMatchObject({ value: 'line 0' }))
+    expect(onOutdated.mock.calls).toEqual([['app.log']])
+  })
+
+  it('tries a file again that did not open, when it is written, also while it was read', async () => {
+    const answers: (object | Error)[] = [new Error('timeout'), new Error('timeout'), text('there')]
+    const waiting: (() => void)[] = []
+    const read = vi.fn(async () => {
+      await new Promise<void>((done) => waiting.push(done))
+      const answer = answers.shift()
+      if (answer instanceof Error) throw answer
+      return answer
+    })
+    const settle = async () => {
+      waiting.shift()?.()
+      await new Promise((done) => setTimeout(done, 0))
+    }
+    const file = open('plan.txt', {}, { host: { iii: { call: read } } })
+    await settle()
+    expect(read).toHaveBeenCalledTimes(1)
+    file.again({ cacheEpoch: 1 })
+    expect(read).toHaveBeenCalledTimes(2)
+    file.again({ cacheEpoch: 2 })
+    await settle()
+    expect(read).toHaveBeenCalledTimes(3)
+    await settle()
+    expect(file.editor()).toMatchObject({ value: 'there' })
+  })
+
+  it('stops reading a file when its tab is left', async () => {
+    const waiting: (() => void)[] = []
+    const read = vi.fn((_id: string, { offset }: { offset: number }) =>
+      new Promise((done) => {
+        waiting.push(() => done({ size: 10 * 1024 * 1024, offset, length: 1024 * 1024, content: 'AAAA', mtime: 1, eof: false }))
+      }),
+    )
+    const settle = async () => {
+      for (const go of waiting.splice(0)) go()
+      await new Promise((done) => setTimeout(done, 0))
+    }
+    const film = open('a.mp4', {}, { host: { iii: { call: read } } })
+    await settle()
+    expect(read).toHaveBeenCalledTimes(3)
+    film.leave()
+    await settle()
+    await settle()
+    expect(read).toHaveBeenCalledTimes(3)
+    expect(film.cache.size).toBe(0)
   })
 
   it('goes to the source for a link to a line, and for go to line', async () => {
