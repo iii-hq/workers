@@ -96,8 +96,8 @@ const look = async (page: Page, id: string) =>
   ).toString('base64')
 
 /** The browser draws an edge up to 2 of 255 lighter or darker from one time to
- *  the next. A letter that shows through is far above this. */
-const NOISE = 8
+ *  the next. A letter that shows through is far above 4. */
+const NOISE = 4
 
 /** How far the two pictures, or two lists of them, are apart at most. */
 const apart = (page: Page, one: string | string[], other: string | string[]) =>
