@@ -21,6 +21,7 @@ import {
 } from 'react'
 import {
   isErrorOutput,
+  isRefusedOutput,
   resultEnvelope,
 } from '@/components/function-call/FunctionCallCard'
 import {
@@ -2220,14 +2221,23 @@ function FunctionCallGroup({
     : row.items.length === 1
       ? 'function'
       : 'functions'
-  const failedCount = row.items.filter(
-    (item) =>
-      item.kind === 'function-call' &&
-      !item.message.running &&
-      !item.message.pendingApproval &&
-      // The same two signs the row's own status reads.
-      (isErrorOutput(item.message.output) ||
-        rowSummaryOf(renderers, item.message)?.failed === true),
+  const settledCalls = row.items.flatMap((item) =>
+    item.kind === 'function-call' &&
+    !item.message.running &&
+    !item.message.pendingApproval
+      ? [item.message]
+      : [],
+  )
+  // The same two signs the row's own status reads.
+  const callFailed = (call: FunctionCallMessage) =>
+    isErrorOutput(call.output) || rowSummaryOf(renderers, call)?.failed === true
+  // A call that was refused never ran: once a later one went through, the
+  // agent found the way by itself and nothing here failed.
+  const failed = settledCalls.map(callFailed)
+  const lastWorked = failed.lastIndexOf(false)
+  const failedCount = settledCalls.filter(
+    (call, at) =>
+      failed[at] && !(at < lastWorked && isRefusedOutput(call.output)),
   ).length
   // Mounting settled means the window brought it back or history landed:
   // nothing in it is arriving, so nothing in it animates in.

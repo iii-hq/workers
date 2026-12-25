@@ -169,6 +169,14 @@ export function isDeniedOutput(v: unknown): boolean {
   )
 }
 
+/** Stopped before it ran, by the gate or by a worker's hook (the harness's `hook_denied`). */
+export function isRefusedOutput(v: unknown): boolean {
+  if (isDeniedOutput(v)) return true
+  if (!isErrorOutput(v)) return false
+  const { error } = v as { error?: { details?: { error?: unknown } | null } }
+  return error?.details?.error === 'hook_denied'
+}
+
 function formatJson(value: unknown): string {
   try {
     return JSON.stringify(value, null, 2)

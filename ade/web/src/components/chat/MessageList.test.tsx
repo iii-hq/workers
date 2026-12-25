@@ -128,6 +128,27 @@ describe('MessageList function-call groups', () => {
     expect(html).toContain('data-message-row="c1"')
   })
 
+  it('counts no refusal the agent got over as a failure', () => {
+    const refused = (id: string, details: object): FunctionCallMessage => ({
+      ...call(id),
+      output: { error: { kind: 'function_error', message: 'Not yet', details } },
+    })
+    const hook = refused('c1', { error: 'hook_denied', message: 'Not yet' })
+    const gate = refused('c2', { status: 'denied', denied_by: 'permissions' })
+    const broke = refused('c3', {})
+    const said = (...calls: FunctionCallMessage[]) =>
+      /data-failed-count="(\d+)"/.exec(
+        renderToStaticMarkup(
+          <MessageList messages={[...calls, assistant('end', 'Done.', 'end')]} />,
+        ),
+      )?.[1] ?? null
+    // The push was refused twice, then went.
+    expect(said(hook, gate, call('c4'))).toBeNull()
+    // One that ran and broke is a failure, and so is a refusal that nothing came after.
+    expect(said(hook, broke, call('c4'))).toBe('1')
+    expect(said(call('c4'), hook)).toBe('1')
+  })
+
   it('renders every call when groups default to expanded', () => {
     const html = renderToStaticMarkup(
       <MessageList messages={transcript()} defaultOpenCalls />,
