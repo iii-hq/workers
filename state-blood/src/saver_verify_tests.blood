@@ -1,0 +1,510 @@
+/// Proofs about saving. Each step makes the real Saver and Store from a small state, calls the real function
+/// and reads the result back. Only the disk and the writer are simulated. pkg/verify visits every state.
+namespace state_blood.saver
+
+/// The scopes of the model, by number. The claims are number 0.
+priv const NAMES: [str; 3] = [state_blood.claims.SCOPE, "a", "b"]
+
+/// What a scope holds: {"k":ver}, or nothing after a delete. Each change makes ver larger.
+@derive(Eq, Hash, Copy)
+priv struct Held { ver: u64, kept: bool }
+
+/// A job that the writer has. ok is .None until it ends.
+@derive(Eq, Hash, Copy)
+priv struct Sent { scope: u64, held: Held, ok: Option<bool> }
+
+/// need: what was in memory at the request.
+@derive(Eq, Hash, Copy)
+priv enum Ticket { Free, Waits { need: [u64; 3] }, Saved { need: [u64; 3] }, Refused }
+
+@derive(Eq, Hash)
+priv struct Ended { failed: u64, tickets: Vec<u64> }
+
+/// The process and its disk. After dead, only the disk and the answers count.
+@derive(Eq, Hash)
+priv struct World {
+    memory: [Held; 3]
+    /// The order of the scopes in the store.
+    order: Vec<u64>
+    marked: [bool; 3]
+    disk: [Held; 3]
+    writer: Vec<Sent>
+    tickets: [Ticket; 2]
+    dead: bool = false
+    /// What the real code holds is not what the calls gave it.
+    odd: bool = false
+    // The fields of the real Saver. Of the failures, only the count: the names are for the log.
+    running: bool = false
+    failed: u64 = 0
+    now: Vec<u64> = []
+    todo: Vec<u64> = []
+    out: bool = false
+    asked: bool = false
+    waiting: Vec<u64> = []
+    ended: Vec<Ended> = []
+}
+
+/// Claim and Secret are for Gap only.
+@derive(Eq, Hash, Copy, Show)
+priv enum Act { Write { scope: u64 }, Delete { scope: u64 }, Ask, AskTicket, Next, WriteOk, WriteFails, Hear, Die, Claim, Secret }
+
+/// One broken rule for each mutant.
+@derive(Eq, Copy)
+priv enum Bug {
+    None
+    /// A failed scope is not marked again.
+    NotMarked
+    /// The ticket is answered when its save starts.
+    EarlyAnswer
+    /// A request counts for the save that runs.
+    JoinsRunning
+    /// next does not know that the writer has a job.
+    OutForgotten
+    /// next gives the scopes out in the wrong order, so the claims go last.
+    ClaimsLast
+    /// A request while a save runs is lost.
+    RequestLost
+}
+
+/// writes: how many changes, all scopes together. asks: how many tickets. claims: number 0 holds the claim of Gap.
+@derive(Copy)
+priv struct Saves { bug: Bug = .None, writes: u64, asks: u64, dies: bool = true, claims: bool = false }
+
+priv fn broken(op: str, move what: str) -> verify.FailureId { verify.FailureId.invariant(op, .Custom(move what)) }
+
+/// The one key of a scope, and its value.
+priv fn Saves.entry(m: Saves, scope: u64, ver: u64) -> (str, state_blood.canon.Json) {
+    if scope == 0 && m.claims { return ("p", state_blood.claims.stored("p", ["a"])) }
+    ("k", state_blood.canon.Json { text: "$ver" })
+}
+
+/// Whether the text of a scope is what it holds.
+priv fn Saves.is_file(m: Saves, json: Option<state_blood.canon.Json>, scope: u64, h: Held) -> bool {
+    let .Some(j) = json else { return !h.kept }
+    let (key, value) = m.entry(scope, h.ver)
+    h.kept && j.text == "{\"$key\":${value.text}}"
+}
+
+priv fn number_of(name: str) -> u64 { NAMES.find_index({ n => n == name }) ?? 99 }
+
+priv fn World.start() -> World {
+    let nothing = Held { ver: 0, kept: false }
+    World {
+        memory: [nothing, nothing, nothing],
+        order: [],
+        marked: [false, false, false],
+        disk: [nothing, nothing, nothing],
+        writer: [],
+        tickets: [.Free, .Free],
+    }
+}
+
+/// The real Saver and Store in this state.
+priv fn Saves.real(m: Saves, w: World) -> (Saver, state_blood.store.Store) {
+    let s = no_scopes()
+    for i in w.order {
+        if w.memory[i].kept {
+            let (key, value) = m.entry(i, w.memory[i].ver)
+            let _ = s.set(NAMES[i], key, move value)
+        } else {
+            s.mark(NAMES[i])
+        }
+    }
+    let _ = s.drain_dirty()
+    for i in w.order { if w.marked[i] { s.mark(NAMES[i]) } }
+    let v = Saver {
+        running: w.running,
+        now: Batch { failed: w.failed, named: [], tickets: w.now.clone() },
+        todo: [NAMES[i].clone() for i in w.todo],
+        out: w.out,
+        asked: w.asked,
+        waiting: w.waiting.clone(),
+        ended: [Batch { failed: e.failed, named: [], tickets: e.tickets.clone() } for e in w.ended],
+    }
+    (move v, move s)
+}
+
+priv fn no_scopes() -> state_blood.store.Store {
+    state_blood.store.Store.from_loaded(state_blood.disk.Loaded { scopes: [], skipped: [] })
+}
+
+/// Takes the real state over. memory and order are what the calls should give, so they are compared.
+priv fn World.read(mut w: World, m: Saves, v: Saver, mut s: state_blood.store.Store) {
+    w.running = v.running
+    w.failed = v.now.failed
+    w.now = v.now.tickets.clone()
+    w.todo = [number_of(name) for name in v.todo]
+    w.out = v.out
+    w.asked = v.asked
+    w.waiting = v.waiting.clone()
+    w.ended = [Ended { failed: e.failed, tickets: e.tickets.clone() } for e in v.ended]
+    for i in 0..3 { if !m.is_file(s.snapshot(NAMES[i]), i, w.memory[i]) { w.odd = true } }
+    let marked = s.drain_dirty()
+    for i in 0..3 { w.marked[i] = marked.contains(NAMES[i]) }
+    // All marked: now drain_dirty gives every scope, in the order of the store but the claims first.
+    for name in s.scopes() { s.mark(name) }
+    let order = [number_of(name) for name in s.drain_dirty()]
+    let want: Vec<u64> = if w.order.contains(0) { [0] } else { [] }
+    for i in w.order { if i != 0 { want.push(i) } }
+    if order != want { w.odd = true }
+}
+
+/// The versions in memory now.
+priv fn World.need(w: World) -> [u64; 3] { [w.memory[0].ver, w.memory[1].ver, w.memory[2].ver] }
+
+priv fn World.writes(w: World) -> u64 { w.memory[0].ver + w.memory[1].ver + w.memory[2].ver }
+
+/// The first ticket that nobody has, or .None.
+priv fn Saves.free_ticket(m: Saves, w: World) -> Option<u64> {
+    for t in 0..m.asks { if w.tickets[t] is .Free { return .Some(t) } }
+    .None
+}
+
+/// What the job says. A file that the memory does not hold gives a version that is too old.
+priv fn Saves.job(m: Saves, w: World, scope: u64, json: Option<state_blood.canon.Json>) -> Held {
+    if m.is_file(json, scope, w.memory[scope]) { w.memory[scope] } else { Held { ver: 0, kept: false } }
+}
+
+/// What main does with a save that ended.
+priv fn World.answer(mut w: World, b: Batch) {
+    for t in b.tickets {
+        if w.tickets[t] is .Waits { need } { w.tickets[t] = if b.failed == 0 { .Saved { need } } else { .Refused } }
+    }
+}
+
+impl verify.Model<World, Act> for Saves {
+    fn init(_m: Self, mut out: Vec<World>) { out.push(World.start()) }
+
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        if w.dead { return }
+        for i in 0..3 {
+            if w.writes() < m.writes {
+                out.push(.Write { scope: i })
+                if w.memory[i].kept { out.push(.Delete { scope: i }) }
+            }
+        }
+        out.push(.Ask)
+        if m.free_ticket(w) is .Some(_) { out.push(.AskTicket) }
+        // Also while the writer has a job.
+        out.push(.Next)
+        if !w.writer.is_empty() {
+            if w.writer[0].ok is .None {
+                out.push(.WriteOk)
+                out.push(.WriteFails)
+            } else {
+                out.push(.Hear)
+            }
+        }
+        if m.dies { out.push(.Die) }
+    }
+
+    fn step(m: Self, w: World, a: Act) -> Option<World> {
+        if w.dead { return .None }
+        let n = w.clone()
+        let (v, s) = m.real(w)
+        match a {
+            .Write { scope } => {
+                n.memory[scope] = Held { ver: w.memory[scope].ver + 1, kept: true }
+                if !n.order.contains(scope) { n.order.push(scope) }
+                let (key, value) = m.entry(scope, n.memory[scope].ver)
+                let _ = s.set(NAMES[scope], key, move value)
+            },
+            .Delete { scope } => {
+                n.memory[scope] = Held { ver: w.memory[scope].ver + 1, kept: false }
+                let _ = s.remove(NAMES[scope], "k")
+            },
+            .Ask => if !(m.bug is .RequestLost && w.running) { v.request(.None) },
+            .AskTicket => {
+                let t = m.free_ticket(w)?
+                n.tickets[t] = .Waits { need: w.need() }
+                match m.bug {
+                    .JoinsRunning if w.running => v.now.tickets.push(t),
+                    .RequestLost if w.running => {},
+                    _ => v.request(.Some(t)),
+                }
+            },
+            .Next => {
+                if m.bug is .OutForgotten { v.out = false }
+                if m.bug is .ClaimsLast && v.asked && !v.running {
+                    // What next does at the start of a save, without reverse.
+                    v.asked = false
+                    v.running = true
+                    v.now.tickets = std.mem.take(mut v.waiting)
+                    v.todo = s.drain_dirty()
+                }
+                if v.next(mut s) is .Some(job) {
+                    let scope = number_of(job.scope)
+                    n.writer.push(Sent { scope, held: m.job(w, scope, job.json), ok: .None })
+                }
+                while v.take_batch() is .Some(b) { n.answer(b) }
+                if m.bug is .EarlyAnswer && v.running {
+                    n.answer(v.now)
+                    v.now.tickets = []
+                }
+            },
+            .WriteOk => {
+                n.writer[0].ok = .Some(true)
+                n.disk[w.writer[0].scope] = w.writer[0].held
+            },
+            // The rename is the last step of a save, so the old file stays.
+            .WriteFails => n.writer[0].ok = .Some(false),
+            .Hear => {
+                let sent = n.writer.remove(0) ?? return .None
+                let why: Option<str> = if sent.ok == .Some(true) { .None } else { .Some("no space") }
+                let d = Done { scope: NAMES[sent.scope], why: move why }
+                if m.bug is .NotMarked {
+                    let other = no_scopes()
+                    v.finished(mut other, d)
+                } else {
+                    v.finished(mut s, d)
+                }
+            },
+            .Die => {
+                let gone = World.start()
+                gone.dead = true
+                gone.disk = w.disk
+                gone.tickets = w.tickets
+                return .Some(gone)
+            },
+            .Claim | .Secret => return .None,
+        }
+        n.read(m, v, mut s)
+        .Some(n)
+    }
+
+    fn check(m: Self, w: World, mut out: Vec<verify.FailureId>) {
+        for t in w.tickets {
+            if t is .Saved { need } {
+                for i in 0..3 { if w.disk[i].ver < need[i] { out.push(broken("ticket", "not on the disk")) } }
+            }
+        }
+        if w.dead { return }
+        for i in 0..3 {
+            let with_writer = w.writer.any({ j => j.scope == i && j.held == w.memory[i] })
+            if w.disk[i] != w.memory[i] && !w.marked[i] && !w.todo.contains(i) && !with_writer {
+                out.push(broken("change", "forgotten"))
+            }
+        }
+        if w.writer.len() > 1 { out.push(broken("writer", "two jobs")) }
+        // next gives out the first scope when it starts a save. Claims that still wait were not the first.
+        if w.todo.contains(0) { out.push(broken("claims", "not first")) }
+        // The model is the real state: what was read makes the same objects again.
+        let again = w.clone()
+        let (v, s) = m.real(w)
+        again.read(m, v, mut s)
+        if w.odd || again != w { out.push(broken("model", "not the real state")) }
+    }
+}
+
+@derive(Eq, Copy)
+priv enum Fact { Waits { ticket: u64 }, Answered { ticket: u64 }, Asked, Started, Runs, Rests }
+
+/// What must go on: the main loop calls next and hears the writer, and the writer ends its jobs.
+@derive(Eq, Copy)
+priv enum Law { Next, Hear, Writer }
+
+impl verify.Temporal<World, Act, Fact, Law> for Saves {
+    fn holds(_m: Self, f: Fact, w: World) -> bool {
+        match f {
+            .Waits { ticket } => w.tickets[ticket] is .Waits { .. },
+            .Answered { ticket } => w.tickets[ticket] is .Saved { .. } | .Refused,
+            .Asked => w.asked,
+            .Started => !w.asked,
+            .Runs => w.running,
+            .Rests => !w.running,
+        }
+    }
+
+    fn law(_m: Self, a: Act) -> Option<Law> {
+        match a {
+            .Next => .Some(.Next),
+            .Hear => .Some(.Hear),
+            // Either way the writer answers.
+            .WriteOk | .WriteFails => .Some(.Writer),
+            _ => .None,
+        }
+    }
+
+    fn law_bit(_m: Self, law: Law) -> u8 { match law { .Next => 0, .Hear => 1, .Writer => 2 } }
+
+    fn properties(m: Self, mut out: Vec<verify.Property<Fact>>, mut fair: Vec<verify.Fairness<Law>>) {
+        for ticket in 0..m.asks { out.push(.LeadsTo { trigger: .Waits { ticket }, response: .Answered { ticket } }) }
+        out.push(.LeadsTo { trigger: .Asked, response: .Started })
+        out.push(.LeadsTo { trigger: .Runs, response: .Rests })
+        fair.push(.Weak { law: .Next })
+        fair.push(.Weak { law: .Hear })
+        fair.push(.Weak { law: .Writer })
+    }
+}
+
+/// Whether the walk came to such a state.
+priv fn reaches<M>(space: verify.Space<World, Act, verify.Exact<M, World>>, wanted: World -> bool from {}) -> bool {
+    for i in 0..space.states_len() {
+        if space.get_cloned(i) is .Some(w) && wanted(w) { return true }
+    }
+    false
+}
+
+/// Fails with the steps to the broken state, which assert_proved does not show.
+priv fn must_hold(proof: verify.Proof<Act>) needs { std.test.Asserts } {
+    if proof is .Violated { detail, witness: .Trace { steps, .. }, .. } { std.test.fail_msg("$detail: $steps") }
+    proof.assert_proved()
+}
+
+priv fn walked(m: Saves) -> verify.Explored<World, Act, verify.Exact<Saves, World>> {
+    verify.spec<Saves, World, Act>(m).try_explore(.{ name: "saves" })
+}
+
+test "no save rule can break" {
+    let found = walked(Saves { writes: 3, asks: 2 })
+    must_hold(found.verdict)
+    // The proof is not empty: these states are in it.
+    let space = found.space
+    assert space.states_len() == 149_786
+    assert reaches(space) { w => w.tickets[0] is .Refused && w.tickets[1] is .Saved { .. } }
+    assert reaches(space) { w => w.writer.len() == 1 && w.writer[0].ok is .None && w.writer[0].held.ver < w.memory[w.writer[0].scope].ver }
+    assert reaches(space) { w => w.running && w.asked && w.waiting.len() == 1 && w.now.len() == 1 }
+    assert reaches(space) { w => w.writer.len() == 1 && w.writer[0].scope == 0 && w.todo.len() == 2 }
+    assert reaches(space) { w => w.disk[1].ver == 2 && !w.disk[1].kept }
+    assert reaches(space) { w => w.dead && w.tickets[0] is .Saved { need } && w.disk[1].ver > need[1] }
+}
+
+test "each save that somebody asks for ends, if the writer answers" {
+    let sp = verify.spec<Saves, World, Act>(Saves { writes: 2, asks: 2, dies: false })
+    let space = sp.explore(.{ name: "saves" })
+    assert space.states_len() == 11_874
+    sp.liveness(space, .{ name: "saves" })
+}
+
+test "a broken save rule is found" {
+    let caught: Vec<verify.BreakVerdict> = [
+        verify.breaks("a failed scope is not marked", walked(Saves { bug: .NotMarked, writes: 2, asks: 1 }).verdict, op: .Some("change")),
+        verify.breaks("the answer comes at the start", walked(Saves { bug: .EarlyAnswer, writes: 2, asks: 1 }).verdict, op: .Some("ticket")),
+        verify.breaks("a request joins the save that runs", walked(Saves { bug: .JoinsRunning, writes: 2, asks: 1 }).verdict, op: .Some("ticket")),
+        // Without tickets: with one, the answer that comes too early is found first.
+        verify.breaks("next forgets the job", walked(Saves { bug: .OutForgotten, writes: 2, asks: 0 }).verdict, op: .Some("writer")),
+        verify.breaks("the claims go last", walked(Saves { bug: .ClaimsLast, writes: 2, asks: 1 }).verdict, op: .Some("claims")),
+    ]
+    let sp = verify.spec<Saves, World, Act>(Saves { bug: .RequestLost, writes: 2, asks: 1, dies: false })
+    let lost = sp.try_liveness(sp.explore(.{ name: "saves" }), .{ name: "saves" })
+    caught.push(verify.breaks("a request during a save is lost", lost, kind: .Some(.Liveness)))
+    let sound = verify.spec<Saves, World, Act>(Saves { writes: 2, asks: 1, dies: false })
+    let hangs = sound.try_liveness_of<Saves, World, Act, Fact, Law, verify.Exact<Saves, World>>(
+        sound.explore(.{ name: "saves" }),
+        [.LeadsTo { trigger: .Waits { ticket: 0 }, response: .Answered { ticket: 0 } }],
+        [.Weak { law: .Next }, .Weak { law: .Hear }],
+        .{ name: "saves" },
+    )
+    caught.push(verify.breaks("the writer hangs", hangs, kind: .Some(.Liveness)))
+    verify.assert_all_break(caught)
+}
+
+/// A crash while there are claims. The worker p claims "a", which holds 1 when it is public and 2 when it is
+/// private; "b" stays public. fails: the writer can fail. during: a claim can come while a save runs.
+@derive(Copy)
+priv struct Gap { saves: Saves, fails: bool = false, during: bool = false }
+
+/// The answer of a function, or .None when it refuses. The claims come from the store, which holds each one.
+priv fn called(mut s: state_blood.store.Store, id: str, data: str) -> Option<str> {
+    let (claims, _) = state_blood.claims.restore(s)
+    let input = state_blood.canon.Json { text: data.clone() }
+    let rules = state_blood.handlers.Rules { max_value_bytes: .None, watched: false }
+    try { .Some(state_blood.handlers.dispatch(mut s, id, claims, input.value(), rules)?.reply.text) } catch {
+        state_blood.handlers.HandlerError { .. } => .None,
+    }
+}
+
+priv fn claims_a(mut s: state_blood.store.Store) -> bool {
+    let (claims, _) = state_blood.claims.restore(s)
+    let request = state_blood.claims.Request { prefix: "p", scopes: ["a"], worker_id: "w" }
+    let workers = state_blood.canon.Json { text: r#"{"workers":[{"id":"w","name":"p"}]}"# }
+    try { state_blood.handlers.claim(mut s, mut claims, request, .Ok(workers.value()))?.claimed } catch {
+        state_blood.handlers.HandlerError { .. } => false,
+    }
+}
+
+/// The store that the next start makes from the disk.
+priv fn Gap.restarted(m: Gap, w: World) -> state_blood.store.Store {
+    let scopes: Vec<(str, std.json.Value)> = []
+    for i in 0..3 {
+        if !w.disk[i].kept { continue }
+        let (key, value) = m.saves.entry(i, w.disk[i].ver)
+        let file = std.json.object()
+        file.push(key, value.value())
+        scopes.push((NAMES[i].clone(), file.finish()))
+    }
+    state_blood.store.Store.from_loaded(state_blood.disk.Loaded { scopes: move scopes, skipped: [] })
+}
+
+impl verify.Model<World, Act> for Gap {
+    fn init(_m: Self, mut out: Vec<World>) { out.push(World.start()) }
+
+    fn actions(m: Self, w: World, mut out: Vec<Act>) {
+        if w.dead { return }
+        for scope in 1..3 { out.push(.Write { scope }) }
+        if m.during || !w.running { out.push(.Claim) }
+        out.push(.Secret)
+        // The rest is as in Saves, which has no writes and tickets left.
+        let rest: Vec<Act> = []
+        m.saves.actions(w, mut rest)
+        for a in rest { if m.fails || !(a is .WriteFails) { out.push(a) } }
+    }
+
+    fn step(m: Self, w: World, a: Act) -> Option<World> {
+        let (scope, ver): (u64, u64) = match a {
+            .Write { scope } => (scope, 1),
+            .Secret => (1, 2),
+            .Claim => (0, 1),
+            _ => return m.saves.step(w, a),
+        }
+        let (v, s) = m.saves.real(w)
+        // The real functions decide: "a" is closed to state::set after the claim, and p has nothing before it.
+        let done = match a {
+            .Claim => claims_a(mut s),
+            .Secret => {
+                let old = s.get("a", "k") ?? state_blood.canon.Json { text: "null" }
+                called(mut s, "p::state::compare-and-set", "{\"scope\":\"a\",\"key\":\"k\",\"expected\":${old.text},\"value\":2}") is .Some(_)
+            },
+            _ => called(mut s, "state::set", "{\"scope\":\"${NAMES[scope]}\",\"key\":\"k\",\"value\":1}") is .Some(_),
+        }
+        if !done { return .None }
+        let n = w.clone()
+        n.memory[scope] = Held { ver, kept: true }
+        if !n.order.contains(scope) { n.order.push(scope) }
+        n.read(m.saves, v, mut s)
+        .Some(n)
+    }
+
+    fn check(m: Self, w: World, mut out: Vec<verify.FailureId>) {
+        if w.odd { out.push(broken("model", "not the real state")) }
+        if !w.dead { return }
+        let s = m.restarted(w)
+        if called(mut s, "state::get", r#"{"scope":"a","key":"k"}"#) == .Some("2") { out.push(broken("private", "public after a crash")) }
+    }
+}
+
+priv fn crashed(fails: bool, during: bool, bug: Bug) -> verify.Explored<World, Act, verify.Exact<Gap, World>> {
+    let m = Gap { saves: Saves { bug, writes: 0, asks: 0, claims: true }, fails, during }
+    verify.spec<Gap, World, Act>(m).try_explore(.{ name: "crash" })
+}
+
+test "after a crash a private scope is closed, if its claim came between two saves and no write failed" {
+    let found = crashed(false, false, .None)
+    must_hold(found.verdict)
+    assert found.space.states_len() == 2_518
+    assert reaches(found.space) { w => w.dead && w.disk[1].ver == 2 }
+    assert reaches(found.space) { w => w.dead && w.disk[1].ver == 1 && w.disk[0].ver == 0 }
+    verify.breaks("the claims go last", crashed(false, false, .ClaimsLast).verdict, op: .Some("private")).assert_caught()
+}
+
+// Not fixed: the owner decides. The Rust worker has the same risk. When a gap is closed, its test fails: then make
+// a proof of it.
+test "known gap: a claim during a save can leave its scope public after a crash" {
+    // The save took "a" up when it was public. It writes the private value, and the claim waits for the next save.
+    verify.breaks("claim during a save", crashed(false, true, .None).verdict, op: .Some("private")).assert_caught()
+}
+
+test "known gap: a claims file that cannot be written can leave a private scope public after a crash" {
+    // The save goes on after the failure and writes "a".
+    verify.breaks("claims file not written", crashed(true, false, .None).verdict, op: .Some("private")).assert_caught()
+}

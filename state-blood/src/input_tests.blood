@@ -1,0 +1,124 @@
+namespace state_blood
+
+priv fn value(text: str) -> std.json.Value fails { canon.BadJson } { canon.parse(std.bytes.of_str(text))? }
+
+/// The text of the failure that read has for this input, with the fields of state::set.
+priv fn why(text: str) -> str fails { canon.BadJson } {
+    let fields = [
+        input.required("scope", .Text),
+        input.required("key", .Text),
+        input.Field { name: "value", alias: .Some("data"), required: true, kind: .Any },
+    ]
+    let v = value(text)?
+    try {
+        let _ = input.read(move v, "StateSetInput", fields)?
+        "no failure"
+    } catch {
+        input.BadInput { why } => why,
+    }
+}
+
+priv fn encoded(slots: Vec<Option<std.json.Value>>) -> Vec<str> {
+    let out: Vec<str> = []
+    for slot in slots {
+        match slot {
+            .Some(v) => out.push(v.encode()),
+            .None => out.push("absent"),
+        }
+    }
+    out
+}
+
+test "reads the fields from an object or from a list" {
+    let fields = [input.required("scope", .Text), input.Field { name: "value", alias: .Some("data"), required: true, kind: .Any }]
+    for text in [r#"{"scope":"s","data":1,"x":2}"#, r#"["s",1]"#] {
+        let v = value(text)?
+        let got = input.read(move v, "T", fields)?
+        assert encoded(got) == [r#""s""#, "1"]
+    }
+}
+
+test "an optional field may be absent" {
+    let fields = [input.Field { name: "a", alias: .None, required: false, kind: .Any }]
+    for text in ["{}", "[]"] {
+        let v = value(text)?
+        let got = input.read(move v, "T", fields)?
+        assert encoded(got) == ["absent"]
+    }
+}
+
+test "has the texts of serde" {
+    assert why("{}")? == "missing field `scope`"
+    assert why(r#"["s"]"#)? == "invalid length 1, expected struct StateSetInput with 3 elements"
+    assert why(r#"["s","k",1,2]"#)? == "invalid length 4, expected fewer elements in array"
+    assert why("1")? == "invalid type: integer `1`, expected struct StateSetInput"
+    assert why("-1.5")? == "invalid type: floating point `-1.5`, expected struct StateSetInput"
+    assert why("true")? == "invalid type: boolean `true`, expected struct StateSetInput"
+    assert why("null")? == "invalid type: null, expected struct StateSetInput"
+    assert why(r#"{"scope":1,"key":"k"}"#)? == "invalid type: integer `1`, expected a string"
+    assert why(r#"{"scope":1,"key":[]}"#)? == "invalid type: sequence, expected a string"
+    assert why(r#"{"scope":{}}"#)? == "invalid type: map, expected a string"
+    assert why(r#"{"scope":"s","key":"k","value":1,"data":1}"#)? == "duplicate field `value`"
+}
+
+test "quotes a text as Rust does" {
+    let text = r#""a\"b'\\\t\r\n\u0000\u0001\u007f\u00a0é\u0301😀""#
+    let quoted = r#""a\"b'\\\t\r\n\0\u{1}\u{7f}\u{a0}é\u{301}😀""#
+    assert why(text)? == "invalid type: string $quoted, expected struct StateSetInput"
+}
+
+test "a field of another type has the text of that type" {
+    for (kind, text, expected) in [
+        (input.Kind.Integer, "1.0", "invalid type: floating point `1.0`, expected i64"),
+        (input.Kind.Integer, "9223372036854775808", "invalid value: integer `9223372036854775808`, expected i64"),
+        (input.Kind.Integer, r#""1""#, r#"invalid type: string "1", expected i64"#),
+        (input.Kind.Path, "[1]", "data did not match any variant of untagged enum MergePath"),
+        (input.Kind.Ops, "{}", "invalid type: map, expected a sequence"),
+    ] {
+        let fields = [input.required("f", kind)]
+        let v = value("{\"f\":$text}")?
+        let got = try {
+            let _ = input.read(move v, "T", fields)?
+            "no failure"
+        } catch {
+            input.BadInput { why } => why,
+        }
+        assert got == expected
+    }
+}
+
+/// A JSON list whose copy takes far more heap than what reading it needs.
+priv fn large() -> str {
+    let out: str = "["
+    for i in 0..10_000 {
+        if i > 0 { out.push(",") }
+        out.push("\"item ${i}\"")
+    }
+    out.push("]")
+    out
+}
+
+/// Far more than the field tables and far less than one copy of large().
+priv const NO_COPY_BYTES: u64 = 16_384
+
+test "read does not copy the values" {
+    let big = large()
+    let ops = "[{\"type\":\"set\",\"path\":\"a\",\"value\":$big}]"
+    let v = value("{\"a\":$big,\"ops\":$ops}")?
+    let fields = [input.required("a", .Any), input.required("ops", .Ops)]
+    let before = std.perf.heap_bytes()
+    let got = input.read(move v, "T", fields)?
+    let used = std.perf.heap_bytes() - before
+    assert used < NO_COPY_BYTES
+    assert got.len() == 2
+}
+
+test "parse_ops does not copy the values" {
+    let big = large()
+    let v = value("[{\"type\":\"set\",\"path\":\"a\",\"value\":$big},[\"append\",\"b\",$big]]")?
+    let before = std.perf.heap_bytes()
+    let ops = update_ops.parse_ops(v)?
+    let used = std.perf.heap_bytes() - before
+    assert used < NO_COPY_BYTES
+    assert ops.len() == 2
+}

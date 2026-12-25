@@ -1,0 +1,454 @@
+/// What each function does to the store. specs holds their names and descriptions.
+namespace state_blood.handlers
+
+pub struct HandlerError { pub code: str, pub message: str }
+
+/// One write, for who watches the scopes. kind is the event_type. old is .None when the key was not there.
+pub struct Change {
+    pub kind: str
+    pub scope: str
+    pub key: str
+    pub old: Option<state_blood.canon.Json>
+    pub new: state_blood.canon.Json
+}
+
+/// durable: the reply must wait until a save that starts from now on has ended, and then it can be not_saved.
+pub struct Outcome { pub reply: state_blood.canon.Json, pub change: Option<Change>, pub durable: bool = false }
+
+/// What the settings say, and whether anybody wants the changes. A Change is a copy of the values, so
+/// without watched there is none.
+pub struct Rules { pub max_value_bytes: Option<u64>, pub watched: bool }
+
+/// What state::claim-namespace did. claimed: it reserved something. new_namespace: the prefix needs its
+/// functions now.
+pub struct Granted { pub reply: state_blood.canon.Json, pub claimed: bool, pub new_namespace: bool }
+
+/// Runs one function. What it writes stays written even when its reply is too long to send, as in
+/// the Rust worker. Two functions wait for the engine and are not here: state::claim-namespace, see
+/// claim_request and claim, and state::on-config-change, see reload_request. Nor is state::ui-content, which
+/// has nothing to do with the store: see ui_content.
+pub fn dispatch(
+    mut s: state_blood.store.Store,
+    function_id: str,
+    claims: state_blood.claims.Claims,
+    move data: std.json.Value,
+    rules: Rules,
+) -> Outcome fails { HandlerError } {
+    try {
+        match function_id {
+            "state::on-changed" => quiet(received(move data)),
+            "state::set" => set(mut s, claims, move data, rules)?,
+            "state::get" => {
+                let (scope, key) = scope_and_key(move data, "StateGetInput")?
+                must_be_open(claims, scope)?
+                quiet(or_null(s.get(scope, key)))
+            },
+            "state::delete" => delete(mut s, claims, move data, rules)?,
+            "state::update" => update(mut s, claims, move data, rules)?,
+            "state::list" => {
+                let scope = group(move data)?
+                must_be_open(claims, scope)?
+                quiet(s.list(scope))
+            },
+            "state::list_keys" => {
+                let scope = group(move data)?
+                must_be_open(claims, scope)?
+                quiet(field("keys", texts(s.keys(scope))))
+            },
+            "state::list_groups" => {
+                let _ = state_blood.input.read(move data, "StateListGroupsInput", [])?
+                quiet(field("groups", texts([g.clone() for g in s.scopes() if !claims.is_reserved(g)])))
+            },
+            "state::compare-and-set" => compare_and_set(mut s, claims, move data, rules)?,
+            "state::barrier" => quiet(barrier(mut s, move data)?),
+            _ => {
+                let .Some(owner) = claims.owner_of(function_id) else {
+                    fail HandlerError { code: "function_not_found", message: "Function not found" }
+                }
+                accessor(mut s, claims, owner.0, owner.1, move data)?
+            },
+        }
+    } catch {
+        state_blood.input.BadInput { why } => fail malformed(why),
+        state_blood.barrier.BadArrival { why } => fail refused("BARRIER_ERROR: $why"),
+        _ => ?,
+    }
+}
+
+/// The first half of state::claim-namespace: what the caller asks for. The second half needs to know who
+/// that is, which the engine must be asked.
+pub fn claim_request(mut invoke: state_blood.wire.Invoke) -> state_blood.claims.Request fails { HandlerError } {
+    let worker_id: Option<str> = .None
+    // An observer has no worker behind it.
+    if !invoke.activation && invoke.caller is .Some(caller) { worker_id = caller.worker_id.clone() }
+    let data = std.mem.replace(mut invoke.data, std.json.Value.Null)
+    try { state_blood.claims.read_request(move data, worker_id)? } catch {
+        state_blood.input.BadInput { why } => fail malformed(why),
+        state_blood.claims.BadClaim { why } => fail refused(why),
+    }
+}
+
+/// The second half. workers is what engine::workers::list answered. The scopes are given here and not
+/// before, so of two claims that wait at the same time one gets them.
+pub fn claim(
+    mut s: state_blood.store.Store,
+    mut claims: state_blood.claims.Claims,
+    r: state_blood.claims.Request,
+    workers: state_blood.wire.Reply,
+) -> Granted fails { HandlerError } {
+    let caller = try { state_blood.claims.name_of(r.worker_id, workers)? } catch { e => fail refused(e.why) }
+    if caller != r.prefix {
+        fail refused("FORBIDDEN: worker `$caller` may only claim namespace `$caller`, not `${r.prefix}`")
+    }
+    let (claimed, new_namespace) = match claims.claim(r.prefix, r.scopes) {
+        .Fresh { new_namespace, .. } => (true, new_namespace),
+        .Owned => (false, false),
+        .Conflict { why } => fail refused("SCOPE_CONFLICT: $why"),
+    }
+    let scopes = claims.owned(r.prefix)
+    if claimed { let _ = s.set(state_blood.claims.SCOPE, r.prefix, state_blood.claims.stored(r.prefix, scopes)) }
+    let out: str = "{"
+    put(mut out, "claimed", state_blood.canon.Json { text: "$claimed" })
+    put(mut out, "functions", state_blood.canon.Json.of(texts([f.id.clone() for f in state_blood.specs.accessors(r.prefix)])))
+    put(mut out, "scopes", state_blood.canon.Json.of(texts(scopes)))
+    Granted { reply: closed(move out), claimed, new_namespace }
+}
+
+/// Checks the input of state::on-config-change. Nothing in it counts: anybody can call that function.
+pub fn reload_request(mut invoke: state_blood.wire.Invoke) fails { HandlerError } {
+    let data = std.mem.replace(mut invoke.data, std.json.Value.Null)
+    try { let _ = state_blood.input.read(move data, "ConfigChangeRequest", [])? } catch { e => fail malformed(e.why) }
+}
+
+/// The file of the page that state::ui-content is asked for.
+pub fn ui_content(mut invoke: state_blood.wire.Invoke, assets: [state_blood.ui.Asset]) -> state_blood.canon.Json
+    fails { HandlerError }
+{
+    let data = std.mem.replace(mut invoke.data, std.json.Value.Null)
+    let path = try {
+        let slots = state_blood.input.read(move data, "UiContentInput", [state_blood.input.required("path", .Text)])?
+        state_blood.input.text(taken(mut slots, 0))?
+    } catch { e => fail malformed(e.why) }
+    let at = assets.find_index({ a => a.path() == path }) ?? fail refused(state_blood.ui.unknown_path(path))
+    let out: str = "{"
+    put(mut out, "content", text(assets[at].text))
+    put(mut out, "content_type", text(assets[at].content_type))
+    closed(move out)
+}
+
+/// The error of a durable call whose save failed. What the call wrote stays in memory.
+pub fn not_saved() -> HandlerError { refused("FLUSH_ERROR: private state could not be persisted") }
+
+/// What state::on-changed is called with.
+pub fn event(c: Change) -> state_blood.canon.Json {
+    let out: str = "{"
+    put(mut out, "event_type", text(c.kind))
+    put(mut out, "key", text(c.key))
+    put(mut out, "new_value", c.new)
+    put_old(mut out, c.old)
+    put(mut out, "scope", text(c.scope))
+    put(mut out, "type", text("state"))
+    closed(move out)
+}
+
+/// The functions of a claim. They reach the scopes of its prefix only, and nobody hears of their writes.
+priv fn accessor(
+    mut s: state_blood.store.Store,
+    claims: state_blood.claims.Claims,
+    prefix: str,
+    verb: str,
+    move data: std.json.Value,
+) -> Outcome fails { HandlerError, state_blood.input.BadInput } {
+    match verb {
+        "get" => {
+            let (scope, key) = scope_and_key(move data, "StateGetInput")?
+            must_own(claims, prefix, scope)?
+            quiet(or_null(s.get(scope, key)))
+        },
+        "list" => {
+            let scope = group(move data)?
+            must_own(claims, prefix, scope)?
+            quiet(s.list(scope))
+        },
+        _ => {
+            // serde reads this input from an object only.
+            if data is .List { .. } { fail state_blood.input.invalid_type(data, "struct PrivateCompareAndSetInput") }
+            let fields = swap_fields()
+            fields.push(state_blood.input.Field { name: "durable", alias: .None, required: false, kind: .Bool })
+            let slots = state_blood.input.read(move data, "PrivateCompareAndSetInput", fields)?
+            let durable = taken(mut slots, 4).as_bool() ?? false
+            let Swap { scope, key, expected, value } = swap(mut slots)?
+            must_own(claims, prefix, scope)?
+            let (swapped, current) = match s.compare_and_set(scope, key, expected, move value) {
+                .Swapped { .. } => (true, Option<state_blood.canon.Json>.None),
+                .Missed { current } => (false, Option<state_blood.canon.Json>.Some(current)),
+            }
+            let out: str = "{"
+            if current is .Some(json) { put(mut out, "current", json) }
+            put(mut out, "durable", state_blood.canon.Json { text: "$durable" })
+            put(mut out, "swapped", state_blood.canon.Json { text: "$swapped" })
+            // Also after a miss: the write of an earlier call may not be on the disk.
+            Outcome { reply: closed(move out), change: .None, durable }
+        },
+    }
+}
+
+priv fn must_be_open(claims: state_blood.claims.Claims, scope: str) fails { HandlerError } {
+    if claims.is_reserved(scope) { fail refused("RESERVED_SCOPE: `$scope` is private worker bookkeeping") }
+}
+
+priv fn must_own(claims: state_blood.claims.Claims, prefix: str, scope: str) fails { HandlerError } {
+    if !claims.owns(prefix, scope) {
+        fail refused("INVALID_SCOPE: `$scope` is not private state of namespace `$prefix`")
+    }
+}
+
+priv fn set(
+    mut s: state_blood.store.Store,
+    claims: state_blood.claims.Claims,
+    move data: std.json.Value,
+    rules: Rules,
+) -> Outcome fails { HandlerError, state_blood.input.BadInput } {
+    let fields = [
+        state_blood.input.required("scope", .Text),
+        state_blood.input.required("key", .Text),
+        state_blood.input.Field { name: "value", alias: .Some("data"), required: true, kind: .Any },
+    ]
+    let slots = state_blood.input.read(move data, "StateSetInput", fields)?
+    let scope = state_blood.input.text(taken(mut slots, 0))?
+    let key = state_blood.input.text(taken(mut slots, 1))?
+    must_be_open(claims, scope)?
+    let new = state_blood.canon.Json.of(taken(mut slots, 2))
+    if rules.max_value_bytes is .Some(limit) && new.text.len() > limit {
+        fail refused("VALUE_TOO_LARGE: value exceeds the configured max_value_bytes limit of $limit")
+    }
+    let out: str = "{"
+    put(mut out, "new_value", new)
+    let old = s.set(scope, key, move new)
+    put_old(mut out, old)
+    Outcome { reply: closed(move out), change: written(s, rules, move scope, move key, move old) }
+}
+
+priv fn delete(
+    mut s: state_blood.store.Store,
+    claims: state_blood.claims.Claims,
+    move data: std.json.Value,
+    rules: Rules,
+) -> Outcome fails { HandlerError, state_blood.input.BadInput } {
+    let (scope, key) = scope_and_key(move data, "StateDeleteInput")?
+    must_be_open(claims, scope)?
+    let old = s.remove(scope, key)
+    // An event also when there was nothing, as in the Rust worker.
+    let change: Option<Change> = if rules.watched {
+        .Some(Change { kind: "state:deleted", scope: move scope, key: move key, old: old.clone(), new: or_null(.None) })
+    } else {
+        .None
+    }
+    Outcome { reply: or_null(move old), change: move change }
+}
+
+priv fn update(
+    mut s: state_blood.store.Store,
+    claims: state_blood.claims.Claims,
+    move data: std.json.Value,
+    rules: Rules,
+) -> Outcome fails { HandlerError, state_blood.input.BadInput } {
+    let fields = [
+        state_blood.input.required("scope", .Text),
+        state_blood.input.required("key", .Text),
+        state_blood.input.required("ops", .Ops),
+    ]
+    let slots = state_blood.input.read(move data, "StateUpdateInput", fields)?
+    let scope = state_blood.input.text(taken(mut slots, 0))?
+    let key = state_blood.input.text(taken(mut slots, 1))?
+    let ops = state_blood.update_ops.parse_ops(taken(mut slots, 2))?
+    must_be_open(claims, scope)?
+    let r = s.updated(scope, key, ops)
+    let out: str = "{"
+    if r.errors.len() > 0 { put(mut out, "errors", state_blood.canon.Json.of(list_value([op_error(e) for e in r.errors]))) }
+    put(mut out, "new_value", r.new)
+    put_old(mut out, r.old)
+    // Stored even when every operation failed, like the Rust worker.
+    let _ = s.set(scope, key, r.new)
+    Outcome { reply: closed(move out), change: written(s, rules, move scope, move key, r.old) }
+}
+
+/// What a compare-and-set asks for.
+priv struct Swap { scope: str, key: str, expected: Option<state_blood.canon.Json>, value: state_blood.canon.Json }
+
+priv fn swap_fields() -> Vec<state_blood.input.Field> {
+    [
+        state_blood.input.required("scope", .Text),
+        state_blood.input.required("key", .Text),
+        state_blood.input.Field { name: "expected", alias: .None, required: false, kind: .Any },
+        state_blood.input.required("value", .Any),
+    ]
+}
+
+/// The values of swap_fields.
+priv fn swap(mut slots: Vec<Option<std.json.Value>>) -> Swap fails { state_blood.input.BadInput } {
+    let scope = state_blood.input.text(taken(mut slots, 0))?
+    let key = state_blood.input.text(taken(mut slots, 1))?
+    let expected: Option<state_blood.canon.Json> = match slots[2].take() {
+        .Some(v) => .Some(state_blood.canon.Json.of(v)),
+        .None => .None,
+    }
+    Swap { scope: move scope, key: move key, expected: move expected, value: state_blood.canon.Json.of(taken(mut slots, 3)) }
+}
+
+priv fn compare_and_set(
+    mut s: state_blood.store.Store,
+    claims: state_blood.claims.Claims,
+    move data: std.json.Value,
+    rules: Rules,
+) -> Outcome fails { HandlerError, state_blood.input.BadInput } {
+    let slots = state_blood.input.read(move data, "CompareAndSetInput", swap_fields())?
+    let Swap { scope, key, expected, value } = swap(mut slots)?
+    must_be_open(claims, scope)?
+    match s.compare_and_set(scope, key, expected, move value) {
+        .Swapped { old } => Outcome {
+            reply: state_blood.canon.Json { text: r#"{"swapped":true}"# },
+            change: written(s, rules, move scope, move key, move old),
+        },
+        .Missed { current } => {
+            let out: str = "{"
+            put(mut out, "current", current)
+            put(mut out, "swapped", state_blood.canon.Json { text: "false" })
+            quiet(closed(move out))
+        },
+    }
+}
+
+/// A barrier writes its own scope here and never through set: it is not a change that anybody
+/// watches.
+priv fn barrier(mut s: state_blood.store.Store, move data: std.json.Value) -> state_blood.canon.Json
+    fails { HandlerError, state_blood.input.BadInput, state_blood.barrier.BadArrival }
+{
+    let fields = [
+        state_blood.input.Field { name: "event", alias: .None, required: false, kind: .Any },
+        state_blood.input.Field { name: "condition_config", alias: .None, required: false, kind: .Rule },
+    ]
+    let slots = state_blood.input.read(move data, "BarrierInput", fields)?
+    let event = taken(mut slots, 0)
+    let config = taken(mut slots, 1)
+    if config is .Null {
+        fail refused("BARRIER_CONFIG: state::barrier needs `condition_config` { id, expect, key_from?, carry? } — on a harness::observe observer it goes in `conditions: [{ function_id, config }]`")
+    }
+    let rule = state_blood.barrier.read_rule(move config)?
+    let id = rule.id.clone()
+    let old = s.get(state_blood.barrier.SCOPE, id)
+    let current: Option<std.json.Value> = .None
+    if old is .Some(j) { current = .Some(j.value()) }
+    let state_blood.barrier.Arrived { state, decision } = state_blood.barrier.arrive(move current, move rule, move event)?
+    let new = state_blood.canon.Json.of(state)
+    // Without a stored state, one that holds nothing is not worth a file.
+    let before = old ?? state_blood.canon.Json { text: "null" }
+    let unchanged = if before.text == "null" {
+        new.text == r#"{"arrived":{},"complete":false}"#
+    } else {
+        state_blood.canon.same_json(before, new)
+    }
+    if !unchanged {
+        let _ = s.set(state_blood.barrier.SCOPE, id, move new)
+    }
+    state_blood.canon.Json.of(decision)
+}
+
+/// The outcome of a call that makes no event.
+priv fn quiet(move reply: state_blood.canon.Json) -> Outcome { Outcome { reply: move reply, change: .None } }
+
+/// The change of a write that just replaced old.
+priv fn written(
+    s: state_blood.store.Store,
+    rules: Rules,
+    move scope: str,
+    move key: str,
+    move old: Option<state_blood.canon.Json>,
+) -> Option<Change> {
+    if !rules.watched { return .None }
+    let kind = if old is .Some(_) { "state:updated" } else { "state:created" }
+    let new = or_null(s.get(scope, key))
+    .Some(Change { kind, scope: move scope, key: move key, old: move old, new: move new })
+}
+
+/// The data of a call without the key that the engine adds to it.
+priv fn received(move data: std.json.Value) -> state_blood.canon.Json {
+    let .Object { keys, values } = data else { return state_blood.canon.Json.of(data) }
+    let out = std.json.object()
+    for i in 0..keys.len() {
+        if keys[i] != "_caller_worker_id" { out.push(keys[i], values[i]) }
+    }
+    state_blood.canon.Json.of(out.finish())
+}
+
+/// The input is not what the function takes.
+priv fn malformed(why: str) -> HandlerError {
+    HandlerError { code: "invocation_failed", message: "serialization error: $why" }
+}
+
+priv fn refused(why: str) -> HandlerError { HandlerError { code: "invocation_failed", message: "handler error: $why" } }
+
+priv fn scope_and_key(move data: std.json.Value, type_name: str) -> (str, str) fails { state_blood.input.BadInput } {
+    let fields = [state_blood.input.required("scope", .Text), state_blood.input.required("key", .Text)]
+    let slots = state_blood.input.read(move data, type_name, fields)?
+    let scope = state_blood.input.text(taken(mut slots, 0))?
+    (scope, state_blood.input.text(taken(mut slots, 1))?)
+}
+
+/// The scope of list and list_keys.
+priv fn group(move data: std.json.Value) -> str fails { state_blood.input.BadInput } {
+    let slots = state_blood.input.read(move data, "StateGetGroupInput", [state_blood.input.required("scope", .Text)])?
+    state_blood.input.text(taken(mut slots, 0))?
+}
+
+/// The value of a required field, which read has found.
+priv fn taken(mut slots: Vec<Option<std.json.Value>>, at: u64) -> std.json.Value { slots[at].take() ?? std.json.Value.Null }
+
+priv fn or_null(move v: Option<state_blood.canon.Json>) -> state_blood.canon.Json { v ?? state_blood.canon.Json { text: "null" } }
+
+/// Adds a member to an object that is still open. The caller keeps the names in order.
+priv fn put(mut out: str, name: str, value: state_blood.canon.Json) {
+    out.push(if out.len() > 1 { ",\"" } else { "\"" })
+    out.push(name)
+    out.push("\":")
+    out.push(value.text)
+}
+
+priv fn put_old(mut out: str, old: Option<state_blood.canon.Json>) {
+    match old {
+        .Some(v) => put(mut out, "old_value", v),
+        .None => put(mut out, "old_value", or_null(.None)),
+    }
+}
+
+priv fn text(s: str) -> state_blood.canon.Json { state_blood.canon.Json { text: std.json.encode(s) } }
+
+priv fn closed(move out: str) -> state_blood.canon.Json {
+    out.push("}")
+    state_blood.canon.Json { text: move out }
+}
+
+priv fn op_error(e: state_blood.update_ops.OpError) -> std.json.Value {
+    let out = std.json.object()
+    out.push("code", string(e.code))
+    out.push("doc_url", string(state_blood.update_ops.DOC_URL))
+    out.push("message", string(e.message))
+    out.push("op_index", std.json.Value.from_u64(e.op_index))
+    out.finish()
+}
+
+priv fn string(s: str) -> std.json.Value { std.json.Value.Str { value: s.clone() } }
+
+priv fn texts(items: Vec<str>) -> std.json.Value { list_value([string(s) for s in items]) }
+
+priv fn list_value(move items: Vec<std.json.Value>) -> std.json.Value {
+    let out: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for x in move items { out.push(x) }
+    std.json.Value.List { items: move out }
+}
+
+priv fn field(name: str, value: std.json.Value) -> state_blood.canon.Json {
+    let out: str = "{"
+    put(mut out, name, state_blood.canon.Json.of(value))
+    closed(move out)
+}

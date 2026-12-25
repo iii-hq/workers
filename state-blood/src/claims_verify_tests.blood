@@ -1,0 +1,205 @@
+/// Proofs about private scopes. Each step makes the real Claims and Store from a small state and calls the
+/// real handler. A restart reads the claims file that the handler made, as after a save that succeeded.
+/// pkg/verify visits every state.
+namespace state_blood.claims
+
+priv const PREFIXES: [str; 2] = ["p", "q"]
+/// The last one is the worker's own, which nobody can claim.
+priv const NAMES: [str; 4] = ["a", "b", "c", SCOPE]
+/// All sets of these names, as bits.
+priv const SETS: u64 = 16
+
+/// The public functions that take a scope.
+priv const PUBLIC: [str; 7] = ["get", "set", "delete", "update", "list", "list_keys", "compare-and-set"]
+
+/// The fields of the real Claims, and the text of the claims file. Only the model knows the rest. first: the
+/// prefix that got each scope first. part: a claim gave some of its scopes, or a refused one changed something.
+@derive(Eq, Hash)
+priv struct Known {
+    owners: Vec<(str, str)> = []
+    served: Vec<str> = []
+    file: Option<str> = .None
+    first: [Option<u64>; 3]
+    part: bool = false
+}
+
+@derive(Eq, Hash, Copy, Show)
+priv enum Act { Claim { prefix: u64, set: u64 }, Restart }
+
+/// One broken rule for each mutant.
+@derive(Eq, Copy)
+priv enum Bug {
+    None
+    /// A refused claim keeps the scopes that were free.
+    KeepsPart
+    /// Who claims last has the scope.
+    LastWins
+    /// Who claims last has the scope too.
+    Shared
+    /// The file has only the scopes of the last claim.
+    FileForgets
+    /// The public functions do not look at the claims.
+    PublicOpen
+    /// The functions of a prefix reach the scopes of the other one.
+    WrongFunctions
+}
+
+@derive(Copy)
+priv struct Rules { bug: Bug }
+
+priv fn broken(op: str, move what: str) -> verify.FailureId { verify.FailureId.invariant(op, .Custom(move what)) }
+
+priv fn names_in(set: u64) -> Vec<str> { [NAMES[i].clone() for i in 0..4 if (set >> i) & 1 == 1] }
+
+priv fn Known.claims(k: Known) -> Claims { Claims { owners: k.owners.clone(), served: k.served.clone() } }
+
+/// The store that a start makes from the claims file.
+priv fn Known.store(k: Known) -> state_blood.store.Store {
+    let scopes: Vec<(str, std.json.Value)> = []
+    if k.file is .Some(text) { scopes.push((SCOPE.clone(), state_blood.canon.Json { text: text.clone() }.value())) }
+    state_blood.store.Store.from_loaded(state_blood.disk.Loaded { scopes: move scopes, skipped: [] })
+}
+
+/// The state after a claim.
+priv fn Rules.claimed(m: Rules, k: Known, prefix: u64, set: u64) -> Known {
+    let c = k.claims()
+    let s = k.store()
+    let name = PREFIXES[prefix]
+    let scopes = names_in(set)
+    let request = Request { prefix: name.clone(), scopes: scopes.clone(), worker_id: name.clone() }
+    let workers = state_blood.canon.Json { text: r#"{"workers":[{"id":"p","name":"p"},{"id":"q","name":"q"}]}"# }
+    let granted = try {
+        let _ = state_blood.handlers.claim(mut s, mut c, request, .Ok(workers.value()))?
+        true
+    } catch { state_blood.handlers.HandlerError { .. } => false }
+    let mine = [scope.clone() for scope in scopes if scope != SCOPE]
+    match m.bug {
+        .KeepsPart if !granted => {
+            for scope in mine { if !c.is_reserved(scope) { c.owners.push((scope.clone(), name.clone())) } }
+            c.owners.sort()
+        },
+        .LastWins if !granted => {
+            for pair in mut c.owners { if mine.contains(pair.0) { pair.1 = name.clone() } }
+        },
+        .Shared if !granted => {
+            for scope in mine { if c.is_reserved(scope) { c.owners.push((scope.clone(), name.clone())) } }
+            c.owners.sort()
+        },
+        .FileForgets if granted && !mine.is_empty() => { let _ = s.set(SCOPE, name, stored(name, mine)) },
+        _ => {},
+    }
+    let n = k.clone()
+    n.owners = c.owners.clone()
+    n.served = c.served.clone()
+    if s.snapshot(SCOPE) is .Some(json) { n.file = .Some(json.text.clone()) }
+    n.part = if granted { !scopes.all({ scope => c.owns(name, scope) }) } else { n != k }
+    for i in 0..3 {
+        for p in 0..2 { if n.first[i] is .None && c.owns(PREFIXES[p], NAMES[i]) { n.first[i] = .Some(p) } }
+    }
+    n
+}
+
+/// Whether a function takes this scope from the caller.
+priv fn takes(k: Known, c: Claims, id: str, scope: str) -> bool {
+    let s = k.store()
+    let data = state_blood.canon.Json { text: "{\"scope\":\"$scope\",\"key\":\"k\",\"value\":1,\"ops\":[]}" }
+    let rules = state_blood.handlers.Rules { max_value_bytes: .None, watched: false }
+    try {
+        let _ = state_blood.handlers.dispatch(mut s, id, c, data.value(), rules)?
+        true
+    } catch { state_blood.handlers.HandlerError { .. } => false }
+}
+
+/// What state::list_groups shows when every scope holds something.
+priv fn groups(k: Known, c: Claims) -> str {
+    let s = k.store()
+    for name in NAMES { let _ = s.set(name, "k", state_blood.canon.Json { text: "1" }) }
+    let rules = state_blood.handlers.Rules { max_value_bytes: .None, watched: false }
+    try { state_blood.handlers.dispatch(mut s, "state::list_groups", c, std.json.object().finish(), rules)?.reply.text } catch { e => e.message.clone() }
+}
+
+impl verify.Model<Known, Act> for Rules {
+    fn init(_m: Self, mut out: Vec<Known>) { out.push(Known { first: [.None, .None, .None] }) }
+
+    fn actions(_m: Self, _k: Known, mut out: Vec<Act>) {
+        for prefix in 0..2 { for set in 0..SETS { out.push(.Claim { prefix, set }) } }
+        out.push(.Restart)
+    }
+
+    fn step(m: Self, k: Known, a: Act) -> Option<Known> {
+        match a {
+            .Claim { prefix, set } => .Some(m.claimed(k, prefix, set)),
+            .Restart => {
+                let (c, _) = restore(k.store())
+                let n = k.clone()
+                n.owners = c.owners.clone()
+                n.served = c.served.clone()
+                .Some(n)
+            },
+        }
+    }
+
+    fn check(m: Self, k: Known, mut out: Vec<verify.FailureId>) {
+        // Sorted, and no scope twice.
+        for i in 1..k.owners.len() {
+            if !is_before(k.owners[i - 1].0, k.owners[i].0) { out.push(broken("owner", "two for one scope")) }
+        }
+        let c = k.claims()
+        for i in 0..3 {
+            let .Some(p) = k.first[i] else { continue }
+            if !c.is_reserved(NAMES[i]) {
+                out.push(broken("owner", "public again"))
+            } else if !c.owns(PREFIXES[p], NAMES[i]) {
+                out.push(broken("owner", "changed"))
+            }
+        }
+        if k.part { out.push(broken("claim", "in part")) }
+        m.check_functions(k, mut out)
+    }
+}
+
+/// A scope without an owner is open to the public functions only, and a private one to those of its owner only.
+priv fn Rules.check_functions(m: Rules, k: Known, mut out: Vec<verify.FailureId>) {
+    let c = k.claims()
+    let seen = if m.bug is .PublicOpen { Claims.new() } else { c.clone() }
+    let listed = groups(k, seen)
+    for i in 0..4 {
+        let owner: Option<u64> = if i < 3 { k.first[i] } else { .None }
+        let open = i < 3 && owner is .None
+        if listed.contains("\"${NAMES[i]}\"") != open { out.push(broken("public", "wrong scope")) }
+        for verb in PUBLIC {
+            if takes(k, seen, "state::$verb", NAMES[i]) != open { out.push(broken("public", "wrong scope")) }
+        }
+        for p in 0..2 {
+            let id = PREFIXES[if m.bug is .WrongFunctions { 1 - p } else { p }]
+            for verb in VERBS {
+                if takes(k, c, "$id::state::$verb", NAMES[i]) != (owner == .Some(p)) { out.push(broken("function", "wrong scope")) }
+            }
+        }
+    }
+}
+
+priv fn walked(bug: Bug) -> verify.Explored<Known, Act, verify.Exact<Rules, Known>> {
+    verify.spec<Rules, Known, Act>(Rules { bug }).try_explore(.{ name: "claims" })
+}
+
+test "no claim and no restart can break the rules of private scopes" {
+    let found = walked(.None)
+    // assert_proved does not show the steps.
+    if found.verdict is .Violated { detail, witness: .Trace { steps, .. }, .. } { std.test.fail_msg("$detail: $steps") }
+    found.verdict.assert_proved()
+    // Each scope has p, q or nobody: 27 ways. In 12 of them both have something, and either can be the first.
+    assert found.space.states_len() == 39
+}
+
+test "a broken rule of private scopes is found" {
+    let checks: Vec<verify.BreakVerdict> = [
+        verify.breaks("a refused claim keeps a part", walked(.KeepsPart).verdict, kind: .Some(.Custom("in part"))),
+        verify.breaks("the last claim wins", walked(.LastWins).verdict, kind: .Some(.Custom("changed"))),
+        verify.breaks("two owners", walked(.Shared).verdict, kind: .Some(.Custom("two for one scope"))),
+        verify.breaks("the file forgets", walked(.FileForgets).verdict, kind: .Some(.Custom("public again"))),
+        verify.breaks("public functions do not look", walked(.PublicOpen).verdict, op: .Some("public")),
+        verify.breaks("functions of the other prefix", walked(.WrongFunctions).verdict, op: .Some("function")),
+    ]
+    verify.assert_all_break(checks)
+}

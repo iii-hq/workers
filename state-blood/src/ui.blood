@@ -1,0 +1,58 @@
+/// The page of the iii console: the two files that the Rust worker embeds, and the folder in which a developer
+/// builds them again. The rules are those of crates/console-ui.
+namespace state_blood.ui
+
+/// The function of the console that a worker observes to offer it a file.
+pub const ASSET: str = "ade::ui::asset"
+
+/// text is what we serve now. observer is the id of the one that offers the file to the console.
+pub struct Asset { pub kind: str, pub file: str, pub content_type: str, pub text: str, pub observer: str = "" }
+
+/// The name of the asset for the console.
+pub fn Asset.path(a: Asset) -> str { "state/${a.file}" }
+
+/// What is built in, in the order in which the console must get it: a page without its style looks broken.
+/// state_blood.ui_assets is generated: the comments on the lines that use it show in the compiler error when
+/// it is missing.
+pub fn assets() -> Vec<Asset> {
+    let css = state_blood.ui_assets.STYLES_CSS // missing? run: node tools/build-ui.mjs
+    let js = state_blood.ui_assets.PAGE_JS // missing? run: node tools/build-ui.mjs
+    [
+        Asset { kind: "style", file: "styles.css", content_type: "text/css; charset=utf-8", text: css },
+        Asset { kind: "script", file: "page.js", content_type: "text/javascript; charset=utf-8", text: js },
+    ]
+}
+
+/// Why there is no content, in the words of the Rust worker.
+pub fn unknown_path(path: str) -> str {
+    "UNKNOWN_UI_ASSET: '$path' is not one of this worker's ui assets (expected one of: state/page.js, state/styles.css)"
+}
+
+/// The folder that III_STATE_UI_WATCH asks for. .None: watch nothing.
+pub fn watch_dir(asked: str) -> Option<str> {
+    for off in ["", "0", "false"] { if std.text.eq_ignore_ascii_case(asked, off) { return .None } }
+    for on in ["1", "true"] { if std.text.eq_ignore_ascii_case(asked, on) { return .Some("ui/dist") } }
+    // A built file stands for its folder.
+    if std.path.extension_view(asked) == .Some("js") { return .Some((std.path.parent_view(asked) ?? "").to_owned()) }
+    .Some(asked.clone())
+}
+
+/// Each file of the page that is in the folder, and its text. Without the ones that are not there or not
+/// UTF-8, which a build may still be writing.
+pub fn look(dir: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    for file in ["styles.css", "page.js"] {
+        try { out.push((file.clone(), std.sys.Fs.read_text(std.path.join(dir, file))?)) } catch { _ => {} }
+    }
+    out
+}
+
+/// Looks once per second, on a thread of its own: a slow folder must not hold up the replies.
+pub fn watch(dir: str, stop: std.sync.WaitFlag, found: std.sync.Channel<Vec<(str, str)>>) needs { std.sys.Fs } {
+    while !stop.wait_timeout(WATCH_NS) {
+        // No room: nobody has taken the last one yet. The files are still there the next time.
+        let _ = found.try_send(look(dir))
+    }
+}
+
+priv const WATCH_NS: u64 = 1_000_000_000

@@ -1,0 +1,147 @@
+namespace state_blood
+
+priv fn json(text: str) -> std.json.Value fails { canon.BadJson } { canon.parse(std.bytes.of_str(text))? }
+
+/// The text the store keeps for this JSON.
+priv fn kept(text: str) -> canon.Json fails { canon.BadJson } { canon.Json.of(json(text)?) }
+
+priv fn text_of(j: Option<canon.Json>) -> str {
+    match j {
+        .Some(v) => v.text.clone(),
+        .None => "absent",
+    }
+}
+
+priv fn new_store() -> store.Store { store.Store.from_loaded(disk.Loaded { scopes: [], skipped: [] }) }
+
+test "keeps insertion order across remove and overwrite" {
+    let s = new_store()
+    for k in ["a", "b", "c"] { let _ = s.set("s", k, kept("1")?) }
+    assert s.remove("s", "a") is .Some(_)
+    assert text_of(s.set("s", "b", kept("2")?)) == "1"
+    assert s.keys("s") == ["b", "c"]
+    let _ = s.set("s", "a", kept("3")?)
+    assert s.keys("s") == ["b", "c", "a"]
+    assert s.list("s").text == "[2,1,3]"
+    assert text_of(s.get("s", "a")) == "3"
+    assert s.get("s", "zz") is .None && s.get("zz", "a") is .None
+    assert s.keys("zz").len() == 0 && s.list("zz").text == "[]"
+}
+
+test "an emptied scope is still listed" {
+    let s = new_store()
+    let _ = s.set("s", "k", kept("1")?)
+    let _ = s.set("b", "k", kept("1")?)
+    assert s.remove("s", "k") is .Some(_)
+    assert s.remove("s", "k") is .None
+    assert s.remove("nope", "k") is .None
+    assert s.scopes() == ["b", "s"]
+}
+
+test "compare and set treats null as absent" {
+    let s = new_store()
+    assert swapped(s.compare_and_set("s", "k", .None, kept("null")?)) == "absent"
+    assert swapped(s.compare_and_set("s", "k", .None, kept("{\"a\":1,\"b\":2}")?)) == "null"
+    assert swapped(s.compare_and_set("s", "k", .Some(kept("{\"b\":2,\"a\":1}")?), kept("1")?)) == r#"{"a":1,"b":2}"#
+    match s.compare_and_set("s", "k", .Some(kept("1.0")?), kept("2")?) {
+        .Missed { current } => assert current.text == "1",
+        _ => assert false,
+    }
+    match s.compare_and_set("s", "new", .Some(kept("1")?), kept("2")?) {
+        .Missed { current } => assert current.text == "null",
+        _ => assert false,
+    }
+    assert swapped(s.compare_and_set("s", "new", .Some(kept("null")?), kept("2")?)) == "absent"
+}
+
+/// What the swap replaced.
+priv fn swapped(result: store.Cas) -> str {
+    match result {
+        .Swapped { old } => text_of(old),
+        .Missed { .. } => "missed",
+    }
+}
+
+test "a missed compare and set creates nothing" {
+    let s = new_store()
+    let _ = s.compare_and_set("s", "k", .Some(kept("1")?), kept("2")?)
+    assert s.scopes().len() == 0 && !s.is_dirty()
+}
+
+test "updated gives the new value and stores nothing" {
+    let s = new_store()
+    let ops = update_ops.parse_ops(json(r#"[{"type":"append","path":"__proto__","value":1}]"#)?)?
+    let r = s.updated("s", "k", ops)
+    assert r.old is .None
+    assert r.new.text == "{}"
+    assert r.errors.len() == 1
+    assert s.get("s", "k") is .None && !s.is_dirty()
+}
+
+test "an update can nest deeper than a message" {
+    let s = new_store()
+    let deep = "${"[".repeat(124)}${"]".repeat(124)}"
+    let path = "[${"\"p\",".repeat(31)}\"p\"]"
+    let ops = update_ops.parse_ops(json("[{\"type\":\"append\",\"path\":$path,\"value\":$deep}]")?)?
+    for n in 1..4 {
+        let r = s.updated("s", "k", ops)
+        assert r.errors.len() == 0
+        assert r.new.text.contains(std.text.join([deep.clone() for _ in 0..n], ","))
+        let _ = s.set("s", "k", r.new)
+    }
+}
+
+test "a list is one json text" {
+    let s = new_store()
+    assert s.list("s").text == "[]"
+    for k in ["b", "a", "c"] { let _ = s.set("s", k, kept("{\"k\":\"$k\"}")?) }
+    assert s.list("s").text == r#"[{"k":"b"},{"k":"a"},{"k":"c"}]"#
+    for k in ["a", "b", "c"] { let _ = s.remove("s", k) }
+    assert s.list("s").text == "[]"
+}
+
+test "a snapshot is the file text" {
+    let s = new_store()
+    assert s.snapshot("s") is .None
+    let _ = s.set("s", "a", kept("1")?)
+    let _ = s.set("s", "b", kept(r#"{"c":2}"#)?)
+    assert text_of(s.snapshot("s")) == r#"{"a":1,"b":{"c":2}}"#
+    let _ = s.set("q", "say \"oi\"", kept("null")?)
+    assert text_of(s.snapshot("q")) == r#"{"say \"oi\"":null}"#
+    let _ = s.remove("s", "a")
+    let _ = s.remove("s", "b")
+    assert s.snapshot("s") is .None
+}
+
+test "drain_dirty takes each changed scope once" {
+    let s = store.Store.from_loaded(disk.Loaded { scopes: [("old", json("{\"k\":1}")?)], skipped: [] })
+    assert !s.is_dirty() && s.drain_dirty().is_empty()
+    for scope in ["b", "a", "b"] { let _ = s.set(scope, "k", kept("1")?) }
+    let _ = s.remove("old", "nope")
+    assert s.drain_dirty() == ["b", "a"]
+    assert !s.is_dirty() && s.drain_dirty().is_empty()
+    let _ = s.remove("old", "k")
+    assert s.drain_dirty() == ["old"]
+}
+
+test "the claims are saved before the scopes that they close" {
+    let s = new_store()
+    for scope in ["ledger", claims.SCOPE, "other"] { let _ = s.set(scope, "k", kept("1")?) }
+    assert s.drain_dirty() == [claims.SCOPE, "ledger", "other"]
+    for scope in ["ledger", claims.SCOPE] { s.mark(scope) }
+    let v = saver.Saver.new()
+    v.request(.None)
+    assert sent(mut v, mut s) == "${claims.SCOPE} {\"k\":1}"
+    wrote(mut v, mut s, claims.SCOPE, true)
+    assert sent(mut v, mut s) == r#"ledger {"k":1}"#
+}
+
+test "a scope can be marked again" {
+    let s = new_store()
+    let _ = s.set("s", "k", kept("1")?)
+    let _ = s.drain_dirty()
+    s.mark("s")
+    s.mark("s")
+    assert s.drain_dirty() == ["s"]
+    assert text_of(s.get("s", "k")) == "1"
+}

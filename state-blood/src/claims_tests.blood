@@ -1,0 +1,213 @@
+namespace state_blood
+
+priv fn claimed(mut c: claims.Claims, prefix: str, scopes: Vec<str>) -> str {
+    match c.claim(prefix, scopes) {
+        .Fresh { scopes, new_namespace } => "${if new_namespace { "new" } else { "grown" }} ${std.text.join(scopes, " ")}",
+        .Owned => "owned",
+        .Conflict { why } => why,
+    }
+}
+
+test "claiming reserves scopes and is idempotent" {
+    let c = claims.Claims.new()
+    assert !c.is_reserved("acme_ledger")
+    assert claimed(mut c, "acme", ["acme_owner", "acme_ledger"]) == "new acme_owner acme_ledger"
+    assert c.is_reserved("acme_ledger") && c.is_reserved("acme_owner") && !c.is_reserved("agent_state")
+    assert claimed(mut c, "acme", ["acme_ledger", "acme_owner"]) == "owned"
+    assert claimed(mut c, "acme", ["acme_ledger", "acme_extra"]) == "grown acme_extra"
+    assert c.owned("acme") == ["acme_extra", "acme_ledger", "acme_owner"]
+    assert c.prefixes() == ["acme"]
+}
+
+test "finds every scope, whatever its name" {
+    let c = claims.Claims.new()
+    let scopes = ["b", "", "a", "é", "ab", "a/b", "A", "z", "aa", "\u{10ffff}", "a b", "ß"]
+    // One claim for each: the list must stay in order.
+    for scope in scopes { let _ = claimed(mut c, "p$scope", [scope.clone()]) }
+    for scope in scopes {
+        assert c.owns("p$scope", scope) && !c.owns("q", scope)
+        assert !c.is_reserved("$scope!") && !c.is_reserved("!$scope")
+    }
+    let many = ["s${(i * 7919) % 5000}" for i in 0..5000]
+    assert claimed(mut c, "many", many.clone()).starts_with("new ")
+    for scope in many { assert c.owns("many", scope) }
+    assert c.owned("many").len() == 5000 && claimed(mut c, "many", many) == "owned"
+}
+
+test "a scope belongs to its first claimant" {
+    let c = claims.Claims.new()
+    let _ = claimed(mut c, "first", ["shared"])
+    assert claimed(mut c, "second", ["shared"]) == "scope `shared` is already claimed by namespace `first`"
+    assert c.owned("first") == ["shared"]
+}
+
+test "a conflict changes nothing" {
+    let c = claims.Claims.new()
+    let _ = claimed(mut c, "first", ["taken"])
+    let _ = claimed(mut c, "second", ["new", "taken"])
+    assert !c.is_reserved("new")
+    assert c.owned("second").is_empty() && c.prefixes() == ["first"]
+    assert claimed(mut c, "second", ["new"]) == "new new"
+}
+
+test "a claim of nothing gives nothing" {
+    let c = claims.Claims.new()
+    assert claimed(mut c, "acme", []) == "owned"
+    assert c.prefixes().is_empty() && c.owner_of("acme::state::get") is .None
+}
+
+test "a prefix owns its own scopes and functions only" {
+    let c = claims.Claims.new()
+    let _ = claimed(mut c, "acme", ["acme_ledger"])
+    let _ = claimed(mut c, "wf", ["wf_runs"])
+    assert c.owns("acme", "acme_ledger") && c.owns("wf", "wf_runs")
+    assert !c.owns("acme", "wf_runs") && !c.owns("acme", "agent_state") && !c.owns("nobody", "acme_ledger")
+    for verb in ["get", "list", "compare-and-set"] {
+        assert c.owner_of("acme::state::$verb") == .Some(("acme", verb.clone()))
+        assert c.owner_of("nobody::state::$verb") is .None
+    }
+    for id in ["acme::state::set", "acme::state::", "::state::get", "state::get", "acme::get", "x::acme::state::get"] {
+        assert c.owner_of(id) is .None
+    }
+}
+
+test "the worker's own scopes are always private and nobody can claim them" {
+    let c = claims.Claims.new()
+    for scope in [claims.SCOPE, barrier.SCOPE] {
+        assert c.is_reserved(scope)
+        assert claimed(mut c, "acme", ["acme_ledger", scope.clone()]) == "scope `$scope` is reserved by the state worker"
+    }
+    assert c.owned("acme").is_empty() && !c.is_reserved("acme_ledger")
+}
+
+/// The request in this data, or why it is refused.
+priv fn request(data: str, worker_id: Option<str>) -> str fails { canon.BadJson } {
+    try {
+        let r = claims.read_request(canon.parse(std.bytes.of_str(data))?, worker_id)?
+        "${r.worker_id} ${r.prefix}: ${std.text.join(r.scopes, " ")}"
+    } catch {
+        claims.BadClaim { why } => why,
+        input.BadInput { why } => why,
+        _ => ?,
+    }
+}
+
+test "a request must have a usable prefix and scopes, and a caller" {
+    let w: Option<str> = .Some("w1")
+    assert request(r#"{"functions_prefix":"my-worker_2","scopes":["b","a"]}"#, w)? == "w1 my-worker_2: b a"
+    // What the caller says about itself does not count.
+    assert request(r#"{"functions_prefix":"harness","scopes":["a"],"_caller_worker_id":"w9"}"#, w)? == "w1 harness: a"
+    assert request(r#"{"functions_prefix":"harness","scopes":["a"],"_caller_worker_id":"w9"}"#, .None)? == "UNKNOWN_CALLER: the engine did not identify the caller"
+    for prefix in ["", "bad prefix", "bad::prefix", "é"] {
+        assert request("{\"functions_prefix\":\"$prefix\",\"scopes\":[\"\"]}", w)? == "INVALID_PREFIX: functions_prefix must be non-empty [A-Za-z0-9_-]"
+    }
+    assert request(r#"{"functions_prefix":"a","scopes":["state_barrier",""]}"#, .None)? == "INVALID_SCOPE: scopes must be non-empty"
+    assert request(r#"{"functions_prefix":"a","scopes":["b","state_barrier"]}"#, .None)? == "RESERVED_SCOPE: `state_barrier` is state worker bookkeeping"
+    assert request(r#"{"functions_prefix":"a","scopes":["__state_private_namespaces"]}"#, .None)? == "RESERVED_SCOPE: `__state_private_namespaces` is state worker bookkeeping"
+    assert request(r#"{"functions_prefix":"a","scopes":["b",1]}"#, w)? == "invalid type: integer `1`, expected a string"
+    assert request(r#"{"functions_prefix":"a","scopes":"b"}"#, w)? == "invalid type: string \"b\", expected a sequence"
+}
+
+/// The name of the worker w1 in this answer, or why there is none.
+priv fn name_in(reply: wire.Reply) -> str {
+    try { claims.name_of("w1", reply)? } catch { e => e.why.clone() }
+}
+
+test "the engine says which name a worker has" {
+    for c in [
+        (r#"{"workers":[{"id":"w0","name":"other"},{"id":"w1","name":"acme"},{"id":"w1","name":"late"}]}"#, "acme"),
+        (r#"{"workers":[{"id":"w0","name":"w1"}]}"#, "none"),
+        (r#"{"workers":[{"id":"w1"}]}"#, "none"),
+        (r#"{"workers":[{"id":"w1","name":1}]}"#, "none"),
+        (r#"{"workers":{}}"#, "none"),
+        ("null", "none"),
+    ] {
+        let want = if c.1 == "none" { "UNKNOWN_CALLER: worker id `w1` is not registered" } else { c.1.clone() }
+        assert name_in(wire.Reply.Ok(canon.parse(std.bytes.of_str(c.0))?)) == want
+    }
+    assert name_in(wire.Reply.TimedOut) == "CALLER_LOOKUP_ERROR: invocation timed out"
+    assert name_in(wire.Reply.Failed { code: "BUSY", message: "no" }) == "CALLER_LOOKUP_ERROR: remote error (BUSY): no"
+}
+
+/// The claims in a store with these records.
+priv fn restored(records: [(str, str)]) -> (claims.Claims, Vec<str>) fails { canon.BadJson } {
+    let s = new_store()
+    for r in records { let _ = s.set(claims.SCOPE, r.0, kept(r.1)?) }
+    claims.restore(s)
+}
+
+test "stored claims come back in their order" {
+    let (c, skipped) = restored([
+        ("wf", r#"{"functions_prefix":"wf","scopes":["runs","jobs"]}"#),
+        ("none", r#"{"functions_prefix":"none","scopes":[]}"#),
+        ("acme", r#"{"functions_prefix":"acme","scopes":["ledger"]}"#),
+    ])?
+    assert c.prefixes() == ["wf", "none", "acme"]
+    assert c.owned("wf") == ["jobs", "runs"] && c.owned("acme") == ["ledger"]
+    assert skipped.is_empty()
+    let (none, _) = restored([])?
+    assert none.prefixes().is_empty()
+}
+
+test "a damaged claim does not stop the others, and what it still says stays closed" {
+    let (c, skipped) = restored([
+        ("bad", r#"{"functions_prefix":1}"#),
+        ("worse", "null"),
+        ("half", r#"{"functions_prefix":"half","scopes":["a",1,"ledger","state_barrier","a2"]}"#),
+        ("acme", r#"{"functions_prefix":"acme","scopes":["ledger"]}"#),
+        ("named", r#"{"functions_prefix":1,"scopes":["b"]}"#),
+        ("list", r#"["listed",["c"],3]"#),
+        ("text", r#"{"functions_prefix":"text","scopes":"d"}"#),
+    ])?
+    let damaged = "which is damaged: invalid type: integer `1`, expected a string; a scope that cannot be read from it is public"
+    assert skipped == [
+        "skipped the private namespace in bad, $damaged; it keeps no scope closed",
+        "skipped the private namespace in worse, which is damaged: invalid type: null, expected struct PrivateNamespace; a scope that cannot be read from it is public; it keeps no scope closed",
+        "skipped the private namespace in half, $damaged; these scopes stay closed: \"a\", \"a2\"; only half can claim them again, without \"ledger\", \"state_barrier\"",
+        "skipped the private namespace in named, $damaged; these scopes stay closed: \"b\"; only named can claim them again",
+        "skipped the private namespace in list, which is damaged: invalid length 3, expected fewer elements in array; a scope that cannot be read from it is public; these scopes stay closed: \"c\"; only listed can claim them again",
+        "skipped the private namespace in text, which is damaged: invalid type: string \"d\", expected a sequence; a scope that cannot be read from it is public; these scopes stay closed: \"d\"; only text can claim them again",
+    ]
+    // Without functions, and closed also to every other claim.
+    assert c.prefixes() == ["acme"] && c.owned("acme") == ["ledger"]
+    for scope in ["a", "a2", "b", "c", "d"] { assert c.is_reserved(scope) }
+    assert claimed(mut c, "acme", ["a"]) == "scope `a` is already claimed by namespace `half`"
+    // The way out that the line gives.
+    assert claimed(mut c, "half", ["a", "a2"]) == "new a a2"
+    assert claimed(mut c, "named", ["b"]) == "new b"
+}
+
+test "nobody can claim the scopes of a prefix that is not valid" {
+    let (c, skipped) = restored([("a b", r#"{"functions_prefix":"a b","scopes":["x",1]}"#), ("", r#"{"functions_prefix":"","scopes":["y",1]}"#)])?
+    let damaged = "which is damaged: invalid type: integer `1`, expected a string; a scope that cannot be read from it is public"
+    assert skipped == [
+        "skipped the private namespace in a b, $damaged; these scopes stay closed: \"x\"; nobody can claim them again, because \"a b\" is not a valid prefix",
+        "skipped the private namespace in , $damaged; these scopes stay closed: \"y\"; nobody can claim them again, because \"\" is not a valid prefix",
+    ]
+    assert c.is_reserved("x") && c.is_reserved("y")
+}
+
+test "the scopes of a claim that conflicts stay closed" {
+    let (c, skipped) = restored([
+        ("one", r#"{"functions_prefix":"one","scopes":["shared"]}"#),
+        ("two", r#"{"functions_prefix":"two","scopes":["own","later","shared"]}"#),
+        ("three", r#"{"functions_prefix":"three","scopes":["state_barrier","own3"]}"#),
+        ("four", r#"{"functions_prefix":"four","scopes":["later"]}"#),
+        ("five", r#"{"functions_prefix":"five","scopes":["shared"]}"#),
+    ])?
+    assert skipped == [
+        "skipped the private namespace of two: scope `shared` is already claimed by namespace `one`; these scopes stay closed: \"own\"; only two can claim them again, without \"later\", \"shared\"",
+        "skipped the private namespace of three: scope `state_barrier` is reserved by the state worker; these scopes stay closed: \"own3\"; only three can claim them again, without \"state_barrier\"",
+        "skipped the private namespace of five: scope `shared` is already claimed by namespace `one`; it keeps no scope closed",
+    ]
+    // It takes nothing from a claim that holds, also not from a later one.
+    assert c.prefixes() == ["one", "four"] && c.owned("one") == ["shared"] && c.owned("four") == ["later"]
+    assert c.owner_of("two::state::get") is .None
+    assert c.is_reserved("own") && c.is_reserved("own3")
+    // Only who had them can have them back.
+    assert claimed(mut c, "one", ["own"]) == "scope `own` is already claimed by namespace `two`"
+    assert claimed(mut c, "two", ["own"]) == "new own"
+    assert claimed(mut c, "two", ["own"]) == "owned"
+    assert claimed(mut c, "three", ["own3"]) == "new own3"
+    assert c.owned("three") == ["own3"]
+}

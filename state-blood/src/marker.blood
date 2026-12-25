@@ -1,0 +1,32 @@
+/// ~/.iii/run/worker-<pid>-1.json: how `iii ps` finds a worker, as the Rust SDK writes it. Never an
+/// error: without the file the worker is only harder to find.
+namespace state_blood.marker
+
+@derive(std.Json)
+priv struct Marker { pid: u32, url: str, name: str, sdk: str, started_at: i64 }
+
+/// Writes the marker under HOME and returns its path. .None when there is none to remove.
+pub fn announce(url: str, name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let home = std.sys.Env.var("HOME") ?? std.sys.Env.var("USERPROFILE") ?? return .None
+    write(home, url, name)
+}
+
+pub fn write(home: str, url: str, name: str) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let dir = std.path.join(std.path.join(home, ".iii"), "run")
+    let pid = std.sys.Process.pid()
+    let started_at = std.sys.Clock.wall().ns / 1_000_000
+    let text = std.json.encode(Marker { pid, url: url.clone(), name: name.clone(), sdk: "blood", started_at })
+    let path = std.path.join(dir, "worker-$pid-1.json")
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        // Written in place, not through a temporary file, as the SDK does.
+        let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o666)?
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.Fs.write_all(file, std.bytes.of_str(text))?
+        .Some(path.clone())
+    } catch { _ => .None }
+}
+
+pub fn remove(path: Option<str>) needs { std.sys.Fs } {
+    if path is .Some(p) { try { std.sys.Fs.remove(p)? } catch { _ => {} } }
+}

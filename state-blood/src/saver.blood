@@ -1,0 +1,121 @@
+/// Decides what goes to the disk and when: one save at a time, one scope at a time. run is the other
+/// half, on its own thread, and only sees the messages.
+namespace state_blood.saver
+
+/// The scope as it is now. No json: the scope is empty, so its file goes away.
+pub struct Job { pub scope: str, pub json: Option<state_blood.canon.Json> }
+
+/// No why: the scope is on the disk as the job said.
+pub struct Done { pub scope: str, pub why: Option<str> }
+
+/// A save that ended: how many scopes failed, the first of them for causes, and who waited for it.
+pub struct Batch { pub failed: u64, pub named: Vec<str>, pub tickets: Vec<u64> }
+
+/// So many scopes that failed are named in one line of the log, each with so many bytes of its name.
+priv const MAX_NAMED: u64 = 3
+priv const MAX_NAME: u64 = 80
+
+pub struct Saver {
+    /// The save that is running, and its scopes that are still to go, the next one last.
+    priv running: bool
+    priv now: Batch
+    priv todo: Vec<str>
+    /// A job is with the writer.
+    priv out: bool
+    /// Somebody wants a save that starts from now on, and the tickets that wait for it.
+    priv asked: bool
+    priv waiting: Vec<u64>
+    priv ended: Vec<Batch>
+}
+
+pub fn Saver.new() -> Saver {
+    Saver {
+        running: false,
+        now: Batch { failed: 0, named: [], tickets: [] },
+        todo: [],
+        out: false,
+        asked: false,
+        waiting: [],
+        ended: [],
+    }
+}
+
+/// Asks for a save of all that is marked now. One that is running may have missed it, so it does not
+/// count. The ticket comes back in the Batch; the periodic save has none.
+pub fn Saver.request(mut v: Saver, ticket: Option<u64>) {
+    v.asked = true
+    if ticket is .Some(t) { v.waiting.push(t) }
+}
+
+/// The next job for the writer. .None while it has one, or when there is nothing to do.
+pub fn Saver.next(mut v: Saver, mut s: state_blood.store.Store) -> Option<Job> {
+    if v.out { return .None }
+    if !v.running {
+        if !v.asked { return .None }
+        v.asked = false
+        v.running = true
+        v.now = Batch { failed: 0, named: [], tickets: std.mem.take(mut v.waiting) }
+        v.todo = s.drain_dirty()
+        v.todo.reverse()
+    }
+    let .Ok(scope) = try v.todo.pop() else {
+        v.end()
+        return .None
+    }
+    v.out = true
+    let json = s.snapshot(scope)
+    .Some(Job { scope: move scope, json: move json })
+}
+
+/// Takes the writer's answer. A scope that failed is marked again, for the next save.
+pub fn Saver.finished(mut v: Saver, mut s: state_blood.store.Store, d: Done)
+    requires v.out
+{
+    v.out = false
+    if d.why is .Some(why) {
+        s.mark(d.scope)
+        v.now.failed += 1
+        if v.now.named.len() < MAX_NAMED { v.now.named.push("${std.json.encode(shortened(d.scope))} ($why)") }
+    }
+    if v.todo.is_empty() { v.end() }
+}
+
+/// The oldest save that ended and was not taken yet.
+pub fn Saver.take_batch(mut v: Saver) -> Option<Batch> {
+    try { .Some(v.ended.remove(0)?) } catch { _ => .None }
+}
+
+/// Which scopes failed and why, for the log.
+pub fn Batch.causes(b: Batch) -> str {
+    let named = std.text.join(b.named, ", ")
+    if b.failed > b.named.len() { "$named and ${b.failed - b.named.len()} more" } else { named }
+}
+
+/// true until every save that somebody asked for has ended.
+pub fn Saver.busy(v: Saver) -> bool { v.asked || v.running }
+
+/// Writes one job after the other, until jobs is closed.
+pub fn run(jobs: std.sync.Channel<Job>, done: std.sync.Channel<Done>, dir: str) needs { std.sys.Fs } {
+    loop {
+        let job = try { jobs.recv()? } catch { _ => return }
+        let why: Option<str> = try {
+            match job.json {
+                .Some(file) => state_blood.disk.save(dir, job.scope, file.text)?,
+                .None => state_blood.disk.delete(dir, job.scope)?,
+            }
+            .None
+        } catch { e => .Some("${e.kind}") }
+        let _ = done.send(Done { scope: job.scope.clone(), why: move why })
+    }
+}
+
+priv fn Saver.end(mut v: Saver) {
+    v.running = false
+    v.ended.push(std.mem.replace(mut v.now, Batch { failed: 0, named: [], tickets: [] }))
+}
+
+/// A name can be as long as a message.
+priv fn shortened(name: str) -> str {
+    if name.len() <= MAX_NAME { return name.clone() }
+    "${name.get_view(0, name.floor_char_boundary(MAX_NAME)) ?? ""}…"
+}
