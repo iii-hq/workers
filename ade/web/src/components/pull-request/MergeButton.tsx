@@ -11,6 +11,7 @@ import {
   autoMergeLabel,
   autoMergeWaits,
   type MergeStep,
+  type Merging,
   methodLabel,
   QUEUE_WAITS,
   sureLabel,
@@ -28,6 +29,7 @@ export function MergeButton({
   commit,
   base,
   method,
+  methodName,
   provider,
   also,
   queues,
@@ -36,20 +38,12 @@ export function MergeButton({
   sending,
   isAskedElsewhere,
   onConfirm,
-}: {
+}: Merging & {
   does: MergeStep
   /** The pull request as people know it, with its repository. */
   name: string
-  /** What the person sees, whole: it is what goes in. */
-  commit: string
-  base: string
-  method: string
-  /** `github`, `gitlab`: they differ in what a push does to auto-merge. */
-  provider: string
   /** What it does besides, such as deleting the branch. */
   also?: string
-  /** The branch has a merge queue, which it only joins. */
-  queues?: boolean
   /** Why it can't be done now. */
   why?: string | null
   /** Something is on its way; `sending`: this button's own. */
@@ -65,21 +59,28 @@ export function MergeButton({
   const isArmed = !why && second.isArmed(does)
   const full =
     does === 'turn-on-auto-merge'
-      ? autoMergeLabel(method)
+      ? autoMergeLabel(method, methodName)
       : queues
         ? 'Add to the merge queue'
-        : methodLabel(method)
+        : methodLabel(method, methodName)
   const short = does === 'merge' ? full : autoMergeLabel()
   const label = sending
     ? BUSY[does]
     : isArmed
-      ? sureLabel(does, commit, base, provider, queues)
+      ? sureLabel(does, {
+          commit,
+          base,
+          method,
+          methodName,
+          provider,
+          queues,
+        })
       : null
   // Everything the click stands for, seen or heard, also while it asks.
   const what = [
     `${full}: ${name}, commit ${commit.slice(0, 7)} into ${base}.`,
     also && `It also does this: ${also}.`,
-    does === 'turn-on-auto-merge' && autoMergeWaits(provider),
+    does === 'turn-on-auto-merge' && autoMergeWaits(provider, queues),
     does === 'merge' && queues && QUEUE_WAITS,
   ]
     .filter(Boolean)

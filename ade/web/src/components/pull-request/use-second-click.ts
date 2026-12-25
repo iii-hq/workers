@@ -1,5 +1,6 @@
 // Copyright (c) 2026 T3 Tools Inc. (MIT, see ade/NOTICE)
 // From apps/web/src/components/pullRequest/useInlineActionConfirm.ts.
+import type { BaseUIEvent } from '@base-ui/react/types'
 import { type KeyboardEvent, type MouseEvent, useState } from 'react'
 
 const HOLDS_MS = 3_000
@@ -82,12 +83,15 @@ export function useSecondClick(subject: string) {
           event.preventDefault()
       },
       onClick: (event: MouseEvent<HTMLElement>) => {
-        if (event.detail > 1) return
+        // A menu would close over a click that doesn't count.
+        const ignore = () =>
+          (event as Partial<BaseUIEvent<typeof event>>).preventBaseUIHandler?.()
+        if (event.detail > 1) return ignore()
         if (
           active?.action === action &&
           active.element === event.currentTarget
         ) {
-          if (Date.now() - active.at < SOONEST_MS) return
+          if (Date.now() - active.at < SOONEST_MS) return ignore()
           setArmed(null)
           onConfirm()
         } else arm(action, event.currentTarget)

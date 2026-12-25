@@ -51,7 +51,7 @@ it('merges with the second click only', async () => {
   await show()
   expect(label()).toBe('Squash and merge')
   await click()
-  expect(label()).toBe('Merge aaaaaaa into main?')
+  expect(label()).toBe('Squash aaaaaaa into main?')
   expect(onConfirm).not.toHaveBeenCalled()
   await click()
   expect(onConfirm).toHaveBeenCalledTimes(1)
@@ -156,8 +156,11 @@ it('only joins the queue where the branch has one', async () => {
   await click()
   expect(label()).toBe('Add aaaaaaa to the merge queue of main?')
   await show({ queues: true, does: 'turn-on-auto-merge' })
+  expect(button().getAttribute('aria-description')).toContain(
+    'It joins the merge queue by itself',
+  )
   await click()
-  expect(label()).toBe('When checks pass, add to the queue of main?')
+  expect(label()).toBe('Auto-queue, later pushes too, for main?')
 })
 
 it('leaves the question to a dialog where there is one', async () => {
@@ -170,7 +173,7 @@ it('turns auto-merge on the same way', async () => {
   await show({ does: 'turn-on-auto-merge' })
   expect(label()).toBe('Auto-merge (squash and merge)')
   await click()
-  expect(label()).toBe('Auto-merge, later pushes too, into main?')
+  expect(label()).toBe('Auto-squash, later pushes too, into main?')
   await click()
   expect(onConfirm).toHaveBeenCalledTimes(1)
 })
