@@ -14,18 +14,16 @@ export function useRelatedChatCount(
 ): number {
   return useMemo(
     () =>
-      items
-        ? deriveLineage({
-            conversation,
-            conversations,
-            // Says how a chat is doing, never whether it is one of them.
-            connectionState: 'connected',
-            sideChats: sideChats
-              ? sideChatRows(items.side_chats, conversations, conversation.id)
-              : undefined,
-            engineSubagents: items.subagents,
-          }).total
-        : 0,
+      deriveLineage({
+        conversation,
+        conversations,
+        // Says how a chat is doing, never whether it is one of them.
+        connectionState: 'connected',
+        sideChats: sideChats
+          ? sideChatRows(items?.side_chats, conversations, conversation.id)
+          : undefined,
+        engineSubagents: items?.subagents,
+      }).total,
     [conversation, conversations, items, sideChats],
   )
 }

@@ -26,6 +26,7 @@ import {
   type ThreadShell,
   threadRelationshipRowStatus,
 } from './threadRelationships'
+import { useThreadTitle } from './use-thread-title'
 
 const THREAD_LINEAGE_INITIAL_COUNT = 6
 const THREAD_LINEAGE_PAGE_COUNT = 12
@@ -107,6 +108,27 @@ function ThreadLineageGroup({
   )
 }
 
+/** The agents under a listed one that this tab has not loaded. */
+function UnloadedAgents({
+  threadId,
+  count,
+}: {
+  threadId: string
+  count: number
+}) {
+  // A deleted chat can't be opened.
+  if (useThreadTitle(threadId, null).gone) return null
+  return (
+    <p
+      data-lineage-unloaded={threadId}
+      className="ps-6 pe-2 py-1.5 font-inter text-xs text-ink-faint"
+    >
+      {count} more {count === 1 ? 'agent' : 'agents'} under it. Open it to see{' '}
+      {count === 1 ? 'it' : 'them'}.
+    </p>
+  )
+}
+
 export interface ThreadRelationshipsPanelProps {
   lineage: Lineage
   /** Opens a chat beside this one. */
@@ -129,7 +151,7 @@ export function ThreadRelationshipsPanel({
 }: ThreadRelationshipsPanelProps) {
   // The chat this list opened last keeps the selected wash.
   const [openId, setOpenId] = useState<string | null>(null)
-  const { graph, rows, truncated } = lineage
+  const { graph, rows, truncated, unloaded } = lineage
 
   // The rows keep one object of actions, which calls what is current.
   const latest = useRef({ onOpenConversation, sideChats, showEntries })
@@ -166,6 +188,7 @@ export function ThreadRelationshipsPanel({
     const { threadId } = row
     const thread = graph.nodes.get(threadId)?.thread ?? null
     const kind = lineageRowKind(lineage, row)
+    const more = unloaded.get(threadId)
     return (
       <>
         <LineageRow
@@ -188,6 +211,7 @@ export function ThreadRelationshipsPanel({
             </ThreadLineageGroup>
           </div>
         ) : null}
+        {more ? <UnloadedAgents threadId={threadId} count={more} /> : null}
       </>
     )
   }

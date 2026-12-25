@@ -10,11 +10,11 @@ export function useThreadTitle(
   thread: ThreadShell | null,
 ): { title: string; gone: boolean } {
   const view = useMentionView('session', threadId, { readLive: false })
-  const gone = !thread && view.status === 'missing'
   const live = view.status === 'ready' ? view.view.label : undefined
   const last = view.status === 'missing' ? view.label : undefined
   return {
     title: live || thread?.title || last || 'Chat',
-    gone,
+    // Also while the engine's last list still has it.
+    gone: view.status === 'missing',
   }
 }

@@ -89,6 +89,22 @@ describe('the title of a row', () => {
     expect(button().lastElementChild?.textContent).toBe('Deleted')
     expect(host.querySelectorAll('button')).toHaveLength(1)
   })
+
+  it('says so too while the engine still lists the deleted chat', () => {
+    draw()
+    expect(button().disabled).toBe(false)
+    act(() => {
+      publishLiveMentionViews(
+        'session',
+        chatMentionViews([{ id: 'a', title: 'Read the code' }]),
+      )
+      mentionDeleted('session', 'a')
+      publishLiveMentionViews('session', new Map())
+    })
+    expect(button().disabled).toBe(true)
+    expect(button().lastElementChild?.textContent).toBe('Deleted')
+    expect(button().textContent).toContain('Read the code')
+  })
 })
 
 describe('the end of a row', () => {

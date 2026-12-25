@@ -26,6 +26,8 @@ export interface EngineSubagent {
   display?: string
   started_at_ms: number
   ended_at_ms?: number
+  /** The sub-agents under it, at any depth. */
+  descendants?: number
 }
 
 export interface LineageThreadsInput {

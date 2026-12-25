@@ -16,8 +16,10 @@ export interface Lineage {
   readonly graph: ThreadRelationshipGraph
   /** The parent, then each chat of this one with its own under it. */
   readonly rows: readonly ThreadRelationshipTreeRow[]
-  /** The family without the parent: what this chat led to. */
+  /** The family without the parent, `unloaded` included: what this chat led to. */
   readonly total: number
+  /** The agents under a listed one that this tab has not loaded, by its id. */
+  readonly unloaded: ReadonlyMap<string, number>
   readonly running: number
   /** The depth or size limit left chats out. */
   readonly truncated: boolean
@@ -50,20 +52,51 @@ export function deriveLineage(
     maxRows,
     maxDepth,
   })
+  const unloaded = unloadedAgents(graph, tree.rows, input.engineSubagents)
+  const parents = tree.rows.filter(({ edge }) =>
+    isParentThreadRelationship(edge, currentThreadId),
+  ).length
   return {
     currentThreadId,
     graph,
     ...tree,
-    total: tree.rows.some(({ edge }) =>
-      isParentThreadRelationship(edge, currentThreadId),
-    )
-      ? tree.total - 1
-      : tree.total,
+    total: [...unloaded.values()].reduce(
+      (sum, count) => sum + count,
+      tree.total - parents,
+    ),
+    unloaded,
     running: lineageRows(tree.rows).filter(
       ({ threadId, edge }) =>
         threadId === edge.targetThreadId && edge.status === 'running',
     ).length,
   }
+}
+
+/**
+ * The engine counts the agents under each one, the list holds the loaded. Both
+ * by who started them: a fork is listed under its source but keeps that link.
+ */
+function unloadedAgents(
+  graph: ThreadRelationshipGraph,
+  rows: readonly ThreadRelationshipTreeRow[],
+  engineSubagents: LineageThreadsInput['engineSubagents'],
+): ReadonlyMap<string, number> {
+  const unloaded = new Map<string, number>()
+  for (const { session_id, descendants = 0 } of engineSubagents ?? []) {
+    const row = lineageRows(rows).find(
+      ({ threadId }) => threadId === session_id,
+    )
+    if (!row) continue
+    const family = new Set([session_id])
+    for (const { threadId } of lineageRows(row.children)) {
+      const startedBy =
+        graph.nodes.get(threadId)?.thread?.conversation?.parentId
+      if (startedBy && family.has(startedBy)) family.add(threadId)
+    }
+    const missing = descendants - (family.size - 1)
+    if (missing > 0) unloaded.set(session_id, missing)
+  }
+  return unloaded
 }
 
 /** Every row, each followed by those under it. */

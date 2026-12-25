@@ -348,7 +348,7 @@ describe('ChatContextPanel', () => {
       section
         ?.querySelector('ul[aria-label="Under Read the code"]')
         ?.querySelector('[data-lineage-row="b"]'),
-    ).not.toBeNull()
+    ).toBeTruthy()
     act(() =>
       section
         ?.querySelector<HTMLElement>('[aria-label^="Open Release, parent"]')

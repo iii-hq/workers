@@ -299,8 +299,8 @@ import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
-import { MessageList, resolveEmptyState } from './MessageList'
 import { useRelatedChatCount } from './lineage/use-related-chat-count'
+import { MessageList, resolveEmptyState } from './MessageList'
 import { formatModelLabel } from './model-picker-presentation'
 import type { NewChatDraft } from './NewChatDialog'
 import { QuestionNotice } from './QuestionNotice'
@@ -792,7 +792,7 @@ export function ChatView({
   )
   const contextCount = contextItems.items
     ? contextItemCount(contextItems.items, relatedCount, dismissedPrKeys)
-    : 0
+    : relatedCount
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [detailsSection, setDetailsSection] = useState<
     ConversationDetailsSection | undefined
