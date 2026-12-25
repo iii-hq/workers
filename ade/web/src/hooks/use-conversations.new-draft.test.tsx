@@ -137,6 +137,36 @@ describe('the new chat across a browser restart', () => {
     expect(newChat().noProject).toBeUndefined()
   })
 
+  it('comes back without a project when it was set to none', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'half a thought'))
+    await act(async () => api.chooseNoProject(id))
+    await boot()
+    expect(newChat()).toMatchObject({
+      draftText: 'half a thought',
+      noProject: true,
+    })
+    // Said first and written then, too.
+    await act(async () => api.setDraftText(newChat().id, 'more'))
+    await boot()
+    expect(newChat().noProject).toBe(true)
+    await act(async () => api.setWorkingDir(newChat().id, '/w/api'))
+    await boot()
+    expect(newChat().draftText).toBe('more')
+    expect(newChat().noProject).toBeUndefined()
+  })
+
+  it('leaves the next new chat its project once that text is gone', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.chooseNoProject(id))
+    await act(async () => api.setDraftText(id, 'half a thought'))
+    await act(async () => api.setDraftText(id, ''))
+    await boot()
+    expect(newChat().noProject).toBeUndefined()
+  })
+
   it('knows a folder that was filled in from one that was picked', async () => {
     await boot()
     const { id } = newChat()

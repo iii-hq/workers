@@ -1,6 +1,7 @@
 import {
   type ClipboardEvent,
   type Ref,
+  type RefObject,
   useEffect,
   useImperativeHandle,
   useMemo,
@@ -27,8 +28,10 @@ import {
   hasPasted,
   NOTHING_PASTED,
   type Pasted,
+  pastedFrom,
   unsentChat,
   watchCaret,
+  withPasted,
 } from '@/lib/new-chat-draft'
 import {
   currentPlace,
@@ -73,6 +76,8 @@ interface AskProjectProps {
   conversations: readonly Conversation[]
   /** The chat this pane shows. */
   shownId: string | null | undefined
+  /** The pane's own element: whether it is on screen. */
+  pane: RefObject<HTMLElement | null>
   /** The IDE worker is there. Until then nobody knows where a chat can go. */
   ready: boolean
   drafts: DraftStore
@@ -101,6 +106,7 @@ export function AskProject({
   ref,
   conversations,
   shownId,
+  pane,
   ready,
   drafts,
   onWorkingDir,
@@ -178,6 +184,7 @@ export function AskProject({
     settled,
     chats: conversations,
     shownId,
+    pane,
     drafts,
     onAsk: show,
   })
@@ -252,26 +259,23 @@ export function AskProject({
     if (composerId !== null) requestComposerFocus(composerId)
   }
 
-  // The pane goes away with the list open: what was pasted does not.
+  // The pane goes away with the list open: what was pasted does not. A moment
+  // later, because its composer is still registered while it goes away too.
   const unsaved = useRef<() => void>(() => {})
   unsaved.current = () => {
     if (!open || !hasPasted(pasted)) return
     const { chatId } = asked
     if (conversations.some((chat) => chat.id === chatId))
-      void addToDraft(chatId as string, pasted, drafts)
+      queueMicrotask(() => void addToDraft(chatId as string, pasted, drafts))
     else onStartAnother({ noProject: false, ...pasted })
   }
   useEffect(() => () => unsaved.current(), [])
 
   const onPaste = (event: ClipboardEvent) => {
-    const text = event.clipboardData.getData('text/plain')
-    const files = Array.from(event.clipboardData.files)
-    if (!text && files.length === 0) return
+    const more = pastedFrom(event.clipboardData)
+    if (!hasPasted(more)) return
     event.preventDefault()
-    setPasted((before) => ({
-      text: [before.text, text].filter(Boolean).join('\n'),
-      files: [...before.files, ...files],
-    }))
+    setPasted((before) => withPasted(before, more))
   }
 
   const dismiss = (next: boolean) => {

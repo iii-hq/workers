@@ -96,7 +96,19 @@ export function NewChatDialog({
   // The send key's modifier caps (⌘, ⌥ or ⇧), shown ahead of the Enter cap.
   const sendModifiers = formatBinding(sendBinding(sendKey)).slice(0, -1)
   const [attachments, setAttachments] = useState<Attachment[]>([])
-  const [model, setModel] = useState<ModelId | null>(null)
+  // Only what the person or a profile picked. Without a pick, or while the
+  // picked one is not offered, it is the starting model of the list as it is.
+  const [pickedModel, setModel] = useState<ModelId | null>(null)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each opening reads the last model again.
+  const model = useMemo(
+    () =>
+      pickedModel !== null &&
+      (modelOptions.length === 0 ||
+        modelOptions.some((option) => option.id === pickedModel))
+        ? pickedModel
+        : startingModel(modelOptions),
+    [open, pickedModel, modelOptions],
+  )
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>(
     DEFAULT_THINKING_LEVEL,
   )
@@ -118,6 +130,7 @@ export function NewChatDialog({
       // while the dialog opens and must not be wiped behind it.
       setAgentProfile(undefined)
       setSystemPrompt(DEFAULT_SYSTEM_PROMPT_STATE)
+      setModel(null)
       return
     }
     setText(start?.text ?? '')
@@ -127,7 +140,6 @@ export function NewChatDialog({
       void attachmentsFromFiles(start.files).then((found) => {
         if (!closed) setAttachments((current) => [...found, ...current])
       })
-    setModel(startingModel(modelOptions))
     setThinkingLevel(loadLastThinkingLevel() ?? DEFAULT_THINKING_LEVEL)
     setNoProject(start?.noProject ?? false)
     setWorkingDir(
@@ -153,13 +165,6 @@ export function NewChatDialog({
       setThinkingLevel(next.reasoningEffort ?? DEFAULT_THINKING_LEVEL)
     }
   }
-
-  // A catalogue that arrives after the dialog opened fills an empty pick.
-  useEffect(() => {
-    if (open && model === null && modelOptions.length > 0) {
-      setModel(startingModel(modelOptions))
-    }
-  }, [open, model, modelOptions])
 
   // The voice worker's mic (and any other injected composer action), the
   // same component the composer's toolbar mounts. Dictation types into the

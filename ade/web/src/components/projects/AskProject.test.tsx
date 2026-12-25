@@ -309,14 +309,15 @@ describe('what is pasted into the list', () => {
     })
   })
 
-  it('is kept when the pane goes away with the list open', async () => {
-    await mount([web, api])
+  it('is kept when the pane and its composer go away with the list open', async () => {
+    await mount([web, api], { composer: true })
     await ask()
-    await paste('a stack trace')
+    await paste('a stack trace', file())
     await unmount()
-    expect(spies.inserted).toHaveBeenCalledWith(
-      expect.objectContaining({ text: 'a stack trace' }),
-    )
+    // Not to the composer that is going away as well.
+    expect(spies.inserted).not.toHaveBeenCalled()
+    expect(texts.get('chat')).toBe('a stack trace')
+    expect(files.get('chat')).toMatchObject([{ name: 'shot.png' }])
   })
 })
 

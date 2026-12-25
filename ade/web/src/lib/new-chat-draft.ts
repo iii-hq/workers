@@ -39,6 +39,16 @@ export const NOTHING_PASTED: Pasted = { text: '', files: [] }
 export const hasPasted = ({ text, files }: Pasted) =>
   text !== '' || files.length > 0
 
+export const pastedFrom = (data: DataTransfer): Pasted => ({
+  text: data.getData('text/plain'),
+  files: Array.from(data.files),
+})
+
+export const withPasted = (before: Pasted, more: Pasted): Pasted => ({
+  text: [before.text, more.text].filter(Boolean).join('\n'),
+  files: [...before.files, ...more.files],
+})
+
 /** Where a chat keeps what was written in it and not sent. */
 export interface DraftStore {
   getDraftText: (id: string) => string | undefined

@@ -1,6 +1,6 @@
 /** A pane with one unsent chat around `AskProject`, for its tests. */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, createRef, useState } from 'react'
+import { act, createRef, useEffect, useRef, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -73,7 +73,31 @@ let offs: (() => void)[] = []
 const edit = (id: string, change: Partial<Conversation>) =>
   setChats(chats.map((c) => (c.id === id ? { ...c, ...change } : c)))
 
-function World({ first, ready }: { first: Conversation[]; ready: boolean }) {
+/** This chat's composer, which goes away with the pane, after the list. */
+function PaneComposer() {
+  useEffect(() => {
+    const offs = [
+      registerComposer('in-pane', 'chat'),
+      onComposerInsert(spies.inserted, 'in-pane'),
+      onComposerAttach(spies.attached, 'in-pane'),
+    ]
+    return () => {
+      for (const off of offs) off()
+    }
+  }, [])
+  return null
+}
+
+function World({
+  first,
+  ready,
+  composer,
+}: {
+  first: Conversation[]
+  ready: boolean
+  composer: boolean
+}) {
+  const pane = useRef<HTMLDivElement>(null)
   const [list, setList] = useState(first)
   const [shown, show] = useState('chat')
   const [there, setThere] = useState(ready)
@@ -85,31 +109,35 @@ function World({ first, ready }: { first: Conversation[]; ready: boolean }) {
   setShown = show
   setReady = setThere
   return (
-    <AskProject
-      ref={handle}
-      conversations={list}
-      shownId={shown}
-      ready={there}
-      drafts={drafts}
-      onWorkingDir={(id, dir) => {
-        spies.onWorkingDir(id, dir)
-        edit(id, {
-          workingDir: dir,
-          workingDirPrefilled: undefined,
-          noProject: undefined,
-        })
-      }}
-      onNoProject={(id) => {
-        spies.onNoProject(id)
-        edit(id, { workingDir: null, noProject: true })
-      }}
-      onMoveToProject={async (id, projectId) => {
-        spies.onMoveToProject(id, projectId)
-        edit(id, { projectId })
-      }}
-      onOpenDialog={spies.onOpenDialog}
-      onStartAnother={spies.onStartAnother}
-    />
+    <div ref={pane} data-pane>
+      <AskProject
+        ref={handle}
+        conversations={list}
+        shownId={shown}
+        pane={pane}
+        ready={there}
+        drafts={drafts}
+        onWorkingDir={(id, dir) => {
+          spies.onWorkingDir(id, dir)
+          edit(id, {
+            workingDir: dir,
+            workingDirPrefilled: undefined,
+            noProject: undefined,
+          })
+        }}
+        onNoProject={(id) => {
+          spies.onNoProject(id)
+          edit(id, { workingDir: null, noProject: true })
+        }}
+        onMoveToProject={async (id, projectId) => {
+          spies.onMoveToProject(id, projectId)
+          edit(id, { projectId })
+        }}
+        onOpenDialog={spies.onOpenDialog}
+        onStartAnother={spies.onStartAnother}
+      />
+      {composer ? <PaneComposer /> : null}
+    </div>
   )
 }
 
@@ -119,13 +147,17 @@ export async function mount(
     setting = 'ask',
     chat = draft(),
     ready = true,
+    composer = false,
   }: {
     /** `null`: not read yet. */
     setting?: 'ask' | 'last' | null
     chat?: Conversation
     ready?: boolean
+    /** With a composer of its own, in place of the one that stays. */
+    composer?: boolean
   } = {},
 ) {
+  if (composer) removeComposer()
   if (projects) seedChatProjectsForTests(projects)
   queries = new QueryClient({
     defaultOptions: {
@@ -138,7 +170,7 @@ export async function mount(
     root?.render(
       <QueryClientProvider client={queries}>
         <TooltipProvider>
-          <World first={[chat]} ready={ready} />
+          <World first={[chat]} ready={ready} composer={composer} />
         </TooltipProvider>
       </QueryClientProvider>,
     ),
@@ -201,6 +233,15 @@ export const editChat = (change: Partial<Conversation>) =>
 export const removeChat = () => act(async () => setChats([]))
 export const showChat = (id: string) => act(async () => setShown(id))
 export const becomeReady = () => act(async () => setReady(true))
+
+/** A composer as the chat view draws it, for a click or a key in it. */
+export function composerOf(chatId: string): HTMLElement {
+  const view = document.body.appendChild(document.createElement('div'))
+  view.setAttribute('data-chat-session-id', chatId)
+  view.innerHTML =
+    '<div class="composer-shell"><div contenteditable="true" tabindex="0"></div><button>Model</button></div>'
+  return view.querySelector('[contenteditable]') as HTMLElement
+}
 
 export const field = () =>
   document.querySelector<HTMLInputElement>('input[role="combobox"]')

@@ -174,6 +174,7 @@ export function saveNewChatNoProject(noProject: boolean): void {
 }
 
 const NEW_CHAT_DRAFT_KEY = 'iii-chat-new-draft'
+const NEW_CHAT_DRAFT_NO_PROJECT_KEY = 'iii-chat-new-draft-no-project'
 
 /** What was typed in the new chat: a local draft with no session yet, so
     nothing on the server holds it. Kept here to outlive the browser; once
@@ -186,12 +187,25 @@ export function loadNewChatDraft(): string {
   }
 }
 
-export function saveNewChatDraft(text: string): void {
+/** `noProject`: that chat was set to "No project", and still is when its text
+    comes back. */
+export function saveNewChatDraft(text: string, noProject = false): void {
   try {
     if (text) localStorage.setItem(NEW_CHAT_DRAFT_KEY, text)
     else localStorage.removeItem(NEW_CHAT_DRAFT_KEY)
+    if (text && noProject)
+      localStorage.setItem(NEW_CHAT_DRAFT_NO_PROJECT_KEY, '1')
+    else localStorage.removeItem(NEW_CHAT_DRAFT_NO_PROJECT_KEY)
   } catch {
     /* best-effort */
+  }
+}
+
+export function loadNewChatDraftNoProject(): boolean {
+  try {
+    return localStorage.getItem(NEW_CHAT_DRAFT_NO_PROJECT_KEY) === '1'
+  } catch {
+    return false
   }
 }
 

@@ -3,8 +3,20 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { NewChatStart } from '@/components/projects/AskProject'
+import { saveLastModel } from '@/lib/storage'
 import { registerExtComposerAction } from '@/lib/ui-slots'
 import { NewChatDialog } from './NewChatDialog'
+
+const picker = vi.hoisted(() => ({
+  pick: undefined as undefined | ((id: string) => void),
+}))
+// Its menu needs a browser; here a test picks through its own handler.
+vi.mock('./ModelPicker', () => ({
+  ModelPicker: ({ onChange }: { onChange: (id: string) => void }) => {
+    picker.pick = onChange
+    return null
+  },
+}))
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
@@ -117,5 +129,57 @@ describe('NewChatDialog', () => {
       ),
     )
     expect(document.querySelector('textarea')?.value).toBe('half a thought')
+  })
+
+  describe('the model', () => {
+    const offer = (...ids: string[]) =>
+      ids.map((id) => ({ id, label: id, provider: 'maker' }) as never)
+    const last = 'maker::last'
+    const other = 'maker::other'
+    const show = async (options: never[], onOpenFull = vi.fn()) => {
+      await act(async () =>
+        root?.render(
+          <NewChatDialog
+            open
+            onOpenChange={vi.fn()}
+            modelOptions={options}
+            catalogLoading={false}
+            onCreate={vi.fn()}
+            onOpenFull={onOpenFull}
+          />,
+        ),
+      )
+      return async () => {
+        await act(async () => byLabel('Open as a full chat')?.click())
+        return onOpenFull.mock.lastCall?.[0]
+      }
+    }
+    const mountWith = async (...ids: string[]) => {
+      localStorage.clear()
+      saveLastModel(last)
+      root = createRoot(
+        document.body.appendChild(document.createElement('div')),
+      )
+      return show(offer(...ids))
+    }
+
+    it('is the last one again once that is offered, and the text stays', async () => {
+      await mountWith(other)
+      await type('half a thought')
+      const result = await show(offer(other, last))
+      expect(await result()).toMatchObject({
+        model: last,
+        text: 'half a thought',
+      })
+    })
+
+    it('stays the picked one, unless that is gone', async () => {
+      await mountWith(other, last, 'maker::third')
+      await act(async () => picker.pick?.(other))
+      let result = await show(offer(last, other))
+      expect((await result()).model).toBe(other)
+      result = await show(offer('maker::third', last))
+      expect((await result()).model).toBe(last)
+    })
   })
 })

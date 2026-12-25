@@ -34,6 +34,7 @@ import {
   button,
   chatNow,
   choose,
+  composerOf,
   draft,
   editChat,
   field,
@@ -154,6 +155,109 @@ describe('a question that comes before everything is known', () => {
     await later(() => foldersRead())
     expect(field()).toBeNull()
     await showChat('chat')
+    expect(field()).toBeNull()
+  })
+
+  const touch = (at: Element, type: 'pointerdown' | 'keydown') =>
+    at.dispatchEvent(new Event(type, { bubbles: true }))
+  const intoFrame = () => {
+    document.body.appendChild(document.createElement('iframe')).focus()
+    window.dispatchEvent(new Event('blur'))
+  }
+
+  it.each([
+    ['clicks somewhere', () => touch(document.body, 'pointerdown')],
+    ['presses a key somewhere', () => touch(document.body, 'keydown')],
+    [
+      "types in another chat's composer",
+      () => touch(composerOf('other'), 'keydown'),
+    ],
+    [
+      "clicks a button of this chat's composer",
+      () =>
+        touch(composerOf('chat').nextElementSibling as Element, 'pointerdown'),
+    ],
+    [
+      'clicks into what is written here already',
+      () => {
+        texts.set('chat', 'before')
+        touch(composerOf('chat'), 'pointerdown')
+        texts.delete('chat')
+      },
+    ],
+    ['clicks into a frame', intoFrame],
+  ])('is let go for good once the person %s', async (_name, busy) => {
+    slowFolders()
+    await mount([web, api])
+    await ask()
+    await later(busy)
+    // Whatever it was is over: only the moment itself counts.
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    await later(() => foldersRead())
+    expect(field()).toBeNull()
+  })
+
+  it.each([
+    [
+      'a composer of another chat has the caret',
+      () => composerOf('other').focus(),
+    ],
+    [
+      'the pane shows another page',
+      () => document.querySelector('[data-pane]')?.setAttribute('inert', ''),
+    ],
+    [
+      'the pane is hidden',
+      () => {
+        const pane = document.querySelector('[data-pane]')
+        if (pane) Object.assign(pane, { checkVisibility: () => false })
+      },
+    ],
+  ])('does not open while %s', async (_name, busy) => {
+    slowFolders()
+    await mount([web, api])
+    await ask()
+    busy()
+    await later(() => foldersRead())
+    expect(field()).toBeNull()
+  })
+
+  it.each([
+    ['a folder', { workingDir: '/w/web', workingDirPrefilled: undefined }],
+    ['"No project"', { workingDir: null, noProject: true }],
+  ])('is let go when %s is picked by hand', async (_name, change) => {
+    slowFolders()
+    await mount([web, api])
+    await ask()
+    await editChat(change)
+    await later(() => foldersRead())
+    expect(field()).toBeNull()
+  })
+
+  it('stays for a click in the empty composer and a folder filled in', async () => {
+    slowFolders()
+    await mount([web, api], { chat: draft({ workingDir: null }) })
+    const composer = composerOf('chat')
+    await ask()
+    composer.focus()
+    await later(() => {
+      touch(composer, 'pointerdown')
+      touch(composer, 'keydown')
+    })
+    await editChat({ workingDir: '/w/api', workingDirPrefilled: true })
+    await later(() => foldersRead())
+    expect(field()).not.toBeNull()
+  })
+
+  it('is let go after three seconds', async () => {
+    const setTimer = vi.spyOn(window, 'setTimeout')
+    slowFolders()
+    await mount([web, api])
+    await ask()
+    const letGo = setTimer.mock.calls.find(([, ms]) => ms === 3_000)?.[0]
+    setTimer.mockRestore()
+    await act(async () => (letGo as () => void)())
+    await later(() => foldersRead())
     expect(field()).toBeNull()
   })
 
