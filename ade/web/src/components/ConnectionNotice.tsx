@@ -102,7 +102,8 @@ export function ConnectionNotice({
         </>
       }
     >
-      <div className="min-w-0 flex-1">
+      {/* On a phone the buttons go below the words, not beside them. */}
+      <div className="min-w-0 grow basis-56">
         <p className="font-medium">{title}</p>
         <p className="text-ink-faint">{detail}</p>
       </div>
