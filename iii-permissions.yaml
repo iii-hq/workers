@@ -517,6 +517,7 @@ rules:
   - '!slack::on-config-change'
   - '!slack::on-message-added'
   - '!slack::on-message-updated'
+  - '!slack::on-turn-started'
   - '!slack::on-turn-completed'
   - '!slack::on-pending-created'
   - '!slack::on-pending-resolved'

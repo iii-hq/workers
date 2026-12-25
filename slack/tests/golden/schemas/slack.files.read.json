@@ -1,0 +1,97 @@
+{
+  "description": "Read a file.",
+  "function_id": "slack::files::read",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "file": {
+        "description": "File id, e.g. `F0123ABC`.",
+        "type": "string"
+      },
+      "offset": {
+        "default": 0,
+        "description": "Character of the text to start at: a long text says where it goes on.",
+        "format": "uint",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "workspace": {
+        "default": null,
+        "description": "The configured Slack workspace the file is in (a name from `workspaces`, or `default`). Absent means the default workspace.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "file"
+    ],
+    "title": "ReadReq",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Block": {
+        "description": "A piece of a message to the model, as the harness takes it.",
+        "oneOf": [
+          {
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "text"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "text",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "data": {
+                "description": "Base64.",
+                "type": "string"
+              },
+              "mime": {
+                "type": "string"
+              },
+              "type": {
+                "enum": [
+                  "image"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "data",
+              "mime",
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "content": {
+        "items": {
+          "$ref": "#/definitions/Block"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "content"
+    ],
+    "title": "ReadResponse",
+    "type": "object"
+  }
+}
