@@ -231,7 +231,7 @@
             ]
           },
           "person_text": {
-            "description": "What the person typed, when a worker sends their words inside a message of its own: the language the agent answers in comes from it, and never from the rest. Empty when nothing in the message is a person's.",
+            "description": "What the person typed, when a worker sends their words inside a message of its own: the language the agent answers in comes from it, and never from the rest. Empty when nothing in the message is a person's. When the message has more in it than these words, every chat shows them alone, as the person's (`person_text` on the entry's origin); that is nothing in a send that an agent makes.",
             "type": [
               "string",
               "null"
