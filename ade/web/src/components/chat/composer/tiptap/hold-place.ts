@@ -109,13 +109,19 @@ function putWords(
   const wasLine = takesLines(editor, range.from)
   const kind = editor.state.doc.resolve(range.from).parent.type
   let words = followWords(editor, range, write)
-  const wordings = new Map<string, string>()
+  const wordings: Array<{ text: string; kinds: string; wording: string }> = []
   const remember = (wording: string) => {
     const look = words.look()
-    if (look !== null) wordings.set(look, wording)
+    if (look) wordings.push({ ...look, wording })
   }
   remember(text)
-  const now = () => wordings.get(words.look() ?? '') ?? null
+  const now = () => {
+    const look = words.look()
+    const same = wordings.filter((each) => each.text === look?.text)
+    // Only a code block and the sentence in it look alike: the lines tell.
+    const known = [...same].reverse().find(({ kinds }) => kinds === look?.kinds)
+    return (known ?? same.at(-1))?.wording ?? null
+  }
   return {
     text: now,
     replace(next) {

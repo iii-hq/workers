@@ -1368,6 +1368,35 @@ export function describePlaces(
       expect(draft()).toBe(code)
     })
 
+    it('knows its words after one swap and one undo, at the end of a line', async () => {
+      for (const text of ['Buy', '- Buy', 'Buy\n\nand more']) {
+        await show()
+        await open(text)
+        await select((await lettersNow()).indexOf('Buy') + 3)
+        const words = await dictate('- milk\n- bread')
+        const first = draft()
+        const tidied = words.text()
+        await swap(words, ' uh milk')
+        await run(() => driver.undo(box()))
+        expect([draft(), words.text()]).toEqual([first, tidied])
+        expect(tidied).toBe('- milk\n- bread')
+      }
+    })
+
+    it.runIf(driver.nest)(
+      'knows its words when their line becomes an item',
+      async () => {
+        await open('x')
+        await select(1)
+        const words = await dictate(' the log')
+        await select(0)
+        for (const letter of ['-', ' ']) await type(letter)
+        expect(words.text()).toBe(' the log')
+        await swap(words, ' uh the log')
+        expect(draft()).toContain('x uh the log')
+      },
+    )
+
     it('the caret behind a list is behind the sentence it is swapped for', async () => {
       await open('\n\nand more')
       await select(0)

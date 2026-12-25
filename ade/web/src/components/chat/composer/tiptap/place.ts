@@ -207,17 +207,19 @@ export function markPlace(
 function writtenRange(mapping: Mapping, { from, to }: Range): Range {
   let [start, end] = [from, to]
   for (const map of mapping.maps) {
-    const next = { start: map.map(start, -1), end: map.map(end, 1) }
+    // One step can write several pieces side by side, as an undo does.
+    const starts: number[] = []
+    const ends: number[] = []
     map.forEach((oldStart, oldEnd, newStart, newEnd) => {
       if (oldStart <= start && start <= oldEnd) {
-        next.start = Math.min(newStart + start - oldStart, newEnd)
+        starts.push(Math.min(newStart + start - oldStart, newEnd))
       }
       if (oldStart <= end && end <= oldEnd) {
-        next.end = Math.max(newEnd - (oldEnd - end), newStart)
+        ends.push(Math.max(newEnd - (oldEnd - end), newStart))
       }
     })
-    start = next.start
-    end = next.end
+    start = starts.length > 0 ? Math.min(...starts) : map.map(start, -1)
+    end = ends.length > 0 ? Math.max(...ends) : map.map(end, 1)
   }
   return { from: start, to: end }
 }
@@ -279,7 +281,7 @@ export function followWords(editor: Editor, over: Range, write: () => void) {
   return {
     range,
     /** What the box shows, a line each, and as what: a list, code. */
-    look(): string | null {
+    look(): { text: string; kinds: string } | null {
       const at = range()
       if (!at) return null
       const { doc } = editor.state
@@ -288,7 +290,7 @@ export function followWords(editor: Editor, over: Range, write: () => void) {
         if (node.isTextblock)
           kinds.push(`${parent?.type.name}>${node.type.name}`)
       })
-      return `${kinds.join()}\n${words(doc, at.from, at.to)}`
+      return { text: words(doc, at.from, at.to), kinds: kinds.join() }
     },
     release: () => changePlaces(editor, (places) => places.delete(id)),
   }
