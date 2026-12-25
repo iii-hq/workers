@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { SkillEntry } from '@/lib/backend/directory-prompts'
+import { claudeCodePermissions } from '@/lib/chat-permissions'
 import { insertIntoComposer } from '@/lib/composer-insert'
 import {
   getMentionRuntime,
@@ -411,4 +412,35 @@ it('sends an answer alone that comes right after text for the draft', async () =
     attachments: [],
   })
   expect(onTextChange).toHaveBeenLastCalledWith('a pick')
+})
+
+it("shows Claude Code's own mode in place of iii's", async () => {
+  await render()
+  expect(button('approval mode')).not.toBeNull()
+  await render({
+    permissionNote: claudeCodePermissions('bypassPermissions', null),
+  })
+  expect(button('approval mode')).toBeNull()
+  expect(
+    document.querySelector('[aria-label^="Permissions: Skips prompts"]'),
+  ).not.toBeNull()
+})
+
+it('a phone asked for the folder opens its settings, not the permissions', async () => {
+  phone = true
+  const folder = {
+    showWorkingDir: true,
+    workingDir: '/work/repo',
+    folderRow: false,
+  }
+  await render(folder)
+  await click('Permissions: Manual')
+  // A pick closes the sheet.
+  await act(async () =>
+    document.querySelector<HTMLElement>('input[value="auto"]')?.click(),
+  )
+  await render({ ...folder, folderRequest: { seq: 1, part: 'folder' } })
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+    'Working directory',
+  )
 })

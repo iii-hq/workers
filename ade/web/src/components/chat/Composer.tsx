@@ -1442,7 +1442,9 @@ export function Composer({
     if (!folderRequest || handledFolderRequest.current === folderRequest) return
     handledFolderRequest.current = folderRequest
     if (!showTray) {
-      if (mobileLayout) setMobileSettingsOpen(true)
+      if (!mobileLayout) return
+      setSettingsPage('settings')
+      setMobileSettingsOpen(true)
     } else if (folderRequest.part === 'branch') {
       // After the palette has given the focus back.
       requestAnimationFrame(() => focusProjectControl(trayRef.current))

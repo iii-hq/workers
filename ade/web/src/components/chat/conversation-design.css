@@ -938,9 +938,11 @@
 }
 
 /* Two chats side by side: only icons are left, so they close up, and the
-   model gives its chevron for its name. */
+   model gives its chevron for its name. (The rich composer has its icons in
+   the row itself, which can only ask how wide the pane is.) */
 @container (max-width: 30rem) {
-  .composer-shell .composer-desktop-toolbar > * {
+  .composer-shell .composer-desktop-toolbar > *,
+  .composer-shell[data-composer="rich"] .composer-desktop-toolbar {
     gap: 0;
   }
 

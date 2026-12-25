@@ -102,7 +102,7 @@ describe('composer controls placement', () => {
       'utf8',
     )
     expect(css).toMatch(
-      /@container \(max-width: 48rem\) \{\s*\.composer-fold\[data-fold="controls"\] \.composer-fold-label,/,
+      /@container \(max-width: 48rem\) \{\s*\.composer-fold\[data-fold="controls"\]\s*:is\(\s*\.composer-fold-label,/,
     )
     // Prevents: the controls' group shrinking under its own buttons, which
     // drew the harness picker over them in a narrow pane.
