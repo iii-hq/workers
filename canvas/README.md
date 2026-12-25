@@ -134,6 +134,10 @@ scripts, JSON and fonts go in `assets/`, by hand or with `assets` in
 `canvas::board::write`, which also takes a file of the engine's machine by its
 `path`: [from where](#permissions-and-safety) depends on who asks.
 
+A canvas may go to another machine, so nothing new gets a name that Windows keeps
+for a device (`con`, `nul`, `aux`, `com1`…), with any extension. A file that has
+one already, on a machine where it can, is read and drawn as any other.
+
 Save a screen in the very moment the worker writes it, and nothing is lost: an
 edit is made again on what you saved, and a change that was made for an older
 version is refused. So is an edit that meets a program that never stops saving,
@@ -336,6 +340,16 @@ III_URL=ws://127.0.0.1:49200 iii call canvas::list
 skipped where there is none; `CANVAS_TEST_REQUIRE_CHROMIUM=1` makes it fail
 instead, and `CANVAS_TEST_CHROMIUM=<path>` says which to use. `UPDATE_GOLDENS=1 cargo test --test schemas` writes the schemas in
 `tests/golden/` again.
+
+`src/share` packs a canvas for another engine, sealed with
+[`crates/sealed-package`](../crates/sealed-package), and takes one in. **No
+function calls it yet**: nothing leaves an engine or arrives at one. What goes is
+a list of fields, in `src/share/wire.rs`; pages, pictures and words go as they
+are, with whatever is written in them. A package takes 200 MB at most, and all the
+canvases of one sender 5 GB of the disk they arrive on, unless who calls it says
+other numbers. What the functions to come have to keep to is at the top of
+`src/share/mod.rs`. `cargo test --release --test share_large -- --ignored
+--nocapture` measures it with 200 MB.
 
 The screens are in [`native-ui/`](native-ui): `pnpm --dir canvas/native-ui
 watch`, and the worker with `III_CANVAS_NATIVE_UI_WATCH=1`.

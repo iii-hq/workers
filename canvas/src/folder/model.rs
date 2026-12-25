@@ -1,7 +1,7 @@
 //! What a canvas's folder holds besides the screens: `canvas.json` and
 //! `rounds/004.json`. A person can read both, and put a word right by hand.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -72,9 +72,40 @@ pub struct CanvasFile {
     /// What requests that say which one they are were answered.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answered: Vec<Answered>,
+    /// The engine that sent it here, when one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub came: Option<Came>,
     /// What a later version of this worker wrote: kept as it is.
     #[serde(flatten)]
     pub more: Map<String, Value>,
+}
+
+/// Where a canvas came from: another engine's key, and never whose account it
+/// was.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Came {
+    pub key: String,
+    /// What the person here calls whoever has that key.
+    pub name: String,
+    /// What the two engines call this canvas. It is the id of neither's.
+    pub canvas: String,
+    /// The number of the last package that was taken in.
+    pub nth: u32,
+    /// The ids of the ones that were, the last one last.
+    pub packages: Vec<String>,
+    /// The rounds they brought, each with the sha256 of its file as it came.
+    /// Any other was drawn here, and one that says something else now was
+    /// changed here.
+    #[serde(default)]
+    pub rounds: BTreeMap<u32, String>,
+    /// The ones of them that came without how they looked. What another round
+    /// has lost since was dropped here.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub without_look: BTreeSet<u32>,
+    /// The title as it came: another one now was given here.
+    pub title: String,
+    /// The sha256 of what was agreed, as it came.
+    pub agreed: String,
 }
 
 /// A conversation. It is who hears the notes, and never whose the canvas is.

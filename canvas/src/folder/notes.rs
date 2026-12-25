@@ -6,7 +6,7 @@ use super::{Canvas, Event, What};
 use crate::error::{Res, bad, codes, not_found, refuse};
 
 /// Notes not sent yet, and notes in a round.
-const MOST_NOTES: usize = 500;
+pub(crate) const MOST_NOTES: usize = 500;
 /// Letters in a note, and in an answer.
 const MOST_WORDS: usize = 4_000;
 /// How far back a note is looked for.

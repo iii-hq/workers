@@ -229,8 +229,12 @@ export function RoundPage(props: { params: JsonObject }) {
                 testTag="dropped"
                 variant="info"
                 padding={[10, 16]}
-                headline="Its pictures were thrown away"
-                detail="The engine keeps the screens of old rounds for some time, to save room. The words stay."
+                headline={view.value()?.cameWithout ? 'It came without its pictures' : 'Its pictures were thrown away'}
+                detail={
+                  view.value()?.cameWithout
+                    ? 'Whoever sent this canvas sent only the words of this round.'
+                    : 'The engine keeps the screens of old rounds for some time, to save room. The words stay.'
+                }
               />
             </Show>
             <Show

@@ -73,6 +73,8 @@ export interface Round {
   stuck?: boolean
   busySince?: number
   dropped?: boolean
+  /** Dropped, and never here: it came so. */
+  cameWithout?: boolean
   before: Scene
   after: Scene | null
 }
@@ -947,6 +949,7 @@ export function answer(w: World, fn: string, payload: Json, now: number): unknow
           return { board: id, title: (is ?? was)?.title, what, before: side(was), after: side(is) }
         }),
         ...(r.dropped ? { dropped: true } : {}),
+        ...(r.cameWithout ? { without_look: true } : {}),
       }
     },
     'canvas::rounds::bring-back': () => {
@@ -954,7 +957,7 @@ export function answer(w: World, fn: string, payload: Json, now: number): unknow
       const n = Number(payload.round)
       const r = c.rounds.find((one) => one.round === (n || 1))
       if (!r) throw new Refused('not_found', `there is no round ${n}`)
-      if (r.dropped) throw new Refused('dropped', 'the screens of this round were thrown away to save room')
+      if (r.dropped) throw new Refused('dropped', 'only what this version said is here, not how it looked')
       const then = n ? (r.after ?? []) : r.before
       const some = payload.boards as string[] | undefined
       const missing = some?.find((id) => !then.some((b) => b.id === id))

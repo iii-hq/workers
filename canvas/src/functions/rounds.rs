@@ -293,9 +293,14 @@ pub struct RoundResponse {
     /// Each screen it changed, before and after. While it is being drawn, so
     /// far.
     pub boards: Vec<BeforeAfter>,
-    /// The bytes of its screens were dropped: it can't be brought back.
+    /// The bytes of its screens aren't here any more: it can't be brought
+    /// back.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dropped: bool,
+    /// They never were: the canvas came from another engine, and this round
+    /// came without them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub without_look: bool,
     /// Nothing can be written to the engine's disk, and why: this is how the
     /// canvas was the last time something could.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -324,7 +329,7 @@ pub struct Side {
     pub version: String,
     pub w: i32,
     pub h: i32,
-    /// Empty: its bytes were dropped.
+    /// Empty: its bytes aren't here any more.
     pub files: Vec<PictureRef>,
 }
 
@@ -357,12 +362,9 @@ async fn get(worker: Arc<Worker>, ask: RoundRequest) -> Res<RoundResponse> {
             what: change.what,
         });
         let boards: Vec<BeforeAfter> = boards.collect();
-        let versions = || {
-            after
-                .boards
-                .iter()
-                .filter_map(|shown| shown.version.as_deref())
-        };
+        let dropped = round.status.is_over() && canvas.is_lost(&after);
+        let came = canvas.file.came.as_ref();
+        let came_so = came.is_some_and(|came| came.without_look.contains(&ask.round));
         let items = notes(canvas, &round.notes, Some(&round));
         // Notes are written before the round they make is sent.
         let times = items.iter().map(|note| note.at).chain([round.created_at]);
@@ -371,7 +373,8 @@ async fn get(worker: Arc<Worker>, ask: RoundRequest) -> Res<RoundResponse> {
             head: round_head(&round, canvas.watch()),
             items,
             boards,
-            dropped: round.status.is_over() && versions().any(|version| !canvas.is_kept(version)),
+            dropped,
+            without_look: dropped && came_so,
             disk_trouble: canvas.disk_trouble.clone(),
         })
     };

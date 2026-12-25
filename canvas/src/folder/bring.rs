@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::boards::PHONE;
 use super::dir::Half;
 use super::model::{Board, Brought, By, Change, Kind, Round, Scene, Shown, Status, compare};
-use super::names::Rel;
+use super::names::{Rel, is_device};
 use super::sync::board_place;
 use super::{Canvas, MAX_FILE, What, objects};
 use crate::error::{Res, codes, not_found, refuse};
@@ -76,7 +76,6 @@ impl Canvas<'_> {
     pub fn bring_back(&mut self, n: u32, only: Option<Vec<String>>, by: Option<By>) -> Res<Round> {
         let scene = self.scene_after(n)?;
         self.end_quiet_round()?;
-        let (mut was, before) = (self.scene(), self.before());
         let mut chosen: Vec<&Shown> = scene
             .boards
             .iter()
@@ -97,7 +96,34 @@ impl Canvas<'_> {
             }
             chosen.retain(|shown| only.contains(&shown.id));
         }
-        // Everything it needs, before anything changes.
+        let versions = self.versions_of(chosen)?;
+        let was = self.show(&scene, &versions, only.is_none())?;
+        let (now, after) = (self.now, self.scene());
+        let n = self.add_round(Round {
+            kind: Kind::Brought,
+            status: Status::Done,
+            created_at: now,
+            started_at: Some(now),
+            done_at: Some(now),
+            brought: Some(Brought {
+                round: n,
+                boards: only,
+            }),
+            by,
+            changed: compare(&was, &after),
+            before: Some(was),
+            after: Some(after),
+            ..Round::default()
+        });
+        self.save_rest()?;
+        self.round(n).cloned()
+    }
+
+    /// Everything these screens need, before anything changes.
+    pub(super) fn versions_of<'s>(
+        &self,
+        chosen: impl IntoIterator<Item = &'s Shown>,
+    ) -> Res<Vec<(Shown, Version)>> {
         let mut versions = Vec::new();
         for shown in chosen {
             let version = self.version(shown.version.as_deref().unwrap_or_default())?;
@@ -108,13 +134,26 @@ impl Canvas<'_> {
             }
             versions.push((shown.clone(), version));
         }
+        Ok(versions)
+    }
+
+    /// Draws screens of `scene` as they were. With `whole` they are all there
+    /// is after it, where they stood then. How the screens were before, with
+    /// what somebody saved meanwhile.
+    pub(super) fn show(
+        &mut self,
+        scene: &Scene,
+        versions: &[(Shown, Version)],
+        whole: bool,
+    ) -> Res<Scene> {
+        let (mut was, before) = (self.scene(), self.before());
         let ids: BTreeSet<&str> = versions
             .iter()
             .map(|(shown, _)| shown.id.as_str())
             .collect();
 
         let mut leaving: Vec<Rel> = Vec::new();
-        if only.is_none() {
+        if whole {
             let boards = std::mem::take(&mut self.file.boards);
             let stays = |b: &Board| b.version.is_none() || ids.contains(b.id.as_str());
             let (here, gone): (Vec<_>, Vec<_>) = boards.into_iter().partition(stays);
@@ -133,9 +172,8 @@ impl Canvas<'_> {
             .collect();
         // All of them are on the disk before any takes its place.
         let mut halves = Halves::new();
-        for (shown, version) in &versions {
-            let whole = only.is_none();
-            leaving.extend(self.restore(shown, version, &kept, whole, &scene, &mut halves)?);
+        for (shown, version) in versions {
+            leaving.extend(self.restore(shown, version, &kept, whole, scene, &mut halves)?);
         }
         self.room()?;
         leaving.retain(|place| !halves.contains_key(place));
@@ -153,7 +191,7 @@ impl Canvas<'_> {
             };
             self.go_on(gone)?;
         }
-        if only.is_none() {
+        if whole {
             let order: BTreeMap<&str, usize> = scene
                 .boards
                 .iter()
@@ -183,25 +221,7 @@ impl Canvas<'_> {
         self.arrange();
         self.prune_files();
         self.changed(What::Boards);
-        let (now, after) = (self.now, self.scene());
-        let n = self.add_round(Round {
-            kind: Kind::Brought,
-            status: Status::Done,
-            created_at: now,
-            started_at: Some(now),
-            done_at: Some(now),
-            brought: Some(Brought {
-                round: n,
-                boards: only,
-            }),
-            by,
-            changed: compare(&was, &after),
-            before: Some(was),
-            after: Some(after),
-            ..Round::default()
-        });
-        self.save_rest()?;
-        self.round(n).cloned()
+        Ok(was)
     }
 
     /// Puts a screen back as it was. Its files wait in `halves`; the one it
@@ -309,9 +329,10 @@ impl Canvas<'_> {
         let ext = kind::picture(&source).map_or("html", |picture| picture.ext);
         let old = board.file.take();
         let keeps = old.as_ref().filter(|old| old.ends_with(&format!(".{ext}")));
-        let file = keeps
-            .cloned()
-            .unwrap_or_else(|| format!("{}.{ext}", shown.id));
+        let file = keeps.cloned().unwrap_or_else(|| {
+            let screen = if is_device(&shown.id) { "-screen" } else { "" };
+            format!("{}{screen}.{ext}", shown.id)
+        });
         if let Some(place) = board_place(&file) {
             let half = self.dir.half(&place, &source)?;
             halves.insert(place, (half, objects::sha256(&source)));

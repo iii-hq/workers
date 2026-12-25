@@ -88,6 +88,14 @@ describe('the rounds', () => {
     expect(words(host)).toContain('Its pictures were thrown away')
     expect(host.prop('bring-1', 'enabled')).toBe(false)
   })
+  it('don’t say that of one that came without them', async () => {
+    const w = only(checkout('done'))
+    Object.assign(w.canvases[0].rounds[0], { dropped: true, cameWithout: true })
+    await page('rounds', {}, w)
+    expect(words(host)).toContain('It came without its pictures')
+    expect(words(host).join()).not.toContain('thrown away')
+    expect(host.prop('bring-1', 'enabled')).toBe(false)
+  })
   it('say it when none is done yet', async () => {
     const w = only({ ...checkout('calm'), rounds: [] })
     await page('rounds', {}, w)
@@ -198,6 +206,15 @@ describe('one round', () => {
     w.canvases[0].rounds[3].dropped = true
     await page('round', { round: 4 }, w, { env: DESKTOP })
     expect(has('dropped')).toBe(true)
+    expect(has('turn')).toBe(false)
+  })
+  it('says that it came without them, and not that they were thrown away', async () => {
+    const w = only(checkout('done'))
+    Object.assign(w.canvases[0].rounds[3], { dropped: true, cameWithout: true })
+    await page('round', { round: 4 }, w, { env: DESKTOP })
+    expect(words(host)).toContain('It came without its pictures')
+    expect(words(host)).toContain('Whoever sent this canvas sent only the words of this round.')
+    expect(words(host).join()).not.toContain('thrown away')
     expect(has('turn')).toBe(false)
   })
   it('says why it can’t be read', async () => {

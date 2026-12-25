@@ -13,6 +13,7 @@ Outputs a JSON object to stdout AND (if $GITHUB_OUTPUT is set) writes keys:
     traces_ui                     : bool, must the traces-ui package job run
     native_ui_docs                : bool, must the native-ui web host + docs site job run
     ade_web                       : bool, must the ADE console's vitest job run
+    canvas_packages               : bool, must canvas take packages in on macOS and Windows
     any                           : bool, any worker or crate change
 """
 from __future__ import annotations
@@ -221,6 +222,18 @@ ADE_WEB_PREFIXES = (
 )
 # The agents that need a logo (logo-conformance.test.tsx).
 ADE_WEB_PATHS = {"acp-client/src/builtin.rs"}
+
+# The canvas-packages job (ci.yml) takes a package from another engine in on
+# macOS and Windows. Those runners cost more, so it runs only for the crate that
+# seals packages, for the code that takes them in with the renames of each
+# system, and for its own tests, not for all of canvas.
+CANVAS_PACKAGES_PREFIXES = (
+    "crates/sealed-package/",
+    "canvas/src/share/",
+    "canvas/src/folder/",
+    "canvas/src/held.rs",
+    "canvas/tests/share",
+)
 
 # Docs-only files inside a crate dir. Everything else — including Cargo.toml
 # and Cargo.lock, which change what dependents build against — counts as a
@@ -459,6 +472,10 @@ def ade_web_changed(files: list[str]) -> bool:
     )
 
 
+def canvas_packages_changed(files: list[str]) -> bool:
+    return any(f.startswith(CANVAS_PACKAGES_PREFIXES) for f in files)
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--base", required=True, help="base git ref")
@@ -554,6 +571,7 @@ def main(argv: list[str] | None = None) -> int:
     traces_ui = traces_ui_changed(files)
     native_ui_docs = native_ui_docs_changed(files)
     ade_web = ade_web_changed(files)
+    canvas_packages = canvas_packages_changed(files)
     by_language: dict[str, list[str]] = {"rust": [], "go": [], "node": [], "python": []}
     for w in changed:
         lang = language_of(worker_specs[w])
@@ -574,6 +592,7 @@ def main(argv: list[str] | None = None) -> int:
         "traces_ui": traces_ui,
         "native_ui_docs": native_ui_docs,
         "ade_web": ade_web,
+        "canvas_packages": canvas_packages,
     }
     print(json.dumps(payload))
 
@@ -601,6 +620,7 @@ def main(argv: list[str] | None = None) -> int:
             f.write(f"traces_ui={'true' if traces_ui else 'false'}\n")
             f.write(f"native_ui_docs={'true' if native_ui_docs else 'false'}\n")
             f.write(f"ade_web={'true' if ade_web else 'false'}\n")
+            f.write(f"canvas_packages={'true' if canvas_packages else 'false'}\n")
             f.write(f"any={'true' if any_change else 'false'}\n")
 
     return 0

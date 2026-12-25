@@ -88,6 +88,7 @@ jobs:
       traces_ui: ${{ steps.bucket.outputs.traces_ui }}
       native_ui_docs: ${{ steps.bucket.outputs.native_ui_docs }}
       ade_web: ${{ steps.bucket.outputs.ade_web }}
+      canvas_packages: ${{ steps.bucket.outputs.canvas_packages }}
       any: ${{ steps.bucket.outputs.any }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -629,6 +630,66 @@ jobs:
           SKIP_UI_BUILD: "1"
           III_REQUIRE_MINILM: "1"
         run: cargo test --locked --test minilm_target
+
+  # ──────────────────────────────────────────────────────────────
+  # canvas takes in what another engine sent: it makes files whose names come
+  # from there, and puts them in their places in steps that a stopped worker or
+  # a full disk may cut short. Names, renames and files that change places are
+  # what Windows and a Mac do in their own way, and only the release pipeline
+  # compiled for them. The screens have no part in it: stubbed dist assets let
+  # build.rs skip pnpm. discover's canvas_packages gates it: only the crate that
+  # seals, what takes in, and their tests.
+  # ──────────────────────────────────────────────────────────────
+  canvas-packages:
+    name: "canvas: packages from another engine (${{ matrix.os }})"
+    needs: discover
+    if: needs.discover.outputs.canvas_packages == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+        working-directory: canvas
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Rewrite SSH to HTTPS for public deps
+        run: git config --local url."https://github.com/".insteadOf "ssh://git@github.com/"
+
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: 1.97.1
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          shared-key: worker-canvas-packages
+          save-if: ${{ github.event_name == 'push' }}
+          workspaces: canvas -> target
+
+      - name: Stub the embedded screens
+        run: |
+          mkdir -p native-ui/dist
+          touch native-ui/dist/native.js
+          echo '{}' > native-ui/dist/native.widgets.json
+
+      - name: The sealed package
+        working-directory: crates/sealed-package
+        run: cargo test --locked --all-features
+
+      - name: Taking one in, at every step
+        env:
+          SKIP_UI_BUILD: "1"
+          # The disk Windows starts from takes ten minutes for these.
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+        run: |
+          cargo test --locked --lib share::
+          cargo test --locked --test 'share*'
 
   # ──────────────────────────────────────────────────────────────
   # sandbox-libkrun boots libkrun microVMs. The rust job above lints and

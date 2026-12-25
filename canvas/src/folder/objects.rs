@@ -60,6 +60,12 @@ pub fn has(dir: &Dir, sha: &str) -> Res<bool> {
     }
 }
 
+/// How many bytes one has. `None` when it isn't there.
+pub fn size(dir: &Dir, sha: &str) -> Res<Option<u64>> {
+    let stat = place(sha).map(|at| dir.stat(&at)).transpose()?;
+    Ok(stat.flatten().map(|stat| stat.size))
+}
+
 /// The one whose sha256 begins with `start`, at least eight letters of it.
 pub fn find(dir: &Dir, start: &str) -> Res<Option<String>> {
     let hex = start

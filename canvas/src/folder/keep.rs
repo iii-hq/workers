@@ -1,10 +1,10 @@
 //! What is kept, and for how long. What a round said is kept always; how it
 //! looked, for as long as the settings say.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 
-use super::model::Round;
+use super::model::{Round, Scene};
 use super::{Canvas, Store, lock, objects};
 use crate::error::Res;
 use crate::page::version::{Files, Version};
@@ -51,6 +51,24 @@ impl Canvas<'_> {
     /// Whether what a version draws with is still here.
     pub fn is_kept(&self, version: &str) -> bool {
         objects::has(&self.dir, version).unwrap_or(false)
+    }
+
+    /// Whether nobody can see any more how one of these screens looked.
+    pub fn is_lost(&self, scene: &Scene) -> bool {
+        let mut versions = scene.boards.iter().filter_map(|b| b.version.as_deref());
+        versions.any(|version| !self.is_kept(version))
+    }
+
+    /// The rounds among these that ended with a screen that isn't here.
+    pub(crate) fn without_look(&self, rounds: impl IntoIterator<Item = u32>) -> Res<BTreeSet<u32>> {
+        let mut without = BTreeSet::new();
+        for n in rounds {
+            let after = self.read_round(n)?.after;
+            if after.is_some_and(|after| self.is_lost(&after)) {
+                without.insert(n);
+            }
+        }
+        Ok(without)
     }
 
     /// From when on everything is kept, in milliseconds: the last day, and

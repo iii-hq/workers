@@ -19,6 +19,9 @@ pub mod codes {
     pub const BAD_REQUEST: &str = "bad_request";
     /// Past a limit, in bytes, characters or pieces.
     pub const TOO_BIG: &str = "too_big";
+    /// The canvases of one sender take all the room they may here. Once one of
+    /// them is deleted, the same package can be taken in.
+    pub const NO_ROOM: &str = "no_room";
     /// Bytes that are no page and no picture this worker keeps.
     pub const UNSUPPORTED: &str = "unsupported";
     /// Not for this caller.
@@ -37,8 +40,10 @@ pub mod codes {
     pub const NOT_YOURS: &str = "not_yours";
     /// The bytes of an old round were dropped.
     pub const DROPPED: &str = "dropped";
-    /// `canvas.json` can't be read.
+    /// `canvas.json`, or another file of the canvas, can't be read.
     pub const BROKEN: &str = "broken_canvas";
+    /// What another engine sent isn't something this one can take in.
+    pub const PACKAGE: &str = "bad_package";
     /// The machine's disk said no.
     pub const DISK: &str = "disk";
     /// Another worker this needs isn't here, or failed.

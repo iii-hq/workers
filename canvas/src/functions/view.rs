@@ -8,6 +8,7 @@ use crate::folder::Canvas;
 use crate::folder::model::{
     Board, Brought, By, Change, ChangeKind, Kind, Note, Round, Said, Scene, Shown, Status,
 };
+use crate::folder::names::{MAX_SLUG, slug};
 use crate::folder::rounds::StepState;
 use crate::folder::watched::{Trouble, Watch};
 use crate::pictures::MOST_PIXELS;
@@ -483,7 +484,9 @@ fn links(canvas: &Canvas, board: &Board) -> Res<Vec<LinkTo>> {
     Ok(found)
 }
 
-/// The screen a link names: by its file, or by its id.
+/// The screen a link names: by its file, or by its id. One with other capitals
+/// finds it too: it does on a Mac and on Windows, and a file that was renamed so
+/// on another engine keeps its old name here.
 pub fn leads_to(canvas: &Canvas, href: &str) -> Option<String> {
     if crate::page::has_scheme(href) || href.starts_with('#') {
         return None;
@@ -502,6 +505,10 @@ pub fn leads_to(canvas: &Canvas, href: &str) -> Option<String> {
             boards
                 .iter()
                 .find(|board| !stem.is_empty() && board.id == stem)
+        })
+        .or_else(|| {
+            let id = slug(stem, "", MAX_SLUG);
+            boards.iter().find(|board| !id.is_empty() && board.id == id)
         })
         .map(|board| board.id.clone())
 }
