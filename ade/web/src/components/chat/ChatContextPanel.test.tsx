@@ -3,9 +3,11 @@
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { SOONEST_MS } from '@/components/pull-request/use-second-click'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
 import { resetFoldedGroups } from '@/lib/context-groups'
+import { sureLabel } from '@/lib/merge-button'
 import { registerExtContextSection } from '@/lib/ui-slots'
 import type { Conversation, Message } from '@/types/chat'
 import type {
@@ -780,8 +782,13 @@ describe('ChatContextPanel', () => {
         ...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]'),
       ].find((el) => !el.textContent?.startsWith('Auto-fix'))
     const label = () => mergeItem()?.getAttribute('aria-label')
+    // Only the clock: a second click counts once the words can have been read.
+    beforeEach(() => void vi.useFakeTimers({ toFake: ['Date'] }))
+    afterEach(() => void vi.useRealTimers())
+    const readIt = () => vi.advanceTimersByTime(SOONEST_MS)
     /** One click of a person; `detail` 2 is the second half of a double one. */
     const clickMerge = async (detail = 1) => {
+      if (detail === 1) readIt()
       await act(async () => {
         mergeItem()?.dispatchEvent(
           new MouseEvent('click', { bubbles: true, cancelable: true, detail }),
@@ -800,7 +807,7 @@ describe('ChatContextPanel', () => {
           }),
         )
       })
-    const ASKS = 'Auto-merge into main, later pushes too?'
+    const ASKS = sureLabel('turn-on-auto-merge', 'c0ffee1', 'main', 'github')
 
     it('asks in the menu, and the second click hands over the commit the row shows', async () => {
       github({})
@@ -813,9 +820,11 @@ describe('ChatContextPanel', () => {
       expect(label()).toBe(ASKS)
       expect(mergeItem()?.textContent).toContain(ASKS)
       expect(mergeItem()?.textContent).toContain('Now at c0ffee1, squashed.')
-      expect(view.querySelector('[role="status"]')?.textContent).toBe(
-        `${ASKS} Now at c0ffee1, squashed. Press again to confirm.`,
+      const said = [...document.querySelectorAll('[role="status"]')].find(
+        (el) => el.textContent === 'Press again to confirm.',
       )
+      expect(said).toBeDefined()
+      expect(said?.closest('[role="menu"]')).toBeNull()
       await clickMerge()
       expect(merges()).toEqual([
         'pr merge 9 -R o/r --auto --squash --match-head-commit c0ffee1234567890',
@@ -833,7 +842,7 @@ describe('ChatContextPanel', () => {
       github({ listed: { mergeStateStatus: 'CLEAN' } })
       await open()
       await clickMerge()
-      expect(label()).toBe('Merge c0ffee1 into main?')
+      expect(label()).toBe(sureLabel('merge', 'c0ffee1', 'main', 'github'))
       expect(mergeItem()?.textContent).toContain('merged now')
       await clickMerge()
       expect(merges()).toEqual([
@@ -853,7 +862,11 @@ describe('ChatContextPanel', () => {
       await press('Enter', true)
       await press('Enter', true)
       expect(label()).toBe(ASKS)
+      // Two quick presses are one as well.
+      await press('Enter')
+      expect(label()).toBe(ASKS)
       expect(merges()).toEqual([])
+      readIt()
       await press('Enter')
       await settle()
       expect(merges()).toHaveLength(1)
@@ -862,14 +875,14 @@ describe('ChatContextPanel', () => {
     it('takes the first click back after three seconds, a press elsewhere, or with the menu', async () => {
       github({})
       const view = await open()
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
       try {
         await act(async () => mergeItem()?.click())
         expect(label()).toBe(ASKS)
         await act(async () => vi.advanceTimersByTime(3_000))
         expect(label()).toBe('Merge when ready')
       } finally {
-        vi.useRealTimers()
+        vi.useFakeTimers({ toFake: ['Date'] })
       }
       const trigger = view.querySelector<HTMLElement>(
         'button[aria-label="Actions for o/r#9"]',
