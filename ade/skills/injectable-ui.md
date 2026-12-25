@@ -25,6 +25,10 @@ is deployment; disconnect is teardown. After a break in the connection of a
 second or more the tab stays and calls `setup(host)` again, so a page reads its
 data anew without noticing the break; keep nothing of the engine's in module
 variables, and report unsaved work with `setDirty`: then the browser asks first.
+Everything registered mounts anew, except function-call renderers: those stay,
+so name `host` in the dependencies of an effect that reads. A call whose answer
+was lost in the break rejects with `connectionLost: true`: ask a read again, and
+look before you repeat a write.
 
 ## Project layout
 

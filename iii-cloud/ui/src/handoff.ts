@@ -119,8 +119,12 @@ export async function handOff(
   } catch (e) {
     // An older worker has no hand-off function, and a timeout or a lost connection may have come after the worker
     // registered it: the message still goes. Any other answer is a refusal: say it, open no chat.
-    const error = workerError(e, errorCode(e), errorMessage(e))
-    if (!isMissingFunction(e) && !isTransportError(error)) {
+    // Not when the console itself was away (`connectionLost`): it reads the hand-off again now that it is back, and a
+    // chat started from here could put a second agent on the problem. The person is told to look first.
+    const wasAway = (e as { connectionLost?: unknown } | null)?.connectionLost === true
+    // Without its code, TIMEOUT, whose words are "wait a moment, then try again".
+    const error = workerError(e, wasAway ? undefined : errorCode(e), errorMessage(e))
+    if (wasAway || (!isMissingFunction(e) && !isTransportError(error))) {
       setLaunch({ kind: 'refused', error })
       return false
     }

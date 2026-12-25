@@ -854,6 +854,49 @@ describe('injectable UI script updates', () => {
     expect(visit).toBe(2)
   })
 
+  it('tries a setup that failed after a break again, until it works', async () => {
+    vi.useFakeTimers()
+    try {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+      let visit = 0
+      const harness = createHarness({
+        importModule: vi.fn(async () => ({
+          async default(host: Parameters<SetupFn>[0]) {
+            visit += 1
+            if (visit === 2 || visit === 3) throw new Error('worker is slow')
+            const label = `visit ${visit}`
+            host.configForms.register('llm-router', () => <p>{label}</p>)
+          },
+        })),
+      })
+      harness.emit({
+        op: 'sync',
+        assets: [{ path: 'llm-router/page.js', kind: 'script', hash: 'one' }],
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(renderCurrentForm()).toContain('visit 1')
+
+      engineReturned()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(visit).toBe(2)
+      expect(renderCurrentForm()).toContain('visit 1')
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(visit).toBe(3)
+      await vi.advanceTimersByTimeAsync(9_000)
+      expect(visit).toBe(3)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(renderCurrentForm()).toContain('visit 4')
+      expect(error).toHaveBeenCalledTimes(2)
+
+      // It works again: nothing more to try.
+      await vi.advanceTimersByTimeAsync(120_000)
+      expect(visit).toBe(4)
+      harness.stop()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('retains the last good form when a replacement fails', async () => {
     const importModule = vi
       .fn<(url: string) => Promise<UiModule>>()

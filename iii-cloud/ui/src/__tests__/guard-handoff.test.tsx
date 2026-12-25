@@ -1,8 +1,10 @@
 // The page keeps working when one panel throws, and an automatic hand-off never takes the person's place.
 import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
+import { useLaunch } from '../asked'
 import { agent, base } from '../fixtures/base'
 import { chatOf, handOff } from '../handoff'
+import { plainMessage } from '../model'
 import { WorkersTable } from '../OverviewPanels'
 import { Guard } from '../parts'
 import type { Health, Status } from '../types'
@@ -101,6 +103,33 @@ describe('the hand-off chat', () => {
     expect(h.calls.find((c) => c.id === 'iii-cloud::handoff')?.payload).toMatchObject({ draft: true })
     // Until a chat carries the marker the hand-off has no session: "Open chat" is the draft.
     expect(chatOf({ handoff_id: 'h', session_id: null })).toBe('d1')
+  })
+
+  it('an answer lost while the console was away starts no second chat and says to look first', async () => {
+    const { h, chat, calls } = draftHost(() => 'composed')
+    const iii = h.host.iii as unknown as { call: (id: string, payload: unknown) => Promise<unknown> }
+    const answer = iii.call
+    iii.call = (id, payload) =>
+      id === 'iii-cloud::handoff'
+        ? Promise.reject(
+            Object.assign(new Error('The connection was lost before the answer came.'), {
+              code: 'TIMEOUT',
+              connectionLost: true,
+            }),
+          )
+        : answer(id, payload)
+    expect(await handOff(h.host, base, 'ready', undefined, undefined, undefined, { auto: true })).toBe(false)
+    expect(chat.openDraft).not.toHaveBeenCalled()
+    expect(calls.compose).toHaveLength(0)
+    const Said = () => {
+      const launch = useLaunch()
+      return launch?.kind === 'refused' ? <p>{plainMessage(launch.error)}</p> : null
+    }
+    await act(async () => root.render(<Said />))
+    expect(text()).toContain('look before you try again')
+    // The next one can start.
+    iii.call = answer
+    expect(await handOff(h.host, base, 'ready')).toBe(true)
   })
 
   it('automatic: a draft whose composer is not mounted yet gets the message once it is (retried, not dropped)', async () => {

@@ -209,6 +209,27 @@ describe('useHead', () => {
     chip.unmount()
   })
 
+  it('finds a repository made while no chip was there to hear of it', async () => {
+    vi.useFakeTimers()
+    let repo = false
+    const fatal = { exit_code: 128, stdout: '' }
+    const { host } = engine((args) =>
+      !repo ? fatal : args[0] === 'symbolic-ref' ? ok('refs/heads/main\n') : args[0] === 'rev-parse' ? MAIN : CLEAN,
+    )
+    const before = mount(() => useHead(host, '/late', 'idle'), null)
+    await settle()
+    expect(before.result).toBeNull()
+    before.unmount()
+
+    repo = true
+    await vi.advanceTimersByTimeAsync(60_000)
+    const after = mount(() => useHead(host, '/late', 'idle'), null)
+    expect(after.result).toBeNull()
+    await settle()
+    expect(after.result?.branch).toBe('main')
+    after.unmount()
+  })
+
   it('takes the IDE page’s file events with no watch of its own', async () => {
     vi.useFakeTimers()
     const { host, calls, observed } = engine((args) =>

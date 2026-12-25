@@ -79,6 +79,8 @@ import type {
 /** The per-tab push handler id; `client.on` namespaces it `::<browserId>`.
  *  The `iii::` prefix keeps rebuild-loop pushes span-suppressed. */
 export const UI_ASSETS_FN = 'iii::console::ui-assets'
+/** The first wait before a page whose setup failed after a break tries again. */
+const SETUP_AGAIN_MS = 5_000
 /** The console worker's feed of asset changes this tab observes. */
 export const ON_ASSETS_CHANGED_FN = 'ade::ui::on-assets-changed'
 
@@ -735,7 +737,12 @@ export function startUiLoader(
     await setUp(path, hash, setup)
   }
 
-  async function setUp(path: string, hash: string, setup: SetupFn) {
+  /** Whether the script is set up; the one before it stays when not. */
+  async function setUp(
+    path: string,
+    hash: string,
+    setup: SetupFn,
+  ): Promise<boolean> {
     const previous = loaded.get(path)
     const cleanups: Array<() => void> = []
     const entry: LoadedScript = {
@@ -752,11 +759,13 @@ export function startUiLoader(
       if (typeof teardown === 'function') cleanups.push(teardown)
       loaded.set(path, entry)
       if (previous) disposeEntry(previous)
+      return true
     } catch (err) {
       // Non-fatal and atomic: discard only the failed candidate. The last
       // good version stays registered until a replacement finishes setup.
       disposeEntry(entry)
       console.error(`[iii-ui] failed to load ${path}@${hash}`, err)
+      return false
     }
   }
 
@@ -900,6 +909,25 @@ export function startUiLoader(
     })
   })
 
+  let againTimer: ReturnType<typeof setTimeout> | undefined
+  // A setup may ask its worker, which can be slow right after a break. The
+  // page from before it stays until then, so it has to be tried again.
+  const setUpAgain = async (entries: Loaded[], wait: number) => {
+    const failed: Loaded[] = []
+    for (const entry of entries) {
+      if (!active) return
+      if (entry.kind !== 'script' || loaded.get(entry.path) !== entry) continue
+      if (!(await setUp(entry.path, entry.hash, entry.setup))) {
+        failed.push(entry)
+      }
+    }
+    if (!active || failed.length === 0) return
+    clearTimeout(againTimer)
+    againTimer = setTimeout(
+      () => enqueue(() => setUpAgain(failed, Math.min(wait * 2, 60_000))),
+      wait,
+    )
+  }
   // What the workers' pages, chips and overlays know may be old after a
   // break. Set up anew they read it again, as they do after a reload, and none
   // of them has to notice the break itself.
@@ -908,14 +936,8 @@ export function startUiLoader(
     // dictation ends: too much for a blink of the connection.
     if (briefly) return
     forgetPanelContexts()
-    enqueue(async () => {
-      for (const entry of [...loaded.values()]) {
-        if (!active) return
-        if (entry.kind === 'script' && loaded.get(entry.path) === entry) {
-          await setUp(entry.path, entry.hash, entry.setup)
-        }
-      }
-    })
+    clearTimeout(againTimer)
+    enqueue(() => setUpAgain([...loaded.values()], SETUP_AGAIN_MS))
   })
 
   // One event at a time, in the order the ADE's asset queue sends them: a
@@ -952,6 +974,7 @@ export function startUiLoader(
 
   return () => {
     active = false
+    clearTimeout(againTimer)
     offReturned()
     offObserver()
     offHandler()

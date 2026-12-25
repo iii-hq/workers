@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Fixed
+
+- **The page and its cards are right after a break in the connection.** The console stays open
+  then instead of loading again. The branch chip finds a repository made meanwhile, and a new
+  worker's card asks again when an answer was lost.
+
 ### Added
 
 - **A `worker-compose.yaml` an agent writes is checked on the spot
