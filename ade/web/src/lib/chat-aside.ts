@@ -1275,6 +1275,10 @@ export const runPullRequestAction = (
   action: PullRequestAction,
 ): Promise<string | null> => runGh(gh, pullRequestCommand(pr, action))
 
+/** `gh` was cut off before it was done: nobody refused anything. */
+export const NO_ANSWER =
+  "GitHub didn't answer in time. It may have gone through."
+
 /** Run `gh` for its effect; its error text, or null when it went through. */
 export async function runGh(
   gh: GhRunner,
@@ -1283,6 +1287,7 @@ export async function runGh(
   const out = await gh(args)
   if (!out) return 'gh could not run.'
   if (out.exitCode === 0) return null
+  if (out.exitCode === null) return NO_ANSWER
   return out.stderr.trim() || out.stdout.trim() || 'gh failed.'
 }
 

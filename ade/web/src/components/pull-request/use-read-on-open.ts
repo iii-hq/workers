@@ -48,11 +48,12 @@ export function useReadOnOpen(withGh: () => Promise<GhRunner | null>) {
 
   return {
     read,
-    /** The row with what was read since. */
-    withRead: (row: PullRequestRow): PullRequestRow => ({
-      ...row,
-      ...reads[pullRequestKey(row)]?.standing,
-    }),
+    /** The row with what was read. That it is over is always the newer news:
+     * the engine goes on looking, and this read was a single one. */
+    withRead: (row: PullRequestRow): PullRequestRow =>
+      row.state === 'merged' || row.state === 'closed'
+        ? row
+        : { ...row, ...reads[pullRequestKey(row)]?.standing },
     isRead: (pr: PullRequestRef) =>
       reads[pullRequestKey(pr)]?.standing !== undefined,
     /** Why nobody can say how it stands; undefined while it is being read. */

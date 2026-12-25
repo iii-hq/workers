@@ -17,6 +17,7 @@ import {
   type KanbanBoard,
   keepUnread,
   lastSpokenEntry,
+  NO_ANSWER,
   type PullRequestRow,
   parseGithubRemote,
   parseNumstat,
@@ -1013,6 +1014,9 @@ describe('pull request actions', () => {
     expect(await runPullRequestAction(async () => null, pr, 'draft')).toBe(
       'gh could not run.',
     )
+    // Cut off: it may have gone through, so nobody says that it failed.
+    const cutOff = async () => ({ exitCode: null, stdout: '', stderr: '' })
+    expect(await runPullRequestAction(cutOff, pr, 'ready')).toBe(NO_ANSWER)
   })
 
   it('reads the dismissed PRs off the session metadata', () => {

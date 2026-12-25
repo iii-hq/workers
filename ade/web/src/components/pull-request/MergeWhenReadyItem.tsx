@@ -1,11 +1,11 @@
 // Copyright (c) 2026 T3 Tools Inc. (MIT, see ade/NOTICE)
 // From apps/web/src/components/pullRequest/PullRequestActionsMenu.tsx.
-import { useId, useRef } from 'react'
+import { type MouseEvent, useId, useRef } from 'react'
 import { DropdownMenuCheckboxItem } from '@/components/ui/DropdownMenu'
 import type { PullRequestRow } from '@/lib/chat-aside'
 import { mergeQuestion } from '@/lib/merge-when-ready'
 import { PressAgain } from './PressAgain'
-import { useSecondClick } from './use-second-click'
+import { SOONEST_MS, useSecondClick } from './use-second-click'
 
 /** As long as the question stands. */
 const ANSWERS_MS = 3_000
@@ -42,18 +42,20 @@ export function MergeWhenReadyItem({
   const second = useSecondClick(
     [pr.repo, pr.number, pr.merge?.head, asks?.question].join(' '),
   )
-  const askedAt = useRef(0)
-  const toggle = asks
-    ? second.props('merge', onTurnOn)
-    : {
-        onClick: () => {
-          // Somebody else turned it on since the question: this click was the
-          // yes to it, and must not turn it off.
-          const isAnswer = Date.now() - askedAt.current < ANSWERS_MS
-          askedAt.current = 0
-          if (!isAnswer) onTurnOff()
-        },
-      }
+  // Until then a click is still about the question. When somebody else turned
+  // it on since, that was the yes to it, and must not turn it off.
+  const answersUntil = useRef(0)
+  const { onClick: ask, ...props } = second.props('merge', onTurnOn)
+  const onClick = (event: MouseEvent<HTMLElement>) => {
+    const now = Date.now()
+    if (asks) {
+      ask(event)
+      answersUntil.current = now + ANSWERS_MS
+    } else if (event.detail > 1 || now < answersUntil.current)
+      // Nor the second half of a double click, or of two quick presses.
+      answersUntil.current = now + SOONEST_MS
+    else onTurnOff()
+  }
   const armed = !reason && second.isArmed('merge') ? asks : null
   return (
     <>
@@ -65,11 +67,8 @@ export function MergeWhenReadyItem({
         aria-describedby={reason ? reasonId : undefined}
         aria-description={asks?.what}
         closeOnClick={armed !== null}
-        {...toggle}
-        onClick={(event) => {
-          toggle.onClick(event)
-          if (asks) askedAt.current = Date.now()
-        }}
+        {...props}
+        onClick={onClick}
       >
         {armed ? (
           <span className="flex max-w-72 flex-col [overflow-wrap:anywhere]">

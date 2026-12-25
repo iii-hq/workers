@@ -116,6 +116,7 @@ import {
   type KanbanBoard,
   keepUnread,
   linkSourceMessages,
+  NO_ANSWER,
   type PullRequestAction,
   type PullRequestRef,
   type PullRequestRow,
@@ -725,16 +726,14 @@ export function ChatContextPanel({
     busy(pr, true)
     setPrError(null)
     try {
-      const merges = action === 'merge-when-ready'
-      const error = merges
-        ? pr.merge && (await mergeWhenReady(gh, pr, pr.merge))
-        : await runPullRequestAction(gh, pr, action)
+      const error =
+        action === 'merge-when-ready'
+          ? pr.merge && (await mergeWhenReady(gh, pr, pr.merge))
+          : await runPullRequestAction(gh, pr, action)
       if (error) setPrError(`#${pr.number}: ${error}`)
-      // A refused merge was about a row that may be old by now.
-      if (!error || merges) {
-        rereadPrs()
-        if (!readKeys.has(pullRequestKey(pr))) void readOnePr(pr)
-      }
+      // After an error too: the row may be old, or it went through after all.
+      rereadPrs()
+      if (!readKeys.has(pullRequestKey(pr))) void readOnePr(pr)
     } finally {
       busy(pr, false)
     }
@@ -1496,7 +1495,11 @@ export function ChatContextPanel({
               variant="alert"
               role="alert"
               className="mx-2 mt-1"
-              headline="Pull request not changed"
+              headline={
+                prError.endsWith(NO_ANSWER)
+                  ? 'No answer from GitHub'
+                  : 'Pull request not changed'
+              }
               detail={prError}
               action={
                 <Button variant="secondary" onClick={() => setPrError(null)}>
