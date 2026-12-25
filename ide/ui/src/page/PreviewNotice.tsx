@@ -7,16 +7,20 @@ import { PaneNotice, type PaneNoticeProps } from './PaneNotice'
 
 export const LOSSY_NOTE = 'Some characters are missing because the file is not saved as UTF-8.'
 
+export function ShowSource({ onShowSource }: { onShowSource: () => void }) {
+  return (
+    <Button type="button" variant="ghost" size="sm" onClick={onShowSource}>
+      <Code aria-hidden="true" />
+      Show source
+    </Button>
+  )
+}
+
 export function PreviewNotice({ onShowSource, ...notice }: Omit<PaneNoticeProps, 'actions'> & { onShowSource: () => void }) {
   return (
     <PaneNotice
       {...notice}
-      actions={
-        <Button type="button" variant="ghost" size="sm" onClick={onShowSource}>
-          <Code aria-hidden="true" />
-          Show source
-        </Button>
-      }
+      actions={<ShowSource onShowSource={onShowSource} />}
     />
   )
 }

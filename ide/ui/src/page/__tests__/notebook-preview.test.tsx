@@ -1,3 +1,4 @@
+import type { Host } from '@iii-dev/console-ui'
 import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
@@ -18,7 +19,7 @@ import type { PreviewFile } from '../preview-state'
 import { isRichPreviewPath, opensAsPreview, richPreviewNode } from '../rich-preview'
 
 const render = (contents: string, file: Partial<PreviewFile> = {}) =>
-  renderToStaticMarkup(<>{richPreviewNode({ path: 'a/plot.ipynb', contents, state: {}, onShowSource: () => {}, ...file })}</>)
+  renderToStaticMarkup(<>{richPreviewNode({ host: {} as Host, path: 'a/plot.ipynb', contents, state: {}, onShowSource: () => {}, ...file })}</>)
 const notebook = (...cells: object[]) => JSON.stringify({ nbformat: 4, metadata: { language_info: { name: 'python' } }, cells })
 const result = (data: object) => ({ cell_type: 'code', source: 'show()', execution_count: 3, outputs: [{ output_type: 'execute_result', data }] })
 

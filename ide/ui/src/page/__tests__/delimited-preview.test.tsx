@@ -1,3 +1,4 @@
+import type { Host } from '@iii-dev/console-ui'
 import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
@@ -15,7 +16,7 @@ import { type PreviewState, previewModel, previewPlace } from '../preview-state'
 import { isRichPreviewPath, opensAsPreview, richPreviewNode } from '../rich-preview'
 
 function render(contents: string, state: PreviewState = {}, path = 'data/orders.csv', firstLines?: number): string {
-  return renderToStaticMarkup(<>{richPreviewNode({ path, contents, state, firstLines, onShowSource: () => {} })}</>)
+  return renderToStaticMarkup(<>{richPreviewNode({ host: {} as Host, path, contents, state, firstLines, onShowSource: () => {} })}</>)
 }
 
 describe('a delimited file in the editor', () => {

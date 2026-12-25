@@ -47,7 +47,7 @@ function setup(disk: Disk, entries: Record<string, Partial<EditorCacheEntry>>) {
 }
 
 const text = (content: string, more: Partial<EditorCacheEntry> = {}) => ({ savedContent: content, draft: content, revision: 'old', ...more })
-const picture = (more: Partial<EditorCacheEntry> = {}) => ({ readOnly: 'binary' as const, file: { kind: 'image' as const, url: 'blob:old' }, ...more })
+const picture = (more: Partial<EditorCacheEntry> = {}) => ({ readOnly: 'binary' as const, file: { kind: 'image' as const, url: 'blob:old', blob: new Blob() }, ...more })
 
 describe('an open file that changed on disk', () => {
   it('is never taken into the editor as text once it is none, whatever its name', async () => {
@@ -112,7 +112,7 @@ describe('an open file that changed on disk', () => {
   })
 
   it('is not taken away while it plays, and is read anew later', async () => {
-    const film = { ...picture(), file: { kind: 'video' as const, url: 'blob:old' } }
+    const film = { ...picture(), file: { kind: 'video' as const, url: 'blob:old', blob: new Blob() } }
     const { cache, call, refresh } = setup({ 'a.mp4': REAL }, { 'a.mp4': { ...film, previewState: { place: { playing: true } } } })
     expect(await refresh('a.mp4')).toBe(false)
     expect(call).not.toHaveBeenCalled()

@@ -2,6 +2,7 @@ import { ErrorBoundary, Markdown } from '@iii-dev/console-ui'
 import { FileWarning } from '@iii-workers/icons'
 import type React from 'react'
 import { DelimitedPreview } from './DelimitedPreview'
+import { RtfPreview } from './document/RtfPreview'
 import { ImagePreview } from './image-preview'
 import { NotebookPreview } from './NotebookPreview'
 import { PreviewNotice } from './PreviewNotice'
@@ -23,11 +24,15 @@ export function isRichPreviewPath(path: string): boolean {
 /** Files whose text says little to a person: they open as their preview, and
     the source is one click away. */
 export function opensAsPreview(path: string): boolean {
-  return isDelimitedPath(path) || isNotebookPath(path)
+  return isDelimitedPath(path) || isNotebookPath(path) || isRtfPath(path)
 }
 
 function isDelimitedPath(path: string): boolean {
   return /\.(?:csv|tsv)$/i.test(path)
+}
+
+function isRtfPath(path: string): boolean {
+  return /\.rtf$/i.test(path)
 }
 
 function isNotebookPath(path: string): boolean {
@@ -69,6 +74,7 @@ export function richPreviewNode(file: PreviewFile): React.ReactNode | null {
   const lower = path.toLowerCase()
   if (isDelimitedPath(lower)) return <DelimitedPreview {...file} />
   if (isNotebookPath(lower)) return <NotebookPreview {...file} />
+  if (isRtfPath(lower)) return <RtfPreview {...file} />
   if (isHtmlPath(lower)) {
     const limits = htmlPreviewLimits(contents)
     return (

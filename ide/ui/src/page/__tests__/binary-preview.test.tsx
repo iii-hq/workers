@@ -17,18 +17,19 @@ import { attachMedia, type MediaPlace } from '../MediaPreview'
 import { hasLatin, loadPreviewFont } from '../FontPreview'
 
 const render = (kind: 'image' | 'audio' | 'video' | 'font') =>
-  renderToStaticMarkup(<BinaryPreview file={{ kind, url: 'blob:x' }} name="a/b" size={2048} state={{}} />)
+  renderToStaticMarkup(<BinaryPreview host={{} as Host} file={{ kind, url: 'blob:x', blob: new Blob() }} name="a/b" size={2048} state={{}} />)
 
 describe('binaryFileOf', () => {
   it('knows the files a browser can show or play by their name', () => {
     expect(binaryFileOf('a/Photo.PNG')).toEqual({ kind: 'image', mime: 'image/png' })
     expect(binaryFileOf('a/song.mp3')).toEqual({ kind: 'audio', mime: 'audio/mpeg' })
     expect(binaryFileOf('a/clip.webm')).toEqual({ kind: 'video', mime: 'video/webm' })
+    for (const path of ['a/Plan.XLSX', 'b.doc', 'c.odp', 'd.epub']) expect(binaryFileOf(path)?.kind).toBe('document')
     expect(binaryFileOf('a/Inter.woff2')).toEqual({ kind: 'font', mime: 'font/woff2' })
   })
 
   it('leaves text alone, TypeScript and playlists included', () => {
-    for (const path of ['a.ts', 'a.mts', 'list.m3u8', 'logo.svg', 'mp3', 'constructor', 'a.constructor']) {
+    for (const path of ['a.rtf', 'locale/messages.pot', 'a.ts', 'a.mts', 'list.m3u8', 'logo.svg', 'mp3', 'constructor', 'a.constructor']) {
       expect(binaryFileOf(path)).toBeNull()
     }
   })
@@ -48,6 +49,15 @@ describe('readBinaryFile', () => {
     for (const bytes of ['\0\0ftyp', 'PK\x03\x04', 'ID3\x03\0', 'wOF2\0\x01']) {
       expect((await readBinaryFile(host(bytes), '/a.mp4', video, {}))?.blob.type).toBe('video/mp4')
     }
+  })
+
+  it('goes by what a document begins with, not by its name', async () => {
+    const document = { kind: 'document', mime: 'x' } as const
+    const read = (bytes: string) => readBinaryFile(host(bytes), '/a.xls', document, {})
+    // Rich text called .doc is a document, a table with one stray NUL is text.
+    for (const bytes of ['{\\rtf1 Hi}', 'PK\x03\x04', '\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1', '\x09\x04\x06\0\0\0\x10\0']) expect((await read(bytes))?.size).toBe(bytes.length)
+    expect(await read(`name\tcity\n${'Kim\tBern\n'.repeat(30)}\0`)).toBeNull()
+    for (const bytes of ['\xff\xfen\0a\0', '\xfe\xff\0n\0a']) await expect(read(bytes)).rejects.toThrow('UTF-16')
   })
 
   it('refuses a playlist that is not quite text, before a player sees it', async () => {

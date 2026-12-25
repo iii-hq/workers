@@ -2,6 +2,8 @@
    on the file's cache entry: switching tabs away and back neither reads the
    file again nor loses the place, and closing the tab frees it. */
 
+import type { Host } from '@iii-dev/console-ui'
+
 export interface PreviewState {
   /** What `model` was made from: the file's name decides how its text is
       read, and a renamed file keeps its cache entry. */
@@ -14,6 +16,7 @@ export interface PreviewState {
 
 /** A file as its preview gets it. */
 export interface PreviewFile {
+  host: Host
   path: string
   contents: string
   state: PreviewState

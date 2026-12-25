@@ -89,7 +89,7 @@ export interface EditorCacheEntry {
   readOnly: ReadOnlyReason
   mode: number | null
   size: number | null
-  /** Set when the file is shown from its bytes: a picture, sound, video, font. */
+  /** Set when the file is shown from its bytes: a picture, sound, video, font, document. */
   file?: BinaryFile | null
   /** User/source override survives tab remounts until the global preference changes. */
   preview?: { choice: boolean; preference: boolean }
@@ -367,7 +367,7 @@ function EditorPaneView({
             readOnly: 'binary',
             mode: null,
             size: bytes.size,
-            file: { kind: binary.kind, url: createObjectUrl(bytes.blob) },
+            file: { kind: binary.kind, url: createObjectUrl(bytes.blob), blob: bytes.blob },
           })
         })
         .catch((err: unknown) => failLoad(seq, err))
@@ -576,6 +576,7 @@ function EditorPaneView({
       <RichPreview
         // A file that was written again gets another try.
         key={cacheEpoch}
+        host={host}
         path={relPath}
         contents={draft}
         state={cached.previewState}
@@ -585,7 +586,7 @@ function EditorPaneView({
         onShowSource={() => setPreviewChoice(false)}
       />
     )
-  }, [cacheEpoch, showPreview, ready, cache, relPath, draft, setPreviewChoice])
+  }, [host, cacheEpoch, showPreview, ready, cache, relPath, draft, setPreviewChoice])
   const loadingLabel =
     pane.phase === 'loading' && pane.progress
       ? `loading ${relPath}: ${formatBytes(pane.progress.received)} of ${formatBytes(pane.progress.total)}…`
@@ -774,6 +775,7 @@ function EditorPaneView({
           <PreviewGuard key={absPath} path={absPath} name={relPath}>
             <BinaryPreview
               key={entry.file.url}
+              host={host}
               file={entry.file}
               name={relPath}
               size={entry.size}

@@ -11,6 +11,12 @@
   the table. Show source goes to the text, which is still where edits are
   made, and a link to a line opens it there. A file that is cut short, broken,
   empty or not text at all says so in a sentence.
+- **Word, Excel, PowerPoint, OpenDocument, RTF and EPUB files open as text.**
+  A click on one showed it as binary text. The `document` worker turns it into
+  headings, lists and tables, with its notes and pictures below, and a line
+  says that the layout is left out. A long table is a grid. Without that
+  worker the pane offers to add it. An `.rtf` is still a text file: Show
+  source goes to it, where it is edited.
 - **Sound, video and font files open.** A click on one showed it as binary
   text. Sound and video now open in the browser's own player, which waits for
   a click and keeps its place when another tab is opened. A font shows its

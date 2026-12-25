@@ -119,6 +119,13 @@ describe('a file with a preview in the editor', () => {
     expect(table.cache.get('a.csv')).toMatchObject({ draft: 'a\n1\n', savedContent: 'a\n' })
   })
 
+  it('keeps rich text editable behind its preview', async () => {
+    const rich = open('a.rtf', text('{}'))
+    await vi.waitFor(() => expect(rich.preview()).toMatchObject({ path: 'a.rtf', contents: '{}' }))
+    ;(rich.preview()?.onShowSource as () => void)()
+    expect(rich.editor()).toMatchObject({ value: '{}', readOnly: false })
+  })
+
   it('opens a file of plain text in the editor, whatever its name says', async () => {
     const text = 'version https://git-lfs.github.com/spec/v1'
     const read = vi.fn(async (id: string, _input: object) =>

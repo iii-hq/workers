@@ -1,3 +1,4 @@
+import type { Host } from '@iii-dev/console-ui'
 import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it, vi } from 'vitest'
@@ -17,7 +18,7 @@ import { NotebookPreview } from '../NotebookPreview'
 
 it('shows a Markdown cell as it is written in an older console', () => {
   const contents = JSON.stringify({ nbformat: 4, cells: [{ cell_type: 'markdown', source: '# Hi @kanban(id="x")' }] })
-  const html = renderToStaticMarkup(<NotebookPreview path="a.ipynb" contents={contents} state={{}} onShowSource={() => {}} />)
+  const html = renderToStaticMarkup(<NotebookPreview host={{} as Host} path="a.ipynb" contents={contents} state={{}} onShowSource={() => {}} />)
   expect(html).toMatch(/<pre[^>]*># Hi @kanban\(id=&quot;x&quot;\)<\/pre>/)
   expect(html).not.toContain('called')
 })

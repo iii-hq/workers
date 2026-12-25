@@ -52,7 +52,7 @@ describe('surviving a remount', () => {
     readOnly: null,
     mode: null,
     size: null,
-    file: { kind: 'image', url: 'blob:x' },
+    file: { kind: 'image', url: 'blob:x', blob: new Blob() },
   })
 
   it('keeps only unsaved buffers, and hands them back once', async () => {

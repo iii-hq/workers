@@ -57,6 +57,7 @@ const render = (...cells: object[]) =>
   act(async () =>
     root.render(
       <NotebookPreview
+        host={{} as React.ComponentProps<typeof NotebookPreview>['host']}
         path="a.ipynb"
         contents={JSON.stringify({
           nbformat: 4,
