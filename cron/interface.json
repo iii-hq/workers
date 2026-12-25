@@ -1,15 +1,15 @@
 {
   "worker": "cron",
   "source": {
-    "../crates/console-ui/Cargo.toml": "sha256:5ea9053de693e2399da8e423182d9eb691c0a8fdb1c0203aa4fc8b84c8e65736",
+    "../crates/console-ui/Cargo.toml": "sha256:62b90742f23e3001aec8092411d02801f1acc18e0f54500cf1d5073b6861cfdd",
     "../crates/console-ui/src/lib.rs": "sha256:464de6cfe529f7a10fe21916e0099928de1832f3f00bbebf44ecc04d8b0bf76f",
     "../crates/console-ui/src/ui_build.rs": "sha256:5f9222cc97eb1b429f6f7f8e2f5575f552037edf8f12137569a5cc2733b5919f",
-    "../crates/native-ui/Cargo.toml": "sha256:9935ec235b4f3dcaa3af2dc8beec84fa3b521288ce5fecb687225aff2cd11e63",
-    "../crates/native-ui/src/lib.rs": "sha256:8a079a7226f76041425d1f07127fc3bbda120016fae941ef136a8e2c796a82b7",
-    "Cargo.lock": "sha256:183411ca8540339f692672c9b33e8141dd336d92246b4fbbb993578264c5bed8",
-    "Cargo.toml": "sha256:237bdcd8c9abd15dc615a2bdad49b145c52ce0b6fcb6aae6f7ef39e1f920e853",
+    "../crates/native-ui/Cargo.toml": "sha256:bee665875c107772ce2b371d654edff61646b752029bdc54f0bd1eb05488cd1b",
+    "../crates/native-ui/src/lib.rs": "sha256:f86441f99dc0a08d44bcfee9291f9ac228fed5ce047f7797306c973269e2d9cc",
+    "Cargo.lock": "sha256:85d1848733819c72d3e394720bbe68ae2cf718dffb122b73150e029edcba0ce3",
+    "Cargo.toml": "sha256:8567a02a52a6ab67b7ff2580c3db602af96e821feb5e5fee047345bd1f92c383",
     "build.rs": "sha256:c894144dfb7800d96e1ba9826279319160303e3f36e713a42a48752184a9a769",
-    "cases.json": "sha256:04c498ac236635fc181f13d2aa913c7b84bf15124c647837ea69ab24b7573097",
+    "cases.json": "sha256:b22bdf33882dd304961138dc6e3981815e7368ad127a04689b173028e8d8878b",
     "iii.worker.yaml": "sha256:5ca3b2f7dcae2e8680f10f3a4b855d426d4db8beeee4e0f3294ed6d0c74469b1",
     "native-ui/build.mjs": "sha256:4bb51af7490f87531c2f665744ba013c39940fbf02528947c35c2445187cc3ff",
     "native-ui/package.json": "sha256:08e53404313e4f9382887a3518fef877d065f655675d6849dd5239ed88b1af96",
@@ -31,7 +31,7 @@
     "native-ui/tsconfig.test.json": "sha256:33bbfb549dbde4629e284167f9235ac4a5f267984bfde9110e3623187d8e33cc",
     "native-ui/vitest.config.mjs": "sha256:270782bb9bb349b8cb27fa162f510ad8b293065e0838796fc0d06ed81389ea3a",
     "src/agents.rs": "sha256:1bbb69bf149bd53cdb0f7ed46127aaae3366cb7dc52914b08beebdd9aa745b4d",
-    "src/boot.rs": "sha256:ab2c17190f7ee45df008b5bc6c081af8fb47109a8ac2faa6bbd99b9be39825de",
+    "src/boot.rs": "sha256:f96c8437116f1055d7437b826d815cd6b8a3ccedab8187fe1d22be836d40281c",
     "src/bus.rs": "sha256:60d8bd2137515442dd50255302014ef5a6966763f1802c0434ad2d1aeec41c09",
     "src/cadence.rs": "sha256:226afa4b561f59b6186b19a144c03a97844d9a1022ad05df5cdf519938b2ad25",
     "src/definition.rs": "sha256:3b3245c2992a8b3cc257a04b484d16b000c3b21447ff36906154ee71ca7a2fb3",
@@ -45,11 +45,11 @@
     "src/manage.rs": "sha256:a51cbe0c2eceaca93ffa7054aec1937f083784f5ed00b7329fe523288fe71801",
     "src/manifest.rs": "sha256:44378be4266fa4abaa40f024641b4f6b50b79e65e5604b4877d359d66a88676c",
     "src/native_ui.rs": "sha256:9480129e3e930347f5d74ae55ee9650b31b0492816863d7b94b210fbedee8971",
-    "src/on_tick.rs": "sha256:3734f56e7aac0bb61a5d52b8e6f0e47ccc59f6b1a7302a75fc8d2c90e47609f5",
+    "src/on_tick.rs": "sha256:cb24efd22d0746a5e07ebf3bc56ba1c80b6cd3c502766648c7b0f67b2c70bb8d",
     "src/past.rs": "sha256:94d1b22cdd39849e162afd729258ee2fff4b868aa7f34fe0b2e832cbabaa5792",
     "src/reader.rs": "sha256:fec843b6672118a9dfacf14d0bae23c59ff61ac6ef3c31f7bd82352c7c073f2c",
     "src/records.rs": "sha256:ed104fdc920cd1bf644f878a345de835311b25b564d6e301e01aa1c381dfdf39",
-    "src/scheduler.rs": "sha256:25fe7f6af1a406e3fd91db1535e4bf83a6db8f713e6e5fb550a13e5f905028c0",
+    "src/scheduler.rs": "sha256:4d5fd4d44bff2471bc52eb80678d3489d853b1a8524bd340d5b13b8df91e40d1",
     "src/schedules.rs": "sha256:f6c69f0af6420c9209001e99cecbce6856757308a119ee841423ece3ead11a6c",
     "src/titles.rs": "sha256:df9fc1f502c3ed2985f402eb90ef4bd5bd860ccdc5641e00638306d75ef027dc",
     "src/ui.rs": "sha256:001292e92acd980426fa5980eed29de2ef9060e76f1590515e34d8138d3d54c1",
@@ -107,7 +107,7 @@
       },
       "grade": "unknown",
       "errors": [
-        "cron::native-ui: ../crates/native-ui/src/lib.rs:375 did not run, and the check found no effect in its code: the check cannot read what its code does"
+        "cron::native-ui: src/manage.rs:471 did not run, and the check found no effect in its code: the check cannot read what its code does"
       ],
       "laws": [],
       "effects": []
@@ -454,12 +454,20 @@
         "title": "CronTick",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "cron::on-tick: src/on_tick.rs:105 did not run, and the check found no effect in its code: the check cannot read what its code does"
-      ],
+      "grade": "declared",
       "laws": [],
-      "effects": []
+      "effects": [
+        {
+          "kind": "call",
+          "function": "cron::on-schedule-changed",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "cron::on-tick",
+          "evidence": "in code"
+        }
+      ]
     },
     {
       "id": "cron::runs::list",
@@ -1958,6 +1966,77 @@
           "kind": "call",
           "function": "cron::state::compare-and-set",
           "evidence": "seen"
+        },
+        {
+          "kind": "call",
+          "function": "state::claim-namespace",
+          "evidence": "seen"
+        },
+        {
+          "kind": "connect",
+          "name": "state:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "delete",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "state:Entry",
+          "place": {
+            "folder": "data/state",
+            "config": "adapter.config.file_path",
+            "default": "data/state"
+          },
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "from": {
+            "function": "state::claim-namespace",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "cron::state::list",
+          "evidence": "seen"
         }
       ]
     },
@@ -2020,7 +2099,7 @@
           "place": {
             "memory": "saved schedules"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "call",
@@ -2097,12 +2176,25 @@
         {
           "kind": "call",
           "function": "cron::state::get",
-          "evidence": "in code"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "cron::state::compare-and-set",
-          "evidence": "in code"
+          "evidence": "seen"
+        },
+        {
+          "kind": "call",
+          "function": "acme::tick",
+          "evidence": "seen"
+        },
+        {
+          "kind": "unknown",
+          "function": "acme::tick",
+          "from": {
+            "function": "acme::tick",
+            "grade": "unknown"
+          }
         }
       ]
     },
@@ -4544,7 +4636,7 @@
           "place": {
             "memory": "saved schedules"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -4642,7 +4734,7 @@
         {
           "kind": "call",
           "function": "cron::state::compare-and-set",
-          "evidence": "in code"
+          "evidence": "seen"
         }
       ]
     },
@@ -5659,7 +5751,7 @@
           "place": {
             "memory": "saved schedules"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -5757,7 +5849,7 @@
         {
           "kind": "call",
           "function": "cron::state::compare-and-set",
-          "evidence": "in code"
+          "evidence": "seen"
         }
       ]
     },
@@ -5954,7 +6046,7 @@
           "place": {
             "memory": "saved schedules"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -6047,12 +6139,25 @@
         {
           "kind": "call",
           "function": "cron::state::get",
-          "evidence": "in code"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "cron::state::compare-and-set",
-          "evidence": "in code"
+          "evidence": "seen"
+        },
+        {
+          "kind": "call",
+          "function": "acme::sync",
+          "evidence": "seen"
+        },
+        {
+          "kind": "unknown",
+          "function": "acme::sync",
+          "from": {
+            "function": "acme::sync",
+            "grade": "unknown"
+          }
         }
       ]
     },
@@ -7607,7 +7712,7 @@
           "place": {
             "memory": "saved schedules"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -7700,12 +7805,25 @@
         {
           "kind": "call",
           "function": "cron::state::get",
-          "evidence": "in code"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "cron::state::compare-and-set",
-          "evidence": "in code"
+          "evidence": "seen"
+        },
+        {
+          "kind": "call",
+          "function": "acme::tick",
+          "evidence": "seen"
+        },
+        {
+          "kind": "unknown",
+          "function": "acme::tick",
+          "from": {
+            "function": "acme::tick",
+            "grade": "unknown"
+          }
         }
       ]
     },
