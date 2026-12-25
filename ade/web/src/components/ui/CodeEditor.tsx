@@ -1120,9 +1120,11 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
       const editor = editorRef.current
       const model = editor?.getModel()
       if (!ready || !editor || !model) return
-      void import('@/lib/monaco').then(({ monaco }) => {
-        if (editorRef.current === editor && editor.getModel() === model)
-          monaco.editor.setModelLanguage(model, language)
+      void import('@/lib/monaco').then(({ monaco, colorVisibleLines }) => {
+        if (editorRef.current !== editor || editor.getModel() !== model) return
+        monaco.editor.setModelLanguage(model, language)
+        // Without its colours the text is still all there to read and edit.
+        void colorVisibleLines(editor).catch(() => {})
       })
     }, [ready, language])
 

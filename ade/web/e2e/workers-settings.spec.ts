@@ -1166,6 +1166,20 @@ test('undoes a discarded invalid worker draft without writing it', async ({
   expect(await page.evaluate(() => window.scrollY)).toBe(0)
 })
 
+test('the editor has its colours before the browser has an idle moment', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    window.requestIdleCallback = () => 0
+  })
+  await page.goto(`${fixture}?monacoCase=json`)
+  await expect(
+    page
+      .locator('.wk-code .view-line span:not(:has(span))')
+      .filter({ hasText: /^"port"$/ }),
+  ).toBeVisible()
+})
+
 test('keeps meaningful native Monaco YAML and JSON punctuation at AA contrast in both themes', async ({
   page,
 }) => {

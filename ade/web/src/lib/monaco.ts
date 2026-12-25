@@ -292,4 +292,26 @@ new MutationObserver(syncTheme).observe(document.documentElement, {
   attributeFilter: ['data-theme'],
 })
 
+/** Past this many lines, colouring in one go would be felt. */
+const COLOR_AT_ONCE_LINES = 1000
+
+/**
+ * Colours the lines in view as soon as the language's grammar is there.
+ * Monaco leaves that to the browser's idle moments (`requestIdleCallback`), and
+ * a busy page may have none for many seconds: the text stays plain until then.
+ */
+export async function colorVisibleLines(
+  editor: monaco.editor.ICodeEditor,
+): Promise<void> {
+  const model = editor.getModel()
+  if (!model) return
+  const language = model.getLanguageId()
+  // Resolves once the grammar is loaded.
+  await monaco.editor.colorize('', language, {})
+  // Gone or changed while it loaded; a change of language comes here again.
+  if (editor.getModel() !== model || model.getLanguageId() !== language) return
+  const last = editor.getVisibleRanges().at(-1)?.endLineNumber ?? 1
+  if (last <= COLOR_AT_ONCE_LINES) monaco.editor.colorizeModelLine(model, last)
+}
+
 export { monaco }
