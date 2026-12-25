@@ -11442,6 +11442,38 @@ async fn the_conversation_that_asked_for_a_work_hears_once_of_each_change_of_whe
     assert_eq!(w.wonders("f").await, "", "once");
 }
 
+/// The end of its turn checks the same commit again, and that check may come as the person presses the button.
+#[tokio::test]
+async fn a_work_is_in_its_deployment_whichever_check_of_its_commit_is_the_newest() {
+    let w = world(&[]).await;
+    hub(&w).await;
+    w.made(&["Explain the swaps"]);
+    w.talks(Some("chat"), None, None).await;
+    w.asks("Publish my commits of Shop").await;
+    w.sends(1).await;
+    w.sends_as("Explain the swaps").await;
+    w.ends(Value::Null);
+    let one = w.until("ready", |f| f.state == FixState::Ready).await;
+    let up = w.puts_up(&one.handoff_id).await.unwrap();
+    let deployed = async || w.fix(&one.handoff_id).await.deployed;
+    assert_eq!(deployed().await.as_ref(), Some(&up.id));
+    let checks_again = |id: &str, commit: Option<&str>| {
+        w.h.ctx.store.update(|s| {
+            let of = s.find_check(up.check_id.as_deref().unwrap());
+            let mut again = of.unwrap().clone();
+            again.id = id.into();
+            again.commit = commit.unwrap_or(&again.commit).into();
+            let before = s.check.replace(again);
+            s.checks.extend(before);
+        });
+    };
+    checks_again("again", None);
+    assert_eq!(deployed().await.as_ref(), Some(&up.id));
+    // What it changed since is in no deployment, and what went up is told as it was.
+    checks_again("changed", Some("another"));
+    assert_eq!(deployed().await.as_ref(), Some(&up.id));
+}
+
 /// The fix of a deployment that failed, asked for in words: its question, its end, and what took its place.
 #[tokio::test]
 async fn the_conversation_that_asked_for_a_fix_hears_that_it_asks_and_that_it_ended() {

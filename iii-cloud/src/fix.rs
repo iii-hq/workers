@@ -2155,11 +2155,13 @@ pub(crate) fn check_of<'a>(
         .or(Some(newest))
 }
 
-/// The newest deployment that took a check that passed: made from it, or elsewhere of its commit.
+/// The newest deployment that took a check that passed: made from it, or from another of the same commit, as the one
+/// that the end of a turn makes while the person presses the button, or elsewhere of its commit.
 pub(crate) fn deployment_of<'a>(s: &'a crate::store::State, c: &Check) -> Option<&'a Deploy> {
+    let same = |id: &str| s.find_check(id).is_some_and(|of| of.commit == c.commit);
     let took = |d: &&Deploy| {
         let its = match &d.check_id {
-            Some(id) => *id == c.id,
+            Some(id) => *id == c.id || same(id),
             None => crate::deploy::same_commit(&d.commit.sha, &c.commit),
         };
         c.ready && its && d.environment_id == c.environment_id
