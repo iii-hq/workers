@@ -216,7 +216,10 @@ Lucide-shaped `size`/`strokeWidth`/`className` API), `AGENT_SYMBOL_OPTIONS`
 (the pickable tokens with labels) and `agentSymbolKey`. A profile keeps the
 same face in the composer, the chat, the sidebar and the Directory. A fourth,
 `@iii-dev/console-ui/row-words`, words a call's row for `rowSummary`:
-`callState` and `actionTitle`.
+`callState`, `actionTitle`, `namedFiles`, `failedEntries`, `commandFailure`. A
+fifth, `@iii-dev/console-ui/without-secrets`, takes the usual credentials out of
+a command: `withoutSecrets` and, for one with its arguments apart,
+`argsWithoutSecrets`.
 
 For absolute timestamps, subscribe once in the component that renders them.
 The snapshot changes when someone edits General → Appearance on this engine.
