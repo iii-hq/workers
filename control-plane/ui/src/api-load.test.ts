@@ -36,4 +36,38 @@ describe('fetchWork (A16)', () => {
     expect([...togetherOf(work.together)]).toEqual([['a', ['b', 'c']]])
     expect(await fetchResolved(iii)).toEqual([ask])
   })
+
+  it('keeps what was there of a part that does not answer, and only of that part (D-227)', async () => {
+    const ask = { id: 'x', kind: 'question', activity_id: 'a', waits: true }
+    const row = (id: string, observed_state: string, provider = 'harness') => ({ id, kind: 'agent.session', provider, observed_state })
+    const lists: Record<string, unknown[]> = {
+      active: [row('a', 'running'), row('web', 'running', 'containers')],
+      terminal: [row('done', 'completed')],
+      all: [row('web', 'running', 'containers'), row('db', 'stopped', 'containers')],
+    }
+    const down = new Set<string>()
+    const iii = {
+      call: async (id: string, input: { filter?: { state?: string } }) => {
+        const list = input.filter?.state ?? ''
+        if (down.has(id) || down.has(list)) throw new Error('no answer')
+        if (id === 'control-plane::attention::list') return { items: [ask], open_count: 1 }
+        if (id === 'control-plane::projects::list') return { projects: [{ id: 'p' }] }
+        return { activities: lists[list] ?? [] }
+      },
+    } as unknown as ExtensionIii
+    const before = await fetchWork(iii)
+    for (const part of ['control-plane::attention::list', 'control-plane::projects::list', 'terminal', 'all']) down.add(part)
+    lists.active = [row('b', 'running')]
+    const after = await fetchWork(iii, before)
+    expect(after.attention).toEqual([ask])
+    expect(after.openAttention).toBe(1)
+    expect(after.projects).toEqual(before.projects)
+    expect(after.completed.map((a) => a.id)).toEqual(['done'])
+    // What answered counts: neither the agent that ended nor the container that is not running any more stays.
+    expect(after.active.map((a) => a.id)).toEqual(['b', 'db'])
+    // An answer that says nothing is open takes it away.
+    down.clear()
+    const none = { call: async () => ({ items: [], open_count: 0, activities: [], projects: [] }) } as unknown as ExtensionIii
+    expect((await fetchWork(none, after)).attention).toEqual([])
+  })
 })

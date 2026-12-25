@@ -120,6 +120,26 @@ describe('useLiveState (contract 5.8.3, A16)', () => {
   })
 })
 
+describe('a read of what needs the person that fails (D-227)', () => {
+  it('leaves on the page what was there until one answers', async () => {
+    const { host, answer } = engine()
+    const working = answer.getMockImplementation() as (id: string) => Promise<unknown>
+    const ask = { id: 'x', kind: 'question', activity_id: 'a' }
+    const reading = (attention: () => Promise<unknown>) =>
+      answer.mockImplementation(((id: string) => (id === 'control-plane::attention::list' ? attention() : working(id))) as never)
+    reading(async () => ({ items: [ask], open_count: 1 }))
+    const hook = render((h: Host) => useWork(h), host)
+    await hook.ready
+    expect(hook.now.data?.attention).toEqual([ask])
+    reading(() => Promise.reject(new Error('no answer')))
+    await act(async () => hook.now.refresh())
+    expect(hook.now.data?.attention).toEqual([ask])
+    reading(async () => ({ items: [], open_count: 0 }))
+    await act(async () => hook.now.refresh())
+    expect(hook.now.data?.attention).toEqual([])
+  })
+})
+
 describe('a client that gave up', () => {
   it('is paused, and says that only the page can come back', async () => {
     const { host, connection } = engine()

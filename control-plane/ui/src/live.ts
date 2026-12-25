@@ -52,14 +52,14 @@ async function guarded<T>(fn: () => Promise<T>): Promise<T> {
  * last good answer is kept here: the page greys it out instead of blanking.
  */
 export function useWork(host: Host): Live<WorkSnapshot> {
-  const fetch = useCallback(() => guarded(() => fetchWork(host.iii)), [host])
+  const last = useRef<WorkSnapshot | null>(null)
+  const fetch = useCallback(() => guarded(() => fetchWork(host.iii, last.current)), [host])
   const live = useWorkerLive<WorkSnapshot>({
     iii: host.iii,
     sources: LIVE_EVENTS,
     fetch,
     handlerId: 'iii::control-plane-ui::work',
   })
-  const last = useRef<WorkSnapshot | null>(null)
   if (live.data) last.current = live.data
   return {
     data: live.data ?? last.current,
