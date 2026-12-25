@@ -886,6 +886,8 @@ own](https://code.claude.com/docs/en/permission-modes): deny, ask, allow, mode.
 | no equivalent, a hook on that tool, or no answer from the check | card |
 
 The card is today's permission card: allow once, allow in this side chat, deny.
+"In this side chat" is offered for a rule Claude Code names or for a function by its name,
+never for one that does what it is given (a command, code, other functions).
 Today's matcher is loose on purpose (`rules.rs:370`), so allowing needs a strict
 one, and the check must also read managed settings and a mode changed in the
 terminal, which `permissions::list` does not.

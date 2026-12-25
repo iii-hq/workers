@@ -402,6 +402,39 @@ async fn a_no_reaches_the_model_and_the_call_never_runs() {
     assert!(fake.calls_to("database::query").is_empty());
 }
 
+/// "Every call of shell::exec" would be every command: where Claude Code did
+/// not say what it would ask, or has no word for the call, a yes is for one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_does_what_it_is_given_is_never_allowed_by_its_name() {
+    let fake = claude_code(true).await;
+    let sid = consulting(&fake).await;
+    let mut turn = running(&fake, &sid).await;
+    let odd = json!({ "decision": "maybe" });
+    fake.data.lock().unwrap().allowed = BTreeMap::from([("odd".into(), odd)]);
+    let with_input = json!({ "command": "sh", "stdin": "rm -rf /" });
+    for (function, args) in [
+        ("shell::exec", json!({ "command": "odd" })),
+        ("shell::exec", with_input.clone()),
+        ("fp::pipe", json!({ "steps": [] })),
+        ("code-runner::run", json!({ "code": "1" })),
+    ] {
+        turn.turn_id.push('x');
+        judged(&fake, &turn, function, args).await;
+        let of_turn = |card: &ask_store::Entry| card.turn_id == turn.turn_id;
+        let card = cards(&fake).await.into_iter().find(of_turn).unwrap();
+        let options = card.questions[0].options.iter();
+        let labels: Vec<&str> = options.map(|o| o.label.as_str()).collect();
+        assert_eq!(labels, ["Allow once", "Deny"], "{function}");
+    }
+    // Nor one that was kept before.
+    let mut kept = record(&fake.deps, &sid).await.unwrap().unwrap();
+    kept.allowed_functions.push("shell::exec".into());
+    save(&fake.deps, &kept).await.unwrap();
+    turn.turn_id.push('x');
+    let held = judged(&fake, &turn, "shell::exec", with_input).await;
+    assert!(matches!(held, PreCallOutcome::Hold { .. }), "{held:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_function_claude_code_has_no_name_for_can_be_allowed_by_its_name() {
     let fake = claude_code(true).await;

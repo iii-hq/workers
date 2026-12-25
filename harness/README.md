@@ -1799,7 +1799,9 @@ is put to `<harness>::permissions::check` in that harness's words
 permission card in the side chat with Allow once, Always allow in this side
 chat and Deny. A function with no name there, one on another machine, and any
 answer that does not come are a card. A yes for the side chat stays in it and is
-no rule of the conversation. The hooks of `harness::hook::pre-trigger`, and with
+no rule of the conversation; it is offered for a rule the harness names, or for a
+function by its name, never for one that does what it is given (a command, code,
+other functions). The hooks of `harness::hook::pre-trigger`, and with
 them approval-gate, judge the call after this. The functions that answer cards,
 write to sessions or start agents are denied.
 

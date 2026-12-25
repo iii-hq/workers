@@ -46,6 +46,40 @@ const TELLS_OF_III: [&str; 4] = [
     "engine::workers::info",
 ];
 
+/// Workers whose functions a yes to the name would open too wide: what a call
+/// does is in what it is given (a command, code, a page, other functions).
+/// The person is asked for each of these, unless the conversation's harness
+/// offers a rule of its own.
+const DOES_WHAT_IT_IS_GIVEN: [&str; 21] = [
+    "acp",
+    "bridge",
+    "browser",
+    "claude-code",
+    "code-runner",
+    "coder",
+    "codex",
+    "compose",
+    "computer",
+    "cron",
+    "engine",
+    "fp",
+    "harness",
+    "http",
+    "iii",
+    "queue",
+    "sandbox",
+    "shell",
+    "tmux",
+    "web",
+    "workflow",
+];
+
+/// Whether "always" may mean every call of `function_id`.
+fn allowed_by_name(function_id: &str) -> bool {
+    let worker = function_id.split("::").next().unwrap_or_default();
+    !DOES_WHAT_IT_IS_GIVEN.contains(&worker)
+}
+
 /// One call, in the words of the conversation's harness.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolCall {
@@ -274,7 +308,7 @@ async fn verdict(
     let calls = here.then(|| translate(function_id, args, root)).flatten();
     let Some(calls) = calls else {
         let named = function_name(function_id, here);
-        return if consult.allowed_functions.contains(&named) {
+        return if allowed_by_name(function_id) && consult.allowed_functions.contains(&named) {
             Verdict::Run { reads: false }
         } else {
             Verdict::Card(None)
@@ -447,7 +481,7 @@ async fn open_card(
     let always = match (&rule, translated) {
         _ if high => None,
         (Some(rule), true) => Some(json!({ "text": rule, "plain": rule })),
-        (None, false) => {
+        (None, false) if allowed_by_name(function_id) => {
             let named = function_name(function_id, here);
             Some(json!({ "text": named, "plain": format!("every call of {function_id}") }))
         }
