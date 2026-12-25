@@ -405,6 +405,19 @@ describe('a reload', () => {
     expect(shownIn('tab-a:pane-1')).toBe('draft')
   })
 
+  it('so too when a page asked for the chat that stood there', async () => {
+    await reload({ 'pane-1': 'chat-c', 'pane-2': 'chat-b' })
+    await press('pane-1')
+    // As the store does it for every page: the active chat stays the same.
+    await act(async () => {
+      requestChatShown('draft')
+      page.select('draft')
+    })
+    await arrive()
+    expect(shownIn('tab-a:pane-1')).toBe('draft')
+    expect(shownIn('tab-a:pane-2')).toBe('chat-b')
+  })
+
   it('gives two panes each their own chat back, also after a press', async () => {
     await reload({ 'pane-1': 'chat-c', 'pane-2': 'chat-b' })
     await press('pane-2')

@@ -231,6 +231,18 @@ describe('a chat says that somebody uses it', () => {
     },
   )
 
+  it.each(['2', '?', '192.168.1.10'])(
+    'but when they add %s to a restored one',
+    async (text) => {
+      draft = { text: '1. pears\n2. plums' }
+      const used = vi.fn()
+      await open(chat, {}, used)
+      await act(async () => insertIntoComposer(text, { inline: true }))
+      await settle()
+      expect(used).toHaveBeenCalled()
+    },
+  )
+
   it('nor when the same draft was changed in another pane', async () => {
     draft = { text: 'from yesterday' }
     const used = vi.fn()

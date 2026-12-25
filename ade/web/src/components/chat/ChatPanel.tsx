@@ -473,8 +473,14 @@ export function ChatPanel({
   // keeps the list, and so does a resize.
   useEffect(
     () =>
-      pinned ? undefined : onChatShownRequest(() => setNarrowView('chat')),
-    [pinned],
+      pinned
+        ? undefined
+        : onChatShownRequest((id) => {
+            setNarrowView('chat')
+            // Asked for the chat that stands in: that is a choice too.
+            if (waiting && leadsNow && id === displayedId) keepStandIn()
+          }),
+    [pinned, waiting, leadsNow, displayedId, keepStandIn],
   )
 
   const handleSelect = useCallback(

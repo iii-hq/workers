@@ -479,6 +479,12 @@ interface ChatViewProps {
   onUsed?: () => void
 }
 
+/** The words of a draft: no list markers, no other Markdown marks, no spaces. */
+const withoutMarks = (markdown: string) =>
+  markdown
+    .replace(/^[\s>]*(?:[-*+]|\d+[.)])\s/gm, '')
+    .replace(/[\s\\`*_~>#+-]+/g, '')
+
 /** The Judge row while no judge worker's picker is registered. */
 const JUDGE_SETUP_CONTROL: ComposerControlRegistration = {
   id: 'judge-setup',
@@ -2576,7 +2582,7 @@ export function ChatView({
     ? conversationsCtx.getDraftText(conversation.id)
     : conversation.draftText
   // What the composer held last. It first reports a restored draft itself,
-  // maybe in other marks (`* a` as `- a`), so only letters count there.
+  // maybe in other Markdown marks (`* a` as `- a`), which don't count there.
   const heldTextRef = useRef({
     text: composerInitialText ?? '',
     restored: Boolean(composerInitialText),
@@ -2585,10 +2591,11 @@ export function ChatView({
     (text: string) => {
       const { text: before, restored } = heldTextRef.current
       heldTextRef.current = { text, restored: false }
-      const letters = (all: string) => all.replace(/\P{L}+/gu, '')
       if (
         onUsed &&
-        (restored ? letters(text) !== letters(before) : text !== before)
+        (restored
+          ? withoutMarks(text) !== withoutMarks(before)
+          : text !== before)
       )
         onUsed()
       conversationsCtx?.setDraftText(conversation.id, text)
