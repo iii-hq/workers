@@ -939,8 +939,8 @@ mod tests {
         let ends = [
             (true, true, json!("switch")),
             (false, false, json!("person")),
-            // The harness's own stop, which it knows of.
-            (false, true, Value::Null),
+            // A card's "Stop the turn", which the harness does not hear of otherwise.
+            (false, true, json!("person")),
         ];
         for (switched, stopping, by) in ends {
             let root = tempfile::tempdir().unwrap();
