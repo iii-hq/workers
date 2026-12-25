@@ -37,17 +37,18 @@ export function createPrefStore<T extends object>({
   // useSyncExternalStore wants a stable snapshot: re-read only when the raw
   // string changes. `chosen` holds only what somebody chose, so a default
   // can still be told from a choice, and can still change.
-  type Snapshot = { raw: string | null; chosen: Partial<T>; prefs: T }
-  let cached: Snapshot = { raw: null, chosen: {}, prefs: defaults }
+  // `text` is what they were read from: `raw`, or what couldn't be stored.
+  type Snapshot = { raw: string | null; text: string | null; chosen: Partial<T>; prefs: T }
+  let cached: Snapshot = { raw: null, text: null, chosen: {}, prefs: defaults }
 
   const snapshot = (raw: string | null, text: string | null): Snapshot => {
     try {
       const value = JSON.parse(text || '{}')
-      if (value !== null && typeof value === 'object') return { raw, chosen: value, prefs: parse(value) }
+      if (value !== null && typeof value === 'object') return { raw, text, chosen: value, prefs: parse(value) }
     } catch {
       // Falls through to the defaults.
     }
-    return { raw, chosen: {}, prefs: defaults }
+    return { raw, text, chosen: {}, prefs: defaults }
   }
 
   const stored = (): string | null => {
@@ -87,8 +88,9 @@ export function createPrefStore<T extends object>({
     }
     const onEvent = (change: Event) => {
       const { detail } = change as CustomEvent<unknown>
-      const raw = stored()
-      if (typeof detail === 'string' && detail !== raw) cached = snapshot(raw, detail)
+      // Also when it is what the storage has: this copy may hold a later one
+      // that couldn't be stored.
+      if (typeof detail === 'string' && detail !== cached.text) cached = snapshot(stored(), detail)
       onChange()
     }
     window.addEventListener('storage', onStorage)
