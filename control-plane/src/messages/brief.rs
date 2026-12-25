@@ -931,21 +931,37 @@ you could not read.";
 
 /// Two questions in one wait are two answers.
 const QUESTIONS_RULE: &str = "The messages that wait are the ones of role contact after the last \
-answer, and they may ask more than one thing. The reply answers each of them. One it can't answer \
-is never left out in silence: the reply names it and says that its answer comes later.";
+answer, and they may ask more than one thing. The reply answers each of them. One it can neither \
+answer nor ask about is never left out in silence: the reply names it and says that its answer comes \
+later.";
 
 /// How to read a context of more than one project.
 const SEVERAL_RULE: &str = "The messages that wait are about more than one project. Below, `of` \
 says which project each thing is of: answer what is asked about a project with what is of it. What \
-runs in iii cloud of the projects in cloud_unknown could not be read: you do not know it.";
+runs in iii cloud of the projects in cloud_unknown could not be read: you do not know it, and a reply \
+about it says that it will be checked.";
 
 /// How to read what iii cloud runs (6.5.1), when the machine has its worker.
 const CLOUD_RULES: &str = "What iii cloud runs of the project is in cloud, as of read_at: live is \
 what people use now, moving is on its way, last_failed did not go live, and not_live are changes \
 that are not up yet. In changes, live names the deployment that has that work, and false says it is \
-not up. Say that something is live, or that it is not, only when one of these says so. When unread \
-has \"cloud\", or none of them speaks of what was asked, you do not know it: never guess, and let the \
-reply say that it will be checked. Do not say why a deployment failed.\n\n";
+not up. Say that something is live, or that it is not, only when one of these says so. Do not say why a \
+deployment failed. When none of them says it of what was asked, you do not know it: never guess.";
+
+/// [`CLOUD_RULES`], and what a reply says when nobody knows whether what was asked is live (D-267): what is known to
+/// be live, or, of a context with nothing live, that it will be checked.
+fn cloud_rules(context: &Value) -> String {
+    let mut environments = context["cloud"].as_array().into_iter().flatten();
+    let unknown = match environments.any(|e| e["live"].is_object()) {
+        true => {
+            "To that the reply says only what is live now (the deployment, and the changes it has), and \
+             asks whether that is what they mean. It says neither that what was asked is in it or is \
+             not, nor that you can't confirm it."
+        }
+        false => "To that the reply says that it will be checked.",
+    };
+    format!("{CLOUD_RULES} {unknown}\n\n")
+}
 
 /// Which change a message asks about: the agent points, and the code says whether it is live.
 /// `whether_live` and not `live`, as the brief has it: an agent writes its keys in alphabetical
@@ -994,7 +1010,7 @@ fn for_agent(context: &Value) -> Value {
 /// What the code found of the change the message asks about, for the draft.
 const CHECKED_RULE: &str = "This was checked now, and is the answer to what they ask: answer is live, \
 moving (on its way), not_live, or unknown, when nobody can tell whether it is live. The reply says \
-the same, and with unknown it says that it will be checked (JSON):";
+the same, and with unknown what was said above of what you do not know (JSON):";
 
 /// Said last: the instructions and the context are in English, and weigh more than the message.
 const LANGUAGE_RULE: &str = "Write every sentence in the language of the last message received \
@@ -1047,8 +1063,9 @@ async fn brief_message(ctx: &Arc<Ctx>, thread: &Thread) -> String {
             })
             .collect();
         format!(
-            "The commits of the project, live or not (JSON):\n{}\n\n{CLOUD_RULES}{LIVE_RULE}",
-            json!(commits)
+            "The commits of the project, live or not (JSON):\n{}\n\n{}{LIVE_RULE}",
+            json!(commits),
+            cloud_rules(&context)
         )
     } else {
         String::new()
@@ -1147,8 +1164,9 @@ pub async fn start_draft(ctx: &Arc<Ctx>, thread: &Thread, mode: &str, by: &Autho
             .map(|brief| format!("{CHECKED_RULE}\n{}\n\n", brief["live"]))
             .unwrap_or_default();
         format!(
-            "{several}What iii cloud runs of the project now (JSON):\n{}\n\n{CLOUD_RULES}{checked}",
-            for_agent(&context)
+            "{several}What iii cloud runs of the project now (JSON):\n{}\n\n{}{checked}",
+            for_agent(&context),
+            cloud_rules(&context)
         )
     } else {
         String::new()

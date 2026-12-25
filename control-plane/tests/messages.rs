@@ -1054,6 +1054,101 @@ async fn the_answer_to_is_it_live_is_about_the_change_that_was_asked() {
     assert_eq!(of_it.count(), 2, "the brief and the draft, and no more");
 }
 
+/// D-267: Bob asked whether something was live, no one commit was it, and the draft said only that it would be checked,
+/// beside a brief that said what was live. The agent is told what it says in each case, and one thing only.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_says_what_is_known_to_be_live_when_nobody_can_tell_what_was_asked() {
+    let Some(w) = world().await else { return };
+    let link = Link::of(&w).await;
+    link.told(&w, true).await;
+    // What the agent is asked to write, by `action`, for a message whose brief points at `commit`.
+    let mut sent = 0;
+    let mut asked = async |action: &str, commit: Value| -> (String, String) {
+        let id = w
+            .receive(inbound(
+                &format!("T:D:{sent}"),
+                "m1",
+                "Is the freight of my-app live?",
+            ))
+            .await;
+        let send = w.sends(sent + 1).await[sent].clone();
+        w.briefing(&id).await;
+        let result = json!({ "project_id": "p1", "wants": "Bob asks if the freight is live.",
+            "whether_live": { "about": "the freight", "commit": commit, "replies": null } });
+        let session = send["session_id"].as_str().unwrap();
+        w.turn_done(session, &format!("turn-{}", sent + 1), result)
+            .await;
+        w.brief_state(&id, "ready").await;
+        let item = w.items("open").await;
+        let item = item
+            .iter()
+            .find(|i| i["id"].as_str().unwrap().contains(&id))
+            .expect("the item of the thread")["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        w.respond(&item, action, Value::Null).await;
+        sent += 2;
+        let request = w.sends(sent).await[sent - 1]["message"].clone();
+        (id, request.as_str().unwrap().to_owned())
+    };
+    let says_live = "says only what is live now (the deployment, and the changes it has), and asks whether that is \
+                     what they mean. It says neither that what was asked is in it or is not, nor that you can't \
+                     confirm it";
+    let says_later = "says that it will be checked";
+    let one_of_them = |request: &str, says: &str, answer: &str| {
+        let answer = format!(r#""answer":"{answer}""#);
+        assert!(request.contains(&answer), "{answer}: {request}");
+        for other in [says_live, says_later] {
+            assert_eq!(request.contains(other), other == says, "{other}: {request}");
+        }
+        for always in [
+            "The reply says the same",
+            "only when one of these says so",
+            "never guess",
+            "Do not say why a deployment failed",
+        ] {
+            assert!(request.contains(always), "{always}: {request}");
+        }
+    };
+
+    // The machine read again what iii cloud runs: it is the answer of a message of before.
+    let now_says = |id: String, answer: &'static str| {
+        async move |w: &World| {
+            let brief = w.thread(&id).await["brief"].clone();
+            (brief["live"]["answer"] == answer).then_some(())
+        }
+    };
+
+    let (login, request) = asked("draft", json!("aaa")).await;
+    one_of_them(&request, says_live, "live");
+    let (coupons, request) = asked("draft", json!("bbb")).await;
+    one_of_them(&request, says_live, "not_live");
+    // Nobody can tell: what is live is there to be said, in the draft and in what the agent sends by itself.
+    for action in ["draft", "agent_reply"] {
+        let (_, request) = asked(action, Value::Null).await;
+        one_of_them(&request, says_live, "unknown");
+        let live =
+            r#""live":{"at":"2026-12-22T09:00:00Z","changes":["Fix login"],"deployment":41}"#;
+        assert!(request.contains(live), "{request}");
+    }
+    link.said.lock().unwrap().1["latest"] = json!({ "id": "d3", "number": 43, "sha": "bbb",
+        "status": "in_progress", "stage": "build" });
+    link.change(&w, now_says(coupons, "moving")).await;
+    let (_, request) = asked("draft", json!("bbb")).await;
+    one_of_them(&request, says_live, "moving");
+    // Nothing is live, and then nothing could be read: it will be checked.
+    link.said.lock().unwrap().1["current"] = Value::Null;
+    link.change(&w, now_says(login, "unknown")).await;
+    let (_, request) = asked("draft", Value::Null).await;
+    one_of_them(&request, says_later, "unknown");
+    link.said.lock().unwrap().0 = "signed_out";
+    link.told(&w, false).await;
+    let (_, request) = asked("agent_reply", Value::Null).await;
+    one_of_them(&request, says_later, "unknown");
+    assert!(request.contains(r#""unread":["cloud"]"#), "{request}");
+}
+
 /// D-76: the change is looked for in the project the message names, not in the conversation's first.
 /// D-255: Bob asked whether something was up while its deployment had failed, and the brief went on saying that it was
 /// not, long after the fix went live. A deployment that ends has the message read again, once; until then, and while
@@ -1215,6 +1310,9 @@ async fn is_it_live_is_answered_from_the_project_the_message_names() {
         request.contains(r#""cloud_unknown":["Other"]"#),
         "{request}"
     );
+    // What the shop runs is no answer about the site.
+    let later = "you do not know it, and a reply about it says that it will be checked";
+    assert!(request.contains(later), "{request}");
     assert!(
         request.contains(r#"{"commit":"aaa","of":"My-App","title":"Fix login"}"#),
         "{request}"

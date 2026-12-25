@@ -608,7 +608,7 @@ of the project runs, what is on its way, that the last deployment failed, and wh
 recent change says `live`: the deployment that has its commits, `false` when the last of them is not up, or nothing
 when it is not known. A draft reads the same, afresh. No line of a log, no variable and no reason of a failure is in
 a request, because the answer goes to someone else. When iii cloud could not be read in the last ten minutes, or the
-project is linked to nothing there, `cloud` is in `unread` and the agent is told to say that it does not know. The
+project is linked to nothing there, `cloud` is in `unread` and the agent is told to say that it will be checked. The
 facts of kind `deploy` (`state`: `live`, `moving` or `not_live`; `ref` is the page in iii cloud) are written by the
 code from that context, and one the model writes is dropped. Without that worker the requests are the ones of before.
 
@@ -617,8 +617,10 @@ environment, deployment, at, url, health, stage, read_at}`. With more than one p
 words (`about`) and points at one `commit` (`{sha, title}`) of those it was given: the last ones production runs, the ones that wait, and the
 recent work. It never says whether that is live. The code does, each time the brief is read, against what production runs
 then, so the same brief goes from `not_live` to `moving` to `live`; `deployment` is the one that runs the commit, or
-carries it. Without a commit, with one that was not in the list, or when git can't tell, `answer` is `unknown`. A draft is
-told the same answer.
+carries it. Without a commit, with one that was not in the list, or when git can't tell, `answer` is `unknown`. A draft,
+and what the agent sends by itself, is told the same answer. With `unknown` it says what is live now, not that what was
+asked is in it, and asks whether that is what they mean; only with nothing known to be live it says that it will be
+checked.
 The brief's `reply` says the same: the agent writes one for each answer, in the language of the message, and the one that
 is read is the one of the answer found. With `unknown` there is none.
 
