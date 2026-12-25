@@ -120,7 +120,7 @@ impl Tidier {
     }
 
     /// As the router takes it.
-    fn model(&self) -> String {
+    pub(crate) fn model(&self) -> String {
         match self.id.is_empty() {
             true => self.model.clone(),
             false => format!("{}::{}", self.id, self.model),
@@ -260,6 +260,110 @@ impl Leave {
     }
 }
 
+/// One question to one chat model, without tools: what [`polish`] asks, and who
+/// summarizes a message.
+pub(crate) struct Question<'a> {
+    pub system: String,
+    pub text: &'a str,
+    pub max_output_tokens: u64,
+}
+
+/// What `asked` answers within `remaining`, and the model that did as its
+/// provider named it.
+async fn answer(
+    iii: &IIIClient,
+    asked: &Asked,
+    question: Question<'_>,
+    remaining: Duration,
+) -> Result<(String, String), String> {
+    let mut payload = json!({
+        "model": asked.model,
+        "system_prompt": question.system,
+        "messages": [{
+            "role": "user",
+            "content": [{ "type": "text", "text": question.text }],
+            "timestamp": crate::session::now_ms(),
+        }],
+        "thinking_level": "off",
+        "max_output_tokens": question.max_output_tokens,
+    });
+    asked.put_in(&mut payload);
+    let reply = iii
+        .call(CallRequest {
+            function_id: "router::complete".into(),
+            payload,
+            action: None,
+            timeout_ms: Some(remaining.as_millis() as u64),
+        })
+        .await
+        .map_err(|e| failed(&e))?;
+    let message = &reply["message"];
+    if let Some(error) = provider_error(message) {
+        return Err(error);
+    }
+    let text = extract_text(&content_text(message.get("content")));
+    let model = match (message["provider"].as_str(), message["model"].as_str()) {
+        (Some(provider), Some(model)) if !provider.is_empty() => format!("{provider}::{model}"),
+        _ => asked.model.clone(),
+    };
+    Ok((text, model))
+}
+
+/// Who answers a [`Question`], once it is known that it may have it.
+pub(crate) struct Chosen {
+    asked: Asked,
+    pub who: Tidier,
+}
+
+impl Chosen {
+    /// `pinned`, and nobody in its place: the router is told its provider, and
+    /// refuses when that one is not there.
+    pub async fn of(iii: &IIIClient, pinned: &str, leave: &Leave) -> Result<Self, String> {
+        let listed = router::providers(iii).await.unwrap_or_default();
+        let who = Tidier::among(iii, &listed, pinned).await;
+        let who = who.filter(|it| !it.id.is_empty()).ok_or_else(|| {
+            format!("nobody can tell whose model {pinned} is; name it as provider::model")
+        })?;
+        let chosen = |local_only| Self {
+            asked: Asked {
+                model: who.model(),
+                provider: Some(who.id.clone()),
+                local_only,
+            },
+            who: who.clone(),
+        };
+        // Nothing leaves, whoever calls.
+        if who.local {
+            return Ok(chosen(true));
+        }
+        if leave.is_by_a_step().await {
+            return Err(Problem::message_stays_on_the_engine().into());
+        }
+        if !leave.agreed.to(&who.id) {
+            let service = Service {
+                name: who.name,
+                ..Service::of(&who.id)
+            };
+            return Err(Problem::not_agreed_to_summarize(service).into());
+        }
+        Ok(chosen(false))
+    }
+
+    pub async fn answer(
+        &self,
+        iii: &IIIClient,
+        question: Question<'_>,
+        remaining: Duration,
+    ) -> Result<(String, String), String> {
+        let (text, model) = answer(iii, &self.asked, question, remaining).await?;
+        // Another one's words are not what the person chose.
+        if model.split_once("::").map(|(id, _)| id) != Some(self.who.id.as_str()) {
+            return Err(format!("the router asked {model} in its place"));
+        }
+        Ok((text, model))
+    }
+}
+
 /// The cleaned text and the model that produced it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Polished {
@@ -287,39 +391,15 @@ pub async fn polish(
     let remaining = budget
         .checked_sub(started.elapsed())
         .ok_or_else(|| "clean-up timed out resolving a model".to_string())?;
-    let mut payload = json!({
-        "model": asked.model,
-        "system_prompt": with_hints(system_prompt(&cfg.stt.cleanup.instructions), hints),
-        "messages": [{
-            "role": "user",
-            "content": [{ "type": "text", "text": raw }],
-            "timestamp": crate::session::now_ms(),
-        }],
-        "thinking_level": "off",
-        "max_output_tokens": max_output_tokens(raw),
-    });
-    asked.put_in(&mut payload);
-    let reply = iii
-        .call(CallRequest {
-            function_id: "router::complete".into(),
-            payload,
-            action: None,
-            timeout_ms: Some(remaining.as_millis() as u64),
-        })
-        .await
-        .map_err(|e| failed(&e))?;
-    let message = &reply["message"];
-    if let Some(error) = provider_error(message) {
-        return Err(error);
-    }
-    let text = extract_text(&content_text(message.get("content")));
+    let question = Question {
+        system: with_hints(system_prompt(&cfg.stt.cleanup.instructions), hints),
+        text: raw,
+        max_output_tokens: max_output_tokens(raw),
+    };
+    let (text, model) = answer(iii, &asked, question, remaining).await?;
     let text = accept(raw, &text, hints).ok_or_else(|| {
         "the model's reply does not look like a clean-up of the transcript".to_string()
     })?;
-    let model = match (message["provider"].as_str(), message["model"].as_str()) {
-        (Some(provider), Some(model)) if !provider.is_empty() => format!("{provider}::{model}"),
-        _ => asked.model,
-    };
     Ok(Polished { text, model })
 }
 

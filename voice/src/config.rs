@@ -385,6 +385,74 @@ pub struct TtsConfig {
     /// Settings for the `router` backend.
     #[serde(default)]
     pub router: RouterTtsConfig,
+
+    /// The country each language is read with, as BCP-47 tags with a region
+    /// (`pt-BR`), one for each language at most. A language without one is
+    /// read as the voice speaks it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accents: Vec<String>,
+
+    /// A chat model that shortens a message before it is read aloud. Off until
+    /// a person turns it on.
+    #[serde(default, skip_serializing_if = "SummaryConfig::is_untouched")]
+    pub summary: SummaryConfig,
+}
+
+/// The summary of a message, made by a chat model through llm-router.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SummaryConfig {
+    /// Whether `voice::speech::summarize` sends anything to a model.
+    #[serde(default)]
+    pub enabled: bool,
+
+    /// The chat model, as `provider::model`. Empty: nobody, and messages are
+    /// read as they are; no other takes its place.
+    #[serde(default)]
+    pub model: String,
+
+    /// What the model is asked to do, in place of the worker's own prompt.
+    /// Empty: the worker's own.
+    #[serde(default)]
+    pub instructions: String,
+
+    /// A message shorter than this, in characters as they are read, is read as
+    /// it is.
+    #[serde(default = "default_summary_min_chars")]
+    pub min_chars: usize,
+
+    /// Longest wait for the summary, in milliseconds; past it the message is
+    /// read as it is.
+    #[serde(default = "default_summary_timeout_ms")]
+    pub timeout_ms: u64,
+}
+
+fn default_summary_min_chars() -> usize {
+    200
+}
+
+fn default_summary_timeout_ms() -> u64 {
+    30_000
+}
+
+impl Default for SummaryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            model: String::new(),
+            instructions: String::new(),
+            min_chars: default_summary_min_chars(),
+            timeout_ms: default_summary_timeout_ms(),
+        }
+    }
+}
+
+impl SummaryConfig {
+    /// Nothing of it was set, so the settings do not name it: a worker from
+    /// before it still reads them.
+    fn is_untouched(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Device preference, not a claim about the provider used for a particular request.
@@ -682,6 +750,8 @@ impl Default for TtsConfig {
             piper: PiperTtsConfig::default(),
             openai: OpenaiTtsConfig::default(),
             router: RouterTtsConfig::default(),
+            accents: Vec::new(),
+            summary: SummaryConfig::default(),
         }
     }
 }
@@ -799,6 +869,11 @@ impl WorkerConfig {
         }
         if self.tts.max_speak_chars == 0 {
             return Err("tts.max_speak_chars must be at least 1".to_string());
+        }
+        crate::language_choice::accents(&self.tts.accents)
+            .map_err(|why| format!("tts.accents: {why}"))?;
+        if self.tts.summary.enabled && self.tts.summary.timeout_ms < 1_000 {
+            return Err("tts.summary.timeout_ms must be at least 1000".to_string());
         }
         if self.stt.cleanup.enabled && self.stt.cleanup.timeout_ms < 1_000 {
             return Err("stt.cleanup.timeout_ms must be at least 1000".to_string());

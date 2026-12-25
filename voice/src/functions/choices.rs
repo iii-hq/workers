@@ -20,8 +20,8 @@ use tokio::task::AbortHandle;
 use super::{AppState, catalog};
 use crate::address::{self, Look, Server};
 use crate::choices::{
-    self, Choice, Facts, Getting, MemoryReport, Named, Pick, Provider, Removal, SideChoices,
-    Voices, Wish,
+    self, Choice, Facts, Getting, Manner, MemoryReport, Named, Pick, Provider, Removal,
+    SideChoices, SummaryWish, Voices, Wish,
 };
 use crate::cleanup::Tidier;
 use crate::compose::{self, Added, Project};
@@ -32,6 +32,7 @@ use crate::models::{self, ModelKind, ModelSpec, Progress, ProgressSink};
 use crate::problem::{Fault, Problem, Side, WayOut};
 use crate::screens;
 use crate::store::Store;
+use crate::summary::Summaries;
 use crate::{configuration, language_choice, memory, router, tts, whisper_cpp};
 
 pub const LIST_ID: &str = "voice::choices::list";
@@ -95,6 +96,10 @@ pub struct Desk {
     yes: Mutex<Option<String>>,
     /// Names of the voices listed, for the one that is chosen by its id.
     names: Mutex<HashMap<(String, String), String>>,
+    /// The last messages that were summarized.
+    pub(super) summaries: Summaries,
+    /// Which models are told the country to read with.
+    pub(super) told: router::Told,
 }
 
 /// The workers that serve speech, as the list that began last read them.
@@ -132,6 +137,7 @@ impl Desk {
     /// Somebody came to the engine. It does not say who, so whoever draws the
     /// list hears of it only while a speech worker is awaited.
     pub(super) fn came(&self) {
+        self.told.forget();
         if locked(&self.speech).awaited {
             self.changed.tell();
         }
@@ -140,6 +146,7 @@ impl Desk {
     /// Without Compose the list would say that whoever left is to be added, so
     /// a restart passes in silence.
     pub(super) fn left(&self, connection: &str) {
+        self.told.forget();
         let mut speech = locked(&self.speech);
         if self.project.is_known() && speech.connections.contains(connection) {
             speech.awaited = true;
@@ -243,7 +250,18 @@ pub(super) async fn facts(state: &AppState, cfg: &WorkerConfig) -> Facts {
     );
     let pinned = &cfg.stt.cleanup.model;
     let tidies = Tidier::among(iii, listed.as_deref().unwrap_or_default(), pinned);
-    let tidies = in_time(tidies).await;
+    let summarizes = async {
+        match cfg.tts.summary.model.trim() {
+            "" => None,
+            pinned => Tidier::among(iii, listed.as_deref().unwrap_or_default(), pinned).await,
+        }
+    };
+    let accents = in_time(accents(
+        iii,
+        &functions,
+        reads.as_deref().unwrap_or_default(),
+    ));
+    let (tidies, summarizes, accents) = tokio::join!(in_time(tidies), in_time(summarizes), accents);
     let whisper = cfg.stt.whisper_cpp.clone();
     let custom_whisper = tokio::task::spawn_blocking(move || {
         whisper_cpp::custom_model_size(whisper.model.trim()).is_ok()
@@ -270,6 +288,8 @@ pub(super) async fn facts(state: &AppState, cfg: &WorkerConfig) -> Facts {
         reads: reads.unwrap_or_default(),
         chats: None,
         tidies,
+        summarizes,
+        accents,
         host: tts::host_command().is_some(),
         host_voices,
         piper: which::which(&cfg.tts.piper.command).is_ok(),
@@ -300,6 +320,25 @@ pub(super) async fn facts(state: &AppState, cfg: &WorkerConfig) -> Facts {
         tokio::spawn(async move { say_options(&emitter).await });
     });
     facts
+}
+
+/// What each provider that knows countries says of them and of its models.
+async fn accents(
+    iii: &IIIClient,
+    functions: &[(String, String)],
+    models: &[router::RouterSpeechModel],
+) -> HashMap<String, router::Accents> {
+    let able = functions.iter().filter(|(_, name)| name == "accents");
+    let asked = able.map(|(provider, _)| async move {
+        let own = models.iter().filter(|model| model.provider == *provider);
+        let own: Vec<String> = own
+            .map(|model| choices::bare(provider, &model.id).to_string())
+            .collect();
+        let known = router::accents(iii, provider, &own).await?;
+        Some((provider.clone(), known))
+    });
+    let known = futures::future::join_all(asked).await;
+    known.into_iter().flatten().collect()
 }
 
 /// Whoever serves a speech function on the engine, with what the router says
@@ -428,6 +467,15 @@ pub struct SetRequest {
     /// Only for `address`: secret://NAME, env://NAME or empty. Never a key.
     #[serde(default)]
     pub key_ref: Option<String>,
+    /// With `for: reading`, beside an option or without one: the countries to
+    /// read with, as `pt-BR`, one for each language at most, in place of those
+    /// that were chosen; `[]` for none.
+    #[serde(default)]
+    pub accents: Option<Vec<String>>,
+    /// With `for: reading`, beside an option or without one: the chat model
+    /// that shortens a message before it is read. What is left out stays.
+    #[serde(default)]
+    pub summary: Option<SummaryWish>,
     /// The person's yes to the size of what the option still needs.
     #[serde(default)]
     pub download: Option<bool>,
@@ -539,10 +587,15 @@ fn checked_id(field: &str, id: Option<String>) -> Result<Option<String>, String>
     }
 }
 
-pub async fn set(state: &AppState, req: SetRequest) -> Result<SetResponse, String> {
+pub async fn set(state: &AppState, mut req: SetRequest) -> Result<SetResponse, String> {
+    let manner = Manner::checked(req.accents.take(), req.summary.take())?;
+    if !manner.is_empty() && req.side != Some(Side::Reading) {
+        return Err("`accents` and `summary` go with `for: reading`".into());
+    }
     let (side, option) = match (req.side, req.option.as_deref()) {
         (Some(side), Some(option)) => (side, option),
         (None, None) => return set_alone(state, req).await,
+        (Some(_), None) if !manner.is_empty() => return set_manner(state, req, manner).await,
         _ => return Err("`for` and `option` go together".into()),
     };
     let cfg = state.cfg.read().await.clone();
@@ -554,6 +607,7 @@ pub async fn set(state: &AppState, req: SetRequest) -> Result<SetResponse, Strin
         live_by_service: false,
         address: None,
         key_ref: None,
+        manner,
     };
     let voice = checked_id("voice", req.voice)?;
     if pick == Pick::Address {
@@ -657,6 +711,23 @@ pub async fn set(state: &AppState, req: SetRequest) -> Result<SetResponse, Strin
         false,
         report(state, &cfg, &facts, side),
     ))
+}
+
+/// How messages are read, and whoever reads them stays.
+async fn set_manner(
+    state: &AppState,
+    req: SetRequest,
+    manner: Manner,
+) -> Result<SetResponse, String> {
+    if req.model.is_some() || req.voice.is_some() {
+        return Err("`model` and `voice` need the `option` they are of".into());
+    }
+    let cfg = write(state, |stored, _| manner.put(stored)).await?;
+    // The other screens show it too.
+    say_options(&state.emitter).await;
+    let facts = facts(state, &cfg).await;
+    let choices = report(state, &cfg, &facts, Side::Reading);
+    Ok(SetResponse::of(Side::Reading, true, choices))
 }
 
 const NOT_AN_OPTION: &str = "`option` is not one of voice::choices::list";

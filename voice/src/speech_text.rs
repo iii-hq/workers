@@ -1,12 +1,16 @@
 //! Prepare speech text without interpreting formatting as spoken punctuation.
 //! A Markdown parser, rather than deleting every `*`/`_`, preserves literal
 //! symbols, escaped characters and inline code. Nothing is rendered or fetched.
+//! A bare link and a path are said by their names (`spoken_names`).
 
 use std::ops::Range;
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use schemars::JsonSchema;
 use serde::Deserialize;
+
+use crate::call::sentences::reference;
+use crate::spoken_names::{Letter, may_change, shorten};
 
 /// Input syntax, independent of the voice/language/backend selected for TTS.
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -47,11 +51,31 @@ pub fn streaming_text(text: &str, complete: bool) -> String {
             }
         }
     }
-    let mut prose = markdown_text(&text[..end]);
-    if !prose.is_empty() && text[..end].ends_with(char::is_whitespace) {
+    let ends = text[..end].ends_with(char::is_whitespace);
+    let mut letters = letters(&text[..end], |_| true);
+    if !ends {
+        hold_back(&mut letters);
+    }
+    let mut prose = spoken(shorten(letters, |_| false));
+    if !prose.is_empty() && ends {
         prose.push(' ');
     }
     prose
+}
+
+/// Take the last word away while it is half a link or a path: what is said of
+/// it is not known yet.
+fn hold_back(letters: &mut Vec<Letter>) {
+    let from = letters.iter().rposition(|(c, ..)| c.is_whitespace());
+    let from = from.map_or(0, |at| at + 1);
+    let word: String = letters[from..].iter().map(|(c, ..)| *c).collect();
+    if may_change(&word) {
+        letters.truncate(from);
+    }
+}
+
+fn spoken(prose: Prose) -> String {
+    prose.into_iter().map(|(c, _)| c).collect()
 }
 
 /// Prose, each character with the byte of the message it stands at.
@@ -61,7 +85,8 @@ pub type Prose = Vec<(char, usize)>;
 /// sentence once. [`streaming_text`] waits while a mark may become Markdown,
 /// and a bare `[` may until the message ends; this one waits only while the
 /// mark can change the sentence it is in. Markup that nobody closed by then is
-/// left out: it closes later, and has no sound either way.
+/// left out: it closes later, and has no sound either way. A place in the code,
+/// `src/sync.ts:42`, stays whole: who reads it shows it.
 pub fn growing(text: &str, complete: bool) -> Prose {
     let text = if complete {
         text
@@ -69,9 +94,13 @@ pub fn growing(text: &str, complete: bool) -> Prose {
         &text[..first_unsure(text)]
     };
     let labels = labels(text);
-    let mut prose = prose(text, |at| {
+    let mut letters = letters(text, |at| {
         !stray(text, at) && !labels.iter().any(|label| label.contains(&at))
     });
+    if !complete && !text.ends_with(char::is_whitespace) {
+        hold_back(&mut letters);
+    }
+    let mut prose = shorten(letters, |word| reference(word).is_some());
     if let Some((at, c)) = text.char_indices().next_back()
         && !complete
         && c.is_whitespace()
@@ -213,7 +242,7 @@ fn stray(text: &str, at: usize) -> bool {
 /// The characters of inline code, each with its place in `range` of `text`. A
 /// line that is broken there is a space, and the marks of the list or quote it
 /// is in come before what follows.
-fn code(value: &str, text: &str, range: Range<usize>) -> Prose {
+fn code(value: &str, text: &str, range: Range<usize>) -> Vec<Letter> {
     let raw = &text[range.clone()];
     let mut from = raw.len() - raw.trim_start_matches('`').len();
     let place = |c: char| {
@@ -221,7 +250,7 @@ fn code(value: &str, text: &str, range: Range<usize>) -> Prose {
         let start = from + raw[from..].find(is_it).unwrap_or(0);
         let found = raw[start..].chars().next().filter(|raw| is_it(*raw));
         from = start + found.map_or(0, char::len_utf8);
-        (c, range.start + start)
+        (c, range.start + start, true)
     };
     value.chars().map(place).collect()
 }
@@ -267,13 +296,13 @@ fn markdown_options() -> Options {
 /// Extract visible prose. Keep link labels, image alt text and inline-code
 /// content; omit destinations, block code, raw HTML blocks and footnote bodies.
 fn markdown_text(text: &str) -> String {
-    prose(text, |_| true).into_iter().map(|(c, _)| c).collect()
+    spoken(shorten(letters(text, |_| true), |_| false))
 }
 
 /// The visible prose of `text`, without the literal characters `keeps` refuses.
-fn prose(text: &str, keeps: impl Fn(usize) -> bool) -> Prose {
+fn letters(text: &str, keeps: impl Fn(usize) -> bool) -> Vec<Letter> {
     let options = markdown_options();
-    let mut output = Prose::new();
+    let mut output: Vec<Letter> = Vec::new();
     let mut suppressed = 0usize;
     for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
         if suppressed > 0 {
@@ -286,16 +315,20 @@ fn prose(text: &str, keeps: impl Fn(usize) -> bool) -> Prose {
         }
         match event {
             Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock | Tag::FootnoteDefinition(_)) => {
-                output.push((' ', range.start));
+                output.push((' ', range.start, false));
                 suppressed = 1;
             }
             Event::Text(value) if text[range.clone()] == *value => {
-                let literal = value.char_indices().map(|(at, c)| (c, range.start + at));
-                output.extend(literal.filter(|(_, at)| keeps(*at)));
+                let literal = value
+                    .char_indices()
+                    .map(|(at, c)| (c, range.start + at, false));
+                output.extend(literal.filter(|(_, at, _)| keeps(*at)));
             }
-            Event::Text(value) => output.extend(value.chars().map(|c| (c, range.start))),
+            Event::Text(value) => output.extend(value.chars().map(|c| (c, range.start, false))),
             Event::Code(value) => output.extend(code(&value, text, range)),
-            Event::SoftBreak | Event::HardBreak | Event::Rule => output.push((' ', range.start)),
+            Event::SoftBreak | Event::HardBreak | Event::Rule => {
+                output.push((' ', range.start, false))
+            }
             Event::End(
                 TagEnd::Paragraph
                 | TagEnd::Heading(_)
@@ -306,28 +339,28 @@ fn prose(text: &str, keeps: impl Fn(usize) -> bool) -> Prose {
                 | TagEnd::TableHead
                 | TagEnd::TableRow
                 | TagEnd::Table,
-            ) => output.push((' ', range.end)),
+            ) => output.push((' ', range.end, false)),
             Event::InlineHtml(tag)
                 if matches!(
                     tag.to_ascii_lowercase().as_str(),
                     "<br>" | "<br/>" | "<br />" | "<hr>" | "<hr/>" | "<hr />"
                 ) =>
             {
-                output.push((' ', range.start))
+                output.push((' ', range.start, false))
             }
             _ => {}
         }
     }
     // One space for each stretch of them, and none at the ends.
-    let mut prose = Prose::with_capacity(output.len());
-    for (c, at) in output {
+    let mut prose: Vec<Letter> = Vec::with_capacity(output.len());
+    for (c, at, code) in output {
         if !c.is_whitespace() {
-            prose.push((c, at));
-        } else if prose.last().is_some_and(|(last, _)| *last != ' ') {
-            prose.push((' ', at));
+            prose.push((c, at, code));
+        } else if prose.last().is_some_and(|(last, ..)| *last != ' ') {
+            prose.push((' ', at, code));
         }
     }
-    prose.pop_if(|(last, _)| *last == ' ');
+    prose.pop_if(|(last, ..)| *last == ' ');
     prose
 }
 
