@@ -9,6 +9,7 @@ import {
   Pin,
   PinOff,
   Trash2,
+  X,
 } from '@iii-workers/icons'
 import type { CSSProperties, DragEvent } from 'react'
 import { type ComponentProps, use, useRef, useState } from 'react'
@@ -40,6 +41,7 @@ import { rowActivity, rowActivityLabel } from '@/lib/chat-row-activity'
 import { rowStatus, spokenRowStatus } from '@/lib/chat-row-status'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import { CONVERSATION_KIND_TAGS } from '@/lib/conversation-view'
+import { cn } from '@/lib/utils'
 import type { Conversation, ConversationKind } from '@/types/chat'
 import { ArrangeMenuItems } from './ArrangeMenu'
 import {
@@ -186,9 +188,12 @@ export function ConversationRow({
         : undefined
 
   /* Pin and archive are hover shortcuts for a pointer; touch reaches them
-     through the menu. A pinned chat's pin stands beside its title instead. */
+     through the menu. A pinned chat's pin stands beside its title instead. On
+     one line the title keeps its half of a narrow list, where a careless click
+     lands, so pinning is only in the menu there. */
+  const card = view.variant === 'card'
   const pinShortcut =
-    onTogglePin && !pinned ? (
+    card && onTogglePin && !pinned ? (
       <Tooltip>
         <TooltipTrigger
           render={
@@ -322,6 +327,14 @@ export function ConversationRow({
             onToggleArchive={onToggleArchive}
           />
           <DropdownMenuSeparator className="my-1.5" />
+          {!card && unsentText && onDiscardDraft ? (
+            <ChatMenuItem
+              onClick={(event) => onDiscardDraft(event.detail === 0)}
+            >
+              <X aria-hidden />
+              Discard draft
+            </ChatMenuItem>
+          ) : null}
           <ChatMenuItem variant="destructive" onClick={onRemove}>
             <Trash2 aria-hidden />
             Delete
@@ -331,7 +344,6 @@ export function ConversationRow({
     </span>
   )
 
-  const card = view.variant === 'card'
   const caret = hasChildren ? (
     <Pressable
       className={uiClasses.treeItemCaret}
@@ -349,7 +361,8 @@ export function ConversationRow({
   ) : caretColumn && !card && !view.touch ? (
     <span
       aria-hidden
-      className={uiClasses.treeItemCaret}
+      // The controls need its room; what it lines up is hidden then.
+      className={cn(uiClasses.treeItemCaret, 'group-hover/sidebar-row:hidden')}
       data-caret-placeholder=""
     />
   ) : null

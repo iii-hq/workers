@@ -29,7 +29,8 @@
   Resting the pointer on a row shows the whole title, the folder, the model, the agent and what the
   chat does. Files dropped on a row go to that chat's composer, a right-click opens its menu, and
   pin and archive are one click away while the pointer is on it. "Failed" goes once the chat was
-  opened, as "Done" does.
+  opened, as "Done" does. A row of one line has archive and the menu, which pins, unpins and discards
+  a draft there, so that a click on its middle always opens the chat.
   Under a project's header the project is not repeated; sub-agents keep one line. "Rows" in the
   list's view options goes back to one line per chat ("Compact"). The words replace the dot glyph.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
