@@ -363,7 +363,7 @@ fn register_get(iii: &Arc<IIIClient>, cfg: &SharedConfig, cache: &Arc<Registered
             let iii = iii_inner.clone();
             let cache = cache_inner.clone();
             async move {
-                let visible = resolve_visible_skills(&cfg, &cache, &iii, false).await;
+                let visible = resolve_visible_skills(&cfg, &cache).await;
                 let mut out = get_agent(&cfg, req, &visible).map_err(Error::Handler)?;
                 out.unknown_functions = probe_unknown_functions(&iii, &out.functions).await;
                 Ok::<_, Error>(out)

@@ -6,10 +6,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use iii_queue::adapter::{Found, FunctionQueueConfig, LOOK, LookedAt, QueueAdapter, Stage};
+use iii_queue::adapter::{
+    Found, FunctionQueueConfig, FunctionQueues, LOOK, LookedAt, QueueAdapter, Stage,
+    SwappableAdapter,
+};
+use iii_queue::adapters::builtin::BuiltinAdapter;
 use iii_queue::adapters::rabbitmq::RabbitMQAdapter;
+use iii_queue::store::InMemoryStore;
 use iii_queue::subscriber_config::SubscriberQueueConfig;
-use iii_queue::subscribers::{Invoker, Subscriber};
+use iii_queue::subscribers::{Invoker, RegisteredSubscriber, Subscriber, Subscribers};
 use iii_sdk::RegisterFunction;
 use iii_sdk::errors::Error;
 use lapin::options::{
@@ -27,6 +32,7 @@ use uuid::Uuid;
 use common::docker;
 use common::engine;
 use common::invoker::FunctionInvoker;
+use common::test_invoker::{TestInvoker, test_invoker};
 
 /// Polls `pred` until it returns `true` or `timeout` elapses, then asserts
 /// once more (for a useful panic message) -- same pattern as this crate's
@@ -130,11 +136,12 @@ async fn predeclare_priority_subscriber_queue(
 struct NoopInvoker;
 
 #[async_trait]
-impl Invoker for NoopInvoker {
+impl TestInvoker for NoopInvoker {
     async fn call(&self, _function_id: &str, _payload: Value) -> Result<Option<Value>, String> {
         panic!("NoopInvoker::call should never be invoked in this test")
     }
 }
+test_invoker!(NoopInvoker);
 
 /// Records every delivery's payload — for adapter-direct tests that need a
 /// broker but no live engine.
@@ -144,13 +151,14 @@ struct RecordingInvoker {
 }
 
 #[async_trait]
-impl Invoker for RecordingInvoker {
-    /// The default [`Invoker::deliver`] calls this with the subscriber id.
+impl TestInvoker for RecordingInvoker {
+    /// The `deliver` of a test invoker calls this with the subscriber id.
     async fn call(&self, _subscriber: &str, payload: Value) -> Result<Option<Value>, String> {
         self.deliveries.lock().await.push(payload);
         Ok(None)
     }
 }
+test_invoker!(RecordingInvoker);
 
 /// (a) Basic delivery: subscribe, enqueue, the registered function receives
 /// the raw data.
@@ -308,7 +316,7 @@ async fn function_queue_retry_then_dlq_then_redrive_connect_or_skip() {
     .await;
     assert_eq!(adapter.dlq_count(&queue_name).await.unwrap(), 1);
 
-    let messages = adapter.dlq_messages(&queue_name, 10).await.unwrap();
+    let messages = adapter.dlq_peek(&queue_name, 0, 10).await.unwrap();
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0]["payload"], json!({"n": 1}));
 
@@ -447,6 +455,304 @@ async fn what_waits_for_a_function_nobody_runs_is_counted_connect_or_skip() {
     // It gave up, and the last one was taken in its place.
     waits(0).await;
     adapter.shutdown().await;
+}
+
+/// A named queue with the messages `m-0` to `m-{n-1}`, in any order.
+async fn queue_with(adapter: &RabbitMQAdapter, n: usize) -> String {
+    let queue = format!("e2e-rmq-ends-{}", Uuid::new_v4());
+    adapter
+        .setup_function_queue(&queue, &FunctionQueueConfig::default())
+        .await
+        .expect("setup_function_queue should succeed");
+    let publish = async |i: usize| {
+        let (id, data) = (format!("m-{i}"), json!({"n": i}));
+        adapter
+            .publish_to_function_queue(&queue, "fn", data, &id, 1, 1, None, None, None, None)
+            .await
+            .expect("publish should succeed");
+    };
+    futures::future::join_all((0..n).map(publish)).await;
+    queue
+}
+
+/// How many messages of `queue` nobody holds, as the broker counts them.
+async fn ready(channel: &Channel, queue: &str) -> u32 {
+    let options = QueueDeclareOptions {
+        passive: true,
+        ..QueueDeclareOptions::default()
+    };
+    channel
+        .queue_declare(queue, options, FieldTable::default())
+        .await
+        .expect("the queue should exist")
+        .message_count()
+}
+
+async fn has_ready(channel: &Channel, queue: &str, n: u32) {
+    let is = async || ready(channel, queue).await == n;
+    wait_until(is, Duration::from_secs(5)).await;
+}
+
+/// Takes all that nobody holds out of `queue`: the ids, in order.
+async fn drain(channel: &Channel, queue: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    let options = BasicGetOptions { no_ack: true };
+    while let Some(message) = channel.basic_get(queue, options).await.unwrap() {
+        ids.push(message.properties.message_id().clone().unwrap().to_string());
+    }
+    ids.sort();
+    ids
+}
+
+async fn raw_channel(url: &str) -> (Connection, Channel) {
+    let connection = Connection::connect(url, ConnectionProperties::default())
+        .await
+        .unwrap();
+    let channel = connection.create_channel().await.unwrap();
+    (connection, channel)
+}
+
+/// A delivery is of one queue: asked in the name of another one, it is neither
+/// taken from the broker nor sent back.
+#[tokio::test]
+#[serial]
+async fn a_delivery_of_another_queue_is_let_alone_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    let adapter = connect(&container, Arc::new(NoopInvoker), Duration::ZERO).await;
+    let (_connection, channel) = raw_channel(&container.amqp_url()).await;
+    let (queue, other) = (queue_with(&adapter, 1).await, queue_with(&adapter, 0).await);
+    let names = |queue: &str| {
+        ["", "::retry", "::dlq"].map(|kind| format!("iii.__fn_queue::{queue}{kind}.queue"))
+    };
+    let mut taken = adapter.consume_function_queue(&queue, 1).await.unwrap();
+    let id = within(5, "the message", taken.recv())
+        .await
+        .unwrap()
+        .delivery_id;
+
+    let _ = adapter.ack_function_queue(&other, id).await;
+    let _ = adapter.nack_function_queue(&other, id, 0, 0).await;
+    let _ = adapter.nack_function_queue(&other, id, 0, 3).await;
+    let _ = adapter.shared().unwrap().give_back(&other, id).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    for name in names(&queue).iter().chain(&names(&other)) {
+        assert_eq!(ready(&channel, name).await, 0, "{name}");
+    }
+
+    // It is still there, and its own queue ends it.
+    adapter.nack_function_queue(&queue, id, 0, 0).await.unwrap();
+    has_ready(&channel, &names(&queue)[2], 1).await;
+    adapter.shutdown().await;
+}
+
+/// Jobs that end while the consumer of their queue stops: each message is
+/// settled one time, by its job or by the stop, and none stays held.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn jobs_that_end_as_their_consumer_stops_end_once_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    const JOBS: usize = 200;
+    let adapter = Arc::new(connect(&container, Arc::new(NoopInvoker), Duration::ZERO).await);
+    let (_connection, channel) = raw_channel(&container.amqp_url()).await;
+    for _ in 0..10 {
+        let queue = queue_with(&adapter, JOBS).await;
+        let mut taken = adapter
+            .consume_function_queue(&queue, JOBS as u32)
+            .await
+            .unwrap();
+        let (mut jobs, mut failed) = (tokio::task::JoinSet::new(), Vec::new());
+        let start = Arc::new(tokio::sync::Barrier::new(JOBS + 1));
+        for i in 0..JOBS {
+            let message = within(5, "a message", taken.recv()).await.unwrap();
+            let fails = i % 2 == 1;
+            if fails {
+                failed.push(message.message_id.unwrap());
+            }
+            let (adapter, queue, start) = (adapter.clone(), queue.clone(), start.clone());
+            jobs.spawn(async move {
+                start.wait().await;
+                tokio::time::sleep(Duration::from_millis(i as u64 % 4)).await;
+                let id = message.delivery_id;
+                match fails {
+                    true => adapter.nack_function_queue(&queue, id, 0, 0).await,
+                    false => adapter.ack_function_queue(&queue, id).await,
+                }
+            });
+        }
+        start.wait().await;
+        adapter.stop_function_queue_consumer(&queue).await.unwrap();
+        while let Some(job) = jobs.join_next().await {
+            job.unwrap().unwrap();
+        }
+        // The broker closes the channel when a message is settled two times.
+        queue_with(&adapter, 1).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut there = drain(&channel, &format!("iii.__fn_queue::{queue}.queue")).await;
+        there.extend(drain(&channel, &format!("iii.__fn_queue::{queue}::dlq.queue")).await);
+        for id in &failed {
+            let times = there.iter().filter(|there| *there == id).count();
+            assert_eq!(times, 1, "{id} is there {times} times");
+        }
+    }
+    adapter.shutdown().await;
+}
+
+/// A receiver that goes away while a message waits for room in it: the message
+/// goes back, with the one it did not take.
+#[tokio::test]
+#[serial]
+async fn a_message_that_waits_for_a_receiver_that_goes_away_goes_back_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    let adapter = connect(&container, Arc::new(NoopInvoker), Duration::ZERO).await;
+    let (_connection, channel) = raw_channel(&container.amqp_url()).await;
+    let queue = queue_with(&adapter, 2).await;
+    let main = format!("iii.__fn_queue::{queue}.queue");
+    // No limit at the broker, and room for one.
+    let taken = adapter.consume_function_queue(&queue, 0).await.unwrap();
+    has_ready(&channel, &main, 0).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(taken);
+    has_ready(&channel, &main, 2).await;
+    adapter.shutdown().await;
+}
+
+/// Classic queues and quorum queues.
+async fn of_each_type(container: &docker::RabbitMqContainer) -> [(RabbitMQAdapter, String); 2] {
+    let of = async |url: String| {
+        let config = json!({"amqp_url": url});
+        let adapter = RabbitMQAdapter::from_config(Some(&config), Arc::new(NoopInvoker)).await;
+        (adapter.expect("rabbitmq adapter should connect"), url)
+    };
+    [
+        of(container.amqp_url()).await,
+        of(container.quorum_url()).await,
+    ]
+}
+
+/// The messages that the broker sent and that nobody took go back when the
+/// receiver goes away: they do not stay held until the connection closes.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn messages_that_no_receiver_saw_go_back_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    for (adapter, url) in of_each_type(&container).await {
+        let (_connection, channel) = raw_channel(&url).await;
+        for _ in 0..20 {
+            let queue = queue_with(&adapter, 6).await;
+            let main = format!("iii.__fn_queue::{queue}.queue");
+            let taken = adapter.consume_function_queue(&queue, 0).await.unwrap();
+            has_ready(&channel, &main, 0).await;
+            drop(taken);
+            has_ready(&channel, &main, 6).await;
+        }
+        adapter.shutdown().await;
+    }
+}
+
+/// Jobs go back while the consumer of their queue stops, and the broker sends
+/// them to this consumer again: they are in the queue after the stop.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn messages_that_come_as_their_consumer_stops_go_back_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    const JOBS: u32 = 40;
+    for (adapter, url) in of_each_type(&container).await {
+        let (_connection, channel) = raw_channel(&url).await;
+        let adapter = Arc::new(adapter);
+        for _ in 0..20 {
+            let queue = queue_with(&adapter, JOBS as usize).await;
+            let mut taken = adapter.consume_function_queue(&queue, JOBS).await.unwrap();
+            let mut ids = Vec::new();
+            for _ in 0..JOBS {
+                let message = within(5, "a message", taken.recv()).await;
+                ids.push(message.unwrap().delivery_id);
+            }
+            let jobs = tokio::spawn({
+                let (adapter, queue) = (adapter.clone(), queue.clone());
+                async move {
+                    for id in ids {
+                        let shared = adapter.shared().unwrap();
+                        shared.give_back(&queue, id).await.unwrap();
+                    }
+                }
+            });
+            // As the runtime does: nobody takes one more, then the stop.
+            drop(taken);
+            adapter.stop_function_queue_consumer(&queue).await.unwrap();
+            jobs.await.unwrap();
+            has_ready(&channel, &format!("iii.__fn_queue::{queue}.queue"), JOBS).await;
+        }
+        adapter.shutdown().await;
+    }
+}
+
+/// A receiver that is there and takes nothing holds no stop up. With the
+/// connection lost, the broker has the messages, and the stop does not wait.
+#[tokio::test]
+#[serial]
+async fn a_stop_does_not_wait_for_a_receiver_that_takes_nothing_connect_or_skip() {
+    // A stop that waits for something takes all of this, on any computer.
+    const STOP_LIMIT: Duration = Duration::from_secs(5);
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    let adapter = connect(&container, Arc::new(NoopInvoker), Duration::ZERO).await;
+    let (_connection, channel) = raw_channel(&container.amqp_url()).await;
+    let (queue, other) = (queue_with(&adapter, 2).await, queue_with(&adapter, 2).await);
+    let main = |queue: &str| format!("iii.__fn_queue::{queue}.queue");
+    let _taken = adapter.consume_function_queue(&queue, 0).await.unwrap();
+    let _more = adapter.consume_function_queue(&other, 0).await.unwrap();
+    has_ready(&channel, &main(&queue), 0).await;
+    has_ready(&channel, &main(&other), 0).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let started = Instant::now();
+    adapter.stop_function_queue_consumer(&queue).await.unwrap();
+    assert!(started.elapsed() < STOP_LIMIT);
+    has_ready(&channel, &main(&queue), 2).await;
+
+    container.close_all_connections();
+    let lost = adapter.connection_lost();
+    within(5, "the loss", lost).await;
+    let started = Instant::now();
+    adapter.stop_function_queue_consumer(&other).await.unwrap();
+    assert!(started.elapsed() < STOP_LIMIT);
+    let (_connection, channel) = raw_channel(&container.amqp_url()).await;
+    has_ready(&channel, &main(&other), 2).await;
+}
+
+/// A broker that does not answer: one time limit for both consumers.
+#[tokio::test]
+#[serial]
+async fn a_stop_waits_five_seconds_at_most_for_the_broker_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    let adapter = connect(&container, Arc::new(NoopInvoker), Duration::ZERO).await;
+    let queue = queue_with(&adapter, 2).await;
+    let main = format!("iii.__fn_queue::{queue}.queue");
+    let (_connection, channel) = raw_channel(&container.amqp_url()).await;
+    let _one = adapter.consume_function_queue(&queue, 1).await.unwrap();
+    let _more = adapter.consume_function_queue(&queue, 1).await.unwrap();
+    has_ready(&channel, &main, 0).await;
+
+    container.pause(true);
+    let started = Instant::now();
+    let stop = adapter.stop_function_queue_consumer(&queue);
+    within(8, "the stop", stop).await.unwrap();
+    assert!(started.elapsed() >= Duration::from_secs(5));
+    container.pause(false);
+    has_ready(&channel, &main, 2).await;
 }
 
 /// A named queue with `n` dead letters, `m-0` the first to give up.
@@ -1561,12 +1867,13 @@ struct FailingInvoker {
 }
 
 #[async_trait]
-impl Invoker for FailingInvoker {
+impl TestInvoker for FailingInvoker {
     async fn call(&self, _subscriber: &str, _payload: Value) -> Result<Option<Value>, String> {
         self.arrivals.lock().await.push(Instant::now());
         Err("boom".to_string())
     }
 }
+test_invoker!(FailingInvoker);
 
 /// A topic subscriber that fails every attempt, with a 300 ms base backoff:
 /// the attempts are spaced 300 ms then 600 ms apart (exponential), and once
@@ -1624,7 +1931,7 @@ async fn failing_topic_job_backs_off_then_shows_in_stats_and_dlq() {
 
     let stats = adapter.topic_stats(&topic).await.unwrap();
     assert_eq!((stats.depth, stats.dlq_depth), (0, 1));
-    let dead = adapter.dlq_messages(&topic, 10).await.unwrap();
+    let dead = adapter.dlq_peek(&topic, 0, 10).await.unwrap();
     assert_eq!(dead.len(), 1);
     assert_eq!(dead[0]["payload"], json!({"n": 1}));
 
@@ -1638,7 +1945,7 @@ struct SplitInvoker {
 }
 
 #[async_trait]
-impl Invoker for SplitInvoker {
+impl TestInvoker for SplitInvoker {
     async fn call(&self, subscriber: &str, _payload: Value) -> Result<Option<Value>, String> {
         if subscriber == "ok-fn" {
             *self.ok_calls.lock().await += 1;
@@ -1648,6 +1955,7 @@ impl Invoker for SplitInvoker {
         }
     }
 }
+test_invoker!(SplitInvoker);
 
 /// Redriving one subscription's DLQ puts the job back on that subscription
 /// only: the healthy subscriber of the topic does not run it again.
@@ -1721,7 +2029,7 @@ impl SlowInvoker {
 }
 
 #[async_trait]
-impl Invoker for SlowInvoker {
+impl TestInvoker for SlowInvoker {
     async fn call(&self, _subscriber: &str, _payload: Value) -> Result<Option<Value>, String> {
         *self.started.lock().await += 1;
         tokio::time::sleep(self.work).await;
@@ -1733,6 +2041,7 @@ impl Invoker for SlowInvoker {
         }
     }
 }
+test_invoker!(SlowInvoker);
 
 async fn connect(
     container: &docker::RabbitMqContainer,
@@ -1843,7 +2152,7 @@ async fn stop_past_the_drain_requeues_the_job_with_its_attempts() {
         3,
         "the cut run did not count as an attempt"
     );
-    let dead = adapter.dlq_messages(&topic, 1).await.unwrap();
+    let dead = adapter.dlq_peek(&topic, 0, 1).await.unwrap();
     assert_eq!(dead[0]["retries"], json!(3));
     adapter.shutdown().await;
 }
@@ -1918,4 +2227,94 @@ async fn stop_of_an_idle_queue_is_quick() {
     let took = t.elapsed();
     eprintln!("idle shutdown took {took:?}");
     assert!(took < Duration::from_millis(500), "idle stop took {took:?}");
+}
+
+/// A change of the adapter under a publisher that does not stop: the
+/// subscriber gets each message one time. From a builtin store, what was
+/// published before the broker took over may stay behind, and nothing comes twice.
+#[tokio::test]
+#[serial]
+async fn an_adapter_change_delivers_each_message_once_connect_or_skip() {
+    let Some(container) = docker::start_rabbitmq().await else {
+        return; // skip: docker not reachable
+    };
+    let url = json!({"amqp_url": container.amqp_url()});
+    for from_builtin in [false, true] {
+        let invoker = Arc::new(RecordingInvoker::default());
+        let rabbit = || async {
+            let adapter = RabbitMQAdapter::from_config(Some(&url), invoker.clone())
+                .await
+                .expect("rabbitmq adapter should connect");
+            Arc::new(adapter) as Arc<dyn QueueAdapter>
+        };
+        let old: Arc<dyn QueueAdapter> = if from_builtin {
+            let store = Arc::new(InMemoryStore::new());
+            Arc::new(BuiltinAdapter::new(store, invoker.clone()))
+        } else {
+            rabbit().await
+        };
+        let live = Arc::new(SwappableAdapter::new(old.clone(), "old"));
+        let subscribers = Subscribers::new(live.clone());
+        let topic = format!("e2e-rmq-change-{}", Uuid::new_v4());
+        subscribers
+            .register(RegisteredSubscriber {
+                id: "obs-1".to_string(),
+                spec: serde_json::from_value(json!({"topic": topic})).unwrap(),
+                target: None,
+            })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let publisher = tokio::spawn({
+            let (live, topic, stop) = (live.clone(), topic.clone(), stop.clone());
+            async move {
+                let mut n = 0u64;
+                while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    live.enqueue(&topic, json!(n), None, None).await.unwrap();
+                    n += 1;
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+                n
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let next = rabbit().await;
+        subscribers
+            .take_over(&live, next.clone(), "new".to_string())
+            .await;
+        let taken_over = invoker.deliveries.lock().await.len();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        old.shutdown().await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let published = publisher.await.unwrap();
+
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let mut got: Vec<u64> = invoker
+            .deliveries
+            .lock()
+            .await
+            .iter()
+            .map(|data| data.as_u64().unwrap())
+            .collect();
+        let all = got.len();
+        got.sort_unstable();
+        got.dedup();
+        let missing: Vec<u64> = (0..published).filter(|n| !got.contains(n)).collect();
+        println!(
+            "from builtin {from_builtin}: published {published}, delivered {all}, \
+             before the change {taken_over}, missing {missing:?}"
+        );
+        assert_eq!(all, got.len(), "a message came twice");
+        if from_builtin {
+            // Only what the builtin store had not handed out stays behind.
+            let last_missing = missing.last().copied().unwrap_or(0);
+            assert!(last_missing < published / 2, "{missing:?}");
+        } else {
+            assert!(missing.is_empty(), "{missing:?}");
+        }
+        next.shutdown().await;
+    }
 }

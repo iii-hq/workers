@@ -1,0 +1,112 @@
+{
+  "users": [
+    {
+      "name": "fx",
+      "password_hash": "ZngwMAC7cRgtgIbg915kENTlYCAFjLro1IGpttzrdtobdplv",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": []
+    }
+  ],
+  "permissions": [
+    {
+      "user": "fx",
+      "vhost": "/",
+      "configure": ".*",
+      "write": ".*",
+      "read": ".*"
+    }
+  ],
+  "queues": [
+    {
+      "name": "iii.__fn_queue::fxq::dlq.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "iii.__fn_queue::fxlow::dlq.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "iii.__fn_queue::fxsingle::dlq.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-single-active-consumer": true
+      }
+    },
+    {
+      "name": "iii.__fn_queue::fxgoes::dlq.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-single-active-consumer": true
+      }
+    },
+    {
+      "name": "iii.__fn_queue::fxlimit::dlq.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    }
+  ],
+  "exchanges": [
+    {
+      "name": "iii.__fn_queue::fxq::dlq",
+      "vhost": "/",
+      "type": "direct",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    },
+    {
+      "name": "iii.__fn_queue::fxlow::dlq",
+      "vhost": "/",
+      "type": "direct",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    },
+    {
+      "name": "iii.fx.odd.exchange",
+      "vhost": "/",
+      "type": "direct",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    }
+  ],
+  "bindings": [
+    {
+      "source": "iii.__fn_queue::fxq::dlq",
+      "vhost": "/",
+      "destination": "iii.__fn_queue::fxq::dlq.queue",
+      "destination_type": "queue",
+      "routing_key": "fxq",
+      "arguments": {}
+    },
+    {
+      "source": "iii.__fn_queue::fxlow::dlq",
+      "vhost": "/",
+      "destination": "iii.__fn_queue::fxlow::dlq.queue",
+      "destination_type": "queue",
+      "routing_key": "fxlow",
+      "arguments": {}
+    }
+  ],
+  "policies": []
+}

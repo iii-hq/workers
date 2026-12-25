@@ -602,6 +602,41 @@ async fn state_may_be_late_missing_or_restarted() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[serial]
+async fn an_observer_of_on_tick_is_a_schedule_that_comes_and_goes() {
+    let Some(mut live) = Live::new() else { return };
+    live.start().await;
+    let acme = live.connect("acme-orders").await;
+    let changes = serve(&acme, "acme::changed", Duration::ZERO, Value::Null);
+    serve(&acme, "acme::tick", Duration::ZERO, Value::Null);
+    ready(&live, &acme).await;
+    let changed = Source::function("cron::on-schedule-changed");
+    let observer = acme.observe(changed, "acme::changed");
+    observer.ready().await.expect("the event is observed");
+
+    let new_year = json!({ "expression": "0 0 0 1 1 *" });
+    let tick = acme.observe(
+        Source::function("cron::on-tick").args(new_year),
+        "acme::tick",
+    );
+    tick.ready().await.expect("observed");
+    live.until("it came", || async { count(&changes) == 1 })
+        .await;
+    let id = tick.id().to_string();
+    tick.dispose().await.expect("dispose");
+    live.until("it went", || async { count(&changes) == 2 })
+        .await;
+    let told: Vec<Value> = changes
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|seen| event(&seen.input).clone())
+        .collect();
+    let of = |change: &str| json!({ "change": change, "id": id });
+    assert_eq!(told, [of("created"), of("deleted")]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
 async fn a_request_that_is_refused_changed_nothing() {
     let Some(mut live) = Live::new() else { return };
     live.start_engine().await;

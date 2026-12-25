@@ -19,8 +19,8 @@ use crate::events::dispatcher::EngineDispatcher;
 use crate::events::pollers::{cf_queue, pubsub, sqs};
 use crate::events::source::{self, WiredBuckets};
 use crate::fx::{
-    AdcFile, GceMetadata, GceMetadataName, GoogleAccounts, GoogleApisToken, GoogleOauth,
-    LiveBuckets, PubSub,
+    AdcFile, AwsConfigFile, AwsCredentialsFile, GceMetadata, GceMetadataName, GoogleAccounts,
+    GoogleApisToken, GoogleOauth, LiveBuckets, PubSub,
 };
 use crate::handlers::{AppState, Catalog};
 use crate::material::{self, BucketError, Material, Stage};
@@ -277,7 +277,7 @@ impl StorageRuntime {
             // Only a new or changed failure is worth a log line: the
             // maintenance tick retries failed buckets.
             if previous.errors.get(name) != Some(error) {
-                tracing::warn!(bucket = %name, stage = error.stage.as_str(), error = %error.message, "bucket unavailable");
+                tracing::warn!(bucket = %name, stage = error.stage.wire_name(), error = %error.message, "bucket unavailable");
             }
         }
 
@@ -625,6 +625,8 @@ impl PollerSource {
                 let sdk_config = aws_config::defaults(aws_config::BehaviorVersion::latest())
                     .region(aws_config::Region::new(region))
                     .load()
+                    .fx::<Read<AwsCredentialsFile>>()
+                    .fx::<Read<AwsConfigFile>>()
                     .await;
                 Ok(PreparedPoller::Sqs(sqs::SqsPoller::new(
                     aws_sdk_sqs::Client::new(&sdk_config),
@@ -1398,12 +1400,12 @@ mod tests {
         }
         // The staged file goes without anybody asking for the session.
         for _ in 0..500 {
-            if state.uploads.len() == 1 {
+            if state.uploads.open_count() == 1 {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        assert_eq!(state.uploads.len(), 1);
+        assert_eq!(state.uploads.open_count(), 1);
         let chunk = async |bucket: &str| {
             let request = serde_json::from_value(serde_json::json!({
                 "upload_id": ids[bucket], "offset": 0, "body_base64": "YQ==",

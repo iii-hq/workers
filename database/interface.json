@@ -2,7 +2,7 @@
   "worker": "database",
   "source": {
     "../crates/config-client/src/initialization.rs": "sha256:3cfafb98530e0d04ca7c5c7d3e138bbd82618421fef314ce90fe5580d1dcfcd4",
-    "../crates/console-ui/Cargo.toml": "sha256:5ea9053de693e2399da8e423182d9eb691c0a8fdb1c0203aa4fc8b84c8e65736",
+    "../crates/console-ui/Cargo.toml": "sha256:62b90742f23e3001aec8092411d02801f1acc18e0f54500cf1d5073b6861cfdd",
     "../crates/console-ui/src/lib.rs": "sha256:464de6cfe529f7a10fe21916e0099928de1832f3f00bbebf44ecc04d8b0bf76f",
     "../crates/console-ui/src/ui_build.rs": "sha256:5f9222cc97eb1b429f6f7f8e2f5575f552037edf8f12137569a5cc2733b5919f",
     "../crates/mention-contract/Cargo.toml": "sha256:700d022e2dac8256c0e6fa4fc958ee8dc58d34efa0c6c413f65aa4587fa9e6ac",
@@ -11,62 +11,64 @@
     "../crates/mention-contract/src/token.rs": "sha256:6789e9776791482b030e6927e884b55b13aa60e8724b460d12af1372804ddea0",
     "../crates/mention-contract/src/wire.rs": "sha256:344fd525a236742bbb0027b8cb929d915143065455b52fe15b97d7555bb8469d",
     "../crates/worker-paths/Cargo.toml": "sha256:15a671ffafeebbeeb9716467aa376da2d8f1b42ad29dc5ab85f6ed4cbec045e2",
-    "../crates/worker-paths/src/lib.rs": "sha256:606255d1ad1b5398a905670e3a98d3a0179b1f9c508710da0533d431c3d1cb69",
-    "Cargo.lock": "sha256:b961ec649d1613da2b8aaee30f9e58ee3fbf32d4ce0674cbae79c0fe2f78ba12",
-    "Cargo.toml": "sha256:994d1e1682bf7f8827176e43ef039e17c058a67fc2d412e135f7d49ca234b8cc",
+    "../crates/worker-paths/src/lib.rs": "sha256:246b79d79874f234c33f5f771b8fb6da5ff9a107ee00c8c160fc97475818d4fe",
+    "Cargo.lock": "sha256:573c0bfbd08d16be9958f50d87f7711e1aaf5503c3af0b0924a9c900e8f3d766",
+    "Cargo.toml": "sha256:df6dcd264ccab1a1e4db9e0ae30de87d538a577674a1e7c12f737724782d1544",
     "build.rs": "sha256:42be423ecb8836171fc34b4708d8b0f06456a074940bc64b4a9a99fea414dd08",
     "cases.json": "sha256:d02fe47af5903288216cdf5fc029703089513e80fe761d133c765c336da4a892",
     "iii.worker.yaml": "sha256:b5e015a1d8bac23361e4c9e1dc9fdc1d01a65e5c339b108b1babefed260c3616",
     "src/config.rs": "sha256:4d3334c95f873aec105c2992cea4082d824d06a89086628129522973edb2e0f5",
     "src/configuration.rs": "sha256:1931d1cdeb0f7a206c11ff0f6ebb1768ba24438db1eb2bf6811e0354d6641eea",
     "src/connector.rs": "sha256:9c7ab3cb89d2762ccd9c9ca65dec842b3e7269fe03acb480836a936299df2337",
-    "src/driver/mod.rs": "sha256:a03cec0d8d9059ca9957f54a6b17f5594618124c47c5e75b068e0143c5b8b302",
-    "src/driver/mysql.rs": "sha256:2d09f4cbc33950cc7b3e6874f8ddd81e30a3b1eccd27b5c3ac10612f31452e4d",
+    "src/driver/mod.rs": "sha256:3da788a8454567a0bc9c7e7905e19f604106d9cde624753ec36e7fef239c8b30",
+    "src/driver/mysql.rs": "sha256:14d4612da2dd3fc6a4ce00a7c609568478f0ddf25c780b39b18167801bdd6e45",
     "src/driver/pg_decode.rs": "sha256:dadc5d6e184111cbd36bd6752d6483d1eca764006eb25d82f8fbea16e0f9dcae",
-    "src/driver/postgres.rs": "sha256:12d3863209eddcc118bcd2ca9cb87b9c1760567ccd07dd615631c94512390b93",
-    "src/driver/sqlite.rs": "sha256:75ee7856bf9befd49902f0b4bc86c0323e489e7bf200b0a84182c08860cf3dc0",
+    "src/driver/postgres.rs": "sha256:ea4ffeccba8bb8946b644d2bb9e59fde0a5770add7bc6eaec6cc49a2de4919f0",
+    "src/driver/read_sql.rs": "sha256:cbd46b7647fdceceef2680f4b59188dad204fd5d519041493e35629f2d3f2f89",
+    "src/driver/sqlite.rs": "sha256:a77feddc755c53d014c9229a7c07c225864ad5df608b201e232f9217d7fe98a5",
     "src/error.rs": "sha256:ec400b2ad2f8e2516c9ad1b029373bda50a209a19a6307025c8f842e700d2c77",
     "src/fx.rs": "sha256:41f65f726c9b6008919a208977e99906909e08ef561ec10d9f9a027aef843e02",
     "src/handle.rs": "sha256:f13548342fa7e4a0759e5ac5423c0a8e864495975de0430cb98b27e43c799f14",
     "src/handlers/begin_transaction.rs": "sha256:3aa7406eeeb336128e61a062c8b47665d54376baaf8b864669eb37eb8700dee1",
-    "src/handlers/browse.rs": "sha256:5256dd2aa14a580cc96e9908840cf085aea5e149f1afe446816acfb693e430d3",
-    "src/handlers/catalog/mod.rs": "sha256:c01225fbce75651974ce2c9604755718abace33c41164bb010d1d5339d73938f",
+    "src/handlers/browse.rs": "sha256:4bd30c13cd201eb65d90c765ab5fa2f2b3b04dba68c2c24546d3afb55653d875",
+    "src/handlers/catalog/mod.rs": "sha256:749c98fd71dd20695acefa0937d5fb89d1938df2c17fbaf78021cc771ab5fd88",
     "src/handlers/catalog/mysql.rs": "sha256:ea9d42b0bae4723fd5e1f36fb4fa7bc275d1e2f9e352ade831dd7a4a7dfb5a5d",
     "src/handlers/catalog/postgres.rs": "sha256:c4fd693563f88db6f1afaf8331c6668a75fe9ea4a9c18e9a6ee1bf8240490f48",
     "src/handlers/catalog/sqlite.rs": "sha256:fc6f8fc846d3d4d971d8593ff8fc0b44dc39238d4638f32ddcdecb4bf5c2ad62",
-    "src/handlers/column_stats.rs": "sha256:f2f18957498f0bdd3fcdf9d18d119ddb71269b60f918c2c84371baf25f9bb560",
+    "src/handlers/column_stats.rs": "sha256:acfa8d360c7aba85d2df1e652b4e01395412d4018ca8652d6bd9e8c22a2b42b0",
     "src/handlers/commit_transaction.rs": "sha256:33abaec7c3e509a0076c1920e5d0a1a0940a9181d1ff8852ef008941ae7bc8de",
     "src/handlers/connection_check.rs": "sha256:097067f12cf0feea369a366c127a0a258f1ca7e0b2e2bfb17f7836f968d00c3a",
     "src/handlers/connections.rs": "sha256:d33d844d36160ef83c59a0bd5c2504079155cbccdcc0804cf737ba1fca2bcffd",
     "src/handlers/diagram.rs": "sha256:0f2f01e07375415db5610dc8f0f4f0b59d9a64faa3680ded10144147f1ed10a8",
-    "src/handlers/distinct_values.rs": "sha256:335104850a9928e01a6ade5a6fbdded113ec4a5510473f74a3ebc2a4d2399e92",
+    "src/handlers/distinct_values.rs": "sha256:a9d5867e7f60d67549c3a35ab49d5f4660338ec30ce7d6debd48340aff9f8772",
     "src/handlers/execute.rs": "sha256:3c0fa21a56e1871aad1aa5a3868a57508296b443c69029fcf4d719f0222ca1c9",
     "src/handlers/execute_batch.rs": "sha256:a6f178bc56b26adcd9c992b5a7d491c119183607f2ed05919615ff954275031a",
-    "src/handlers/explain.rs": "sha256:b3385e1818085d1044bc929be9807c81c4439d16c02344472d50872151a4c86b",
-    "src/handlers/filter.rs": "sha256:619c0bbfc978d4e329810a065af1db4a67bbe814e79dca6d863ad82a570c69dd",
-    "src/handlers/format_sql.rs": "sha256:25c064fef7c323c7d0467f13a55eff2140c599b4e143d941330c735a2dfb93e0",
-    "src/handlers/health.rs": "sha256:ef3859fc863c2f711f7bd4774ed399406a037aaec56f206129d3398f90eb2735",
-    "src/handlers/insert_row.rs": "sha256:127c016963b80e1e7004faf225ba390d2ff620923eae81d3d7c298abcdd81924",
+    "src/handlers/explain.rs": "sha256:6ef436494126c5c0f1474a4a273ea564821a66758e9ebc9ea07c29df6be3d4d6",
+    "src/handlers/filter.rs": "sha256:ee39ab149296bbcf4621edb55c27b0405d7d2008312c4edb206d1794a9562cf2",
+    "src/handlers/format_sql.rs": "sha256:d88cbc893d9768b54c97188dd13b4c45bd6b7fbe4e53d3a6a04f925facf416a6",
+    "src/handlers/health.rs": "sha256:edc6c3c71eaa0aa8c85ab0dd880a34f68843e51f29d13eee18dbd531d4fbeb29",
+    "src/handlers/insert_row.rs": "sha256:453824652b1471c8b3f2e1b5369cc6830a0ea99f60cbece2029f1ade9af5ae2e",
     "src/handlers/list_databases.rs": "sha256:3577b9407d792c2a3fb538885b7a3443aad133fbaf6bdabdf70dab67368e0197",
     "src/handlers/mentions.rs": "sha256:da98c3a84053469d7f7418f5de24e0dd688c49c639df8fb01d256a38dcad1dc4",
-    "src/handlers/mod.rs": "sha256:3bbc169d92a9d852451d11b1916699adc5314d78ca4cc6acb5093accb6f374c4",
+    "src/handlers/mod.rs": "sha256:3396ae238ce8de2bb76dfb5d8720d5a1278b5fc39047df6bec73102f7ad8bb6c",
     "src/handlers/prepare.rs": "sha256:8db04118dbebf29d3db76fd51a148b4551cf54a3f4214f89c50977459d25641e",
-    "src/handlers/query.rs": "sha256:637e2b856eb1cb46a24d3c3b1fd98f0c5830e9406a73782aa2048168d2075f8f",
+    "src/handlers/query.rs": "sha256:f4c088c937c80b0b19776a781bf58a9ad2a63cbad2adf0e6032090c7d60a2840",
     "src/handlers/rollback_transaction.rs": "sha256:f994f9fed7b1caf36ce6ff0fe502ae0fc8f37a49ff8bbb37fe82098b32f6df26",
     "src/handlers/run_statement.rs": "sha256:d955c97a53fc63c0f7784e355d15f78a2b2362e7ae7bfc936efdb8c39ebd9904",
     "src/handlers/saved.rs": "sha256:8a0773283b6694a6518d94abfc09cd8633681a27c3e44630d33c0e5a8573e21d",
     "src/handlers/schema.rs": "sha256:e7119824f634cbf9b894156d5f1d51d19ac05331a559512d626e8856b9a497dc",
+    "src/handlers/sql_pieces.rs": "sha256:96b909cebfeb3bd68c81dea945c63390dbe5e149ac1c2d441812bbdffe6500d5",
     "src/handlers/table_view.rs": "sha256:cf3ff9080a982408d3d53ded2fb1e9d4f08d8b1202231cd0675ef922680def16",
     "src/handlers/transaction.rs": "sha256:166217ba717f7ef93e934e6a79e8f6dd2d05be97cace39ec5a7e8aaf3ddc87ef",
     "src/handlers/transaction_execute.rs": "sha256:7160e948a24eea9d2d6a81727f897ad133acd1422090ee1ff83deff37ae613b9",
     "src/handlers/transaction_query.rs": "sha256:e848617ca0f2a1794d9c93354b5790b687af5ff330b8609f0d238f8a207dc1b1",
-    "src/handlers/tx_sql_guard.rs": "sha256:e955be9b8b18199dc6e46e82d5826cfda7d8da4011ac2a774bccd22c1491f111",
+    "src/handlers/tx_sql_guard.rs": "sha256:d6e22672e933e1c464ef6e39920ceada69b479681d3480d872355473f268f6f6",
     "src/lib.rs": "sha256:8ccc9aace43e1afddf2c33ab08e4d8b9482857c535ab84413ab8b7e05b027585",
     "src/main.rs": "sha256:8e64f6d941648bddf59bb2ed3c1c702c0000d5b38a3d040527611422cde06d75",
     "src/pool/mod.rs": "sha256:3789a5e9f4b211114573870870040515ae030d57419b44a267067b5073a7e574",
-    "src/pool/mysql.rs": "sha256:4d999d1c287add1fac5724669d450b29c562a23493cd713b02e08ec71ea3de99",
-    "src/pool/postgres.rs": "sha256:6986f5c52fefd6a47acc254a228d2865091697997e5d6394582b7963a29b7743",
-    "src/pool/sqlite.rs": "sha256:3005b139e7f9b5b058221033dbc384a059a54cdf74dc0334ed44e93be9164ffb",
+    "src/pool/mysql.rs": "sha256:a80cb3c55d2dc8254e3b027665a6c064db0bde53fe12421618ce6342501b61d3",
+    "src/pool/postgres.rs": "sha256:27e4138a40b197700c258fa2cfebce88a9c0468a0d4a99dce4f220c30a6743c5",
+    "src/pool/sqlite.rs": "sha256:7070a8aad574bb0fd918bc3057371c2a0a316a58903d818dbb4ce1939a3cd27b",
     "src/pool/tls.rs": "sha256:5ff2d74ff869549bcad015d2a599c2c5b66c2e6c1161c3addc10406410435c4c",
     "src/redaction.rs": "sha256:e3ebb01ec8e84544de24ece44160f2f27d27c91d68acf5b8352b93d22cf04895",
     "src/row_changes/bus.rs": "sha256:102866132b9c39909d5664b2cb54c3880f1aafd488783262c86081d3d6f4bba4",
@@ -90,7 +92,7 @@
     "ui/src/lib/capabilities.ts": "sha256:771a7d993ac551e7032f64242b97aeddcac07dfc00187ce32146cac77510e687",
     "ui/src/lib/errors.ts": "sha256:bfbaa4f8ac8938ceb9a8fcc3a6da45c5183d547961337cf569ab2f2b78038970",
     "ui/src/lib/grid-cursor.ts": "sha256:78e49be397e27c1ce173e4c0e0c02a4bc19f01a78318ec31f39db967ecc16e37",
-    "ui/src/lib/rpc.ts": "sha256:239dc80f098a1a9ded7ea4e8b38e74d2e550f49c0933869f994db25ac11dc364",
+    "ui/src/lib/rpc.ts": "sha256:60e27ae7c7d1e27ced3401add93bcf61bc2edffaf515a9f4a22818541d0b883d",
     "ui/src/lib/secrets.ts": "sha256:84521d2fd83559737f9d6d1adfd3dedff9ee2e41078ea5d7ebabd72f6ef407fc",
     "ui/src/lib/sql.ts": "sha256:413328acefdd7f0dae7c4ab9fecde2f8d20ec8d2d91b1160ffb7515d3d4de775",
     "ui/src/page/db-data.ts": "sha256:fdb2ffa30e3d06aa436e0a879faaae2a39c4c15506a38e8771d08fcd97e5bd6a",
@@ -325,7 +327,7 @@
               },
               "raw": {
                 "default": null,
-                "description": "A SQL boolean expression in the driver's dialect (`price > 10 AND name ILIKE 'a%'`), ANDed with the other filters inside its own parentheses. One expression only: no `;`, no comments, no unbalanced parentheses, no placeholders \u2014 and it runs in a read-only transaction (sqlite: `query_only`), so it can never write.",
+                "description": "A SQL boolean expression in the driver's dialect (`price > 10 AND name ILIKE 'a%'`), ANDed with the other filters inside its own parentheses. One expression only: no `;`, no comments, no unbalanced parentheses, no placeholders \u2014 and it runs read-only, like `database::query`.",
                 "type": ["string", "null"]
               },
               "value": {
@@ -972,6 +974,150 @@
           "kind": "call",
           "function": "database::on-row-changed",
           "evidence": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.ssh.host",
+          "place": {
+            "config": "databases.*.ssh.host",
+            "default": "localhost:22",
+            "host": "localhost",
+            "port": 22
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteFile",
+          "place": {
+            "file": "./data/iii.db",
+            "config": "databases.*.database",
+            "default": "./data/iii.db"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteFile",
+          "place": {
+            "file": "./data/iii.db",
+            "config": "databases.*.database",
+            "default": "./data/iii.db"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
         }
       ]
     },
@@ -1166,6 +1312,150 @@
           "evidence": "in code"
         },
         {
+          "kind": "connect",
+          "name": "database:databases.*.ssh.host",
+          "place": {
+            "config": "databases.*.ssh.host",
+            "default": "localhost:22",
+            "host": "localhost",
+            "port": 22
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteFile",
+          "place": {
+            "file": "./data/iii.db",
+            "config": "databases.*.database",
+            "default": "./data/iii.db"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteFile",
+          "place": {
+            "file": "./data/iii.db",
+            "config": "databases.*.database",
+            "default": "./data/iii.db"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "secrets::resolve",
           "evidence": "in code"
@@ -1219,6 +1509,20 @@
           "evidence": "seen"
         },
         {
+          "kind": "connect",
+          "name": "state:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "read",
           "name": "state:Entry",
           "place": {
@@ -1228,13 +1532,27 @@
           },
           "from": {
             "function": "state::get",
-            "grade": "declared"
+            "grade": "confirmed"
           }
         },
         {
           "kind": "call",
           "function": "state::set",
           "evidence": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "state:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "write",
@@ -1246,7 +1564,7 @@
           },
           "from": {
             "function": "state::set",
-            "grade": "declared"
+            "grade": "confirmed"
           }
         },
         {
@@ -1259,7 +1577,7 @@
           },
           "from": {
             "function": "state::set",
-            "grade": "declared"
+            "grade": "confirmed"
           }
         },
         {
@@ -1267,7 +1585,7 @@
           "function": "state::on-changed",
           "from": {
             "function": "state::set",
-            "grade": "declared"
+            "grade": "confirmed"
           }
         }
       ]
@@ -2136,6 +2454,150 @@
           "kind": "call",
           "function": "database::on-row-changed",
           "evidence": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.ssh.host",
+          "place": {
+            "config": "databases.*.ssh.host",
+            "default": "localhost:22",
+            "host": "localhost",
+            "port": 22
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteFile",
+          "place": {
+            "file": "./data/iii.db",
+            "config": "databases.*.database",
+            "default": "./data/iii.db"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteFile",
+          "place": {
+            "file": "./data/iii.db",
+            "config": "databases.*.database",
+            "default": "./data/iii.db"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
         }
       ]
     },
@@ -2355,6 +2817,150 @@
           "kind": "call",
           "function": "database::on-row-changed",
           "evidence": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.ssh.host",
+          "place": {
+            "config": "databases.*.ssh.host",
+            "default": "localhost:22",
+            "host": "localhost",
+            "port": 22
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteFile",
+          "place": {
+            "file": "./data/iii.db",
+            "config": "databases.*.database",
+            "default": "./data/iii.db"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteFile",
+          "place": {
+            "file": "./data/iii.db",
+            "config": "databases.*.database",
+            "default": "./data/iii.db"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
         }
       ]
     },
@@ -2690,7 +3296,7 @@
       },
       "grade": "unknown",
       "errors": [
-        "database::formatSql: src/handlers/format_sql.rs:57 did not run, and the check found no effect in its code: the check cannot read what its code does"
+        "database::formatSql: src/handlers/format_sql.rs:58 did not run, and the check found no effect in its code: the check cannot read what its code does"
       ],
       "laws": ["idempotent"],
       "effects": []
@@ -2793,6 +3399,20 @@
           "evidence": "seen"
         },
         {
+          "kind": "connect",
+          "name": "state:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "read",
           "name": "state:Entry",
           "place": {
@@ -2802,7 +3422,7 @@
           },
           "from": {
             "function": "state::get",
-            "grade": "declared"
+            "grade": "confirmed"
           }
         }
       ]
@@ -3334,6 +3954,20 @@
           "evidence": "seen"
         },
         {
+          "kind": "connect",
+          "name": "state:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "read",
           "name": "state:Entry",
           "place": {
@@ -3343,7 +3977,7 @@
           },
           "from": {
             "function": "state::get",
-            "grade": "declared"
+            "grade": "confirmed"
           }
         }
       ]
@@ -3524,6 +4158,150 @@
           "kind": "call",
           "function": "database::on-row-changed",
           "evidence": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.ssh.host",
+          "place": {
+            "config": "databases.*.ssh.host",
+            "default": "localhost:22",
+            "host": "localhost",
+            "port": 22
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteFile",
+          "place": {
+            "file": "./data/iii.db",
+            "config": "databases.*.database",
+            "default": "./data/iii.db"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteFile",
+          "place": {
+            "file": "./data/iii.db",
+            "config": "databases.*.database",
+            "default": "./data/iii.db"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
         }
       ]
     },
@@ -3863,6 +4641,20 @@
           "evidence": "seen"
         },
         {
+          "kind": "connect",
+          "name": "state:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "read",
           "name": "state:Entry",
           "place": {
@@ -3872,7 +4664,7 @@
           },
           "from": {
             "function": "state::get",
-            "grade": "declared"
+            "grade": "confirmed"
           }
         }
       ]
@@ -4270,7 +5062,7 @@
       },
       "grade": "unknown",
       "errors": [
-        "database::mention::search: src/config.rs:271 did not run, and the check found no effect in its code: the check cannot read what its code does"
+        "database::mention::search: src/config.rs:271 did not run in a case that counts for this function, and the check found no effect in its code: the check cannot read what its code does"
       ],
       "laws": ["idempotent"],
       "effects": []
@@ -4464,6 +5256,150 @@
           "evidence": "in code"
         },
         {
+          "kind": "connect",
+          "name": "database:databases.*.ssh.host",
+          "place": {
+            "config": "databases.*.ssh.host",
+            "default": "localhost:22",
+            "host": "localhost",
+            "port": 22
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteFile",
+          "place": {
+            "file": "./data/iii.db",
+            "config": "databases.*.database",
+            "default": "./data/iii.db"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteFile",
+          "place": {
+            "file": "./data/iii.db",
+            "config": "databases.*.database",
+            "default": "./data/iii.db"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "secrets::resolve",
           "evidence": "in code"
@@ -4608,7 +5544,119 @@
       },
       "grade": "declared",
       "laws": [],
-      "effects": []
+      "effects": [
+        {
+          "kind": "connect",
+          "name": "database:databases.*.ssh.host",
+          "place": {
+            "config": "databases.*.ssh.host",
+            "default": "localhost:22",
+            "host": "localhost",
+            "port": 22
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteFile",
+          "place": {
+            "file": "./data/iii.db",
+            "config": "databases.*.database",
+            "default": "./data/iii.db"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteFile",
+          "place": {
+            "file": "./data/iii.db",
+            "config": "databases.*.database",
+            "default": "./data/iii.db"
+          },
+          "evidence": "in code"
+        }
+      ]
     },
     {
       "id": "database::on-secret-change",
@@ -4943,6 +5991,150 @@
           "evidence": "in code"
         },
         {
+          "kind": "connect",
+          "name": "database:databases.*.ssh.host",
+          "place": {
+            "config": "databases.*.ssh.host",
+            "default": "localhost:22",
+            "host": "localhost",
+            "port": 22
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteFile",
+          "place": {
+            "file": "./data/iii.db",
+            "config": "databases.*.database",
+            "default": "./data/iii.db"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteFile",
+          "place": {
+            "file": "./data/iii.db",
+            "config": "databases.*.database",
+            "default": "./data/iii.db"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "secrets::resolve",
           "evidence": "in code"
@@ -5275,6 +6467,20 @@
           "evidence": "seen"
         },
         {
+          "kind": "connect",
+          "name": "state:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "read",
           "name": "state:Entry",
           "place": {
@@ -5284,13 +6490,27 @@
           },
           "from": {
             "function": "state::get",
-            "grade": "declared"
+            "grade": "confirmed"
           }
         },
         {
           "kind": "call",
           "function": "state::set",
           "evidence": "seen"
+        },
+        {
+          "kind": "connect",
+          "name": "state:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "write",
@@ -5302,7 +6522,7 @@
           },
           "from": {
             "function": "state::set",
-            "grade": "declared"
+            "grade": "confirmed"
           }
         },
         {
@@ -5315,7 +6535,7 @@
           },
           "from": {
             "function": "state::set",
-            "grade": "declared"
+            "grade": "confirmed"
           }
         },
         {
@@ -5323,7 +6543,7 @@
           "function": "state::on-changed",
           "from": {
             "function": "state::set",
-            "grade": "declared"
+            "grade": "confirmed"
           }
         }
       ]
@@ -5917,6 +7137,150 @@
           "evidence": "in code"
         },
         {
+          "kind": "connect",
+          "name": "database:databases.*.ssh.host",
+          "place": {
+            "config": "databases.*.ssh.host",
+            "default": "localhost:22",
+            "host": "localhost",
+            "port": 22
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteFile",
+          "place": {
+            "file": "./data/iii.db",
+            "config": "databases.*.database",
+            "default": "./data/iii.db"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteFile",
+          "place": {
+            "file": "./data/iii.db",
+            "config": "databases.*.database",
+            "default": "./data/iii.db"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
           "kind": "call",
           "function": "secrets::resolve",
           "evidence": "in code"
@@ -5979,6 +7343,20 @@
           "evidence": "seen"
         },
         {
+          "kind": "connect",
+          "name": "state:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "from": {
+            "function": "state::get",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "read",
           "name": "state:Entry",
           "place": {
@@ -5988,13 +7366,27 @@
           },
           "from": {
             "function": "state::get",
-            "grade": "declared"
+            "grade": "confirmed"
           }
         },
         {
           "kind": "call",
           "function": "state::set",
           "evidence": "seen"
+        },
+        {
+          "kind": "connect",
+          "name": "state:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
         },
         {
           "kind": "write",
@@ -6006,7 +7398,7 @@
           },
           "from": {
             "function": "state::set",
-            "grade": "declared"
+            "grade": "confirmed"
           }
         },
         {
@@ -6019,7 +7411,7 @@
           },
           "from": {
             "function": "state::set",
-            "grade": "declared"
+            "grade": "confirmed"
           }
         },
         {
@@ -6027,7 +7419,7 @@
           "function": "state::on-changed",
           "from": {
             "function": "state::set",
-            "grade": "declared"
+            "grade": "confirmed"
           }
         }
       ]
@@ -6095,6 +7487,20 @@
           "evidence": "seen"
         },
         {
+          "kind": "connect",
+          "name": "state:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "from": {
+            "function": "state::set",
+            "grade": "confirmed"
+          }
+        },
+        {
           "kind": "write",
           "name": "state:Entry",
           "place": {
@@ -6104,7 +7510,7 @@
           },
           "from": {
             "function": "state::set",
-            "grade": "declared"
+            "grade": "confirmed"
           }
         },
         {
@@ -6117,7 +7523,7 @@
           },
           "from": {
             "function": "state::set",
-            "grade": "declared"
+            "grade": "confirmed"
           }
         },
         {
@@ -6125,7 +7531,7 @@
           "function": "state::on-changed",
           "from": {
             "function": "state::set",
-            "grade": "declared"
+            "grade": "confirmed"
           }
         }
       ]
@@ -6641,6 +8047,150 @@
           "kind": "call",
           "function": "database::on-row-changed",
           "evidence": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.ssh.host",
+          "place": {
+            "config": "databases.*.ssh.host",
+            "default": "localhost:22",
+            "host": "localhost",
+            "port": 22
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteFile",
+          "place": {
+            "file": "./data/iii.db",
+            "config": "databases.*.database",
+            "default": "./data/iii.db"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteFile",
+          "place": {
+            "file": "./data/iii.db",
+            "config": "databases.*.database",
+            "default": "./data/iii.db"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
         }
       ]
     },
@@ -7201,6 +8751,150 @@
           "kind": "call",
           "function": "database::on-row-changed",
           "evidence": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.ssh.host",
+          "place": {
+            "config": "databases.*.ssh.host",
+            "default": "localhost:22",
+            "host": "localhost",
+            "port": 22
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "mysql://localhost:3306",
+            "host": "localhost",
+            "port": 3306
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.host",
+          "place": {
+            "config": "databases.*.host",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "database:databases.*.url",
+          "place": {
+            "config": "databases.*.url",
+            "default": "postgres://localhost:5432",
+            "host": "localhost",
+            "port": 5432
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "read",
+          "name": "database:SqliteFile",
+          "place": {
+            "file": "./data/iii.db",
+            "config": "databases.*.database",
+            "default": "./data/iii.db"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteJournal",
+          "place": {
+            "file": null,
+            "config": "databases.*.journal"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteUrlFile",
+          "place": {
+            "file": null,
+            "config": "databases.*.url"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "database:SqliteFile",
+          "place": {
+            "file": "./data/iii.db",
+            "config": "databases.*.database",
+            "default": "./data/iii.db"
+          },
+          "from": {
+            "function": "database::on-row-changed",
+            "grade": "declared"
+          }
         }
       ]
     },

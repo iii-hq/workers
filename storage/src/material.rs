@@ -38,15 +38,10 @@ pub enum Stage {
 }
 
 impl Stage {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Config => "config",
-            Self::Secrets => "secrets",
-            Self::Endpoint => "endpoint",
-            Self::Auth => "auth",
-            Self::Bucket => "bucket",
-            Self::List => "list",
-        }
+    /// The serde name, as `storage::testBucket` answers it.
+    pub fn wire_name(self) -> String {
+        let name = serde_json::json!(self);
+        name.as_str().expect("a unit variant is a text").to_string()
     }
 }
 
@@ -227,6 +222,20 @@ mod tests {
 
     fn bucket(v: serde_json::Value) -> BucketConfig {
         serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn a_stage_has_its_wire_name() {
+        for (stage, name) in [
+            (Stage::Config, "config"),
+            (Stage::Secrets, "secrets"),
+            (Stage::Endpoint, "endpoint"),
+            (Stage::Auth, "auth"),
+            (Stage::Bucket, "bucket"),
+            (Stage::List, "list"),
+        ] {
+            assert_eq!(stage.wire_name(), name);
+        }
     }
 
     #[tokio::test]

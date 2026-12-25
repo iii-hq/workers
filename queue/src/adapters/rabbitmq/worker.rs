@@ -13,6 +13,8 @@
 
 #![cfg(feature = "rabbitmq")]
 
+use crate::fx::{OnMessage, RabbitMq};
+use iii_sdk::fx::{Call, Connect, Fx};
 use std::sync::Arc;
 
 use futures::StreamExt;
@@ -82,6 +84,7 @@ impl Worker {
             .channel
             .basic_qos(self.prefetch_count, BasicQosOptions::default())
             .await
+            .fx::<Connect<RabbitMq>>()
         {
             tracing::error!(topic = %topic, error = ?e, "Failed to set consumer QoS");
             return;
@@ -96,6 +99,7 @@ impl Worker {
                 lapin::types::FieldTable::default(),
             )
             .await
+            .fx::<Connect<RabbitMq>>()
         {
             Ok(consumer) => consumer,
             Err(e) => {
@@ -208,6 +212,7 @@ impl Worker {
                 delivery
                     .ack(BasicAckOptions::default())
                     .await
+                    .fx::<Connect<RabbitMq>>()
                     .map_err(|e| format!("Failed to ack message: {}", e))?;
 
                 self.retry_handler
@@ -234,6 +239,7 @@ impl Worker {
                 delivery
                     .ack(BasicAckOptions::default())
                     .await
+                    .fx::<Connect<RabbitMq>>()
                     .map_err(|e| format!("Failed to ack failed message: {}", e))?;
             }
         }
@@ -249,7 +255,11 @@ impl Worker {
         let invoker = Arc::clone(&self.invoker);
         let data = job.data.clone();
 
-        match subscriber.deliver(invoker.as_ref(), data).await {
+        match subscriber
+            .deliver(invoker.as_ref(), data)
+            .await
+            .fx::<Call<OnMessage>>()
+        {
             Ok(_) => {
                 tracing::debug!(job_id = %job.id, "Job processed successfully");
                 Ok(())

@@ -103,6 +103,7 @@ impl PrivateNamespaces {
             .collect()
     }
 
+    #[cfg(test)]
     pub fn snapshot(&self) -> Vec<PrivateNamespace> {
         self.read().namespaces.clone()
     }
@@ -186,11 +187,15 @@ impl PrivateNamespaces {
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, Claims> {
-        self.inner.read().unwrap_or_else(|p| p.into_inner())
+        self.inner
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn write(&self) -> std::sync::RwLockWriteGuard<'_, Claims> {
-        self.inner.write().unwrap_or_else(|p| p.into_inner())
+        self.inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -368,10 +373,10 @@ impl StateCtx {
         new_value: &Value,
         order: Option<u64>,
     ) {
-        if self.private.is_reserved(scope) {
-            return;
-        }
-        let enabled = self.snapshot().await.events_enabled.unwrap_or(true);
+        // A reserved scope emits nothing: the handlers refuse one, and this
+        // covers a scope that is claimed while the call runs.
+        let enabled = self.snapshot().await.events_enabled.unwrap_or(true)
+            && !self.private.is_reserved(scope);
         let build = || {
             event(
                 kind.clone(),
@@ -462,14 +467,12 @@ pub fn register_functions(iii: &Arc<IIIClient>, ctx: Arc<StateCtx>) {
                 let ctx = ctx.clone();
                 async move {
                     reject_reserved_scope(&ctx.private, &input.scope)?;
-                    if let Some(limit) = ctx.snapshot().await.max_value_bytes {
-                        let size = crate::json_budget::size_within(&input.value, limit)
-                            .map_err(|error| Error::Handler(format!("VALUE_SERIALIZATION_ERROR: {error}")))?;
-                        if size.is_none() {
-                            return Err(Error::Handler(format!(
-                                "VALUE_TOO_LARGE: value exceeds the configured max_value_bytes limit of {limit}"
-                            )));
-                        }
+                    if let Some(limit) = ctx.snapshot().await.max_value_bytes
+                        && crate::json_budget::size_within(&input.value, limit).is_none()
+                    {
+                        return Err(Error::Handler(format!(
+                            "VALUE_TOO_LARGE: value exceeds the configured max_value_bytes limit of {limit}"
+                        )));
                     }
                     let result = ctx
                         .adapter

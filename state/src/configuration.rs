@@ -308,16 +308,10 @@ async fn on_config_change(iii: &IIIClient, id: &str, ctx: &Arc<StateCtx>, apply_
     *ctx.config.write().await = Arc::new(new.clone());
 
     // TASK-REBUILD: respawn the adapter's save loop on a cadence change.
-    if cadence_changed(&old, &new)
-        && let Err(e) = ctx
-            .adapter
+    if cadence_changed(&old, &new) {
+        ctx.adapter
             .reconfigure(&json!({ "save_interval_ms": new.save_interval_ms }))
-            .await
-    {
-        tracing::warn!(
-            error = %e,
-            "state: save_interval_ms reconfigure failed; cadence unchanged"
-        );
+            .await;
     }
 
     // RESTART-ONLY: an adapter swap needs a fresh worker process; the

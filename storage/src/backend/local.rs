@@ -937,7 +937,9 @@ impl LocalBackend {
             .await
             .ok()
             .and_then(|bytes| serde_json::from_slice::<StoredMetadata>(&bytes).ok());
+        // An earlier call made the staging file of a relay upload: its name goes away here.
         tokio::fs::rename(pending.temp.path(), &pending.data_path)
+            .fx::<Delete<LocalObjects>>()
             .fx::<Write<LocalObjects>>()
             .await
             .map_err(|error| {

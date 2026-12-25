@@ -117,7 +117,9 @@ impl Scheduler {
     pub async fn retain_job(&self, observer_id: &str, expression: &str) -> anyhow::Result<()> {
         let schedule = parse_expression(expression)?;
         let mut jobs = self.jobs.lock().await;
-        if let Some(held) = jobs.held.get(observer_id) {
+        // The scan of `fx::check` needs the type: without it, this is a `Keeper::get` too.
+        let retained: &HashMap<String, Held> = &jobs.held;
+        if let Some(held) = retained.get(observer_id) {
             if held.expression == expression {
                 return Ok(());
             }

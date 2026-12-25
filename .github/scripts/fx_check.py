@@ -39,7 +39,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fx_targets  # noqa: E402
 
-TIMEOUT_MS = "3600000"
+TIMEOUT_MS = "18000000"
 UP_SECONDS = 60
 DIFF_LINES = 2000
 REPORT_LINES = 200
@@ -250,6 +250,26 @@ def section(row: Row) -> tuple[str, bool]:
     return "\n".join(out), ok
 
 
+# One widget that `iii-native-ui` accepts for each worker.
+WIDGETS_STAND_IN = (
+    json.dumps(
+        [
+            {
+                "id": "stand-in",
+                "title": "Stand-in",
+                "blurb": "",
+                "icon": "box",
+                "sizes": ["S"],
+                "size": "S",
+                "catalog": 4,
+                "params": [],
+            }
+        ]
+    )
+    + "\n"
+)
+
+
 def stub_console_ui(folder: Path) -> list[Path]:
     """The assets of a console UI (crates/console-ui) that a Rust build embeds: with
     SKIP_UI_BUILD=1 the build takes them as they are, so empty files stand in for
@@ -259,7 +279,8 @@ def stub_console_ui(folder: Path) -> list[Path]:
     The assets of each other frontend of the build (`ensure_built(&Frontend {
     dir, assets, .. })`, as a native app in `native-ui/`) get a stand-in too. It is
     not empty: the worker refuses an empty bundle at start, and reads a `.json`
-    asset (the widget declarations) as a JSON array."""
+    asset (the widget declarations) as a JSON array. It holds one widget, as a
+    build with widgets does, so that the code that reads it runs."""
     build = folder / "build.rs"
     text = build.read_text() if build.is_file() else ""
     wanted: list[tuple[Path, str]] = []
@@ -272,7 +293,7 @@ def stub_console_ui(folder: Path) -> list[Path]:
         if not (directory and assets):
             continue
         for asset in re.findall(r'"([^"]+)"', assets.group(1)):
-            stand_in = "[]\n" if asset.endswith(".json") else "/* fx check: a stand-in */\n"
+            stand_in = WIDGETS_STAND_IN if asset.endswith(".json") else "/* fx check: a stand-in */\n"
             wanted.append((folder / directory.group(1) / asset, stand_in))
     made = []
     for path, stand_in in wanted:
@@ -313,8 +334,11 @@ class Stack:
         self.url = f"ws://127.0.0.1:{port}"
         for name in ("engine", "daemon", "tmp"):
             (work / name).mkdir(parents=True, exist_ok=True)
+        # The engine waits 600 s for a silent daemon. The SDK client of the daemon has its own
+        # limit of 60 s, which this does not change.
         (work / "engine" / "config.yaml").write_text(
             f"workers:\n  - name: iii-worker-manager\n    config:\n      host: 127.0.0.1\n      port: {port}\n"
+            "      idle_timeout_ms: 600000\n"
         )
         try:
             self._start([iii, "-c", "config.yaml", "--no-update-check"], "engine", os.environ)

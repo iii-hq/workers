@@ -21,5 +21,36 @@
         "body": null
       }
     }
+  ],
+  "runs": [
+    {
+      "name": "ipv6-any",
+      "env": {},
+      "config": { "host": "::", "port": 3300, "port_up_to": 3399, "webhook_listener": null },
+      "cases": [
+        { "function": "http::status", "name": "where the server listens", "payload": {} },
+        { "function": "http::webhook-listener::status", "name": "the webhook listener", "payload": {} }
+      ]
+    },
+    {
+      "name": "ipv6-address",
+      "loopback": true,
+      "env": {},
+      "config": { "host": "::ffff:127.0.0.1", "port": 3300, "port_up_to": 3399, "webhook_listener": null },
+      "cases": [
+        { "function": "http::status", "name": "where the server listens", "payload": {} },
+        { "function": "http::webhook-listener::status", "name": "the webhook listener", "payload": {} }
+      ]
+    },
+    {
+      "name": "ipv4-loopback",
+      "loopback": true,
+      "env": {},
+      "config": { "host": "127.0.0.1", "port": 3300, "port_up_to": 3399, "webhook_listener": null },
+      "cases": [
+        { "function": "http::status", "name": "where the server listens", "payload": {} },
+        { "function": "http::webhook-listener::status", "name": "the webhook listener", "payload": {} }
+      ]
+    }
   ]
 }

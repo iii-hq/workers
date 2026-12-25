@@ -19,7 +19,9 @@ use crate::order::{Order, Ordered, clock};
 use crate::structs::{StateEntriesResult, StateEntry, StateScope, StateValue};
 use crate::update_ops::{apply_update_ops, check_stored};
 use anyhow::Context as _;
-use iii_helpers::stream::{StreamDeleteResult, StreamSetResult, StreamUpdateResult, UpdateOp};
+#[cfg(test)]
+use iii_helpers::stream::StreamDeleteResult;
+use iii_helpers::stream::{StreamSetResult, StreamUpdateResult, UpdateOp};
 use iii_sdk::fx::{Delete, Fx, Read, Write};
 use serde_json::Value;
 use tokio::sync::RwLock;
@@ -1025,7 +1027,9 @@ impl KvStore {
         let longest = MAX_FILE_NAME - KEY_FILE_EXTENSION.len() - TEMP_FILE_EXTENSION.len() - 2;
         let bytes = encode_index(index).len();
         anyhow::ensure!(
-            bytes <= longest || self.is_volatile() || self.store.read().await.contains_key(index),
+            bytes <= longest
+                || self.keeps_no_files()
+                || self.store.read().await.contains_key(index),
             "the scope's name takes {bytes} bytes as a file name; the disk takes at most {longest} \
              (a character other than A-Z a-z 0-9 - _ . takes 3 for each of its bytes)"
         );
@@ -1033,7 +1037,7 @@ impl KvStore {
     }
 
     /// An in-memory store keeps nothing past the process.
-    pub fn is_volatile(&self) -> bool {
+    pub fn keeps_no_files(&self) -> bool {
         self.file_store_dir.is_none()
     }
 
@@ -1117,6 +1121,7 @@ impl KvStore {
         removed
     }
 
+    #[cfg(test)]
     pub async fn delete(&self, index: String, key: String) -> StreamDeleteResult {
         let removed = self.remove_shared(index, key).await.result;
         StreamDeleteResult {
@@ -1356,7 +1361,7 @@ impl KvStore {
         let mut budget = PageBudget::default();
         let mut entries = Vec::with_capacity(picked.len());
         for (key, value) in picked {
-            let bytes = crate::json_budget::size_within(&value, usize::MAX)?.unwrap_or(usize::MAX);
+            let bytes = crate::json_budget::size_within(&value.0, usize::MAX).unwrap_or(usize::MAX);
             let (value, omitted_bytes) = match budget.fit(&key, bytes) {
                 Fit::Send => (value, None),
                 Fit::Omit => (StateValue::from(Value::Null), Some(bytes as u64)),

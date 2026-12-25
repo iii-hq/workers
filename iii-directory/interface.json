@@ -1,10 +1,10 @@
 {
   "worker": "iii-directory",
   "source": {
-    "../crates/config-client/Cargo.toml": "sha256:7a7b38b71a4cdaf6dd1d7f0416cd85b3503b9a161f04c22e236baa6b93723dd4",
+    "../crates/config-client/Cargo.toml": "sha256:baaeaf97a7f62739df3ff05f0d84f636d2ccfbce278573a49385b2f1d275fb6f",
     "../crates/config-client/src/initialization.rs": "sha256:3cfafb98530e0d04ca7c5c7d3e138bbd82618421fef314ce90fe5580d1dcfcd4",
     "../crates/config-client/src/lib.rs": "sha256:f6a0d7bee51dac457a8e1ee05cbc87e19a5147d17292af1d39b28d7d68727a5b",
-    "../crates/console-ui/Cargo.toml": "sha256:5ea9053de693e2399da8e423182d9eb691c0a8fdb1c0203aa4fc8b84c8e65736",
+    "../crates/console-ui/Cargo.toml": "sha256:62b90742f23e3001aec8092411d02801f1acc18e0f54500cf1d5073b6861cfdd",
     "../crates/console-ui/src/lib.rs": "sha256:464de6cfe529f7a10fe21916e0099928de1832f3f00bbebf44ecc04d8b0bf76f",
     "../crates/console-ui/src/ui_build.rs": "sha256:5f9222cc97eb1b429f6f7f8e2f5575f552037edf8f12137569a5cc2733b5919f",
     "../crates/judge-contract/Cargo.toml": "sha256:d699bb04317901763fd0d936c002ad80c5882b1134cce5c435d01b8355f5de8b",
@@ -15,38 +15,41 @@
     "../crates/judge-contract/src/options.rs": "sha256:7c39fa240c1afda8a99d7aa2648cb55f993e7f8b9676af07407a4ac06fb6f40e",
     "../crates/judge-contract/src/questions.rs": "sha256:adf33d00ce6d5e02d08cfaac736250ec8ef61ee3c6a27e05815d45f9972bc2f3",
     "../crates/worker-paths/Cargo.toml": "sha256:15a671ffafeebbeeb9716467aa376da2d8f1b42ad29dc5ab85f6ed4cbec045e2",
-    "../crates/worker-paths/src/lib.rs": "sha256:606255d1ad1b5398a905670e3a98d3a0179b1f9c508710da0533d431c3d1cb69",
+    "../crates/worker-paths/src/lib.rs": "sha256:246b79d79874f234c33f5f771b8fb6da5ff9a107ee00c8c160fc97475818d4fe",
     "../kits/base/agents/default.md": "sha256:6c2d5c00ce5a6ff978f8be5c2fff22a4feff82ff48c193ff2c0cca757da3902b",
-    "Cargo.lock": "sha256:732cff0b51eeebaeb36d8da9d45cb23b233d6df237120ea95322202df0ef111b",
-    "Cargo.toml": "sha256:8dd591aa7f4885a0177e23afcd5098c05212512470a91958bb9ec9b750b8cd67",
+    "Cargo.lock": "sha256:c1763c098f1fbbb0122d24da96f65633314a812cf983191bc57e2a9b19e91dc9",
+    "Cargo.toml": "sha256:ccac30d9a6f9f35116e4102ebce76856d2e805b4c68a4a4b020964cef2746900",
     "build.rs": "sha256:0aa59a64c21757a75e2295e1f1b266794bb65f726a09313a8ae7f8c93b137b91",
-    "cases.json": "sha256:ad03d9fe764a88175b182f15d19dbe27987e585b88abbc3c8e1bfee7fc37ebb6",
+    "cases/kit-plan.json": "sha256:6aa06d3801e03cae811320b12fe614ded5e21dfcd4aa3bfda3b62fcae7d2d348",
+    "cases.json": "sha256:1b04c64761be14aea9695a73fa1fc89885cb8b0473b98c9efb08be3423ff87aa",
     "iii.worker.yaml": "sha256:c771c671c9afdae978db69b1ed5e1c2d0c7933aabbdff4610fb1d82c4fda78f6",
     "prompts/iii-minimal.md": "sha256:147a3ab74d0e9906a3874fc89ab710bb12c44b6b2e57b206d9d43afde6a6b8c0",
     "prompts/iii.md": "sha256:4b50b28ab226c0f8ccdbab389b99fe06ecf7691369a885d15054283ed3dfaf1b",
+    "skills/SKILL.md": "sha256:f6d74beffd65e8f1753178ff038350f1d9db434e653121ec0d398e6a6263ad61",
     "src/bundled.rs": "sha256:301bf0bda46a197c8b9d34a94141b7ed62fc85a35ec58253add9ef75fea2ac3f",
     "src/config.rs": "sha256:345108aef6c64ab8308ee2f2268efb0fa4ef32398f09d27a4e55bcc36e47fae6",
-    "src/configuration.rs": "sha256:b3c43b21ff7f54684a79812358ea490eee5b53322eb09c39065e2364e7d5d81f",
-    "src/events.rs": "sha256:3014eea3c2599eaa23e1ee8a7e9bedf218f10a9cf95a9e0de621202b66054ad0",
+    "src/configuration.rs": "sha256:2582e5d52b4a07d881cd1873d86521488f117f3c8057bd4d2bcc97465c062a12",
+    "src/events.rs": "sha256:50a84db9efd54d3cca4b8f8b5f1965dfe1f85aa1ace6771ff3b0776f68281adb",
     "src/fs_source.rs": "sha256:4537a3f69d8af9f8f1bf0e0c6aadd9883f75886894a1efc9486a53ad12fa2a6c",
-    "src/functions/agents.rs": "sha256:2c11f2ce18f10d1c995be7ef6f9697d5d1de19ded26b5bb057079712b5f853d0",
-    "src/functions/download.rs": "sha256:1dff3485b14c1cba813d19c499f3c08fea790002d0d189841709c00a4187b512",
+    "src/functions/agents.rs": "sha256:f4dd8317d4c4a7577498a5c7ac0634cff501504ae287a9efd702b5b92e63e881",
+    "src/functions/catalog_rounds.rs": "sha256:142ba3371874bd948a01896f54a970503e81855d4e68972cea48eefd98f2c55d",
+    "src/functions/download.rs": "sha256:5278b05453fdf9d7111426a0d3a85644faab8223bd01f6877f862e894ed8d856",
     "src/functions/embed_provider.rs": "sha256:58b1ea4b787e6d9992d0f42d5e1c7c11639ff43c231da89857835ffc4712a058",
     "src/functions/engine_fn.rs": "sha256:fff478fa51a0e23664ba97e4c20a9cb06f3a9f4390fe005753d90bddb32abe45",
     "src/functions/error.rs": "sha256:e53c484725c60a8f0fb86ab21a42ee5b823bf6a6b887849fe4b8a3a18c61c34f",
-    "src/functions/kits.rs": "sha256:24a0c01280f685695d635db6aa8779ea234c0e2b8eff14954d992d73c2deeeca",
-    "src/functions/mod.rs": "sha256:a656e857a97303849efb9b16da0e8ad84a12c208a4144a8e0a9d454aad1e4081",
+    "src/functions/kits.rs": "sha256:fcfb6958a73920430a77760ac67884b58a68be93eaf185668f75c5de9262ccda",
+    "src/functions/mod.rs": "sha256:423d5da58cbdf2845a8a346b6eb93ac01fc78a47fedde3ed44efa0c954734eb5",
     "src/functions/prompts.rs": "sha256:38762af92b3e0ede8c4492d4ce3c6a88aa47fff56fc953e2c5af9de792631d90",
     "src/functions/registry/catalog.rs": "sha256:ad1d95128caa30517e11ff9e4bca8c044cd77fd94c7cdf22f8dc4daf84f2b84f",
-    "src/functions/registry.rs": "sha256:093e91f4e7ca05402430c176e1f4b129cd54365e638a0cd48fc08df96a616fbc",
-    "src/functions/search.rs": "sha256:2e5e6ecac35d648a1b83b6cd57c425c1bacfb121146fb772d1fda1e31ffc4408",
+    "src/functions/registry.rs": "sha256:07b8e3fa70e4a8cf49fb1be96f342faa7d25a6d7f522519ac6eab4faea9859ac",
+    "src/functions/search.rs": "sha256:2a38134850c5fafef2cfba59f4ad872d44b0ea0319bc3287cd5066e424f7ce56",
     "src/functions/search_index.rs": "sha256:d9c579a8441ece68c05c810b44674d624d551b5d8fe2bc055582860604d795e9",
     "src/functions/search_judge.rs": "sha256:b59fdeafd822b390831b2db384fc058bbb5f7be9386e59058dce8f58ab9d5d4c",
     "src/functions/search_semantic.rs": "sha256:85bc7b7df44f48e1ec6840f8ed33c589f308b50ce9990f547b49df3e980b3b9a",
-    "src/functions/skills.rs": "sha256:a09a2c0446f5759a8394cc1b91bab877b39bdf5cff9accebab191ff98be0a8c0",
-    "src/functions/update.rs": "sha256:78105aa5d597d2565d7ca6674e06e9e07d92398744a7880c1c61a031aeb53192",
-    "src/fx.rs": "sha256:4348a33025bef7eaf2471cf154ff69d3c6b6e82a2114d3160c513ed5c6c38767",
-    "src/hook.rs": "sha256:82347012e8d4fdc45a604ba7d3e544f84e2ec232cdc5960bcb0116e8c45f13b4",
+    "src/functions/skills.rs": "sha256:4bc9d0c26c51b744db3c96a6c83b41c9d0c1512edd17d8dc3788dd8bd2e23c91",
+    "src/functions/update.rs": "sha256:3cdb40041d7c7cfb0050ee2864fab1a227da05d3ffa4af94e7a02a06d61f6c19",
+    "src/fx.rs": "sha256:dbd7828f0bca5f402128fb28454be9e08689a1c7b94157a717e6fe5354909077",
+    "src/hook.rs": "sha256:4f42d0573092aef6a34b438261e137b2a5ca01a533ab1498b6ce9b7fd5639e0b",
     "src/kits/apply.rs": "sha256:8f46cb7a46d2c29a9a28d90f6e5b5b0782f3f0b5217b229c76470faf099653a6",
     "src/kits/auto.rs": "sha256:5bb89860fa0aa14126ef1588909e9b49a4cec722d6ad6c91ea2cfb760ad8e8e9",
     "src/kits/claude.rs": "sha256:5134e8529003d66255272ea79dcea62ef9f1254ba3a2974c19bc78c5d40fb34b",
@@ -57,12 +60,12 @@
     "src/kits/mod.rs": "sha256:ee77551797fd87ab292fdaf1dc03653ede850909de9c2238a27753d746fcbe1f",
     "src/kits/origin.rs": "sha256:08360f51de25d752a9d5f40e1c17fd1a2ad93cac3b16e4f63059a458519267f0",
     "src/kits/paths.rs": "sha256:6298a50281045c9a044ceca06ee2f952e02100888b49a48506bd01e0bea7de31",
-    "src/kits/plan.rs": "sha256:9f217e17ceeccb3b24fdc49a2c6e9857d84822b123bf0b12cd8e817366ae02ae",
+    "src/kits/plan.rs": "sha256:8a8d0d303e2da39623d64360e1a66305290e7654e608f77eb32e0e6dc0f6fe26",
     "src/kits/registry.rs": "sha256:58a63f76f7a8d7783107904b5920304fe6c5ea7724f4066f81e4359287dc102d",
     "src/kits/service.rs": "sha256:98f36a9ce599e736712ff3ebe79fb5984d8c08b3653e85c9566b60eea7f567ca",
     "src/kits/store.rs": "sha256:d544b25909c2dbd0e703aa9465e8e534282b3d456db70a7210a023f594fb14b6",
     "src/lib.rs": "sha256:8d47b7088e906f0dcc8989c42b02e1c7c810f89523744020c74585457ae93f48",
-    "src/main.rs": "sha256:dfd8401e27d22e9a7a999aae6408aeba8982fd93f28a9a692868f96af5217556",
+    "src/main.rs": "sha256:915f52f734ea429754c4eabbcfae072944208a09c77aed47099a060edb537286",
     "src/manifest.rs": "sha256:df3253f167a40daec76a6d3b1b0bafd3873c0fec2e87df2fafb04aebf3535416",
     "src/sources/git.rs": "sha256:c0d6a8f70e83825e54bcee61a9c8db996fdf2735226de0f93a01ae569a2b436f",
     "src/sources/mod.rs": "sha256:9395167d3cfd69fdcd49252c853a8b4116310a5032c765b83e41df638eb9518d",
@@ -93,6 +96,137 @@
   },
   "build": {},
   "functions": [
+    {
+      "id": "directory::__on_workers_changed",
+      "description": "Internal: read the installed workers again, and auto-download the skills of workers added after boot.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "WorkerChange": {
+            "description": "The `engine::on-workers-changed` event (the observed call's output).",
+            "properties": {
+              "event": {
+                "default": "",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        },
+        "description": "What `directory::__on_workers_changed` receives: the `Observed` envelope of an `engine::on-workers-changed` call, captured as output. Only the event's `event` is read; declared as a struct so the function publishes a typed schema.",
+        "properties": {
+          "output": {
+            "$ref": "#/definitions/WorkerChange"
+          }
+        },
+        "title": "WorkersChanged",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": ["ok"],
+        "title": "WorkersChangedAck",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "write",
+          "name": "iii-directory:SkillsFolder",
+          "place": {
+            "folder": "skills",
+            "config": "skills_folder",
+            "default": "skills"
+          },
+          "evidence": "seen"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:SkillsFolder",
+          "place": {
+            "folder": "skills",
+            "config": "skills_folder",
+            "default": "skills"
+          },
+          "evidence": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:ProjectFolder",
+          "place": {
+            "folder": ".",
+            "env": "III_COMPOSE_DIR",
+            "default": "."
+          },
+          "evidence": "ran"
+        },
+        {
+          "kind": "get",
+          "name": "iii-directory:registry_url",
+          "place": {
+            "config": "registry_url",
+            "default": "https://api.workers.iii.dev",
+            "host": "api.workers.iii.dev",
+            "port": 443
+          },
+          "evidence": "seen"
+        },
+        {
+          "kind": "read",
+          "name": "iii-directory:AgentsFolder",
+          "place": {
+            "folder": "agents",
+            "config": "agents_folder",
+            "default": "agents"
+          },
+          "evidence": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "iii-directory:AgentsFolder",
+          "place": {
+            "folder": "agents",
+            "config": "agents_folder",
+            "default": "agents"
+          },
+          "evidence": "seen"
+        },
+        {
+          "kind": "call",
+          "function": "directory::skills::on-change",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "directory::system-prompts::on-change",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "directory::agents::on-change",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "compose::status",
+          "evidence": "seen"
+        },
+        {
+          "kind": "unknown",
+          "function": "compose::status",
+          "from": {
+            "function": "compose::status",
+            "grade": "unknown"
+          }
+        }
+      ]
+    },
     {
       "id": "directory::agents::create",
       "description": "Create a new agent profile at <agents_folder>/<id>.md from full-file markdown (frontmatter with a non-empty `name`, emoji-only `logo`, optional `skills:` preloads, `skills_index: false` to start sessions without the skills index, `functions:` list of engine function ids to pre-load into sessions, and `functions_policy: {allow, deny}` to limit what sessions may call; the body is the system prompt and may be empty). Rejects ids or paths that already exist; a bundled id is shadowed.",
@@ -174,7 +308,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "evidence": "in code"
+          "evidence": "seen"
         },
         {
           "kind": "call",
@@ -240,7 +374,7 @@
             "config": "global_agents_folder",
             "default": "~/.iii/agents"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "delete",
@@ -250,7 +384,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "evidence": "in code"
+          "evidence": "seen"
         },
         {
           "kind": "call",
@@ -358,7 +492,7 @@
             "config": "global_agents_folder",
             "default": "~/.iii/agents"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -368,7 +502,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "evidence": "in code"
+          "evidence": "seen"
         },
         {
           "kind": "call",
@@ -476,7 +610,7 @@
             "config": "global_agents_folder",
             "default": "~/.iii/agents"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -486,7 +620,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "evidence": "in code"
+          "evidence": "seen"
         },
         {
           "kind": "call",
@@ -822,19 +956,6 @@
           "kind": "call",
           "function": "engine::functions::info",
           "evidence": "in code"
-        },
-        {
-          "kind": "call",
-          "function": "compose::status",
-          "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::status",
-          "from": {
-            "function": "compose::status",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -1043,7 +1164,7 @@
             "type": ["string", "null"]
           },
           "op": {
-            "description": "`create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply) or `external` (an edit on disk outside this worker).",
+            "description": "`create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply), `external` (an edit on disk outside this worker) or `workers` (the installed workers changed, so another set of skills shows).",
             "type": "string"
           },
           "plan_id": {
@@ -1080,7 +1201,7 @@
             "type": ["string", "null"]
           },
           "op": {
-            "description": "`create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply) or `external` (an edit on disk outside this worker).",
+            "description": "`create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply), `external` (an edit on disk outside this worker) or `workers` (the installed workers changed, so another set of skills shows).",
             "type": "string"
           },
           "plan_id": {
@@ -1181,7 +1302,7 @@
             "config": "global_agents_folder",
             "default": "~/.iii/agents"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -1191,7 +1312,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "evidence": "in code"
+          "evidence": "seen"
         },
         {
           "kind": "call",
@@ -1199,6 +1320,31 @@
           "evidence": "in code"
         }
       ]
+    },
+    {
+      "id": "directory::configuration-id",
+      "description": "Returns this worker instance's effective configuration entry ID, without its value.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "Empty user request. Ignore transport metadata such as `_caller_worker_id`, which the engine adds to routed calls; no payload field selects the entry.",
+        "title": "ConfigurationIdentityRequest",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "Only the entry ID is exposed; configuration values and secrets stay in the service.",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": ["id"],
+        "title": "ConfigurationIdentityResponse",
+        "type": "object"
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": []
     },
     {
       "id": "directory::download-kit",
@@ -2448,7 +2594,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -2478,7 +2624,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -2538,7 +2684,7 @@
             "config": "kit_agents_skills_folder",
             "default": "~/.agents/skills"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -2548,7 +2694,7 @@
             "config": "claude_skills_folder",
             "default": "~/.claude/skills"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -2568,7 +2714,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -2614,7 +2760,7 @@
         },
         {
           "kind": "call",
-          "function": "engine::health::check",
+          "function": "engine::workers::list",
           "evidence": "in code"
         },
         {
@@ -2781,7 +2927,7 @@
         "title": "HintPreviewResponse",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": []
     },
@@ -4191,7 +4337,7 @@
             "config": "kit_agents_skills_folder",
             "default": "~/.agents/skills"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -4201,7 +4347,7 @@
             "config": "claude_skills_folder",
             "default": "~/.claude/skills"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -4221,7 +4367,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -4267,7 +4413,7 @@
         },
         {
           "kind": "call",
-          "function": "engine::health::check",
+          "function": "engine::workers::list",
           "evidence": "in code"
         },
         {
@@ -4472,7 +4618,7 @@
         },
         {
           "kind": "call",
-          "function": "engine::health::check",
+          "function": "engine::workers::list",
           "evidence": "in code"
         },
         {
@@ -4609,7 +4755,7 @@
         },
         {
           "kind": "call",
-          "function": "engine::health::check",
+          "function": "engine::workers::list",
           "evidence": "in code"
         }
       ]
@@ -4663,7 +4809,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "evidence": "ran"
+          "evidence": "seen"
         },
         {
           "kind": "call",
@@ -5395,7 +5541,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5405,7 +5551,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -5430,7 +5576,7 @@
         },
         {
           "kind": "call",
-          "function": "engine::health::check",
+          "function": "engine::workers::list",
           "evidence": "in code"
         }
       ]
@@ -5488,7 +5634,7 @@
             "env": "III_COMPOSE_DIR",
             "default": "."
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5827,7 +5973,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -5837,7 +5983,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -8298,7 +8444,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -8338,7 +8484,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -8383,7 +8529,7 @@
         },
         {
           "kind": "call",
-          "function": "engine::health::check",
+          "function": "engine::workers::list",
           "evidence": "in code"
         },
         {
@@ -9639,7 +9785,7 @@
             "config": "skills_folder",
             "default": "skills"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "read",
@@ -9679,7 +9825,7 @@
             "config": "agents_folder",
             "default": "agents"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -10427,7 +10573,7 @@
         },
         {
           "kind": "call",
-          "function": "engine::health::check",
+          "function": "engine::workers::list",
           "evidence": "in code"
         }
       ]
@@ -11293,6 +11439,11 @@
         },
         {
           "kind": "call",
+          "function": "directory::skills::on-change",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
           "function": "compose::status",
           "evidence": "in code"
         },
@@ -11424,19 +11575,6 @@
         },
         {
           "kind": "call",
-          "function": "compose::status",
-          "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::status",
-          "from": {
-            "function": "compose::status",
-            "grade": "unknown"
-          }
-        },
-        {
-          "kind": "call",
           "function": "directory::skills::on-change",
           "evidence": "in code"
         }
@@ -11541,19 +11679,6 @@
             "default": "."
           },
           "evidence": "ran"
-        },
-        {
-          "kind": "call",
-          "function": "compose::status",
-          "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::status",
-          "from": {
-            "function": "compose::status",
-            "grade": "unknown"
-          }
         },
         {
           "kind": "call",
@@ -11662,7 +11787,8 @@
         "title": "DownloadOutput",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": ["directory::skills::download: tcp git.fx.test:443: seen, no type on a line that ran"],
       "laws": [],
       "effects": [
         {
@@ -12192,19 +12318,6 @@
             "default": "."
           },
           "evidence": "ran"
-        },
-        {
-          "kind": "call",
-          "function": "compose::status",
-          "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::status",
-          "from": {
-            "function": "compose::status",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -12286,19 +12399,6 @@
             "default": "."
           },
           "evidence": "ran"
-        },
-        {
-          "kind": "call",
-          "function": "compose::status",
-          "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::status",
-          "from": {
-            "function": "compose::status",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -12438,26 +12538,13 @@
             "default": "."
           },
           "evidence": "ran"
-        },
-        {
-          "kind": "call",
-          "function": "compose::status",
-          "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::status",
-          "from": {
-            "function": "compose::status",
-            "grade": "unknown"
-          }
         }
       ]
     },
     {
       "id": "directory::skills::on-change",
       "private": true,
-      "description": "Called after a directory::skills::download or auto-download that wrote at least one skill markdown file, or a directory::skills::update, create, or delete. Also called with { op: \"external\" } when a watched skills root changes on disk outside this worker, including the read-only agents skills root when that root exists at startup. Observe it; filter on input.op, input.name (the skill id) or input.namespace.",
+      "description": "Called after a directory::skills::download or auto-download that wrote at least one skill markdown file, or a directory::skills::update, create, or delete. Also called with { op: \"external\" } when a watched skills root changes on disk outside this worker, including the read-only agents skills root when that root exists at startup, and with { op: \"workers\" } when the installed workers change. Observe it; filter on input.op, input.name (the skill id) or input.namespace.",
       "request": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "description": "A change to the skills, system prompts or agent profiles this worker manages: what `directory::skills::on-change`, `directory::system-prompts::on-change` and `directory::agents::on-change` observers receive.",
@@ -12479,7 +12566,7 @@
             "type": ["string", "null"]
           },
           "op": {
-            "description": "`create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply) or `external` (an edit on disk outside this worker).",
+            "description": "`create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply), `external` (an edit on disk outside this worker) or `workers` (the installed workers changed, so another set of skills shows).",
             "type": "string"
           },
           "plan_id": {
@@ -12516,7 +12603,7 @@
             "type": ["string", "null"]
           },
           "op": {
-            "description": "`create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply) or `external` (an edit on disk outside this worker).",
+            "description": "`create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply), `external` (an edit on disk outside this worker) or `workers` (the installed workers changed, so another set of skills shows).",
             "type": "string"
           },
           "plan_id": {
@@ -12661,19 +12748,6 @@
             "default": "."
           },
           "evidence": "ran"
-        },
-        {
-          "kind": "call",
-          "function": "compose::status",
-          "evidence": "in code"
-        },
-        {
-          "kind": "unknown",
-          "function": "compose::status",
-          "from": {
-            "function": "compose::status",
-            "grade": "unknown"
-          }
         },
         {
           "kind": "call",
@@ -13008,7 +13082,7 @@
             "type": ["string", "null"]
           },
           "op": {
-            "description": "`create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply) or `external` (an edit on disk outside this worker).",
+            "description": "`create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply), `external` (an edit on disk outside this worker) or `workers` (the installed workers changed, so another set of skills shows).",
             "type": "string"
           },
           "plan_id": {
@@ -13045,7 +13119,7 @@
             "type": ["string", "null"]
           },
           "op": {
-            "description": "`create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply) or `external` (an edit on disk outside this worker).",
+            "description": "`create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply), `external` (an edit on disk outside this worker) or `workers` (the installed workers changed, so another set of skills shows).",
             "type": "string"
           },
           "plan_id": {
@@ -13193,7 +13267,7 @@
         "title": "UiContentResult",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": []
     },

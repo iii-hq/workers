@@ -2,17 +2,22 @@
   "worker": "state",
   "source": {
     "../crates/config-client/src/initialization.rs": "sha256:3cfafb98530e0d04ca7c5c7d3e138bbd82618421fef314ce90fe5580d1dcfcd4",
-    "../crates/console-ui/Cargo.toml": "sha256:5ea9053de693e2399da8e423182d9eb691c0a8fdb1c0203aa4fc8b84c8e65736",
+    "../crates/console-ui/Cargo.toml": "sha256:62b90742f23e3001aec8092411d02801f1acc18e0f54500cf1d5073b6861cfdd",
     "../crates/console-ui/src/lib.rs": "sha256:464de6cfe529f7a10fe21916e0099928de1832f3f00bbebf44ecc04d8b0bf76f",
     "../crates/console-ui/src/ui_build.rs": "sha256:5f9222cc97eb1b429f6f7f8e2f5575f552037edf8f12137569a5cc2733b5919f",
-    "../crates/native-ui/Cargo.toml": "sha256:9935ec235b4f3dcaa3af2dc8beec84fa3b521288ce5fecb687225aff2cd11e63",
-    "../crates/native-ui/src/lib.rs": "sha256:8a079a7226f76041425d1f07127fc3bbda120016fae941ef136a8e2c796a82b7",
+    "../crates/native-ui/Cargo.toml": "sha256:bee665875c107772ce2b371d654edff61646b752029bdc54f0bd1eb05488cd1b",
+    "../crates/native-ui/src/lib.rs": "sha256:f86441f99dc0a08d44bcfee9291f9ac228fed5ce047f7797306c973269e2d9cc",
     "../crates/worker-paths/Cargo.toml": "sha256:15a671ffafeebbeeb9716467aa376da2d8f1b42ad29dc5ab85f6ed4cbec045e2",
-    "../crates/worker-paths/src/lib.rs": "sha256:606255d1ad1b5398a905670e3a98d3a0179b1f9c508710da0533d431c3d1cb69",
-    "Cargo.lock": "sha256:fe8375e11375fdfb11a937f2fbb4e4f21f545273124a2920bb52390eddaa407c",
-    "Cargo.toml": "sha256:4e52c396f774eae1d1e8e8a3dcacc529e0dff80b1fb0736b6b7839e77c5db257",
+    "../crates/worker-paths/src/lib.rs": "sha256:246b79d79874f234c33f5f771b8fb6da5ff9a107ee00c8c160fc97475818d4fe",
+    "Cargo.lock": "sha256:3760b72db59ac3702adebbe5e849d84f73551b85682288e5418ae3d5f3e6017f",
+    "Cargo.toml": "sha256:63155ea023f0f8597b339f624593cf32d68503d1e80509ecc2f0b45277e4c790",
     "build.rs": "sha256:26e51f9a29e35390c355f7c37a1c0051e4cc475e5fe5bf314051ea36ae59afe9",
-    "cases.json": "sha256:84d7e8d199a3aa2ba9c5f0a4b2070be59bc3cdc1f352735cb14ee335a4431107",
+    "cases/barrier-broken.bin": "sha256:d7b352a38beb53f7b0b7cec9f438b2be327079ab3940792e64187c1f8b3d9cba",
+    "cases/redis-conflict.sh": "sha256:993f20125cda5bf1730fe9482865fe50fd268a1f9f27508d8b156c2bd4191d55",
+    "cases/redis-refused-seed.aof": "sha256:9e4fd94b4e084bc6c9f429a0d2a3ff24478bad80aa433fc4a2e0ee78ea8d2167",
+    "cases/redis-scopes-seed.aof": "sha256:478d4a3ebff33c6d9076584f2ad411067783e4679ed2c81c2d691bb8ad7dc80b",
+    "cases/redis-seed.aof": "sha256:c8164f1359024cc68539b3e83b4b998ee6aa131c130875f5b9ac165549a4f685",
+    "cases.json": "sha256:cdb0df25f71f110c6228b19771baf2283180b06573f11641e80cf888bbb055d6",
     "iii.worker.yaml": "sha256:e55d427369b7e5fc711f5d0743b99175dd93f6d911f876f5c0a9657963911a8a",
     "native-ui/build.mjs": "sha256:e7fce09c43f53ae9bc3e88f45aaff1f631c93dfe3e1adeae9c9a42a21768fa79",
     "native-ui/package.json": "sha256:4a76f8002000d0ba22403a40672fcbbace4032553aef7c48761be78fa7c4fd02",
@@ -40,27 +45,27 @@
     "native-ui/tsconfig.json": "sha256:b08cd06a948c0c0b0fc254e6e8f912b30d966dc7978a7d03f10222f73bb05e81",
     "native-ui/tsconfig.test.json": "sha256:33bbfb549dbde4629e284167f9235ac4a5f267984bfde9110e3623187d8e33cc",
     "native-ui/vitest.config.mjs": "sha256:e92f03cbb65b7d985e92d14249748e2eb767b0d892b9462f1ba4e6a00e4e1973",
-    "src/adapters.rs": "sha256:8d348fb3a88715fb9475521866b3497247d787391139c667e476ba411e9bcd53",
+    "src/adapters.rs": "sha256:e5f8789641547ee964846c82ef6867a2323b687371bb47f5188ca0e362342a13",
     "src/barrier.rs": "sha256:8b320f45fd607ae08e71fcda1ac3a4f8967a15860c45f4b926f598d2fcc95e27",
     "src/boot.rs": "sha256:8a60fe7bedb98802d67647429583f5f1c7076a850db81668f2c8bfeb0846e8c4",
-    "src/config.rs": "sha256:733da1d3127446ae3843a67827dd5750e9a314d460171bb0d0f1aa96cc105e31",
-    "src/configuration.rs": "sha256:d955d5ec2f3b2e828d1220f2d9cc54c09921ef66744f255cd83b5553886600c9",
-    "src/disk_format.rs": "sha256:f97da4425bdaf3a5da5b2654fd4e5e9d3fc19181730170b4869b9f1295f6b556",
+    "src/config.rs": "sha256:ce7a144b6f71e7f2eb5d623c9cc2888a7b1fcc67c93ab92caa9c9e13d5e9dc90",
+    "src/configuration.rs": "sha256:59c988bb3ad3b0905970de2390c06114546bc2a13ecacd4187bc8b0e093438e0",
+    "src/disk_format.rs": "sha256:97bbc093c22c439feaf87c486c1f7dea26cfc8da4d77fa8c0185b6551802c3f9",
     "src/entries.rs": "sha256:185eadbf66c16ec8bd6e42e8335a187a15eb8d47e74e2bdb43825b96908ae682",
-    "src/functions.rs": "sha256:2c05c80db3a7251f38bf47c6abe4d33b8d52369c87a824d165fe18cd887092da",
+    "src/functions.rs": "sha256:82585727790342dd263c6afc2abfdf74f01d3168da13d2305d0e80281562336c",
     "src/fx.rs": "sha256:ad3c2110a42cb1e7d60cb393339f46e82f206e57d69d6311b403be0b6f80fd66",
-    "src/json_budget.rs": "sha256:5a949f015371d6b635cdc105ecf0f0d2fa3a66fca4c5f6843b87aef44e6c9839",
+    "src/json_budget.rs": "sha256:82af530f781363e093aa6e25b9b66063e1f8cad6892f5fb7bbf898067b6392a9",
     "src/lib.rs": "sha256:e4f2072b42bc82f03d206adfdebe79d51cc0122a29215b63a26d45a1bf955df5",
     "src/main.rs": "sha256:0879d2c7b4d7eee923c92cd55f1196e868fa75fb844db8ae1f6aba773d9a7135",
     "src/manifest.rs": "sha256:066e4bf2e7147fdfe2dfc4c365de0ffc342484559084f8f4b04a1626f50abe19",
     "src/native_ui.rs": "sha256:0df75f6d30295804d1824415e1ca99769d9341644caea3813a275b0045f04ca8",
-    "src/on_changed.rs": "sha256:93563b579fcba2e7cf640d7c116370e800dfd882049c0e246160a6804b59584f",
+    "src/on_changed.rs": "sha256:bc3a96e9db98b06c89ab00a5e63e767843d40550897fdf46b16404bd2303c590",
     "src/order.rs": "sha256:35a7fe794338da77fbc50e8927e3630d73396be92e828af9e6451c7b193980a1",
-    "src/store.rs": "sha256:3fddf3d6233f11341c308121c1a2aadd977644d779f20149778f03e79ccb132d",
+    "src/store.rs": "sha256:9def6c9d42239dae48355ec069e1a79301d8b652af8315f8e5eae374a63d0368",
     "src/structs.rs": "sha256:634a592fb1d17ae4aa74c2d26e7d026abc58c3a83658316237bd2bab8fa47f00",
     "src/ui.rs": "sha256:5309f6477a29f8d914d666f58e5aa8160268f43d6e376a05987901a30f0e6be2",
-    "src/update_ops.rs": "sha256:390aa5405a8655dc3d3004529e959c85d819632e88268a16ca0ce9fb99d995eb",
-    "src/watchers.rs": "sha256:e68d7cace401786e09fa27246aff7fa82cc5566dd61b7cddecf6f92aabbc7089",
+    "src/update_ops.rs": "sha256:bd0c88dde8a8f1927293cc2b6a775b9635d166ffcc1949d3014bdc217a09b1d7",
+    "src/watchers.rs": "sha256:e4e268e510baaec689669049ff0b7dcac0536593f6b74e2f81bfd948b22b861b",
     "ui/build.mjs": "sha256:e52c7916ef726ca7cafa9704989d20b683e75cfd5d166c94c90d643af85950bd",
     "ui/package.json": "sha256:bee75ac45c3df5194c95d8d24e9fa7bcac321cfeeb9f025c8e142dc697ea67f3",
     "ui/src/configuration/model.ts": "sha256:ae402881ee6321fbb529d2becfe40bec50c1b0b17fba49e1dc1516a777b4e0e0",
@@ -127,7 +132,8 @@
       },
       "grade": "unknown",
       "errors": [
-        "cron::state::compare-and-set: the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307, src/functions.rs:1320, src/functions.rs:1349, src/functions.rs:1379)"
+        "cron::state::compare-and-set: write of the file /tmp/state/cron_schedules.bin: seen, no type on a line that ran",
+        "cron::state::compare-and-set: write of the file /tmp/state/last-order: seen, no type on a line that ran"
       ],
       "laws": [],
       "effects": []
@@ -159,7 +165,7 @@
       },
       "grade": "unknown",
       "errors": [
-        "cron::state::get: the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307, src/functions.rs:1320, src/functions.rs:1349, src/functions.rs:1379)"
+        "cron::state::get: the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307, src/functions.rs:1323, src/functions.rs:1352, src/functions.rs:1382)"
       ],
       "laws": [],
       "effects": []
@@ -187,7 +193,7 @@
       },
       "grade": "unknown",
       "errors": [
-        "cron::state::list: the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307, src/functions.rs:1320, src/functions.rs:1349, src/functions.rs:1379)"
+        "cron::state::list: the check found no registration of it in the code that the scan reads (the scan cannot read the id at ../crates/console-ui/src/lib.rs:75, ../crates/console-ui/src/lib.rs:307, src/functions.rs:1323, src/functions.rs:1352, src/functions.rs:1382)"
       ],
       "laws": [],
       "effects": []
@@ -300,7 +306,7 @@
         ],
         "title": "Decision"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
         {
@@ -382,6 +388,17 @@
       "laws": ["idempotent"],
       "effects": [
         {
+          "kind": "connect",
+          "name": "state:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "evidence": "seen"
+        },
+        {
           "kind": "delete",
           "name": "state:Entry",
           "place": {
@@ -389,7 +406,7 @@
             "config": "adapter.config.file_path",
             "default": "data/state"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -399,7 +416,7 @@
             "config": "adapter.config.file_path",
             "default": "data/state"
           },
-          "evidence": "ran"
+          "evidence": "seen"
         },
         {
           "kind": "read",
@@ -460,9 +477,20 @@
         "title": "CompareAndSetResult",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": ["idempotent"],
       "effects": [
+        {
+          "kind": "connect",
+          "name": "state:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "evidence": "seen"
+        },
         {
           "kind": "write",
           "name": "state:Entry",
@@ -515,9 +543,20 @@
         "title": "StateDeleteResponse",
         "type": ["string", "number", "boolean", "object", "array", "null"]
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": ["commutative", "idempotent"],
       "effects": [
+        {
+          "kind": "connect",
+          "name": "state:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "evidence": "seen"
+        },
         {
           "kind": "read",
           "name": "state:Entry",
@@ -546,7 +585,7 @@
             "config": "adapter.config.file_path",
             "default": "data/state"
           },
-          "evidence": "ran"
+          "evidence": "seen"
         },
         {
           "kind": "call",
@@ -647,9 +686,20 @@
         "title": "StateEntriesResult",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": ["commutative", "idempotent"],
       "effects": [
+        {
+          "kind": "connect",
+          "name": "state:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "evidence": "seen"
+        },
         {
           "kind": "write",
           "name": "state:Entry",
@@ -697,9 +747,20 @@
         "title": "StateGetResponse",
         "type": ["string", "number", "boolean", "object", "array", "null"]
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": ["commutative", "idempotent"],
       "effects": [
+        {
+          "kind": "connect",
+          "name": "state:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "evidence": "seen"
+        },
         {
           "kind": "read",
           "name": "state:Entry",
@@ -733,9 +794,20 @@
         "title": "StateListResponse",
         "type": ["string", "number", "boolean", "object", "array", "null"]
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": ["commutative", "idempotent"],
       "effects": [
+        {
+          "kind": "connect",
+          "name": "state:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "evidence": "seen"
+        },
         {
           "kind": "read",
           "name": "state:Entry",
@@ -770,9 +842,20 @@
         "title": "StateListGroupsResult",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": ["commutative", "idempotent"],
       "effects": [
+        {
+          "kind": "connect",
+          "name": "state:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "evidence": "seen"
+        },
         {
           "kind": "read",
           "name": "state:Entry",
@@ -815,9 +898,20 @@
         "title": "StateListKeysResult",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": ["commutative", "idempotent"],
       "effects": [
+        {
+          "kind": "connect",
+          "name": "state:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "evidence": "seen"
+        },
         {
           "kind": "read",
           "name": "state:Entry",
@@ -869,10 +963,7 @@
         "title": "NativeUiContent",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "state::native-ui: no case calls it (../crates/native-ui/src/lib.rs:369 did not run), and the check found no effect in its code: the check cannot read what its code does"
-      ],
+      "grade": "confirmed",
       "laws": [],
       "effects": []
     },
@@ -1024,7 +1115,7 @@
         "title": "StateEventData",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": []
     },
@@ -1058,7 +1149,7 @@
             "config": "adapter.config.file_path",
             "default": "data/state"
           },
-          "evidence": "in code"
+          "evidence": "seen"
         },
         {
           "kind": "delete",
@@ -1068,12 +1159,12 @@
             "config": "adapter.config.file_path",
             "default": "data/state"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "configuration::get",
-          "evidence": "in code"
+          "evidence": "seen"
         }
       ]
     },
@@ -1118,9 +1209,20 @@
         "title": "StateScopeOptionsResult",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": ["commutative", "idempotent"],
       "effects": [
+        {
+          "kind": "connect",
+          "name": "state:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "evidence": "seen"
+        },
         {
           "kind": "read",
           "name": "state:Entry",
@@ -1173,9 +1275,20 @@
         "title": "StateScopesResult",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": ["commutative", "idempotent"],
       "effects": [
+        {
+          "kind": "connect",
+          "name": "state:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "evidence": "seen"
+        },
         {
           "kind": "read",
           "name": "state:Entry",
@@ -1225,9 +1338,20 @@
         "title": "StreamSetResult",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": ["idempotent"],
       "effects": [
+        {
+          "kind": "connect",
+          "name": "state:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "evidence": "seen"
+        },
         {
           "kind": "write",
           "name": "state:Entry",
@@ -1497,9 +1621,20 @@
         "title": "StreamUpdateResult",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
+        {
+          "kind": "connect",
+          "name": "state:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "evidence": "seen"
+        },
         {
           "kind": "write",
           "name": "state:Entry",
@@ -1592,7 +1727,7 @@
         "title": "StateWatchersResult",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
         {

@@ -239,6 +239,10 @@ loopback interface (a sealed guest), a loopback `bind_address` starts no
 server: the store works, and local signed URLs answer `PRESIGN_UNSUPPORTED`.
 Bind `0.0.0.0` to have them.
 
+In a sealed run, make the folder `data/storage` beside the compose file before the
+first start (`mkdir -p data/storage`), or set `providers.local.data_dir` in
+`config_override` to a folder that exists.
+
 A fresh install with no configured buckets runs with zero backends until a
 bucket is configured.
 
@@ -341,15 +345,30 @@ refuse a literal inside `bucket` (it goes as a reference or in `credentials`).
 Literals and `${VAR}` templates that are already stored keep working.
 
 A sealed `storage` can always reach `169.254.169.254:80`, the metadata service
-of its cloud machine: the Google and AWS clients use it for the identity of the
-machine. Give keys in the configuration, and block the address at the machine
-when the worker must not use that identity.
+of its cloud machine, and `169.254.170.2:80`, the one of an ECS task: the Google
+and AWS clients use them for the identity of the machine. Give keys in the
+configuration, and block the addresses at the machine when the worker must not
+use that identity.
 
 ### Per-provider notes
 
 - **S3** — defaults to the AWS credential chain (env, `~/.aws`, IMDS,
   IRSA). Override with `access_key_id` / `secret_access_key` /
   `session_token` only if the default chain doesn't fit.
+  The AWS library reads `~/.aws/credentials` and `~/.aws/config` for each S3
+  and R2 bucket, also with keys; with no keys it takes the login from them,
+  from its env and token files, from the metadata server or from STS/SSO. A
+  login is a `post` in the effects, so `storage::listMultipartParts` and
+  `storage::multipartCapabilities` need more than a read ceiling.
+  **In a sealed run `storage` does not see `~/.aws` or the gcloud login of the
+  machine: give the credentials by the environment variables or in the
+  configuration. Not sealed, nothing changes.**
+  A sealed `storage` has the metadata server, the ECS address and the files
+  that `AWS_SHARED_CREDENTIALS_FILE`, `AWS_CONFIG_FILE`,
+  `AWS_WEB_IDENTITY_TOKEN_FILE` or `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`
+  name. It does not have the SSO cache, STS or SSO, or the command of a
+  `credential_process`: put keys in the bucket. A file that a variable names
+  must be in the folder of the compose file or below it.
 - **GCS** — defaults to ADC (`GOOGLE_APPLICATION_CREDENTIALS`, GCE
   metadata, `gcloud auth application-default login`). `credentials_json`
   (the service-account JSON itself, usually `secret://…`) takes precedence over
@@ -358,6 +377,11 @@ when the worker must not use that identity.
   without one, or with an `endpoint_url` override, GCS presigns return
   `PRESIGN_UNSUPPORTED` and `listBuckets` reports `direct_downloads: false`.
   Pub/Sub notifications still authenticate through ADC.
+  A sealed `storage` does not see the file of `gcloud auth application-default
+  login` in the home folder. Give it `credentials_json` or `credentials_file`
+  in the bucket, or set `GOOGLE_APPLICATION_CREDENTIALS` to a key file in the
+  `environment` of the worker (Pub/Sub needs this one). That file, and a
+  `credentials_file`, must be in the folder of the compose file or below it.
 - **R2** — required: `account_id`, `access_key_id`, `secret_access_key`.
   Endpoint URL is derived automatically as
   `https://{account_id}.r2.cloudflarestorage.com`.

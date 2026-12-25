@@ -45,7 +45,7 @@ ARCHIVE_KINDS = frozenset({"rust-binary", "go-binary", "javascript-bundle", "pyt
 ARCHIVE_ROLES = frozenset({"binary", "bundle"})
 SELF_DECLARED = "self-declared"
 # The call stops before the step timeout of _fx-check.yml, so the fallback runs.
-TIMEOUT_MS = "3000000"
+TIMEOUT_MS = "18000000"
 DIFF_LINES = 400
 
 

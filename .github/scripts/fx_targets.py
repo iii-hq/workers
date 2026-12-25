@@ -97,7 +97,9 @@ JAIL_FILES = (".github/scripts/door_ci.sh",)
 # The sandbox adapter that the checks build from this repository.
 ADAPTER = "sandbox-libkrun"
 # The workers whose check also runs in a jail: the jail must give the bytes of the VM.
-JAIL_WORKERS = ("state",)
+# Their cases start no service and have no run with `loopback`: both need a VM. They have
+# no `fails` either: the jail job runs on arm64, where the check refuses it in a jail.
+JAIL_WORKERS = ("web",)
 
 
 class Tree:

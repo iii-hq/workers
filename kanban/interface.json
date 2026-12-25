@@ -1,10 +1,10 @@
 {
   "worker": "kanban",
   "source": {
-    "../crates/config-client/Cargo.toml": "sha256:7a7b38b71a4cdaf6dd1d7f0416cd85b3503b9a161f04c22e236baa6b93723dd4",
+    "../crates/config-client/Cargo.toml": "sha256:baaeaf97a7f62739df3ff05f0d84f636d2ccfbce278573a49385b2f1d275fb6f",
     "../crates/config-client/src/initialization.rs": "sha256:3cfafb98530e0d04ca7c5c7d3e138bbd82618421fef314ce90fe5580d1dcfcd4",
     "../crates/config-client/src/lib.rs": "sha256:f6a0d7bee51dac457a8e1ee05cbc87e19a5147d17292af1d39b28d7d68727a5b",
-    "../crates/console-ui/Cargo.toml": "sha256:5ea9053de693e2399da8e423182d9eb691c0a8fdb1c0203aa4fc8b84c8e65736",
+    "../crates/console-ui/Cargo.toml": "sha256:62b90742f23e3001aec8092411d02801f1acc18e0f54500cf1d5073b6861cfdd",
     "../crates/console-ui/src/lib.rs": "sha256:464de6cfe529f7a10fe21916e0099928de1832f3f00bbebf44ecc04d8b0bf76f",
     "../crates/console-ui/src/ui_build.rs": "sha256:5f9222cc97eb1b429f6f7f8e2f5575f552037edf8f12137569a5cc2733b5919f",
     "../crates/mention-contract/Cargo.toml": "sha256:700d022e2dac8256c0e6fa4fc958ee8dc58d34efa0c6c413f65aa4587fa9e6ac",
@@ -12,12 +12,12 @@
     "../crates/mention-contract/src/provider.rs": "sha256:28f8e79908f2413b2554a00f7d9432e4850e2fac13df348f9904eca2118ead14",
     "../crates/mention-contract/src/token.rs": "sha256:6789e9776791482b030e6927e884b55b13aa60e8724b460d12af1372804ddea0",
     "../crates/mention-contract/src/wire.rs": "sha256:344fd525a236742bbb0027b8cb929d915143065455b52fe15b97d7555bb8469d",
-    "../crates/native-ui/Cargo.toml": "sha256:9935ec235b4f3dcaa3af2dc8beec84fa3b521288ce5fecb687225aff2cd11e63",
-    "../crates/native-ui/src/lib.rs": "sha256:8a079a7226f76041425d1f07127fc3bbda120016fae941ef136a8e2c796a82b7",
+    "../crates/native-ui/Cargo.toml": "sha256:bee665875c107772ce2b371d654edff61646b752029bdc54f0bd1eb05488cd1b",
+    "../crates/native-ui/src/lib.rs": "sha256:f86441f99dc0a08d44bcfee9291f9ac228fed5ce047f7797306c973269e2d9cc",
     "../crates/worker-paths/Cargo.toml": "sha256:15a671ffafeebbeeb9716467aa376da2d8f1b42ad29dc5ab85f6ed4cbec045e2",
-    "../crates/worker-paths/src/lib.rs": "sha256:606255d1ad1b5398a905670e3a98d3a0179b1f9c508710da0533d431c3d1cb69",
-    "Cargo.lock": "sha256:136676eac4ad14217c337cbe76b219239c4ba40ca1163cd61ab2ded90c9aacd7",
-    "Cargo.toml": "sha256:46e3b2dc67aa31815dae5b66710507779c17b7ca1241093428ca7b43dca849a3",
+    "../crates/worker-paths/src/lib.rs": "sha256:246b79d79874f234c33f5f771b8fb6da5ff9a107ee00c8c160fc97475818d4fe",
+    "Cargo.lock": "sha256:629a87a9c828beddeeb23c678948dfbcca9895f49520931aab0689d531940d87",
+    "Cargo.toml": "sha256:89fcf82f99be2e9adb6bb791cb3980c06878dc243e639bd4f6f8ec7198e0b3d7",
     "build.rs": "sha256:44d0c2680b4c2e85b6635b38836ea90e4917a6c7d6dd3e1abda320e2c0a7ef3c",
     "cases.json": "sha256:07f79a69cc86b5d7c7cd304a5c4649dd1929508a850c5eccf3cdb01f9e66d9df",
     "iii.worker.yaml": "sha256:7d03b9eb71fa6d880bab89784a493e733dcd3c9637400a118696259e14596d3f",
@@ -275,16 +275,6 @@
             "folder": "agents",
             "config": "agents_path",
             "default": "agents"
-          },
-          "evidence": "ran"
-        },
-        {
-          "kind": "read",
-          "name": "kanban:BoardFolder",
-          "place": {
-            "folder": "data/kanban",
-            "config": "data_path",
-            "default": "data/kanban"
           },
           "evidence": "ran"
         },
@@ -1899,20 +1889,12 @@
         "title": "ConfigInfo",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "kanban::config::info: ../crates/worker-paths/src/lib.rs:36: `std::env::var_os` and `filter` did not run, and the check found no effect in its code: the check cannot read what its code does"
+      ],
       "laws": [],
-      "effects": [
-        {
-          "kind": "read",
-          "name": "kanban:BoardFolder",
-          "place": {
-            "folder": "data/kanban",
-            "config": "data_path",
-            "default": "data/kanban"
-          },
-          "evidence": "ran"
-        }
-      ]
+      "effects": []
     },
     {
       "id": "kanban::dispatch::on-turn-completed",
@@ -2000,7 +1982,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "call",
@@ -6278,7 +6260,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "call",
@@ -7061,7 +7043,7 @@
             "config": "data_path",
             "default": "data/kanban"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "call",

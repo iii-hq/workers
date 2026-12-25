@@ -1,34 +1,35 @@
 {
   "worker": "web",
   "source": {
-    "../crates/config-client/Cargo.toml": "sha256:7a7b38b71a4cdaf6dd1d7f0416cd85b3503b9a161f04c22e236baa6b93723dd4",
+    "../crates/config-client/Cargo.toml": "sha256:baaeaf97a7f62739df3ff05f0d84f636d2ccfbce278573a49385b2f1d275fb6f",
     "../crates/config-client/src/initialization.rs": "sha256:3cfafb98530e0d04ca7c5c7d3e138bbd82618421fef314ce90fe5580d1dcfcd4",
     "../crates/config-client/src/lib.rs": "sha256:f6a0d7bee51dac457a8e1ee05cbc87e19a5147d17292af1d39b28d7d68727a5b",
-    "../crates/console-ui/Cargo.toml": "sha256:5ea9053de693e2399da8e423182d9eb691c0a8fdb1c0203aa4fc8b84c8e65736",
+    "../crates/console-ui/Cargo.toml": "sha256:62b90742f23e3001aec8092411d02801f1acc18e0f54500cf1d5073b6861cfdd",
     "../crates/console-ui/src/lib.rs": "sha256:464de6cfe529f7a10fe21916e0099928de1832f3f00bbebf44ecc04d8b0bf76f",
     "../crates/console-ui/src/ui_build.rs": "sha256:5f9222cc97eb1b429f6f7f8e2f5575f552037edf8f12137569a5cc2733b5919f",
-    "Cargo.lock": "sha256:b66ab04687737f4e8ebd24a8efedc85a08155017f5279b20eeb0f17acbbbceae",
-    "Cargo.toml": "sha256:ed4778ac3c2f8d8edbedd2b4ee3e2016b3b91c566a8c8599e5eb78c33f615077",
+    "Cargo.lock": "sha256:66b5078710479570b5be22298ccb73b81b2ac6c01f0a6e07ff263d3ba463039c",
+    "Cargo.toml": "sha256:735eb313cd24bf66a2718f06e306b22a6b9a6b7e94ea349c6c5f3023d2404075",
     "build.rs": "sha256:a4bc142de494e37dddb422636b27b0f9fee004e69c874fb3cf34d727ccae1a6c",
     "cases.json": "sha256:16fc5fb1c8f1bec802105c2d45632c3326bcc81574ea72c0cc4d67fa1ed8604f",
     "iii.worker.yaml": "sha256:ffe6d24ef40b7847c0da2b0c99edb785e0fca2437234f8556f216cfd9d5127fb",
-    "src/config.rs": "sha256:2e2be87df5e569576dae31f7d331b700761012065e269f8fc7389b68218e4797",
-    "src/configuration.rs": "sha256:8eb3c9b8c4df050f34ff115412e2ffa188ba017a0b54de3cd960505d9ea7683b",
+    "src/config.rs": "sha256:97579a0ababe5b6f1f03d6bf6d889145bc49a8b67979a7e6dceac657bc66c62d",
+    "src/configuration.rs": "sha256:b7ec447bd9ebd146c9d7aeb782df22fd435d84255585b59ca1c9519b0b1bd8d1",
     "src/content/filter.rs": "sha256:fc8837beaaaf17bedd1aa33d53fd79e9dc7cb448ab11053f72aa66ceea5df0a6",
     "src/content/links.rs": "sha256:f9dc353232df16d269abfce97328ddf75f7e29686099a0b33baf6136ad2b55f9",
     "src/content/meta.rs": "sha256:925f8d56d47d17ac5a6e7294e20ab025a06ab2f173b03911f40eb52b233ad473",
     "src/content/mod.rs": "sha256:71512e923a26b8c183bfa127bc6729b546afc5e062bfd8f294c72c77f8e2dfe6",
     "src/content/select.rs": "sha256:cd058ed02b8b484c93895e3dae42763579b306c976e633b2ffe10e60b3f4fc2b",
     "src/convert.rs": "sha256:88c7f42e9bad61b131b9a736c7c3bb537b6af9b8cbf3d53875d3eacd1deaa2a8",
-    "src/fetch.rs": "sha256:54aef376f526bbc1662ff57ef58d97538a960b5c16dafe57f94f1f56db65f3c4",
-    "src/functions/fetch.rs": "sha256:6863bcbd6a54fa4dbaf832805ec0d9fb65bf34746dc4027a967d3d684449c49d",
+    "src/fetch.rs": "sha256:06f2e67a9d580c53a8a7bff22a24a4531833d9afa7f2755bf0a9f8c9943b83ee",
+    "src/functions/fetch.rs": "sha256:2840725aee515ade1a59db06503ab3ce714e42ce569e7af2a24ccaa958cb7600",
     "src/functions/inject_guidance.rs": "sha256:8874a7a4dcb5ec207ea2bfeca784211a96a31121291e95794208c0172e670c68",
     "src/functions/mod.rs": "sha256:ff0457d4777eb37f9132f78efdfb4127654407fd682acdbd1b6a248ed516f40b",
-    "src/fx.rs": "sha256:bc5ce4ba7f9ca3a46bb6170f884f7011d531c92250f5e5ad8937c0e34f4932a8",
-    "src/lib.rs": "sha256:c352c591d96da0a7a5fb59e4e3c72458ce8ec065c2104aab8b90d0e83013761b",
-    "src/main.rs": "sha256:c5366832cda53dc3aec2ceba5ae6e609e822bb6c28aeec1bf4df4e7ca0c1f0fb",
+    "src/fx.rs": "sha256:d66131d202ee92ab59455ccda7a990d4b9b65249130a9b23c6c4d181a4a0570f",
+    "src/lib.rs": "sha256:579a14f71f9bedc35d8d377069f47e0a71222da23d1447fb84dddd8563de27a4",
+    "src/main.rs": "sha256:6ed0861601e80ee7b5d648685194f34a5ccaabc99cc7f74fe21ea77305ca2581",
     "src/manifest.rs": "sha256:5a923d050e829fd0d132ce1d60da6ac3db19c10b359d6d92144542f14e9ef016",
-    "src/schemas.rs": "sha256:14fedb0b8b01c01bc208b21aecb259b0e64acfe60ba37b7112fd4d2a26ecf34f",
+    "src/page_reader.rs": "sha256:32a8d04251d65ee0997708362f67761fdceca198c6a315dc3ae5fbdd9a1dcbd6",
+    "src/schemas.rs": "sha256:90d430e31001b3a474bcb348813cec8a0bfaa31ed5c7618a5576b1e4b6b4a8a5",
     "src/ssrf.rs": "sha256:dc0b2167d895b613b0055ffcb37e0bcadd7a952b4dd243cda7a07f6a977660ba",
     "src/ui.rs": "sha256:59b39f11653ba341b09b854c02b9e743b8bd69581818abc2df6fb0267ba27b59",
     "ui/build.mjs": "sha256:4e2c8d8bc7ee56be2d04c0835567d25661463c1b8ca3da43658594e303385595",
@@ -136,6 +137,11 @@
             ],
             "description": "Page-reading mode; when set, HTML is transformed and `response_format` is treated as `text`."
           },
+          "fresh": {
+            "default": null,
+            "description": "Page-reading mode: `true`, on a first window (no `offset`, or 0), asks a configured `page_reader` to read the link again rather than answer from what it kept. Without a reader it changes nothing. Ignored without `format`.",
+            "type": ["boolean", "null"]
+          },
           "headers": {
             "additionalProperties": {
               "type": "string"
@@ -169,6 +175,13 @@
             "default": null,
             "description": "HTTP method. Defaults to GET. Case-insensitive (\"get\" works).",
             "type": ["string", "null"]
+          },
+          "offset": {
+            "default": null,
+            "description": "Page-reading mode: where in the page's text to start, in bytes. The answer holds up to `max_bytes` from there and, while the text goes on, `next_offset` to pass back as `offset`. Ignored without `format`.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": ["integer", "null"]
           },
           "response_format": {
             "anyOf": [
@@ -239,11 +252,27 @@
           "message": {
             "type": ["string", "null"]
           },
+          "next_offset": {
+            "description": "With `offset`: where the text goes on, to pass as `offset`; null at its end. A page reader's answer leaves it out at the end, and where `web` had to cut its body (`bytes_truncated`); a viewable image has none.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": ["integer", "null"]
+          },
           "ok": {
+            "type": ["boolean", "null"]
+          },
+          "page_reader": {
+            "description": "Set when a page reader answered: its offsets count in its own text.",
             "type": ["boolean", "null"]
           },
           "parse_error": {
             "type": ["string", "null"]
+          },
+          "reader": {
+            "description": "From a page reader's answer: what it says of what it read, any of `kind`, `site`, `author`, `published`, `duration_seconds`, `complete`, `paywalled` and `warnings`. It takes what the body leaves of `max_bytes`: its warnings are emptied, or it is left out, to fit."
+          },
+          "reader_error": {
+            "description": "Why web fell back to its own fetch. Contains `error` and `message`. The code is `invalid_page_reader` for an invalid name, `not_running` when the configured reader is missing, `timeout` or `failed` when it did not answer usably, or the reader's own failure code."
           },
           "redirect_chain": {
             "items": {
@@ -276,7 +305,13 @@
         "web::fetch: POST 93.184.216.34:80: seen, no type on a line that ran"
       ],
       "laws": [],
-      "effects": []
+      "effects": [
+        {
+          "kind": "unknown",
+          "function": "an id not known",
+          "evidence": "in code"
+        }
+      ]
     },
     {
       "id": "web::inject-guidance",

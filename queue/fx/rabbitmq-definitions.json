@@ -1,0 +1,307 @@
+{
+  "users": [
+    {
+      "name": "fx",
+      "password_hash": "ZngwMAC7cRgtgIbg915kENTlYCAFjLro1IGpttzrdtobdplv",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": []
+    }
+  ],
+  "permissions": [
+    {
+      "user": "fx",
+      "vhost": "/",
+      "configure": "^(?!iii\\.look\\.)",
+      "write": "^(?!iii\\.(__fn_queue::fxlocked::dlq|fx\\.shut\\.exchange)$)",
+      "read": "^(?!iii\\.__fn_queue::fxunread::dlq\\.queue$)"
+    }
+  ],
+  "queues": [
+    {
+      "name": "iii.__fn_queue::fxq::dlq.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "iii.__fn_queue::fxq.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-dead-letter-exchange": "iii.__fn_queue::fxq::dlq"
+      }
+    },
+    {
+      "name": "iii.__fn_queue::fxw::dlq.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "iii.__fn_queue::fxlocked::dlq.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "iii.__fn_queue::fxnoex::dlq.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "iii.__fn_queue::fxgone::dlq.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "iii.__fn_queue::fxl1::dlq.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "iii.__fn_queue::fxl2::dlq.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "iii.__fn_queue::fxl3::dlq.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "iii.__fn_queue::fxl4::dlq.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-queue-type": "quorum"
+      }
+    },
+    {
+      "name": "iii.__fn_queue::fxorphan::dlq.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "iii.__fn_queue::fxfull::dlq.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "iii.__fn_queue::fxmany::dlq.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "iii.__fn_queue::fxunread::dlq.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "iii.__fn_queue::fxodd.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-dead-letter-exchange": "iii.__fn_queue::fxodd::dlq"
+      }
+    },
+    {
+      "name": "iii.__fn_queue::fxother.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-max-length": 7
+      }
+    },
+    {
+      "name": "iii.fx.two.@a.dlq",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "iii.fx.two.@b.dlq",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "iii.fx.one.@a.dlq",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "iii.fx.part.@a.dlq",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "iii.fx.none.dlq",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "iii.fx.text.dlq",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "iii.fx.nojob.dlq",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    }
+  ],
+  "exchanges": [
+    {
+      "name": "iii.__fn_queue::fxgone::dlq",
+      "vhost": "/",
+      "type": "direct",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    },
+    {
+      "name": "iii.__fn_queue::fxl1::dlq",
+      "vhost": "/",
+      "type": "direct",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    },
+    {
+      "name": "iii.__fn_queue::fxl2::dlq",
+      "vhost": "/",
+      "type": "direct",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    },
+    {
+      "name": "iii.__fn_queue::fxl3::dlq",
+      "vhost": "/",
+      "type": "direct",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    },
+    {
+      "name": "iii.__fn_queue::fxl4::dlq",
+      "vhost": "/",
+      "type": "direct",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    },
+    {
+      "name": "iii.fx.none.exchange",
+      "vhost": "/",
+      "type": "fanout",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    }
+  ],
+  "bindings": [
+    {
+      "source": "iii.__fn_queue::fxl1::dlq",
+      "vhost": "/",
+      "destination": "iii.__fn_queue::fxl1::dlq.queue",
+      "destination_type": "queue",
+      "routing_key": "fxl1",
+      "arguments": {}
+    },
+    {
+      "source": "iii.__fn_queue::fxl2::dlq",
+      "vhost": "/",
+      "destination": "iii.__fn_queue::fxl2::dlq.queue",
+      "destination_type": "queue",
+      "routing_key": "fxl2",
+      "arguments": {}
+    },
+    {
+      "source": "iii.__fn_queue::fxl3::dlq",
+      "vhost": "/",
+      "destination": "iii.__fn_queue::fxl3::dlq.queue",
+      "destination_type": "queue",
+      "routing_key": "fxl3",
+      "arguments": {}
+    },
+    {
+      "source": "iii.__fn_queue::fxl4::dlq",
+      "vhost": "/",
+      "destination": "iii.__fn_queue::fxl4::dlq.queue",
+      "destination_type": "queue",
+      "routing_key": "fxl4",
+      "arguments": {}
+    }
+  ],
+  "policies": [
+    {
+      "vhost": "/",
+      "name": "fx-full",
+      "pattern": "^iii\\.__fn_queue::fxfull\\.queue$",
+      "apply-to": "queues",
+      "priority": 0,
+      "definition": {
+        "max-length": 0,
+        "overflow": "reject-publish"
+      }
+    }
+  ]
+}

@@ -329,7 +329,7 @@ mod tests {
     use crate::config::QueueConfig;
     use crate::configuration::new_cell;
     use crate::store::{InMemoryStore, QueueStore};
-    use crate::subscribers::Invoker;
+    use crate::test_invoker::{TestInvoker, test_invoker};
     use std::collections::HashMap;
     use std::future::Future;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -418,7 +418,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl Invoker for FakeEngine {
+    impl TestInvoker for FakeEngine {
         async fn call(&self, function_id: &str, _payload: Value) -> Result<Option<Value>, String> {
             Err(format!("unexpected call of {function_id}"))
         }
@@ -437,6 +437,7 @@ mod tests {
             .map_err(|error| error.to_string())
         }
     }
+    test_invoker!(FakeEngine);
 
     struct Fixture {
         store: Arc<dyn QueueStore>,
@@ -964,9 +965,10 @@ mod tests {
         let next: Arc<dyn QueueAdapter> =
             Arc::new(BuiltinAdapter::new(next_store, f.engine.clone()));
         let previous = f.adapter.current().await;
-        f.adapter.replace_adapter(next, "builtin").await;
+        f.subscribers
+            .take_over(&f.adapter, next, "builtin".to_string())
+            .await;
         previous.shutdown().await;
-        f.subscribers.resubscribe_all().await;
 
         f.adapter
             .enqueue("orders", json!({ "after": "swap" }), None, None)

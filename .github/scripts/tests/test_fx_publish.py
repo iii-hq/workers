@@ -704,7 +704,7 @@ def test_each_archive_and_the_capture_get_the_interface_of_the_fx_check() -> Non
 
 
 def test_the_build_of_the_branch_installs_the_alpha_of_iii_fx() -> None:
-    assert workflow("build.yml")["env"]["III_RELEASE_TAG"] == "iii-alpha/v0.28.1-alpha.2"
+    assert workflow("build.yml")["env"]["III_RELEASE_TAG"] == "iii-alpha/v0.28.1-alpha.3"
 
 
 FAKE_TRAIN = """import json, os, sys
@@ -769,10 +769,8 @@ def test_publish_mode_of_the_fx_check_never_fails_and_always_uploads_the_file() 
     # Each step that sets up the check gives the fallback at publication, not a failed job.
     publish = step(steps, "fx::check for the publication")
     setup = steps[2:steps.index(publish)]
-    pr_check = step(steps, "fx::check")
-    setup.remove(pr_check)
     assert setup and all(s["continue-on-error"] == "${{ inputs.publish != '' }}" for s in setup)
-    assert pr_check["if"] == "inputs.publish == ''"
+    assert all(s["if"] == "inputs.publish != ''" for s in setup)
     assert publish["if"] == "inputs.publish != ''" and publish["continue-on-error"] == "true"
     assert int(publish["timeout-minutes"]) * 60_000 > int(fx_publish.TIMEOUT_MS)
     assert "run-tooling/.github/scripts/fx_publish.py check" in publish["run"]

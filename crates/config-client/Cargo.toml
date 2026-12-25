@@ -20,7 +20,7 @@ publish = false
 # compatibility groups (0.27, 0.28): a worker on 0.27 that resolves afresh
 # (a plain `cargo update`) can lock a second iii-sdk. Update iii-sdk with
 # `--precise`; test_pin_iii_sdk.py checks one iii-sdk per Cargo.lock.
-iii-sdk = ">=0.27.0, <0.28.0-beta"
+iii-sdk = ">=0.27.0, <=0.28.1-alpha.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Must stay on the same schemars major as iii-sdk so the derived schemas line up.

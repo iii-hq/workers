@@ -18,7 +18,7 @@ name = "kanban"
 path = "src/main.rs"
 
 [dependencies]
-iii-sdk = "=0.28.0-alpha.4" # iii fx: the alpha of `feat/effects`
+iii-sdk = "=0.28.1-alpha.3"
 # Configuration-worker client (seeding, NOT_FOUND-aware reads, serialized
 # reload) and the injectable console UI helper — both path-linked, never
 # published.

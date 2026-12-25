@@ -57,3 +57,10 @@ impl Function for ConfigurationGet {
 impl Function for ConfigurationRegister {
     const ID: &'static str = "configuration::register";
 }
+
+/// The private function of this worker that a delivery to a subscriber calls.
+pub struct OnMessage;
+
+impl Function for OnMessage {
+    const ID: &'static str = "queue::on-message";
+}

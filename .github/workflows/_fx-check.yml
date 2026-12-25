@@ -6,10 +6,13 @@ name: fx check
 # writes the job summary: the grade of each function, the ERRORs (their
 # functions are `unknown`), the warnings, and the diff.
 #
-#   fx-check        ubuntu-24.04, x86 with KVM   targets in VMs; relinks with no sandbox
+#   fx-adapter      ubuntu-24.04                 the list of workers; the sandbox adapter
+#   fx-worker       ubuntu-24.04, x86 with KVM   one job for each worker: a target in VMs,
+#                                                a relink with no sandbox
+#   fx-check        ubuntu-24.04                 red when a job of the two above did not pass
 #   fx-check-jail   ubuntu-24.04-arm, no KVM     the `jail` workers in a jail
 #
-# Publication (build.yml, `publish`): the same fx-check job on the source commit
+# Publication (build.yml, `publish`): the fx-check job on the source commit
 # (`ref`), with the tooling of the run (fx_publish.py). The check writes
 # interface.json; when it cannot run, the file of git with each grade
 # self-declared. Nothing fails the job: the artifact (`artifact`) always holds
@@ -52,20 +55,172 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  III_RELEASE_TAG: 'iii-alpha/v0.28.1-alpha.2'
+  III_RELEASE_TAG: 'iii-alpha/v0.28.1-alpha.3'
 
 jobs:
-  fx-check:
-    name: fx-check (x86, vm)
-    if: inputs.targets != '[]' || inputs.relink != '[]' || inputs.publish != ''
+  # PR checks: one job for each worker. This job makes the list and builds the
+  # adapter one time.
+  fx-adapter:
+    name: fx-adapter (x86)
+    if: inputs.publish == '' && (inputs.targets != '[]' || inputs.relink != '[]')
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 60
     env:
       TARGETS: ${{ inputs.targets }}
       RELINK: ${{ inputs.relink }}
+    outputs:
+      workers: ${{ steps.list.outputs.workers }}
+    steps:
+      - name: List the workers
+        id: list
+        run: |
+          set -euo pipefail
+          workers="$(jq -cn --argjson full "$TARGETS" --argjson relink "$RELINK" '
+            def entry(f; r): {worker: (f + r)[0], slug: ((f + r)[0] | gsub("/"; "-")),
+              full: (f | tojson), relink: (r | tojson)};
+            [($full[] | entry([.]; [])), ($relink[] | entry([]; [.]))]')"
+          echo "workers=$workers" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: inputs.targets != '[]'
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+
+      - name: Install libcap-ng
+        if: inputs.targets != '[]'
+        run: |
+          sudo apt-get install -y libcap-ng-dev \
+            || { sudo apt-get update && sudo apt-get install -y libcap-ng-dev; }
+
+      - name: Rewrite SSH to HTTPS for public deps
+        if: inputs.targets != '[]'
+        run: git config --local url."https://github.com/".insteadOf "ssh://git@github.com/"
+
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        if: inputs.targets != '[]'
+        with:
+          toolchain: 1.97.1
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        if: inputs.targets != '[]'
+        with:
+          shared-key: fx-check-sandbox-libkrun-x86
+          save-if: ${{ github.event_name == 'push' }}
+          workspaces: sandbox-libkrun -> target
+
+      - name: Build the sandbox adapter
+        if: inputs.targets != '[]'
+        working-directory: sandbox-libkrun
+        run: |
+          BUILD_TARGET=x86_64-unknown-linux-gnu scripts/build-init.sh
+          cargo build --locked --release --features embed-init,embed-libkrunfw
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: inputs.targets != '[]'
+        with:
+          name: fx-check-adapter-x86
+          path: sandbox-libkrun/target/release/sandbox-libkrun
+          if-no-files-found: error
+          retention-days: 7
+
+  fx-worker:
+    name: fx-check (x86, vm, ${{ matrix.worker }})
+    needs: fx-adapter
+    if: ${{ !cancelled() && needs.fx-adapter.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.fx-adapter.outputs.workers) }}
+    env:
+      TARGETS: ${{ matrix.full }}
+      RELINK: ${{ matrix.relink }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+
+      - name: Enable KVM
+        if: matrix.full != '[]'
+        run: |
+          test -e /dev/kvm || { echo "::error::/dev/kvm missing on this runner"; exit 1; }
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Install libcap-ng
+        if: matrix.full != '[]'
+        run: |
+          sudo apt-get install -y libcap-ng-dev \
+            || { sudo apt-get update && sudo apt-get install -y libcap-ng-dev; }
+
+      - name: Rewrite SSH to HTTPS for public deps
+        if: matrix.full != '[]'
+        run: git config --local url."https://github.com/".insteadOf "ssh://git@github.com/"
+
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        if: matrix.full != '[]'
+        with:
+          toolchain: 1.97.1
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: matrix.full != '[]'
+        with:
+          name: fx-check-adapter-x86
+          path: ${{ runner.temp }}/adapter
+
+      # An artifact does not keep the executable bit.
+      - name: Use the sandbox adapter
+        if: matrix.full != '[]'
+        run: |
+          chmod +x "$RUNNER_TEMP/adapter/sandbox-libkrun"
+          echo "III_FX_SANDBOX_ADAPTER=$RUNNER_TEMP/adapter/sandbox-libkrun" >> "$GITHUB_ENV"
+
+      - name: Install iii ${{ env.III_RELEASE_TAG }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o "$RUNNER_TEMP/install-iii.sh"
+          sh "$RUNNER_TEMP/install-iii.sh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/iii" --version
+
+      - name: fx::check
+        timeout-minutes: 320
+        run: >-
+          python3 -I .github/scripts/fx_check.py --work "$RUNNER_TEMP/fx" --sandbox vm
+          --full "$TARGETS" --relink "$RELINK"
+
+      - name: Upload the logs of the check
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: fx-check-logs-${{ matrix.slug }}
+          path: ${{ runner.temp }}/fx
+          if-no-files-found: ignore
+
+  fx-check:
+    name: fx-check (x86, vm)
+    needs: [fx-adapter, fx-worker]
+    # PR: the result of the matrix, also after a failure or a cancel (a skipped
+    # job passes a required check). Publication: the check itself.
+    if: >-
+      always() && (inputs.publish == ''
+      && (inputs.targets != '[]' || inputs.relink != '[]')
+      || inputs.publish != '' && !cancelled())
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    env:
       PUBLISH: ${{ inputs.publish }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: inputs.publish != ''
         with:
           persist-credentials: false
           ref: ${{ inputs.ref }}
@@ -80,10 +235,9 @@ jobs:
           path: run-tooling
           sparse-checkout: .github/scripts
 
-      # A relink starts no sandbox: these steps are for the targets only. At
-      # publication a failed step gives the fallback, never a failed job.
+      # At publication a failed step gives the fallback, never a failed job.
       - name: Enable KVM
-        if: inputs.targets != '[]' || inputs.publish != ''
+        if: inputs.publish != ''
         continue-on-error: ${{ inputs.publish != '' }}
         run: |
           test -e /dev/kvm || { echo "::error::/dev/kvm missing on this runner"; exit 1; }
@@ -94,35 +248,35 @@ jobs:
           ls -l /dev/kvm
 
       - name: Install libcap-ng
-        if: inputs.targets != '[]' || inputs.publish != ''
+        if: inputs.publish != ''
         continue-on-error: ${{ inputs.publish != '' }}
         run: |
           sudo apt-get install -y libcap-ng-dev \
             || { sudo apt-get update && sudo apt-get install -y libcap-ng-dev; }
 
       - name: Rewrite SSH to HTTPS for public deps
-        if: inputs.targets != '[]' || inputs.publish != ''
+        if: inputs.publish != ''
         continue-on-error: ${{ inputs.publish != '' }}
         run: git config --local url."https://github.com/".insteadOf "ssh://git@github.com/"
 
       - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
-        if: inputs.targets != '[]' || inputs.publish != ''
+        if: inputs.publish != ''
         continue-on-error: ${{ inputs.publish != '' }}
         with:
           toolchain: 1.97.1
 
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        if: inputs.targets != '[]' || inputs.publish != ''
+        if: inputs.publish != ''
         continue-on-error: ${{ inputs.publish != '' }}
         with:
           shared-key: fx-check-sandbox-libkrun-x86
           save-if: ${{ github.event_name == 'push' }}
           workspaces: sandbox-libkrun -> target
 
-      # A release build: a debug adapter can take more than the 60 s idle
-      # limit of the check's engine to unpack an image, and the engine drops it.
+      # A release build: a debug adapter is slow to unpack an image, and the
+      # engine drops a check that is silent for too long.
       - name: Build the sandbox adapter
-        if: inputs.targets != '[]' || inputs.publish != ''
+        if: inputs.publish != ''
         continue-on-error: ${{ inputs.publish != '' }}
         working-directory: sandbox-libkrun
         run: |
@@ -131,6 +285,7 @@ jobs:
           echo "III_FX_SANDBOX_ADAPTER=$PWD/target/release/sandbox-libkrun" >> "$GITHUB_ENV"
 
       - name: Install iii ${{ env.III_RELEASE_TAG }}
+        if: inputs.publish != ''
         continue-on-error: ${{ inputs.publish != '' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -141,19 +296,13 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/iii" --version
 
-      - name: fx::check
-        if: inputs.publish == ''
-        run: >-
-          python3 -I .github/scripts/fx_check.py --work "$RUNNER_TEMP/fx" --sandbox vm
-          --full "$TARGETS" --relink "$RELINK"
-
       # The check writes interface.json. It stops before the step timeout; on
       # any failure it writes the fallback and exits 1.
       - name: fx::check for the publication
         id: publish
         if: inputs.publish != ''
         continue-on-error: true
-        timeout-minutes: 60
+        timeout-minutes: 320
         run: >-
           python3 -I run-tooling/.github/scripts/fx_publish.py check --root . --worker "$PUBLISH"
           --work "$RUNNER_TEMP/fx" --out "$RUNNER_TEMP/fx-out" --sandbox vm
@@ -184,13 +333,22 @@ jobs:
           path: ${{ runner.temp }}/fx
           if-no-files-found: ignore
 
+      - name: Each worker of the matrix passed
+        if: inputs.publish == ''
+        env:
+          ADAPTER: ${{ needs.fx-adapter.result }}
+          WORKERS: ${{ needs.fx-worker.result }}
+        run: |
+          echo "adapter: $ADAPTER, workers: $WORKERS"
+          test "$ADAPTER" = success && test "$WORKERS" = success
+
   # The same check in a jail: arm64 runners have no /dev/kvm. The bytes must be
   # the bytes in git, as in a VM.
   fx-check-jail:
     name: fx-check-jail (arm64, jail)
     if: inputs.jail != '[]'
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
+    timeout-minutes: 350
     env:
       JAIL: ${{ inputs.jail }}
     steps:
@@ -249,6 +407,7 @@ jobs:
           "$HOME/.local/bin/iii" --version
 
       - name: fx::check
+        timeout-minutes: 320
         run: python3 -I .github/scripts/fx_check.py --work "$RUNNER_TEMP/fx" --sandbox jail --full "$JAIL"
 
       - name: Upload the logs of the check
@@ -258,3 +417,23 @@ jobs:
           name: fx-check-jail-logs
           path: ${{ runner.temp }}/fx
           if-no-files-found: ignore
+
+  # One result for the whole check: green only when each job above is green, or
+  # had nothing to check. A pull request with no fx target does not have this
+  # job, so it cannot be a required check as it is.
+  fx-check-all:
+    name: fx-check (all)
+    needs: [fx-check, fx-check-jail]
+    if: always() && inputs.publish == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: No job failed
+        env:
+          VM: ${{ needs.fx-check.result }}
+          JAIL: ${{ needs.fx-check-jail.result }}
+        run: |
+          echo "vm: $VM, jail: $JAIL"
+          for result in "$VM" "$JAIL"; do
+            test "$result" = success || test "$result" = skipped
+          done

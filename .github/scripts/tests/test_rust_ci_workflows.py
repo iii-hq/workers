@@ -518,7 +518,7 @@ def test_other_engine_installers_use_the_observe_v2_release() -> None:
                 elif path.name == "build.yml":
                     # iii fx, feat/effects only: the capture's engine takes the
                     # effects of each registration. Back before main.
-                    assert tag == "iii-alpha/v0.28.1-alpha.2", (path.name, job_name, tag)
+                    assert tag == "iii-alpha/v0.28.1-alpha.3", (path.name, job_name, tag)
                 elif "'harness'" in str(tag):
                     # The harness's tests need an iii 0.28 engine
                     # (isolated_engine_028); iii-cloud keeps the release.

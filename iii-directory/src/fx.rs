@@ -8,8 +8,9 @@
 
 //!
 //! Not typed, for lack of an SDK kind: the `git clone` child process of
-//! `directory::skills::download_from_repo` (it runs a process, reaches any host
-//! and writes a temporary folder), and the `$TMPDIR` staging of that download.
+//! `directory::skills::download_from_repo`, and of `directory::skills::download`
+//! with a `repo` (it runs a process, reaches any host and writes a temporary
+//! folder), and the `$TMPDIR` staging of that download.
 
 use iii_sdk::fx::{Address, Host, Location, Place, Resource};
 

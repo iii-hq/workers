@@ -8,9 +8,9 @@
     "../crates/mention-contract/src/token.rs": "sha256:6789e9776791482b030e6927e884b55b13aa60e8724b460d12af1372804ddea0",
     "../crates/mention-contract/src/wire.rs": "sha256:344fd525a236742bbb0027b8cb929d915143065455b52fe15b97d7555bb8469d",
     "../crates/worker-paths/Cargo.toml": "sha256:15a671ffafeebbeeb9716467aa376da2d8f1b42ad29dc5ab85f6ed4cbec045e2",
-    "../crates/worker-paths/src/lib.rs": "sha256:606255d1ad1b5398a905670e3a98d3a0179b1f9c508710da0533d431c3d1cb69",
-    "Cargo.lock": "sha256:ec231feacce9d1b3d06c654f9c8def9ba29300b870d2f5fec1e203f425fdadb5",
-    "Cargo.toml": "sha256:b06084854d436088f11e2719c9b01664679c2382c45bcd01032526205f8ea1c9",
+    "../crates/worker-paths/src/lib.rs": "sha256:246b79d79874f234c33f5f771b8fb6da5ff9a107ee00c8c160fc97475818d4fe",
+    "Cargo.lock": "sha256:9d14a3ac23d4269b0ddf359030252c55c450ecb2101683f2b6851f9a5941cf8c",
+    "Cargo.toml": "sha256:aa79b36152fb6593bc9476c1162bd24316f53b4adabd6057b42bc6bd973efe03",
     "build.rs": "sha256:e7a36e6991810cea31c9b47dfbb4575129ea695e8dacaa9d2dd93ed15c3c3642",
     "cases.json": "sha256:7a235e5f41209deb23e1a883771480e3eb850291a3bfb01a10f383bfafa2a42d",
     "iii.worker.yaml": "sha256:e715b232c9be4fe547319df0c393fb4a45827c2c04336edada9370545a59a374",
@@ -61,7 +61,7 @@
     "src/reading.rs": "sha256:578356ba4638b5606e473d1ba5f3dee7444071758a30661d49c4c6f81ef49990",
     "src/resync.rs": "sha256:520579d046b44ea7d55577506c5816db3130cd148ad4bffd3fb96f458c8887e3",
     "src/runtime.rs": "sha256:9e4290825d23957a8bf983a38a2d8b9f90e8d2ca7cb72ebc7c2db61fec975343",
-    "src/search.rs": "sha256:18f19e7af6ef989f956cad02e611f609ce58688476fa5f5f9c45b2afed7cd78b",
+    "src/search.rs": "sha256:270cf297d5b87911fdf0aa9b1ab581d66ecbaffd1f86a72d59df72619d88614b",
     "src/service.rs": "sha256:1b75740c3fddc89812d8da8efcb1b7750b0049565727fc62f67282aa64ab17ff",
     "src/store/bridge.rs": "sha256:b7a3e98002c8c3a5a00f2ad0808de1ac6d014eade2882a9e6c170bc317a2cd68",
     "src/store/fs.rs": "sha256:1677e1a5c949ca26697987be07094075c87e105976120bf697ba38645665ec4b",
@@ -1219,7 +1219,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -2882,7 +2882,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -6273,7 +6273,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "call",
@@ -8641,7 +8641,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -8893,7 +8893,10 @@
         "title": "WithSessionMetadata_for_SessionCreatedEvent",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "session::on-created: src/events.rs:354 did not run in a case that counts for this function, and the check found no effect in its code: the check cannot read what its code does"
+      ],
       "laws": [],
       "effects": []
     },
@@ -8943,7 +8946,10 @@
         "title": "WithSessionMetadata_for_SessionDeletedEvent",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "session::on-deleted: src/events.rs:354 did not run in a case that counts for this function, and the check found no effect in its code: the check cannot read what its code does"
+      ],
       "laws": [],
       "effects": []
     },
@@ -9765,7 +9771,10 @@
         "title": "WithSessionMetadata_for_MessageAddedEvent",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "session::on-message-added: src/events.rs:354 did not run in a case that counts for this function, and the check found no effect in its code: the check cannot read what its code does"
+      ],
       "laws": [],
       "effects": []
     },
@@ -10539,7 +10548,10 @@
         "title": "WithSessionMetadata_for_MessageUpdatedEvent",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "session::on-message-updated: src/events.rs:354 did not run in a case that counts for this function, and the check found no effect in its code: the check cannot read what its code does"
+      ],
       "laws": [],
       "effects": []
     },
@@ -10617,7 +10629,10 @@
         "title": "WithSessionMetadata_for_MetaUpdatedEvent",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "session::on-meta-updated: src/events.rs:354 did not run in a case that counts for this function, and the check found no effect in its code: the check cannot read what its code does"
+      ],
       "laws": [],
       "effects": []
     },
@@ -10701,7 +10716,10 @@
         "title": "WithSessionMetadata_for_StatusChangedEvent",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "session::on-status-changed: src/events.rs:354 did not run in a case that counts for this function, and the check found no effect in its code: the check cannot read what its code does"
+      ],
       "laws": [],
       "effects": []
     },
@@ -12445,7 +12463,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -14742,7 +14760,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "write",
@@ -15127,7 +15145,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -15218,7 +15236,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "delete",
@@ -17340,7 +17358,7 @@
             "config": "adapter.config.data_dir",
             "default": "data/session-manager"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "call",
@@ -17644,7 +17662,10 @@
         "title": "EventEnvelope",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "unknown",
+      "errors": [
+        "session::store::on-events: src/events.rs:411 did not run in a case that counts for this function, and the check found no effect in its code: the check cannot read what its code does"
+      ],
       "laws": [],
       "effects": []
     },

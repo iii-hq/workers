@@ -14,6 +14,8 @@ sys.path.insert(0, str(SCRIPTS))
 import fx_targets  # noqa: E402
 from _test_helpers import GIT_HERMETIC_ENV  # noqa: E402
 
+JAIL_WORKERS = fx_targets.JAIL_WORKERS
+
 
 def interface(worker: str, source: dict[str, str], functions: list[dict]) -> str:
     return json.dumps({"worker": worker, "source": source, "build": {}, "functions": functions})
@@ -90,6 +92,22 @@ def plan(
     changed: list[str], added: list[str] = (), head: fx_targets.Tree | None = None, base: fx_targets.Tree | None = None
 ) -> dict:
     return fx_targets.plan(set(changed), set(added), head or tree(), base or tree())
+
+
+@pytest.fixture(autouse=True)
+def jail_worker_of_the_tree(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tree of these tests has no `web`: its `state` takes that place in the jail."""
+    monkeypatch.setattr(fx_targets, "JAIL_WORKERS", ("state",))
+
+
+def test_the_cases_of_each_jail_worker_run_in_the_jail_job() -> None:
+    for worker in JAIL_WORKERS:
+        cases = json.loads((SCRIPTS.parents[1] / worker / "cases.json").read_text())
+        for run in [cases, *cases.get("runs", [])]:
+            assert not run.get("loopback"), (worker, run.get("name"))
+            assert not any(case.get("fails") for case in run.get("cases", [])), (worker, run.get("name"))
+            kinds = {fixture["type"] for fixture in run.get("fixtures", [])}
+            assert not kinds & {"service", "postgres"}, (worker, run.get("name"))
 
 
 def test_typed_workers_have_a_manifest_and_an_interface_or_cases() -> None:

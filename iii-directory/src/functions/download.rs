@@ -1256,28 +1256,6 @@ mod tests {
         );
     }
 
-    // ── RegisteredWorkersCache::invalidate ────────────────────────────
-
-    #[tokio::test]
-    async fn registered_workers_cache_invalidate_clears_state() {
-        use crate::functions::skills::RegisteredWorkersCache;
-
-        let cache = RegisteredWorkersCache::new(60_000);
-        // Manually populate through the inner mutex.
-        {
-            let mut lock = cache.inner.lock().await;
-            *lock = Some(crate::functions::skills::CacheEntry {
-                workers: HashSet::from(["test".to_string()]),
-                fetched_at: std::time::Instant::now(),
-            });
-        }
-        cache.invalidate().await;
-        {
-            let lock = cache.inner.lock().await;
-            assert!(lock.is_none(), "invalidate should clear the cache entry");
-        }
-    }
-
     // ── reconcile_decision ────────────────────────────────────────────
 
     #[test]

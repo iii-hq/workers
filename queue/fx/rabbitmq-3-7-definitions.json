@@ -1,0 +1,55 @@
+{
+  "vhosts": [
+    {
+      "name": "/"
+    }
+  ],
+  "users": [
+    {
+      "name": "fx",
+      "password_hash": "ZngwMAC7cRgtgIbg915kENTlYCAFjLro1IGpttzrdtobdplv",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": ""
+    }
+  ],
+  "permissions": [
+    {
+      "user": "fx",
+      "vhost": "/",
+      "configure": ".*",
+      "write": ".*",
+      "read": ".*"
+    }
+  ],
+  "queues": [
+    {
+      "name": "iii.__fn_queue::fxold::dlq.queue",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    }
+  ],
+  "exchanges": [
+    {
+      "name": "iii.__fn_queue::fxold::dlq",
+      "vhost": "/",
+      "type": "direct",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    }
+  ],
+  "bindings": [
+    {
+      "source": "iii.__fn_queue::fxold::dlq",
+      "vhost": "/",
+      "destination": "iii.__fn_queue::fxold::dlq.queue",
+      "destination_type": "queue",
+      "routing_key": "fxold",
+      "arguments": {}
+    }
+  ],
+  "policies": []
+}

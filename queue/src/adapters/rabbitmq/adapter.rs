@@ -46,7 +46,9 @@
 #![cfg(feature = "rabbitmq")]
 
 use std::{
+    cmp::Reverse,
     collections::{HashMap, HashSet},
+    pin::pin,
     str::FromStr,
     sync::{
         Arc, Mutex as StdMutex, PoisonError,
@@ -56,21 +58,23 @@ use std::{
 
 use anyhow::Context;
 use async_trait::async_trait;
-use iii_sdk::fx::{Connect, Fx};
+use futures::future::select;
+use iii_sdk::fx::{Connect, Delete, Fx};
 use lapin::{Channel, Connection, ConnectionProperties, message::Delivery, options::*};
 use serde_json::Value;
 use tokio::{
-    sync::{Mutex, OnceCell, OwnedRwLockWriteGuard, RwLock, oneshot, watch},
+    sync::{Mutex, OnceCell, OwnedMutexGuard, OwnedRwLockWriteGuard, RwLock, oneshot, watch},
     task::JoinHandle,
     time::Instant,
 };
 use uuid::Uuid;
 
 use crate::adapter::{
-    Found, FunctionQueueConfig, LOOK, LookedAt, QueueAdapter, QueueMessage, Stage, TopicInfo,
+    Found, FunctionQueueConfig, LOOK, LookedAt, QueueAdapter, QueueMessage, SharedQueues, Stage,
+    TopicInfo,
 };
 use crate::config::broker_address;
-use crate::fx::RabbitMq;
+use crate::fx::{Jobs, RabbitMq};
 use crate::store::{Counted, TopicStats};
 use crate::subscriber_config::SubscriberQueueConfig;
 use crate::subscribers::{Invoker, Subscriber};
@@ -85,6 +89,11 @@ use super::topology::TopologyManager;
 use super::types::{Job, QueueMode, RabbitMQConfig, priority_from_data};
 use super::worker::Worker;
 use crate::runtime::RECONNECT_CONNECT_TIMEOUT;
+
+/// How long a stop waits for the consumers of a named queue to end, all of them
+/// together: a broker needs milliseconds, and `queue::define` waits for this
+/// under the runtime's apply lock.
+const CONSUMER_STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How often [`RabbitMQAdapter::connection_lost`] re-checks the connection
 /// status, in case the error hook never fires.
@@ -120,7 +129,7 @@ pub struct RabbitMQAdapter {
     subscriptions: Arc<RwLock<HashMap<(String, String), SubscriptionInfo>>>,
     invoker: Arc<dyn Invoker>,
     config: RabbitMQConfig,
-    delivery_map: Arc<RwLock<HashMap<u64, Arc<FunctionQueueDelivery>>>>,
+    delivery_map: Deliveries,
     delivery_counter: Arc<AtomicU64>,
     function_consumer_counter: AtomicU64,
     function_consumer_tasks: RwLock<Vec<FunctionConsumerHandle>>,
@@ -172,7 +181,8 @@ const BROKER_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
 /// some messages to it, and RabbitMQ deletes one that was returned 20 times.
 const AFTER_REFUSAL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
-/// The DLQs that refused what a look had to write to them again, and when.
+/// The DLQs that refused what a look had to write to them again, and when: one
+/// entry for each, the last time.
 #[derive(Debug, Default)]
 struct Refusals(std::sync::Mutex<HashMap<String, Instant>>);
 
@@ -191,17 +201,16 @@ impl Refusals {
 
     /// Why nobody looks there now, if so.
     fn check(&self, dlq_name: &str) -> Result<(), TookNoneBack> {
-        let mut all = self.all();
-        let Some(since) = all.get(dlq_name).map(Instant::elapsed) else {
-            return Ok(());
-        };
-        if since >= AFTER_REFUSAL {
-            all.remove(dlq_name);
+        let since = self.all().get(dlq_name).map(Instant::elapsed);
+        let again = since.map_or(std::time::Duration::ZERO, |since| {
+            AFTER_REFUSAL.saturating_sub(since)
+        });
+        if again.is_zero() {
             return Ok(());
         }
         Err(TookNoneBack {
             dlq_name: dlq_name.to_string(),
-            again: AFTER_REFUSAL - since,
+            again,
         })
     }
 }
@@ -252,8 +261,9 @@ struct OpsConnection {
 impl OpsConnection {
     async fn connect(amqp_url: &str) -> anyhow::Result<Self> {
         let connection = Connection::connect(amqp_url, ConnectionProperties::default())
-            .await
+            // Before the wait: a broker that never answers saw this too.
             .fx::<Connect<RabbitMq>>()
+            .await
             .map_err(|e| connect_error(amqp_url, e))?;
         let errored = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&errored);
@@ -306,15 +316,43 @@ struct FunctionQueueDelivery {
     delivery: Delivery,
     /// `None` until the runtime tells.
     stage: StdMutex<Option<Stage>>,
-    operation: Mutex<()>,
+    operation: Arc<Mutex<()>>,
     settled: AtomicBool,
+}
+
+type Deliveries = Arc<RwLock<HashMap<u64, Arc<FunctionQueueDelivery>>>>;
+
+/// A delivery that is not settled, and that nobody else settles while this is
+/// held.
+struct Unsettled {
+    delivery: Arc<FunctionQueueDelivery>,
+    _operation: OwnedMutexGuard<()>,
+}
+
+/// The delivery `id` of `queue`, after whoever has it in hand. `None`: the
+/// queue has no such delivery, or it is settled.
+async fn unsettled(deliveries: &Deliveries, queue: &str, id: u64) -> Option<Unsettled> {
+    let of_queue = |delivery: &&Arc<FunctionQueueDelivery>| delivery.queue_name == queue;
+    let found = deliveries.read().await.get(&id).filter(of_queue).cloned();
+    let delivery = found?;
+    let operation = delivery.operation.clone().lock_owned().await;
+    if delivery.settled.load(Ordering::Acquire) {
+        deliveries.write().await.remove(&id);
+        return None;
+    }
+    Some(Unsettled {
+        delivery,
+        _operation: operation,
+    })
 }
 
 struct FunctionConsumerHandle {
     queue_name: String,
     consumer_id: u64,
     consumer_tag: String,
-    cancelled: Arc<AtomicBool>,
+    /// `true` ends the task: it cancels its consumer and gives back what nobody
+    /// took.
+    stop: watch::Sender<bool>,
     task: JoinHandle<()>,
 }
 
@@ -456,7 +494,11 @@ impl RabbitMQAdapter {
                 slot => slot.insert(OpsConnection::connect(&self.config.amqp_url).await?),
             };
             ops.opened = ops.opened.saturating_add(1);
-            let mut opened = ops.connection.create_channel().await;
+            let mut opened = ops
+                .connection
+                .create_channel()
+                .await
+                .fx::<Connect<RabbitMq>>();
             // A channel's id is free only once the broker says that it is
             // closed, and a busy one takes its time: calls one after the other
             // can have them all.
@@ -465,7 +507,11 @@ impl RabbitMQAdapter {
             {
                 let ops = guard.insert(OpsConnection::connect(&self.config.amqp_url).await?);
                 ops.opened = 1;
-                opened = ops.connection.create_channel().await;
+                opened = ops
+                    .connection
+                    .create_channel()
+                    .await
+                    .fx::<Connect<RabbitMq>>();
             }
             opened.map_err(|e| anyhow::anyhow!("Failed to create channel for {}: {}", operation, e))
         })
@@ -513,7 +559,7 @@ impl RabbitMQAdapter {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             return Ok(Some(match counts.get(dlq_name) {
-                Some((count, at)) => (*count, Counted::At(*at)),
+                Some((count, at)) => (*count, Counted::At(Reverse(*at))),
                 None => (0, Counted::Never),
             }));
         };
@@ -557,12 +603,14 @@ impl RabbitMQAdapter {
             let channel = self.channel_on(&self.asks, "alarm lookup").await?;
             channel
                 .confirm_select(ConfirmSelectOptions::default())
-                .await?;
+                .await
+                .fx::<Connect<RabbitMq>>()?;
             let options = BasicPublishOptions::default();
             let properties = lapin::BasicProperties::default();
             let mut confirm = channel
                 .basic_publish(&way.exchange, "iii.look", options, b"", properties)
-                .await?;
+                .await
+                .fx::<Connect<RabbitMq>>()?;
             // What came with it in one packet the broker still takes, and
             // confirms, after it said that it takes no more.
             loop {
@@ -609,8 +657,8 @@ impl RabbitMQAdapter {
     async fn counts_nacks(&self) -> anyhow::Result<bool> {
         let counts = self.counts_nacks.get_or_try_init(|| async {
             let channel = self.channel_on(&self.asks, "delivery limit lookup").await?;
-            let counts = tokio::time::timeout(CONFIRM_DEADLINE, counts_nacks(&channel));
-            match counts.await.map_err(|_| no_answer())? {
+            let until = Instant::now() + CONFIRM_DEADLINE;
+            match in_time(until, counts_nacks(&channel)).await? {
                 Err(e) if is_refused(&e) => Ok(true),
                 counts => anyhow::Ok(counts?),
             }
@@ -641,59 +689,54 @@ impl RabbitMQAdapter {
         }
     }
 
-    /// Waits for the turn at a DLQ; `None` when it didn't come in time. Whoever
-    /// has it may be writing messages again as the broker stops taking any,
-    /// and keeps it until that is over: then this says why at once.
+    /// Waits for the turn at a DLQ; [`NoTurn`] when it didn't come in time.
+    /// Whoever has it may be writing messages again as the broker stops taking
+    /// any, and keeps it until that is over: then this says why at once.
     async fn wait_for_turn(
         &self,
         dlq_name: &str,
         until: Option<Instant>,
-    ) -> anyhow::Result<Option<OwnedRwLockWriteGuard<()>>> {
+    ) -> anyhow::Result<OwnedRwLockWriteGuard<()>> {
         let mut turn = std::pin::pin!(self.dlq_turn(dlq_name).write_owned());
         loop {
             let next = Instant::now() + TURN_CHECK;
             let next = until.map_or(next, |until| until.min(next));
             if let Ok(turn) = tokio::time::timeout_at(next, &mut turn).await {
-                return Ok(Some(turn));
+                return Ok(turn);
             }
             if self.looks_wait(dlq_name) {
                 return Err(takes_none());
             }
             if until.is_some_and(|until| Instant::now() >= until) {
-                return Ok(None);
+                return Err(NoTurn.into());
             }
         }
     }
 
-    /// Waits for the turn at a DLQ, and begins a pass over it. `None` when the
-    /// turn didn't come in time. Without `until` all of them go back in line,
-    /// also from a DLQ that takes none back: nothing is left there to write.
+    /// Waits for the turn at a DLQ, and begins a pass over it. Without `until`
+    /// it waits as long as it takes, and all of them go back in line, also from
+    /// a DLQ that takes none back: nothing is left there to write.
     async fn begin_pass(
         &self,
         target: Target,
         operation: &str,
         until: Option<Instant>,
-    ) -> anyhow::Result<Option<Pass>> {
-        let Some(turn) = self.wait_for_turn(&target.dlq_name, until).await? else {
-            return Ok(None);
-        };
+    ) -> anyhow::Result<Pass> {
+        let turn = self.wait_for_turn(&target.dlq_name, until).await?;
         if until.is_some() {
             self.refusals.check(&target.dlq_name)?;
         }
         let begin = self.open_pass(&target, operation);
         let taker = match until {
             None => begin.await?,
-            Some(until) => {
-                let begin = tokio::time::timeout_at(until + BROKER_DEADLINE, begin);
-                begin.await.map_err(|_| no_answer())??
-            }
+            Some(until) => in_time(until + BROKER_DEADLINE, begin).await??,
         };
-        Ok(Some(Pass {
+        Ok(Pass {
             target,
             taker,
             turn,
             line: None,
-        }))
+        })
     }
 
     async fn open_pass(&self, target: &Target, operation: &str) -> anyhow::Result<Taker> {
@@ -717,7 +760,8 @@ impl RabbitMQAdapter {
         let channel = self.channel_on(connection, operation).await?;
         channel
             .confirm_select(ConfirmSelectOptions::default())
-            .await?;
+            .await
+            .fx::<Connect<RabbitMq>>()?;
         let way = target.way.clone();
         let mut taker = Taker::new(channel, dlq_name.to_string(), way, here, leaves);
         if !writes {
@@ -744,9 +788,9 @@ impl RabbitMQAdapter {
             taker.take_the_returned().await?;
             taker.settle().await
         };
-        tokio::time::timeout(SETTLE_DEADLINE, settle)
+        in_time(Instant::now() + SETTLE_DEADLINE, settle)
             .await
-            .unwrap_or_else(|_| Err(no_answer()))
+            .flatten()
             .map_err(|e| self.or_alarm(&target.dlq_name, e))?;
         let refusals = Arc::clone(&self.refusals);
         let refused = match taker.refused() {
@@ -763,8 +807,8 @@ impl RabbitMQAdapter {
                 taker.until_counted(left).await?;
                 anyhow::Ok(())
             };
-            let done = tokio::time::timeout(TURN_DEADLINE, done).await;
-            if let Err(e) = done.unwrap_or_else(|_| Err(no_answer())) {
+            let done = in_time(Instant::now() + TURN_DEADLINE, done).await;
+            if let Err(e) = done.flatten() {
                 tracing::warn!(queue = %target.dlq_name, error = ?e, "A look at the dead letters did not end well");
             }
             if taker.refused() {
@@ -848,8 +892,12 @@ impl RabbitMQAdapter {
     ) -> anyhow::Result<(Vec<String>, Option<LookedAt>, Option<anyhow::Error>)> {
         let dlq_name = target.dlq_name.clone();
         let pass = self.begin_pass(target, "DLQ message lookup", Some(until));
-        let Some(mut pass) = pass.await? else {
-            return Ok((Vec::new(), Some(self.not_begun(&dlq_name)), None));
+        let mut pass = match pass.await {
+            Ok(pass) => pass,
+            Err(e) if e.is::<NoTurn>() => {
+                return Ok((Vec::new(), Some(self.not_begun(&dlq_name)), None));
+            }
+            Err(e) => return Err(e),
         };
         let mut found = HashMap::new();
         let search = pass.search(asked, until, |_, _, id, delivery| {
@@ -993,10 +1041,10 @@ impl RabbitMQAdapter {
     /// wait with them for the end of an alarm.
     async fn open_line(&self) -> anyhow::Result<Line> {
         let channel = Arc::new(self.channel_on(&self.asks, "redrive").await?);
-        let confirms = channel.confirm_select(ConfirmSelectOptions::default());
-        tokio::time::timeout(CONFIRM_DEADLINE, confirms)
-            .await
-            .map_err(|_| no_answer())??;
+        let confirms = channel
+            .confirm_select(ConfirmSelectOptions::default())
+            .fx::<Connect<RabbitMq>>();
+        in_time(Instant::now() + CONFIRM_DEADLINE, confirms).await??;
         let publisher = Arc::new(Publisher::new(Arc::clone(&channel)));
         Ok(Line { channel, publisher })
     }
@@ -1004,8 +1052,7 @@ impl RabbitMQAdapter {
     /// Puts back all that is in one DLQ. How many went, and what stopped it.
     async fn redrive_all_in(&self, topic: &str, target: Target) -> (u64, Option<anyhow::Error>) {
         let mut pass = match self.begin_pass(target, "DLQ redrive", None).await {
-            Ok(Some(pass)) => pass,
-            Ok(None) => return (0, Some(anyhow::anyhow!("no turn at the DLQ"))),
+            Ok(pass) => pass,
             Err(e) => return (0, Some(e)),
         };
         let here = pass.taker.here();
@@ -1013,8 +1060,9 @@ impl RabbitMQAdapter {
         let mut count: u64 = 0;
         let mut failure = None;
         loop {
-            let next = tokio::time::timeout(SETTLE_DEADLINE, pass.taker.next()).await;
-            let message = match next.unwrap_or_else(|_| Err(no_answer())) {
+            let until = Instant::now() + SETTLE_DEADLINE;
+            let next = in_time(until, pass.taker.next_letter()).await;
+            let message = match next.flatten() {
                 Ok(Some(message)) => message,
                 Ok(None) => break,
                 Err(e) => {
@@ -1042,8 +1090,9 @@ impl RabbitMQAdapter {
             // It is empty: whoever looks next sees whether it takes them now.
             self.refusals.forget(&pass.target.dlq_name);
         }
-        let rest = tokio::time::timeout(SETTLE_DEADLINE, pass.taker.pause()).await;
-        let ended = match rest.unwrap_or_else(|_| Err(no_answer())) {
+        let until = Instant::now() + SETTLE_DEADLINE;
+        let rest = in_time(until, pass.taker.pause()).await;
+        let ended = match rest.flatten() {
             Ok(rest) => {
                 let gone = count + pass.taker.held.unconfirmed_count();
                 self.end_pass(pass, rest.all.saturating_sub(gone)).await
@@ -1064,8 +1113,7 @@ impl RabbitMQAdapter {
         let until = Instant::now() + PEEK_DEADLINE;
         let dlq_name = target.dlq_name.clone();
         let mut pass = match self.begin_pass(target, "DLQ browse", Some(until)).await {
-            Ok(Some(pass)) => pass,
-            Ok(None) => anyhow::bail!("the dead letters are being gone through: try again"),
+            Ok(pass) => pass,
             Err(e) if e.downcast_ref::<NoSuchQueue>().is_some() => return Ok(vec![]),
             Err(e) => return Err(e),
         };
@@ -1074,7 +1122,7 @@ impl RabbitMQAdapter {
         let Pass { target, taker, .. } = &mut pass;
         let look = async {
             let mut looked_at = 0;
-            while let Some(delivery) = taker.next().await? {
+            while let Some(delivery) = taker.next_letter().await? {
                 if looked_at >= offset {
                     results.push(target.dead_letter(&delivery));
                 }
@@ -1083,8 +1131,7 @@ impl RabbitMQAdapter {
             }
             taker.pause().await
         };
-        let rest = tokio::time::timeout_at(until, look).await;
-        let rest = rest.unwrap_or_else(|_| Err(no_answer()));
+        let rest = in_time(until, look).await.flatten();
         let rest = rest.map_err(|e| self.or_alarm(&dlq_name, failed_to_get(e)))?;
         self.end_pass(pass, rest.all).await?;
         Ok(results)
@@ -1099,7 +1146,7 @@ impl RabbitMQAdapter {
                 continue;
             };
             let (sum, oldest) = all.unwrap_or((0, Counted::Now));
-            all = Some((sum + count, oldest.or_older(counted)));
+            all = Some((sum + count, oldest.max(counted)));
         }
         Ok(all)
     }
@@ -1120,8 +1167,8 @@ impl RabbitMQAdapter {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let connection = Arc::new(
             Connection::connect(&config.amqp_url, ConnectionProperties::default())
-                .await
                 .fx::<Connect<RabbitMq>>()
+                .await
                 .map_err(|e| connect_error(&config.amqp_url, e))?,
         );
         let (lost_tx, lost) = watch::channel(false);
@@ -1140,11 +1187,13 @@ impl RabbitMQAdapter {
         let channel = connection
             .create_channel()
             .await
+            .fx::<Connect<RabbitMq>>()
             .map_err(|e| anyhow::anyhow!("Failed to create RabbitMQ channel: {}", e))?;
 
         channel
             .confirm_select(ConfirmSelectOptions::default())
             .await
+            .fx::<Connect<RabbitMq>>()
             .map_err(|e| anyhow::anyhow!("Failed to enable RabbitMQ publisher confirms: {}", e))?;
 
         let effective_prefetch = match config.queue_mode {
@@ -1155,6 +1204,7 @@ impl RabbitMQAdapter {
         channel
             .basic_qos(effective_prefetch, BasicQosOptions::default())
             .await
+            .fx::<Connect<RabbitMq>>()
             .map_err(|e| anyhow::anyhow!("Failed to set QoS: {}", e))?;
 
         let channel = Arc::new(channel);
@@ -1236,6 +1286,18 @@ impl std::fmt::Display for NoSuchQueue {
 }
 
 impl std::error::Error for NoSuchQueue {}
+
+/// The turn at a DLQ didn't come in time: somebody else goes through it.
+#[derive(Debug)]
+struct NoTurn;
+
+impl std::fmt::Display for NoTurn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the dead letters are being gone through: try again")
+    }
+}
+
+impl std::error::Error for NoTurn {}
 
 /// The broker did not answer the connect in time: names it without the user and
 /// the password, in the log too.
@@ -1351,7 +1413,7 @@ impl Pass {
             let mut wanted: HashMap<&str, &str> = ids.map(|id| (target.id_of(id), id)).collect();
             taker.until(until);
             while !wanted.is_empty() {
-                let Some(delivery) = taker.next().await? else {
+                let Some(delivery) = taker.next_letter().await? else {
                     break;
                 };
                 let id = dead_letter_id(&delivery, target.is_fn_queue);
@@ -1370,16 +1432,17 @@ impl Pass {
                 }),
             })
         };
-        // The broker client has no deadline of its own.
-        tokio::time::timeout_at(until + BROKER_DEADLINE, search)
-            .await
-            .map_err(|_| no_answer())?
+        in_time(until + BROKER_DEADLINE, search)
+            .await?
             .map_err(failed_to_get)
     }
 }
 
-fn no_answer() -> anyhow::Error {
-    anyhow::anyhow!("RabbitMQ didn't answer in time")
+/// Waits for the broker, but not longer than `until`: its client has no
+/// deadline of its own.
+async fn in_time<T>(until: Instant, answer: impl Future<Output = T>) -> anyhow::Result<T> {
+    let answer = tokio::time::timeout_at(until, answer).await;
+    answer.map_err(|_| anyhow::anyhow!("RabbitMQ didn't answer in time"))
 }
 
 fn failed_to_get(e: anyhow::Error) -> anyhow::Error {
@@ -1418,6 +1481,7 @@ async fn take_out(delivery: &Delivery) -> anyhow::Result<()> {
     delivery
         .ack(BasicAckOptions { multiple: false })
         .await
+        .fx::<Connect<RabbitMq>>()
         .map(|_| ())
         .map_err(|e| anyhow::anyhow!("Failed to ack target message: {}", e))
 }
@@ -1435,8 +1499,14 @@ async fn settle_late(
     let hand_back = async |delivery: &Delivery| {
         let requeue = true;
         let multiple = false;
-        let back = delivery.nack(BasicNackOptions { requeue, multiple });
-        back.await.map(|_| ()).map_err(anyhow::Error::from)
+        delivery
+            .nack(BasicNackOptions { requeue, multiple })
+            .await
+            .fx::<Connect<RabbitMq>>()
+            // Past the delivery limit of the queue, the broker deletes it.
+            .fx::<Delete<Jobs>>()
+            .map(|_| ())
+            .map_err(anyhow::Error::from)
     };
     let settled = match (&done, leaves) {
         (Ok(()), _) => take_out(&delivery).await,
@@ -1626,12 +1696,13 @@ async fn republish_dead_letter(
             properties,
         )
         .await
+        .fx::<Connect<RabbitMq>>()
         .map_err(|e| anyhow::anyhow!("Failed to republish to function queue: {}", e))?
         .await
         .map_err(|e| anyhow::anyhow!("Failed to confirm republish: {}", e))?;
     // The dead letter goes only when a queue has the other one.
     confirmation
-        .ack_or_err()
+        .queue_or_err()
         .map_err(|e| anyhow::anyhow!("Failed to republish to function queue: {}", e))
 }
 
@@ -1696,7 +1767,35 @@ fn may_not_write(way: &Way, error: anyhow::Error) -> anyhow::Error {
 }
 
 #[async_trait]
+impl SharedQueues for RabbitMQAdapter {
+    async fn give_back(&self, queue_name: &str, delivery_id: u64) -> anyhow::Result<()> {
+        let held = unsettled(&self.delivery_map, queue_name, delivery_id).await;
+        let Some(Unsettled { delivery, .. }) = &held else {
+            return Ok(());
+        };
+        delivery
+            .delivery
+            .nack(BasicNackOptions {
+                requeue: true,
+                ..BasicNackOptions::default()
+            })
+            .await
+            .fx::<Connect<RabbitMq>>()
+            .map_err(|e| anyhow::anyhow!("Failed to requeue: {}", e))?;
+        delivery.settled.store(true, Ordering::Release);
+        self.delivery_map.write().await.remove(&delivery_id);
+        Ok(())
+    }
+}
+
+#[async_trait]
 impl QueueAdapter for RabbitMQAdapter {
+    fn function_queues(
+        self: std::sync::Arc<Self>,
+    ) -> Option<std::sync::Arc<dyn crate::adapter::FunctionQueues>> {
+        Some(self)
+    }
+
     async fn enqueue(
         &self,
         topic: &str,
@@ -1874,6 +1973,7 @@ impl QueueAdapter for RabbitMQAdapter {
                 .channel
                 .basic_cancel(&sub_info.consumer_tag, BasicCancelOptions::default())
                 .await
+                .fx::<Connect<RabbitMq>>()
             {
                 tracing::error!(
                     error = ?e,
@@ -1963,8 +2063,8 @@ impl QueueAdapter for RabbitMQAdapter {
             let dlq_name = target.dlq_name.clone();
             let pass = self.begin_pass(target, "DLQ message lookup", Some(until));
             let mut pass = match pass.await {
-                Ok(Some(pass)) => pass,
-                Ok(None) => {
+                Ok(pass) => pass,
+                Err(e) if e.is::<NoTurn>() => {
                     there.short = further(there.short, Some(self.not_begun(&dlq_name)));
                     continue;
                 }
@@ -2019,547 +2119,6 @@ impl QueueAdapter for RabbitMQAdapter {
             .skip(offset as usize)
             .take(limit as usize)
             .collect())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn publish_to_function_queue(
-        &self,
-        queue_name: &str,
-        function_id: &str,
-        data: Value,
-        message_id: &str,
-        _max_retries: u32,
-        _backoff_ms: u64,
-        traceparent: Option<String>,
-        baggage: Option<String>,
-        namespace: Option<String>,
-        priority: Option<u8>,
-    ) -> anyhow::Result<()> {
-        self.ensure_connected()?;
-        let names = FnQueueNames::new(queue_name);
-
-        let payload = serde_json::to_vec(&data).map_err(|err| {
-            anyhow::anyhow!("failed to serialize function queue message for '{queue_name}': {err}")
-        })?;
-
-        let mut headers = lapin::types::FieldTable::default();
-        headers.insert(
-            "function_id".into(),
-            lapin::types::AMQPValue::LongString(function_id.into()),
-        );
-        if let Some(tp) = &traceparent {
-            headers.insert(
-                "traceparent".into(),
-                lapin::types::AMQPValue::LongString(tp.as_str().into()),
-            );
-        }
-        if let Some(bg) = &baggage {
-            headers.insert(
-                "baggage".into(),
-                lapin::types::AMQPValue::LongString(bg.as_str().into()),
-            );
-        }
-        if let Some(namespace) = &namespace {
-            headers.insert(
-                "namespace".into(),
-                lapin::types::AMQPValue::LongString(namespace.as_str().into()),
-            );
-        }
-
-        let mut properties = lapin::BasicProperties::default()
-            .with_content_type("application/json".into())
-            .with_delivery_mode(2)
-            .with_message_id(message_id.into())
-            .with_headers(headers);
-        if let Some(p) = priority {
-            properties = properties.with_priority(p);
-        }
-
-        let confirmation = self
-            .channel
-            .basic_publish(
-                &names.exchange(),
-                queue_name,
-                BasicPublishOptions::default(),
-                &payload,
-                properties,
-            )
-            .await
-            .map_err(|err| {
-                anyhow::anyhow!("failed to publish to function queue '{queue_name}': {err}")
-            })?
-            .await
-            .map_err(|err| {
-                anyhow::anyhow!("failed to confirm publish to function queue '{queue_name}': {err}")
-            })?;
-
-        if !confirmation.is_ack() {
-            anyhow::bail!("RabbitMQ did not acknowledge publish to function queue '{queue_name}'");
-        }
-
-        Ok(())
-    }
-
-    async fn setup_function_queue(
-        &self,
-        queue_name: &str,
-        config: &FunctionQueueConfig,
-    ) -> anyhow::Result<()> {
-        // Queue arguments such as x-max-priority are immutable in RabbitMQ.
-        // Provision named queues on a disposable channel so a conflicting
-        // declaration closes only that channel, not the shared channel used
-        // by every live publisher and consumer in this adapter.
-        let channel = self.operation_channel("function queue topology").await?;
-        TopologyManager::new(Arc::new(channel))
-            .setup_function_queue(queue_name, config.backoff_ms, config.max_priority)
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to setup function queue topology: {}", e))?;
-        self.function_queue_configs
-            .write()
-            .await
-            .insert(queue_name.to_string(), config.clone());
-        Ok(())
-    }
-
-    async fn consume_function_queue(
-        &self,
-        queue_name: &str,
-        prefetch: u32,
-    ) -> anyhow::Result<tokio::sync::mpsc::Receiver<QueueMessage>> {
-        use futures::StreamExt;
-
-        let names = FnQueueNames::new(queue_name);
-
-        self.channel
-            .basic_qos(prefetch as u16, BasicQosOptions::default())
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to set QoS: {}", e))?;
-
-        let consumer_tag = format!("fn-queue-{}-{}", queue_name, Uuid::new_v4());
-        let mut consumer = self
-            .channel
-            .basic_consume(
-                &names.queue(),
-                &consumer_tag,
-                BasicConsumeOptions::default(),
-                lapin::types::FieldTable::default(),
-            )
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to create consumer: {}", e))?;
-
-        let (tx, rx) = tokio::sync::mpsc::channel(prefetch.max(1) as usize);
-        let delivery_map = Arc::clone(&self.delivery_map);
-        let delivery_counter = Arc::clone(&self.delivery_counter);
-        let consumer_id = self
-            .function_consumer_counter
-            .fetch_add(1, Ordering::Relaxed);
-        let queue_name = queue_name.to_string();
-        let task_queue_name = queue_name.clone();
-        let task_consumer_tag = consumer_tag.clone();
-        let channel = Arc::clone(&self.channel);
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let task_cancelled = cancelled.clone();
-
-        let task = tokio::spawn(async move {
-            loop {
-                let delivery_result = tokio::select! {
-                    _ = tx.closed() => break,
-                    delivery = consumer.next() => delivery,
-                };
-                let Some(delivery_result) = delivery_result else {
-                    break;
-                };
-                match delivery_result {
-                    Ok(delivery) => {
-                        let delivery_id = delivery_counter.fetch_add(1, Ordering::SeqCst);
-
-                        let data: Value = match serde_json::from_slice(&delivery.data) {
-                            Ok(v) => v,
-                            Err(e) => {
-                                tracing::error!(error = %e, "Failed to parse function queue message");
-                                let _ = delivery
-                                    .nack(BasicNackOptions {
-                                        requeue: false,
-                                        ..Default::default()
-                                    })
-                                    .await;
-                                continue;
-                            }
-                        };
-
-                        let headers = delivery.properties.headers().as_ref();
-
-                        let function_id = headers
-                            .and_then(|h| h.inner().get("function_id"))
-                            .and_then(|v| match v {
-                                lapin::types::AMQPValue::LongString(s) => Some(s.to_string()),
-                                _ => None,
-                            })
-                            .unwrap_or_default();
-
-                        let traceparent = headers
-                            .and_then(|h| h.inner().get("traceparent"))
-                            .and_then(|v| match v {
-                                lapin::types::AMQPValue::LongString(s) => Some(s.to_string()),
-                                _ => None,
-                            });
-
-                        let baggage =
-                            headers
-                                .and_then(|h| h.inner().get("baggage"))
-                                .and_then(|v| match v {
-                                    lapin::types::AMQPValue::LongString(s) => Some(s.to_string()),
-                                    _ => None,
-                                });
-
-                        let namespace = headers.and_then(|h| h.inner().get("namespace")).and_then(
-                            |v| match v {
-                                lapin::types::AMQPValue::LongString(s) => Some(s.to_string()),
-                                _ => None,
-                            },
-                        );
-
-                        let attempt = headers
-                            .and_then(|h| h.inner().get("x-attempt"))
-                            .and_then(|v| match v {
-                                lapin::types::AMQPValue::LongUInt(n) => Some(*n),
-                                _ => None,
-                            })
-                            .unwrap_or(0);
-
-                        let message_id = delivery
-                            .properties
-                            .message_id()
-                            .as_ref()
-                            .map(|s| s.to_string());
-
-                        delivery_map.write().await.insert(
-                            delivery_id,
-                            Arc::new(FunctionQueueDelivery {
-                                delivery_id,
-                                consumer_id,
-                                queue_name: task_queue_name.clone(),
-                                delivery,
-                                stage: StdMutex::default(),
-                                operation: Mutex::new(()),
-                                settled: AtomicBool::new(false),
-                            }),
-                        );
-
-                        let msg = QueueMessage {
-                            delivery_id,
-                            function_id,
-                            data,
-                            attempt,
-                            message_id,
-                            traceparent,
-                            baggage,
-                            namespace,
-                        };
-
-                        if tx.send(msg).await.is_err() {
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        tracing::error!(error = %e, "Error receiving delivery from function queue");
-                    }
-                }
-            }
-            if task_cancelled
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-                && let Err(err) = channel
-                    .basic_cancel(&task_consumer_tag, BasicCancelOptions::default())
-                    .await
-            {
-                task_cancelled.store(false, Ordering::Release);
-                tracing::warn!(queue = %task_queue_name, error = %err, "failed to cancel RabbitMQ function queue consumer");
-            }
-            if let Err(err) = requeue_rabbitmq_deliveries(&delivery_map, Some(consumer_id)).await {
-                tracing::error!(queue = %task_queue_name, error = %err, "failed to requeue RabbitMQ function queue deliveries after consumer stopped");
-            }
-        });
-        self.function_consumer_tasks
-            .write()
-            .await
-            .push(FunctionConsumerHandle {
-                queue_name,
-                consumer_id,
-                consumer_tag,
-                cancelled,
-                task,
-            });
-
-        Ok(rx)
-    }
-
-    async fn stop_function_queue_consumer(&self, queue_name: &str) -> anyhow::Result<()> {
-        let matching = {
-            let mut active = self.function_consumer_tasks.write().await;
-            let mut matching = Vec::new();
-            let mut retained = Vec::with_capacity(active.len());
-            for handle in active.drain(..) {
-                if handle.queue_name == queue_name {
-                    matching.push(handle);
-                } else {
-                    retained.push(handle);
-                }
-            }
-            *active = retained;
-            matching
-        };
-
-        // Once the connection is gone the broker has already dropped these
-        // consumers and requeued their unacked deliveries, so cancel and
-        // requeue failures are expected and must not block the rebuild.
-        let connected = self.is_connected();
-        let mut errors = Vec::new();
-        for handle in &matching {
-            if handle
-                .cancelled
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-                && let Err(err) = self
-                    .channel
-                    .basic_cancel(&handle.consumer_tag, BasicCancelOptions::default())
-                    .await
-                    .map_err(|err| err.to_string())
-                    .or_else(|err| if connected { Err(err) } else { Ok(()) })
-            {
-                handle.cancelled.store(false, Ordering::Release);
-                errors.push(format!(
-                    "failed to cancel RabbitMQ function queue consumer '{}': {err}",
-                    handle.consumer_tag
-                ));
-            }
-            handle.task.abort();
-        }
-
-        for handle in matching {
-            let _ = handle.task.await;
-            if connected
-                && let Err(err) =
-                    requeue_rabbitmq_deliveries(&self.delivery_map, Some(handle.consumer_id)).await
-            {
-                errors.push(err.to_string());
-            }
-        }
-        if errors.is_empty() {
-            Ok(())
-        } else {
-            anyhow::bail!(errors.join("; "))
-        }
-    }
-
-    async fn forget_function_queue(&self, queue_name: &str) -> anyhow::Result<()> {
-        self.function_queue_configs.write().await.remove(queue_name);
-        Ok(())
-    }
-
-    async fn ack_function_queue(&self, queue_name: &str, delivery_id: u64) -> anyhow::Result<()> {
-        let delivery = self.delivery_map.read().await.get(&delivery_id).cloned();
-        let Some(delivery) = delivery else {
-            return Ok(());
-        };
-        let _operation = delivery.operation.lock().await;
-        if delivery.settled.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        if delivery.queue_name != queue_name {
-            anyhow::bail!("delivery {delivery_id} does not belong to queue '{queue_name}'");
-        }
-        delivery
-            .delivery
-            .ack(BasicAckOptions::default())
-            .await
-            .map(|_| ())
-            .map_err(|e| anyhow::anyhow!("Failed to ack: {}", e))?;
-        delivery.settled.store(true, Ordering::Release);
-        self.delivery_map.write().await.remove(&delivery_id);
-        Ok(())
-    }
-
-    async fn note_stage(&self, _queue_name: &str, delivery_id: u64, stage: Stage) {
-        if let Some(delivery) = self.delivery_map.read().await.get(&delivery_id) {
-            *delivery
-                .stage
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner) = Some(stage);
-        }
-    }
-
-    async fn release_function_queue(
-        &self,
-        queue_name: &str,
-        delivery_id: u64,
-    ) -> anyhow::Result<()> {
-        let delivery = self.delivery_map.read().await.get(&delivery_id).cloned();
-        let Some(delivery) = delivery else {
-            return Ok(());
-        };
-        let _operation = delivery.operation.lock().await;
-        if delivery.settled.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        if delivery.queue_name != queue_name {
-            anyhow::bail!("delivery {delivery_id} does not belong to queue '{queue_name}'");
-        }
-        delivery
-            .delivery
-            .nack(BasicNackOptions {
-                requeue: true,
-                ..BasicNackOptions::default()
-            })
-            .await
-            .map_err(|e| anyhow::anyhow!("Failed to requeue: {}", e))?;
-        delivery.settled.store(true, Ordering::Release);
-        self.delivery_map.write().await.remove(&delivery_id);
-        Ok(())
-    }
-
-    async fn nack_function_queue(
-        &self,
-        queue_name: &str,
-        delivery_id: u64,
-        attempt: u32,
-        max_retries: u32,
-    ) -> anyhow::Result<()> {
-        let delivery = self.delivery_map.read().await.get(&delivery_id).cloned();
-        let Some(delivery) = delivery else {
-            return Ok(());
-        };
-        let _operation = delivery.operation.lock().await;
-        if delivery.settled.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        if delivery.queue_name != queue_name {
-            anyhow::bail!("delivery {delivery_id} does not belong to queue '{queue_name}'");
-        }
-        let broker_delivery = &delivery.delivery;
-
-        if attempt < max_retries {
-            let names = FnQueueNames::new(queue_name);
-
-            let mut headers = broker_delivery
-                .properties
-                .headers()
-                .clone()
-                .unwrap_or_default();
-
-            // Increment our own attempt counter so classic queues (which do not
-            // populate x-delivery-count) can still track retry depth.
-            let current_attempt = headers
-                .inner()
-                .get("x-attempt")
-                .and_then(|v| match v {
-                    lapin::types::AMQPValue::LongUInt(n) => Some(*n),
-                    _ => None,
-                })
-                .unwrap_or(0);
-            headers.insert(
-                "x-attempt".into(),
-                lapin::types::AMQPValue::LongUInt(current_attempt + 1),
-            );
-
-            let mut properties = lapin::BasicProperties::default()
-                .with_content_type("application/json".into())
-                .with_delivery_mode(2)
-                .with_headers(headers);
-
-            // Preserve message_id through retries so DLQ messages remain identifiable
-            if let Some(mid) = broker_delivery.properties.message_id() {
-                properties = properties.with_message_id(mid.clone());
-            }
-            if let Some(priority) = broker_delivery.properties.priority() {
-                properties = properties.with_priority(*priority);
-            }
-
-            let base_backoff_ms = self
-                .function_queue_configs
-                .read()
-                .await
-                .get(queue_name)
-                .map_or(1_000, |config| config.backoff_ms);
-            let delay_ms = base_backoff_ms.saturating_mul(2_u64.saturating_pow(attempt));
-            properties = properties.with_expiration(delay_ms.to_string().into());
-
-            let publish_result: anyhow::Result<_> = async {
-                let confirmation = self
-                    .channel
-                    .basic_publish(
-                        &names.retry_exchange(),
-                        queue_name,
-                        BasicPublishOptions::default(),
-                        &broker_delivery.data,
-                        properties,
-                    )
-                    .await
-                    .map_err(|e| anyhow::anyhow!("Failed to publish to retry exchange: {}", e))?
-                    .await
-                    .map_err(|e| anyhow::anyhow!("Failed to confirm retry publish: {}", e))?;
-                if !confirmation.is_ack() {
-                    anyhow::bail!("RabbitMQ did not acknowledge retry publish");
-                }
-                Ok(confirmation)
-            }
-            .await;
-
-            if let Err(publish_err) = publish_result {
-                let requeue_result = broker_delivery
-                    .nack(BasicNackOptions {
-                        requeue: true,
-                        ..Default::default()
-                    })
-                    .await;
-                return match requeue_result {
-                    Ok(_) => {
-                        delivery.settled.store(true, Ordering::Release);
-                        self.delivery_map.write().await.remove(&delivery_id);
-                        Err(publish_err)
-                    }
-                    Err(requeue_err) => Err(anyhow::anyhow!(
-                        "{publish_err}; also failed to requeue original delivery: {requeue_err}"
-                    )),
-                };
-            }
-
-            // Publish and confirm the retry copy before acknowledging the
-            // original. This chooses a possible duplicate over message loss
-            // when the broker fails between the two operations.
-            broker_delivery
-                .ack(BasicAckOptions::default())
-                .await
-                .map_err(|e| anyhow::anyhow!("Failed to ack for retry: {}", e))?;
-
-            tracing::debug!(
-                queue = %queue_name,
-                attempt = attempt,
-                max_retries = max_retries,
-                "Message sent to retry queue"
-            );
-        } else {
-            // Exhausted: nack without requeue. The main queue's DLX points to the
-            // DLQ exchange, so RabbitMQ routes the message there automatically.
-            broker_delivery
-                .nack(BasicNackOptions {
-                    requeue: false,
-                    ..Default::default()
-                })
-                .await
-                .map_err(|e| anyhow::anyhow!("Failed to nack to DLQ: {}", e))?;
-
-            tracing::warn!(
-                queue = %queue_name,
-                attempt = attempt,
-                max_retries = max_retries,
-                "Message exhausted retries, routed to DLQ"
-            );
-        }
-
-        delivery.settled.store(true, Ordering::Release);
-        self.delivery_map.write().await.remove(&delivery_id);
-        Ok(())
     }
 
     /// Deviation from the engine (see module doc): `consumer_count` is
@@ -2678,7 +2237,8 @@ impl QueueAdapter for RabbitMQAdapter {
             let _ = self
                 .channel
                 .basic_cancel(consumer_tag, BasicCancelOptions::default())
-                .await;
+                .await
+                .fx::<Connect<RabbitMq>>();
         }
         // Graceful stop: the consumers are cancelled above, so nothing new
         // arrives; in-flight jobs get `shutdown_drain` to finish and ack (or
@@ -2704,16 +2264,11 @@ impl QueueAdapter for RabbitMQAdapter {
             .drain(..)
             .collect::<Vec<_>>();
         for handle in &tasks {
-            if handle
-                .cancelled
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-            {
-                let _ = self
-                    .channel
-                    .basic_cancel(&handle.consumer_tag, BasicCancelOptions::default())
-                    .await;
-            }
+            let _ = self
+                .channel
+                .basic_cancel(&handle.consumer_tag, BasicCancelOptions::default())
+                .await
+                .fx::<Connect<RabbitMq>>();
             handle.task.abort();
         }
         for handle in tasks {
@@ -2725,14 +2280,536 @@ impl QueueAdapter for RabbitMQAdapter {
         // Unacked deliveries return to their queues with the connection.
         let _ = tokio::time::timeout(
             std::time::Duration::from_secs(2),
-            self.connection.close(200, "queue worker stopping"),
+            self.connection
+                .close(200, "queue worker stopping")
+                .fx::<Connect<RabbitMq>>(),
         )
         .await;
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+#[async_trait::async_trait]
+impl crate::adapter::FunctionQueues for RabbitMQAdapter {
+    #[allow(clippy::too_many_arguments)]
+    async fn publish_to_function_queue(
+        &self,
+        queue_name: &str,
+        function_id: &str,
+        data: Value,
+        message_id: &str,
+        _max_retries: u32,
+        _backoff_ms: u64,
+        traceparent: Option<String>,
+        baggage: Option<String>,
+        namespace: Option<String>,
+        priority: Option<u8>,
+    ) -> anyhow::Result<()> {
+        self.ensure_connected()?;
+        let names = FnQueueNames::new(queue_name);
+
+        let payload = serde_json::to_vec(&data).expect("a JSON value always serializes");
+
+        let mut headers = lapin::types::FieldTable::default();
+        headers.insert(
+            "function_id".into(),
+            lapin::types::AMQPValue::LongString(function_id.into()),
+        );
+        if let Some(tp) = &traceparent {
+            headers.insert(
+                "traceparent".into(),
+                lapin::types::AMQPValue::LongString(tp.as_str().into()),
+            );
+        }
+        if let Some(bg) = &baggage {
+            headers.insert(
+                "baggage".into(),
+                lapin::types::AMQPValue::LongString(bg.as_str().into()),
+            );
+        }
+        if let Some(namespace) = &namespace {
+            headers.insert(
+                "namespace".into(),
+                lapin::types::AMQPValue::LongString(namespace.as_str().into()),
+            );
+        }
+
+        let mut properties = lapin::BasicProperties::default()
+            .with_content_type("application/json".into())
+            .with_delivery_mode(2)
+            .with_message_id(message_id.into())
+            .with_headers(headers);
+        if let Some(p) = priority {
+            properties = properties.with_priority(p);
+        }
+
+        // Not sent, or sent and nothing came back: the caller can do the same.
+        let unconfirmed = |err: lapin::Error| {
+            anyhow::anyhow!(
+                "RabbitMQ did not confirm the job for function queue '{queue_name}', \
+                 so it may or may not be stored: {err}"
+            )
+        };
+        let confirmation = self
+            .channel
+            .basic_publish(
+                &names.exchange(),
+                queue_name,
+                BasicPublishOptions::default(),
+                &payload,
+                properties,
+            )
+            .await
+            .fx::<Connect<RabbitMq>>()
+            .map_err(unconfirmed)?
+            .await
+            .map_err(unconfirmed)?;
+
+        if !confirmation.is_ack() {
+            anyhow::bail!("RabbitMQ did not acknowledge publish to function queue '{queue_name}'");
+        }
+
+        Ok(())
+    }
+
+    async fn setup_function_queue(
+        &self,
+        queue_name: &str,
+        config: &FunctionQueueConfig,
+    ) -> anyhow::Result<()> {
+        // Queue arguments such as x-max-priority are immutable in RabbitMQ.
+        // Provision named queues on a disposable channel so a conflicting
+        // declaration closes only that channel, not the shared channel used
+        // by every live publisher and consumer in this adapter.
+        let channel = self.operation_channel("function queue topology").await?;
+        TopologyManager::new(Arc::new(channel))
+            .setup_function_queue(queue_name, config.backoff_ms, config.max_priority)
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to setup function queue topology: {}", e))?;
+        self.function_queue_configs
+            .write()
+            .await
+            .insert(queue_name.to_string(), config.clone());
+        Ok(())
+    }
+
+    async fn consume_function_queue(
+        &self,
+        queue_name: &str,
+        prefetch: u32,
+    ) -> anyhow::Result<tokio::sync::mpsc::Receiver<QueueMessage>> {
+        use futures::StreamExt;
+
+        let names = FnQueueNames::new(queue_name);
+
+        self.channel
+            .basic_qos(prefetch as u16, BasicQosOptions::default())
+            .await
+            .fx::<Connect<RabbitMq>>()
+            .map_err(|e| anyhow::anyhow!("Failed to set QoS: {}", e))?;
+
+        let consumer_tag = format!("fn-queue-{}-{}", queue_name, Uuid::new_v4());
+        let mut consumer = self
+            .channel
+            .basic_consume(
+                &names.queue(),
+                &consumer_tag,
+                BasicConsumeOptions::default(),
+                lapin::types::FieldTable::default(),
+            )
+            .await
+            .fx::<Connect<RabbitMq>>()
+            .map_err(|e| anyhow::anyhow!("Failed to create consumer: {}", e))?;
+
+        let (tx, rx) = tokio::sync::mpsc::channel(prefetch.max(1) as usize);
+        let delivery_map = Arc::clone(&self.delivery_map);
+        let delivery_counter = Arc::clone(&self.delivery_counter);
+        let consumer_id = self
+            .function_consumer_counter
+            .fetch_add(1, Ordering::Relaxed);
+        let queue_name = queue_name.to_string();
+        let task_queue_name = queue_name.clone();
+        let task_consumer_tag = consumer_tag.clone();
+        let channel = Arc::clone(&self.channel);
+
+        let (stop, stopped) = watch::channel(false);
+
+        let task = tokio::spawn(async move {
+            let stopped = async || {
+                let _ = stopped.clone().wait_for(|stop| *stop).await;
+            };
+            let ended = async || {
+                select(pin!(stopped()), pin!(tx.closed())).await;
+            };
+            let mut cancelled = false;
+            loop {
+                let delivery_result = tokio::select! {
+                    // Ready one time, at a stop or when the receiver is gone:
+                    // it holds no delivery back. The broker sends until it
+                    // knows of the cancel, so the stream is read to its end:
+                    // what nobody took would stay held until the channel
+                    // closes. Only the task cancels: the broker answers a
+                    // second cancel before messages that are still on their
+                    // way, and the client then drops these. A cancel fails
+                    // only when the channel is gone, and the consumer with it.
+                    biased;
+                    _ = ended(), if !cancelled => {
+                        cancelled = true;
+                        let _ = channel
+                            .basic_cancel(&task_consumer_tag, BasicCancelOptions::default())
+                            .await
+                            .fx::<Connect<RabbitMq>>();
+                        continue;
+                    }
+                    delivery = consumer.next() => delivery,
+                };
+                let Some(delivery_result) = delivery_result else {
+                    break;
+                };
+                match delivery_result {
+                    Ok(delivery) => {
+                        let delivery_id = delivery_counter.fetch_add(1, Ordering::SeqCst);
+
+                        let data: Value = match serde_json::from_slice(&delivery.data) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                tracing::error!(error = %e, "Failed to parse function queue message");
+                                let _ = delivery
+                                    .nack(BasicNackOptions {
+                                        requeue: false,
+                                        ..Default::default()
+                                    })
+                                    .await
+                                    .fx::<Connect<RabbitMq>>();
+                                continue;
+                            }
+                        };
+
+                        let headers = delivery.properties.headers().as_ref();
+
+                        let function_id = headers
+                            .and_then(|h| h.inner().get("function_id"))
+                            .and_then(|v| match v {
+                                lapin::types::AMQPValue::LongString(s) => Some(s.to_string()),
+                                _ => None,
+                            })
+                            .unwrap_or_default();
+
+                        let traceparent = headers
+                            .and_then(|h| h.inner().get("traceparent"))
+                            .and_then(|v| match v {
+                                lapin::types::AMQPValue::LongString(s) => Some(s.to_string()),
+                                _ => None,
+                            });
+
+                        let baggage =
+                            headers
+                                .and_then(|h| h.inner().get("baggage"))
+                                .and_then(|v| match v {
+                                    lapin::types::AMQPValue::LongString(s) => Some(s.to_string()),
+                                    _ => None,
+                                });
+
+                        let namespace = headers.and_then(|h| h.inner().get("namespace")).and_then(
+                            |v| match v {
+                                lapin::types::AMQPValue::LongString(s) => Some(s.to_string()),
+                                _ => None,
+                            },
+                        );
+
+                        let attempt = headers
+                            .and_then(|h| h.inner().get("x-attempt"))
+                            .and_then(|v| match v {
+                                lapin::types::AMQPValue::LongUInt(n) => Some(*n),
+                                _ => None,
+                            })
+                            .unwrap_or(0);
+
+                        let message_id = delivery
+                            .properties
+                            .message_id()
+                            .as_ref()
+                            .map(|s| s.to_string());
+
+                        delivery_map.write().await.insert(
+                            delivery_id,
+                            Arc::new(FunctionQueueDelivery {
+                                delivery_id,
+                                consumer_id,
+                                queue_name: task_queue_name.clone(),
+                                delivery,
+                                stage: StdMutex::default(),
+                                operation: Arc::default(),
+                                settled: AtomicBool::new(false),
+                            }),
+                        );
+
+                        let msg = QueueMessage {
+                            delivery_id,
+                            function_id,
+                            data,
+                            attempt,
+                            message_id,
+                            traceparent,
+                            baggage,
+                            namespace,
+                        };
+
+                        // A message that nobody takes goes back from the map
+                        // after the loop.
+                        select(pin!(stopped()), pin!(tx.send(msg))).await;
+                    }
+                    Err(e) => {
+                        tracing::error!(error = %e, "Error receiving delivery from function queue");
+                    }
+                }
+            }
+            if let Err(err) = requeue_rabbitmq_deliveries(&delivery_map, Some(consumer_id)).await {
+                tracing::error!(queue = %task_queue_name, error = %err, "failed to requeue RabbitMQ function queue deliveries after consumer stopped");
+            }
+        });
+        self.function_consumer_tasks
+            .write()
+            .await
+            .push(FunctionConsumerHandle {
+                queue_name,
+                consumer_id,
+                consumer_tag,
+                stop,
+                task,
+            });
+
+        Ok(rx)
+    }
+
+    async fn stop_function_queue_consumer(&self, queue_name: &str) -> anyhow::Result<()> {
+        let mut matching = {
+            let mut active = self.function_consumer_tasks.write().await;
+            let mut matching = Vec::new();
+            let mut retained = Vec::with_capacity(active.len());
+            for handle in active.drain(..) {
+                if handle.queue_name == queue_name {
+                    matching.push(handle);
+                } else {
+                    retained.push(handle);
+                }
+            }
+            *active = retained;
+            matching
+        };
+
+        for handle in &matching {
+            let _ = handle.stop.send(true);
+        }
+        // Once the connection is gone the broker has already dropped these
+        // consumers and requeued their unacked deliveries: nothing to wait for,
+        // and nothing to give back.
+        let connected = self.is_connected();
+        let limit = match connected {
+            true => CONSUMER_STOP_TIMEOUT,
+            false => std::time::Duration::ZERO,
+        };
+        // A task ends when the broker has answered the cancel and all that it
+        // sent before is given back.
+        let end = futures::future::join_all(matching.iter_mut().map(|handle| &mut handle.task));
+        if tokio::time::timeout(limit, end).await.is_err() && connected {
+            tracing::warn!(queue = %queue_name, "a RabbitMQ function queue consumer did not end in time; a message it was about to get can stay held until the connection closes");
+        }
+        for handle in matching {
+            if handle.task.is_finished() {
+                continue;
+            }
+            handle.task.abort();
+            let _ = handle.task.await;
+            if connected {
+                // It says each failure in the log. Only a channel that is gone
+                // fails, and then the broker has the messages already.
+                let _ =
+                    requeue_rabbitmq_deliveries(&self.delivery_map, Some(handle.consumer_id)).await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn forget_function_queue(&self, queue_name: &str) -> anyhow::Result<()> {
+        self.function_queue_configs.write().await.remove(queue_name);
+        Ok(())
+    }
+
+    async fn ack_function_queue(&self, queue_name: &str, delivery_id: u64) -> anyhow::Result<()> {
+        let held = unsettled(&self.delivery_map, queue_name, delivery_id).await;
+        let Some(Unsettled { delivery, .. }) = &held else {
+            return Ok(());
+        };
+        delivery
+            .delivery
+            .ack(BasicAckOptions::default())
+            .await
+            .fx::<Connect<RabbitMq>>()
+            .map(|_| ())
+            .map_err(|e| anyhow::anyhow!("Failed to ack: {}", e))?;
+        delivery.settled.store(true, Ordering::Release);
+        self.delivery_map.write().await.remove(&delivery_id);
+        Ok(())
+    }
+
+    async fn note_stage(&self, _queue_name: &str, delivery_id: u64, stage: Stage) {
+        if let Some(delivery) = self.delivery_map.read().await.get(&delivery_id) {
+            *delivery
+                .stage
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(stage);
+        }
+    }
+
+    fn shared(&self) -> Option<&dyn SharedQueues> {
+        Some(self)
+    }
+
+    async fn nack_function_queue(
+        &self,
+        queue_name: &str,
+        delivery_id: u64,
+        attempt: u32,
+        max_retries: u32,
+    ) -> anyhow::Result<()> {
+        let held = unsettled(&self.delivery_map, queue_name, delivery_id).await;
+        let Some(Unsettled { delivery, .. }) = &held else {
+            return Ok(());
+        };
+        let broker_delivery = &delivery.delivery;
+
+        if attempt < max_retries {
+            let names = FnQueueNames::new(queue_name);
+
+            let mut headers = broker_delivery
+                .properties
+                .headers()
+                .clone()
+                .unwrap_or_default();
+
+            // Increment our own attempt counter so classic queues (which do not
+            // populate x-delivery-count) can still track retry depth.
+            let current_attempt = headers
+                .inner()
+                .get("x-attempt")
+                .and_then(|v| match v {
+                    lapin::types::AMQPValue::LongUInt(n) => Some(*n),
+                    _ => None,
+                })
+                .unwrap_or(0);
+            headers.insert(
+                "x-attempt".into(),
+                lapin::types::AMQPValue::LongUInt(current_attempt + 1),
+            );
+
+            let mut properties = lapin::BasicProperties::default()
+                .with_content_type("application/json".into())
+                .with_delivery_mode(2)
+                .with_headers(headers);
+
+            // Preserve message_id through retries so DLQ messages remain identifiable
+            if let Some(mid) = broker_delivery.properties.message_id() {
+                properties = properties.with_message_id(mid.clone());
+            }
+            if let Some(priority) = broker_delivery.properties.priority() {
+                properties = properties.with_priority(*priority);
+            }
+
+            let base_backoff_ms = self
+                .function_queue_configs
+                .read()
+                .await
+                .get(queue_name)
+                .map_or(1_000, |config| config.backoff_ms);
+            let delay_ms = base_backoff_ms.saturating_mul(2_u64.saturating_pow(attempt));
+            properties = properties.with_expiration(delay_ms.to_string().into());
+
+            let publish_result: anyhow::Result<_> = async {
+                let confirmation = self
+                    .channel
+                    .basic_publish(
+                        &names.retry_exchange(),
+                        queue_name,
+                        BasicPublishOptions::default(),
+                        &broker_delivery.data,
+                        properties,
+                    )
+                    .await
+                    .fx::<Connect<RabbitMq>>()
+                    .map_err(|e| anyhow::anyhow!("Failed to publish to retry exchange: {}", e))?
+                    .await
+                    .map_err(|e| anyhow::anyhow!("Failed to confirm retry publish: {}", e))?;
+                if !confirmation.is_ack() {
+                    anyhow::bail!("RabbitMQ did not acknowledge retry publish");
+                }
+                Ok(confirmation)
+            }
+            .await;
+
+            if let Err(publish_err) = publish_result {
+                let requeue_result = broker_delivery
+                    .nack(BasicNackOptions {
+                        requeue: true,
+                        ..Default::default()
+                    })
+                    .await
+                    .fx::<Connect<RabbitMq>>();
+                return match requeue_result {
+                    Ok(_) => {
+                        delivery.settled.store(true, Ordering::Release);
+                        self.delivery_map.write().await.remove(&delivery_id);
+                        Err(publish_err)
+                    }
+                    Err(requeue_err) => Err(anyhow::anyhow!(
+                        "{publish_err}; also failed to requeue original delivery: {requeue_err}"
+                    )),
+                };
+            }
+
+            // Publish and confirm the retry copy before acknowledging the
+            // original. This chooses a possible duplicate over message loss
+            // when the broker fails between the two operations.
+            broker_delivery
+                .ack(BasicAckOptions::default())
+                .await
+                .fx::<Connect<RabbitMq>>()
+                .map_err(|e| anyhow::anyhow!("Failed to ack for retry: {}", e))?;
+
+            tracing::debug!(
+                queue = %queue_name,
+                attempt = attempt,
+                max_retries = max_retries,
+                "Message sent to retry queue"
+            );
+        } else {
+            // Exhausted: nack without requeue. The main queue's DLX points to the
+            // DLQ exchange, so RabbitMQ routes the message there automatically.
+            broker_delivery
+                .nack(BasicNackOptions {
+                    requeue: false,
+                    ..Default::default()
+                })
+                .await
+                .fx::<Connect<RabbitMq>>()
+                .map_err(|e| anyhow::anyhow!("Failed to nack to DLQ: {}", e))?;
+
+            tracing::warn!(
+                queue = %queue_name,
+                attempt = attempt,
+                max_retries = max_retries,
+                "Message exhausted retries, routed to DLQ"
+            );
+        }
+
+        delivery.settled.store(true, Ordering::Release);
+        self.delivery_map.write().await.remove(&delivery_id);
+        Ok(())
+    }
+}
+
 async fn requeue_rabbitmq_deliveries(
-    delivery_map: &Arc<RwLock<HashMap<u64, Arc<FunctionQueueDelivery>>>>,
+    delivery_map: &Deliveries,
     consumer_id: Option<u64>,
 ) -> anyhow::Result<()> {
     let deliveries = {
@@ -2748,11 +2825,10 @@ async fn requeue_rabbitmq_deliveries(
 
     let mut errors = Vec::new();
     for delivery in deliveries {
-        let _operation = delivery.operation.lock().await;
-        if delivery.settled.load(Ordering::Acquire) {
-            delivery_map.write().await.remove(&delivery.delivery_id);
+        let held = unsettled(delivery_map, &delivery.queue_name, delivery.delivery_id).await;
+        let Some(Unsettled { delivery, .. }) = &held else {
             continue;
-        }
+        };
         if let Err(err) = delivery
             .delivery
             .nack(BasicNackOptions {
@@ -2760,6 +2836,7 @@ async fn requeue_rabbitmq_deliveries(
                 ..Default::default()
             })
             .await
+            .fx::<Connect<RabbitMq>>()
         {
             tracing::error!(queue = %delivery.queue_name, error = %err, "failed to requeue unacknowledged RabbitMQ function queue delivery");
             errors.push(err.to_string());
@@ -2778,6 +2855,7 @@ async fn requeue_rabbitmq_deliveries(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_invoker::{TestInvoker, test_invoker};
 
     /// A broker that takes a connection and stops: after `tune`, or, when
     /// `opens`, at the first channel. The receiver ends when the client waits
@@ -2855,11 +2933,12 @@ mod tests {
     async fn connect_to_a_broker_that_stops(opens: bool) {
         struct Nobody;
         #[async_trait]
-        impl Invoker for Nobody {
+        impl TestInvoker for Nobody {
             async fn call(&self, _: &str, _: Value) -> Result<Option<Value>, String> {
                 Ok(None)
             }
         }
+        test_invoker!(Nobody);
         let (port, waits) = silent_broker(opens);
         let config = RabbitMQConfig {
             amqp_url: format!("amqp://user:secret@127.0.0.1:{port}/%2f"),
@@ -2908,7 +2987,11 @@ mod tests {
         refusals.check("b").unwrap();
         tokio::time::advance(std::time::Duration::from_secs(120)).await;
         refusals.check("a").unwrap();
-        assert!(refusals.all().is_empty());
+        // It refuses again: the same entry, with the new time.
+        refusals.note("a");
+        let error = refusals.check("a").unwrap_err().to_string();
+        assert!(error.contains("for 30 min"), "{error}");
+        assert_eq!(refusals.all().len(), 1);
     }
 
     #[test]

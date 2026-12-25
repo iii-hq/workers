@@ -369,7 +369,7 @@ async fn s3_extras(state: &AppState) {
     .await
     .unwrap_err();
     assert_eq!(code(&error), "OBJECT_TOO_LARGE", "{error}");
-    assert!(state.uploads.is_empty());
+    assert_eq!(state.uploads.open_count(), 0);
 
     let signed = presign_url::handle_presign_url(
         state,

@@ -1,9 +1,12 @@
 """Tests for .github/scripts/manifest_version.py."""
 from __future__ import annotations
 
+import hashlib
+import json
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -271,3 +274,158 @@ class TestSyncManifests:
         assert _lib.read_version(tmp_path / "snake/pyproject.toml") == "0.1.5"
 
         assert manifest_version.sync_manifests(catalog, tags, locks)[0] == []
+
+
+class TestSyncInterfaceHashes:
+    """`sync-tags`: the hashes in `interface.json` follow the files that it rewrites."""
+
+    @staticmethod
+    def _hash(path: Path) -> str:
+        return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+
+    @pytest.fixture
+    def repo(self, tmp_path, monkeypatch):
+        """`lib`, two workers that build it by path, and one worker with no interface.json."""
+        import manifest_version
+
+        def write(relative: str, body: str) -> Path:
+            path = tmp_path / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body)
+            return path
+
+        def git(*args: str) -> None:
+            subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+
+        workers = ("lib", "api", "web", "bare")
+        for name in workers:
+            write(f"{name}/Cargo.toml", f'[package]\nname = "{name}"\nversion = "0.1.0"\n')
+            write(f"{name}/Cargo.lock", f'version = 4\n\n[[package]]\nname = "{name}"\nversion = "0.1.0"\n')
+        write("api/src/main.rs", "fn main() {}\n")
+
+        def interface(name: str, *keys: str) -> Path:
+            source = {key: self._hash(tmp_path / name / key) for key in keys}
+            # An unusual layout: the sync must keep each byte that is not a hash.
+            text = json.dumps({"worker": name, "source": source, "functions": []}, indent=3)
+            return write(f"{name}/interface.json", text + "\n\n")
+
+        interfaces = {
+            "lib": interface("lib", "Cargo.lock", "Cargo.toml"),
+            "api": interface("api", "../lib/Cargo.toml", "Cargo.lock", "Cargo.toml", "src/main.rs"),
+            "web": interface("web", "../lib/Cargo.toml", "Cargo.toml"),
+        }
+        git("init", "-q")
+        git("add", "-A")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init")
+        git("tag", "lib/v0.2.0")
+        git("tag", "api/v0.1.1")
+        git("tag", "bare/v0.3.0")
+        catalog = {name: SimpleNamespace(path=tmp_path / name, manifest="Cargo.toml") for name in workers}
+        monkeypatch.setattr(_lib, "worker_catalog_path", lambda: tmp_path / ".deploy" / "workers.yaml")
+        monkeypatch.setattr(_lib, "read_worker_catalog", lambda: catalog)
+
+        def sync() -> int:
+            return manifest_version.cmd_sync_tags(SimpleNamespace(remote=str(tmp_path)))
+
+        return SimpleNamespace(root=tmp_path, interfaces=interfaces, sync=sync, write=write)
+
+    def _expected(self, repo, name: str, before: str) -> str:
+        """`before` with the hash of the file now in place of each recorded one."""
+        for key, recorded in json.loads(before)["source"].items():
+            before = before.replace(f'"{key}": "{recorded}"', f'"{key}": "{self._hash(repo.root / name / key)}"')
+        return before
+
+    def test_replaces_only_the_hashes_of_the_rewritten_files(self, repo, capsys):
+        before = {name: path.read_text() for name, path in repo.interfaces.items()}
+
+        assert repo.sync() == 0
+
+        for name, path in repo.interfaces.items():
+            assert path.read_text() != before[name]
+            assert path.read_text() == self._expected(repo, name, before[name])
+        assert not (repo.root / "bare/interface.json").exists()
+        assert "warning" not in capsys.readouterr().err
+
+    def test_one_shared_file_reaches_every_worker_that_holds_it(self, repo):
+        assert repo.sync() == 0
+
+        shared = self._hash(repo.root / "lib/Cargo.toml")
+        for name in ("api", "web"):
+            source = json.loads(repo.interfaces[name].read_text())["source"]
+            assert source["../lib/Cargo.toml"] == shared
+
+    def test_a_hash_that_was_stale_stays_and_warns(self, repo, capsys):
+        stale = "sha256:" + "0" * 64
+        path = repo.interfaces["api"]
+        current = json.loads(path.read_text())["source"]["Cargo.toml"]
+        path.write_text(path.read_text().replace(current, stale))
+
+        assert repo.sync() == 0
+
+        source = json.loads(path.read_text())["source"]
+        assert source["Cargo.toml"] == stale
+        assert source["Cargo.lock"] == self._hash(repo.root / "api/Cargo.lock")
+        warnings = [line for line in capsys.readouterr().err.splitlines() if line.startswith("warning")]
+        assert len(warnings) == 1
+        assert "the hash of Cargo.toml was stale" in warnings[0]
+
+    @staticmethod
+    def _bump(repo) -> subprocess.CompletedProcess[str]:
+        r = run_script("bump", str(repo.root / "lib" / "Cargo.toml"), "--kind", "none", "--target", "0.2.0")
+        assert r.returncode == 0, r.stderr
+        return r
+
+    def test_a_hand_bump_keeps_the_record_current(self, repo):
+        before = {name: path.read_text() for name, path in repo.interfaces.items()}
+
+        r = self._bump(repo)
+
+        assert "warning" not in r.stderr
+        for name, path in repo.interfaces.items():
+            assert path.read_text() == self._expected(repo, name, before[name])
+
+    def test_a_hand_bump_then_the_sync_keep_the_record_current(self, repo, capsys):
+        before = {name: path.read_text() for name, path in repo.interfaces.items()}
+
+        r = self._bump(repo)
+        assert repo.sync() == 0
+
+        assert "warning" not in r.stderr + capsys.readouterr().err
+        for name, path in repo.interfaces.items():
+            assert path.read_text() == self._expected(repo, name, before[name])
+
+    @pytest.mark.parametrize("then_sync", [False, True])
+    def test_a_hand_bump_keeps_a_hash_that_was_stale(self, repo, capsys, then_sync):
+        stale = "sha256:" + "0" * 64
+        path = repo.interfaces["lib"]
+        current = json.loads(path.read_text())["source"]["Cargo.toml"]
+        path.write_text(path.read_text().replace(current, stale))
+
+        r = self._bump(repo)
+        if then_sync:
+            assert repo.sync() == 0
+
+        assert json.loads(path.read_text())["source"]["Cargo.toml"] == stale
+        errors = r.stderr + capsys.readouterr().err
+        assert len([line for line in errors.splitlines() if line.startswith("warning")]) == 1
+        assert "the hash of Cargo.toml was stale" in errors
+
+    def test_sync_lock_keeps_the_record_current(self, repo):
+        lib = repo.root / "lib"
+        repo.write("lib/Cargo.toml", '[package]\nname = "lib"\nversion = "0.2.0"\n')
+
+        r = run_script("sync-lock", str(lib / "Cargo.toml"))
+
+        assert r.returncode == 0, r.stderr
+        source = json.loads(repo.interfaces["lib"].read_text())["source"]
+        assert source["Cargo.lock"] == self._hash(lib / "Cargo.lock")
+
+    def test_a_second_run_changes_nothing(self, repo, capsys):
+        assert repo.sync() == 0
+        once = {path: path.read_bytes() for path in repo.root.rglob("*") if path.is_file() and ".git" not in path.parts}
+        capsys.readouterr()
+
+        assert repo.sync() == 0
+
+        assert {path: path.read_bytes() for path in once} == once
+        assert capsys.readouterr().err == ""

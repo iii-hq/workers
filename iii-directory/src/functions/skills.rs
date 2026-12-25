@@ -32,7 +32,7 @@ use iii_sdk::fx::{Fx, Read};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, CallRequestWithMetadata, IIIClient, RegisterFunction};
@@ -40,9 +40,10 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::json;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 
 use crate::config::{SharedConfig, SkillsConfig};
+use crate::events;
 use crate::fs_source::{self, FsSkill, SkillFrontmatter};
 use crate::functions::error::{NextAction, SuggestEntry, invalid_input_message, not_found_message};
 
@@ -216,30 +217,79 @@ pub struct SkillGetOutput {
 
 // ────────────────── registered-workers cache ──────────────────────────
 //
-// Caches the set of installed worker names so `resolve_visible_skills`
-// doesn't hit `compose::status` on every read.  The cache is:
+// The set of installed worker names, as `compose::status` last gave it. The
+// skill functions only read it:
 //
-//   1. Populated lazily on first read.
-//   2. Invalidated on every `engine::on-workers-changed` event (with
-//      auto_download on), after an auto-download writes skills, and after
-//      a kit apply moves workers.
-//   3. On error / daemon-down, falls back to the last-known set.
-//      If no cached set exists yet, returns `None` (meaning: unfiltered).
+//   background task     ── at the start, then each `registry_cache_ttl_ms` ─┐
+//   __on_workers_changed ── a worker connects or goes away ─────────────────┤
+//   kits::apply         ── after it moved workers ──────────────────────────┤
+//   search_functions    ── when the set is older than the TTL ──────────────┤
+//                                                                           ▼
+//   skills::*, agents::get ◄── known() ── the last set ◄── compose::status ─┘
+//
+//   1. An old set stays until the next answer: an error or a busy project
+//      never empties it.
+//   2. With no answer yet, `known` waits for the first one until 3 s after the
+//      start, then gives `None` (meaning: unfiltered).
 
-/// Internal cache entry. `pub(crate)` so tests in sibling modules
-/// can populate / inspect it without refactoring the cache.
-pub(crate) struct CacheEntry {
-    pub(crate) workers: HashSet<String>,
-    pub(crate) fetched_at: Instant,
+/// How long after the start of the worker a read waits for the first answer of
+/// Compose, which holds its own answer back for at most 2 s.
+const FIRST_ANSWER_WAIT: Duration = Duration::from_secs(3);
+/// The pause while an operation holds the project (`PROJECT_BUSY`): it doubles
+/// up to the last one, which is how late the set can be when the operation ends.
+const FIRST_BUSY_PAUSE: Duration = Duration::from_secs(1);
+const LAST_BUSY_PAUSE: Duration = Duration::from_secs(4);
+/// The pause of the background task after a call with no answer: it doubles up
+/// to the last one.
+const FIRST_RETRY: Duration = Duration::from_secs(1);
+const LAST_RETRY: Duration = Duration::from_secs(300);
+/// The shortest pause of the background task, for a TTL of 0.
+const MIN_REFRESH: Duration = Duration::from_secs(5);
+
+/// How a call of `compose::status` ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// Compose gave its containers.
+    Answer,
+    /// An operation holds the project: ask again when it ends.
+    Busy,
+    /// Any other error, or a reply without containers.
+    NoAnswer,
+    /// The engine does not let this worker call it (`FORBIDDEN`, as in a sealed
+    /// run). The background task ends.
+    Closed,
 }
 
-/// Thread-safe cache of installed worker names.
+/// What Compose last said.
+struct Answer {
+    /// The number of its request.
+    request: u64,
+    at: Instant,
+    workers: HashSet<String>,
+    status: Arc<serde_json::Value>,
+}
+
+#[derive(Default)]
+struct Registered {
+    last: Option<Answer>,
+    /// A call ended with neither an answer nor `PROJECT_BUSY`: reads no longer
+    /// wait for the first answer.
+    no_answer: bool,
+}
+
+/// The installed worker names, shared by the functions of this worker.
 pub struct RegisteredWorkersCache {
-    /// `pub(crate)` so tests in sibling modules can inspect / populate.
-    pub(crate) inner: Mutex<Option<CacheEntry>>,
+    state: watch::Sender<Registered>,
+    /// Until when a read waits for the first answer.
+    first_by: tokio::time::Instant,
     /// Live TTL in ms, shared with the registry cache and updated on a
     /// `configuration:updated` reload (see `configuration::apply_config`).
     ttl_ms: Arc<AtomicU64>,
+    /// How many requests started. An answer never replaces the one of a later
+    /// request.
+    requests: AtomicU64,
+    /// Held by the one task that waits for a busy project.
+    turn: Mutex<()>,
 }
 
 impl RegisteredWorkersCache {
@@ -251,86 +301,180 @@ impl RegisteredWorkersCache {
     /// Construct sharing a live TTL cell with the rest of the worker.
     pub fn new_shared(ttl_ms: Arc<AtomicU64>) -> Self {
         Self {
-            inner: Mutex::new(None),
+            state: watch::Sender::new(Registered::default()),
+            first_by: tokio::time::Instant::now() + FIRST_ANSWER_WAIT,
             ttl_ms,
+            requests: AtomicU64::new(0),
+            turn: Mutex::new(()),
         }
     }
 
-    /// Invalidate the cache so the next `get_or_fetch` call re-fetches.
-    pub async fn invalidate(&self) {
-        let mut lock = self.inner.lock().await;
-        *lock = None;
+    /// The last known set, from memory. `None` when Compose has not answered
+    /// yet — caller should fall back to unfiltered. Makes no call and starts
+    /// none: it only waits a short time after the start for the first answer.
+    pub async fn known(&self) -> Option<HashSet<String>> {
+        let mut state = self.state.subscribe();
+        let first = state.wait_for(|state| state.last.is_some() || state.no_answer);
+        let _ = tokio::time::timeout_at(self.first_by, first).await;
+        self.last_workers()
     }
 
-    /// Get the cached set if fresh, or fetch from the engine via
-    /// `compose::status`. Returns `None` when both the fetch fails AND
-    /// there is no stale cached set — caller should fall back to
-    /// unfiltered.
-    ///
-    /// The mutex is NOT held across the `iii.call` await — the lock
-    /// is acquired only to check / update the cache entry. A brief
-    /// duplicate fetch on simultaneous cache misses is acceptable and
-    /// far cheaper than serialising all reads behind a 5 s RPC.
+    /// The set from memory while it is younger than the TTL, else after one
+    /// call of `compose::status`.
     pub async fn get_or_fetch(&self, iii: &IIIClient) -> Option<HashSet<String>> {
-        // Phase 1: check for a fresh cache entry under the lock.
-        {
-            let lock = self.inner.lock().await;
-            if let Some(entry) = lock.as_ref()
-                && entry.fetched_at.elapsed().as_millis()
-                    < self.ttl_ms.load(Ordering::Relaxed) as u128
-            {
-                return Some(entry.workers.clone());
-            }
-            // Drop the guard before the async fetch.
+        let ttl = Duration::from_millis(self.ttl_ms.load(Ordering::Relaxed));
+        let fresh = |answer: &Answer| answer.at.elapsed() < ttl;
+        if !self.state.borrow().last.as_ref().is_some_and(fresh) {
+            self.ask(iii).await;
         }
-
-        self.fetch_and_store(iii).await
+        self.last_workers()
     }
 
-    /// Always fetch `compose::status` fresh (ignoring the TTL), refresh the
-    /// cache, and return the current registered set (falling back to the
-    /// last-known set on error). Used by `directory::skills::index` so a
-    /// just-registered worker shows up immediately instead of waiting on
-    /// the TTL or a worker-change cache invalidation.
-    pub async fn get_fresh(&self, iii: &IIIClient) -> Option<HashSet<String>> {
-        self.fetch_and_store(iii).await
+    fn last_workers(&self) -> Option<HashSet<String>> {
+        let state = self.state.borrow();
+        state.last.as_ref().map(|answer| answer.workers.clone())
     }
 
-    /// Fetch the compose project status from the engine WITHOUT holding
-    /// the lock, then store the result (or fall back to the stale set on
-    /// error). `compose::status` replaced `worker::list` in iii 0.23; see
+    /// The last reply of `compose::status`.
+    pub fn status(&self) -> Option<Arc<serde_json::Value>> {
+        let state = self.state.borrow();
+        state.last.as_ref().map(|answer| answer.status.clone())
+    }
+
+    /// Calls `compose::status` one time and keeps the answer. An answer that
+    /// changes the set of names calls `directory::skills::on-change`: a list
+    /// read before it was filtered with the old set, or not at all.
+    /// `compose::status` replaced `worker::list` in iii 0.23; see
     /// [`compose_status_request`] for how the call is routed.
-    async fn fetch_and_store(&self, iii: &IIIClient) -> Option<HashSet<String>> {
-        let result = iii.call(compose_status_request(5_000)).await;
+    pub async fn ask(&self, iii: &IIIClient) -> Asked {
+        let call = || iii.call(compose_status_request(5_000));
+        let changed = || {
+            let payload = serde_json::json!({ "op": "workers" });
+            events::send_change(iii, events::SKILLS_ON_CHANGE, payload)
+        };
+        self.ask_with(call, changed).await
+    }
 
-        // Re-acquire the lock and store or fall back.
-        let mut lock = self.inner.lock().await;
-        match result {
-            Ok(val) => match parse_worker_names(&val) {
-                Some(names) => {
-                    let entry = CacheEntry {
-                        workers: names.clone(),
-                        fetched_at: Instant::now(),
-                    };
-                    *lock = Some(entry);
-                    Some(names)
+    async fn ask_with<C, CallFut, A, AnnounceFut>(&self, call: C, changed: A) -> Asked
+    where
+        C: FnOnce() -> CallFut,
+        CallFut: Future<Output = Result<serde_json::Value, Error>>,
+        A: FnOnce() -> AnnounceFut,
+        AnnounceFut: Future<Output = ()>,
+    {
+        let request = self.requests.fetch_add(1, Ordering::SeqCst) + 1;
+        let reply = call().await;
+        let (asked, set_changed) = self.record(request, reply);
+        if set_changed {
+            changed().await;
+        }
+        asked
+    }
+
+    /// Asks until no operation holds the project. One task at a time asks: a
+    /// task that waited for its turn takes an answer that is newer than its
+    /// own start.
+    pub async fn ask_until_free(&self, iii: &IIIClient) -> Asked {
+        self.ask_until_free_with(|| self.ask(iii)).await
+    }
+
+    async fn ask_until_free_with<F, Fut>(&self, mut ask: F) -> Asked
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Asked>,
+    {
+        let started = self.requests.load(Ordering::SeqCst);
+        let _turn = self.turn.lock().await;
+        let mut pause = FIRST_BUSY_PAUSE;
+        loop {
+            let newer = |answer: &Answer| answer.request > started;
+            if self.state.borrow().last.as_ref().is_some_and(newer) {
+                return Asked::Answer;
+            }
+            match ask().await {
+                Asked::Busy => {
+                    tokio::time::sleep(pause).await;
+                    pause = (pause * 2).min(LAST_BUSY_PAUSE);
                 }
-                None => {
-                    tracing::warn!(
-                        "compose::status returned no `containers` array; keeping last-known registered set"
-                    );
-                    lock.as_ref().map(|entry| entry.workers.clone())
-                }
-            },
-            Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    "compose::status failed; using last-known registered set"
-                );
-                // Return stale cache if available.
-                lock.as_ref().map(|entry| entry.workers.clone())
+                asked => return asked,
             }
         }
+    }
+
+    /// Asks at the start, and then each TTL: a change with no worker event (a
+    /// worker that never started) is found by this. Ends when the engine
+    /// refuses the call.
+    pub fn keep_current(self: Arc<Self>, iii: Arc<IIIClient>) {
+        tokio::spawn(async move {
+            let mut retry = FIRST_RETRY;
+            loop {
+                let pause = match self.ask_until_free(&iii).await {
+                    Asked::Closed => return,
+                    Asked::NoAnswer => {
+                        let pause = retry;
+                        retry = (retry * 2).min(LAST_RETRY);
+                        pause
+                    }
+                    Asked::Answer | Asked::Busy => {
+                        retry = FIRST_RETRY;
+                        Duration::from_millis(self.ttl_ms.load(Ordering::Relaxed)).max(MIN_REFRESH)
+                    }
+                };
+                tokio::time::sleep(pause).await;
+            }
+        });
+    }
+
+    /// Keeps the reply to request number `request`. The flag says that the set
+    /// of names is now another one, also for the first answer.
+    pub(crate) fn record(
+        &self,
+        request: u64,
+        reply: Result<serde_json::Value, Error>,
+    ) -> (Asked, bool) {
+        let asked = match &reply {
+            Ok(status) if status.get("containers").is_some_and(|c| c.is_array()) => Asked::Answer,
+            Ok(_) => Asked::NoAnswer,
+            Err(Error::Remote { code, .. }) if code == "PROJECT_BUSY" => Asked::Busy,
+            Err(Error::Remote { code, .. }) if code == "FORBIDDEN" => Asked::Closed,
+            Err(_) => Asked::NoAnswer,
+        };
+        if matches!(asked, Asked::NoAnswer | Asked::Closed) {
+            let error = match &reply {
+                Ok(_) => "the reply has no `containers` array".to_string(),
+                Err(error) => error.to_string(),
+            };
+            if self.state.borrow().no_answer {
+                tracing::debug!(%error, "compose::status failed; using last-known registered set");
+            } else {
+                tracing::warn!(%error, "compose::status failed; using last-known registered set");
+            }
+        }
+        let mut changed = false;
+        self.state.send_modify(|state| match (asked, reply) {
+            (Asked::Answer, Ok(status)) => {
+                let newest = state
+                    .last
+                    .as_ref()
+                    .is_none_or(|last| last.request < request);
+                if newest && let Some(workers) = parse_worker_names(&status) {
+                    state.no_answer = false;
+                    changed = state
+                        .last
+                        .as_ref()
+                        .is_none_or(|last| last.workers != workers);
+                    state.last = Some(Answer {
+                        request,
+                        at: Instant::now(),
+                        workers,
+                        status: Arc::new(status),
+                    });
+                }
+            }
+            (Asked::Busy, _) => {}
+            _ => state.no_answer = true,
+        });
+        (asked, changed)
     }
 }
 
@@ -406,8 +550,8 @@ pub fn parse_worker_names(val: &serde_json::Value) -> Option<HashSet<String>> {
 //                 │
 //                 ▼
 //     ┌── filter_unregistered? ──┐
-//     │  YES: fetch/cache        │  NO: pass through
-//     │  compose::status         │
+//     │  YES: the last known set │  NO: pass through
+//     │  of compose::status      │
 //     │  keep only matched ns    │
 //     │  (+ agents-ns exempt)    │
 //     └──────────┬───────────────┘
@@ -422,8 +566,8 @@ pub fn parse_worker_names(val: &serde_json::Value) -> Option<HashSet<String>> {
 ///
 /// When `cfg.filter_unregistered` is true, only skills whose top
 /// namespace segment matches a registered (installed) worker name are
-/// returned. On daemon-down or first-boot-no-cache, falls back to
-/// the unfiltered set.
+/// returned. When Compose has not answered yet, falls back to the
+/// unfiltered set.
 ///
 /// System-installed skills from the read-only `agents_skills_folder`
 /// are appended last (shadowed by the same namespace under the global
@@ -434,8 +578,6 @@ pub fn parse_worker_names(val: &serde_json::Value) -> Option<HashSet<String>> {
 pub async fn resolve_visible_skills(
     cfg: &SkillsConfig,
     cache: &RegisteredWorkersCache,
-    iii: &IIIClient,
-    fresh: bool,
 ) -> Vec<FsSkill> {
     let global_root = cfg.resolved_skills_folder();
     let local_root = cfg.local_skills_folder();
@@ -449,16 +591,7 @@ pub async fn resolve_visible_skills(
     let filtered = if !cfg.filter_unregistered {
         merged
     } else {
-        // `fresh` callers (the index) re-fetch `compose::status` every call so a
-        // just-registered worker is never hidden by a stale registered-workers
-        // cache; cached callers (`list`/`get`) keep the TTL fast path.
-        let registered = if fresh {
-            cache.get_fresh(iii).await
-        } else {
-            cache.get_or_fetch(iii).await
-        };
-
-        match registered {
+        match cache.known().await {
             Some(registered) => {
                 let agents_ns: Vec<String> = agents_roots
                     .iter()
@@ -467,10 +600,7 @@ pub async fn resolve_visible_skills(
                 filter_to_registered(merged, &registered, &agents_ns, &kit_ns)
             }
             None => {
-                tracing::info!(
-                    "no cached registered workers and daemon unreachable; \
-                     returning unfiltered skill set"
-                );
+                tracing::info!("no answer of compose::status yet; returning unfiltered skill set");
                 merged
             }
         }
@@ -574,16 +704,14 @@ fn register_list_skills(
     cache: &Arc<RegisteredWorkersCache>,
 ) {
     let cfg_inner = cfg.clone();
-    let iii_inner = iii.clone();
     let cache_inner = cache.clone();
     iii.register_function(
         "directory::skills::list",
         RegisterFunction::new_async(move |input: ListSkillsInput| {
             let cfg = cfg_inner.load_full();
-            let iii = iii_inner.clone();
             let cache = cache_inner.clone();
             async move {
-                let entries = resolve_visible_skills(&cfg, &cache, &iii, false).await;
+                let entries = resolve_visible_skills(&cfg, &cache).await;
                 let out = list_skills_filtered(entries, &input);
                 Ok::<_, Error>(ListSkillsOutput { skills: out })
             }
@@ -656,16 +784,14 @@ fn register_get_skill(
     cache: &Arc<RegisteredWorkersCache>,
 ) {
     let cfg_inner = cfg.clone();
-    let iii_inner = iii.clone();
     let cache_inner = cache.clone();
     iii.register_function(
         "directory::skills::get",
         RegisterFunction::new_async(move |req: SkillGetInput| {
             let cfg = cfg_inner.load_full();
-            let iii = iii_inner.clone();
             let cache = cache_inner.clone();
             async move {
-                get_skill_visible(&cfg, &cache, &iii, req)
+                get_skill_visible(&cfg, &cache, req)
                     .await
                     .map_err(Error::Handler)
             }
@@ -681,16 +807,14 @@ fn register_index_skills(
     cache: &Arc<RegisteredWorkersCache>,
 ) {
     let cfg_inner = cfg.clone();
-    let iii_inner = iii.clone();
     let cache_inner = cache.clone();
     iii.register_function(
         "directory::skills::index",
         RegisterFunction::new_async(move |_input: IndexSkillsInput| {
             let cfg = cfg_inner.load_full();
-            let iii = iii_inner.clone();
             let cache = cache_inner.clone();
             async move {
-                let entries = resolve_visible_skills(&cfg, &cache, &iii, true).await;
+                let entries = resolve_visible_skills(&cfg, &cache).await;
                 let siblings = id_set(&entries);
                 // Agents-root skills are not workers: their `<ns>/index` ids
                 // would render as fake worker blocks and inflate
@@ -960,14 +1084,13 @@ fn worker_overview_redirect_note(
 async fn get_skill_visible(
     cfg: &SkillsConfig,
     cache: &RegisteredWorkersCache,
-    iii: &IIIClient,
     req: SkillGetInput,
 ) -> Result<SkillGetOutput, String> {
     let id = normalize_get_id(&req.id)?;
     reject_function_id_shaped(&id)?;
     validate_id(&id)?;
     let include_raw = req.raw.unwrap_or(false);
-    let visible = resolve_visible_skills(cfg, cache, iii, false).await;
+    let visible = resolve_visible_skills(cfg, cache).await;
     let siblings = id_set(&visible);
 
     if let Some(fs) = find_fs_skill_in(&visible, &id) {
@@ -975,7 +1098,7 @@ async fn get_skill_visible(
     }
 
     // Miss. Two recovery paths, in order of specificity:
-    let registered = cache.get_or_fetch(iii).await.unwrap_or_default();
+    let registered = cache.known().await.unwrap_or_default();
 
     // 1. A wrong sub-path under a single-skill worker (agents fabricate
     //    skill paths from function ids, e.g. `iii-sandbox/sandbox/create`)
@@ -1569,6 +1692,192 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    // ── the set of installed workers ────────────────────────────────────
+
+    fn containers(names: &[&str]) -> Result<serde_json::Value, Error> {
+        let containers: Vec<_> = names.iter().map(|n| json!({ "container": n })).collect();
+        Ok(json!({ "containers": containers }))
+    }
+
+    fn refused(code: &str) -> Result<serde_json::Value, Error> {
+        Err(Error::Remote {
+            code: code.into(),
+            message: "no".into(),
+            stacktrace: None,
+            details: None,
+        })
+    }
+
+    /// The namespaces that `directory::skills::list` shows, of `alpha` and `beta`.
+    async fn shown(cache: &RegisteredWorkersCache) -> Vec<String> {
+        let tmp = tempfile::tempdir().unwrap();
+        for worker in ["alpha", "beta"] {
+            let dir = tmp.path().join("skills").join(worker);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("index.md"),
+                "---\ntype: index\n---\n# W\n\nBody.\n",
+            )
+            .unwrap();
+        }
+        let mut cfg = cfg_with_skills_folder(&tmp.path().join("skills"));
+        cfg.local_skills_folder = tmp.path().join("local").to_string_lossy().into_owned();
+        cfg.agents_skills_folder = tmp.path().join("agents").to_string_lossy().into_owned();
+        assert!(cfg.filter_unregistered);
+        let mut shown: Vec<String> = resolve_visible_skills(&cfg, cache)
+            .await
+            .iter()
+            .filter_map(|skill| skill.id.split('/').next().map(str::to_string))
+            .filter(|worker| worker == "alpha" || worker == "beta")
+            .collect();
+        shown.sort();
+        shown
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn at_the_first_start_a_list_waits_for_the_answer_of_compose() {
+        let cache = Arc::new(RegisteredWorkersCache::new(60_000));
+        let asker = cache.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            asker.record(1, containers(&["alpha"]));
+        });
+        assert_eq!(shown(&cache).await, ["alpha"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn with_no_answer_of_compose_a_list_is_not_filtered() {
+        // Nothing comes: the wait has an end.
+        let cache = RegisteredWorkersCache::new(60_000);
+        let start = tokio::time::Instant::now();
+        assert_eq!(shown(&cache).await, ["alpha", "beta"]);
+        assert_eq!(start.elapsed().as_secs(), FIRST_ANSWER_WAIT.as_secs());
+        // One wait after the start, not one for each read of a long first `up`.
+        cache.record(1, refused("PROJECT_BUSY"));
+        let start = tokio::time::Instant::now();
+        assert_eq!(shown(&cache).await, ["alpha", "beta"]);
+        assert_eq!(start.elapsed(), Duration::ZERO);
+        // An error: no wait at all, and the first answer counts at once.
+        for code in ["function_not_found", "FORBIDDEN"] {
+            let cache = RegisteredWorkersCache::new(60_000);
+            cache.record(1, refused(code));
+            let start = tokio::time::Instant::now();
+            assert_eq!(shown(&cache).await, ["alpha", "beta"], "{code}");
+            assert_eq!(start.elapsed(), Duration::ZERO, "{code}");
+            cache.record(2, containers(&["beta"]));
+            assert_eq!(shown(&cache).await, ["beta"], "{code}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_old_set_stays_until_the_next_answer() {
+        let cache = RegisteredWorkersCache::new(0);
+        assert_eq!(cache.record(1, containers(&["alpha"])).0, Asked::Answer);
+        for (reply, asked) in [
+            (refused("PROJECT_BUSY"), Asked::Busy),
+            (refused("function_not_found"), Asked::NoAnswer),
+            (Err(Error::Timeout), Asked::NoAnswer),
+            (Ok(json!({ "workers": [] })), Asked::NoAnswer),
+            (Ok(json!({ "containers": "none" })), Asked::NoAnswer),
+            (refused("FORBIDDEN"), Asked::Closed),
+        ] {
+            assert_eq!(cache.record(2, reply).0, asked);
+            assert_eq!(shown(&cache).await, ["alpha"], "{asked:?}");
+        }
+        cache.record(3, containers(&["alpha", "beta"]));
+        assert_eq!(shown(&cache).await, ["alpha", "beta"]);
+        // A project with no worker is an answer.
+        cache.record(4, containers(&[]));
+        assert!(shown(&cache).await.is_empty());
+    }
+
+    /// Two events ask at the same time, and the first reply comes last.
+    #[tokio::test]
+    async fn a_late_answer_does_not_replace_a_newer_one() {
+        let cache = RegisteredWorkersCache::new(60_000);
+        cache.record(2, containers(&["alpha", "beta"]));
+        assert_eq!(cache.record(1, containers(&["alpha"])).0, Asked::Answer);
+        assert_eq!(shown(&cache).await, ["alpha", "beta"]);
+        assert_eq!(
+            cache.status().unwrap()["containers"][1]["container"],
+            "beta"
+        );
+    }
+
+    #[test]
+    fn a_change_of_the_set_is_the_first_answer_or_another_set() {
+        let cache = RegisteredWorkersCache::new(60_000);
+        assert!(!cache.record(1, refused("PROJECT_BUSY")).1);
+        assert!(cache.record(2, containers(&["alpha"])).1, "first answer");
+        assert!(!cache.record(3, containers(&["alpha"])).1, "the same set");
+        assert!(!cache.record(4, refused("TIMEOUT")).1, "no answer");
+        assert!(cache.record(6, containers(&["alpha", "beta"])).1);
+        assert!(!cache.record(5, containers(&["alpha"])).1, "a late answer");
+    }
+
+    /// A list that is read while the project is busy has the old set. The
+    /// change is called after the answer that has the new one.
+    #[tokio::test(start_paused = true)]
+    async fn a_new_set_after_a_busy_project_is_reported_one_time() {
+        let cache = RegisteredWorkersCache::new(60_000);
+        cache.record(1, containers(&["alpha"]));
+        cache.requests.store(1, Ordering::SeqCst);
+        let reported = std::sync::Mutex::new(Vec::new());
+        let replies = std::sync::Mutex::new(vec![
+            containers(&["alpha", "beta"]),
+            refused("PROJECT_BUSY"),
+        ]);
+        let ask = || {
+            let call = || async { replies.lock().unwrap().pop().unwrap() };
+            let changed = || async {
+                reported.lock().unwrap().push(cache.last_workers());
+            };
+            cache.ask_with(call, changed)
+        };
+        assert_eq!(ask().await, Asked::Busy);
+        assert_eq!(shown(&cache).await, ["alpha"]);
+        assert!(reported.lock().unwrap().is_empty());
+        assert_eq!(cache.ask_until_free_with(ask).await, Asked::Answer);
+        let reported = reported.lock().unwrap();
+        assert_eq!(reported.len(), 1);
+        assert_eq!(reported[0].as_ref().map(HashSet::len), Some(2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_project_is_asked_again_until_the_operation_ends() {
+        let cache = Arc::new(RegisteredWorkersCache::new(60_000));
+        cache.record(1, containers(&["alpha"]));
+        cache.requests.store(1, Ordering::SeqCst);
+        let ends = tokio::time::Instant::now() + Duration::from_secs(60);
+        let calls = Arc::new(AtomicU64::new(0));
+        let refresh = || {
+            let (cache, calls) = (cache.clone(), calls.clone());
+            tokio::spawn(async move {
+                let ask = || async {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    let request = cache.requests.fetch_add(1, Ordering::SeqCst) + 1;
+                    let done = tokio::time::Instant::now() >= ends;
+                    let reply = if done {
+                        containers(&["beta"])
+                    } else {
+                        refused("PROJECT_BUSY")
+                    };
+                    cache.record(request, reply).0
+                };
+                cache.ask_until_free_with(ask).await
+            })
+        };
+        // Two events of one operation: one of the two tasks asks.
+        let (first, second) = (refresh(), refresh());
+        tokio::time::sleep(Duration::from_secs(59)).await;
+        assert_eq!(shown(&cache).await, ["alpha"], "the old set, while it runs");
+        assert!(calls.load(Ordering::SeqCst) < 20);
+        tokio::time::sleep(Duration::from_secs(1) + LAST_BUSY_PAUSE).await;
+        assert_eq!(shown(&cache).await, ["beta"]);
+        assert_eq!(first.await.unwrap(), Asked::Answer);
+        assert_eq!(second.await.unwrap(), Asked::Answer);
+    }
 
     // ── normalize_get_id ────────────────────────────────────────────────
 

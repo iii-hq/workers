@@ -4,7 +4,7 @@
 //! varying endpoint URL and credentials.
 
 use super::*;
-use crate::fx::{R2, S3};
+use crate::fx::{AwsConfigFile, AwsCredentialsFile, R2, S3, aws_chain};
 use crate::material::Stage;
 use aws_config::retry::RetryConfig;
 use aws_config::{BehaviorVersion, Region};
@@ -17,7 +17,7 @@ use aws_sdk_s3::primitives::ByteStream;
 use aws_sdk_s3::types::{BucketLocationConstraint, CreateBucketConfiguration};
 use aws_smithy_types::error::metadata::ProvideErrorMetadata;
 use chrono::TimeZone;
-use iii_sdk::fx::{Fx, Get, Post};
+use iii_sdk::fx::{Fx, Get, Post, Read};
 use std::time::Duration;
 
 pub struct S3Backend {
@@ -115,7 +115,11 @@ impl S3Backend {
         if opts.fast_fail {
             loader = loader.retry_config(RetryConfig::standard().with_max_attempts(1));
         }
-        let sdk_config = loader.load().await;
+        let sdk_config = loader
+            .load()
+            .fx::<Read<AwsCredentialsFile>>()
+            .fx::<Read<AwsConfigFile>>()
+            .await;
         let mut s3_config = aws_sdk_s3::config::Builder::from(&sdk_config);
         if let Some(url) = opts.endpoint_url {
             s3_config = s3_config.endpoint_url(url);
@@ -183,8 +187,7 @@ impl S3Backend {
             ),
             None => format!("bytes={}-", range.offset),
         };
-        let mut g = self
-            .client
+        let mut g = aws_chain(&self.client)
             .get_object()
             .bucket(&self.bucket)
             .key(&key)
@@ -420,7 +423,7 @@ where
 #[async_trait]
 impl Backend for S3Backend {
     async fn head_bucket(&self) -> Result<(), BackendError> {
-        self.client
+        aws_chain(&self.client)
             .head_bucket()
             .bucket(&self.bucket)
             .send()
@@ -434,8 +437,7 @@ impl Backend for S3Backend {
     async fn put(&self, req: PutReq) -> Result<PutResp, BackendError> {
         let body = ByteStream::from(req.body.clone());
         let size = req.body.len() as u64;
-        let mut put = self
-            .client
+        let mut put = aws_chain(&self.client)
             .put_object()
             .bucket(&self.bucket)
             .key(&req.key)
@@ -469,7 +471,10 @@ impl Backend for S3Backend {
                 .get_range(req.key, req.version_id, range, req.max_inline_bytes)
                 .await;
         }
-        let mut g = self.client.get_object().bucket(&self.bucket).key(&req.key);
+        let mut g = aws_chain(&self.client)
+            .get_object()
+            .bucket(&self.bucket)
+            .key(&req.key);
         if let Some(v) = req.version_id {
             g = g.version_id(v);
         }
@@ -549,8 +554,7 @@ impl Backend for S3Backend {
         req: &crate::handlers::multipart::CreateReq,
     ) -> Result<crate::handlers::multipart::CreateResp, BackendError> {
         use aws_sdk_s3::types::{ChecksumAlgorithm, ChecksumType};
-        let r = self
-            .client
+        let r = aws_chain(&self.client)
             .create_multipart_upload()
             .bucket(&self.bucket)
             .key(&req.key)
@@ -578,8 +582,7 @@ impl Backend for S3Backend {
         let cfg = PresigningConfig::expires_in(Duration::from_secs(req.expires_in_seconds))
             .map_err(|e| multipart_invalid(&e.to_string()))?;
         let size = i64::try_from(req.size).map_err(|_| multipart_invalid("invalid size"))?;
-        let part = self
-            .client
+        let part = aws_chain(&self.client)
             .upload_part()
             .bucket(&self.bucket)
             .key(&req.key)
@@ -627,8 +630,7 @@ impl Backend for S3Backend {
         let mut parts = Vec::new();
         let mut marker = None;
         loop {
-            let r = self
-                .client
+            let r = aws_chain(&self.client)
                 .list_parts()
                 .bucket(&self.bucket)
                 .key(&req.key)
@@ -688,8 +690,7 @@ impl Backend for S3Backend {
                     .build()
             })
             .collect();
-        let r = self
-            .client
+        let r = aws_chain(&self.client)
             .complete_multipart_upload()
             .bucket(&self.bucket)
             .key(&req.key)
@@ -736,8 +737,7 @@ impl Backend for S3Backend {
         &self,
         req: &crate::handlers::multipart::Identity,
     ) -> Result<(), BackendError> {
-        match self
-            .client
+        match aws_chain(&self.client)
             .abort_multipart_upload()
             .bucket(&self.bucket)
             .key(&req.key)
@@ -754,7 +754,10 @@ impl Backend for S3Backend {
     }
 
     async fn head_object(&self, req: HeadReq) -> Result<HeadResp, BackendError> {
-        let mut h = self.client.head_object().bucket(&self.bucket).key(&req.key);
+        let mut h = aws_chain(&self.client)
+            .head_object()
+            .bucket(&self.bucket)
+            .key(&req.key);
         if let Some(v) = req.version_id {
             h = h.version_id(v);
         }
@@ -806,8 +809,7 @@ impl Backend for S3Backend {
     }
 
     async fn delete(&self, req: DeleteReq) -> Result<DeleteResp, BackendError> {
-        let mut d = self
-            .client
+        let mut d = aws_chain(&self.client)
             .delete_object()
             .bucket(&self.bucket)
             .key(&req.key);
@@ -824,8 +826,7 @@ impl Backend for S3Backend {
     }
 
     async fn list(&self, req: ListReq) -> Result<ListResp, BackendError> {
-        let mut list = self
-            .client
+        let mut list = aws_chain(&self.client)
             .list_objects_v2()
             .bucket(&self.bucket)
             .prefix(req.prefix)
@@ -885,7 +886,10 @@ impl Backend for S3Backend {
             })?;
         let presigned = match req.method {
             PresignMethod::Get => {
-                let mut get = self.client.get_object().bucket(&self.bucket).key(&req.key);
+                let mut get = aws_chain(&self.client)
+                    .get_object()
+                    .bucket(&self.bucket)
+                    .key(&req.key);
                 if let Some(cd) = req.response_content_disposition {
                     get = get.response_content_disposition(cd);
                 }
@@ -895,7 +899,10 @@ impl Backend for S3Backend {
                 get.presigned(cfg).await.map_err(map_s3_error)?
             }
             PresignMethod::Put => {
-                let mut put = self.client.put_object().bucket(&self.bucket).key(&req.key);
+                let mut put = aws_chain(&self.client)
+                    .put_object()
+                    .bucket(&self.bucket)
+                    .key(&req.key);
                 if let Some(ct) = &req.content_type {
                     put = put.content_type(ct);
                 }
@@ -973,8 +980,7 @@ impl Backend for S3Backend {
                 version_id,
             }));
         }
-        let mut copy = self
-            .client
+        let mut copy = aws_chain(&self.client)
             .copy_object()
             .bucket(&self.bucket)
             .key(&req.key)
@@ -1025,8 +1031,7 @@ impl Backend for S3Backend {
             )
             .await?
         } else {
-            let mut copy = self
-                .client
+            let mut copy = aws_chain(&self.client)
                 .copy_object()
                 .bucket(&self.bucket)
                 .key(&req.key)
@@ -1073,8 +1078,7 @@ impl Backend for S3Backend {
                 inner_code: None,
                 message: format!("delete objects: {error}"),
             })?;
-        let resp = self
-            .client
+        let resp = aws_chain(&self.client)
             .delete_objects()
             .bucket(&self.bucket)
             .delete(delete)
@@ -1167,7 +1171,7 @@ impl Backend for S3Backend {
     }
 
     async fn probe(&self) -> Result<(), ProbeFailure> {
-        self.client
+        aws_chain(&self.client)
             .list_objects_v2()
             .bucket(&self.bucket)
             .delimiter("/")
@@ -1181,8 +1185,7 @@ impl Backend for S3Backend {
     }
 
     async fn ensure_bucket(&self) -> Result<bool, BackendError> {
-        match self
-            .client
+        match aws_chain(&self.client)
             .head_bucket()
             .bucket(&self.bucket)
             .send()
@@ -1213,7 +1216,7 @@ impl Backend for S3Backend {
                 _ => return Err(with_operation("HeadBucket", map_s3_error(error))),
             },
         }
-        let mut create = self.client.create_bucket().bucket(&self.bucket);
+        let mut create = aws_chain(&self.client).create_bucket().bucket(&self.bucket);
         if let Some(region) = &self.location_constraint {
             create = create.create_bucket_configuration(
                 CreateBucketConfiguration::builder()
@@ -1299,8 +1302,7 @@ impl S3RelayUpload {
         let upload_id = match &self.upload_id {
             Some(id) => id.clone(),
             None => {
-                let created = self
-                    .client
+                let created = aws_chain(&self.client)
                     .create_multipart_upload()
                     .bucket(&self.bucket)
                     .key(&self.key)
@@ -1323,8 +1325,7 @@ impl S3RelayUpload {
         // The part leaves with the buffer's allocation; the next write
         // reserves a new one.
         let body = std::mem::take(&mut self.buffer);
-        let sent = self
-            .client
+        let sent = aws_chain(&self.client)
             .upload_part()
             .bucket(&self.bucket)
             .key(&self.key)
@@ -1386,8 +1387,7 @@ impl RelayUpload for S3RelayUpload {
     async fn relay_finish(&mut self) -> Result<PutResp, BackendError> {
         let if_none_match = self.if_none_match;
         let Some(upload_id) = self.upload_id.clone() else {
-            let mut put = self
-                .client
+            let mut put = aws_chain(&self.client)
                 .put_object()
                 .bucket(&self.bucket)
                 .key(&self.key)
@@ -1411,8 +1411,7 @@ impl RelayUpload for S3RelayUpload {
         if !self.buffer.is_empty() {
             self.send_part().await?;
         }
-        let mut complete = self
-            .client
+        let mut complete = aws_chain(&self.client)
             .complete_multipart_upload()
             .bucket(&self.bucket)
             .key(&self.key)
@@ -1443,8 +1442,7 @@ impl RelayUpload for S3RelayUpload {
         self.buffer = Vec::new();
         self.parts = Vec::new();
         if let Some(upload_id) = &self.upload_id {
-            let answer = self
-                .client
+            let answer = aws_chain(&self.client)
                 .abort_multipart_upload()
                 .bucket(&self.bucket)
                 .key(&self.key)
@@ -1473,8 +1471,7 @@ impl S3Backend {
     /// Read a copy's source: what pins the copy (its ETag) and the headers
     /// the copy keeps.
     async fn copy_source_head(&self, key: &str) -> Result<CopySource, BackendError> {
-        let resp = self
-            .client
+        let resp = aws_chain(&self.client)
             .head_object()
             .bucket(&self.bucket)
             .key(key)
@@ -1520,8 +1517,7 @@ impl S3Backend {
             // of it can mix in: there is no `SOURCE_CHANGED` to answer (and
             // none to undo, which could remove another writer's object). A
             // move still leaves a source replaced since in place.
-            let mut put = self
-                .client
+            let mut put = aws_chain(&self.client)
                 .put_object()
                 .bucket(&self.bucket)
                 .key(key)
@@ -1543,8 +1539,7 @@ impl S3Backend {
                 .map_err(|error| conditional_error(error, if_none_match))?;
             return Ok((resp.e_tag.unwrap_or_default(), resp.version_id));
         }
-        let created = self
-            .client
+        let created = aws_chain(&self.client)
             .create_multipart_upload()
             .bucket(&self.bucket)
             .key(key)
@@ -1568,8 +1563,7 @@ impl S3Backend {
             .copy_parts(source, source_key, key, &upload_id, from, if_none_match)
             .await;
         if copied.is_err()
-            && let Err(error) = self
-                .client
+            && let Err(error) = aws_chain(&self.client)
                 .abort_multipart_upload()
                 .bucket(&self.bucket)
                 .key(key)
@@ -1600,8 +1594,7 @@ impl S3Backend {
         let parts: Vec<CompletedPart> = futures_util::stream::iter(ranges.into_iter().enumerate())
             .map(|(index, (start, end))| async move {
                 let number = index as i32 + 1;
-                let mut part = self
-                    .client
+                let mut part = aws_chain(&self.client)
                     .upload_part_copy()
                     .bucket(&self.bucket)
                     .key(key)
@@ -1641,8 +1634,7 @@ impl S3Backend {
             .buffered(COPY_PART_CONCURRENCY)
             .try_collect()
             .await?;
-        let mut complete = self
-            .client
+        let mut complete = aws_chain(&self.client)
             .complete_multipart_upload()
             .bucket(&self.bucket)
             .key(key)
@@ -1692,7 +1684,10 @@ impl S3Backend {
             Err(BackendError::NotFound) => return SourceRemoval::deleted(check),
             Err(error) => return SourceRemoval::failed(check, error),
         }
-        let mut delete = self.client.delete_object().bucket(&self.bucket).key(key);
+        let mut delete = aws_chain(&self.client)
+            .delete_object()
+            .bucket(&self.bucket)
+            .key(key);
         if conditional {
             delete = delete.if_match(&from.etag);
         }
@@ -1733,8 +1728,7 @@ impl S3Backend {
             super::RESERVED_PREFIX,
             hex::encode(rand::random::<[u8; 8]>())
         );
-        let put = self
-            .client
+        let put = aws_chain(&self.client)
             .put_object()
             .bucket(&self.bucket)
             .key(&key)
@@ -1744,8 +1738,7 @@ impl S3Backend {
             .fx::<Post<R2>>()
             .await
             .ok()?;
-        let wrong = self
-            .client
+        let wrong = aws_chain(&self.client)
             .delete_object()
             .bucket(&self.bucket)
             .key(&key)
@@ -1768,8 +1761,7 @@ impl S3Backend {
         if let Ok(deleted) = &wrong {
             versions.extend(deleted.version_id().map(str::to_string));
         } else if versions.is_empty() {
-            let deleted = self
-                .client
+            let deleted = aws_chain(&self.client)
                 .delete_object()
                 .bucket(&self.bucket)
                 .key(&key)
@@ -1787,8 +1779,7 @@ impl S3Backend {
         versions.retain(|id| !id.is_empty());
         versions.dedup();
         for version in versions {
-            let _ = self
-                .client
+            let _ = aws_chain(&self.client)
                 .delete_object()
                 .bucket(&self.bucket)
                 .key(&key)

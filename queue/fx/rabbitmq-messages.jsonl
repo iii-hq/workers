@@ -1,0 +1,76 @@
+{"routing_key": "iii.__fn_queue::fxq::dlq.queue", "properties": {"delivery_mode": 2}, "payload": "a dead letter of another publisher", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxq::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-odd", "headers": {"function_id": 5, "traceparent": 5, "baggage": 5, "namespace": 5, "x-attempt": "1", "x-death": ["x", {"time": "today"}]}}, "payload": "{\"n\": 1}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxq.queue", "properties": {"delivery_mode": 2}, "payload": "not JSON", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxodd.queue", "properties": {"delivery_mode": 2, "message_id": "fx-odd-2", "headers": {"function_id": 5, "traceparent": 5, "baggage": 5, "namespace": 5, "x-attempt": "1"}}, "payload": "{\"n\": 2}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxlocked::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-l1"}, "payload": "{\"n\": 1}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxw::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-w0", "content_type": "application/json", "content_encoding": "identity", "priority": 1, "correlation_id": "fx-c", "reply_to": "fx-r", "expiration": "3600000", "timestamp": 1750000000, "type": "fx", "app_id": "fx", "cluster_id": "fx"}, "payload": "{\"n\": 0}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxnoex::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-n1"}, "payload": "{\"n\": 1}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxgone::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-g1"}, "payload": "{\"n\": 1}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxgone::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-g2"}, "payload": "{\"n\": 2}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxl1::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fxl1-1"}, "payload": "{\"n\": 1}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxl1::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fxl1-2"}, "payload": "{\"n\": 2}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxl1::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fxl1-3"}, "payload": "{\"n\": 3}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxl2::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fxl2-1"}, "payload": "{\"n\": 1}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxl2::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fxl2-2"}, "payload": "{\"n\": 2}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxl2::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fxl2-3"}, "payload": "{\"n\": 3}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxl3::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fxl3-1"}, "payload": "{\"n\": 1}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxl3::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fxl3-2"}, "payload": "{\"n\": 2}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxl3::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fxl3-3"}, "payload": "{\"n\": 3}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxl4::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fxl4-1"}, "payload": "{\"n\": 1}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxl4::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fxl4-2"}, "payload": "{\"n\": 2}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxl4::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fxl4-3"}, "payload": "{\"n\": 3}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxunread::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-r1"}, "payload": "{\"n\": 1}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxorphan::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-o1"}, "payload": "{\"n\": 1}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxfull::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-u1"}, "payload": "{\"n\": 1}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m1"}, "payload": "{\"n\": 1}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m2"}, "payload": "{\"n\": 2}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m3"}, "payload": "{\"n\": 3}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m4"}, "payload": "{\"n\": 4}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m5"}, "payload": "{\"n\": 5}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m6"}, "payload": "{\"n\": 6}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m7"}, "payload": "{\"n\": 7}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m8"}, "payload": "{\"n\": 8}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m9"}, "payload": "{\"n\": 9}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m10"}, "payload": "{\"n\": 10}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m11"}, "payload": "{\"n\": 11}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m12"}, "payload": "{\"n\": 12}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m13"}, "payload": "{\"n\": 13}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m14"}, "payload": "{\"n\": 14}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m15"}, "payload": "{\"n\": 15}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m16"}, "payload": "{\"n\": 16}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m17"}, "payload": "{\"n\": 17}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m18"}, "payload": "{\"n\": 18}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m19"}, "payload": "{\"n\": 19}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m20"}, "payload": "{\"n\": 20}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m21"}, "payload": "{\"n\": 21}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m22"}, "payload": "{\"n\": 22}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m23"}, "payload": "{\"n\": 23}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m24"}, "payload": "{\"n\": 24}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m25"}, "payload": "{\"n\": 25}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m26"}, "payload": "{\"n\": 26}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m27"}, "payload": "{\"n\": 27}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m28"}, "payload": "{\"n\": 28}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m29"}, "payload": "{\"n\": 29}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m30"}, "payload": "{\"n\": 30}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m31"}, "payload": "{\"n\": 31}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m32"}, "payload": "{\"n\": 32}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m33"}, "payload": "{\"n\": 33}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m34"}, "payload": "{\"n\": 34}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m35"}, "payload": "{\"n\": 35}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m36"}, "payload": "{\"n\": 36}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m37"}, "payload": "{\"n\": 37}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m38"}, "payload": "{\"n\": 38}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m39"}, "payload": "{\"n\": 39}", "payload_encoding": "string"}
+{"routing_key": "iii.__fn_queue::fxmany::dlq.queue", "properties": {"delivery_mode": 2, "message_id": "fx-m40"}, "payload": "{\"n\": 40}", "payload_encoding": "string"}
+{"routing_key": "iii.fx.two.@a.dlq", "properties": {"delivery_mode": 2}, "payload": "{\"job\": {\"id\": \"t-1\", \"topic\": \"fx.two\", \"data\": {\"n\": 1}, \"attempts_made\": 1, \"max_attempts\": 1, \"created_at\": 1750000000000}, \"error\": \"the subscriber said no\", \"exhausted_at\": 1750000001000}", "payload_encoding": "string"}
+{"routing_key": "iii.fx.two.@a.dlq", "properties": {"delivery_mode": 2}, "payload": "{\"job\": {\"id\": \"t-2\", \"topic\": \"fx.two\", \"data\": {\"n\": 2}, \"attempts_made\": 1, \"max_attempts\": 1, \"created_at\": 1750000000000}, \"error\": \"the subscriber said no\", \"exhausted_at\": 1750000001000}", "payload_encoding": "string"}
+{"routing_key": "iii.fx.two.@b.dlq", "properties": {"delivery_mode": 2}, "payload": "{\"job\": {\"id\": \"t-1\", \"topic\": \"fx.two\", \"data\": {\"n\": 1}, \"attempts_made\": 1, \"max_attempts\": 1, \"created_at\": 1750000000000}, \"error\": \"the subscriber said no\", \"exhausted_at\": 1750000001000}", "payload_encoding": "string"}
+{"routing_key": "iii.fx.two.@b.dlq", "properties": {"delivery_mode": 2}, "payload": "{\"job\": {\"id\": \"t-3\", \"topic\": \"fx.two\", \"data\": {\"n\": 3}, \"attempts_made\": 1, \"max_attempts\": 1, \"created_at\": 1750000000000}, \"error\": \"the subscriber said no\", \"exhausted_at\": 1750000001000}", "payload_encoding": "string"}
+{"routing_key": "iii.fx.one.@a.dlq", "properties": {"delivery_mode": 2}, "payload": "{\"job\": {\"id\": \"t-4\", \"topic\": \"fx.one\", \"data\": {\"n\": 4}, \"attempts_made\": 1, \"max_attempts\": 1, \"created_at\": 1750000000000}, \"error\": \"the subscriber said no\", \"exhausted_at\": 1750000001000}", "payload_encoding": "string"}
+{"routing_key": "iii.fx.one.@a.dlq", "properties": {"delivery_mode": 2}, "payload": "{\"job\": {\"id\": \"t-5\"}}", "payload_encoding": "string"}
+{"routing_key": "iii.fx.one.@a.dlq", "properties": {"delivery_mode": 2}, "payload": "{\"note\": \"no job\"}", "payload_encoding": "string"}
+{"routing_key": "iii.fx.part.@a.dlq", "properties": {"delivery_mode": 2}, "payload": "{\"job\": {\"id\": \"t-7\", \"topic\": \"fx.part\", \"data\": {\"n\": 7}, \"attempts_made\": 1, \"max_attempts\": 1, \"created_at\": 1750000000000}, \"error\": \"the subscriber said no\", \"exhausted_at\": 1750000001000}", "payload_encoding": "string"}
+{"routing_key": "iii.fx.part.@a.dlq", "properties": {"delivery_mode": 2}, "payload": "{\"job\": {\"id\": \"t-8\"}}", "payload_encoding": "string"}
+{"routing_key": "iii.fx.none.dlq", "properties": {"delivery_mode": 2}, "payload": "{\"job\": {\"id\": \"t-6\", \"topic\": \"fx.none\", \"data\": {\"n\": 6}, \"attempts_made\": 1, \"max_attempts\": 1, \"created_at\": 1750000000000}, \"error\": \"the subscriber said no\", \"exhausted_at\": 1750000001000}", "payload_encoding": "string"}
+{"routing_key": "iii.fx.text.dlq", "properties": {"delivery_mode": 2}, "payload": "not JSON", "payload_encoding": "string"}
+{"routing_key": "iii.fx.nojob.dlq", "properties": {"delivery_mode": 2}, "payload": "{\"note\": \"no job\"}", "payload_encoding": "string"}
