@@ -150,6 +150,16 @@ it('says what goes in where, before the first click and while it asks', async ()
   expect(heard()).toContain('What is pushed until then goes in too.')
 })
 
+it('only joins the queue where the branch has one', async () => {
+  await show({ queues: true })
+  expect(label()).toBe('Add to the merge queue')
+  await click()
+  expect(label()).toBe('Add aaaaaaa to the merge queue of main?')
+  await show({ queues: true, does: 'turn-on-auto-merge' })
+  await click()
+  expect(label()).toBe('Add to the queue of main when checks pass?')
+})
+
 it('leaves the question to a dialog where there is one', async () => {
   await show({ isAskedElsewhere: true })
   await click()
