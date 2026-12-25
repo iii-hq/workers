@@ -15,6 +15,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { drawnColors, drawsColor } from './color-rules.mjs'
 import { controlFindings } from './control-rules.mjs'
 
 /**
@@ -41,6 +42,7 @@ export const rules = Object.freeze({
   'tailwind-in-worker': ['warning', 'worker markup has no Tailwind; use shared components/uiClasses/scoped CSS'],
   'plain-control': ['new', 'use Button, IconButton, Input, … from @iii-dev/console-ui; Pressable (host.components.Pressable, older consoles lack it) for one with a look of its own'],
   'control-name': ['new', 'give it words, aria-label or a label around it: people who hear the page and agents find it by its name'],
+  'drawn-color': ['new', 'a theme can only change a token: var(--color-…), or `lint-allow drawn-color` with the reason'],
   'risky-control': ['new', 'say what pressing it does for good: risky="Deletes the table and its rows", or risky={false}'],
 })
 
@@ -180,12 +182,14 @@ export function lintWorkerUi({ root = process.cwd(), scope = inferScope(root), s
             if (!topLevelParts(value).every(ok)) report('shadow', index, decl)
           }
           if (!(root && prop.startsWith('--')) && !value.includes('url(') && /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?)\(/i.test(value)) report('hex-color', index, decl)
+          if (!(root && prop.startsWith('--')) && drawsColor(prop, value)) report('drawn-color', index, decl)
           if (/^(?:transition|animation)(?:-duration|-delay)?$/.test(prop) && /\b\d*\.?\d+m?s\b/.test(value.replace(/var\([^)]*\)/g, ''))) report('motion-literal', index, decl)
         })
       }
     } else {
       const src = stripTs(text)
       each(/\bwindow\.(?:confirm|alert|prompt)\s*\(/g, src, (m) => report('no-window-dialogs', m.index))
+      for (const index of drawnColors(src, file)) report('drawn-color', index)
       if (tsx) {
         for (const re of ICON_SIZE_RES) each(re, src, (m) => report('icon-size', m.index))
         if (!/(?:^|\/)icons?\.tsx$|\/icons\//.test(file)) each(/<svg\b/g, src, (m) => report('no-inline-svg', m.index))
