@@ -12,6 +12,11 @@
   the side chat's own rules. The harness row declares `side_chats`; it does not
   declare `side_chat_voice`. Needs a harness with side chats of other
   harnesses; an older one ignores all of it.
+- **Files in a reply open on a click.** The note sessions get about iii asks
+  for each file a reply names as a link to its absolute path, with the line,
+  as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
+  asking which folder it is in. A conversation that already has the note keeps
+  the old one until it is compacted or you start a new one.
 - **Messages from other Claude Code sessions** (held-messages). A message
   Claude Code holds ("Held message from another session") is a `cc_msg_` card
   with `held_message`: the sender, the text, and Deliver, Always deliver in
@@ -135,6 +140,13 @@
 
 ### Fixed
 
+- **A message to a continued conversation is no longer left unsent.** When
+  Claude Code had to be continued (after a restart of the computer, say), the
+  message could be typed before Claude Code read its input: it stood in the
+  input line, never sent, and the turn ran until the person stopped it. The
+  worker waited for the prompt on the screen, which a continued session draws
+  from its last screen first. It now also waits until Claude Code turns
+  bracketed paste on, at most 10 s.
 - **Every dialog Claude Code shows gets its card, also while another card
   waits.** Sub-agents ask for several calls at once, and Claude Code shows
   their dialogs one at a time. The first card ends its Chat turn, so the second
