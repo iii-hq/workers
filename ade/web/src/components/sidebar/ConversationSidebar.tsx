@@ -109,7 +109,7 @@ interface ConversationSidebarProps {
   /** Import conversations from a file — a quiet action beside the list title. */
   onImport?: () => void
   /** Start a chat scoped to a project folder — a project header's plus. */
-  onCreateInProject?: (path: string) => void
+  onCreateInProject?: (path: string, orNext?: boolean) => void
   onSelect: (id: string) => void
   onRename: (id: string, title: string) => void
   onRemove: (id: string) => void
@@ -1006,7 +1006,8 @@ export function ConversationSidebar({
           chatProjects ?? [],
           recentFolderPaths(),
         )
-      if (folder) onCreateInProject?.(folder)
+      // Nobody named this folder: when it is gone, the next one will do.
+      if (folder) onCreateInProject?.(folder, true)
     }
     return (
       <ConversationGroupHeader

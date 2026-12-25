@@ -207,6 +207,22 @@ describe('NewChatDialog', () => {
     expect(onCreate).toHaveBeenCalledOnce()
   })
 
+  it('sends once when Enter comes twice before it has closed', async () => {
+    const { onCreate } = await mount()
+    await type('look at this')
+    const enter = () =>
+      document.body
+        .querySelector('textarea')
+        ?.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        )
+    await act(async () => {
+      enter()
+      enter()
+    })
+    expect(onCreate).toHaveBeenCalledOnce()
+  })
+
   it('waits for a file of the attach button too', async () => {
     const { file, arrive } = slowFile()
     const { onOpenFull } = await mount()
@@ -290,12 +306,18 @@ describe('NewChatDialog', () => {
       expect((await result()).model).toBe(other)
     })
 
-    it('stays the picked one, unless that is gone', async () => {
+    it('stays the picked one, also when that was missing for a moment', async () => {
       await mountWith(other, last, 'maker::third')
       await act(async () => picker.pick?.(other))
-      let result = await show(offer(last, other))
+      await show(offer('maker::third', last))
+      const result = await show(offer(last, other))
       expect((await result()).model).toBe(other)
-      result = await show(offer('maker::third', last))
+    })
+
+    it('is the last one when the picked one is gone', async () => {
+      await mountWith(other, last, 'maker::third')
+      await act(async () => picker.pick?.(other))
+      const result = await show(offer('maker::third', last))
       expect((await result()).model).toBe(last)
     })
   })

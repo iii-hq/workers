@@ -134,6 +134,8 @@ export function NewChatDialog({
     setLeaving(how)
   }
   const opening = useRef(0)
+  // It closes a moment after its draft has left: that goes once.
+  const left = useRef(false)
   const read = async (files: readonly File[]) => {
     const own = opening.current
     setReading((count) => count + 1)
@@ -161,6 +163,7 @@ export function NewChatDialog({
     setAttachments([])
     setReading(0)
     wait(null)
+    left.current = false
     if (start?.files.length) void read(start.files)
     setThinkingLevel(loadLastThinkingLevel() ?? DEFAULT_THINKING_LEVEL)
     setNoProject(start?.noProject ?? false)
@@ -222,12 +225,13 @@ export function NewChatDialog({
 
   const ready = text.trim().length > 0
   const leave = (how: 'create' | 'full') => {
-    if (!open || (how === 'create' && !ready)) return
+    if (!open || left.current || (how === 'create' && !ready)) return
     if (reading > 0) {
       wait(how)
       return
     }
     wait(null)
+    left.current = true
     if (how === 'create') onCreate(draft())
     else onOpenFull?.(draft())
     onOpenChange(false)

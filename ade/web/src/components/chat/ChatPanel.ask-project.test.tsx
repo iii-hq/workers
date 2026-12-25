@@ -27,13 +27,18 @@ vi.mock('@/components/sidebar/ConversationSidebar', () => ({
     onCreateInProject,
   }: {
     onCreate: () => void
-    onCreateInProject: (path: string) => void
+    onCreateInProject: (path: string, orNext?: boolean) => void
   }) => (
     <>
       <button type="button" data-new onClick={onCreate} />
       <button
         type="button"
         data-plus
+        onClick={() => onCreateInProject('/w/web', true)}
+      />
+      <button
+        type="button"
+        data-by-name
         onClick={() => onCreateInProject('/w/web')}
       />
     </>
@@ -190,7 +195,14 @@ it('does not ask from the plus on a project', async () => {
   expect(loadNewChatNoProject()).toBe(false)
 })
 
-it("starts in the project's next folder when the one of the plus is gone", async () => {
+it.each([
+  ["takes the project's next folder", '[data-plus]', '/w/web-docs'],
+  [
+    'stays in a folder chosen by name, and says so,',
+    '[data-by-name]',
+    '/w/web',
+  ],
+])('%s when it is gone', async (_what, button, ends) => {
   await mount()
   await act(async () =>
     seedChatProjectsForTests(
@@ -211,7 +223,7 @@ it("starts in the project's next folder when the one of the plus is gone", async
   mocks.validateWorkspaceDir
     .mockReturnValueOnce(new Promise((done) => (looked = done)))
     .mockResolvedValue({ ok: true, path: '/w/web-docs' })
-  await click('[data-plus]')
+  await click(button)
   const ctx = mocks.useConversationsCtx()
   mocks.useConversationsCtx.mockReturnValue({
     ...ctx,
@@ -219,7 +231,26 @@ it("starts in the project's next folder when the one of the plus is gone", async
   })
   await rerender()
   await act(async () => looked({ ok: false, error: 'gone', code: 'S211' }))
-  expect(setWorkingDir).toHaveBeenLastCalledWith('draft', '/w/web-docs')
+  expect(setWorkingDir).toHaveBeenLastCalledWith('draft', ends)
+  expect(document.body.textContent?.includes('is gone.')).toBe(
+    button === '[data-by-name]',
+  )
+})
+
+it('takes the chat out of the project it was put in by name', async () => {
+  const moveToProject = vi.fn(async () => {})
+  await mount(true, { moveToProject })
+  const ctx = mocks.useConversationsCtx()
+  mocks.useConversationsCtx.mockReturnValue({
+    ...ctx,
+    // Picked before, through a link that leads out of "api".
+    conversations: [
+      { ...ctx.conversations[0], workingDir: '/elsewhere', projectId: 'api' },
+    ],
+  })
+  await rerender()
+  await click('[data-plus]')
+  expect(moveToProject).toHaveBeenCalledWith('draft', 'web')
 })
 
 it('asks before the quick dialog, which then has the project', async () => {

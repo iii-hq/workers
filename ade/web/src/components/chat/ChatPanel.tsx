@@ -535,11 +535,11 @@ export function ChatPanel({
   // message lands where the user pointed.
   const [addProjectOpen, setAddProjectOpen] = useState(false)
   const handleProjectAdded = useCallback(
-    (path: string) => {
+    (path: string, orNext?: boolean) => {
       const id = createNew()
       showInPane(id)
       setWorkingDir(id, path)
-      askProjectRef.current?.check(id, path)
+      askProjectRef.current?.check(id, path, orNext)
       saveNewChatNoProject(false)
       setNarrowView('chat')
     },

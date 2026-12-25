@@ -60,14 +60,14 @@ it("starts a project's new chat in the folder used last in it", async () => {
       )
       ?.click(),
   )
-  expect(onCreateInProject).toHaveBeenLastCalledWith('/w/web-docs')
+  expect(onCreateInProject).toHaveBeenLastCalledWith('/w/web-docs', true)
   // The plus of a project with one folder, too.
   await act(async () =>
     host
       .querySelector<HTMLElement>('[aria-label="New conversation in app"]')
       ?.click(),
   )
-  expect(onCreateInProject).toHaveBeenLastCalledWith('/w/app/src')
+  expect(onCreateInProject).toHaveBeenLastCalledWith('/w/app/src', true)
   await act(async () => root.unmount())
   host.remove()
   vi.unstubAllGlobals()
