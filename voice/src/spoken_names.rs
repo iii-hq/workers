@@ -15,7 +15,7 @@ const WEB: [&str; 8] = ["http", "https", "ws", "wss", "ftp", "ftps", "sftp", "ss
 
 /// Folders that everybody names so: what has one of them before its last part
 /// is a path.
-const FOLDERS: [&str; 15] = [
+const FOLDERS: [&str; 14] = [
     "src",
     "lib",
     "libs",
@@ -24,7 +24,6 @@ const FOLDERS: [&str; 15] = [
     "dist",
     "pkg",
     "crates",
-    "cmd",
     ".github",
     ".git",
     ".claude",
@@ -36,7 +35,7 @@ const FOLDERS: [&str; 15] = [
 /// Folders whose names are ordinary words too: they make a path from three
 /// parts on. "public/private" read as "private" says something else, while a
 /// path read whole only takes longer.
-const FOLDERS_FROM_THREE: [&str; 19] = [
+const FOLDERS_FROM_THREE: [&str; 20] = [
     "public",
     "internal",
     "include",
@@ -56,11 +55,12 @@ const FOLDERS_FROM_THREE: [&str; 19] = [
     "fixtures",
     "migrations",
     "workflows",
+    "cmd",
 ];
 
 /// Ordinary words that go with those. What ends in one of either, as
 /// "public/private/protected", is a list and not a path.
-const WORDS: [&str; 24] = [
+const WORDS: [&str; 45] = [
     "private",
     "protected",
     "external",
@@ -85,6 +85,33 @@ const WORDS: [&str; 24] = [
     "deploy",
     "read",
     "write",
+    "dst",
+    "dest",
+    "all",
+    "none",
+    "true",
+    "false",
+    "null",
+    "undefined",
+    "on",
+    "off",
+    "get",
+    "post",
+    "put",
+    "patch",
+    "delete",
+    "info",
+    "warn",
+    "error",
+    "debug",
+    "asc",
+    "desc",
+];
+
+/// How the name of a branch begins, in inline code.
+const BRANCHES: [&str; 10] = [
+    "feat", "feature", "fix", "bugfix", "hotfix", "chore", "refactor", "release", "origin",
+    "upstream",
 ];
 
 /// How the name of a file ends.
@@ -284,14 +311,18 @@ fn said_of_link(link: &[char]) -> Span {
         let end = link[from..].iter().position(|c| ends.contains(*c));
         end.map_or(link.len(), |at| from + at)
     };
-    if !WEB.contains(&scheme.as_str()) {
-        let path = from..until(from, "?#");
-        let said = last_name(link, path);
-        return if said.is_empty() { 0..link.len() } else { said };
-    }
     let authority = from..until(from, "/?#");
+    // Never who signs in, nor their password.
     let user = link[authority.clone()].iter().rposition(|c| *c == '@');
     let host = authority.start + user.map_or(0, |at| at + 1)..authority.end;
+    if !WEB.contains(&scheme.as_str()) {
+        let said = last_name(link, host.start..until(from, "?#"));
+        return match said.is_empty() {
+            true => 0..link.len(),
+            false if said.start == host.start => site(link, said),
+            false => said,
+        };
+    }
     let said = site(link, host);
     if said.is_empty() { 0..link.len() } else { said }
 }
@@ -414,15 +445,22 @@ fn said_of_word(word: &[char], code: bool) -> Option<Span> {
     }
     let (last, before) = parts.split_last()?;
     let one_of = |names: &[&str], part: &str| names.iter().any(|it| it.eq_ignore_ascii_case(part));
-    let from_three = parts.len() > 2 && !one_of(&FOLDERS_FROM_THREE, last) && !one_of(&WORDS, last);
-    let folder =
-        |part: &&str| one_of(&FOLDERS, part) || (from_three && one_of(&FOLDERS_FROM_THREE, part));
+    let has = |names: &[&str]| before.iter().any(|part| one_of(names, part));
+    let two = parts.len() == 2;
+    let a_word = one_of(&WORDS, last);
+    // Without one of these it is read whole. That only takes longer, while
+    // "deny" of "allow/deny" says something else.
+    let in_a_folder = has(&FOLDERS) && !(two && (a_word || one_of(&FOLDERS, last)));
+    let deep = !two && !a_word && !one_of(&FOLDERS_FROM_THREE, last);
     let of_a_file = |part: &&str| is_file(part);
-    let path = before.iter().any(folder)
-        || (is_file(last) && !parts.iter().all(of_a_file) && !are_names(&parts))
+    let is_a_file = is_file(last) && !parts.iter().all(of_a_file) && !are_names(&parts);
+    let joined = parts.iter().filter(|part| part.contains('_')).count();
+    let path = in_a_folder
+        || is_a_file
         || text.ends_with('/')
-        || parts.iter().any(|part| part.contains('_'))
-        || (code && last.chars().count() > 2);
+        || (deep && (code || has(&FOLDERS_FROM_THREE)))
+        || (!two && joined > 0 && joined < parts.len())
+        || (code && one_of(&BRANCHES, parts[0]) && last.contains('-'));
     path.then(|| last_name(word, all))
         .filter(|said| !said.is_empty())
 }
@@ -470,6 +508,7 @@ mod tests {
         folders: Vec<String>,
         folders_from_three: Vec<String>,
         words: Vec<String>,
+        branches: Vec<String>,
         endings: Vec<String>,
         examples: Vec<(String, String)>,
         code: Vec<(String, String)>,
@@ -496,6 +535,7 @@ mod tests {
             "the app reads the same list"
         );
         assert_eq!(fixture.words, WORDS, "the app reads the same list");
+        assert_eq!(fixture.branches, BRANCHES, "the app reads the same list");
         assert_eq!(fixture.endings, ENDINGS, "the app reads the same list");
         let mut wrong = Vec::new();
         for (code, examples) in [(false, fixture.examples), (true, fixture.code)] {
