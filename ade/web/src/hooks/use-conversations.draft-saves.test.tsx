@@ -278,6 +278,35 @@ describe('a file the session has lost', () => {
     expect(named().at(-1)).toEqual(['copy-4'])
   })
 
+  it('is stored again too when it came with the session', async () => {
+    stored.add('copy-0')
+    meta = {
+      ...meta,
+      draft_attachments: [
+        {
+          attachment_id: 'copy-0',
+          name: 'plan.txt',
+          size: 1,
+          mime: 'text/plain',
+        },
+      ],
+    } as unknown as SessionMeta
+    await boot()
+    // What the chat does when it opens: the chip gets its bytes.
+    await act(async () =>
+      api.setDraftAttachments(
+        ID,
+        chips().map((chip) => ({ ...chip, file: new File(['x'], chip.name) })),
+        { reason: 'hydrate' },
+      ),
+    )
+    await deleteAndUndo(async () => {
+      await later()
+      await later()
+    })
+    expect(named().at(-1)).toEqual(['copy-1'])
+  })
+
   it('takes no words with it, and is stored again', async () => {
     await boot()
     await attach('plan')
