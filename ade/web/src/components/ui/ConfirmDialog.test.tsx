@@ -49,6 +49,26 @@ afterEach(() => {
 })
 
 describe('useConfirm', () => {
+  it('says on the control what a dangerous yes does, and only there', () => {
+    const marks = () =>
+      [...document.querySelectorAll('[data-agent-confirm]')].map((el) => [
+        el.textContent,
+        el.getAttribute('data-agent-confirm'),
+      ])
+    const { confirm } = mount()
+    void confirm({
+      title: 'Delete index.html?',
+      description: 'It can’t be undone.',
+      confirmLabel: 'Delete',
+      tone: 'danger',
+    })
+    expect(marks()).toEqual([
+      ['Delete', 'Delete index.html? It can’t be undone.'],
+    ])
+    void confirm({ title: 'Reload the page?' })
+    expect(marks()).toEqual([])
+  })
+
   it('renders nothing until asked, then resolves true on confirm', async () => {
     const { confirm } = mount()
     expect(dialog()).toBeNull()

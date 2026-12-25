@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { FloatingNotice } from '@/components/ui/FloatingNotice'
 import { onTabLimitNotice, tabLimitReachedTitle } from '@/lib/tab-limit'
 
 /** How long the notice stays up after the last refused ⌃T. */
@@ -19,19 +20,10 @@ export function TabLimitNotice({ limit }: { limit: number }) {
     return () => window.clearTimeout(timer)
   }, [shown])
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="pointer-events-none fixed top-14 left-1/2 z-50 w-max max-w-[min(32rem,calc(100vw-2rem))] -translate-x-1/2"
-    >
+    <FloatingNotice>
       {shown > 0 ? (
-        <p
-          data-tab-limit-notice
-          className="rounded-lg bg-popover px-3.5 py-2.5 font-inter text-sm text-popover-foreground shadow-md ring-1 ring-popover-edge"
-        >
-          {tabLimitReachedTitle(limit)}
-        </p>
+        <p data-tab-limit-notice>{tabLimitReachedTitle(limit)}</p>
       ) : null}
-    </div>
+    </FloatingNotice>
   )
 }

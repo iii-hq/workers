@@ -19,7 +19,10 @@ export interface ConfirmDialogProps {
   description?: React.ReactNode
   confirmLabel?: string
   cancelLabel?: string
-  /** `danger` paints the confirm control in `destructive` for destructive actions. */
+  /**
+   * `danger` paints the confirm control in `destructive` for destructive
+   * actions, and writes the question on it for whoever acts for a person.
+   */
   tone?: 'default' | 'danger'
   /**
    * The confirmed action. A promise keeps the dialog open while it runs
@@ -42,6 +45,11 @@ export interface ConfirmDialogProps {
    * without the closing dialog taking it back after its exit animation.
    */
   returnFocus?: 'always' | 'cancel'
+}
+
+/** What the confirm control does, in the dialog's own words. */
+function sentence(title: string, description: React.ReactNode): string {
+  return typeof description === 'string' ? `${title} ${description}` : title
 }
 
 /**
@@ -167,6 +175,9 @@ export function ConfirmDialog({
             type="button"
             size="lg"
             variant={tone === 'danger' ? 'destructive' : 'default'}
+            data-agent-confirm={
+              tone === 'danger' ? sentence(title, description) : undefined
+            }
             disabled={busy}
             onClick={confirm}
           >
