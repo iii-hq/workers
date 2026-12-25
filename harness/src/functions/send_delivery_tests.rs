@@ -652,6 +652,7 @@ async fn queued_delivery_drain_and_subsequent_send_keep_distinct_stable_ids() {
         .unwrap();
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
+    assert_eq!(out.entry_id.as_ref(), Some(&row.entry_id));
     assert!(row.id.starts_with("q_"));
     assert_eq!(row.entry_id, ids::queued_entry_id(&row.id));
     assert!(row.entry_id.starts_with("e_q_"));
@@ -689,6 +690,31 @@ async fn queued_delivery_drain_and_subsequent_send_keep_distinct_stable_ids() {
     );
     assert_eq!(next["continuation"]["entry_id"], row.entry_id);
     assert_eq!(next["continuation"]["text"], "Parked neutral request");
+}
+
+// Prevents: a schedule's prompt that runs after its run was recorded as failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_send_is_taken_back_by_the_id_it_answered() {
+    let stack = Stack::new().await;
+    stack.reset("queue", TurnStatus::Running).await;
+    let mut req = request("queue", "Look at the failed runs", None, None);
+    req.options.as_mut().unwrap().drop_if_refused = true;
+    let out = handle(&stack.deps, req).await.unwrap();
+    assert_eq!(out.queued, Some(true));
+    let entry_id = out.entry_id.unwrap();
+    let take_back = || {
+        unqueue(
+            &stack.deps,
+            UnqueueRequest {
+                session_id: "queue".into(),
+                entry_id: entry_id.clone(),
+            },
+        )
+    };
+    assert!(take_back().await.unwrap().removed);
+    assert!(!take_back().await.unwrap().removed);
+    assert_eq!(stack.drain("queue").await, 0);
+    assert!(!stack.data.lock().unwrap().messages.contains_key("queue"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -4,6 +4,13 @@
 
 ### Added
 
+- **A message can be for now or not at all.** With `options.drop_if_refused:
+  true` on `harness::send`, a turn in another harness that is refused before its
+  agent got the message (its account could not be read, say) holds no later
+  message back, and neither a later send nor `harness::retry` hands that message
+  over again. Without it nothing changes.
+- **A send that is queued answers `entry_id`**, in iii's own loop and in another
+  harness: what `harness::unqueue` takes the message back by.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
@@ -39,6 +46,10 @@
 
 ### Fixed
 
+- **A message is not both taken back and run.** In another harness,
+  `harness::unqueue` could answer `removed: true` for a message the end of the
+  turn before was just starting. It now waits for that end, and answers
+  `removed: false`.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one

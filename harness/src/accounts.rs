@@ -914,8 +914,8 @@ pub const RETRY_DESC: &str = "Re-run a session's last turn, which must have fail
      the parent is notified again when the retried turn ends (`report_to_parent`, default true). A \
      conversation in another harness is retried by its worker when that harness declares `retry` \
      (a turn with `retry: true` and no message), else refused with `unsupported_by_harness`. Refused \
-     with `nothing_to_retry` when the last turn did not fail, and `busy` while a turn runs. Returns \
-     the new turn's id.";
+     with `nothing_to_retry` when the last turn did not fail, or never handed over a message sent with \
+     `options.drop_if_refused`, and `busy` while a turn runs. Returns the new turn's id.";
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RetryRequest {

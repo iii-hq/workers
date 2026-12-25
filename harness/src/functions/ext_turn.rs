@@ -88,6 +88,10 @@ pub struct TurnOpts {
     /// the harness; a send never carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
+    /// `options.drop_if_refused` of the send. For the harness alone: the
+    /// worker never gets it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drop_if_refused: bool,
 }
 
 /// The context window as the owning worker last reported it, in tokens.
@@ -165,6 +169,10 @@ pub struct ExtTurnRecord {
     /// keeps it only when the worker never got it ([`TurnEnd::undelivered`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undelivered_entry_id: Option<String>,
+    /// The turn's message was sent with `options.drop_if_refused`: never
+    /// handed over, it holds nothing back and is not handed over again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drop_if_refused: bool,
     /// The iii session this conversation's turns report to: an agent started
     /// it as its sub-agent (`harness::spawn { harness }`, chat-harnesses
     /// H32). Every later turn of the session keeps it, as an iii child's
@@ -208,6 +216,8 @@ impl ExtTurnRecord {
             thinking_level: self.thinking_level,
             cwd: self.cwd.clone(),
             parent_session_id: self.parent_session_id.clone(),
+            // Said of this turn's message, not of the next one's.
+            drop_if_refused: false,
         }
     }
 
@@ -440,8 +450,9 @@ pub(crate) async fn swap_record(
 }
 
 /// `harness::send` for a harness another worker runs (6.3 steps 1 to 5).
-/// Of the send's options only `thinking_level`, `require_existing_session`
-/// and `metadata.fs_scope.root` apply; the rest belong to iii's loop.
+/// Of the send's options only `thinking_level`, `require_existing_session`,
+/// `drop_if_refused` and `metadata.fs_scope.root` apply; the rest belong to
+/// iii's loop.
 pub async fn send(
     deps: &Deps,
     req: SendRequest,
@@ -515,6 +526,7 @@ pub async fn send(
         thinking_level: options.thinking_level,
         cwd: cwd.clone(),
         parent_session_id: None,
+        drop_if_refused: options.drop_if_refused,
     };
     // Stored with the session it creates, so a follow-up without options
     // runs in the same folder. `session::ensure` keeps an existing session's.
@@ -659,6 +671,7 @@ pub async fn send(
                 .await;
             let mut response = accepted(session_id.clone(), live_turn_id);
             response.queued = Some(true);
+            response.entry_id = Some(row.entry_id.clone());
             (response, row.entry_id)
         }
         (None, _) => {
@@ -942,6 +955,7 @@ fn accepted(session_id: String, turn_id: String) -> SendResponse {
         accepted: true,
         merged: None,
         queued: None,
+        entry_id: None,
         deduplicated: None,
         reasoning: None,
         compaction: None,
@@ -1069,6 +1083,8 @@ async fn launch(
     if opts.parent_session_id.is_none() {
         opts.parent_session_id = previous.as_ref().and_then(|p| p.parent_session_id.clone());
     }
+    // Taken out: `opts` goes to the worker.
+    let drop_if_refused = std::mem::take(&mut opts.drop_if_refused);
     let user_entry_id = message
         .map(|(_, entry_id)| entry_id.to_string())
         .or_else(|| previous.as_ref().and_then(|p| p.user_entry_id.clone()));
@@ -1115,6 +1131,7 @@ async fn launch(
         failure: None,
         // Until the worker takes the turn; its end decides whether it stays.
         undelivered_entry_id: message.map(|(_, entry_id)| entry_id.to_string()),
+        drop_if_refused,
         parent_session_id: opts.parent_session_id.clone(),
         user_entry_id,
         ended_at: None,
@@ -1661,6 +1678,7 @@ async fn settle(
     }
     if !end.undelivered || end.status != TurnStatus::Failed {
         done.undelivered_entry_id = None;
+        done.drop_if_refused = false;
     }
     if !swap_record(deps, Some(&live), Some(&done)).await? {
         return Err(HarnessError::State(format!(
@@ -1768,14 +1786,16 @@ async fn settle(
 /// reference to the refused message; new work waits behind it too
 /// ([`wait_behind`]). A failure with no class (a start the worker did not
 /// take, say) goes on with the queue, as before: the Chat offers a retry
-/// only on the cards it draws for a failure's code. `settle` keeps
-/// `undelivered_entry_id` and `failure` only on a failed undelivered end,
-/// so the record alone answers it.
+/// only on the cards it draws for a failure's code. Nor does a message
+/// hold anything back that was for then or not at all (`drop_if_refused`).
+/// `settle` keeps `undelivered_entry_id` and `failure` only on a failed
+/// undelivered end, so the record alone answers it.
 pub(crate) fn holds_queue(record: &ExtTurnRecord) -> bool {
     record.status == TurnStatus::Failed
         && record.failure.is_some()
         && record.retry
         && record.undelivered_entry_id.is_some()
+        && !record.drop_if_refused
 }
 
 /// The turn new work queues behind, under the session lock: the running
@@ -2399,6 +2419,18 @@ pub async fn retry(deps: &Deps, session_id: &str) -> Result<Option<String>, Harn
         Some(record) if record.status == TurnStatus::Failed => record,
         _ => return Err(crate::accounts::nothing_to_retry(session_id)),
     };
+    // Its agent never got the message, and was to get it then or not at all.
+    if failed.drop_if_refused && failed.undelivered_entry_id.is_some() {
+        return Err(HarnessError::rejected(
+            "nothing_to_retry",
+            format!(
+                "There is nothing to retry: {} never got this message, and whoever sent it wanted \
+                 it to run then or not at all. Send it again to run it now.",
+                target.name
+            ),
+            json!({ "session_id": session_id }),
+        ));
+    }
     // A turn refused before its worker ran never handed over the person's
     // message: the retry hands it over now. Gone from the transcript, the
     // worker continues as for any other failure.

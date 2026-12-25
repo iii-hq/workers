@@ -168,7 +168,7 @@ iii call cron::schedules::create --json '{
 | `enabled` | `true` | |
 | `missed` | `skip` | What to do about fires that passed while nothing could run them: `skip`, or `run_once` on return, however many there were. The history shows them either way. |
 | `overlap` | `skip` | What to do about a fire while a run is in progress: `skip`, or `queue` (up to 100 wait their turn). One run at a time, always. With `run_once`, a fire that comes while a late run waits for the one in progress is made up for by that late run, not skipped. |
-| `timeout_ms` | 10 min, 1 h for an agent | How long a run may take, all of it, from a second to a day. It ends the wait and not the work: what the target began goes on. A call that was on its way when the connection to the engine broke, and whose run is `interrupted`, may still be made when the connection is back, however long that takes: a target that must not work late looks at the clock itself. |
+| `timeout_ms` | 10 min, 1 h for an agent | How long a run may take, all of it, from a second to a day. It ends the wait and not the work: what the target began goes on; only a prompt no agent has started on yet [is taken back](#a-run-that-fails-before-its-agent-starts). A call that was on its way when the connection to the engine broke, and whose run is `interrupted`, may still be made when the connection is back, however long that takes: a target that must not work late looks at the clock itself. |
 | `max_fires`, `expires_at` | none | It ends after that many scheduled runs, or at that time (epoch ms, not in it). Given more of either after it ended, it starts again from then: what passed meanwhile is not made up for. |
 
 | Function | Answers |
@@ -373,7 +373,32 @@ iii call cron::schedules::create --json '{
 
 A chat a schedule makes says so, in any harness: `metadata.started_by` is
 `{ kind: "schedule", worker: "cron", name, id }`, the schedule's name when the
-chat was made and its id, with a harness worker that records it.
+chat was made and its id, with a harness worker that records it. A message it
+sends into a chat somebody chose names the schedule too, for a harness that keeps
+who sent a message; the chat stays as it is.
+
+### A run that fails before its agent starts
+
+A prompt is for its run. When the run is `failed` before its agent has started on
+the prompt, the prompt does not run later:
+
+- Another harness that refuses the turn before its agent has the prompt (no
+  account it can read, say) does not keep it for the next turn or for
+  `harness::retry`. It stays in the chat, with the error.
+- In another harness, a prompt that waits behind another turn starts when that
+  turn ends, however it ends. iii's own agent reads it in the running turn or in
+  the next one. The run follows the turn that has it. If somebody stops iii's
+  turn first, the run is `failed` and the prompt stays in the chat, unanswered.
+- A prompt that stays in the queue (behind a message somebody sent that the
+  harness holds, or at `timeout_ms`) is taken out of it. `error` then says that
+  the prompt was not started. What waits before it stays as it is.
+
+A prompt an agent has started on stays, and its chat goes on. One may also stay
+in the queue when the harness did not answer: `error` then says that the prompt
+may still be waiting, or that there was no answer. The prompt of an `interrupted`
+run is not taken back. Taking one back may add up to 20 seconds to the run. A
+harness that does not know `options.drop_if_refused`, or does not answer a queued
+send with an `entry_id`, keeps such prompts, and they run later.
 
 ### Reading the schedules
 

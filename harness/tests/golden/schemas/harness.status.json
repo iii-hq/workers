@@ -1533,6 +1533,10 @@
               "null"
             ]
           },
+          "drop_if_refused": {
+            "description": "`options.drop_if_refused` of the send. For the harness alone: the worker never gets it.",
+            "type": "boolean"
+          },
           "model": {
             "type": [
               "string",

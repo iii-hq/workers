@@ -148,6 +148,10 @@
               "null"
             ]
           },
+          "drop_if_refused": {
+            "description": "The message is for now or not at all. In another harness, a turn refused before its agent got the message (its account could not be read, say) then holds no later message back, and neither a later send nor `harness::retry` hands this one over again. iii's own loop never holds one back.",
+            "type": "boolean"
+          },
           "force": {
             "description": "Only with a `/compact` message: compact even when the conversation still fits, keeping only the last exchange verbatim. Ignored on a prompt.",
             "type": [
@@ -541,6 +545,13 @@
         "description": "True when `idempotency_key` matched an earlier send.",
         "type": [
           "boolean",
+          "null"
+        ]
+      },
+      "entry_id": {
+        "description": "With `queued`: the id the waiting message has in the queue and will have in the transcript. `harness::unqueue` takes it back by this id until a turn has it.",
+        "type": [
+          "string",
           "null"
         ]
       },
