@@ -34,7 +34,7 @@ import { shown, sizeOf, through, whyNot } from '../model/told'
 import { capital, heard } from '../model/words'
 import { copy, embedder, mark, moment, place, ready, rulesOf, sends, settings } from '../store'
 import { Body, Busy, Heading, Measure, Notice, Open, type Opened, openPage, useHeld, useOpened, Waiting } from '../ui'
-import { toldOf, type Who, whoOf } from '../who'
+import { isIt, toldOf, type Who, whoOf } from '../who'
 
 export function AskPage(props: { params: JsonObject }) {
   const asking = useAsking(typeof props.params.bank === 'string' ? props.params.bank : '', () =>
@@ -341,7 +341,7 @@ export function Because(props: { asking: Asking; told: Preview; opened: Opened }
 
 /** What is said of one, while it is among them. */
 const lineOf = <T extends Told>(lines: readonly T[], who: Who): T | null =>
-  lines.find((t) => whoOf(t.memory) === who) ?? null
+  lines.find((t) => isIt(who, t.memory)) ?? null
 
 /** One line that is told, or that is close: its words, the ones of the question strong. */
 function Line(props: { who: Who; no?: number; find: () => (Told & { why?: LeftOut }) | null; opened: Opened }) {
