@@ -285,7 +285,7 @@ fn words_that_come_after_their_request_still_go_with_it() {
     let (_, effects) = talk.wait(LATE_WORDS_SECS);
     assert_eq!(
         told(&effects),
-        [(How::Progress, Some("item_1"), prompt::NOTHING_ASKED)]
+        [(How::Instruct, Some("item_1"), prompt::NOTHING_ASKED)]
     );
 }
 

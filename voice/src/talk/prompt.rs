@@ -7,14 +7,16 @@ use crate::language_choice;
 /// the conversation takes most of the 8,192 tokens there are.
 pub const TAIL_CHARS: usize = 5_000;
 
-pub const WAITS_FOR_TAP: &str = "Something on the screen waits for the person's tap before this \
-    can go on. Say only that, in a few words. Nothing they say approves it, and you can't.";
-pub const STILL_WAITS: &str = "It still waits for a tap on the screen, and what was just said \
-    reached nobody. Say only that, in a few words.";
+// Told as an answer, so said aloud nearly as they stand: no orders in them.
+pub const WAITS_FOR_TAP: &str = "This needs your tap on the screen before it can go on.";
+pub const STILL_WAITS: &str = "It still needs your tap on the screen. Saying it aloud is not \
+    enough, so I passed nothing on.";
+pub const FAILED: &str = "The look-up did not work, so I can't answer that now.";
+pub const NOTHING_FOUND: &str = "The look-up came back without an answer.";
+
 pub const TAPPED: &str = "The person answered on the screen. The work goes on.";
-pub const FAILED: &str = "The look-up did not work. Say so in a few words, and guess nothing.";
-pub const NOTHING_FOUND: &str = "The look-up ended and had nothing to add.";
-pub const NOTHING_ASKED: &str = "There was nothing new to look up. Answer with what you know.";
+pub const NOTHING_ASKED: &str = "Nothing was looked up, because nothing new was asked. If the \
+    person waits for an answer, give it from what you know.";
 pub const HUSH: &str = "The person pressed \"Stop talking\". Stop now, leave out the rest of what \
     you were saying, and wait until they speak.";
 pub const TYPED: &str = "Meanwhile the person typed in the side chat, and this was answered on the \
@@ -105,6 +107,17 @@ mod tests {
         assert!(instructions("Codex", None).contains("the language the person speaks"));
         // Their limit is 16,384 tokens; a byte is less than one.
         assert!(told.len() < 8_000);
+    }
+
+    /// An answer is said aloud: an order to the model in it would be too.
+    #[test]
+    fn what_is_said_aloud_speaks_to_the_person() {
+        for said in [WAITS_FOR_TAP, STILL_WAITS, FAILED, NOTHING_FOUND] {
+            assert!(
+                !said.contains("Say ") && !said.contains("the person"),
+                "{said}"
+            );
+        }
     }
 
     #[test]

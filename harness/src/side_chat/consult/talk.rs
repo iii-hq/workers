@@ -13,6 +13,7 @@ use tokio::sync::Notify;
 
 use super::ConsultRecord;
 use super::source::Position;
+use crate::clients::session::SessionClient;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::side_chat::voice::VOICE_KEY;
@@ -306,6 +307,21 @@ pub async fn settle(deps: &Deps, req: SpokenEntryRequest) -> Result<SettleRespon
     Ok(SettleResponse { settled: true })
 }
 
+/// The words that named the side chat are gone: the next ones name it (best
+/// effort, as [`crate::side_chat::after_send`]).
+async fn unname_after(deps: &Deps, session: &SessionClient, session_id: &str, words: &str) {
+    let named = match session.summary(session_id).await {
+        Ok(summary) => summary.map(|summary| summary.title),
+        Err(_) => None,
+    };
+    if named.is_some() && named == crate::side_chat::derive_title(words) {
+        let named = crate::side_chat::SideChatSend {
+            retitle: Some(crate::side_chat::TITLE.into()),
+        };
+        crate::side_chat::after_send(deps, session_id, named).await;
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TakeBackResponse {
     pub taken: bool,
@@ -394,6 +410,10 @@ pub async fn take_back(
             json!({ "session_id": req.session_id, "entry_id": path[at - 1].entry_id }),
         )
         .await?;
+    if let Some(AgentMessage::User(words)) = &path[at].message {
+        let words = ContentBlock::join_text(&words.content);
+        unname_after(deps, &session, &req.session_id, &words).await;
+    }
     Ok(TakeBackResponse { taken: true })
 }
 

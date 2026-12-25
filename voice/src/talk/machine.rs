@@ -945,7 +945,7 @@ impl Machine {
         if failed {
             self.tell_for(at, How::Answer, prompt::FAILED.to_string());
         } else if !self.asked[at].answered {
-            self.tell_for(at, How::Progress, prompt::NOTHING_FOUND.to_string());
+            self.tell_for(at, How::Answer, prompt::NOTHING_FOUND.to_string());
         }
         let number = self.asked[at].number;
         self.looks_up(
@@ -1112,7 +1112,7 @@ impl Machine {
                 Some(words) if late || self.quiet() => self.ask(words),
                 None if late => {
                     let (of, _) = self.wants.take().expect("just seen");
-                    self.tell(How::Progress, of.last().cloned(), prompt::NOTHING_ASKED);
+                    self.tell(How::Instruct, of.last().cloned(), prompt::NOTHING_ASKED);
                 }
                 _ => {}
             }

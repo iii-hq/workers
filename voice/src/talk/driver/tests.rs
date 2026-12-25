@@ -115,8 +115,8 @@ impl World for Fake {
         Ok(Link { to, from })
     }
     async fn digest(&self, after: Option<&Value>) -> Result<Digest, String> {
-        if after.is_some() {
-            self.did(format!("news after {}", after.unwrap()));
+        if let Some(after) = after {
+            self.did(format!("news after {after}"));
         }
         Ok(self.digest.lock().unwrap().clone())
     }
@@ -210,7 +210,7 @@ async fn talking(world: Fake) -> (Talking, Service) {
     let (over_tx, over) = watch::channel(None);
     let machine = Machine::new("k_1".into(), "s_side".into(), RULES);
     let run = Run::new(seen, machine, notes.clone(), before, state_tx, over_tx);
-    let runs = tokio::spawn(run.to_its_end(opened, inbox));
+    let runs = tokio::spawn(run.run(opened, inbox));
     let talk = Talk {
         id: "k_1".into(),
         token: "t".into(),
@@ -288,6 +288,11 @@ async fn a_request_is_looked_up_told_and_written_and_the_bill_is_the_services() 
     );
     service.says(FromLink::Spoken("Quebrou o do login.".into()));
     service.says(FromLink::Used(12.0));
+    until(|| {
+        let events = world.events.lock().unwrap();
+        events.iter().find_map(|e| e.bill.as_ref().map(|_| ()))
+    })
+    .await;
 
     // The person closes it, and the turn still runs.
     let closes = tokio::spawn(service.closes(14.5));

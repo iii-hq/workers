@@ -670,6 +670,8 @@ pub async fn options(
         .model
         .filter(|model| MODELS.iter().any(|(id, _)| id == model));
     let model = model.unwrap_or_else(|| DEFAULT_MODEL.into());
+    // Who asks may have typed the key a moment ago.
+    cache.forget_resolved();
     let (state, detail) = match resolved(iii, cache).await {
         Ok((key, api_url)) => look(http, &api_url, &key, &model).await,
         Err(Error::Handler(why)) if why.starts_with("provider/not_configured") => {
@@ -677,9 +679,6 @@ pub async fn options(
         }
         Err(error) => return Err(error),
     };
-    if state == TalkState::KeyRefused {
-        cache.forget_resolved();
-    }
     Ok(TalkOptions {
         name: "OpenAI".into(),
         state,

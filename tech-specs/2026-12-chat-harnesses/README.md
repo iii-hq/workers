@@ -32,7 +32,8 @@ its own models, and `harness::send` refuses what it cannot run. Part 1 ships
 it with iii as the only harness. Part 2 runs a turn in another harness through
 `harness::send`, with the `acp-client` worker as the first one; Claude Code
 and the other agent workers join the same way (section 10). Part 7 adds the
-delegation between harnesses: an iii agent's sub-agent in another harness.
+delegation between harnesses: an iii agent's sub-agent in another harness. Part 8
+gives a conversation in Claude Code a side chat, typed or spoken in real time.
 
 ## Goals and non-goals
 
@@ -173,6 +174,7 @@ keeps its harness whatever a later `ensure` names.
       background: boolean; // <id>::background::* lists its background shells and monitors (H26)
       permissions: boolean; // permission cards v2 and <id>::permissions::* (H27–H31)
       delegation: boolean;  // its worker runs an iii agent's sub-agent clamped (H32); iii: false
+      side_chats: boolean;  // its conversations have side chats, by <id>::permissions::check (H34, H38)
     };
   }>;
 }
@@ -740,6 +742,215 @@ permissions, so the person, never the agent, decides what it may do.
 // <ns>::harness::turn gains, for a sub-agent's turn:
 //   parent_session_id: string    the iii session whose agent started it
 ```
+
+## Part 8 (2026-12-25): the side chat of a Claude Code conversation is an iii session, spoken through GPT-Live
+
+Asked for: a side chat to talk with in real time, as with GPT; an iii session,
+never a Claude Code one, which consults the conversation; its permissions apply.
+The person chose a real-time speech model over Claude's voice, and over a copy of
+Claude Code's own session. Built against a stand-in for OpenAI written from its
+documentation: nothing here was tried with a real key yet.
+
+**In short:** GPT-Live listens and speaks. When it needs to look something up or
+do something it hands the work over ("client delegation"), and iii's own loop
+does it in the side chat's session, with a model that is a setting: the
+**consulting model**, any one of the router. It also answers what is typed.
+Which one is the default is still open (choice 1).
+
+| # | Decision | Why |
+|---|---|---|
+| H34 | `harness::side-chat::open` on a conversation of a harness that declares `side_chats` creates an iii session: `harness: "iii"`, `side_chat_of`, no copied messages, no `side_chat_from`. Other harnesses answer `side_chat_unsupported`. iii's own conversations keep the fork, the lock and the cache they share. | Published voice talks in such a session (run); the three apps show its rows (read). |
+| H35 | The source is session-manager's copy, only read: an **outline** (what the person and the agent said, one line per call, the last results in part, the newest 60 thousand tokens), a notice at each step of what was added, and `harness::side-chat::source::search` / `::read` for the rest. They take the conversation from the side chat's record, never from the model. | Nothing reaches Claude Code. Outline and search answered 5 of 5 with a quarter of the tokens (below). |
+| H36 | **Who talks:** `gpt-live-1.2`, client delegation, `store: false`. **Who consults** and answers what is typed: the side chat's own model setting, any router model. The default is one constant, `CONSULT_MODEL`, now `openai/gpt-6-luna`, on the key that talks. Not available: `side_chat_no_model`, which names it; never another in its place. | GPT-Live starts with [8,192 tokens at most](https://developers.openai.com/api/docs/guides/live-conversations.md#seed-a-session-with-prior-conversation), so it cannot hold a conversation of 130 thousand; and only the harness can run tools under H38. |
+| H37 | **What is left of "the account syncs":** nothing for the voice, billed to the person's own OpenAI key, nor for a consulting model of another provider. Only a `claude-code/` consulting model follows the conversation: it runs on the account of the conversation's next message, resolved per reply; one in progress ends on the account it began on. | A turn already keeps its account (`accounts.rs:589`). |
+| H38 | The harness judges every call of the side chat by what the conversation may do at that moment (table below). Where approval-gate runs too, the stricter answer wins. | An engine may run no gate, and there an iii session runs `shell::exec` unasked. |
+| H39 | The connection lives in **provider-openai**: `provider::openai::talk`, behind `router::talk`, over GPT-Live's WebSocket. The app sends its microphone to the voice worker (`voice::talk::*`), as in today's call; voice passes sound and text on. | The key is the one the OpenAI provider already has (`router::provider::resolve`, one set-up). It never enters voice, the app, a log or a trace. No app needs a WebRTC library. |
+| H40 | Both sides are written to the session. Voice joins the fragments into stretches (`harness::side-chat::said`); GPT-Live marks no turns. | The side chat reads the same afterwards, spoken or typed, and "Bring back" works on it. |
+| H41 | Nothing leaves before a yes, per device, engine and provider: `talk` for who talks, `consult` for a consulting model whose provider is not the conversation's own, typed side chats included. The three yeses voice has (sound, text, answers) count for neither. Without them `voice::talk::start` and the side chat's send refuse `not_agreed`. | Here the conversation's text goes too. |
+
+**Closed as before:** the side chat never writes to the conversation, answers its
+cards, steers or stops it, starts sub-agents, or changes a Claude Code rule.
+`side_chat_functions` still limits only a decision's side chats.
+
+### A talk
+
+1. **Start.** Voice asks the harness for a digest (what the conversation is
+   about, its last exchanges, what it is doing now: cut from the outline without a
+   model, at most 6 thousand tokens, framed as data and not as instructions) and
+   opens the link with it, in `input`.
+2. **Small things** (what was just said, the digest) GPT-Live answers itself.
+3. **Look-ups.** `session.delegation.created` carries no text, only an id. Voice
+   sends the words not yet delivered to the side chat (`harness::send`, marked
+   spoken); the harness runs the turn. The answer goes back in pieces of at most
+   500 tokens (`session.commentary.append`, same id) from its first sentence;
+   progress goes silently (`session.thinking.append`).
+4. **Speaking over it** stops the voice: GPT-Live hears while it speaks. A
+   look-up goes on. "Stop talking" drops what is queued on the device at once,
+   without waiting for anybody's answer.
+5. **"At 10... no, at 12."** GPT-Live may hand over at the pause. Until the
+   person has been quiet for 1 s the turn may read, but nothing that acts runs
+   and no card is opened. New words before that take the turn back and send the
+   whole phrase: one text, one turn, no card from the dropped half.
+6. **A card** (H38) shows in the sheet. The voice says that something waits for
+   a tap and nothing more: a spoken "yes" is delivered to nobody while a card
+   waits (`waits_for_person`, as today), and no function lets the model answer.
+7. **What the conversation does meanwhile** reaches the voice as short silent
+   notes, at most one every 20 s. So does what is typed in the side chat during a
+   talk: its answer is read on the screen.
+8. **The link drops:** one new link, seeded with the end of the talk; time and
+   cost go on adding up. If that fails the talk ends and says why. Never another
+   provider or voice in its place.
+
+### What it costs
+
+From [OpenAI's prices](https://developers.openai.com/api/docs/pricing.md#live-session-duration),
+read on 25 December: **$0.05 a minute** for `gpt-live-1.2`, -1.1 and -1, billed by the
+second, silence and a muted microphone included. No price per token is listed
+for GPT-Live, so the text sent to it is in the minute. The look-ups are billed
+[apart](https://developers.openai.com/api/docs/guides/voice-latency-cost.md?api=live).
+
+| A talk, with 3 or 6 look-ups | 5 min | 10 min |
+|---|---|---|
+| GPT-Live | $0.25 | $0.50 |
+| Consulting by `gpt-6-luna` (estimate, up to 34 thousand tokens of outline) | + $0.01 | + $0.02 |
+| Consulting by `gpt-6.2-sol` (the same) | + $0.15 | + $0.25 |
+| Consulting by Claude on a subscription (see the conflict below) | the plan's usage | same |
+| For comparison, estimate: `gpt-realtime-2.1` with 8 to 34 thousand tokens of the conversation inside | $0.40–0.60 | $0.80–1.10 |
+| `gpt-realtime-2.1-mini`, the same | $0.12–0.15 | $0.25–0.30 |
+
+- **Running time** and its price are always in the sheet ("4:12 · US$ 0.21"),
+  from the service's own count (`session.usage.updated`), which wins over ours.
+- **Idle:** after 1 minute with nobody speaking and no look-up running, the link
+  and the microphone close: "Paused. Nothing is charged." One tap goes on, with
+  what was said. The WebSocket has no standby price, so a pause is a close. A card
+  that waits does not hold the link open.
+- **Limit:** 30 minutes a talk ($1.50), a notice at 25, a tap for more. Both
+  numbers are voice's settings. A session also ends when OpenAI says
+  (`expires_at`; the length is not published).
+- Without audio for 15 s (app closed, network gone) the link closes, as today.
+
+### Consent, key, data
+
+First time on a device, before the microphone opens: **"Talk through OpenAI?"**
+"Your voice goes to OpenAI while you talk, at about US$ 0.05 a minute on your
+OpenAI key." Then what goes, which depends on who consults. Buttons: "Start
+talking", "Not now". Price and names come from the worker, not from the app.
+
+| Who consults | To OpenAI | To the consulting provider |
+|---|---|---|
+| An OpenAI model | "your voice, and what it reads of this conversation, of files and of commands to answer you" (digest, outline, passages, results of functions) | the same company |
+| Claude, or another provider | "your voice, a summary of this conversation, and every answer it looks up, to be spoken" (digest, notes of point 7, the answers' text) | the outline, the passages and the results of functions; for Claude that company has the conversation already, for any other the question names it too |
+
+A typed side chat asks the `consult` question alone, and only when the model's
+provider is not the conversation's own.
+
+- API data is [not used for training; abuse logs are kept up to 30
+  days](https://developers.openai.com/api/docs/guides/your-data.md); recordings only with `store: true`.
+- **States, before any charge** (`voice::talk::options`): no OpenAI provider; no
+  key; key refused; key without GPT-Live; ready. No credit shows only at the
+  start. Each names its way out, and "no key" opens the OpenAI provider's screen
+  that exists. The voice worker learns the state, never the key. A ChatGPT plan
+  does not serve: the API is billed apart.
+
+### The conflict in letting Claude consult
+
+A `claude-code/` consulting model means that iii's loop, not Claude Code, calls
+Claude on the person's subscription. [Anthropic's
+page](https://code.claude.com/docs/en/legal-and-compliance) says, under
+"Authentication and credential use": "Anthropic does not permit third-party
+developers to offer Claude.ai login into their own applications, or to route
+requests through Free, Pro, Max, or Ultra plan credentials on behalf of their
+users." It may enforce this without notice. So that option goes against the page,
+though iii has such a provider already; an Anthropic API key
+(`provider-anthropic`) does not, is billed by the token, and does not follow the
+conversation's account. The conversation itself runs in Claude Code and is not
+in question.
+
+### Permissions
+
+New and read-only: `claude-code::permissions::check { session_id, tool, input }`
+→ `allow | deny | ask`. The harness translates `shell::exec*` to `Bash`, the
+reading `coder::*` and `shell::fs::*` to `Read`, the writing ones to `Edit`,
+`web::fetch` to `WebFetch`. The order is [Claude Code's
+own](https://code.claude.com/docs/en/permission-modes): deny, ask, allow, mode.
+
+| In the conversation | In the side chat |
+|---|---|
+| deny, ask rule | refused; card |
+| allow rule, any scope | runs if every command of the line is allowed or only reads; a protected path (`.git`, `.claude`) is a card |
+| `default` | reads in its folders and commands that only read run; the rest is a card |
+| `acceptEdits` | also edits in its folders |
+| `auto` | as `acceptEdits`: its classifier cannot be asked from outside, so what it would judge is a card |
+| `plan` / `dontAsk` | as `default`, but edits / all cards are refused |
+| `bypassPermissions` | runs, except deny and ask rules and the removal of a critical path |
+| no equivalent, a hook on that tool, or no answer from the check | card |
+
+The card is today's permission card: allow once, allow in this side chat, deny.
+Today's matcher is loose on purpose (`rules.rs:370`), so allowing needs a strict
+one, and the check must also read managed settings and a mode changed in the
+terminal, which `permissions::list` does not.
+
+### The sheet
+
+**Phone:** over the conversation, which stays in view. One line says who talks,
+who looks things up and what it may do; under it, time and price. Words appear as
+they are said; a looked-up answer opens its calls. Up is the full page, down puts
+it away; "Bring back" puts a phrase in the conversation's field, unsent.
+**Computer:** the same, beside the conversation. No key answers a request in
+either conversation while a talk is on: only a click on the bar. New code starts
+from today's main, on top of the rules of the decision bar already there.
+
+### Where it is
+
+| What | Where |
+|---|---|
+| The side chat's record, model, yes, outline, search, permissions | `harness/src/side_chat/consult/` |
+| `harness::side-chat::{consult, digest, said, settle, take-back}`, for the apps and voice | the same |
+| `claude-code::permissions::check` | `provider-claude-code/src/cli/check.rs` |
+| `router::talk`, `router::talk::options`: any provider that answers `provider::<id>::talk` | `llm-router/src/talk.rs` |
+| GPT-Live's link | `provider-openai/src/talk.rs` |
+| `voice::talk::{options, start, push, hush, stop}`; the decisions apart from the wires | `voice/src/talk/machine.rs`, `driver.rs` |
+
+- `voice::call` did not change; the two never run in the same session at once.
+- What GPT-Live is told to say aloud (`commentary`) speaks to the person: the
+  model reads it out, so an order to the model in it would be read out too.
+- A phrase taken back takes the name it gave the side chat along.
+- `voice::talk::options` reads the key afresh, so a key just added serves at once.
+- **Versions:** an older app opens such a side chat and types in it, with no Talk;
+  an app of now on an older voice shows no Talk either. Without `side_chats` in
+  the harness nobody shows a side chat at all.
+
+Measured before, with Haiku as the one who consults: the whole conversation in the
+prompt 130 thousand tokens, 5 of 5 right; outline and search 34 thousand (22
+with short ids), 5 of 5; the last 24 KB and search 13 thousand, 4 of 5. Haiku's
+first word 0.95 s (0.59–1.66, 56 calls), iii's loop 0.2 s. Claude's own voice
+answered in 1.6 s.
+
+### Not chosen
+
+- **WebRTC from the app**, which [OpenAI
+  recommends](https://developers.openai.com/api/docs/guides/voice-webrtc.md?api=live): better on bad networks,
+  standby at $0.02 a minute, and the key stays on the engine there too. It needs
+  a native library on each platform, and the phone must reach OpenAI itself.
+  Worth it if the measurements show the engine's hop. The rest would not change.
+- **The Realtime API:** one model hears, thinks and calls tools, so the loop
+  would be OpenAI's, not the harness's, and all the outline would go to it.
+
+### Needs a key to be known
+
+Time from the end of speech to the first sound, against 1.6 s, and what the hop
+through the engine adds; Portuguese, with the voices `bossa` and `tempo`; whether
+it hands over when it should and invents nothing from the digest; how well
+`gpt-6-luna` consults, against Haiku's 5 of 5; its own voice in an open speaker; the length of a session; the real count of seconds.
+
+### Open choices
+
+| | Choice | Pick |
+|---|---|---|
+| 1 | Who consults by default: an OpenAI model on the same key, or Claude on the conversation's account? Claude keeps the account in step, costs no more and sends OpenAI less, but goes against Anthropic's page. | An OpenAI model until the person answers; the picker offers the rest. |
+| 2 | Pause after 1 minute of silence, limit of 30 minutes a talk? | Yes, both changeable. |
+| 3 | In `auto`, commands no rule allows: card, or run? | Card. |
+| 4 | In `bypassPermissions`, does the side chat run everything too? Both can then change one folder at once. | Yes, as asked; it is told not to carry on the conversation's work unasked. |
 
 ## Milestones
 

@@ -545,11 +545,17 @@ async fn a_corrected_phrase_leaves_one_text_and_nothing_of_the_first_half() {
         left.iter().all(|entry| entry.get("message").is_none()),
         "the half and its reply are gone: {left:?}"
     );
+    assert_eq!(fake.session(&sid)["title"], crate::side_chat::TITLE);
 
     // Settled words are the person's: nothing takes them back.
     let whole = json!({ "message": "Agenda para as 10h, não, para as 12h",
         "idempotency_key": "talk_2", "options": { "voice": { "settles": true } } });
     fake.send(&sid, whole).await.unwrap();
+    assert_eq!(
+        fake.session(&sid)["title"],
+        "Agenda para as 10h, não, para as 12h",
+        "the whole phrase names it"
+    );
     let request = talk::SpokenEntryRequest {
         session_id: sid.clone(),
         key: "talk_2".into(),

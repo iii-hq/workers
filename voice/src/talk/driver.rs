@@ -367,7 +367,7 @@ impl Talks {
         let (run_talk, talks) = (talk.clone(), Arc::downgrade(self));
         let run = Run::new(world, machine, notes, before, state_tx, over_tx);
         tokio::spawn(async move {
-            run.to_its_end(opened, inbox).await;
+            run.run(opened, inbox).await;
             dispose(&run_talk.observers).await;
             tokio::time::sleep(REMEMBERED).await;
             if let Some(talks) = Weak::upgrade(&talks) {
@@ -489,7 +489,7 @@ impl Run {
         }
     }
 
-    async fn to_its_end(
+    async fn run(
         mut self,
         opened: (Link, Option<Value>),
         mut inbox: mpsc::UnboundedReceiver<Note>,
