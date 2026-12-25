@@ -62,10 +62,20 @@ async fn only_members_in_internal_conversations_are_let_in() {
             Ok(()),
         ),
         (
-            "a member of another workspace of the organization",
-            member(json!({ "team_id": "T2", "enterprise_user": { "enterprise_id": "E1" } })),
+            "a member of this and another workspace of the organization",
+            member(
+                json!({ "team_id": "T2", "enterprise_user": { "enterprise_id": "E1", "teams": ["T2", "T1"] } }),
+            ),
             internal.clone(),
             Ok(()),
+        ),
+        (
+            "a member of only another workspace of the organization",
+            member(
+                json!({ "team_id": "T2", "enterprise_user": { "enterprise_id": "E1", "teams": ["T2"] } }),
+            ),
+            internal.clone(),
+            person,
         ),
         (
             "a guest",
@@ -169,7 +179,9 @@ async fn a_guest_is_told_and_no_turn_starts() {
         assert_eq!(posts.len(), 1);
         assert_eq!(posts[0].path, method);
         let sent: Value = serde_json::from_slice(&posts[0].body).unwrap();
-        assert_eq!(sent["thread_ts"], "1.2");
+        // Slack shows no private message in a thread that has no reply yet.
+        let thread = (channel == "D1").then_some("1.2");
+        assert_eq!(sent.get("thread_ts").and_then(Value::as_str), thread);
         assert_eq!(sent["text"], Refusal::Person.text());
     }
 }

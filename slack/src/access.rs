@@ -49,11 +49,10 @@ pub async fn check(deps: &Deps, user: Option<&str>, channel: &str) -> Result<(),
         ),
     );
     let home = home.map_err(|e| unknown("auth.test", e))?;
-    if !is_member(
-        &person?,
-        home.team_id.as_deref(),
-        home.enterprise_id.as_deref(),
-    )? {
+    let Some(home) = home.team_id else {
+        return Err(unknown("auth.test", "no team_id in the answer"));
+    };
+    if !is_member(&person?, &home) {
         return Err(Refusal::Person);
     }
     if is_shared(&conversation?) {
@@ -77,16 +76,13 @@ fn unknown(method: &str, error: impl std::fmt::Display) -> Refusal {
     Refusal::Unknown
 }
 
-/// A full member of the bot's own workspace, or of its Enterprise organization.
-fn is_member(
-    person: &Value,
-    team: Option<&str>,
-    enterprise: Option<&str>,
-) -> Result<bool, Refusal> {
+/// A full member of the bot's own workspace. In an Enterprise organization a
+/// person has several, of which `team_id` names one.
+fn is_member(person: &Value, home: &str) -> bool {
     let is = |name: &str| person.get(name).and_then(Value::as_bool);
     // Slack leaves these out for people it does not describe in full.
     let (Some(guest), Some(bot)) = (is("is_restricted"), is("is_bot")) else {
-        return Ok(false);
+        return false;
     };
     if guest
         || bot
@@ -94,19 +90,13 @@ fn is_member(
         || is("is_stranger") == Some(true)
         || is("deleted") == Some(true)
     {
-        return Ok(false);
+        return false;
     }
-    let same = |a: Option<&str>, b: Option<&str>| a.is_some() && a == b;
-    if team.is_none() {
-        return Err(unknown("auth.test", "no team_id in the answer"));
-    }
-    Ok(same(person.get("team_id").and_then(Value::as_str), team)
-        || same(
-            person
-                .pointer("/enterprise_user/enterprise_id")
-                .and_then(Value::as_str),
-            enterprise,
-        ))
+    person.get("team_id").and_then(Value::as_str) == Some(home)
+        || person
+            .pointer("/enterprise_user/teams")
+            .and_then(Value::as_array)
+            .is_some_and(|teams| teams.iter().any(|team| team == home))
 }
 
 fn is_shared(channel: &Value) -> bool {
@@ -116,11 +106,15 @@ fn is_shared(channel: &Value) -> bool {
 }
 
 /// Tell the person, and only them: in a direct message as a reply, elsewhere as
-/// a message nobody else sees.
+/// a message nobody else sees. That one names no thread, because Slack shows it
+/// in a thread only when the thread has a reply already.
 pub async fn tell(deps: &Deps, refusal: Refusal, user: Option<&str>, channel: &str, thread: &str) {
-    let mut params = json!({ "channel": channel, "thread_ts": thread, "text": refusal.text() });
+    let mut params = json!({ "channel": channel, "text": refusal.text() });
     let method = match user {
-        _ if channel.starts_with('D') => "chat.postMessage",
+        _ if channel.starts_with('D') => {
+            params["thread_ts"] = json!(thread);
+            "chat.postMessage"
+        }
         Some(user) => {
             params["user"] = json!(user);
             "chat.postEphemeral"
