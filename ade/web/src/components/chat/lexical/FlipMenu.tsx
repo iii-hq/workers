@@ -148,7 +148,7 @@ export function FlipMenu<T extends MenuOption>({
   return (
     <div
       ref={menuRef}
-      className="flex w-75 max-h-[min(50vh,352px)] flex-col overflow-hidden rounded-md bg-popover font-inter text-sm shadow-floating ring-1 ring-popover-edge"
+      className="flex w-75 max-h-[min(50vh,352px)] flex-col overflow-hidden rounded-md glass bg-popover font-inter text-sm shadow-floating ring-1 ring-popover-edge"
     >
       {title ? (
         <div className="flex shrink-0 items-baseline justify-between gap-3 px-3 pt-2.5 pb-1">

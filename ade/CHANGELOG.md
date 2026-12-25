@@ -20,6 +20,10 @@
 
 ### Added
 
+- **Menu opacity in Settings, Appearance.** Menus and popovers can let the page shine through, from solid,
+  which stays the default, down to 40 %. The settings say from where on quiet text can be hard to read.
+  Dialogs, approvals and the composer stay solid; so do menus with more contrast, or when the device asks
+  for less transparency.
 - **Contrast, chat width and panel animation in Settings, Appearance.** Contrast follows the device
   (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
   wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and

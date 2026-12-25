@@ -63,6 +63,7 @@ it('is found by the settings search, each entry at its own row', () => {
     GENERAL_ANCHOR.contrast,
     GENERAL_ANCHOR.chatWidth,
     GENERAL_ANCHOR.panelSpeed,
+    GENERAL_ANCHOR.menuOpacity,
   ]) {
     expect(anchors).toContain(anchor)
     expect(host.querySelector(`#${anchor}`)).not.toBeNull()
@@ -85,4 +86,15 @@ it('names the slider where the focus lands, and moves with the keyboard', () => 
   press('Home')
   expect(readAppearance().panelMs).toBe(0)
   expect(slider?.getAttribute('aria-valuetext')).toBe('Off')
+})
+
+it('says when quiet text can be hard to read, and forbids nothing', () => {
+  expect(host.textContent).toContain('Solid')
+  expect(host.textContent).not.toContain('hard to read')
+  act(() => void writeAppearance({ menuOpacity: 40 }))
+  expect(host.textContent).toContain('40 %')
+  expect(host.textContent).toContain('quiet text can be hard to read')
+  act(() => reset('menu opacity')?.click())
+  expect(readAppearance().menuOpacity).toBe(100)
+  expect(host.textContent).not.toContain('hard to read')
 })

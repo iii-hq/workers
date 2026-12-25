@@ -18,13 +18,17 @@ function stored(raw: string) {
 }
 
 let deviceWantsMore = false
+let deviceWantsLessTransparency = false
 let deviceChanged: (() => void) | undefined
 
 beforeEach(() => {
   deviceWantsMore = false
-  vi.stubGlobal('matchMedia', () => ({
+  deviceWantsLessTransparency = false
+  vi.stubGlobal('matchMedia', (query: string) => ({
     get matches() {
-      return deviceWantsMore
+      return query.includes('transparency')
+        ? deviceWantsLessTransparency
+        : deviceWantsMore
     },
     addEventListener: (_: string, listener: () => void) => {
       deviceChanged = listener
@@ -60,6 +64,14 @@ describe('what is stored', () => {
     expect([speed(-5), speed(0), speed(9999)]).toEqual([0, 0, 400])
   })
 
+  it('keeps menus between 40 and 100 % solid', () => {
+    const solid = (menuOpacity: unknown) =>
+      stored(JSON.stringify({ menuOpacity })).menuOpacity
+    expect([solid(0), solid(60), solid(101), solid('60')]).toEqual([
+      40, 60, 100, 100,
+    ])
+  })
+
   it('keeps a choice until the reload when storage is full', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('full')
@@ -74,7 +86,12 @@ describe('what is stored', () => {
 
 describe('what the page draws', () => {
   it('leaves nothing on the page for the defaults', () => {
-    applyAppearance({ chatWidth: 'wide', contrast: 'more', panelMs: 0 })
+    applyAppearance({
+      ...DEFAULT_APPEARANCE,
+      chatWidth: 'wide',
+      contrast: 'more',
+      panelMs: 0,
+    })
     expect(root.dataset.chatWidth).toBe('wide')
     expect(root.dataset.contrast).toBe('more')
     expect(root.style.getPropertyValue('--panel-duration')).toBe('0ms')
@@ -93,6 +110,25 @@ describe('what the page draws', () => {
     expect(root.dataset.contrast).toBe('more')
     writeAppearance({ contrast: 'standard' })
     expect(root.dataset.contrast).toBeUndefined()
+    stop()
+  })
+
+  it('lets the page shine through menus only where nobody minds', () => {
+    const drawn = () => [
+      root.hasAttribute('data-glass'),
+      root.style.getPropertyValue('--glass-opacity'),
+    ]
+    const stop = startAppearance()
+    expect(drawn()).toEqual([false, ''])
+    writeAppearance({ menuOpacity: 60 })
+    expect(drawn()).toEqual([true, '60%'])
+    writeAppearance({ contrast: 'more' })
+    expect(drawn()).toEqual([false, ''])
+    writeAppearance({ contrast: 'standard' })
+    expect(drawn()).toEqual([true, '60%'])
+    deviceWantsLessTransparency = true
+    deviceChanged?.()
+    expect(drawn()).toEqual([false, ''])
     stop()
   })
 

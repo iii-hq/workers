@@ -238,6 +238,26 @@
   --chat-column: 100%;
 }
 
+/* See-through menus, solid unless somebody turns them down. The mix, the blur
+   and the saturation are T3 Code's: 18% of a menu's colour stays underneath, so
+   at 40% it is still half solid. Dialogs, approvals and the composer have no
+   `glass`. The class stands twice because a worker's menu names its own surface,
+   in a stylesheet that comes later. */
+@supports (backdrop-filter: blur(1px)) {
+  [data-glass] .glass.glass {
+    background-color: color-mix(
+      in srgb,
+      var(--popover) 18%,
+      color-mix(in srgb, var(--popover) var(--glass-opacity), transparent)
+    );
+    backdrop-filter: blur(12px) saturate(1.14);
+  }
+
+  [data-glass][data-theme="dark"] .glass.glass {
+    backdrop-filter: blur(16px) saturate(1.08);
+  }
+}
+
 /* Softer: only the main text steps back, to about 13:1. Quiet text already
    sits at the least that reads. */
 :root[data-contrast="softer"]:not([data-theme="dark"]) {
