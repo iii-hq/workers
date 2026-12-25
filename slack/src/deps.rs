@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use dashmap::DashMap;
+use dashmap::{DashMap, DashSet};
 use iii_sdk::IIIClient;
 use reqwest::Client;
 use serde::Serialize;
@@ -79,6 +79,8 @@ pub struct RuntimeState {
     pub streams: DashMap<String, StreamState>,
     /// Per-session lock serializing the stream read-modify-write across awaits.
     pub stream_locks: DashMap<String, Arc<Mutex<()>>>,
+    /// Sessions asked for the reply their last turn ended without.
+    pub asked_for_reply: DashSet<String>,
     /// Seen Slack `event_id`s -> first-seen time (retry dedupe, time-windowed).
     pub seen_events: DashMap<String, Instant>,
 }

@@ -7,8 +7,8 @@ mod fake_engine;
 mod support;
 
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use iii_sdk::{InitOptions, register_worker};
@@ -17,6 +17,7 @@ use tokio::sync::{RwLock, mpsc};
 use tokio::time::timeout;
 
 use slack::WorkerConfig;
+use slack::config::ModelRef;
 use slack::deps::Deps;
 use slack::functions::bindings::{
     ON_MESSAGE_ADDED_ID, ON_MESSAGE_UPDATED_ID, ON_TURN_COMPLETED_ID,
@@ -59,6 +60,13 @@ fn completed() -> Event {
     (ON_TURN_COMPLETED_ID, event)
 }
 
+/// A turn that ended without reply text.
+fn silent() -> Event {
+    let (function_id, mut event) = completed();
+    event["result"] = json!("");
+    (function_id, event)
+}
+
 /// The `n`th event as the engine hands it to an observer target.
 fn delivery(n: usize, (function_id, event): Event) -> Value {
     json!({
@@ -85,6 +93,16 @@ enum Workspace {
 /// Deliver `events` one after the other; what Slack was asked, as
 /// `(method, message ts, text)`.
 async fn thread(workspace: Workspace, events: Vec<Event>) -> Vec<(String, String, String)> {
+    run(workspace, events).await.0
+}
+
+/// `thread`, and what the harness was sent.
+async fn run(
+    workspace: Workspace,
+    events: Vec<Event>,
+) -> (Vec<(String, String, String)>, Vec<Value>) {
+    let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let sends = asked.clone();
     let (messages, appends) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let slack = standin::start(move |request| {
         let refused = Response::json(json!({ "ok": false, "error": "ratelimited" }));
@@ -126,6 +144,10 @@ async fn thread(workspace: Workspace, events: Vec<Event>) -> Vec<(String, String
             "function_id": message["function_id"],
             "result": match message["function_id"].as_str() {
                 Some("state::get") => json!({ "team": "T1", "channel": "D1", "thread_ts": "1.0" }),
+                Some("harness::send") => {
+                    sends.lock().unwrap().push(message["data"].clone());
+                    json!({ "session_id": "s1", "turn_id": "t2", "accepted": true })
+                }
                 _ => Value::Null,
             },
         })],
@@ -143,6 +165,10 @@ async fn thread(workspace: Workspace, events: Vec<Event>) -> Vec<(String, String
     let cfg = WorkerConfig {
         bot_token: "xoxb-bot".into(),
         api_base_url: format!("{}/api", slack.origin),
+        default_model: Some(ModelRef {
+            provider: "p".into(),
+            id: "m".into(),
+        }),
         ..WorkerConfig::default()
     };
     let deps = Arc::new(Deps::with_secret_fetch(
@@ -158,7 +184,7 @@ async fn thread(workspace: Workspace, events: Vec<Event>) -> Vec<(String, String
     iii.shutdown_async().await;
     assert!(last.get("error").is_none_or(Value::is_null), "{last}");
 
-    slack
+    let said = slack
         .requests()
         .iter()
         .filter_map(|request| {
@@ -169,7 +195,9 @@ async fn thread(workspace: Workspace, events: Vec<Event>) -> Vec<(String, String
             let said = text(&sent["chunks"][0]["text"]) + &text(&sent["markdown_text"]);
             Some((method.to_string(), ts, said))
         })
-        .collect()
+        .collect();
+    let asked = asked.lock().unwrap().clone();
+    (said, asked)
 }
 
 fn calls(sent: &[(String, String, String)]) -> Vec<(&str, &str, &str)> {
@@ -337,4 +365,38 @@ async fn blank_prose_opens_no_message() {
     )
     .await;
     assert!(sent.is_empty(), "{sent:?}");
+}
+
+/// The model called a function and stopped: the person would read nothing.
+#[tokio::test]
+async fn a_turn_without_a_reply_is_asked_for_it_once() {
+    let events = vec![updated("e1", "Looking it up.", 1), silent()];
+    let (said, asked) = run(Workspace::Streams, events).await;
+    assert_eq!(said.last().unwrap().0, "stopStream", "{said:?}");
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0]["session_id"], "s1");
+    assert_eq!(asked[0]["idempotency_key"], "slack-reply-t1");
+    assert!(asked[0]["options"]["functions"]["allow"].is_array());
+
+    // Silent again: the person is told, and nothing is asked anymore.
+    let (said, asked) = run(Workspace::Streams, vec![silent(), silent()]).await;
+    assert_eq!((said.len(), asked.len()), (1, 1), "{said:?}");
+    assert_eq!(said[0].0, "postMessage");
+
+    // A reply in between: the next silent turn is asked again.
+    let mut answered = completed();
+    answered.1["result"] = json!("Found it.");
+    let (said, asked) = run(Workspace::Streams, vec![silent(), answered, silent()]).await;
+    assert_eq!((said.len(), asked.len()), (0, 2), "{said:?}");
+}
+
+#[tokio::test]
+async fn a_turn_that_replied_or_goes_on_is_asked_for_nothing() {
+    let mut observing = silent();
+    observing.1["terminal"] = json!(false);
+    let mut stopped = silent();
+    stopped.1["status"] = json!("cancelled");
+    let (said, asked) = run(Workspace::Streams, vec![completed(), observing, stopped]).await;
+    assert!(asked.is_empty());
+    assert_eq!(said.len(), 1, "only the stopped turn is reported: {said:?}");
 }

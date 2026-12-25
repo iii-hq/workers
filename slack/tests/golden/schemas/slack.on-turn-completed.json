@@ -11,6 +11,10 @@
           "null"
         ]
       },
+      "result": {
+        "default": null,
+        "description": "The reply; an empty string when the turn ended without writing one."
+      },
       "result_error": {
         "default": null,
         "type": [

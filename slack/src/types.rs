@@ -174,6 +174,9 @@ pub struct TurnCompletedEvent {
     pub session_id: String,
     pub turn_id: String,
     pub status: String,
+    /// The reply; an empty string when the turn ended without writing one.
+    #[serde(default)]
+    pub result: Option<Value>,
     #[serde(default)]
     pub result_error: Option<String>,
     #[serde(default)]

@@ -71,22 +71,20 @@ pub async fn handle_addressed(
         return Ok(());
     };
 
-    let system_prompt = build_system_prompt(&cfg, channel, thread_ts, &session_id, user_id);
-    let options = harness::SendOptions {
-        system_prompt: Some(system_prompt),
-        functions: Some(harness::FunctionsPolicy {
-            allow: cfg.functions_allow.clone(),
-        }),
-        metadata: Some(harness::metadata(channel, thread_ts, &model)),
-    };
-
     let req = harness::SendRequest {
+        options: Some(options(
+            &cfg,
+            channel,
+            thread_ts,
+            &session_id,
+            user_id,
+            &model,
+        )),
         session_id: Some(session_id),
         message,
         model: model.id.clone(),
         provider: model.provider.clone(),
         idempotency_key: Some(format!("slack-{channel}-{event_ts}")),
-        options: Some(options),
     };
 
     let resp = match harness::send(&deps.iii, req, cfg.timeout_ms).await {
@@ -115,6 +113,60 @@ pub async fn handle_addressed(
     .await;
 
     Ok(())
+}
+
+fn options(
+    cfg: &WorkerConfig,
+    channel: &str,
+    thread_ts: &str,
+    session_id: &str,
+    user_id: Option<&str>,
+    model: &ModelRef,
+) -> harness::SendOptions {
+    harness::SendOptions {
+        system_prompt: Some(build_system_prompt(
+            cfg, channel, thread_ts, session_id, user_id,
+        )),
+        functions: Some(harness::FunctionsPolicy {
+            allow: cfg.functions_allow.clone(),
+        }),
+        metadata: Some(harness::metadata(channel, thread_ts, model)),
+    }
+}
+
+const NO_REPLY: &str = "[automatic] Your last turn ended without reply text, so the person in \
+    Slack saw no answer. Write the answer now, from what you already found.";
+
+/// A turn ended well but without a reply: the model stopped after its last
+/// function call. Ask for the reply once; if that turn has none either, say so.
+pub async fn ask_for_reply(deps: &Deps, session_id: &str, turn_id: &str, target: &kv::Target) {
+    let (channel, thread_ts) = (target.channel.as_str(), target.thread_ts.as_str());
+    let cfg = deps.cfg().await;
+    if deps.runtime.asked_for_reply.insert(session_id.to_string())
+        && let Some(model) = resolve_model(deps, &cfg).await
+    {
+        let user = target.recipient_user_id.as_deref();
+        let req = harness::SendRequest {
+            session_id: Some(session_id.to_string()),
+            message: NO_REPLY.into(),
+            model: model.id.clone(),
+            provider: model.provider.clone(),
+            idempotency_key: Some(format!("slack-reply-{turn_id}")),
+            options: Some(options(&cfg, channel, thread_ts, session_id, user, &model)),
+        };
+        match harness::send(&deps.iii, req, cfg.timeout_ms).await {
+            Ok(_) => return,
+            Err(e) => tracing::warn!(error = %e, session_id, "asking for the reply failed"),
+        }
+    }
+    deps.runtime.asked_for_reply.remove(session_id);
+    let _ = slack::call(
+        deps,
+        "chat.postMessage",
+        json!({ "channel": channel, "thread_ts": thread_ts,
+            "text": "The turn ended without an answer. Please ask again." }),
+    )
+    .await;
 }
 
 fn allowed(cfg: &WorkerConfig, channel: &str, team: Option<&str>) -> bool {
