@@ -237,6 +237,21 @@ describe('the shared function list', () => {
     await vi.advanceTimersByTimeAsync(SETTLE_MS)
     expect(changed).toHaveBeenCalledTimes(1)
   })
+
+  it('tells listeners after a lost connection where the observer is refused too, once', async () => {
+    const changed = vi.fn()
+    onEngineFunctionsChanged(changed)
+    await flush()
+    observerState?.('error')
+    await vi.advanceTimersByTimeAsync(SETTLE_MS)
+    expect(changed).not.toHaveBeenCalled()
+    connection('reconnecting')
+    connection('connected')
+    observerState?.('error')
+    observerState?.('error')
+    await vi.advanceTimersByTimeAsync(SETTLE_MS)
+    expect(changed).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('the functions listed by default', () => {

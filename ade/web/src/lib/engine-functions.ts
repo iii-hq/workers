@@ -81,6 +81,8 @@ function watchChanges(client: IiiClient): Watch {
   watch = next
   const timer = setTimeout(decide, OBSERVE_WAIT_MS)
   let connected = false
+  /** A connection was lost, and nobody has been told since. */
+  let lost = false
   let unobserve: (() => void) | undefined
 
   const setObserved = (observed: boolean) => {
@@ -112,6 +114,9 @@ function watchChanges(client: IiiClient): Watch {
           (observer) => {
             setObserved(observer === 'active')
             if (observer === 'active' || observer === 'error') {
+              // Refused again: nobody will say what changed meanwhile.
+              if (observer === 'error' && lost && watch === next) changed()
+              lost = false
               clearTimeout(timer)
               decide()
             }
@@ -119,6 +124,7 @@ function watchChanges(client: IiiClient): Watch {
         )
       } else if (connected) {
         connected = false
+        lost = true
         unobserve?.()
         setObserved(false)
         // Asked on the lost connection: nobody else should wait for those.

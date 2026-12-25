@@ -107,7 +107,7 @@ it('is one button: the mark and a ring per account, no text', () => {
     'Claude Code usage this week: Work, global, 64%; Personal, 22%; ' +
       'Side project, Not signed in. Opens Claude Code accounts.',
   )
-  expect(b?.querySelector('[data-provider-icon="mark"]')).not.toBeNull()
+  expect(b?.querySelector('[data-logo="claude"]')).not.toBeNull()
   const rings = [...(b?.querySelectorAll('[data-footer-account]') ?? [])]
   expect(rings.map((r) => r.getAttribute('data-footer-account'))).toEqual([
     'default',
@@ -263,8 +263,8 @@ it('adds a row of Antigravity rings under Claude Code', async () => {
     buttons.indexOf(quotaRow() as HTMLButtonElement),
   )
   const row = quotaRow()
-  // No router entry here: the bundled mark stands in, so the row has no text.
-  expect(row?.querySelector('[data-provider-icon="mark"]')).not.toBeNull()
+  // No router entry here: the console's own logo shows, so the row has no text.
+  expect(row?.querySelector('[data-logo="antigravity"]')).not.toBeNull()
   expect(row?.textContent).toBe('')
   expect(row?.getAttribute('aria-label')).toBe(
     'Antigravity usage: Gemini Models: 5 hours 100% left · this week 99% left; ' +

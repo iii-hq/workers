@@ -55,10 +55,18 @@ export interface ColdStartStack {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-async function until(what: string, check: () => Promise<boolean>) {
+/** `exited` says which process is gone, if one is: then waiting is no use. */
+async function until(
+  what: string,
+  check: () => Promise<boolean>,
+  exited?: () => string | undefined,
+) {
   const deadline = Date.now() + 20_000
   while (Date.now() < deadline) {
-    if (await check().catch(() => false)) return
+    const done = await check().catch(() => false)
+    const gone = exited?.()
+    if (gone) throw new Error(`${gone} while waiting for ${what}`)
+    if (done) return
     await sleep(100)
   }
   throw new Error(`timed out waiting for ${what}`)
@@ -220,6 +228,13 @@ export async function startColdStartStack(options: {
     children.push(child)
   }
 
+  const exited = () => {
+    const child = children.find(
+      ({ exitCode, signalCode }) => exitCode !== null || signalCode !== null,
+    )
+    return child && `${child.spawnfile} exited (see ${options.logDir})`
+  }
+
   /**
    * Wait for our own process to say that it has its port. Another program may
    * take the port between `freePort` and the start: an engine then keeps
@@ -227,8 +242,11 @@ export async function startColdStartStack(options: {
    */
   const listening = async (name: string, line: string) => {
     const log = path.join(options.logDir, `${name}.log`)
-    await until(`"${line}" in ${log}`, async () =>
-      stripVTControlCharacters(await readFile(log, 'utf8')).includes(line),
+    await until(
+      `"${line}" in ${log}`,
+      async () =>
+        stripVTControlCharacters(await readFile(log, 'utf8')).includes(line),
+      exited,
     )
   }
 
@@ -290,18 +308,24 @@ export async function startColdStartStack(options: {
       )
     }
     let count = 0
-    await until('every worker page file to be served', async () => {
-      const response = await fetch(`http://127.0.0.1:${adePort}/ui`, {
-        signal: AbortSignal.timeout(5_000),
-      })
-      const manifest = (await response.json()) as { assets: { path: string }[] }
-      const served = new Set(manifest.assets.map((asset) => asset.path))
-      // The ADE and the engine add files of their own: wait for those too.
-      const settled = served.size === count
-      count = served.size
-      if (!settled) await sleep(400)
-      return settled && assets.every((asset) => served.has(asset.path))
-    })
+    await until(
+      'every worker page file to be served',
+      async () => {
+        const response = await fetch(`http://127.0.0.1:${adePort}/ui`, {
+          signal: AbortSignal.timeout(5_000),
+        })
+        const manifest = (await response.json()) as {
+          assets: { path: string }[]
+        }
+        const served = new Set(manifest.assets.map((asset) => asset.path))
+        // The ADE and the engine add files of their own: wait for those too.
+        const settled = served.size === count
+        count = served.size
+        if (!settled) await sleep(400)
+        return settled && assets.every((asset) => served.has(asset.path))
+      },
+      exited,
+    )
 
     const proxy = recordingProxy(adePort)
     const port = await listen(proxy.server)
