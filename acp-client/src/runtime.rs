@@ -825,6 +825,14 @@ impl Manager {
         Ok(AdoptResponse::Adopted { history })
     }
 
+    /// Whether the chat ever ran in this worker.
+    pub(crate) async fn has_run(&self, session_id: &str) -> Result<bool, String> {
+        // Any row counts: a release clears the session and the turn but keeps the row.
+        let ran = lock(&self.runs.conversations).contains_key(session_id)
+            || load_row(self.host().as_ref(), session_id).await?.is_some();
+        Ok(ran)
+    }
+
     /// `started` or `in_use`, when either applies.
     async fn taken_elsewhere(
         &self,
@@ -833,11 +841,7 @@ impl Manager {
         session_id: &str,
         id: &str,
     ) -> Result<Option<AdoptResponse>, String> {
-        let host = self.host().as_ref();
-        // Any row counts: a release clears the session and the turn but keeps the row.
-        let ran = lock(&self.runs.conversations).contains_key(session_id)
-            || load_row(host, session_id).await?.is_some();
-        if ran {
+        if self.has_run(session_id).await? {
             return Ok(Some(started(name)));
         }
         if self.continued_elsewhere(key, id, Some(session_id)).await? {

@@ -68,6 +68,17 @@ fn on_changed(s: &Started) -> Vec<Value> {
 
 /// `copy` was made from `from` (`session::fork`).
 async fn fork(s: &Started, from: &str, copy: &str) -> Result<Value, String> {
+    let (id, made) = (json!(copy), json!({"meta": {"forked_from": from}}));
+    s.host.answer_with("session::get", move |payload| {
+        Ok(match payload["session_id"] == id {
+            true => made.clone(),
+            false => json!({}),
+        })
+    });
+    ask_fork(s, from, copy).await
+}
+
+async fn ask_fork(s: &Started, from: &str, copy: &str) -> Result<Value, String> {
     let payload = json!({"session_id": copy, "from_session_id": from});
     s.host.invoke(FORK, payload).await
 }
@@ -623,6 +634,32 @@ async fn a_copy_of_a_chat_with_no_picks_gets_no_record() {
     assert_eq!(get(&s, "s2").await["chosen"], false);
     for from in ["", "s2"] {
         fork(&s, from, "s2").await.unwrap_err();
+    }
+}
+
+#[tokio::test]
+async fn only_a_new_copy_of_the_chat_takes_its_picks() {
+    let s = boot(says_ok(), json!({}), fast_run()).await;
+    set(&s, "s1", "mode", json!("auto")).await.unwrap();
+    // Another chat, one copied from a third, and one nobody can read.
+    for chat in [
+        Ok(json!({"meta": {}})),
+        Ok(json!({"meta": {"forked_from": "s3"}})),
+        Ok(Value::Null),
+        Err("no session-manager".to_string()),
+    ] {
+        s.host.answer_with("session::get", move |_| chat.clone());
+        ask_fork(&s, "s1", "s2").await.unwrap_err();
+        assert!(s.host.state_value(SCOPE, "s2").is_none());
+    }
+    // A copy that has run, and one with a pick of its own.
+    s.host.answer_with("session::get", |_| Ok(json!({})));
+    assert_eq!(run(&s, "s2", "t1").await["status"], "completed");
+    set(&s, "s4", "mode", json!("default")).await.unwrap();
+    for copy in ["s2", "s4"] {
+        let error = fork(&s, "s1", copy).await.unwrap_err();
+        assert_eq!(error, "This copy is already in use.");
+        assert_ne!(value(&get(&s, copy).await, "mode"), json!("auto"));
     }
 }
 

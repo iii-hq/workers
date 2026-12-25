@@ -217,7 +217,7 @@ pub fn agent_functions(manager: &Arc<Manager>, entry: &AgentEntry) -> WantedSet 
             entry,
             "fork",
             // Names no agent, so a rename keeps it registered.
-            "Before the first turn of a Chat session that is a copy of another one (session::fork), give it what this worker keeps for the original: the mode and the other options picked there. Its first turn starts a new agent session, which gets the earlier messages as text. Answers {status: forked}, or an error, and then no turn may run in the copy.".to_string(),
+            "Before the first turn of a Chat session that is a copy of another one (session::fork), give it what this worker keeps for the original: the mode and the other options picked there. Its first turn starts a new agent session, which gets the earlier messages as text. Answers {status: forked}, or an error, and then no turn may run in the copy. Refuses a chat that session::fork did not make from from_session_id, and one that has run or has options already.".to_string(),
             serde_json::to_value(schemars::schema_for!(ForkRequest)).expect("a schema serializes"),
             handler(manager, &entry.key, |m, key, input| async move {
                 let request: ForkRequest = serde_json::from_value(input)
