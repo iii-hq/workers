@@ -458,6 +458,10 @@ deploy has only begun, so the agent says that the fix is going live and where th
 more than one the agent asks which, by name; with none it says so, and what there is. The chat of a fix never puts it
 live.
 
+Whatever this worker tells an agent of the person's words says in which language to answer them: the one the harness
+named for the conversation and, when their words were too few for it to name one, the one of what they typed, which it quotes
+on one short line.
+
 **Only in a conversation the person opened**, all of the above: in the Console, the iii app, a terminal or iii cloud. In
 one that a channel (Slack, Telegram, e-mail), a schedule, a webhook, another worker or an agent opened, the words may be
 anybody's, and the agent of a fix edits and runs code with no OK. There nothing begins, whoever writes, and the

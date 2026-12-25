@@ -46,6 +46,8 @@ const WAITS_FN: &str = "control-plane::attention::list";
 const FIX_ITEM: &str = "control-plane:fix:";
 /// The most that waits is read at once.
 const WAITS_MAX: u32 = 500;
+/// How much of the person's words says which language they are in.
+const WORDS_MAX: usize = 80;
 
 pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
     tokio::spawn(listen(iii.clone(), ctx.store.chats()));
@@ -187,7 +189,8 @@ async fn notes(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
     if notes.is_empty() {
         let theirs = begins && new.iter().any(|entry| !is_ours(entry));
         let told = theirs.then(|| crate::fix::after_the_answer(ctx, &h, session))?;
-        return timeout_at(until, told).await.ok()?.map(|told| vec![told]);
+        let told = timeout_at(until, told).await.ok()??;
+        return Some(vec![told, their_language(ctx, &new)]);
     }
     let only = begins && notes.len() == new.len();
     if only {
@@ -204,8 +207,29 @@ async fn notes(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
             }
         });
     }
-    notes.push(tell(only));
+    notes.extend([tell(only), their_language(ctx, &new)]);
     Some(notes)
+}
+
+/// Which one "the language they write in" is, for every order that says so. The harness names none for a message as
+/// short as "Deploy the fix", and the agent guessed it from the names of the projects (D-235): the reference is what
+/// the person typed, on one short line, with no secret and nothing that a client put on top of it.
+fn their_language(ctx: &Ctx, new: &[Value]) -> String {
+    let secrets = env_values(ctx);
+    let typed = new.iter().rev().filter(|entry| is_typed(entry));
+    let mut words = typed.map(|entry| {
+        let text = first_text(&entry["message"]);
+        let text = iii_activity::without_context(&text).trim();
+        crate::moment::clean(text, &secrets, WORDS_MAX)
+    });
+    let says = |words: &String| !words.starts_with(ABOUT) && words.contains(char::is_alphabetic);
+    let of = match words.find(says) {
+        Some(words) => format!("the one of these words of theirs: “{words}”"),
+        None => "the one you have written to them in".to_owned(),
+    };
+    format!(
+        "The language they write in is the response language that the session context names. When it names none, it is {of}. Never take it from a name, as a project's, nor from this message, which is in English whoever they are."
+    )
 }
 
 /// What the agent does with words that were not for it.
@@ -271,6 +295,9 @@ async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
         notes.push(tell(only));
     }
     notes.extend(ready);
+    if !notes.is_empty() {
+        notes.push(their_language(ctx, &new));
+    }
     Some(notes)
 }
 
