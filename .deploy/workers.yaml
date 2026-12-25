@@ -1957,6 +1957,18 @@ workers:
       binary: provider-zai
       targets: *id001
     publish: true
+  push:
+    source:
+      path: push
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: push
+      targets: *id001
+    publish: true
   pubsub:
     source:
       path: pubsub

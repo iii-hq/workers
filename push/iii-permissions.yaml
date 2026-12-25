@@ -1,0 +1,21 @@
+# Agent permissions for the push worker.
+# Spec: docs/sops/new-worker.md § 7. First-match-wins.
+#
+# push::status reads the mode and whether each provider is configured (no
+# credential in it) and is allowed. Sending (push::apns::send, push::fcm::send)
+# reaches a real person's device and stays at the needs_approval default, like
+# push::mock::* (mock mode only). push::on-token-dead is private: only this
+# worker calls it, and a forged call would make its observers drop a device.
+# push::on-config-change and push::on-secret-change are internal hooks
+# (configuration reload, a rotated credential) and are denied.
+#
+# NOTE: the policy the checked-in harness actually loads is the repo-root
+# iii-permissions.yaml, which carries these same rules. This per-worker copy
+# documents the worker's intended posture for other deployments.
+version: 1
+
+rules:
+  - push::status
+  - '!push::on-token-dead'
+  - '!push::on-config-change'
+  - '!push::on-secret-change'
