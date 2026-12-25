@@ -269,7 +269,10 @@ try {
               // Compose names tunnel's entry after its namespace: the page must find it by its form, never by the bare name.
               case 'configuration::list': return send({ configurations: [{ ...entry, schema: activeSchema },
                 ...(tunnelWorkerConfig === null ? [] : [{ id: TUNNEL_WORKER_ID, name: 'Tunnel', metadata: { ui_form: 'tunnel' } }])] })
-              case 'configuration::schema': assert.equal(frame.data.id, 'mesh-lab'); return send({ ...entry, schema: activeSchema })
+              case 'configuration::schema':
+                // The ADE asks for its own date format and clock too; this engine has none.
+                if (['console-date-format', 'console-clock-format'].includes(frame.data.id)) return send(null, `configuration ${frame.data.id} not found`, 'NOT_FOUND')
+                assert.equal(frame.data.id, 'mesh-lab'); return send({ ...entry, schema: activeSchema })
               case 'configuration::get':
                 if (frame.data.id === TUNNEL_WORKER_ID) return mode === 'tunnel-read-error' ? send(null, 'the configuration worker is not responding')
                   : tunnelWorkerConfig === null ? send(null, `configuration ${TUNNEL_WORKER_ID} not found`, 'NOT_FOUND') : send({ id: TUNNEL_WORKER_ID, value: tunnelWorkerConfig })
@@ -307,7 +310,7 @@ try {
       const button = (name) => page.getByRole('button', { name, exact: true })
       const textbox = (name) => page.getByRole('textbox', { name, exact: true })
       // How machines reach the hub: 'Public tunnel' or 'Manual URL'.
-      const reach = (name) => page.getByRole('radio', { name, exact: true })
+      const reach = (name) => page.getByRole('button', { name, exact: true })
       const steps = page.getByRole('list', { name: 'Public tunnel setup', exact: true })
       const stepRow = (title) => steps.getByRole('listitem').filter({ has: page.getByText(title, { exact: true }) })
       const workerStep = stepRow('tunnel worker')
@@ -325,6 +328,8 @@ try {
       const stateBadge = (name, text) => rowSummary(name).getByText(text, { exact: true })
       const allPublic = (name) => shareRow(name).getByRole('checkbox', { name: 'All public functions', exact: true })
       const fnBox = (id) => page.getByRole('checkbox', { name: id, exact: true })
+      // A closed row's box: with hidden ones allowed, the native input behind each box is found as well.
+      const closedBox = (row, id) => row.getByRole('checkbox', { name: id, includeHidden: true }).and(page.locator('[role="checkbox"]'))
       const internals = (name) => shareRow(name).locator('details.mesh-ui-fns')
       const shareSwitch = (name) => page.getByRole('switch', { name: `Share ${name}`, exact: true })
       const otherShared = page.getByRole('list', { name: 'Other shared functions', exact: true })
@@ -363,7 +368,7 @@ try {
       }
       const openPage = async () => {
         await page.goto(`${url}/#/worker/mesh/mesh-manager`)
-        await expect(page.getByRole('radiogroup', { name: 'Mesh mode', exact: true })).toBeVisible()
+        await expect(page.getByRole('group', { name: 'Mesh mode', exact: true })).toBeVisible()
       }
       if (!opaqueOnly && !focusOnly) {
         await page.goto(`${url}/#/worker/mesh/mesh-manager`)
@@ -463,12 +468,12 @@ try {
 
         // Hub mode: the basics are on the page, client fields are not.
         mode = 'populated'
-        await expect(page.getByRole('radio', { name: 'Hub', exact: true })).toBeChecked()
+        await expect(page.getByRole('button', { name: 'Hub', exact: true })).toHaveAttribute('aria-pressed', 'true')
         await expect(page.getByText('This project is the hub. Other projects join it as clients; the hub and every machine can call the workers the others share.')).toBeVisible()
         await expect(page.getByRole('heading', { name: 'Hub address', exact: true })).toBeVisible()
         await expect(badge).toBeVisible()
-        await expect(page.getByRole('radiogroup', { name: 'How machines reach this hub', exact: true })).toBeVisible()
-        await expect(reach('Manual URL')).toBeChecked()
+        await expect(page.getByRole('group', { name: 'How machines reach this hub', exact: true })).toBeVisible()
+        await expect(reach('Manual URL')).toHaveAttribute('aria-pressed', 'true')
         await expect(textbox('Public URL')).toHaveValue('')
         await expect(steps).toHaveCount(0)
         await expect(textbox('Hub URL')).toHaveCount(0)
@@ -488,8 +493,8 @@ try {
           await expect(shareSummary(name)).toHaveText(line)
         }
         // Mounted but hidden, so find-in-page can open a closed row.
-        await expect(shareRow('shell').getByRole('checkbox', { name: 'shell::exec', includeHidden: true })).toHaveCount(1)
-        await expect(shareRow('shell').getByRole('checkbox', { name: 'shell::exec', includeHidden: true })).toBeHidden()
+        await expect(closedBox(shareRow('shell'), 'shell::exec')).toHaveCount(1)
+        await expect(closedBox(shareRow('shell'), 'shell::exec')).toBeHidden()
         // The picker replaced the free-text id.
         await expect(page.getByRole('textbox', { name: 'Function id' })).toHaveCount(0)
         await expect(page.getByRole('button', { name: 'Share function' })).toHaveCount(0)
@@ -526,7 +531,7 @@ try {
         // call tunnel, which was never started: no entry, and the later steps wait.
         tunnelPhase = { state: 'unavailable', error: 'tunnel is not installed or not responding' }
         await reach('Public tunnel').click()
-        await expect(reach('Public tunnel')).toBeChecked()
+        await expect(reach('Public tunnel')).toHaveAttribute('aria-pressed', 'true')
         await expect(textbox('Public URL')).toHaveCount(0)
         await expect(saveBar).toContainText('Unsaved changes · applied within a few seconds')
         await expect(steps.getByRole('listitem')).toHaveCount(3)
@@ -563,7 +568,7 @@ try {
         let stored = { ...initialConfig, tunnel: { enabled: true } }
         assert.deepEqual(saved.at(-1).value, stored, 'configuration::set receives the stored entry with only the changed keys')
         await expect(page.getByText('Settings saved.', { exact: true })).toBeAttached()
-        await expect(reach('Manual URL')).toBeChecked()
+        await expect(reach('Manual URL')).toHaveAttribute('aria-pressed', 'true')
         await expect(badge).toHaveCount(0)
         await expect(textbox('Public URL')).toHaveValue('https://mesh.example.com')
         await expect(saveBar).toContainText('Unsaved changes · applied within a few seconds')
@@ -572,7 +577,7 @@ try {
         await button('Discard').click()
         await expect(saveBar).toHaveCount(0)
         await expect(badge).toHaveCount(0)
-        await expect(reach('Public tunnel')).toBeChecked()
+        await expect(reach('Public tunnel')).toHaveAttribute('aria-pressed', 'true')
         await expect(tunnelLine.getByText('Starts once the steps above are done.', { exact: true })).toBeVisible()
         await capture('tunnel-not-installed')
         // Install asks first; Compose then adds tunnel, and nothing is polled while it installs.
@@ -715,7 +720,7 @@ try {
         await expect(tunnelLine.getByText(/The tunnel is unavailable/)).toHaveCount(0)
         pushTo({ state: 'stopped' })
         await expect(tunnelLine.getByText('The tunnel is stopped.', { exact: true })).toBeVisible()
-        await expect(reach('Public tunnel')).toBeChecked()
+        await expect(reach('Public tunnel')).toHaveAttribute('aria-pressed', 'true')
         // Back to the templated listen address the form checks later.
         config = { ...config, listen: initialConfig.listen }
         // Manual turns the tunnel off with the Public URL it sets: the hub never holds both.
@@ -816,14 +821,14 @@ try {
         config = { ...stored, tunnel: { enabled: true } }
         stored = structuredClone(config)
         await button('Refresh').click()
-        await expect(reach('Manual URL')).toBeChecked()
+        await expect(reach('Manual URL')).toHaveAttribute('aria-pressed', 'true')
         await expect(textbox('Public URL')).toHaveValue('https://mesh.example.com')
         await expect(steps).toHaveCount(0)
         await expect(saveBar).toHaveCount(0)
         await capture('tunnel-legacy-both')
         // Emptying the Public URL keeps the stored choice, and the field stays under the cursor.
         await textbox('Public URL').fill('')
-        await expect(reach('Manual URL')).toBeChecked()
+        await expect(reach('Manual URL')).toHaveAttribute('aria-pressed', 'true')
         await expect(textbox('Public URL')).toBeFocused()
         await expect(steps).toHaveCount(0)
         // Untouched, the choice writes nothing: a Public URL edit keeps tunnel.enabled as stored.
@@ -893,7 +898,7 @@ try {
         await expect(allPublic('state')).toBeChecked()
         for (const id of ['state::get', 'state::set', longId]) await expect(fnBox(id)).toBeChecked()
         await expect(internals('state')).not.toHaveAttribute('open', '')
-        for (const id of ['state::on-config-change', 'harness::state::get']) await expect(shareRow('state').getByRole('checkbox', { name: id, includeHidden: true })).not.toBeChecked()
+        for (const id of ['state::on-config-change', 'harness::state::get']) await expect(closedBox(shareRow('state'), id)).not.toBeChecked()
         await expect(shareSummary('state')).toHaveText('All public · 3')
         await expect(stateBadge('state', 'not saved yet')).toBeVisible()
         // Tab never leaves the focused control under the sticky save region.
@@ -1070,7 +1075,7 @@ try {
         config = { ...config, tunnel: { enabled: true } }
         tunnelPhase = { state: 'starting' }
         await button('Refresh').click()
-        await expect(reach('Public tunnel')).toBeChecked()
+        await expect(reach('Public tunnel')).toHaveAttribute('aria-pressed', 'true')
         await expect(tunnelLine.getByText('Starting the tunnel… the first start can take up to two minutes.', { exact: true })).toBeVisible()
         await expect(badge).toHaveCount(0)
         pushTo({ state: 'ready', url: tunnelURL })
@@ -1081,7 +1086,7 @@ try {
         // A raw root belongs to the configuration form: the page never writes its basics over it.
         config = structuredClone(stored)
         await button('Refresh').click()
-        await expect(reach('Manual URL')).toBeChecked()
+        await expect(reach('Manual URL')).toHaveAttribute('aria-pressed', 'true')
         await reach('Public tunnel').click()
         config = '${MESH_CONFIG}'
         const writes = saved.length
@@ -1090,7 +1095,7 @@ try {
         await expect(page.getByText('The mesh settings are one raw value', { exact: true })).toBeVisible()
         assert.equal(saved.length, writes, 'a raw root is never overwritten by the page')
         await expect(reach('Public tunnel')).toHaveCount(0)
-        await expect(page.getByRole('radiogroup', { name: 'Mesh mode' })).toHaveCount(0)
+        await expect(page.getByRole('group', { name: 'Mesh mode' })).toHaveCount(0)
         await expect(saveBar).toHaveCount(0)
         await capture('raw-root')
         config = structuredClone(stored)
@@ -1099,7 +1104,7 @@ try {
         await button('Discard').click()
         // Discard also clears a failure: it no longer describes anything on the page.
         await expect(page.getByText('Could not save', { exact: true })).toHaveCount(0)
-        await expect(reach('Manual URL')).toBeChecked()
+        await expect(reach('Manual URL')).toHaveAttribute('aria-pressed', 'true')
         console.log(`PASS ${viewport.width}px ${theme}: hub basics, discard, save writes only changed keys and keeps edits typed meanwhile, Public tunnel or Manual URL, tunnel steps not installed, installed before the save, installing, templated listen, unreadable tunnel settings, set up after a confirmation refused over a raw value and with a failed restart retried, restart offered when unreachable, starting and ready, a legacy entry with both reads as Manual, every tunnel state pushed by the hub, new join code shown and announced, failed cycle keeps the code, a join shows the replacement code, a machine is removed after a confirmation, hub shares saved, applying and pushed with their warning, conflict, size and skipped-machine lines, templated address, raw root refused${timed ? ', nothing polled' : ''}`)
 
         // The configuration form holds only the advanced settings.
@@ -1109,7 +1114,7 @@ try {
         for (const label of ['Listen address', 'Gateway port', 'Proxy URL', 'STUN port']) await expect(textbox(label)).toBeVisible()
         await expect(textbox('Public URL')).toHaveCount(0)
         await expect(textbox('Hub URL')).toHaveCount(0)
-        await expect(page.getByRole('radiogroup', { name: 'Mesh mode' })).toHaveCount(0)
+        await expect(page.getByRole('group', { name: 'Mesh mode' })).toHaveCount(0)
         await expect(reach('Public tunnel')).toHaveCount(0)
         const proxyUrl = textbox('Proxy URL')
         await proxyUrl.fill('ws://127.0.0.1:49201')
@@ -1140,7 +1145,7 @@ try {
         // Client mode: hub fields go away, client fields and the share list appear, and a restart applies it.
         // The page is not re-read on return, so its Save must not write back the entry it loaded before the form saved.
         await openPage()
-        await page.getByRole('radio', { name: 'Client', exact: true }).click()
+        await page.getByRole('button', { name: 'Client', exact: true }).click()
         await expect(page.getByText('This project joins another project\'s hub. It shares the workers you pick below and can call what the hub and other machines share.')).toBeVisible()
         await expect(page.getByRole('heading', { name: 'Hub address' })).toHaveCount(0)
         await expect(reach('Public tunnel')).toHaveCount(0)
@@ -1619,7 +1624,7 @@ try {
         applied = initialConfig
         await page.clock.install()
         await page.goto(`${url}/?stall=${randomUUID()}#/worker/mesh/mesh-manager`)
-        await expect(reach('Public tunnel')).toBeChecked()
+        await expect(reach('Public tunnel')).toHaveAttribute('aria-pressed', 'true')
         const stalled = page.getByText('The hub has not reported a tunnel result. Check the mesh and tunnel workers, then refresh.', { exact: true })
         await expect(stalled).toHaveCount(0)
         const before = statusCalls()
