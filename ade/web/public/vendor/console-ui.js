@@ -86,6 +86,7 @@ export const {
   Popover,
   PopoverContent,
   PopoverTrigger,
+  Pressable,
   ProjectFolder,
   RawValueInput,
   SearchField,

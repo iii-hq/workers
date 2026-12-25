@@ -186,6 +186,7 @@ import {
   PageShell,
   PageSidebar,
 } from '@/components/ui/PageChrome'
+import { Pressable } from '@/components/ui/Pressable'
 import { RawValueInput } from '@/components/ui/RawValueInput'
 import { SearchField } from '@/components/ui/SearchField'
 import { Select } from '@/components/ui/Select'
@@ -323,6 +324,7 @@ const conformance: {
   Popover: typeof ConsoleUi.Popover
   PopoverContent: typeof ConsoleUi.PopoverContent
   PopoverTrigger: typeof ConsoleUi.PopoverTrigger
+  Pressable: typeof ConsoleUi.Pressable
   RawValueInput: typeof ConsoleUi.RawValueInput
   Select: typeof ConsoleUi.Select
   SegmentedControl: typeof ConsoleUi.SegmentedControl
@@ -508,6 +510,7 @@ const conformance: {
   Popover,
   PopoverContent,
   PopoverTrigger,
+  Pressable,
   RawValueInput,
   Select,
   SegmentedControl,
@@ -645,6 +648,17 @@ describe('@iii-dev/console-ui surface', () => {
     expectTypeOf<
       NonNullable<ConsoleUi.Host['chat']>['rebindDecisionChat']
     >().toEqualTypeOf<Host['chat']['rebindDecisionChat']>()
+  })
+
+  it('has every name in the checked-in shim that pages import', () => {
+    const shim = readFileSync(
+      new URL('../../public/vendor/console-ui.js', import.meta.url),
+      'utf8',
+    )
+    const missing = componentNames.filter(
+      (name) => !shim.includes(`\n  ${name},\n`),
+    )
+    expect(missing).toEqual([])
   })
   it('the curated components record matches the package manifest', () => {
     expectSameNames(

@@ -1215,6 +1215,13 @@ export interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
 /** Compact semantic status label shared by the Console and worker UIs. */
 export declare const Badge: React.ComponentType<BadgeProps>
 
+/** What pressing a control does for good, as one sentence for the person:
+    `risky="Deletes the table and its rows"`. `false` says that it was looked at
+    and is harmless ("Remove filter"). It is written on the control for whoever
+    acts for a person; it asks nothing and holds nothing back, so a control that
+    needs a question still needs `ConfirmDialog`. Older consoles ignore it. */
+export type Risky = string | false
+
 export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   /** The action looks are `primary`, `secondary` and `destructive` (the
       console's one shadcn Button, Inter 14px). `pill` and `terminal`
@@ -1226,8 +1233,19 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
   size?: 'sm' | 'md' | 'lg' | 'icon' | 'icon-xs' | 'icon-sm' | 'icon-lg' | 'icon-touch'
   /** Render as the child element (Radix Slot) instead of a `<button>`. */
   asChild?: boolean
+  risky?: Risky
 }
 export declare const Button: React.ComponentType<ButtonProps & React.RefAttributes<HTMLButtonElement>>
+
+export interface PressableProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+  risky?: Risky
+}
+/** The control without a look: a row, a card, anything pressed that is no
+    `Button`. A real `<button>` of type button with the shared focus ring and
+    disabled state; the page paints the rest. New in the console that ships
+    this version: a page that must run on older ones reads
+    `host.components.Pressable` and falls back to a `<button>`. */
+export declare const Pressable: React.ComponentType<PressableProps & React.RefAttributes<HTMLButtonElement>>
 
 export interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
   /** Neutral selected treatment: surface, edge and ink; never accent. */
@@ -1444,6 +1462,7 @@ export interface DropdownMenuItemProps extends Omit<React.HTMLAttributes<HTMLDiv
   onClick?: React.MouseEventHandler<HTMLElement>
   /** `false` keeps the menu open after the row is activated (a multi-select toggle). */
   closeOnClick?: boolean
+  risky?: Risky
 }
 export declare const DropdownMenuItem: React.ComponentType<DropdownMenuItemProps>
 /**
@@ -1454,7 +1473,7 @@ export declare const DropdownMenuItem: React.ComponentType<DropdownMenuItemProps
 export declare const DropdownMenuLabel: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
 export declare const DropdownMenuSeparator: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
 export declare const DropdownMenuGroup: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
-export interface DropdownMenuCheckboxItemProps extends DropdownMenuItemProps {
+export interface DropdownMenuCheckboxItemProps extends Omit<DropdownMenuItemProps, 'risky'> {
   checked?: boolean
   indeterminate?: boolean
   onCheckedChange?(checked: boolean): void
@@ -1468,7 +1487,7 @@ export interface DropdownMenuRadioGroupProps extends React.HTMLAttributes<HTMLDi
   onValueChange?(value: string): void
 }
 export declare const DropdownMenuRadioGroup: React.ComponentType<DropdownMenuRadioGroupProps>
-export interface DropdownMenuRadioItemProps extends DropdownMenuItemProps {
+export interface DropdownMenuRadioItemProps extends Omit<DropdownMenuItemProps, 'risky'> {
   value: string
 }
 /** A single-choice row inside `DropdownMenuRadioGroup`; the chosen one wears the check. */
@@ -2284,6 +2303,7 @@ export interface ShadcnDropdownMenuItemProps extends Omit<React.HTMLAttributes<H
   disabled?: boolean
   closeOnClick?: boolean
   onClick?: React.MouseEventHandler<HTMLElement>
+  risky?: Risky
 }
 export declare const ShadcnDropdownMenuItem: React.ComponentType<ShadcnDropdownMenuItemProps>
 export interface ShadcnDropdownMenuCheckboxItemProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'onChange'> {
@@ -2334,6 +2354,7 @@ export interface ShadcnButtonProps extends Omit<React.ButtonHTMLAttributes<HTMLB
   variant?: ShadcnButtonVariant
   size?: ShadcnButtonSize
   render?: ShadcnRender
+  risky?: Risky
 }
 export declare const ShadcnButton: React.ComponentType<ShadcnButtonProps & React.RefAttributes<HTMLButtonElement>>
 
