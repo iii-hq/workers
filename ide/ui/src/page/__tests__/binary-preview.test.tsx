@@ -26,6 +26,7 @@ describe('binaryFileOf', () => {
     expect(binaryFileOf('a/clip.webm')).toEqual({ kind: 'video', mime: 'video/webm' })
     for (const path of ['a/Plan.XLSX', 'b.doc', 'c.odp', 'd.epub']) expect(binaryFileOf(path)?.kind).toBe('document')
     expect(binaryFileOf('a/Inter.woff2')).toEqual({ kind: 'font', mime: 'font/woff2' })
+    expect(binaryFileOf('a/Report.PDF')).toEqual({ kind: 'pdf', mime: 'application/pdf' })
   })
 
   it('leaves text alone, TypeScript and playlists included', () => {
@@ -58,6 +59,16 @@ describe('readBinaryFile', () => {
     for (const bytes of ['{\\rtf1 Hi}', 'PK\x03\x04', '\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1', '\x09\x04\x06\0\0\0\x10\0']) expect((await read(bytes))?.size).toBe(bytes.length)
     expect(await read(`name\tcity\n${'Kim\tBern\n'.repeat(30)}\0`)).toBeNull()
     for (const bytes of ['\xff\xfen\0a\0', '\xfe\xff\0n\0a']) await expect(read(bytes)).rejects.toThrow('UTF-16')
+  })
+
+  it('knows a PDF by its beginning, also one that is all text', async () => {
+    const pdf = { kind: 'pdf', mime: 'application/pdf' } as const
+    for (const bytes of ['%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF', '\0\0junk %PDF-1.7\n\0']) {
+      expect((await readBinaryFile(host(bytes), '/a.pdf', pdf, {}))?.blob.type).toBe('application/pdf')
+    }
+    expect(await readBinaryFile(host('version https://git-lfs.github.com/spec/v1\n'), '/a.pdf', pdf, {})).toBeNull()
+    await expect(readBinaryFile(host('PK\x03\x04'), '/a.pdf', pdf, {})).rejects.toThrow('It is no PDF')
+    await expect(readBinaryFile(host(''), '/a.pdf', pdf, {})).rejects.toThrow('It is empty')
   })
 
   it('refuses a playlist that is not quite text, before a player sees it', async () => {

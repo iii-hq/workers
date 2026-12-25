@@ -10,6 +10,7 @@ import type { BinaryKind } from './file-kinds'
 import { ImagePreview } from './image-preview'
 import { MediaPreview } from './MediaPreview'
 import { PaneNotice } from './PaneNotice'
+import { PdfPreview } from './PdfPreview'
 import type { PreviewState } from './preview-state'
 
 export interface BinaryFile {
@@ -41,6 +42,8 @@ function Body({ host, file, name, size, state, waysOn }: BinaryPreviewProps) {
     case 'document':
       state.model ??= {}
       return <DocumentPreview host={host} blob={file.blob} name={name} kept={state.model as DocumentKept} state={state} waysOn={waysOn} />
+    case 'pdf':
+      return <PdfPreview host={host} url={file.url} blob={file.blob} name={name} state={state} />
   }
 }
 

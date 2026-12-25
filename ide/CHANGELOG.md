@@ -27,6 +27,11 @@
   that is written again is shown again, as what it is then: a Git LFS pointer
   that becomes its picture leaves the editor, where a save would have ruined
   it.
+- **A PDF opens in the browser's own viewer.** A click on one showed it as
+  binary text. Firefox shows it at once. Chrome and its relatives wait for
+  Show PDF, because a PDF can open message boxes by itself there. Safari
+  shows no PDF inside the IDE; it gets Open in a new tab, and the text of the
+  file when the `pdf` or the `document` worker is installed.
 - **A file that stops the page does so only once.** When the page did not get
   through the preview of a file, it says so after the reload and waits for
   Open anyway, instead of stopping again.

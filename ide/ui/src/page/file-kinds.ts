@@ -111,7 +111,7 @@ export function imageMimeFromPath(path: string): string | null {
   }
 }
 
-export type BinaryKind = 'image' | 'audio' | 'video' | 'font' | 'document'
+export type BinaryKind = 'image' | 'audio' | 'video' | 'font' | 'document' | 'pdf'
 
 /* What browsers play or draw by themselves. Left out on purpose: `.ts` and
    `.mts` are TypeScript here, and a playlist only names files elsewhere. */
@@ -133,6 +133,7 @@ const MEDIA_FILES = new Map<string, { kind: BinaryKind; mime: string }>([
   ['ogv', { kind: 'video', mime: 'video/ogg' }],
   ['mov', { kind: 'video', mime: 'video/quicktime' }],
   ['mkv', { kind: 'video', mime: 'video/x-matroska' }],
+  ['pdf', { kind: 'pdf', mime: 'application/pdf' }],
   ['ttf', { kind: 'font', mime: 'font/ttf' }],
   ['otf', { kind: 'font', mime: 'font/otf' }],
   ['woff', { kind: 'font', mime: 'font/woff' }],

@@ -32,6 +32,11 @@ export async function readBinaryFile(
       inspectDocument(first)
       return
     }
+    if (file.kind === 'pdf') {
+      // It says what it is near its beginning, and can be all text.
+      if (new TextDecoder().decode(first.subarray(0, 1024)).includes('%PDF-')) return
+      if (first.subarray(0, SAMPLE_BYTES).some(isControl)) throw new FileRefused('It is no PDF, or its beginning is damaged.')
+    }
     if (!first.subarray(0, SAMPLE_BYTES).some(isControl)) throw new PlainText()
     // Players go by a file's content, not its name: a playlist called
     // `film.mp4` would make them fetch whatever it lists.
