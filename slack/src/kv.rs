@@ -100,7 +100,8 @@ pub async fn session_target(deps: &Deps, session_id: &str) -> Option<Target> {
 /// the one it works for, with that session's id.
 pub async fn root_target(deps: &Deps, session_id: &str) -> Option<(String, Target)> {
     let mut session_id = session_id.to_string();
-    for _ in 0..8 {
+    // More than the harness nests, and an end to a loop.
+    for _ in 0..64 {
         if let Some(target) = session_target(deps, &session_id).await {
             return Some((session_id, target));
         }
@@ -192,7 +193,12 @@ pub async fn load_approval_cb(deps: &Deps, token: &str) -> Option<ApprovalCallba
     serde_json::from_value(v).ok()
 }
 
-pub async fn delete_approval_cb(deps: &Deps, token: &str) {
+/// Forget `cb`, but not the card of a later hold of the same call.
+pub async fn delete_approval_cb(deps: &Deps, token: &str, cb: &ApprovalCallback) {
+    let stored = load_approval_cb(deps, token).await;
+    if stored.is_some_and(|stored| stored.message_ts != cb.message_ts) {
+        return;
+    }
     let _ = state::delete(
         &deps.iii,
         STATE_SCOPE,

@@ -47,7 +47,12 @@ pub async fn handle_addressed(
         let sessions = match session {
             Some(session) => vec![session],
             // Written on its own, not in a thread.
-            None if thread_ts == event_ts => running(deps, channel, user_id).await,
+            None if thread_ts == event_ts => {
+                running(deps, |at| {
+                    at.channel == channel && at.recipient_user_id.as_deref() == user_id
+                })
+                .await
+            }
             None => Vec::new(),
         };
         stop(deps, sessions, channel, thread_ts, event_ts).await;
@@ -139,44 +144,58 @@ fn is_stop(text: &str) -> bool {
 /// How long to wait for the harness to say whether there was a turn to stop.
 const STOP_MS: u64 = 3_000;
 
-/// The sessions `user` has running in `channel`.
-async fn running(deps: &Deps, channel: &str, user: Option<&str>) -> Vec<String> {
+/// The sessions with a turn running, their own or a sub-agent's, in the threads
+/// `wanted` says.
+async fn running(deps: &Deps, wanted: impl Fn(&kv::Target) -> bool) -> Vec<String> {
     let turns = deps.runtime.turns.iter();
     let all: Vec<String> = turns.map(|turn| turn.key().clone()).collect();
-    let mut theirs = Vec::new();
+    let mut sessions = Vec::new();
     for session in all {
-        if let Some(target) = kv::session_target(deps, &session).await
-            && target.channel == channel
-            && target.recipient_user_id.as_deref() == user
+        if let Some((root, target)) = kv::root_target(deps, &session).await
+            && wanted(&target)
+            && !sessions.contains(&root)
         {
-            theirs.push(session);
+            sessions.push(root);
         }
     }
-    theirs
+    sessions
+}
+
+/// Whether `text` tells a turn that runs in this thread to stop: it needs no
+/// mention.
+pub async fn stops(deps: &Deps, channel: &str, thread_ts: &str, text: &str) -> bool {
+    let here = |at: &kv::Target| at.channel == channel && at.thread_ts == thread_ts;
+    is_stop(text) && !running(deps, here).await.is_empty()
 }
 
 /// Stop them. Each thread says so when its turn ends; the message that asked
 /// gets a mark.
 async fn stop(deps: &Deps, sessions: Vec<String>, channel: &str, thread_ts: &str, event_ts: &str) {
-    let mut stopped = false;
+    let (mut stopped, mut failed) = (false, false);
     for session in sessions {
         match harness::stop(&deps.iii, &session, STOP_MS).await {
             Ok(stopping) => stopped |= stopping,
             // The harness signals the turn first, then waits for the call it is in.
             Err(Error::Timeout) => stopped = true,
-            Err(error) => tracing::warn!(%error, session, "harness::stop failed"),
+            Err(error) => {
+                tracing::warn!(%error, session, "harness::stop failed");
+                failed = true;
+            }
         }
     }
-    let (method, params) = if stopped {
+    let (method, params) = if stopped && !failed {
         (
             "reactions.add",
             json!({ "channel": channel, "timestamp": event_ts, "name": "octagonal_sign" }),
         )
     } else {
+        let text = match failed {
+            true => "The stop did not go through. Please try again.",
+            false => "Nothing is running here.",
+        };
         (
             "chat.postMessage",
-            json!({ "channel": channel, "thread_ts": thread_ts,
-                "text": "Nothing is running here." }),
+            json!({ "channel": channel, "thread_ts": thread_ts, "text": text }),
         )
     };
     if let Err(error) = slack::call(deps, method, params).await {

@@ -28,24 +28,13 @@ pub async fn ask(deps: &Deps, rec: &PendingApprovalRecord) -> Result<(), Error> 
     };
     let token = &rec.function_call_id;
     let (head, detail) = (question(rec), detail(rec.arguments_excerpt.as_ref()));
-    let button = |text: &str, action: &str| {
-        json!({ "type": "button", "text": { "type": "plain_text", "text": text },
-            "action_id": action, "value": token })
-    };
-    let mut buttons = [
-        button("Approve", "slack_approve"),
-        button("Reject", "slack_reject"),
-        button("Always in this thread", "slack_approve_always"),
-    ];
-    buttons[0]["style"] = json!("primary");
-    buttons[1]["style"] = json!("danger");
     // The card is what the thread waits for now.
-    progress::pause(deps, &session_id);
+    progress::pause(deps, &session_id, None).await;
     let resp = slack::call(
         deps,
         "chat.postMessage",
         json!({ "channel": target.channel, "thread_ts": target.thread_ts, "text": head,
-            "blocks": card(&head, &detail, json!({ "type": "actions", "elements": buttons })) }),
+            "blocks": card(&head, &detail, buttons(token)) }),
     )
     .await?;
     let cb = ApprovalCallback {
@@ -72,12 +61,26 @@ pub async fn decide(deps: &Deps, action: &str, token: &str, user: Option<&str>) 
     if !deps.runtime.deciding.insert(token.to_string()) {
         return;
     }
-    if let Some(cb) = kv::load_approval_cb(deps, token).await {
-        decide_for(deps, action, allow, token, &cb, user).await;
-    }
+    let cb = kv::load_approval_cb(deps, token).await;
+    let undone = match &cb {
+        Some(cb) => decide_for(deps, action, allow, token, cb, user).await,
+        None => None,
+    };
+    // Before looking at what became of the call: its event is heard from here on.
     deps.runtime.deciding.remove(token);
+    if let (Some(cb), Some(undone)) = (cb, undone) {
+        still_waits(deps, token, &cb, user, undone).await;
+    }
 }
 
+/// A decision that did not hold.
+struct Undone {
+    error: Option<Error>,
+    /// The card says it was approved already.
+    shown: bool,
+}
+
+/// Carry the decision out, and say so on the card as soon as the gate took it.
 async fn decide_for(
     deps: &Deps,
     action: &str,
@@ -85,63 +88,94 @@ async fn decide_for(
     token: &str,
     cb: &ApprovalCallback,
     user: Option<&str>,
-) {
+) -> Option<Undone> {
     let timeout_ms = deps.cfg().await.timeout_ms;
-    let (session, ns) = (cb.session_id.as_str(), cb.namespace.as_deref());
-    if let Err(error) = resolve(deps, cb, allow, timeout_ms).await {
-        tracing::warn!(%error, "approval resolve failed");
+    let (iii, session, call) = (&deps.iii, &cb.session_id, &cb.function_call_id);
+    let ns = cb.namespace.as_deref();
+    // The gate answers an approval when the call it let run is over.
+    let answer = approval::resolve(iii, session, call, allow, ns, LONGEST_CALL_MS);
+    tokio::pin!(answer);
+    let first = tokio::select! {
+        answer = &mut answer => Some(answer),
+        taken = taken(deps, cb, timeout_ms) => taken.err().map(Err),
+    };
+    let shown = matches!(first, None | Some(Ok(true)));
+    if shown {
+        let mut outcome = if allow { "Approved" } else { "Rejected" }.to_string();
         if let Some(user) = user {
-            let text = format!("That did not go through, so the call still waits: {error}");
-            let params = json!({ "channel": cb.channel, "user": user, "text": text });
-            let _ = slack::call(deps, "chat.postEphemeral", params).await;
+            outcome.push_str(&format!(" by <@{user}>"));
         }
-        return;
-    }
-    let mut outcome = if allow { "Approved" } else { "Rejected" }.to_string();
-    if let Some(user) = user {
-        outcome.push_str(&format!(" by <@{user}>"));
-    }
-    if action == "slack_approve_always" {
-        match approval::approve_always(&deps.iii, session, &cb.function_id, ns, timeout_ms).await {
-            Ok(()) => outcome.push_str(", and every later one in this thread"),
-            Err(error) => tracing::warn!(%error, "approve always failed"),
+        if action == "slack_approve_always" {
+            match approval::approve_always(iii, session, &cb.function_id, ns, timeout_ms).await {
+                Ok(()) => outcome.push_str(", and every later one in this thread"),
+                Err(error) => tracing::warn!(%error, "approve always failed"),
+            }
+        }
+        settle(deps, token, cb, &outcome).await;
+        if allow && let Some((root, _)) = kv::root_target(deps, session).await {
+            progress::resume(deps, &root, &format!("Running {}", cb.function_id)).await;
         }
     }
-    settle(deps, token, cb, &outcome).await;
-    if allow {
-        progress::show(deps, session, &format!("Running {}", cb.function_id)).await;
-    }
+    let answer = match first {
+        Some(answer) => answer,
+        None => answer.await,
+    };
+    let error = match answer {
+        Ok(true) => return None,
+        Ok(false) => None,
+        Err(error) => Some(error),
+    };
+    Some(Undone { error, shown })
 }
 
-/// The gate answers an approval when the call it let run is over, which can take
-/// long. What counts here is that it took the decision: it marks the held call as
-/// approved before running it.
-async fn resolve(
-    deps: &Deps,
-    cb: &ApprovalCallback,
-    allow: bool,
-    timeout_ms: u64,
-) -> Result<(), Error> {
-    let (iii, held) = (deps.iii.clone(), cb.clone());
-    let mut answer = tokio::spawn(async move {
-        let (session, call) = (&held.session_id, &held.function_call_id);
-        let ns = held.namespace.as_deref();
-        approval::resolve(&iii, session, call, allow, ns, LONGEST_CALL_MS).await
-    });
+/// Wait until the gate marks the call as approved, which it does before it runs it.
+async fn taken(deps: &Deps, cb: &ApprovalCallback, timeout_ms: u64) -> Result<(), Error> {
     let until = Instant::now() + Duration::from_millis(timeout_ms);
-    loop {
-        match tokio::time::timeout(LOOK_AGAIN, &mut answer).await {
-            Ok(Ok(answer)) => return answer,
-            Ok(Err(panic)) => return Err(Error::Handler(panic.to_string())),
-            Err(_) => {}
-        }
-        if approval::is_approved(&deps.iii, &cb.session_id, &cb.function_call_id, timeout_ms).await
+    while Instant::now() < until {
+        tokio::time::sleep(LOOK_AGAIN).await;
+        let held = approval::held(&deps.iii, &cb.session_id, &cb.function_call_id, timeout_ms);
+        if let Ok(Some(held)) = held.await
+            && held.approved
         {
             return Ok(());
         }
-        if Instant::now() > until {
-            return Err(Error::Timeout);
+    }
+    Err(Error::Timeout)
+}
+
+/// A decision did not hold. A call that is still held keeps its buttons, and the
+/// person is told.
+async fn still_waits(
+    deps: &Deps,
+    token: &str,
+    cb: &ApprovalCallback,
+    user: Option<&str>,
+    undone: Undone,
+) {
+    let Undone { error, shown } = undone;
+    tracing::warn!(?error, "the decision did not hold");
+    let timeout_ms = deps.cfg().await.timeout_ms;
+    let held = approval::held(&deps.iii, &cb.session_id, &cb.function_call_id, timeout_ms).await;
+    match held {
+        // The card of a call that ran keeps what it says.
+        Ok(None) if shown => return,
+        Ok(None) => return settle(deps, token, cb, "No longer waiting").await,
+        // It runs, by this decision or another one, and its event says how it ends.
+        Ok(Some(held)) if held.approved => return,
+        _ => {}
+    }
+    if shown {
+        // Kept again first: the buttons need it.
+        if let Err(error) = kv::store_approval_cb(deps, token, cb).await {
+            tracing::warn!(%error, "the approval was not kept");
         }
+        update(deps, cb, cb.head.clone(), buttons(token)).await;
+    }
+    if let Some(user) = user {
+        let why = error.map(|error| format!(": {error}")).unwrap_or_default();
+        let text = format!("That did not go through, so the call still waits{why}");
+        let params = json!({ "channel": cb.channel, "user": user, "text": text });
+        let _ = slack::call(deps, "chat.postEphemeral", params).await;
     }
 }
 
@@ -165,12 +199,36 @@ pub async fn resolved(deps: &Deps, evt: &PendingResolvedEvent) {
 
 async fn settle(deps: &Deps, token: &str, cb: &ApprovalCallback, outcome: &str) {
     let foot = json!({ "type": "context", "elements": [{ "type": "mrkdwn", "text": outcome }] });
-    let params = json!({ "channel": cb.channel, "ts": cb.message_ts,
-        "text": format!("{} {outcome}", cb.head), "blocks": card(&cb.head, &cb.detail, foot) });
+    update(deps, cb, format!("{} {outcome}", cb.head), foot).await;
+    kv::delete_approval_cb(deps, token, cb).await;
+}
+
+async fn update(deps: &Deps, cb: &ApprovalCallback, text: String, foot: Value) {
+    // A card of before this worker kept the question.
+    let head = match cb.head.is_empty() {
+        true => format!("*Run `{}`?*", cb.function_id),
+        false => cb.head.clone(),
+    };
+    let params = json!({ "channel": cb.channel, "ts": cb.message_ts, "text": text,
+        "blocks": card(&head, &cb.detail, foot) });
     if let Err(error) = slack::call(deps, "chat.update", params).await {
         tracing::warn!(%error, "the approval card was not updated");
     }
-    kv::delete_approval_cb(deps, token).await;
+}
+
+fn buttons(token: &str) -> Value {
+    let button = |text: &str, action: &str| {
+        json!({ "type": "button", "text": { "type": "plain_text", "text": text },
+            "action_id": action, "value": token })
+    };
+    let mut buttons = [
+        button("Approve", "slack_approve"),
+        button("Reject", "slack_reject"),
+        button("Always in this thread", "slack_approve_always"),
+    ];
+    buttons[0]["style"] = json!("primary");
+    buttons[1]["style"] = json!("danger");
+    json!({ "type": "actions", "elements": buttons })
 }
 
 fn question(rec: &PendingApprovalRecord) -> String {

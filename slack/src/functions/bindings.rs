@@ -87,7 +87,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
                 tracing::warn!(error = %e, "on-message-updated stream failed");
             }
             if evt.message.role == "assistant" {
-                progress::on_message(&d, &evt.session_id, &evt.message).await;
+                progress::on_message(&d, &evt.session_id, &evt.entry_id, &evt.message).await;
             }
             Ok::<_, Error>(BindingAck { ok: true })
         },
@@ -120,13 +120,16 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         "Finalize the Slack stream and report turn errors.",
         |d, evt: TurnCompletedEvent| async move {
             // Not one that started meanwhile: the two events can swap.
-            d.runtime
+            let ended = d
+                .runtime
                 .turns
                 .remove_if(&evt.session_id, |_, turn| turn.turn_id == evt.turn_id);
             if bridge_off(&d, ON_TURN_COMPLETED_ID, &evt.session_id).await {
                 return Ok(BindingAck { ok: true });
             }
-            progress::clear(&d, &evt.session_id).await;
+            if ended.is_some() {
+                progress::clear(&d, &evt.session_id).await;
+            }
             if let Err(e) = stream::finalize(&d, &evt.session_id).await {
                 tracing::warn!(error = %e, "finalize stream failed");
             }

@@ -82,11 +82,15 @@ text and Approve / Reject / Always buttons; for a sub-agent's session it goes to
 thread of the session it works for. The `block_actions` interaction resolves the
 held call via `approval::*` and writes who decided in place of the buttons;
 `approval::on-pending-resolved` does it for a call decided elsewhere or whose turn
-ended. When `approval::resolve` fails, the buttons stay and the person is told.
+ended. `approval::resolve` answers when the call it let run is over, so the card is
+settled as soon as the gate marks the call as approved (`approval::get-pending`).
+When the decision fails, before or after that, a call that is still held has its
+buttons and the person is told.
 
 ### Steps and stop
 
 The words the model gives each call (`agent_call`'s `description`) are the thread's
 status while the call runs (`progress.rs`), sent again every minute because Slack
 drops a status after two. A message that is only a word for stop calls
-`harness::stop` instead of starting a turn (`turn.rs`).
+`harness::stop` instead of starting a turn (`turn.rs`); in a channel it needs no
+mention while a turn runs in its thread.

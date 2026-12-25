@@ -127,8 +127,9 @@ async fn handle_message(deps: &Deps, team: Option<&str>, m: MessageEvent) {
     if mentions_bot(deps, &text).await {
         return;
     }
-    // With require_mention disabled, every channel message runs a turn.
-    if !deps.cfg().await.require_mention {
+    // With require_mention disabled, every channel message runs a turn; and a turn
+    // that runs is stopped without a mention.
+    if !deps.cfg().await.require_mention || turn::stops(deps, &channel, &thread_ts, &text).await {
         if let Err(e) = turn::handle_addressed(
             deps,
             team,

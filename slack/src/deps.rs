@@ -54,16 +54,21 @@ pub struct StreamState {
     pub last_revision: u64,
 }
 
-/// What reached Slack of an entry that is not the current one; `ts` only for a
-/// message that can still be edited.
 /// What a running turn is at, as its thread shows it.
 #[derive(Debug, Clone)]
 pub struct Step {
+    /// The transcript entry that said so, and when it was written (epoch ms).
+    pub entry_id: String,
+    pub at: i64,
     pub words: String,
     pub since: Instant,
+    /// Not shown: the turn waits for a person, or speaks.
+    pub paused: bool,
     pub target: Target,
 }
 
+/// What reached Slack of an entry that is not the current one; `ts` only for a
+/// message that can still be edited.
 #[derive(Debug, Clone, Default)]
 pub struct SentEntry {
     pub ts: Option<String>,

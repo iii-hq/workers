@@ -184,12 +184,15 @@ is a card in the thread: the function, its arguments word for word, and
 **Approve**, **Reject** and **Always in this thread** (that function, in that
 session). The card keeps the call and says who decided. A sub-agent's call is
 asked for in the thread of the session it works for. Whoever may start a turn may
-decide, so use `internal_only` with it. What is held is approval-gate's
-configuration, not this worker's.
+decide, so use `internal_only` with it. Everybody in the conversation reads the
+arguments: approval-gate masks the fields it knows to be secret, not a password
+written inside a command. What is held is approval-gate's configuration, not this
+worker's.
 
 **Stopping a turn:** a message that is only `stop`, `cancel`, `para`, `pare` or
-`cancela` stops the turn of its thread. Written outside a thread, it stops what
-the person has running in that conversation. While a turn runs, the thread shows
+`cancela` stops the turn that runs in its thread, in a channel without a mention
+too. Written to the bot outside a thread, it stops what the person has running in
+that conversation. While a turn runs, the thread shows
 the step it is at and, past a minute, for how long.
 
 ## Functions

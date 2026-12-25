@@ -16,8 +16,8 @@ use tokio::sync::RwLock;
 
 use slack::WorkerConfig;
 use slack::deps::{Deps, RunningTurn};
-use slack::types::{AgentMessage, InteractionPayload};
-use slack::{approvals, dispatch, progress, turn};
+use slack::types::{AgentMessage, ApprovalCallback, InteractionPayload};
+use slack::{approvals, dispatch, kv, progress, turn};
 use support::standin::{self, Response, StandIn, fetch};
 
 struct World {
@@ -28,14 +28,36 @@ struct World {
     _engine: fake_engine::FakeEngine,
 }
 
-/// `s1` answers in the thread 1.0 of D1; `child` works for it. `fails` is a
-/// function that answers with an error.
-async fn world(fails: &'static str) -> World {
-    world_where(fails, "").await
+/// What goes wrong in the engine.
+#[derive(Default, Clone, Copy)]
+struct Faults {
+    /// A function that answers with an error.
+    fails: &'static str,
+    /// One that takes what it is asked and does not answer.
+    busy: &'static str,
+    /// The gate takes an approval, and it fails once the card says so.
+    fails_late: bool,
+    /// The gate no longer holds the call.
+    gone: bool,
 }
 
-/// `busy` is a function that takes what it is asked and does not answer.
-async fn world_where(fails: &'static str, busy: &'static str) -> World {
+async fn world(fails: &'static str) -> World {
+    world_where(Faults {
+        fails,
+        ..Faults::default()
+    })
+    .await
+}
+
+/// `s1` answers in the thread 1.0 of D1; `child` works for it, and `deep-1` too,
+/// nine sub-agents down.
+async fn world_where(faults: Faults) -> World {
+    let Faults {
+        fails,
+        busy,
+        fails_late,
+        gone,
+    } = faults;
     let slack = standin::start(|r| {
         Response::json(match r.path.as_str() {
             "/api/auth.test" => json!({ "ok": true, "user_id": "UBOT", "team_id": "T1" }),
@@ -51,6 +73,7 @@ async fn world_where(fails: &'static str, busy: &'static str) -> World {
         ("session:s1:target".to_string(), target),
         ("thread:T1:D1:1.0:session".to_string(), json!("s1")),
     ]);
+    let mut taken: Option<Value> = None;
     let engine = fake_engine::start(move |message| {
         if message["type"] != "invokefunction" {
             return Vec::new();
@@ -62,11 +85,22 @@ async fn world_where(fails: &'static str, busy: &'static str) -> World {
             "state::get" => state.get(&key).cloned().unwrap_or(Value::Null),
             "state::set" => state.insert(key, data["value"].clone()).unwrap_or_default(),
             "state::delete" => state.remove(&key).unwrap_or_default(),
+            "session::get" if data["session_id"].as_str().unwrap().starts_with("deep-") => {
+                let depth: u32 = data["session_id"].as_str().unwrap()[5..].parse().unwrap();
+                let parent = match depth {
+                    9 => "s1".to_string(),
+                    _ => format!("deep-{}", depth + 1),
+                };
+                json!({ "meta": { "metadata": { "parent_session_id": parent } } })
+            }
             "session::get" if data["session_id"] == "child" => {
                 json!({ "meta": { "metadata": { "parent_session_id": "s1" } } })
             }
             "harness::stop" => json!({ "stopping": true }),
-            "approval::get-pending" => json!({ "pending": { "approved": !busy.is_empty() } }),
+            "approval::get-pending" if gone => json!({ "pending": null }),
+            "approval::get-pending" => {
+                json!({ "pending": { "approved": !busy.is_empty() || taken.is_some() } })
+            }
             _ => Value::Null,
         };
         if !function.starts_with("state::") && !function.starts_with("engine::") {
@@ -75,6 +109,19 @@ async fn world_where(fails: &'static str, busy: &'static str) -> World {
         if function == busy {
             return Vec::new();
         }
+        let mut answers = Vec::new();
+        if fails_late && function == "approval::resolve" {
+            taken = Some(message["invocation_id"].clone());
+            return answers;
+        }
+        // The card was settled: now the approval fails.
+        if function == "state::delete"
+            && let Some(id) = taken.take()
+        {
+            answers.push(json!({ "type": "invocationresult", "invocation_id": id,
+                "function_id": "approval::resolve",
+                "error": { "code": "E", "message": "the harness is away" } }));
+        }
         let mut answer = json!({ "type": "invocationresult",
             "invocation_id": message["invocation_id"], "function_id": function });
         if function == fails {
@@ -82,7 +129,8 @@ async fn world_where(fails: &'static str, busy: &'static str) -> World {
         } else {
             answer["result"] = result;
         }
-        vec![answer]
+        answers.push(answer);
+        answers
     })
     .await;
     let iii = Arc::new(register_worker(&engine.url, InitOptions::default()));
@@ -139,6 +187,27 @@ impl World {
             "actions": [{ "action_id": action, "value": "c1" }] }))
         .unwrap();
         dispatch::process_interaction(&self.deps, payload).await;
+    }
+
+    /// How often `function` was called.
+    fn times(&self, function: &str) -> usize {
+        self.asked().iter().filter(|(f, _)| f == function).count()
+    }
+
+    /// The words of each status the thread showed; `Null` for a cleared one.
+    fn shown(&self) -> Vec<Value> {
+        let said = self.said().into_iter();
+        said.filter(|(method, _)| method == "assistant.threads.setStatus")
+            .map(|(_, sent)| sent["loading_messages"][0].clone())
+            .collect()
+    }
+
+    /// A message in the thread 1.0 of a channel, without a mention.
+    async fn overheard(&self, text: &str) {
+        let event = json!({ "event_id": text, "team_id": "T1", "event": { "type": "message",
+            "channel": "D1", "channel_type": "channel", "user": "U1", "text": text,
+            "ts": "5.0", "thread_ts": "1.0" } });
+        dispatch::process_event(&self.deps, serde_json::from_value(event).unwrap()).await;
     }
 
     async fn resolved(&self, outcome: &str) {
@@ -213,10 +282,18 @@ async fn the_card_shows_what_will_run_and_then_who_let_it() {
 /// The gate answers when the call it let run is over.
 #[tokio::test]
 async fn an_approval_shows_at_once_however_long_the_call_takes() {
-    let world = world_where("", "approval::resolve").await;
+    let busy = "approval::resolve";
+    let world = world_where(Faults {
+        busy,
+        ..Faults::default()
+    })
+    .await;
     world.hold("s1").await;
-    let clicked = tokio::time::timeout(Duration::from_secs(3), world.click("slack_approve"));
-    clicked.await.expect("the click does not wait for the call");
+    let clicked = tokio::time::timeout(Duration::from_secs(2), world.click("slack_approve"));
+    assert!(
+        clicked.await.is_err(),
+        "the decision is followed to its end"
+    );
     let said = world.said();
     let update = said.iter().find(|(m, _)| m == "chat.update").unwrap();
     assert_eq!(foot(&update.1)["elements"][0]["text"], "Approved by <@U2>");
@@ -227,10 +304,102 @@ async fn an_approval_shows_at_once_however_long_the_call_takes() {
 }
 
 #[tokio::test]
+async fn an_approval_that_fails_later_gives_the_buttons_back() {
+    let world = world_where(Faults {
+        fails_late: true,
+        ..Faults::default()
+    })
+    .await;
+    world.hold("s1").await;
+    world.click("slack_approve").await;
+    let said = world.said();
+    let said: Vec<_> = said.iter().map(|(m, sent)| (m.as_str(), sent)).collect();
+    let [_, (_, approved), (_, back), (told, _)] = said[..] else {
+        panic!("{said:?}");
+    };
+    assert_eq!(foot(approved)["elements"][0]["text"], "Approved by <@U2>");
+    assert_eq!(foot(back)["type"], "actions");
+    assert_eq!(told, "chat.postEphemeral");
+    world.click("slack_reject").await;
+    assert_eq!(world.times("approval::resolve"), 2, "the buttons work");
+}
+
+/// Its turn ended while the decision was on its way, so no event comes for it.
+#[tokio::test]
+async fn a_decision_on_a_call_that_is_gone_takes_the_buttons_away() {
+    let fails = "approval::resolve";
+    let world = world_where(Faults {
+        fails,
+        gone: true,
+        ..Faults::default()
+    })
+    .await;
+    world.hold("s1").await;
+    world.click("slack_approve").await;
+    let said = world.said();
+    assert_eq!((said.len(), said[1].0.as_str()), (2, "chat.update"));
+    let text = &foot(&said[1].1)["elements"][0]["text"];
+    assert_eq!(text, "No longer waiting");
+}
+
+/// A call can be held again, for a folder, under the same id.
+#[tokio::test]
+async fn a_settled_card_leaves_the_buttons_of_a_later_one() {
+    let world = world("").await;
+    let card = |ts: &str| -> ApprovalCallback {
+        let card = json!({ "session_id": "s1", "function_call_id": "c1",
+            "function_id": "shell::exec", "channel": "D1", "message_ts": ts });
+        serde_json::from_value(card).unwrap()
+    };
+    kv::store_approval_cb(&world.deps, "c1", &card("2.0"))
+        .await
+        .unwrap();
+    kv::delete_approval_cb(&world.deps, "c1", &card("1.0")).await;
+    assert!(kv::load_approval_cb(&world.deps, "c1").await.is_some());
+    // This one was kept by a version that did not keep the question.
+    world.resolved("deny").await;
+    let update = &world.said()[0].1;
+    assert_eq!(update["blocks"][0]["text"]["text"], "*Run `shell::exec`?*");
+    assert!(kv::load_approval_cb(&world.deps, "c1").await.is_none());
+}
+
+#[tokio::test]
 async fn a_stop_that_waits_for_the_call_is_a_stop() {
-    let world = world_where("", "harness::stop").await;
+    let busy = "harness::stop";
+    let world = world_where(Faults {
+        busy,
+        ..Faults::default()
+    })
+    .await;
     running(&world, "s1");
     world.write("1.0", "stop").await;
+    assert_eq!(world.said()[0].0, "reactions.add");
+}
+
+#[tokio::test]
+async fn a_stop_that_fails_says_so() {
+    let world = world("harness::stop").await;
+    running(&world, "s1");
+    world.write("1.0", "stop").await;
+    let text = world.said()[0].1["text"].clone();
+    assert_eq!(text, "The stop did not go through. Please try again.");
+}
+
+/// In a channel: only the word, and only in a thread where a turn runs.
+#[tokio::test]
+async fn a_running_turn_is_stopped_without_a_mention() {
+    let world = world("").await;
+    world.overheard("para").await;
+    assert_eq!(world.said().len(), 0, "a word for the people of the thread");
+    running(&world, "child");
+    world.overheard("para tudo").await;
+    assert_eq!(world.times("harness::stop"), 0);
+    world.overheard("Para!").await;
+    let stop = world.asked().pop().unwrap();
+    assert_eq!(
+        stop,
+        ("harness::stop".into(), json!({ "session_id": "s1" }))
+    );
     assert_eq!(world.said()[0].0, "reactions.add");
 }
 
@@ -259,9 +428,14 @@ async fn a_decision_that_fails_keeps_the_buttons_and_tells_the_person() {
         (said[1].0.as_str(), &said[1].1["user"]),
         ("chat.postEphemeral", &json!("U2"))
     );
-    assert_eq!(world.asked().len(), 1, "and nothing is allowed for later");
+    let always = world.times("approval::approve-always");
+    assert_eq!(always, 0, "and nothing is allowed for later");
     world.click("slack_reject").await;
-    assert_eq!(world.asked().len(), 2, "the buttons still work");
+    assert_eq!(
+        world.times("approval::resolve"),
+        2,
+        "the buttons still work"
+    );
 }
 
 #[tokio::test]
@@ -282,19 +456,30 @@ async fn a_call_decided_elsewhere_or_never_loses_its_buttons() {
 
 #[tokio::test]
 async fn a_sub_agents_call_is_asked_for_in_the_thread_it_works_for() {
+    for session in ["child", "deep-1"] {
+        let world = world("").await;
+        running(&world, "s1");
+        let step = [call(json!({ "description": "Asking a sub-agent" }))];
+        progress::on_message(&world.deps, "s1", "e1", &message(json!(step), 200)).await;
+        world.hold(session).await;
+        assert_eq!(world.said()[1].1["thread_ts"], "1.0");
+        world.click("slack_approve").await;
+        let resolve = world
+            .asked()
+            .into_iter()
+            .find(|(f, _)| f == "approval::resolve");
+        assert_eq!(resolve.unwrap().1["session_id"], session);
+        // The step the card interrupted goes on.
+        assert_eq!(world.shown(), ["Asking a sub-agent", "Asking a sub-agent"]);
+    }
     let world = world("").await;
-    world.hold("child").await;
-    assert_eq!(world.said()[0].1["thread_ts"], "1.0");
-    world.click("slack_approve").await;
-    let asked = world.asked();
-    assert_eq!(asked.last().unwrap().1["session_id"], "child");
 
     world.hold("somebody-else").await;
     let cards = world
         .said()
         .into_iter()
         .filter(|(m, _)| m == "chat.postMessage");
-    assert_eq!(cards.count(), 1, "a session of no thread is not Slack's");
+    assert_eq!(cards.count(), 0, "a session of no thread is not Slack's");
 }
 
 fn running(world: &World, session: &str) {
@@ -346,40 +531,46 @@ fn call(arguments: Value) -> Value {
 #[tokio::test]
 async fn the_thread_shows_the_step_a_turn_is_at() {
     let world = world("").await;
-    let shown = || -> Vec<Value> {
-        let said = world.said().into_iter();
-        said.map(|(method, sent)| {
-            assert_eq!(method, "assistant.threads.setStatus");
-            sent["loading_messages"][0].clone()
-        })
-        .collect()
+    let says = async |entry: &str, content: &Value, at: i64| {
+        progress::on_message(&world.deps, "s1", entry, &message(content.clone(), at)).await;
     };
-    let reading = json!([call(json!({ "description": "Reading the pull requests",
-        "function": "github::api", "payload": {} }))]);
+    let step = |words: &str| json!([call(json!({ "description": words, "payload": {} }))]);
+    let reading = step("Reading the pull requests");
     // No turn runs, or the message is older than it: a replay.
-    progress::on_message(&world.deps, "s1", &message(reading.clone(), 200)).await;
+    says("e1", &reading, 200).await;
     running(&world, "s1");
-    progress::on_message(&world.deps, "s1", &message(reading.clone(), 99)).await;
-    assert!(shown().is_empty());
+    says("e0", &reading, 99).await;
+    assert_eq!(world.said().len(), 0);
 
     // Words still being written, then whole, then the same again.
     let partial = json!([call(json!({ "description": "Read", "_partial": true }))]);
-    for content in [partial, reading.clone(), reading.clone()] {
-        progress::on_message(&world.deps, "s1", &message(content, 200)).await;
+    for content in [&partial, &reading, &reading] {
+        says("e1", content, 200).await;
     }
-    assert_eq!(shown(), ["Reading the pull requests"]);
-
-    // The bot's own bookkeeping is no step; its words to the person end one.
+    assert_eq!(world.shown(), ["Reading the pull requests"]);
+    // The bot's own bookkeeping is no step.
     let title = json!([{ "type": "function_call", "id": "f",
         "function_id": "harness::set-description", "arguments": { "description": "PRs" } }]);
-    progress::on_message(&world.deps, "s1", &message(title, 200)).await;
-    assert_eq!(world.deps.runtime.steps.len(), 1);
-    let words = json!([{ "type": "text", "text": "There are three." }]);
-    progress::on_message(&world.deps, "s1", &message(words, 200)).await;
-    assert!(world.deps.runtime.steps.is_empty());
-    assert_eq!(shown().len(), 1);
+    says("e2", &title, 210).await;
+    // The same words for another call are another step; an old one does not come back.
+    says("e3", &reading, 220).await;
+    says("e4", &step("Counting them"), 230).await;
+    says("e3", &reading, 220).await;
+    let all = [
+        "Reading the pull requests",
+        "Reading the pull requests",
+        "Counting them",
+    ];
+    assert_eq!(world.shown(), all);
 
-    progress::on_message(&world.deps, "s1", &message(reading, 200)).await;
+    // Words to the person end a step, but not one that began after them.
+    let words = json!([{ "type": "text", "text": "There are three." }]);
+    let paused = || world.deps.runtime.steps.get("s1").unwrap().paused;
+    says("e2", &words, 210).await;
+    assert!(!paused());
+    says("e5", &words, 240).await;
+    assert!(paused());
+
     progress::clear(&world.deps, "s1").await;
     let last = world.said().pop().unwrap().1;
     assert_eq!(
@@ -387,4 +578,8 @@ async fn the_thread_shows_the_step_a_turn_is_at() {
         (&json!(""), &json!("1.0"))
     );
     assert!(world.deps.runtime.steps.is_empty());
+    assert!(
+        world.deps.runtime.stream_locks.is_empty(),
+        "no lock is left behind"
+    );
 }
