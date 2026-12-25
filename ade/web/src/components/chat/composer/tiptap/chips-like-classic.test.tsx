@@ -14,17 +14,26 @@ vi.mock('@/lib/iii-client', () => ({
 const PILLS =
   '[data-function-id], [data-file-path], [data-slash-command], [data-worker-mention]'
 
-/** How many pills a composer draws for a loaded draft. */
-async function pills(composer: ReactNode): Promise<number> {
+const IDS = ['functionId', 'filePath', 'slashCommand', 'workerMention']
+
+/** The pills a composer draws for a loaded draft, in order: what and which. */
+async function pills(composer: ReactNode): Promise<string[]> {
   const host = document.body.appendChild(document.createElement('div'))
   const root = createRoot(host)
   await act(async () =>
     root.render(<TooltipProvider>{composer}</TooltipProvider>),
   )
-  const count = host.querySelectorAll(PILLS).length
+  const drawn = [...host.querySelectorAll<HTMLElement>(PILLS)].map((pill) =>
+    [
+      ...IDS.map((id) => id in pill.dataset && `${id}=${pill.dataset[id]}`),
+      pill.textContent,
+    ]
+      .filter(Boolean)
+      .join(' '),
+  )
   await act(async () => root.unmount())
   host.remove()
-  return count
+  return drawn
 }
 
 const classicPills = (draft: string) =>
@@ -81,6 +90,8 @@ it.each([
   'type `#file(` to add #file(b.ts)',
   '`x` @fn(a::b) `@fn(c::d)` @fn(e::f)',
   '#file( )',
+  '\\` @fn(a::b) \\`',
+  '#file(a.ts) #file(#file(#file(',
 ])('draws the chips the classic composer draws: %j', async (draft) => {
-  expect(await richPills(draft)).toBe(await classicPills(draft))
+  expect(await richPills(draft)).toEqual(await classicPills(draft))
 })

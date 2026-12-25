@@ -273,7 +273,8 @@ function isBlankLineAt(
   children: readonly ProseMirrorNode[],
   from: number,
 ): boolean {
-  for (const child of children.slice(from)) {
+  for (let index = from; index < children.length; index += 1) {
+    const child = children[index]!
     if (child.type.name === 'hardBreak') return true
     if (!child.isText || child.text!.trim() !== '') return false
   }

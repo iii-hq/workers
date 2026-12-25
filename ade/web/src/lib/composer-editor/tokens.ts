@@ -33,7 +33,10 @@ export interface TokenOptions {
 
 const FUNCTION_TOKEN_RE = /@fn\([^)\s]+\)/g
 
-/** The code spans in one line: tokens inside them are literal. */
+/**
+ * The code spans in one line: tokens inside them are literal. An escaped
+ * backtick counts too, as in the classic composer.
+ */
 function codeSpans(text: string): Array<{ start: number; end: number }> {
   const spans: Array<{ start: number; end: number }> = []
   let index = 0
@@ -114,7 +117,9 @@ function findTokensBetween(
   for (const m of text.matchAll(FUNCTION_TOKEN_RE)) {
     add('function', m.index, m[0])
   }
-  for (const m of text.matchAll(FILE_MENTION_RE)) {
+  // Behind the last bracket none can end, so many open ones cost nothing.
+  const closed = text.slice(0, text.lastIndexOf(')') + 1)
+  for (const m of closed.matchAll(FILE_MENTION_RE)) {
     if (m[1]!.trim()) add('file', m.index, m[0])
   }
   for (const m of text.matchAll(skillTokenRe())) {
