@@ -69,15 +69,27 @@ test('a select: opens on the chosen entry, letters find, Escape keeps the choice
   expect(await said(page)).toBe('fruit Blueberry')
 
   // What can't be chosen isn't, whether the keys reach it or pass it by.
-  await press(page, 'Enter', 'End', 'Enter', 'Escape')
+  await press(page, 'Enter')
+  await expect(page.getByRole('option', { name: 'Blueberry' })).toBeFocused()
+  await press(page, 'Home')
+  await expect(page.getByRole('option', { name: 'Apple' })).toBeFocused()
+  await press(page, 'End')
+  await expect(focused(page)).toHaveText(/Blueberry|Cherry/)
+  await press(page, 'Enter', 'Escape')
   expect(await said(page)).not.toContain('Cherry')
 })
 
 test('a closed select takes a letter as a choice', async ({ page }) => {
   await open(page, 'select')
-  await press(page, 'Tab', 'b')
+  await press(page, 'Tab')
+  const select = page.getByRole('combobox', { name: 'Fruit' })
+  await expect(select).toBeFocused()
+  // A closed select may only get to know its entries a moment after the focus.
+  await expect(async () => {
+    if ((await select.textContent()) === 'Apple') await press(page, 'b')
+    await expect(select).toHaveText('Banana', { timeout: 500 })
+  }).toPass({ timeout: 15_000 })
   await expect(page.getByRole('listbox')).toHaveCount(0)
-  await expect(page.getByRole('combobox')).toHaveText('Banana')
   expect(await said(page)).toBe('fruit Banana')
 })
 
@@ -121,7 +133,9 @@ test('a menu gives the focus back: Escape, a click beside it', async ({
   await press(page, 'Enter')
   await expect(page.getByRole('menu')).toBeVisible()
   // The click only closes the menu: it presses nothing under it.
-  await page.mouse.click(600, 20)
+  const after = await page.getByText('After').boundingBox()
+  if (!after) throw new Error('"After" is not on the page')
+  await page.mouse.click(after.x + after.width / 2, after.y + after.height / 2)
   await expect(page.getByRole('menu')).toHaveCount(0)
   await expect(actions).toBeFocused()
   expect(await said(page)).toBe('')
@@ -171,6 +185,8 @@ test('in a dialog, Escape closes only what is on top', async ({ page }) => {
   await fruit.click()
   await page.getByRole('option', { name: 'Banana' }).click()
   await expect(fruit).toHaveText('Banana')
+  // Choosing there is no click outside: the dialog never closed meanwhile.
+  expect(await said(page)).toBe('dialog true, fruit Banana')
 
   await page.getByRole('button', { name: 'Delete', exact: true }).focus()
   await press(page, 'Enter')
@@ -180,7 +196,7 @@ test('in a dialog, Escape closes only what is on top', async ({ page }) => {
   await press(page, 'Escape')
   await expect(question).toHaveCount(0)
   await expect(dialog).toBeVisible()
-  expect(await said(page)).not.toContain('deleted')
+  expect(await said(page)).toBe('')
 })
 
 test('tabs: arrows only move, Enter shows the panel', async ({ page }) => {
