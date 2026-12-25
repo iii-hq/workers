@@ -741,3 +741,48 @@ it('puts a file where a selected rule was, and leaves the code after it', async 
   await act(async () => editor.commands.undo())
   expect(handle.read().text).toBe(text)
 })
+
+it('comes up when TipTap took the first editor away before it was on the page', async () => {
+  // TipTap ends an editor that isn't mounted within a millisecond. A slow start
+  // is a render that takes longer than that.
+  vi.useFakeTimers()
+  let slow = true
+  function SlowStart() {
+    if (slow) vi.advanceTimersByTime(5)
+    slow = false
+    return null
+  }
+  const seen = vi.fn()
+  await act(async () => {
+    root.render(
+      <TooltipProvider>
+        <DraftEditor
+          ref={ref}
+          onEditor={seen}
+          initialText="kept"
+          initialChips={[]}
+          placeholder=""
+          ariaLabel="message"
+          disabled={false}
+          autoFocus
+          chips={{ attachments: [] }}
+          keys={{ sendKey: 'enter', submit, menu, history }}
+          onChange={onChange}
+          onPaste={() => false}
+          onCopy={onCopy}
+        />
+        <SlowStart />
+      </TooltipProvider>,
+    )
+  })
+  await act(async () => {
+    vi.advanceTimersByTime(5)
+  })
+  vi.useRealTimers()
+  expect(seen.mock.calls[0]).toEqual([null])
+  expect(ref.current?.editor()?.isDestroyed).toBe(false)
+  expect(seen).toHaveBeenLastCalledWith(ref.current?.editor())
+  expect(host.textContent).toContain('kept')
+  await type('!')
+  expect(saved()).toBe('kept!')
+})
