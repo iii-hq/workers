@@ -1469,6 +1469,7 @@ pub(crate) fn fresh(
         candidate: false,
         worktree_note: None,
         continues: 0,
+        continued_on: None,
         continue_at_ms: None,
         continue_refused: false,
         check_failures: 0,
@@ -2444,16 +2445,20 @@ fn words(message: &str) -> String {
     crate::minichat::person_text(&theirs)
 }
 
-/// What the person reads of what the agent is told so that it goes on: the first thing, and how many more.
+/// What the person reads of what the agent is told so that it goes on.
 fn told(first: &str, more: usize) -> String {
+    format!("iii cloud told your agent: {}.", in_short(first, more))
+}
+
+/// The first thing, and how many more.
+fn in_short(first: &str, more: usize) -> String {
     let first = first.split(['\n', ';']).next().unwrap_or_default();
     let first = first.split(". ").next().unwrap_or_default();
     let more = match more {
         0 => String::new(),
         n => format!(", and {n} more"),
     };
-    let first = first.trim().trim_end_matches('.');
-    format!("iii cloud told your agent: {first}{more}.")
+    format!("{}{more}", first.trim().trim_end_matches('.'))
 }
 
 /// A turn the worker asks for.
@@ -3833,23 +3838,19 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                     crate::fix::note_pull(ctx, &handoff, &mut local.look_for_pull_at).await;
             } else if let Some((line, run)) = waiting {
                 // The first notice of a hand-off is information, outside the cap; later ones count.
-                let sent = send_continue(
-                    ctx,
-                    &handoff,
-                    &session,
-                    &[line],
-                    &secrets,
-                    Some(Notice::Waiting(&run)),
-                )
-                .await;
+                let waits = [line];
+                let notice = Some(Notice::Waiting(&run));
+                let sent = send_continue(ctx, &handoff, &session, &waits, &secrets, notice).await;
                 phase = if sent == Continue::Sent {
                     AgentPhase::Working
                 } else {
                     AgentPhase::Stalled
                 };
-                if phase == AgentPhase::Stalled {
-                    question = Some(STOPPED_TEXT.to_string());
-                }
+                question = match sent {
+                    Continue::Sent => question,
+                    Continue::Refused => Some(STOPPED_TEXT.to_string()),
+                    Continue::Spent => Some(gave_up_text(ctx, &handoff, &obs, &waits)),
+                };
             } else if !mine.is_empty() {
                 let sent = send_continue(ctx, &handoff, &session, &mine, &secrets, None).await;
                 // The window opens; when it passes the stretch is judged again.
@@ -3861,8 +3862,9 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                 } else {
                     phase = AgentPhase::Stalled;
                     question = Some(match &forced {
-                        Some((_, message)) if sent == Continue::Spent => message.clone(),
-                        _ => STOPPED_TEXT.to_string(),
+                        _ if sent == Continue::Refused => STOPPED_TEXT.to_string(),
+                        Some((_, message)) => message.clone(),
+                        None => gave_up_text(ctx, &handoff, &obs, &mine),
                     });
                 }
             } else if !theirs.is_empty() {
@@ -3926,7 +3928,8 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
     // "agent": the person must answer in the chat (the agent's own ask, the folder to confirm, a
     // chat that stopped). "check": the page already lists what waits (the values, the run missing).
     agent.question_source = question.as_ref().map(|q| {
-        if obs.question.as_ref() == Some(q) || q == CONFIRM_TEXT || q == STOPPED_TEXT {
+        let in_its_chat = [CONFIRM_TEXT, STOPPED_TEXT, NEEDS_YOU_TEXT];
+        if obs.question.as_ref() == Some(q) || in_its_chat.contains(&q.as_str()) {
             QuestionSource::Agent
         } else {
             QuestionSource::Check
@@ -4072,6 +4075,9 @@ fn awaiting_late_chat(h: &Handoff) -> bool {
 const CONFIRM_TEXT: &str =
     "Confirm the worktree folder in the chat (Use for chat), then the agent continues.";
 const STOPPED_TEXT: &str = "Your agent stopped; open the chat to see what it needs.";
+/// It answered the last message it gets and changed nothing for it: what is left, it left to the person.
+pub(crate) const NEEDS_YOU_TEXT: &str =
+    "Your agent needs you to go on: its check still fails, and what it needs is in its chat.";
 const HALTED_TEXT: &str = "Your agent was stopped. Write in its chat for it to go on.";
 pub(crate) const NO_RUN_TEXT: &str = "Your agent stopped before running it here like the cloud.";
 const PROPOSE_FN: &str = "ade::working-directory::propose";
@@ -4523,6 +4529,26 @@ fn problem_lines(problems: &[(String, String)]) -> String {
         .join("\n")
 }
 
+/// The agent answered every message it gets, and this is still open. It is never the silence of one that
+/// stopped answering: either it left what is open to the person, or it tried and the check goes on failing.
+fn gave_up_text(ctx: &Ctx, h: &Handoff, seen: &Observed, open: &[(String, String)]) -> String {
+    // Its last turn ended in an error, which is no answer.
+    if seen.status == "error" {
+        return STOPPED_TEXT.to_string();
+    }
+    let checked = ctx
+        .store
+        .read(|s| own_checks(s, h).next().map(|c| c.commit.clone()));
+    // The check names the same commit for what it changed and did not commit.
+    let left = open.iter().any(|(code, _)| code == "UNCOMMITTED_CHANGES");
+    if checked.is_some() && checked == h.continued_on && !left {
+        return NEEDS_YOU_TEXT.to_string();
+    }
+    let first = open.first().map_or("", |(_, title)| title.as_str());
+    let open = in_short(first, open.len().saturating_sub(1));
+    format!("Your agent tried, and its check still fails: {open}. Its chat says more.")
+}
+
 #[derive(PartialEq)]
 enum Continue {
     Sent,
@@ -4585,8 +4611,15 @@ async fn send_continue(
         }
         false => "Keep going until the check is ready or you need the person.",
     };
+    // Said again with nothing else, it read as the order to do what the agent had just left to them.
+    let theirs = match until {
+        "" => "",
+        _ => {
+            " What you left to the person stays theirs: change nothing for it, and ask them with `harness::ask`. Nothing more is sent to you until they answer."
+        }
+    };
     let text = format!(
-        "{} · continue\n{}\n{until}",
+        "{} · continue\n{}\n{until}{theirs}",
         handoff.marker,
         problem_lines(problems)
     );
@@ -4598,6 +4631,9 @@ async fn send_continue(
     };
     crate::leave::writes(ctx, &handoff.id, &key, &text);
     let at = now_ms();
+    let on = ctx
+        .store
+        .read(|s| own_checks(s, handoff).next().map(|c| c.commit.clone()));
     let first = problems.first().map_or("", |(_, title)| title.as_str());
     let turn = Turn {
         says: Some(crate::run::redact(
@@ -4617,6 +4653,7 @@ async fn send_continue(
             h.continue_at_ms = Some(at);
             h.continue_refused = !sent;
             if sent {
+                h.continued_on = on;
                 match (notice, h.fix.as_mut()) {
                     (Some(Notice::Waiting(run)), _) => h.waited_run = Some(run.to_string()),
                     (Some(Notice::Lacks(commit)), Some(fix)) => {

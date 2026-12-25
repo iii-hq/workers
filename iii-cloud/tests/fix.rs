@@ -307,6 +307,7 @@ fn script(fake: &Fake) -> Arc<Mutex<Agent>> {
         let a = a.lock().unwrap();
         let status = match a.status.as_str() {
             "running" => "working",
+            "failed" => "error",
             _ => "idle",
         };
         // A conversation the person opened in the Console; and the chat of a fix, which this worker did.
@@ -7810,8 +7811,12 @@ async fn the_next_fix_begins_as_soon_as_the_turn_of_one_that_changed_nothing_end
         let told = w.sends(3).await["message"].as_str().unwrap().to_owned();
         assert!(told.contains("NOTHING_CHANGED"), "{told}");
         assert!(!told.contains("Keep going until"), "{told}");
-        // A third of what a turn that nobody sees begin is waited for.
-        tokio::time::sleep(w.h.ctx.secs(60)).await;
+        // Less than what a turn that nobody sees begin is waited for (180), and enough for a loaded machine.
+        let limit = w.h.ctx.secs(if short { 150 } else { 60 });
+        let from = std::time::Instant::now();
+        while w.sent().len() == 3 && from.elapsed() < limit {
+            tokio::time::sleep(w.h.ctx.secs(1)).await;
+        }
         let now = w.handoff().deployment_id;
         assert_eq!(
             now.as_deref(),
@@ -10288,4 +10293,84 @@ async fn the_words_that_a_ready_work_is_said_to_go_live_by_do_put_it_live() {
     has(&told, &[button]);
     assert!(!told.contains(or), "{told}");
     w.no_more_than(1).await;
+}
+
+/// "The agent stopped answering" was said of one that had answered with the reason and a question (D-256). What it is
+/// told to go on for does not take back what it left to the person, either.
+#[tokio::test]
+async fn only_an_agent_that_went_quiet_is_said_to_have_stopped_answering() {
+    let theirs = "What you left to the person stays theirs: change nothing for it, and ask them with `harness::ask`.";
+    let said = |w: &World| w.handoff().agent.question.unwrap_or_default();
+    // Its turns end with the check still failing, until it is sent on no more: 3 messages after the 2 of the fix.
+    let sent_on = async || {
+        let w = fixing().await;
+        for n in 3..=5 {
+            w.stops();
+            let told = w.sends(n).await["message"].to_string();
+            assert!(told.contains("HEALTHCHECK_MISSING"), "{told}");
+            assert!(told.contains(theirs), "{told}");
+            w.until_at_work().await;
+        }
+        w
+    };
+    let failed = |f: &FixStatus| f.state == FixState::Failed;
+
+    // It changed nothing for the last one: what is left waits for the person, whatever words it said so in.
+    let w = sent_on().await;
+    w.stops();
+    assert_eq!(
+        w.until("over", failed).await.why.as_deref(),
+        Some("needs_you")
+    );
+    assert!(
+        said(&w).starts_with("Your agent needs you to go on"),
+        "{}",
+        said(&w)
+    );
+
+    // It tried, and the check goes on failing, also of a change that it did not commit.
+    for commits in [true, false] {
+        let w = sent_on().await;
+        w.write("release.sh", "exit 0");
+        if commits {
+            git(&w.worktree(), &["add", "-A"]);
+            git(&w.worktree(), &["commit", "-qm", "Another try"]);
+        }
+        w.stops();
+        assert_eq!(
+            w.until("over", failed).await.why.as_deref(),
+            Some("check_failed")
+        );
+        let says = "Your agent tried, and its check still fails: ";
+        assert!(said(&w).starts_with(says), "{}", said(&w));
+    }
+
+    // Its last turn ended in an error, and there is no answer to read.
+    let w = sent_on().await;
+    w.agent.lock().unwrap().status = "failed".into();
+    assert_eq!(
+        w.until("over", failed).await.why.as_deref(),
+        Some("stalled")
+    );
+
+    // Its question comes before the check, at the last message and at the first, and nothing more is sent to it.
+    for w in [sent_on().await, fixing().await] {
+        let sent = w.sent().len();
+        w.answered("open", Value::Null);
+        w.stops();
+        let asks = w.until("asking", |f| f.state == FixState::Asking).await;
+        assert_eq!(asks.why, None);
+        w.no_more_than(sent).await;
+        assert_eq!(said(&w), "?");
+    }
+
+    // Nothing is heard from it in the middle of its turn, which is what those words are for.
+    let w = fixing().await;
+    w.until_at_work().await;
+    w.agent.lock().unwrap().quiet_since = Some(1);
+    assert_eq!(
+        w.until("quiet", failed).await.why.as_deref(),
+        Some("stalled")
+    );
+    assert_eq!(w.sent().len(), 2);
 }

@@ -299,7 +299,8 @@ Kind `import`: the person imports the project on the page. Wait for the project 
 
 A message that starts `iii-cloud hand-off <id8> · continue` comes from the
 page, not from the person: your turn ended with agent-owned problems left.
-Answer it by fixing, not by summarizing.
+Answer it by fixing, not by summarizing. What you left to the person stays
+theirs: change nothing for it, and ask them with ONE `harness::ask`.
 
 What the person asks on the page comes with two worker lines before their
 words. `iii-cloud mode: ask` (answer from the brief and what you know) or

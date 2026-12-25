@@ -2180,7 +2180,7 @@ pub(crate) fn deploys(s: &crate::store::State) -> Vec<&Deploy> {
 
 /// One of the six states a fix is shown in, and a short code when it did not get there.
 fn state_of(h: &Handoff, fix: &Fix, check: Option<&Check>) -> (FixState, Option<&'static str>) {
-    use crate::handoff::{CHAT_GONE_TEXT, NO_CHAT_TEXT, NO_RUN_TEXT};
+    use crate::handoff::{CHAT_GONE_TEXT, NEEDS_YOU_TEXT, NO_CHAT_TEXT, NO_RUN_TEXT};
     let agent = &h.agent;
     let study = fix.study.as_ref().filter(|_| studying(h));
     let opened =
@@ -2216,6 +2216,10 @@ fn state_of(h: &Handoff, fix: &Fix, check: Option<&Check>) -> (FixState, Option<
         AgentPhase::Stalled if agent.question_source == Some(QuestionSource::Check) => {
             (FixState::Failed, Some("check_failed"))
         }
+        AgentPhase::Stalled if agent.question.as_deref() == Some(NEEDS_YOU_TEXT) => {
+            (FixState::Failed, Some("needs_you"))
+        }
+        // It went quiet, its turn ended in an error, or its chat takes no message.
         AgentPhase::Stalled => (FixState::Failed, Some("stalled")),
         // The person asked something instead: the fix goes on when they say so.
         AgentPhase::Done if agent.intent != Intent::Fix => (FixState::Asking, None),

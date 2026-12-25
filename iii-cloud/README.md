@@ -347,6 +347,13 @@ and the machine's approvals are what hold the agent's terminal. `iii-cloud::proj
 (`fixes`), and in `cause` whether the agent saw the cause or only took a guess at it: the first turn answers that, and a
 later check corrects it (`cause_found`).
 
+An agent that ends its turn while its check fails is sent on, three times at most. A question of its own that is open
+(`harness::ask`) ends that: the fix is `asking`, and the agent hears nothing until the person answers. So each of those
+messages says that what the agent left to the person stays theirs, and is asked. After the last one the fix is `failed`,
+and `why` says how it ended: `needs_you` when the agent changed nothing for that message, which leaves the rest to the
+person in whatever words it said so; `check_failed` when it tried and the check still fails; `stalled` only when it went
+quiet, its last turn ended in an error or its chat takes no message. The reason is in its chat, and the page says so.
+
 What the person asks of a check on the page (`kind: ready`, with no `target`) is among `fixes` too, from the first check
 its agent gets ready on: `about: unpublished`, in any environment, so that it waits for them wherever they are.
 It leaves when it goes live, when what it has is live in another commit (`stopped`, `why: already_live`), and when a newer

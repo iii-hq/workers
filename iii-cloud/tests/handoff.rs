@@ -1373,7 +1373,7 @@ async fn a_turn_that_ends_with_problems_left_gets_one_continue_per_idle_stretch_
     assert_eq!(lines[0], format!("iii-cloud hand-off {id8} · continue"));
     assert_eq!(
         *lines.last().unwrap(),
-        "Keep going until the check is ready or you need the person."
+        "Keep going until the check is ready or you need the person. What you left to the person stays theirs: change nothing for it, and ask them with `harness::ask`. Nothing more is sent to you until they answer."
     );
     assert!(
         lines.len() >= 3 && lines[1].contains(": "),
@@ -1395,10 +1395,14 @@ async fn a_turn_that_ends_with_problems_left_gets_one_continue_per_idle_stretch_
         a.state == AgentPhase::Stalled && a.question.is_some()
     })
     .await;
-    assert_eq!(
-        a.question.as_deref(),
-        Some("Your agent stopped; open the chat to see what it needs.")
-    );
+    // It answered each of them, and changed nothing: it is not one that stopped answering (D-256).
+    let needs =
+        "Your agent needs you to go on: its check still fails, and what it needs is in its chat.";
+    assert_eq!(a.question.as_deref(), Some(needs));
+    assert_eq!(a.question_source, Some(QuestionSource::Agent));
+    // It says the same after a restart.
+    let again = iii_cloud::handoff::poll_now(&h.ctx, &created.id).await;
+    assert_eq!(again.unwrap().question.as_deref(), Some(needs));
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(sent(&h).len(), 3, "at most three");
     assert_eq!(h.ctx.store.read(|s| s.handoffs[0].continues), 3);
