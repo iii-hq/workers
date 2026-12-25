@@ -94,7 +94,12 @@ describe('every logo in every spot', () => {
   unpin()
   /** What a reader sees of each logo: which one, its drawing and colours. */
   const looks = (root: Element) =>
-    [...root.querySelectorAll('[data-logo]')].map((mark) =>
+    [
+      // The model's own logo on the picker's button shows in a narrow row only.
+      ...root.querySelectorAll(
+        '[data-logo]:not([data-model-picker-name-logo] *)',
+      ),
+    ].map((mark) =>
       [
         mark.getAttribute('data-logo'),
         mark.getAttribute('style'),

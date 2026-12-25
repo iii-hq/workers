@@ -26,12 +26,16 @@ import { playUiSound } from '@/lib/ui-sounds'
 import { GENERAL_ANCHOR } from '@/pages/Configuration/lib/general-settings-index'
 import { openGeneralSettingsRow } from '@/pages/Configuration/lib/reveal-general-row'
 import {
+  CATALOG_MODEL_KEY_SEP,
   DEFAULT_SPEED,
   type ModelId,
   type ModelOption,
   type SpeedLevel,
   type ThinkingLevel,
 } from '@/types/chat'
+import { HarnessMark } from '../HarnessMark'
+import { ModelMark } from '../ModelMark'
+import { providerForModel } from '../model-picker-presentation'
 import { ComposerEffortColumn } from './ComposerEffortColumn'
 import { ComposerPickerFooter } from './ComposerPickerFooter'
 import type { DockedModelPickerProps } from './DockedModelPicker'
@@ -118,6 +122,8 @@ export function usePickerBridge(
   { open, onClose }: { open: boolean; onClose: () => void },
 ): {
   picker: Omit<DockedModelPickerProps, 'modelLabel' | 'searchInputRef'>
+  /** The model's, or the agent's for a model of its own. */
+  logo: React.ReactNode
   suffix: React.ReactNode
   detail: string | null
 } {
@@ -196,10 +202,15 @@ export function usePickerBridge(
         ...(entry.id === DEFAULT_HARNESS_ID &&
         list.state === 'ready' &&
         list.options.length === 0
-          ? {
-              notice: 'No models yet. Add a provider to get some.',
-              setupLabel: 'Add a provider',
-            }
+          ? list.providers.length > 0
+            ? {
+                notice: 'No models yet. Check your providers.',
+                setupLabel: 'Open providers',
+              }
+            : {
+                notice: 'No models yet. Add a provider to get some.',
+                setupLabel: 'Add a provider',
+              }
           : list.options.length > 0 && offered.length === 0
             ? {
                 notice: `You hid all models of ${entry.name}.`,
@@ -360,7 +371,29 @@ export function usePickerBridge(
         ? (choice?.note ?? null)
         : null
 
+  // Without a provider in its id, or with the agent for one, it's the agent's own.
+  const provider = value?.includes(CATALOG_MODEL_KEY_SEP)
+    ? providerForModel(value)
+    : null
+  const logo =
+    !value || !own.capabilities.model ? null : provider &&
+      provider !== harness ? (
+      <ModelMark
+        modelId={value}
+        modelLabel={options.find(({ id }) => id === value)?.label}
+        providerId={provider}
+        providerIconSvg={
+          ownProviders.find(({ id }) => id === provider)?.icon_svg
+        }
+        providerLabel={providerLabel(ownProviders, provider) ?? value}
+        className="mx-0! size-4"
+      />
+    ) : (
+      <HarnessMark harness={own} className="mx-0! size-4" />
+    )
+
   return {
+    logo,
     suffix,
     detail,
     picker: {
@@ -414,8 +447,12 @@ export function usePickerBridge(
               } else if (input.onAddProvider) input.onAddProvider()
               else {
                 onClose()
+                const { options: models, providers } = listOf(
+                  ownEntry(instanceId, choice),
+                )
+                // One that is there but not set up is found among the others.
                 requestModelLibrary(
-                  listOf(ownEntry(instanceId, choice)).options.length > 0
+                  models.length > 0 || providers.length > 0
                     ? { view: 'library' }
                     : { view: 'add-provider' },
                 )
@@ -443,16 +480,8 @@ export function usePickerBridge(
       optionsDisabled: fixed,
       ...(showReasoningEffort
         ? {
-            effortColumn: (
-              <fieldset disabled={fixed} className="contents">
-                <ComposerEffortColumn traits={traits} />
-              </fieldset>
-            ),
-            footer: (
-              <fieldset disabled={fixed} className="contents">
-                <ComposerPickerFooter traits={traits} />
-              </fieldset>
-            ),
+            effortColumn: <ComposerEffortColumn traits={traits} />,
+            footer: <ComposerPickerFooter traits={traits} />,
           }
         : {}),
     },

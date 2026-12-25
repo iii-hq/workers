@@ -8,6 +8,7 @@
 import { Zap as ZapIcon } from '@iii-workers/icons'
 import type { CSSProperties } from 'react'
 import type { ComposerControlSize } from './ComposerControl'
+import { EFFORT_ORDER } from './lib/iii-models'
 import { DEFAULT_VARIANT_CHOICE_ID } from './lib/model-options'
 import type { ProviderOptionDescriptor } from './lib/types'
 
@@ -48,10 +49,16 @@ export function resolveEffortGlyph(
   const listed = descriptor.options.filter((option) => !special.has(option.id))
   if (listed.length < 2 || listed.length > MAX_BARS || current === null)
     return null
-  // ACP agents may list levels high to low; an off level last marks that order.
-  const levels = OFF_LEVELS.has(listed.at(-1)!.id)
-    ? [...listed].reverse()
-    : listed
+  // Agents may list levels high to low: an off level last marks that order, or
+  // two levels known by name the wrong way round. Off is the least in any case.
+  const off = listed.filter(({ id }) => OFF_LEVELS.has(id))
+  const on = listed.filter(({ id }) => !OFF_LEVELS.has(id))
+  const known = on
+    .map(({ id }) => EFFORT_ORDER.indexOf(id))
+    .filter((rank) => rank >= 0)
+  const descending =
+    OFF_LEVELS.has(listed.at(-1)!.id) || (known[0] ?? 0) > (known.at(-1) ?? 0)
+  const levels = [...off, ...(descending ? on.reverse() : on)]
   const startsAtOff = OFF_LEVELS.has(levels[0]!.id)
   const count = startsAtOff ? levels.length - 1 : levels.length
   if (special.has(current)) {

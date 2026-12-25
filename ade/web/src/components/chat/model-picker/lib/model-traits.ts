@@ -44,6 +44,14 @@ export function isReasoningSelect(
   return descriptor.type === 'select' && isReasoningControl(descriptor)
 }
 
+/** The reasoning, wherever it stands in the list, else the first select. */
+export const primarySelect = (
+  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
+) =>
+  descriptors.find(isReasoningSelect) ??
+  descriptors.find((descriptor) => descriptor.type === 'select') ??
+  null
+
 export function replaceDescriptorCurrentValue(
   descriptors: ReadonlyArray<ProviderOptionDescriptor>,
   descriptorId: string,
@@ -85,8 +93,7 @@ export function getPromptControlledTraits(
   prompt: string,
   allowPromptInjectedEffort = true,
 ) {
-  const primarySelectDescriptor =
-    descriptors.find((descriptor) => descriptor.type === 'select') ?? null
+  const primarySelectDescriptor = primarySelect(descriptors)
   const ultrathinkPromptControlled =
     allowPromptInjectedEffort &&
     (primarySelectDescriptor?.promptInjectedValues?.length ?? 0) > 0 &&
@@ -155,8 +162,11 @@ export function buildTraitsTriggerDisplay(input: {
   const labels: Array<string> = []
   for (const descriptor of input.descriptors) {
     if (descriptor.id === 'fastMode' && descriptor.type === 'boolean') {
-      speedIcon = descriptor.currentValue === true ? 'fast' : null
-      speedLabel = speedIcon ? 'Fast' : 'Normal'
+      // A model may list this beside its tiers: the faster of the two counts.
+      if (descriptor.currentValue === true && !speedIcon) {
+        speedIcon = 'fast'
+        speedLabel = 'Fast'
+      } else speedLabel ??= 'Normal'
       continue
     }
     if (descriptor.id === 'ultracode' && descriptor.type === 'boolean') {
@@ -175,8 +185,10 @@ export function buildTraitsTriggerDisplay(input: {
         (currentValue === 'default' &&
           descriptor.options.some(serviceTierSpeed))
       ) {
-        speedIcon = speed
-        speedLabel = choice?.label ?? 'Normal'
+        if (speed) {
+          speedIcon = speed
+          speedLabel = choice?.label ?? 'Normal'
+        } else speedLabel ??= choice?.label ?? 'Normal'
         continue
       }
     }

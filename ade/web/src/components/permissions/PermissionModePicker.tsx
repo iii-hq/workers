@@ -74,6 +74,7 @@ export function PermissionModePicker({
         {value === 'auto' ? (
           <IconButton
             label="Configure the Auto mode allowlist"
+            data-auto-allowlist
             disabled={disabled}
             onClick={() =>
               openGeneralSettingsRow([

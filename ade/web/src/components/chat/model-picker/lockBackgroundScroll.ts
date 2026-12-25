@@ -11,7 +11,12 @@ export function lockBackgroundScroll(popup: HTMLElement | null) {
   if (!popup) return
   const { ownerDocument } = popup
   const preventOutside = (event: Event) => {
-    if (event.target instanceof Element && event.target.closest(SCROLLS)) return
+    if (event.target instanceof Element) {
+      if (event.target.closest(SCROLLS)) return
+      // On a phone the picker scrolls as a whole, so also from its footer.
+      const whole = event.target.closest('[data-model-picker-docked]')
+      if (whole && whole.scrollHeight > whole.clientHeight) return
+    }
     event.preventDefault()
   }
   const options = { capture: true, passive: false }

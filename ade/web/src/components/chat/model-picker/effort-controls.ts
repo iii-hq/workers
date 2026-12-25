@@ -23,8 +23,10 @@ export function splitSpeed(
 ) {
   const speedSelect =
     selects.find((descriptor) => descriptor.id === 'serviceTier') ?? null
-  const fastToggle =
-    toggles.find((descriptor) => descriptor.id === 'fastMode') ?? null
+  // Beside a list of speeds it is an option like any other, in the column.
+  const fastToggle = speedSelect
+    ? null
+    : (toggles.find((descriptor) => descriptor.id === 'fastMode') ?? null)
   const ultracodeToggle =
     toggles.find((descriptor) => descriptor.id === 'ultracode') ?? null
   return {

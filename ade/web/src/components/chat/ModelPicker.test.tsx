@@ -7,6 +7,7 @@ import { resetHarnessModelsForTests } from '@/hooks/use-harness-models'
 import { BUILT_IN_HARNESS } from '@/lib/harnesses'
 import { resetHiddenModelsForTests, setModelsHidden } from '@/lib/hidden-models'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
+import { onModelLibraryRequest } from '@/lib/model-library/open'
 import type { ProviderListEntry } from '@/lib/models-catalog'
 import { loadPinnedModels, savePinnedModels } from '@/lib/pinned-models'
 import { loadLastModel } from '@/lib/storage'
@@ -58,6 +59,14 @@ const LUNA: ModelOption = {
 const SOL: ModelOption = { ...LUNA, id: 'openai::sol', label: 'Sol' }
 const OPUS: ModelOption = { id: 'anthropic::opus', label: 'Opus' }
 const OPTIONS = [LUNA, SOL, OPUS]
+
+const ONLY_III: HarnessChoice = {
+  entries: [BUILT_IN_HARNESS],
+  reasonFor: () => null,
+  note: null,
+  onPick: () => ({ asks: false }),
+  onOpen: () => {},
+}
 
 let host: HTMLDivElement
 let root: Root
@@ -401,6 +410,28 @@ describe('opened by a request', () => {
     await enter()
     expect(onChange).not.toHaveBeenCalled()
     expect(get('[role="note"]').textContent).toContain(pausedReason)
+  })
+})
+
+describe('iii without models', () => {
+  const asked = vi.fn()
+  let off = () => {}
+  beforeEach(() => {
+    asked.mockReset()
+    off = onModelLibraryRequest(asked)
+  })
+  afterEach(() => off())
+  const open = async (providers: ProviderListEntry[]) => {
+    await render({ value: null, options: [], providers, choice: ONLY_III })
+    await act(async () => trigger().click())
+    await click('[data-provider-setup] button')
+  }
+
+  it('leads to the providers that are there, else to adding one', async () => {
+    await open([provider('openai', { configured: false })])
+    expect(asked).toHaveBeenLastCalledWith({ view: 'library' })
+    await open([])
+    expect(asked).toHaveBeenLastCalledWith({ view: 'add-provider' })
   })
 })
 

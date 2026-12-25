@@ -23,7 +23,10 @@ import {
 } from './sub-providers'
 import type { ProviderInstanceId } from './types'
 
-export type PickerTab = ProviderInstanceId | 'favorites'
+/** The favorites' tab. No harness can be called that: ids have no colon. */
+export const FAVORITES_TAB = ':favorites'
+
+export type PickerTab = ProviderInstanceId | typeof FAVORITES_TAB
 
 export interface ModelPickerItem {
   slug: string
@@ -87,7 +90,7 @@ export function adjacentModelPickerProvider(input: {
   selectableUnavailableInstanceIds: ReadonlySet<ProviderInstanceId>
 }): PickerTab {
   const providers: PickerTab[] = [
-    'favorites',
+    FAVORITES_TAB,
     ...input.entries
       .filter(
         (entry) =>
@@ -100,12 +103,12 @@ export function adjacentModelPickerProvider(input: {
   const index = providers.indexOf(input.selected)
   if (index < 0)
     return input.direction === 1
-      ? 'favorites'
-      : (providers.at(-1) ?? 'favorites')
+      ? FAVORITES_TAB
+      : (providers.at(-1) ?? FAVORITES_TAB)
   return (
     providers[
       (index + input.direction + providers.length) % providers.length
-    ] ?? 'favorites'
+    ] ?? FAVORITES_TAB
   )
 }
 
@@ -165,7 +168,7 @@ export function tallestTabUnits(
     const isFavorite = favorites.has(
       providerModelKey(model.instanceId, model.slug),
     )
-    if (isFavorite) addRow('favorites')
+    if (isFavorite) addRow(FAVORITES_TAB)
     if (model.isLegacy && !isFavorite) tabsWithLegacyRow.add(model.instanceId)
     else addRow(model.instanceId)
   }
@@ -199,12 +202,12 @@ export function filterPickerModels(input: {
     }))
   return sortProviderModelItems(
     models.filter((model) =>
-      tab === 'favorites' ? isFavorite(model) : model.instanceId === tab,
+      tab === FAVORITES_TAB ? isFavorite(model) : model.instanceId === tab,
     ),
     {
       favoriteModelKeys: favorites,
-      groupFavorites: tab !== 'favorites',
-      instanceOrder: tab === 'favorites' ? instanceOrder : [],
+      groupFavorites: tab !== FAVORITES_TAB,
+      instanceOrder: tab === FAVORITES_TAB ? instanceOrder : [],
     },
   )
 }
@@ -250,7 +253,7 @@ export function pickerRows(input: {
     legacy: null,
     subProviders: new Map(),
   }
-  if (input.isSearching || tab === 'favorites') return flat
+  if (input.isSearching || tab === FAVORITES_TAB) return flat
 
   if (input.subProviders) {
     const { ungrouped, groups } = groupModelsBySubProvider(

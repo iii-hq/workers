@@ -215,6 +215,34 @@ test('⌘2 picks the second row, and the arrows bring a far one into sight', asy
   await expect(page.locator('[data-highlighted]')).toBeInViewport({ ratio: 1 })
 })
 
+test('without options it stays in a short or a narrow window, and its list scrolls', async ({
+  page,
+}) => {
+  for (const [width, height] of [
+    [1180, 760],
+    [1180, 300],
+    [430, 760],
+    [340, 300],
+  ]) {
+    await page.setViewportSize({ width, height })
+    await openPicker(page, '?plain')
+    await tab(page, 'iii').click()
+    const box = await boxOf(page)
+    expect(box.y, `${width}x${height}`).toBeGreaterThanOrEqual(0)
+    expect(box.y + box.height).toBeLessThanOrEqual(height)
+    expect(box.x).toBeGreaterThanOrEqual(0)
+    expect(box.x + box.width).toBeLessThanOrEqual(width)
+    const list = await page.locator('[data-model-picker-content]').boundingBox()
+    expect(list?.height).toBeLessThanOrEqual(box.height)
+    expect(list?.width).toBeGreaterThan(box.width - 4)
+    // Every row can be reached: the list scrolls to its last one.
+    await page.keyboard.press('ArrowUp')
+    await expect(page.locator('[data-highlighted]')).toBeInViewport({
+      ratio: 1,
+    })
+  }
+})
+
 test('on a phone the effort is under the list, nothing wider than the screen', async ({
   page,
 }) => {
@@ -368,6 +396,121 @@ for (const agent of ['', '&agent']) {
         row: true,
       })
     }
+  })
+}
+
+/** Makes the pane that wide, and waits until the row is drawn that way. */
+const narrowTo = (page: Page, width: number) =>
+  page.evaluate(async (px) => {
+    document.body.style.setProperty('--pane', `${px}px`)
+    for (let frame = 0; frame < 2; frame += 1)
+      await new Promise(requestAnimationFrame)
+  }, width)
+
+for (const [name, query] of [
+  ['a level that goes', '&effort=medium'],
+  ['a level that stays', '&effort=persistent'],
+  ['that level and Fast', '&effort=persistent&fast'],
+  ['a model that is gone', '&effort=medium&model=openai::gpt-gone'],
+  ['both', '&effort=persistent&model=openai::gpt-gone'],
+]) {
+  test(`in a narrow pane the model's logo stays, and nothing lies over anything: ${name}`, async ({
+    page,
+  }) => {
+    await openPage(page, `?at=row&levels=Low,Medium,Persistent${query}`)
+    // The pane gets narrow, not the window: under 640 px that would be a phone,
+    // under 768 px some buttons already are a phone's. The row folds by its
+    // width without the 20 px at its sides.
+    for (const [viewport, widths] of [
+      [
+        1280,
+        [
+          720, 661, 660, 596, 595, 540, 501, 500, 460, 437, 436, 420, 405, 404,
+          388, 361, 360, 341, 340, 330, 300, 280, 270, 268,
+        ],
+      ],
+      [700, [660, 500, 436, 405, 404, 340, 300, 268]],
+    ] as const) {
+      await page.setViewportSize({ width: viewport, height: 700 })
+      for (const width of widths) {
+        await narrowTo(page, width)
+        const seen = await page.locator(TRIGGER).evaluate((trigger) => {
+          const row = trigger.closest('.composer-desktop-toolbar') as Element
+          const box = (el: Element) => el.getBoundingClientRect()
+          const edge = box(trigger)
+          const line = box(trigger.querySelector(':scope > span') ?? trigger)
+          const buttons = [...row.querySelectorAll('button')]
+            .map(box)
+            .filter((one) => one.width > 0)
+          // What the button draws; a name without room is on a line below it.
+          const drawn = (selector: string) =>
+            [...trigger.querySelectorAll(selector)].filter(
+              (el) => box(el).width > 0 && box(el).top < edge.bottom,
+            )
+          const harness = drawn('[data-model-picker-trigger-icon] *')
+          const model = drawn('[data-model-picker-name-logo] *')
+          const name = drawn('[data-model-picker-name]')
+          const level = drawn('[data-composer-control-label]')
+          const all = [
+            ...harness,
+            ...model,
+            ...name,
+            ...level,
+            ...drawn('[data-composer-control-icon]'),
+            ...drawn('[data-model-picker-unavailable]'),
+          ]
+          return {
+            logo: model.length > 0 ? 'model' : harness.length > 0 && 'harness',
+            name: name.length > 0,
+            // Some letters of the name, or none of it.
+            enough: name.every(
+              (el) => box(el).width >= Math.min(el.scrollWidth, 30),
+            ),
+            level: level.length > 0,
+            fast: drawn('[data-composer-control-icon]').length > 0,
+            inside: all.every(
+              (el) =>
+                box(el).left >= Math.max(line.left, edge.left) - 0.5 &&
+                box(el).right <= Math.min(line.right, edge.right) + 0.5,
+            ),
+            apart: buttons.every(
+              (one, i) => i === 0 || one.left >= buttons[i - 1].right - 0.5,
+            ),
+            inRow: buttons.every(
+              (one) => one.left >= box(row).left && one.right <= box(row).right,
+            ),
+          }
+        })
+        const stays = query.includes('persistent')
+        const wide = width > (stays ? 596 : 500)
+        expect.soft(seen, `${width} px in a window of ${viewport} px`).toEqual({
+          logo: wide ? 'harness' : 'model',
+          name: wide || (!stays && width >= 330),
+          enough: true,
+          // A level that goes is cut down to nothing before the name is.
+          level: stays
+            ? width >= 280
+            : width > 500 && width < 540
+              ? expect.any(Boolean)
+              : wide,
+          fast: query === '&effort=persistent&fast' && width > 340,
+          inside: true,
+          apart: true,
+          inRow: true,
+        })
+      }
+    }
+    if (query.includes('persistent')) return
+    // A short name needs less room than the first letters of a long one.
+    await narrowTo(page, 300)
+    expect(
+      await page.locator('[data-model-picker-name]').evaluate((el) => {
+        el.textContent = 'o3'
+        const button = el.closest('button')?.getBoundingClientRect()
+        const { right, bottom } = el.getBoundingClientRect()
+        return button && right <= button.right && bottom <= button.bottom
+      }),
+    ).toBe(true)
   })
 }
 

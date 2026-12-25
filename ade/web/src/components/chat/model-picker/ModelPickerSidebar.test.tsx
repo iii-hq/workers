@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { BUILT_IN_HARNESS, type HarnessEntry } from '@/lib/harnesses'
 import { providerInstanceEntry } from './lib/instances'
+import { FAVORITES_TAB, type PickerTab } from './lib/picker-rows'
 import { ModelPickerSidebar } from './ModelPickerSidebar'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -23,15 +24,19 @@ const onSelect = vi.fn()
 const onFocusSearch = vi.fn()
 let root: Root
 let host: HTMLDivElement
-const render = (setup = new Set<string>()) =>
+const render = (
+  setup = new Set<string>(),
+  selected: PickerTab = 'iii',
+  instanceEntries = entries,
+) =>
   act(async () =>
     root.render(
       <TooltipProvider>
         <ModelPickerSidebar
-          selectedInstanceId="iii"
+          selectedInstanceId={selected}
           onSelectInstance={onSelect}
           onFocusSearch={onFocusSearch}
-          instanceEntries={entries}
+          instanceEntries={instanceEntries}
           selectableUnavailableInstanceIds={setup}
         />
       </TooltipProvider>,
@@ -84,4 +89,23 @@ it('goes right to the search', async () => {
     )
   })
   expect(onFocusSearch).toHaveBeenCalled()
+})
+
+it('marks what is open, also beside a harness that is called favorites', async () => {
+  const top = vi
+    .spyOn(HTMLElement.prototype, 'offsetTop', 'get')
+    .mockImplementation(function (this: HTMLElement) {
+      const rows = [...host.querySelectorAll('[data-model-picker-provider]')]
+      return 100 * (rows.indexOf(this) + 1)
+    })
+  const mark = () =>
+    host
+      .querySelector<HTMLElement>('[data-model-picker-selected-indicator]')
+      ?.style.getPropertyValue('--indicator-y')
+  const named = [...entries, entry('favorites', 'Another')]
+  await render(undefined, FAVORITES_TAB, named)
+  expect(mark()).toBe('90px')
+  await render(undefined, 'favorites', named)
+  expect(mark()).toBe('490px')
+  top.mockRestore()
 })

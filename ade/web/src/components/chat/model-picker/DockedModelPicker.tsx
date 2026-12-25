@@ -93,12 +93,13 @@ export function DockedModelPicker({
     <DockedPickerContext value={{ modelLabel, disabled: optionsDisabled }}>
       <div
         ref={rootRef}
+        data-model-picker-docked
         // On by hand: a model still on its way no longer takes the focus along.
         onKeyDownCapture={() => {
           picked.current = null
         }}
         className={cn(
-          'flex min-h-0 flex-col max-sm:overflow-y-auto',
+          'flex min-h-0 flex-col max-sm:overflow-y-auto max-sm:overscroll-contain',
           className,
         )}
       >
@@ -123,10 +124,16 @@ export function DockedModelPicker({
               picker.searchInputRef.current?.focus()
             }}
           >
-            {effortColumn}
+            <fieldset disabled={optionsDisabled} className="contents">
+              {effortColumn}
+            </fieldset>
           </div>
         </div>
-        {footer}
+        {footer ? (
+          <fieldset disabled={optionsDisabled} className="contents">
+            {footer}
+          </fieldset>
+        ) : null}
       </div>
     </DockedPickerContext>
   )
