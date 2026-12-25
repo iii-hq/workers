@@ -28,7 +28,8 @@ writing::title, and writing/unknown_kind when no running worker brings the kind.
 
 pub const KINDS_ID: &str = "writing::kinds";
 const KINDS_DESC: &str = "List the kinds of text writing::draft knows: those of the running \
-workers, and those that only have saved settings (running: false).";
+workers, and those that only have saved settings (running: false). complete: false means that the \
+engine didn't answer and the list may be old.";
 
 pub fn register(iii: &Arc<IIIClient>, config: SharedConfig) {
     let registry = Arc::new(Registry::default());
@@ -76,9 +77,9 @@ pub fn register(iii: &Arc<IIIClient>, config: SharedConfig) {
     let list_kinds = RegisterFunction::new_async(move |_: KindsRequest| {
         let (engine, settings, known) = (engine.clone(), config.clone(), registry.clone());
         async move {
-            let running = known.running(engine.as_ref(), None).await.kinds;
+            let listed = known.running(engine.as_ref(), None).await;
             let config = settings.read().await.clone();
-            Ok::<KindsResponse, Error>(kinds::list(running, &config))
+            Ok::<KindsResponse, Error>(kinds::list(listed, &config))
         }
     });
     iii.register_function(

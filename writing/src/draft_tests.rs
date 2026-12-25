@@ -75,6 +75,10 @@ async fn a_kind_nobody_brings_needs_instructions() {
     router.lists = false;
     let error = draft(&router, json!({}), call).await.unwrap_err();
     assert_eq!(error.code(), "writing/no_model");
+    // Instructions don't stand in for the rules such a kind may have.
+    let call = json!({ "kind": "commit", "text": "diff", "instructions": "Be brief" });
+    let error = draft(&router, json!({}), call).await.unwrap_err();
+    assert_eq!(error.code(), "writing/no_model");
     assert!(router.asked.lock().unwrap().is_empty());
 }
 

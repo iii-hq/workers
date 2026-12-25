@@ -154,6 +154,9 @@ pub struct KindsRequest {}
 pub struct KindsResponse {
     /// Every kind a running worker brings or the settings name, by id.
     pub kinds: Vec<KindRow>,
+    /// `false` when the engine didn't answer: these are the last ones it named,
+    /// and one with `running: false` may well run.
+    pub complete: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -169,7 +172,8 @@ pub struct KindRow {
 }
 
 /// The running kinds and those that only have saved settings.
-pub fn list(mut running: RunningKinds, config: &WritingConfig) -> KindsResponse {
+pub fn list(listed: Listed, config: &WritingConfig) -> KindsResponse {
+    let mut running = listed.kinds;
     let scoped = config.scopes.values().flat_map(|scope| scope.kinds.keys());
     let ids: BTreeSet<String> = running
         .keys()
@@ -198,6 +202,7 @@ pub fn list(mut running: RunningKinds, config: &WritingConfig) -> KindsResponse 
     };
     KindsResponse {
         kinds: ids.into_iter().map(row).collect(),
+        complete: listed.complete,
     }
 }
 

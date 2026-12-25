@@ -85,7 +85,14 @@ fn a_stopped_kind_is_listed_with_its_settings() {
         "scopes": { "repo:o/n": { "kinds": { "commit": { "model": "a::b" } } } },
     }))
     .unwrap();
-    let KindsResponse { kinds } = list(parse(&Value::Null), &config);
+    let running = parse(&Value::Null);
+    let of = |complete| Listed {
+        kinds: running.clone(),
+        complete,
+    };
+    assert!(list(of(true), &config).complete);
+    let KindsResponse { kinds, complete } = list(of(false), &config);
+    assert!(!complete);
     let ids: Vec<_> = kinds.iter().map(|kind| (&*kind.id, kind.running)).collect();
     assert_eq!(
         ids,

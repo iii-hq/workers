@@ -97,16 +97,18 @@ pub async fn write(
         .instructions
         .as_deref()
         .is_some_and(|instructions| !instructions.trim().is_empty());
+    if kind.is_none() && !listed.complete {
+        // It may run, with rules nobody would miss in the draft.
+        return Err(WritingError::NoModel(
+            "the engine didn't list the kinds of text".into(),
+        ));
+    }
     if kind.is_none() && !described {
-        return Err(if listed.complete {
-            WritingError::UnknownKind(format!(
-                "no running worker brings the kind \"{}\": start it, or send instructions that \
-                 say what to write",
-                request.kind
-            ))
-        } else {
-            WritingError::NoModel("the engine didn't list the kinds of text".into())
-        });
+        return Err(WritingError::UnknownKind(format!(
+            "no running worker brings the kind \"{}\": start it, or send instructions that say \
+             what to write",
+            request.kind
+        )));
     }
     let mut max_input_chars = MAX_INPUT_CHARS;
     if let Some(kind) = &kind {
