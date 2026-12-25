@@ -459,7 +459,8 @@ chat is about, or because this machine is linked to one alone. What this machine
 cloud first. In doubt nothing begins, and the agent asks which one it is; it never goes for the code in the person's folder.
 The harness asks this worker (`iii-cloud::on-first-step`) only before the first step of a turn, and only in a conversation
 with a message that begins by asking for a fix, to put one live or to publish commits, or with the note of what of the
-person's work it is about: no other conversation is read, or waits for this worker. A side chat is not one of them.
+person's work it is about. A conversation in which this worker spoke of a project is asked about at every step from then
+on, as the chat of a fix is. No other one is read, or waits for this worker. A side chat is not one of them.
 
 **"Publish my commits"**, or "Publique os meus commits do site-loja", in any other conversation of the person's, begins the
 same work as "Publish with your agent": their commits that are not live, in a copy of their own, to a pull request of
@@ -477,8 +478,19 @@ sending asks for one OK, by the name of the commit.
   one work is ready ("Deploy Shop"). They are read first as the person's would be, and said only when they put that very
   work live.
 - The agent is told that this work takes the commits, so that it pushes nothing by itself. It is guidance, and no lock.
-- A question ("Do I have commits to publish?") begins nothing, "Deploy the fix" is still the press of a fix's button, and the
+- A question ("Do I have commits to publish?") begins nothing. `iii-cloud::project::status` has the answer, and the
+  briefing of the control plane gives it to the agent of the person's conversation: how many, their names and, in
+  `to_publish_they_write`, the words that publish them, which are left out when GitHub has them all. "Deploy the fix" is still the press of a fix's button, and the
   commits of a project that iii cloud does not have are its agent's to send.
+
+**Which commits are not live** is told to the agent without being asked, when the person writes: it answered "nothing is
+pending" from memory, with a new commit in their folder. It hears it only of the projects that its conversation dealt with,
+because it has a work there or this worker spoke of the project in it: how many, up to three names, and the words that publish
+them. It is said once for each change, back to none too (`talks` in the state keeps the commits it knows, of the 50 newest
+conversations besides the fixes'). It is the same reading as the screens' and as the one that "Publish my commits" goes by.
+What the conversation's own works take is said by where they stand. In a chat of a fix, where those words are not heard, the
+agent is told where they are. Nobody else hears a name: no channel, schedule, side chat or sub-agent, and in iii cloud only
+of what is shared with the conversation. What can't be read before the step goes on is not said, and is still news later.
 
 **"Deploy the fix"**, in any other conversation of the person's, is the press of that button. The control plane
 is who takes it, from the agent of that conversation (`control-plane::attention::respond`, its README, "Attention"). This

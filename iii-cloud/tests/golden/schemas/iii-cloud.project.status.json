@@ -929,6 +929,13 @@
           "served": {
             "description": "The commit the environment serves, which the count starts from. The commits of the pull request that GitHub squashed into it are live too.",
             "type": "string"
+          },
+          "to_publish_they_write": {
+            "description": "Of production: what the person writes, in a conversation of theirs that is no fix's, to take there the ones that GitHub does not have yet. Absent: it has them all, or no words say which project it is.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

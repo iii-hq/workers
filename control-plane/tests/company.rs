@@ -1270,6 +1270,136 @@ async fn the_briefing_says_what_iii_cloud_runs_only_when_its_worker_is_there() {
     assert_eq!(gone, before);
 }
 
+/// D-258: "Do I have commits to publish?" was answered with "1 item is not live", with neither its name nor the way. The
+/// agent of the person's conversation hears both, in a turn that goes by their words, and nobody else hears a name.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_agent_of_the_persons_conversation_hears_what_their_commits_are_called() {
+    let Some(w) = world().await else { return };
+    let cloud = connect(&w._engine.url, "iii-cloud").await;
+    let on_change = RegisterFunction::new(|event: Value| Ok::<_, Error>(event));
+    cloud.register_function("iii-cloud::on-change", on_change);
+    let not_live = json!({ "served": "abc", "count": 2, "on_github": 1,
+        "commits": [{ "sha": "3", "message": "Explain the swaps\n\nin the README" }, { "sha": "2", "message": "Round it" }],
+        "to_publish_they_write": "Publish my commits of shop" });
+    let shop = json!({ "id": "a0000000-0000-4000-8000-000000000001", "name": "shop", "team_slug": "acme",
+        "slug": "shop", "how": "repository", "environments": [{
+            "id": "e1", "name": "production", "production": true, "status": "active", "branch": "main",
+            "current": { "id": "d", "number": 41 }, "not_live": not_live,
+        }] });
+    let status = move |request: Value| {
+        let folders = request["folders"].as_array().unwrap().iter();
+        let folders = folders.map(|folder| match folder == "/work/app" {
+            true => json!({ "folder": folder, "projects": [shop] }),
+            false => json!({ "folder": folder, "why": "no_github" }),
+        });
+        let folders: Vec<Value> = folders.collect();
+        Ok::<_, Error>(json!({ "account": "connected", "folders": folders, "fixes": [] }))
+    };
+    cloud.register_function("iii-cloud::project::status", RegisterFunction::new(status));
+    let answers = Arc::new(Mutex::new(true));
+    let does = answers.clone();
+    let fixes = move |_: Value| match *does.lock().unwrap() {
+        true => Ok(json!({ "handoffs": [{ "session_id": "a-fix" }] })),
+        false => Err(Error::Handler("no answer this time".into())),
+    };
+    cloud.register_function("iii-cloud::handoffs", RegisterFunction::new(fixes));
+
+    let harness = connect(&w._engine.url, "harness").await;
+    let known = |request: Value| {
+        let session = request["session_id"].as_str().unwrap();
+        let from = match session {
+            "of-slack" => json!({ "started_from": "slack", "started_from_ref": "c1" }),
+            "of-a-schedule" => json!({ "started_from": "cron", "started_from_ref": "job" }),
+            "in-iii-cloud" => json!({ "started_from": "cloud", "started_from_ref": "m1" }),
+            _ => json!({ "started_from": "chat", "started_from_ref": null }),
+        };
+        let mut kept = json!({ "activity_context": from });
+        match session {
+            "a-side-chat" => kept["side_chat_of"] = json!("in-the-console"),
+            "a-sub-agent" => kept["parent_session_id"] = json!("in-the-console"),
+            _ => {}
+        }
+        Ok::<_, Error>(json!({ "meta": { "metadata": kept } }))
+    };
+    harness.register_function("session::get", RegisterFunction::new(known));
+
+    // Each of them reads every project here, by this worker's own rows: whom the names are for goes by more than that.
+    let others = [
+        "of-slack",
+        "of-a-schedule",
+        "a-side-chat",
+        "a-sub-agent",
+        "a-fix",
+    ];
+    for session in ["in-the-console", "in-iii-cloud"].iter().chain(&others) {
+        let mut row = record("agent.session", session, None);
+        row.context.started_from = Some("chat".into());
+        w.put(row).await;
+        w.wait_for(&iii_activity::activity_id(
+            "default",
+            "harness",
+            "agent.session",
+            session,
+        ))
+        .await;
+    }
+
+    // Whoever asks, as the harness makes a call of an agent's.
+    let hears = async |by: &IIIClient, session: &str, turn: Value| {
+        let request = CallRequest {
+            function_id: "control-plane::summary::get".into(),
+            payload: json!({}),
+            action: None,
+            timeout_ms: Some(20_000),
+        };
+        let marks = json!({ "__harness_session": session, "__harness_turn": turn });
+        let chat = agent(session);
+        let asked = with_context(&chat, by.call(request.metadata(marks)));
+        let projects = asked.await.unwrap()["projects"].clone();
+        let app = projects
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["project_id"] == "p1");
+        app.map(|p| p["cloud"]["projects"][0]["environment"]["not_live"].clone())
+    };
+    let person = || json!("person");
+    let all = json!({ "count": 2, "on_github": 1, "commits": ["Explain the swaps", "Round it"],
+        "to_publish_they_write": "Publish my commits of shop" });
+    let counts = json!({ "count": 2, "on_github": 1 });
+    until(20, || async {
+        let changed = json!({ "kind": "environment" });
+        let _ = call(&cloud, "iii-cloud::on-change", changed).await;
+        let told = hears(&harness, "in-the-console", person()).await;
+        (told.as_ref() == Some(&all)).then_some(())
+    })
+    .await
+    .expect("the agent of their conversation hears them");
+    let told = hears(&harness, "in-iii-cloud", person()).await;
+    assert_eq!(told, Some(all.clone()));
+
+    for session in others {
+        let told = hears(&harness, session, person()).await;
+        assert_eq!(told.as_ref(), Some(&counts), "{session}");
+    }
+    // Nor in a turn that somebody else began there, nor through what writes the mark by itself.
+    for turn in [json!("other"), Value::Null] {
+        let told = hears(&harness, "in-the-console", turn.clone()).await;
+        assert_eq!(told.as_ref(), Some(&counts), "{turn}");
+    }
+    let mail = connect(&w._engine.url, "mail").await;
+    let told = hears(&mail, "in-the-console", person()).await;
+    assert_eq!(told.as_ref(), Some(&counts));
+    // The screens have the count of before.
+    let screen = call(&w.person, "control-plane::summary::get", json!({})).await;
+    let screen = screen.unwrap()["projects"][0]["cloud"]["projects"][0].clone();
+    assert_eq!(screen["environment"]["not_live"], counts);
+    // It can't be told who asks: nobody is named, and the briefing comes all the same.
+    *answers.lock().unwrap() = false;
+    let told = hears(&harness, "in-the-console", person()).await;
+    assert_eq!(told, Some(counts));
+}
+
 /// The person controls a saved schedule from the Work list and its detail
 /// (they ask the gateway as the person), and from the machine's chat (its
 /// agent acts as the person): pause, resume, run and stop, none waiting on an

@@ -32,7 +32,11 @@ Install it with `iii call compose::add worker=control-plane`.
 - `control-plane::summary::get` — the briefing, per project: what advanced,
   what is stuck (failed, unknown, orphaned, queued), what waits for the person,
   what runs and what it spent today. Start here when someone asks "how is it
-  going" or "what needs me".
+  going", "what needs me" or "do I have commits to publish": a project's
+  `cloud.projects[].environment.not_live` has how many commits are not live,
+  their names and, in `to_publish_they_write`, the words the person writes to
+  publish them. Read it again each time they ask, for they commit meanwhile, and
+  never push, merge or deploy those commits yourself.
 - `control-plane::resources::summary` — machine pressure and the top consumers.
 - `control-plane::status` — whether the control plane is `starting`,
   `reconciling` or `ready`.

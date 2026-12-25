@@ -3,7 +3,7 @@
 //! saying that nothing did, with "Fix #9 is live" under its answer (D-253). It is told when the person writes there, and
 //! once for each change: the harness keeps in the conversation what a hook adds to it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -12,12 +12,14 @@ use tokio::time::{Instant, timeout_at};
 
 use crate::ctx::Ctx;
 use crate::handoff::env_values;
-use crate::heard::full_name;
+use crate::heard::{Chat, full_name};
 use crate::store::State;
 use crate::types::*;
 
 /// How many works one turn is told of, the newest first.
 const MOST: usize = 4;
+/// How many conversations that are no fix's are remembered, the ones the person wrote in last.
+const TALKS: usize = 50;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -54,6 +56,35 @@ pub struct Known {
     pub stand: Stand,
     #[serde(default)]
     pub step: Option<(String, u64)>,
+}
+
+/// The person's commits that are not live in a project, newest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Commits {
+    pub to_go: Vec<String>,
+    /// The ones that the branch of production has on GitHub.
+    pub on_github: Vec<String>,
+}
+
+/// What the agent of a conversation knows of the commits of a project, and the step it was told in ([`Known`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Told {
+    /// Absent: it heard of the project, and nothing of them.
+    #[serde(default)]
+    pub commits: Option<Commits>,
+    #[serde(default)]
+    pub step: Option<(String, u64)>,
+}
+
+/// A conversation in which this worker spoke of a project, or told of the person's commits.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Talk {
+    /// When it last told something there, in Unix milliseconds.
+    #[serde(default)]
+    pub at: i64,
+    /// By iii cloud project.
+    #[serde(default)]
+    pub of: BTreeMap<String, Told>,
 }
 
 struct Work {
@@ -112,6 +143,123 @@ pub(crate) async fn of(
     works.retain(|work| work.id == h.id);
     told(ctx, &works, &step);
     works.first().map(Work::says)
+}
+
+/// This worker speaks of a project in a conversation, and of these commits: from here on its agent hears when they are
+/// others.
+pub(crate) fn spoke_of(ctx: &Ctx, session: &str, cloud_project_id: &str, commits: Option<Commits>) {
+    ctx.store.update(|s| {
+        let told = s.talks.entry(session.to_owned()).or_default();
+        told.at = chrono::Utc::now().timestamp_millis();
+        let told = told.of.entry(cloud_project_id.to_owned()).or_default();
+        if commits.is_some() {
+            *told = Told {
+                commits,
+                step: None,
+            };
+        }
+        forget(s);
+    });
+}
+
+/// Keeps the conversations of the works there are, and the newest of the others.
+fn forget(s: &mut State) {
+    let of_a_work = crate::store::chats_of_works(s);
+    let mut others: Vec<(i64, String)> = s
+        .talks
+        .iter()
+        .filter(|(session, _)| !of_a_work.contains(*session))
+        .map(|(session, talk)| (talk.at, session.clone()))
+        .collect();
+    others.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    for (_, session) in others.into_iter().skip(TALKS) {
+        s.talks.remove(&session);
+    }
+}
+
+/// The iii cloud projects a conversation dealt with: it has a work of them, or this worker spoke of them there.
+fn dealt_with(ctx: &Ctx, session: &str) -> BTreeSet<String> {
+    ctx.store.read(|s| {
+        let talk = s.talks.get(session).into_iter();
+        let mut all: BTreeSet<String> = talk.flat_map(|t| t.of.keys().cloned()).collect();
+        let works = s.handoffs.iter().chain(&s.ready_fixes);
+        let works = works.filter(|h| h.agent.session_id.as_deref() == Some(session));
+        all.extend(works.filter_map(|h| {
+            let of_its_fix = h
+                .fix
+                .as_ref()
+                .and_then(|f| f.project.cloud_project.as_ref());
+            let of_its_fix = of_its_fix.map(|p| p.id.clone());
+            of_its_fix.or_else(|| h.live.home.as_ref()?.cloud_project_id.clone())
+        }));
+        let past = s.past_handoffs.iter();
+        let past = past.filter(|row| row.session_id.as_deref() == Some(session));
+        all.extend(past.filter_map(|row| row.cloud_project_id.clone()));
+        all
+    })
+}
+
+/// What the agent of this conversation of the person's does not know yet of their commits that are not live, in the
+/// projects it dealt with. None: nothing changed, or it can't be told by `until`. `chat`: asked for only when there is
+/// a project to speak of.
+pub(crate) async fn commits(
+    ctx: &Arc<Ctx>,
+    session: &str,
+    step: &Value,
+    of_a_fix: bool,
+    chat: impl Future<Output = Option<Chat>>,
+    until: Instant,
+) -> Option<String> {
+    let step = step_of(step)?;
+    let mut projects = dealt_with(ctx, session);
+    if projects.is_empty() {
+        return None;
+    }
+    // In iii cloud it hears only of what is shared with it.
+    if let Some(cloud) = chat.await?.in_cloud() {
+        let shared = crate::publish::shared_with(ctx, cloud);
+        let shared = timeout_at(until, shared).await.ok()??;
+        projects.retain(|id| shared.contains(id));
+    }
+    let mut all = crate::publish::away(ctx, &projects, session, of_a_fix, until).await;
+    // Whoever asks has gone by now, and would not know what this says it was told.
+    if Instant::now() >= until {
+        return None;
+    }
+    let before = ctx.store.read(|s| s.talks.get(session).cloned());
+    let mut talk = before.clone().unwrap_or_default();
+    all.retain(|away| {
+        let told = talk.of.entry(away.cloud_project_id.clone()).or_default();
+        let is_new = match &told.commits {
+            Some(known) => *known != away.commits,
+            // That there is none is no news to who heard of none.
+            None => away.commits != Commits::default(),
+        };
+        if is_new {
+            told.step = Some(step.clone());
+        }
+        told.commits = Some(away.commits.clone());
+        told.step.as_ref() == Some(&step)
+    });
+    if before.as_ref() != Some(&talk) {
+        talk.at = chrono::Utc::now().timestamp_millis();
+        ctx.store.update(|s| {
+            s.talks.insert(session.to_owned(), talk);
+            forget(s);
+        });
+    }
+    if all.is_empty() {
+        return None;
+    }
+    let says: Vec<String> = all.into_iter().map(|away| away.says).collect();
+    let not_you = match of_a_fix {
+        true => String::new(),
+        false => format!(" {}", crate::publish::NOT_YOU),
+    };
+    Some(format!(
+        "The worker iii-cloud says which commits of the person's own are not live now, in the projects this conversation dealt with. {} It is newer than what was said of them here, and their screens show it: go by it whenever you speak of them. It asks for nothing: say it only where it answers them.{not_you}",
+        says.join(" ")
+    ))
 }
 
 fn step_of(step: &Value) -> Option<(String, u64)> {

@@ -625,6 +625,61 @@ async fn commits_that_went_live_before_the_last_squash_are_not_counted() {
     assert_eq!(not_live().await, (1, vec!["Zones".to_owned()]));
 }
 
+/// D-258: whoever reads the count for the person has the names, with no secret in them, and the words that publish what
+/// GitHub does not have. The worker that says the words is the one that hears them.
+#[tokio::test]
+async fn the_words_that_publish_go_with_the_commits_that_github_does_not_have() {
+    let r = repo();
+    let served = head(&r.checkout);
+    let server = cloud(two_on_one_repository(&served)).await;
+    let h = signed_in(&server);
+    std::fs::write(r.checkout.join(".env"), "TOKEN=hunter2-and-more\n").unwrap();
+    let not_live = async || {
+        h.ctx.linked.forget();
+        let got = ask(&h.ctx, &[&r.checkout], &[]).await;
+        let of = |id: &str| {
+            let project = got.folders[0].projects.iter().find(|p| p.id == id).unwrap();
+            let all = project
+                .environments
+                .iter()
+                .filter_map(|e| Some((e.production, e.not_live.clone()?)));
+            all.collect::<Vec<_>>()
+        };
+        (of(SHOP), of(BLOG))
+    };
+    let words = |all: &[(bool, NotLive)]| -> Vec<Option<String>> {
+        all.iter()
+            .map(|(_, n)| n.to_publish_they_write.clone())
+            .collect()
+    };
+    let (shop, _) = not_live().await;
+    assert!(
+        words(&shop).iter().all(Option::is_none),
+        "nothing to publish: {shop:?}"
+    );
+
+    commit(&r.checkout, "a", "Take hunter2-and-more out");
+    let (shop, blog) = not_live().await;
+    for ((production, away), says) in shop
+        .iter()
+        .chain(&blog)
+        .zip(["Publish my commits of Shop", "Publish my commits of Blog"])
+    {
+        assert!(production);
+        assert_eq!(away.to_publish_they_write.as_deref(), Some(says));
+        assert_eq!(away.commits.len(), 1);
+        let name = &away.commits[0].message;
+        assert!(
+            name.starts_with("Take") && !name.contains("hunter2"),
+            "{name}"
+        );
+    }
+    git(&r.checkout, &["push", "origin", "main"]);
+    let (shop, _) = not_live().await;
+    assert_eq!((shop[0].1.count, shop[0].1.on_github), (1, 1));
+    assert_eq!(words(&shop[..1]), [None], "its page puts them live");
+}
+
 /// The page's selection, its candidate and its recent projects, byte by byte; and no event.
 #[tokio::test]
 async fn it_only_reads() {

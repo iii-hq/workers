@@ -31,6 +31,7 @@ use crate::handoff::{
 use crate::minichat::{FIX, LIVE, asks_to_fix, asks_to_go_live, numbers};
 use crate::power::Caller;
 use crate::queue::{self, now_ms};
+use crate::store::State;
 use crate::types::*;
 
 const HOOK_FN: &str = "harness::hook::on-pre-generate";
@@ -79,7 +80,7 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
             "type": "object",
             "properties": { "decision": { "type": "string" }, "mutations": { "type": "object" } },
         }))
-        .description("Internal: the harness asks before each step of a chat; in the chat of a fix, the person's words that ask for the fix of another deployment begin that one, the answer about a risk says what comes next, and its agent hears where its work stands.")
+        .description("Internal: the harness asks before each step of a chat; in the chat of a fix, the person's words that ask for the fix of another deployment begin that one, the answer about a risk says what comes next, and its agent hears where its work stands. There, and in a conversation in which this worker spoke of a project, the agent hears which of the person's commits are not live.")
         .metadata(json!({ "internal": true })),
     );
     iii.register_function(
@@ -168,14 +169,25 @@ pub fn as_the_harness_says(mut step: Value, by: &Caller) -> Value {
     step
 }
 
-/// The answer to the hook of a step of the chat of a fix.
+/// The answer to the hook of a step of the chat of a fix, or of a conversation in which this worker spoke of a project.
 pub async fn before_step(ctx: &Arc<Ctx>, step: &Value) -> Value {
-    answer(notes(ctx, step).await)
+    let session = step["session_id"].as_str().unwrap_or_default();
+    let of_a_fix = |s: &State| crate::store::chats_of_works(s).contains(session);
+    answer(match ctx.store.read(of_a_fix) {
+        true => notes(ctx, step).await,
+        false => elsewhere(ctx, step).await,
+    })
 }
 
 /// The answer to the hook of the first step of a turn in any other conversation.
 pub async fn before_first_step(ctx: &Arc<Ctx>, step: &Value) -> Value {
-    answer(elsewhere(ctx, step).await)
+    let session = step["session_id"].as_str().unwrap_or_default();
+    // Every step of those is heard already.
+    let heard = ctx.store.chats().borrow().contains(session);
+    answer(match heard {
+        true => None,
+        false => elsewhere(ctx, step).await,
+    })
 }
 
 fn answer(notes: Option<Vec<String>>) -> Value {
@@ -215,11 +227,18 @@ async fn notes(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
         }
     }
     if notes.is_empty() {
-        let stands = match new.iter().any(|entry| is_a_word(ctx, entry)) {
-            true => timeout_at(until, crate::stand::news(ctx, session, step, until)).await,
-            false => Ok(None),
+        let (stands, commits) = match new.iter().any(|entry| is_a_word(ctx, entry)) {
+            true => {
+                let chat = persons_chat(ctx, session, true, until);
+                tokio::join!(
+                    timeout_at(until, crate::stand::news(ctx, session, step, until)),
+                    crate::stand::commits(ctx, session, step, true, chat, until)
+                )
+            }
+            false => (Ok(None), None),
         };
-        let mut notes: Vec<String> = stands.ok().flatten().into_iter().collect();
+        let stands = stands.ok().flatten().into_iter();
+        let mut notes: Vec<String> = stands.chain(commits).collect();
         let theirs = begins && new.iter().any(|entry| !is_ours(entry));
         if theirs
             && let answer = crate::fix::after_the_answer(ctx, &h, session)
@@ -311,16 +330,27 @@ async fn words_and_before(
 
 /// What the agent of a conversation that is no fix's is told of the words that ask for one, to put one live or to
 /// publish the person's commits: it would look for the code in the person's folder (D-215), push it (D-243), or say
-/// that nobody may.
+/// that nobody may. Of a project that this worker spoke of there, it hears which of their commits are not live too: it
+/// answered that from memory (D-258).
 async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
     let session = step["session_id"].as_str()?;
-    let first = step["step"].as_u64() == Some(0) && step["depth"].as_u64() == Some(0);
-    let of_a_fix = || ctx.store.chats().borrow().contains(session);
-    if !first || of_a_fix() {
+    let first = step["step"].as_u64() == Some(0);
+    let known = || ctx.store.read(|s| s.talks.contains_key(session));
+    if step["depth"].as_u64() != Some(0) || !(first || known()) {
         return None;
     }
     let until = Instant::now() + READS;
     let (new, before) = words_and_before(ctx, session, until).await?;
+    let is_theirs = new.iter().any(is_typed);
+    let commits = async || {
+        let chat = persons_chat(ctx, session, false, until);
+        let told = crate::stand::commits(ctx, session, step, false, chat, until);
+        let told = if is_theirs { told.await } else { None };
+        Some(told.into_iter().collect::<Vec<String>>())
+    };
+    if !first {
+        return commits().await;
+    }
     let before = before.map(|entry| first_text(&entry["message"]));
     let before = before.as_deref().map(iii_activity::without_context);
     let linked = !ctx.linked.here().is_empty();
@@ -358,11 +388,14 @@ async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
             notes.extend(crate::publish::begin(ctx, &text, asked, &chat, until).await);
         }
         if to_go_live {
-            ready = to_put_live(ctx, &others, chat.in_cloud(), until).await;
+            ready = to_put_live(ctx, &others, &chat, until).await;
         } else if to_fix {
-            notes.extend(of_a_project(ctx, &text, until).await);
+            notes.extend(of_a_project(ctx, &text, session, until).await);
         }
         taken += usize::from(notes.len() > told && !to_go_live);
+    }
+    if notes.is_empty() && ready.is_none() {
+        return commits().await;
     }
     let only = taken == new.len();
     if !notes.is_empty() {
@@ -380,8 +413,16 @@ async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
 /// schedule, a webhook, another worker or an agent opened, the words may be anybody's, and its fix would go by
 /// what a fix may do. Not when it can't be told now. The chat `of_a_fix` this worker opens says nothing of it.
 async fn is_the_persons(ctx: &Ctx, session: &str, of_a_fix: bool, until: Instant) -> bool {
-    let from = opened_from(ctx, session, of_a_fix, until).await;
-    matches!(from, Some(Opened::Person(_)))
+    let chat = persons_chat(ctx, session, of_a_fix, until).await;
+    chat.is_some()
+}
+
+/// The conversation, when it is the person's ([`is_the_persons`]).
+async fn persons_chat(ctx: &Ctx, session: &str, of_a_fix: bool, until: Instant) -> Option<Chat> {
+    match opened_from(ctx, session, of_a_fix, until).await? {
+        Opened::Person(chat) => Some(chat),
+        Opened::Channel => None,
+    }
 }
 
 /// What the harness says of a conversation that iii cloud opened, for the person.
@@ -414,6 +455,10 @@ pub(crate) struct Chat {
 }
 
 impl Chat {
+    pub(crate) fn session(&self) -> &str {
+        &self.session
+    }
+
     /// Its session, when it is one of iii cloud: it is told only of what is shared with it.
     pub(crate) fn in_cloud(&self) -> Option<&str> {
         self.cloud.then_some(&self.session)
@@ -497,6 +542,7 @@ struct Waits {
     ready: bool,
     /// The deployment it is the fix of.
     about: Option<String>,
+    environment: Option<String>,
     /// The environment and the commit that go.
     goes: Option<(String, String)>,
 }
@@ -529,6 +575,7 @@ impl Waits {
             about: of
                 .as_ref()
                 .and_then(|of| of["about"].as_str().map(str::to_owned)),
+            environment: environment.map(str::to_owned),
             goes: environment
                 .zip(of.as_ref().and_then(|of| of["commit"].as_str()))
                 .map(|(environment, commit)| (environment.to_owned(), commit.to_owned())),
@@ -588,14 +635,18 @@ impl Waits {
 /// that it asks nothing when there is one and looks for nothing. `None` when the control plane does not say, or
 /// when the words are of something else and no fix waits. A conversation of iii `cloud` hears only of what is
 /// shared with it: the control plane reads it as that conversation.
-async fn to_put_live(
-    ctx: &Arc<Ctx>,
-    words: &str,
-    cloud: Option<&str>,
-    until: Instant,
-) -> Option<String> {
+async fn to_put_live(ctx: &Arc<Ctx>, words: &str, chat: &Chat, until: Instant) -> Option<String> {
+    let cloud = chat.in_cloud();
     let waits = Waits::all(ctx, cloud, until).await?;
     let these = Waits::meant(ctx, &waits, words);
+    for (_, place) in ctx.linked.environments() {
+        let is_its = |w: &&Waits| w.environment.as_ref() == Some(&place.environment_id);
+        if let Some(project) = place.cloud_project_id.as_ref()
+            && these.iter().any(is_its)
+        {
+            crate::stand::spoke_of(ctx, chat.session(), project, None);
+        }
+    }
     let (lower, numbered) = (words.to_lowercase(), numbers(words));
     let list = |all: &[&Waits]| all.iter().map(|w| w.says()).collect::<Vec<_>>().join("; ");
     let took = "The worker iii-cloud read the person's message above, and what waits for them.";
@@ -820,7 +871,12 @@ pub(crate) async fn filed_under(ctx: &Ctx, links: &[LinkedHere], ids: &[&str]) -
 /// The person's words, in no fix's chat, ask for the fix of a failed deployment: it begins, as with its
 /// button, when they say without doubt which one it is. What to tell them of it; `None` when the words
 /// are of something else, as an issue of the code.
-async fn of_a_project(ctx: &Arc<Ctx>, message: &str, until: Instant) -> Option<String> {
+async fn of_a_project(
+    ctx: &Arc<Ctx>,
+    message: &str,
+    session: &str,
+    until: Instant,
+) -> Option<String> {
     let text = iii_activity::without_context(message);
     let numbers = numbers(text);
     let (first, lower) = (*numbers.first()?, text.to_lowercase());
@@ -878,6 +934,11 @@ async fn of_a_project(ctx: &Arc<Ctx>, message: &str, until: Instant) -> Option<S
             .map(move |(id, number)| (*link, *place, id, *number))
     });
     let failed: Vec<_> = failed.collect();
+    if !failed.is_empty() || of_the_cloud {
+        for link in &here {
+            crate::stand::spoke_of(ctx, session, &link.cloud_project_id, None);
+        }
+    }
     let (link, place, id, number) = match failed.as_slice() {
         [one] => *one,
         [] if !of_the_cloud => return None,

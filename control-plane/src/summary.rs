@@ -494,15 +494,20 @@ pub async fn get(
             ids.push(id.clone());
         }
     }
+    let of = |id: &String| Some((id.clone(), crate::federation::cloud::of(ctx, id)?));
+    let mut clouds: HashMap<String, _> = ids.iter().filter_map(of).collect();
+    // What the person's commits are called is theirs alone to hear.
+    let named = clouds.values().any(crate::live::has_names)
+        && crate::authority::answers_the_person(ctx).await;
     let mut projects: Vec<ProjectSummary> = ids
         .into_iter()
         .map(|id| {
             let name = names.get(&id).cloned().unwrap_or_else(|| id.clone());
             let mut counts = counts.remove(&Some(id.clone())).unwrap_or_default();
             counts.spend.budget_usd = budget(&policy, allowance.as_ref(), &id, &name);
-            let (cloud, cloud_why, cloud_folder) = match crate::federation::cloud::of(ctx, &id) {
+            let (cloud, cloud_why, cloud_folder) = match clouds.remove(&id) {
                 None => (None, None, None),
-                Some(status) => match crate::live::line(&status) {
+                Some(status) => match crate::live::line(&status, named) {
                     Ok(linked) => (Some(Some(linked)), None, None),
                     Err(why) => (Some(None), Some(why), crate::live::unlinked(&status)),
                 },

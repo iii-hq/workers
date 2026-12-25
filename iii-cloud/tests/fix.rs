@@ -4680,7 +4680,13 @@ impl World {
         step.as_object_mut()
             .unwrap()
             .extend(other.as_object().unwrap().clone());
-        let answer = iii_cloud::heard::before_first_step(&self.h.ctx, &step).await;
+        // The harness asks both, and one alone answers for a conversation.
+        let known = self.h.ctx.store.read(|s| s.talks.contains_key("talk"));
+        let first = iii_cloud::heard::before_first_step(&self.h.ctx, &step).await;
+        let answer = match first.get("mutations") {
+            None if known => iii_cloud::heard::before_step(&self.h.ctx, &step).await,
+            _ => first,
+        };
         assert_eq!(answer["decision"], "continue");
         let told = answer.pointer("/mutations/append_messages/0/content");
         let told = told.and_then(Value::as_array).into_iter().flatten();
@@ -8448,6 +8454,14 @@ async fn a_commit_they_ask_for_later_is_theirs_in_the_ok_and_in_what_goes() {
     // One more, that nobody asked to take, is left out.
     w.commits_in_their_folder("price-1", "Not yet");
     assert_eq!(names(&w.status_with(&live).await.leaves_out), ["Not yet"]);
+    // To its agent too, the ones it brought are taken, though each is another commit in their folder (D-258).
+    w.talks(Some("chat"), None, None).await;
+    w.h.ctx.linked.forget();
+    let told = w.talks_of_it("z").await;
+    has(
+        &told,
+        &["Shop has 1 commit of theirs that is not live on production: “Not yet”."],
+    );
 }
 
 /// Over a change of the agent's, the commit that it brought is still theirs. In doubt none is: one that the person
@@ -10397,6 +10411,51 @@ async fn the_agent_of_their_commits_knows_that_they_are_live_by_another_way() {
         ],
     );
     assert_eq!(w.talks_of_it("c").await, "");
+}
+
+/// D-258: in the chat of a work, its agent hears of the commits that the work does not take, by the commit and not by a
+/// name they gave twice, and where the words that publish them are heard. Elsewhere, what the work takes is said.
+#[tokio::test]
+async fn the_chat_of_a_work_hears_of_the_commits_that_it_leaves_out() {
+    let w = world(&[]).await;
+    hub(&w).await;
+    w.made(&["Explain the swaps"]);
+    w.talks(Some("chat"), None, None).await;
+    w.asks("Publish my commits of Shop").await;
+    w.sends(1).await;
+    w.sends_as("Explain the swaps").await;
+    w.ends(Value::Null);
+    w.until("ready", |f| f.state == FixState::Ready).await;
+    assert_eq!(w.talks_of_it("a").await, "", "its own is no news");
+    assert_eq!(w.asks("Do I have commits to publish?").await, "");
+
+    w.commits_in_their_folder("more", "Explain the swaps");
+    w.h.ctx.linked.forget();
+    let asks = async |turn: &str| {
+        w.agent.lock().unwrap().said = Some("Do I have commits to publish?".into());
+        w.first_step(json!({ "turn_id": turn })).await
+    };
+    let told = w.talks_of_it("b").await;
+    has(
+        &told,
+        &[
+            "Shop has 1 commit of theirs that is not live on production: “Explain the swaps”.",
+            "“Publish my commits of Shop”, written by them in a conversation of theirs that is no fix's",
+            "“Publish with your agent” in the Console of this machine",
+        ],
+    );
+    assert_eq!(w.talks_of_it("c").await, "");
+    let told = asks("t2").await;
+    has(
+        &told,
+        &[
+            "Shop has 2 commits of theirs that are not live on production",
+            "“Publish commits · production”, takes the others there already, and leaves out “Explain the swaps”",
+            "Once it is live, what takes it there is “Publish my commits of Shop”, written by them here",
+        ],
+    );
+    assert_eq!(asks("t3").await, "");
+    assert_eq!(w.waiting().len(), 0, "a question begins nothing");
 }
 
 /// "What is left is to press Deploy" was half of it: writing it there is the press too. The words that the person hears

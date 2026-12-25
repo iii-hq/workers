@@ -95,6 +95,9 @@ pub struct State {
     /// Where the agent of each work knows it to stand, by hand-off id.
     #[serde(default)]
     pub stands: std::collections::BTreeMap<String, crate::stand::Known>,
+    /// What the agent of each conversation knows of the person's commits that are not live, by session.
+    #[serde(default)]
+    pub talks: std::collections::BTreeMap<String, crate::stand::Talk>,
     /// This machine's part of the names of its fix branches (`branch_part`).
     pub branch_part: String,
     /// The ones another took the place of, newest first (`history`).
@@ -527,14 +530,21 @@ pub struct Store {
     keep_original: bool,
     /// Who hears that a queue of fixes changed.
     hears: Mutex<Option<Hears>>,
-    /// The chats of the fixes, for who listens to what is written there (`heard`).
+    /// The chats of the fixes and the conversations of `talks`, for who listens to what is written there (`heard`).
     chats: watch::Sender<BTreeSet<String>>,
 }
 
 /// The chats of every hand-off this worker keeps, the ready ones too.
-fn chats_of(state: &State) -> BTreeSet<String> {
+pub(crate) fn chats_of_works(state: &State) -> BTreeSet<String> {
     let all = state.handoffs.iter().chain(&state.ready_fixes);
     all.filter_map(|h| h.agent.session_id.clone()).collect()
+}
+
+/// The conversations whose every turn is heard: those, and the ones in which this worker spoke of a project.
+fn chats_of(state: &State) -> BTreeSet<String> {
+    let mut all = chats_of_works(state);
+    all.extend(state.talks.keys().cloned());
+    all
 }
 
 type Hears = Box<dyn Fn(ChangeEvent) + Send>;

@@ -379,6 +379,10 @@ pub struct NotLive {
     pub on_github: u32,
     /// Newest first, at most 50.
     pub commits: Vec<CommitLine>,
+    /// Of production: what the person writes, in a conversation of theirs that is no fix's, to take there the ones that
+    /// GitHub does not have yet. Absent: it has them all, or no words say which project it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_publish_they_write: Option<String>,
 }
 
 /// A commit made on this machine.

@@ -158,14 +158,18 @@ pub fn env_values(ctx: &Ctx) -> Vec<String> {
 
 /// `env_values`, with the ones of the folder `sel` works in, whatever the page shows.
 pub(crate) fn values_at(ctx: &Ctx, sel: &crate::check::Selected) -> Vec<String> {
+    values_in(ctx, &env_dirs(sel))
+}
+
+/// `env_values`, with the ones of these folders.
+pub(crate) fn values_in(ctx: &Ctx, dirs: &[PathBuf]) -> Vec<String> {
     let mut out = env_values(ctx);
-    let dirs = env_dirs(sel);
-    for dir in &dirs {
+    for dir in dirs {
         if let Ok(text) = std::fs::read_to_string(dir.join(".env")) {
             out.extend(crate::local::parse_env(&text).into_iter().map(|(_, v)| v));
         }
     }
-    out.extend(crate::place::secrets_beside(&dirs));
+    out.extend(crate::place::secrets_beside(dirs));
     out
 }
 
