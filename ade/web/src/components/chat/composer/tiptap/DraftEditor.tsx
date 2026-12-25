@@ -46,7 +46,8 @@ import { wrapSelection } from './wrap-selection'
 import './draft-editor.css'
 
 export interface DraftEditorHandle {
-  focus: () => void
+  /** Where the caret was, or at the end of the draft. */
+  focus: (atEnd?: boolean) => void
   /** The draft as a message, with each chip's place. */
   read: () => SentDraft
   /** Open another draft; it starts its own undo history. */
@@ -302,7 +303,13 @@ export function DraftEditor(props: DraftEditorProps) {
   useImperativeHandle(
     ref,
     () => ({
-      focus: () => onPage(editor)?.view.focus(),
+      focus: (atEnd) => {
+        const shown = onPage(editor)
+        if (!shown) return
+        const { tr, doc } = shown.state
+        if (atEnd) shown.view.dispatch(tr.setSelection(Selection.atEnd(doc)))
+        shown.view.focus()
+      },
       read: () =>
         editor ? sentDraft(editor.state.doc) : { text: '', chips: [] },
       load: (text, placed = []) => {

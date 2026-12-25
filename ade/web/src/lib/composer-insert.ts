@@ -51,6 +51,11 @@ export function markComposerUsed(id: string): void {
   if (composers.has(id)) composers.set(id, ++usedClock)
 }
 
+/** The mounted composers, the one used last first, then as they mounted. */
+export function composersByUse(): string[] {
+  return [...composers].sort(([, a], [, b]) => b - a).map(([id]) => id)
+}
+
 /** How many chat composers could take an insert right now. */
 export function mountedComposerCount(): number {
   return composers.size
@@ -59,15 +64,7 @@ export function mountedComposerCount(): number {
 /** The composer an insert goes to: the only one, else the one used last,
  *  else the first mounted; `null` while none is. */
 export function composerTarget(): string | null {
-  let target: string | null = null
-  let latest = -1
-  for (const [id, usedAt] of composers) {
-    if (usedAt > latest) {
-      target = id
-      latest = usedAt
-    }
-  }
-  return target
+  return composersByUse()[0] ?? null
 }
 
 /** A bus that holds what it cannot deliver yet, and drains on subscribe.
@@ -223,15 +220,19 @@ export function onComposerAttach(
   return attachments.subscribe(listener, composerId)
 }
 
-type ComposerFocusListener = () => void
+type ComposerFocusListener = (options: { atEnd: boolean }) => void
 
-const focusListeners = new Set<BusListener<void>>()
+const focusListeners = new Set<BusListener<{ atEnd: boolean }>>()
 
 /** Ask a mounted composer for the caret: `composerId`'s, else the one an
     insert would go to. Unlike an insert this is not buffered: a focus
     nobody is around to take is a focus nobody wanted. Callable with no
-    argument, so it can be handed to `requestAnimationFrame`. */
-export function requestComposerFocus(composerId?: unknown): void {
+    argument, so it can be handed to `requestAnimationFrame`. The caret goes
+    where it was, or `atEnd` of the draft. */
+export function requestComposerFocus(
+  composerId?: unknown,
+  { atEnd = false }: { atEnd?: boolean } = {},
+): void {
   const target = typeof composerId === 'string' ? composerId : composerTarget()
   for (const listener of focusListeners) {
     if (
@@ -239,7 +240,7 @@ export function requestComposerFocus(composerId?: unknown): void {
       listener.composerId === undefined ||
       listener.composerId === target
     )
-      listener.receive()
+      listener.receive({ atEnd })
   }
 }
 

@@ -462,7 +462,10 @@ export function useDraftState(
     const off = [
       registerComposer(composerId, sessionId),
       onComposerAttach((picked) => void attachFiles(picked), composerId),
-      onComposerFocusRequest(() => editorRef.current?.focus(), composerId),
+      onComposerFocusRequest(
+        ({ atEnd }) => editorRef.current?.focus(atEnd),
+        composerId,
+      ),
       onComposerInsert(({ text, inline, submit: sends, focus }) => {
         if (!sends) {
           if (inline) {

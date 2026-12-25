@@ -1384,6 +1384,7 @@ export function Composer({
       // The chat the person typed in last is where outside text goes when
       // several are open.
       onFocusCapture={() => markComposerUsed(composerId)}
+      data-composer-id={composerId}
       data-composer-streaming={isStreaming ? 'true' : undefined}
       data-composer-compact={compactRow ? 'true' : undefined}
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.

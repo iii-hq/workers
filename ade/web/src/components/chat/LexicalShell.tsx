@@ -608,7 +608,12 @@ function FocusOnRequestPlugin({
   const [editor] = useLexicalComposerContext()
   useEffect(() => {
     if (!enabled) return
-    return onComposerFocusRequest(() => editor.focus(), composerId)
+    return onComposerFocusRequest(({ atEnd }) => {
+      if (!atEnd) return editor.focus()
+      // The next key is written where the caret is by then: no frame later.
+      editor.getRootElement()?.focus({ preventScroll: true })
+      editor.update(() => void $getRoot().selectEnd(), { discrete: true })
+    }, composerId)
   }, [editor, enabled, composerId])
   return null
 }

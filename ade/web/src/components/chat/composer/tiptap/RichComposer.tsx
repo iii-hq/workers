@@ -182,6 +182,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       ref={shellRef}
       onFocusCapture={() => markComposerUsed(chat.composerId)}
       data-composer="rich"
+      data-composer-id={chat.composerId}
       data-composer-streaming={send.streaming || undefined}
       data-composer-compact={oneRow || undefined}
       data-composer-welcome={chat.showSuggestions || undefined}
