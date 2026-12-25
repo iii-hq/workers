@@ -1,4 +1,5 @@
 import { ShieldCheck, ShieldOff } from '@iii-workers/icons'
+import { requestProjectDialog } from '@/components/projects/project-dialog-request'
 import {
   Tooltip,
   TooltipContent,
@@ -10,7 +11,10 @@ import { openGeneralSettingsRow } from '@/pages/Configuration/lib/reveal-general
 
 /** Where a note leads (`PermissionNote.opens`). */
 export function openPermissionNote(note: PermissionNote) {
-  if ('settings' in note.opens) openGeneralSettingsRow(note.opens.settings)
+  const { opens } = note
+  if ('settings' in opens) openGeneralSettingsRow(opens.settings)
+  else if ('project' in opens)
+    requestProjectDialog({ mode: 'edit', projectId: opens.project })
   else window.location.hash = '#/workers'
 }
 

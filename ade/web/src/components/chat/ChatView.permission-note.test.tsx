@@ -40,11 +40,12 @@ vi.mock('@/lib/iii-client', () => ({
 }))
 const ctx = vi.hoisted(() => ({
   value: { approvalGateAvailable: true, approvalGateMissing: false },
+  conversations: [] as unknown[],
 }))
 vi.mock('@/lib/conversations-context', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useConversationsCtxOptional: () => ({
-    conversations: [],
+    conversations: ctx.conversations,
     connectionState: 'connected',
     harnessStatus: {
       present: true,
@@ -130,6 +131,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   Object.assign(engine, { mode: 'auto', skip: false, asked: [] })
   ctx.value = { approvalGateAvailable: true, approvalGateMissing: false }
+  ctx.conversations = []
   composer.props = null
   setChatCapabilitiesForTests({ harnesses: true, projects: true })
   setHarnessCatalogForTests({
@@ -146,6 +148,7 @@ beforeEach(() => {
   })
   seedChatProjectsForTests([
     { id: 'p_skip', skip_permissions: { mode: 'on' }, folders: [] },
+    { id: 'p_plain', folders: [] },
   ] as unknown as ChatProject[])
 })
 afterEach(async () => {
@@ -194,4 +197,22 @@ it("keeps iii's mode in a chat on iii, and says when nothing asks", async () => 
   // Not known yet: nothing is claimed.
   ctx.value = { approvalGateAvailable: false, approvalGateMissing: false }
   expect(await open(own)).toBeNull()
+})
+
+it('leads to the project that decides, not to a switch without effect', async () => {
+  await open({ ...chat, projectId: 'p_skip' })
+  expect(composer.props?.permissionNote?.opens).toEqual({ project: 'p_skip' })
+  await open({ ...chat, projectId: 'p_plain' })
+  expect(composer.props?.permissionNote?.opens).toHaveProperty('settings')
+})
+
+it("follows its conversation's project of today in a side chat", async () => {
+  const side = {
+    ...chat,
+    id: 's_side',
+    projectId: 'p_plain',
+    sessionMetadata: { side_chat_of: 's_main' },
+  }
+  ctx.conversations = [{ ...chat, id: 's_main', projectId: 'p_skip' }]
+  expect(await open(side)).toBe('Skips prompts')
 })
