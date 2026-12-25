@@ -1373,7 +1373,7 @@ async fn a_turn_that_ends_with_problems_left_gets_one_continue_per_idle_stretch_
     assert_eq!(lines[0], format!("iii-cloud hand-off {id8} · continue"));
     assert_eq!(
         *lines.last().unwrap(),
-        "Keep going until the check is ready or you need the person. What you left to the person stays theirs: change nothing for it, and ask them with `harness::ask`. Nothing more is sent to you until they answer."
+        "Keep going until the check is ready or you need the person. What you left to the person stays theirs: change nothing for it, and ask them with `harness::ask`, one question in the call: the next goes after their answer. Nothing more is sent to you until they answer."
     );
     assert!(
         lines.len() >= 3 && lines[1].contains(": "),
@@ -4581,7 +4581,7 @@ async fn a_scoped_hand_off_briefs_only_its_problems_and_its_run_only_with_local_
     );
     // What it writes to the person has no code nor name of this worker's (D-220).
     assert!(
-        b.next_step.ends_with("never a hand-off."),
+        b.next_step.ends_with("have a place to answer one."),
         "{}",
         b.next_step
     );

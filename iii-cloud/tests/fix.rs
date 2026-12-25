@@ -11494,7 +11494,7 @@ async fn the_conversation_that_asked_for_a_fix_hears_that_it_asks_and_that_it_en
 /// told to go on for does not take back what it left to the person, either.
 #[tokio::test]
 async fn only_an_agent_that_went_quiet_is_said_to_have_stopped_answering() {
-    let theirs = "What you left to the person stays theirs: change nothing for it, and ask them with `harness::ask`.";
+    let theirs = "What you left to the person stays theirs: change nothing for it, and ask them with `harness::ask`, one question in the call: the next goes after their answer.";
     let said = |w: &World| w.handoff().agent.question.unwrap_or_default();
     // Its turns end with the check still failing, until it is sent on no more: 3 messages after the 2 of the fix.
     let sent_on = async || {

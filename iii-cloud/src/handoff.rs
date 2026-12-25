@@ -4619,7 +4619,7 @@ async fn send_continue(
     let theirs = match until {
         "" => "",
         _ => {
-            " What you left to the person stays theirs: change nothing for it, and ask them with `harness::ask`. Nothing more is sent to you until they answer."
+            " What you left to the person stays theirs: change nothing for it, and ask them with `harness::ask`, one question in the call: the next goes after their answer. Nothing more is sent to you until they answer."
         }
     };
     let text = format!(
@@ -5008,8 +5008,8 @@ pub(crate) const THEIR_WORD: &str = "But if the person asked for no pull request
 pub(crate) const NOT_IN_CODE: &str = "If the cause is outside the code, change nothing, and tell the person in one line what it is. If what is missing is a value or a decision that only they have, ask them for it with `harness::ask`, which shows on their screens with a place to answer, and go on with the answer. Never ask for a password, a key or the value of a variable there: only the person sets variables, so say which one.";
 
 /// How the agent talks to the person. Without it they read `RUNTIME_LOCK_MISSING`, "tested: no" and "the
-/// hand-off" (D-220).
-pub(crate) const IN_WORDS: &str = "The person reads what you write to them, and knows their app and not this worker: say what a problem is and not its code, what you did and not the field you filled or the function you called, and call this the work, or the fix when something failed, never a hand-off.";
+/// hand-off" (D-220). And two questions in one card had no place to be answered in iii cloud (D-280).
+pub(crate) const IN_WORDS: &str = "The person reads what you write to them, and knows their app and not this worker: say what a problem is and not its code, what you did and not the field you filled or the function you called, and call this the work, or the fix when something failed, never a hand-off. Ask them one thing at a time, with one question in each call of `harness::ask`: their screens have a place to answer one.";
 
 /// What the agent does before it sends: for the person's own commits, which only have to work; else for an
 /// environment that gets ready with none of them.
