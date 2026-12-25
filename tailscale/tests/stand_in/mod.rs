@@ -64,10 +64,16 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
             let mut functions = vec!["state::get"];
             functions.extend(engine.token_hook.is_some().then_some("auth::get_token"));
             functions.extend((!engine.old_state).then_some("state::entries"));
-            let functions: Vec<Value> = functions
-                .into_iter()
-                .filter(|id| id.starts_with(&text("prefix")))
-                .map(|id| json!({ "function_id": id }))
+            let own = tailscale::api::own_namespace();
+            let here = functions.into_iter().map(|id| (id, own.as_str()));
+            // Another namespace has both, and no call of this worker reaches them there.
+            let functions: Vec<Value> = here
+                .chain([
+                    ("state::entries", "elsewhere"),
+                    ("auth::get_token", "elsewhere"),
+                ])
+                .filter(|(id, _)| id.starts_with(&text("prefix")))
+                .map(|(id, namespace)| json!({ "function_id": id, "namespace": namespace }))
                 .collect();
             Ok(json!({ "functions": functions }))
         }

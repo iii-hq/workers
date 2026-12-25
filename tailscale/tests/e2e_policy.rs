@@ -88,6 +88,8 @@ impl Respond for Tailnet {
 struct World {
     folder: PathBuf,
     url: String,
+    /// Where all of it runs, as Compose sets it for a project; empty for none.
+    namespace: &'static str,
     state_bin: PathBuf,
     tailnet: Tailnet,
     _server: MockServer,
@@ -118,7 +120,7 @@ fn binaries() -> Option<(PathBuf, PathBuf)> {
 
 /// Starts a process with a home and a project of its own, and nothing of the
 /// session's settings.
-fn spawn(folder: &Path, name: &str, command: &mut Command) -> Process {
+fn spawn(folder: &Path, name: &str, namespace: &str, command: &mut Command) -> Process {
     let log = File::options()
         .create(true)
         .append(true)
@@ -135,6 +137,7 @@ fn spawn(folder: &Path, name: &str, command: &mut Command) -> Process {
         .env("III_TELEMETRY_ENABLED", "false")
         .env("OTEL_ENABLED", "false")
         .env("III_TAILSCALE_API_LOOPBACK", "1")
+        .env("III_NAMESPACE", namespace)
         .current_dir(folder.join("project"))
         .stdin(Stdio::null())
         .stdout(log.try_clone().unwrap())
@@ -146,7 +149,7 @@ fn spawn(folder: &Path, name: &str, command: &mut Command) -> Process {
 
 impl World {
     /// `store` is State's `store_method`: `file_based` or `in_memory`.
-    async fn start(store: &str) -> Option<Self> {
+    async fn start(store: &str, namespace: &'static str) -> Option<Self> {
         static WORLDS: AtomicUsize = AtomicUsize::new(0);
         let (engine_bin, state_bin) = binaries()?;
         let nth = WORLDS.fetch_add(1, Ordering::SeqCst);
@@ -183,6 +186,7 @@ impl World {
         let engine = spawn(
             &folder,
             "engine",
+            "",
             Command::new(engine_bin)
                 .args(["--no-update-check", "--config"])
                 .arg(folder.join("engine.yaml")),
@@ -194,6 +198,7 @@ impl World {
                     name: "other".to_string(),
                     ..WorkerMetadata::default()
                 }),
+                namespace: (!namespace.is_empty()).then(|| namespace.to_string()),
                 ..InitOptions::default()
             },
         ));
@@ -206,6 +211,7 @@ impl World {
         let mut world = Self {
             folder,
             url,
+            namespace,
             state_bin,
             tailnet,
             _server: server,
@@ -219,6 +225,7 @@ impl World {
         world.tailscale = Some(spawn(
             &world.folder,
             "tailscale",
+            namespace,
             Command::new(env!("CARGO_BIN_EXE_tailscale"))
                 .args(["--url", &world.url, "--config"])
                 .arg(world.folder.join("tailscale.yaml")),
@@ -238,6 +245,7 @@ impl World {
         self.state = Some(spawn(
             &self.folder,
             "state",
+            self.namespace,
             Command::new(&self.state_bin)
                 .args(["--url", &self.url, "--config"])
                 .arg(self.folder.join("state.yaml")),
@@ -292,9 +300,15 @@ impl Drop for World {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_rollback_point_outlives_a_state_worker_that_is_killed() {
-    let Some(mut world) = World::start("file_based").await else {
-        return;
-    };
+    // Alone on an engine, and as a Compose project's workers run.
+    for namespace in ["", "orders-1234abcd"] {
+        if let Some(world) = World::start("file_based", namespace).await {
+            outlives_a_kill(world).await;
+        }
+    }
+}
+
+async fn outlives_a_kill(mut world: World) {
     // The worker claims its scope at start. State saves a claim when it stops, or a few
     // seconds later: the README says what a kill before that costs.
     world
@@ -314,21 +328,31 @@ async fn the_rollback_point_outlives_a_state_worker_that_is_killed() {
     world.start_state().await;
 
     // Nobody else reaches the scope: not by the public functions, not by a claim of its own.
-    for (function, payload) in [
-        ("state::get", json!({ "scope": SCOPE, "key": "previous" })),
+    for (function, payload, code) in [
+        (
+            "state::get",
+            json!({ "scope": SCOPE, "key": "previous" }),
+            "RESERVED_SCOPE",
+        ),
         (
             "state::set",
             json!({ "scope": SCOPE, "key": "previous", "value": {} }),
+            "RESERVED_SCOPE",
         ),
-        ("state::list", json!({ "scope": SCOPE })),
-        ("state::entries", json!({ "scope": SCOPE })),
+        ("state::list", json!({ "scope": SCOPE }), "RESERVED_SCOPE"),
+        (
+            "state::entries",
+            json!({ "scope": SCOPE }),
+            "RESERVED_SCOPE",
+        ),
         (
             "state::claim-namespace",
             json!({ "functions_prefix": "other", "scopes": [SCOPE] }),
+            "SCOPE_CONFLICT",
         ),
     ] {
-        let answer = world.call(function, payload).await;
-        assert!(answer.is_err(), "{function}: {answer:?}");
+        let error = world.call(function, payload).await.unwrap_err();
+        assert!(error.contains(code), "{function}: {error}");
     }
 
     let back = json!({ "rollback_id": saved["rollback_id"] });
@@ -339,11 +363,12 @@ async fn the_rollback_point_outlives_a_state_worker_that_is_killed() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_state_worker_that_keeps_everything_in_memory_is_refused() {
-    let Some(world) = World::start("in_memory").await else {
+    let Some(world) = World::start("in_memory", "").await else {
         return;
     };
     let error = world.save(AFTER).await.unwrap_err();
     assert!(error.contains("rollback_unavailable:"), "{error}");
-    assert!(error.contains("in memory"), "{error}");
+    let why = "the state worker keeps everything in memory";
+    assert!(error.contains(why), "{error}");
     assert_eq!(world.tailnet.policy(), BEFORE);
 }

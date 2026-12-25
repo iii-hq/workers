@@ -25,7 +25,7 @@ use sha2::{Digest, Sha256};
 
 use super::{FunctionSpec, register_api_fn, spec};
 use crate::api::credentials::lists_function;
-use crate::api::{Api, Body, HUJSON, Request, WORKER_NAME, hujson};
+use crate::api::{Api, Body, HUJSON, Request, WORKER_NAME, hujson, own_namespace};
 
 pub const GET_ID: &str = "tailscale::policy::get";
 pub const VALIDATE_ID: &str = "tailscale::policy::validate";
@@ -665,7 +665,7 @@ async fn require_state_that_admits_memory(api: &Api) -> Result<(), String> {
     .map_err(|error| {
         format!("rollback_unavailable: which `state` worker is there could not be read ({error}); nothing was saved")
     })?;
-    if lists_function(&listed, SINCE_0_24) {
+    if lists_function(&listed, SINCE_0_24, &own_namespace()) {
         return Ok(());
     }
     Err("rollback_unavailable: this needs a `state` worker of 0.24.0 or newer, since an older one does not say when it keeps everything in memory; nothing was saved".to_string())

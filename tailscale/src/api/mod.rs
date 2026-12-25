@@ -27,6 +27,15 @@ use crate::config::{ApiConfig, SharedConfig};
 /// prefix of the `state` scope it claims.
 pub const WORKER_NAME: &str = "tailscale";
 
+/// The namespace this worker is in, and with it every call it makes without naming one: iii-sdk
+/// reads `III_NAMESPACE`, which Compose sets, and `main` names none itself. A blank one is unset.
+pub fn own_namespace() -> String {
+    std::env::var("III_NAMESPACE")
+        .ok()
+        .filter(|namespace| !namespace.trim().is_empty())
+        .unwrap_or_else(|| "default".to_string())
+}
+
 /// Calls another function on the engine. A seam so tests can stand in for
 /// `auth::get_token`, `secrets::*` and `state::*`.
 pub type EngineCall = Arc<
