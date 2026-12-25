@@ -372,12 +372,19 @@ export function FileDiff({
       ignoreWhitespace,
     ],
   )
-  // Pierre's editor compares the files again, in full, while one types. What
-  // the file was given as decides, so no editor goes away under the cursor.
+  // Pierre's editor compares the files again, in full, while one types. The
+  // text the caller gives decides, not the draft: that can be quick by now.
   const editsAbove = edit && !given.quick
-  const [draft, setDraft] = useState<FileDiffSide | null>(null)
+  // It counts until the caller gives another file or another text.
+  const [draft, setDraft] = useState<{
+    name: string
+    over: string
+    contents: string
+  } | null>(null)
   const newText =
-    editsAbove && draft?.name === newFile.name
+    editsAbove &&
+    draft?.name === newFile.name &&
+    draft.over === newFile.contents
       ? draft.contents
       : newFile.contents
   const parsed = useMemo(
@@ -582,9 +589,16 @@ export function FileDiff({
       {editsAbove && !collapsed && (
         <EditAbove
           key={newFile.name}
-          file={newFile}
+          // Folded and opened again it goes on with the draft.
+          file={{ name: newFile.name, contents: newText }}
           onChange={onChange}
-          onRest={(contents) => setDraft({ name: newFile.name, contents })}
+          onRest={(contents) =>
+            setDraft({
+              name: newFile.name,
+              over: newFile.contents,
+              contents,
+            })
+          }
         />
       )}
       {diff}

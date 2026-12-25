@@ -528,16 +528,19 @@ describe('FileDiff', () => {
     const text = (line: string) =>
       Array.from({ length: 600 }, (_, i) => `${line} ${i}\n`).join('')
     const onChange = vi.fn()
-    await act(async () =>
-      root.render(
-        <FileDiff
-          oldFile={{ name: 'app.ts', contents: text('old') }}
-          newFile={{ name: 'app.ts', contents: text('new') }}
-          edit
-          onChange={onChange}
-        />,
-      ),
-    )
+    const render = (contents: string, collapsed = false) =>
+      act(async () =>
+        root.render(
+          <FileDiff
+            oldFile={{ name: 'app.ts', contents: text('old') }}
+            newFile={{ name: 'app.ts', contents }}
+            edit
+            collapsed={collapsed}
+            onChange={onChange}
+          />,
+        ),
+      )
+    await render(text('new'))
     const editor = () => host.querySelector('textarea') as HTMLTextAreaElement
     const shown = () =>
       (
@@ -562,6 +565,13 @@ describe('FileDiff', () => {
     // The editor stays under the cursor.
     expect(editor()).toBe(before)
     expect(editor().value).toBe(typed)
+    // Folded and opened again, both go on with it.
+    await render(text('new'), true)
+    await render(text('new'))
+    expect([shown(), editor().value]).toEqual([typed, typed])
+    // Another text from outside counts more than the draft.
+    await render(text('other'))
+    expect(shown()).toBe(text('other'))
     await act(async () => root.unmount())
     vi.useRealTimers()
     vi.unstubAllGlobals()
