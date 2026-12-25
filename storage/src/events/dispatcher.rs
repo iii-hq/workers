@@ -42,8 +42,7 @@ impl EngineDispatcher {
 
     /// The payload and the timeout of the call of the object function of
     /// `event`, or the answer at once: `true` when nothing observes the
-    /// bucket or the key is the worker's own, `false` when the event does not
-    /// serialize.
+    /// bucket or the key is the worker's own.
     fn prepare(&self, event: ObjectEventNormalized) -> Result<(Value, u64), bool> {
         // The worker's own keys (the S3 delete probe) are nobody's event.
         if crate::backend::is_reserved_key(&event.key) {
@@ -66,13 +65,8 @@ impl EngineDispatcher {
             EventKind::Created => serde_json::to_value(ObjectCreatedEvent::from(event)),
             EventKind::Deleted => serde_json::to_value(ObjectDeletedEvent::from(event)),
         };
-        match payload {
-            Ok(payload) => Ok((payload, timeout_ms)),
-            Err(error) => {
-                tracing::warn!(function_id, error = %error, "object event serialize failed");
-                Err(false)
-            }
-        }
+        let payload = payload.expect("an event is texts, a number and dates");
+        Ok((payload, timeout_ms))
     }
 }
 
@@ -129,6 +123,33 @@ fn acked(answer: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `prepare` expects each event to serialize, whatever its dates.
+    #[test]
+    fn an_event_with_the_widest_dates_serializes() {
+        for date in [
+            chrono::DateTime::<chrono::Utc>::MIN_UTC,
+            chrono::DateTime::<chrono::Utc>::MAX_UTC,
+        ] {
+            let created = ObjectCreatedEvent {
+                bucket: "b".into(),
+                key: "k".into(),
+                size: u64::MAX,
+                etag: "e".into(),
+                content_type: None,
+                created_at: date,
+                raw_event_id: "r".into(),
+            };
+            let deleted = ObjectDeletedEvent {
+                bucket: "b".into(),
+                key: "k".into(),
+                deleted_at: date,
+                raw_event_id: "r".into(),
+            };
+            assert!(serde_json::to_value(created).is_ok());
+            assert!(serde_json::to_value(deleted).is_ok());
+        }
+    }
 
     #[test]
     fn only_an_acked_answer_acks() {

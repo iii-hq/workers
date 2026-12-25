@@ -11,10 +11,19 @@
 //! The HTTP methods: `Get` for GET and HEAD, `Post` for each request that
 //! changes the provider (PUT, POST, DELETE).
 //!
+//! A login file in the home folder of the machine is not in the list (gcloud
+//! ADC, `~/.aws/credentials`, `~/.aws/config`): a seal grants the default path
+//! of a type when the file exists, and the start is then refused, because the
+//! file is out of the project. A file that an env names is in the list.
+//!
 //! Not typed (known gaps):
-//! - the AWS credential chain of an `s3` bucket with no keys, which the AWS
-//!   library reads on a request and to sign a URL, and the endpoints that it
-//!   takes from its own env or profile (`AWS_ENDPOINT_URL*`);
+//! - in the AWS credential chain: the SSO token cache (`~/.aws/sso/cache`, a
+//!   folder that the library also writes: a seal would refuse the start of a
+//!   host without it), the command of `credential_process`, the other files
+//!   that a profile names, and `AWS_EC2_METADATA_SERVICE_ENDPOINT` with the
+//!   IPv6 metadata address; with dual-stack, STS and SSO at `*.api.aws`;
+//! - the endpoints that the AWS library takes from its own env or profile
+//!   (`AWS_ENDPOINT_URL*`);
 //! - the regions of the other AWS partitions (`amazonaws.com.cn`, ...);
 //! - a token endpoint taken from a credentials JSON (the `token_uri` of a
 //!   `credentials_json` or of an ADC file, which the code does not check); the
@@ -29,7 +38,7 @@
 //! A bucket served by another worker calls `<worker>::storage::<op>`: the
 //! worker is a value of the bucket entry, so the call has no type.
 
-use iii_sdk::fx::{Address, Function, Host, Location, Place, Resource};
+use iii_sdk::fx::{Address, Function, Fx, Get, Host, Location, Place, Post, Read, Resource};
 
 /// The objects of the `local` buckets: `buckets/<bucket>/objects/` in this
 /// folder.
@@ -151,21 +160,22 @@ impl Host for GoogleApisToken {
 }
 
 /// The file of Google's application default credentials (ADC): the path in
-/// this env, else the well-known file in the home folder. Its token goes to
-/// [`GoogleOauth`]. With no file, the token comes from the metadata server.
+/// this env. Its token goes to [`GoogleOauth`]. With no file, the token comes
+/// from the metadata server.
 pub struct AdcFile;
 
 impl Resource for AdcFile {
     const PLACE: Place = Place::File {
         path: Location::Env {
             key: "GOOGLE_APPLICATION_CREDENTIALS",
-            default: Some("~/.config/gcloud/application_default_credentials.json"),
+            default: None,
         },
     };
 }
 
-/// The metadata server of Google Cloud, by its address: the GET that tells
-/// whether the machine is on Google Cloud, and the GET of the ADC token.
+/// The metadata server of the cloud machine, by its address. Google: the GET
+/// that tells whether the machine is on Google Cloud, and the GET of the ADC
+/// token. AWS (IMDS): the PUT of a session token and the GET of the keys.
 pub struct GceMetadata;
 
 impl Host for GceMetadata {
@@ -194,6 +204,104 @@ impl Host for GoogleIam {
         host: "iamcredentials.googleapis.com",
         port: 443,
     };
+}
+
+/// The AWS credentials file that this env names.
+pub struct AwsCredentialsFile;
+
+impl Resource for AwsCredentialsFile {
+    const PLACE: Place = Place::File {
+        path: Location::Env {
+            key: "AWS_SHARED_CREDENTIALS_FILE",
+            default: None,
+        },
+    };
+}
+
+/// The AWS profile file that this env names.
+pub struct AwsConfigFile;
+
+impl Resource for AwsConfigFile {
+    const PLACE: Place = Place::File {
+        path: Location::Env {
+            key: "AWS_CONFIG_FILE",
+            default: None,
+        },
+    };
+}
+
+/// The token file of a web identity (as on EKS): the path in this env, with
+/// no default.
+pub struct AwsWebIdentityTokenFile;
+
+impl Resource for AwsWebIdentityTokenFile {
+    const PLACE: Place = Place::File {
+        path: Location::Env {
+            key: "AWS_WEB_IDENTITY_TOKEN_FILE",
+            default: None,
+        },
+    };
+}
+
+/// The token file for the container credentials: the path in this env, with no
+/// default.
+pub struct AwsContainerTokenFile;
+
+impl Resource for AwsContainerTokenFile {
+    const PLACE: Place = Place::File {
+        path: Location::Env {
+            key: "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+            default: None,
+        },
+    };
+}
+
+/// The credentials endpoint of an ECS task, for
+/// `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`.
+pub struct AwsContainer;
+
+impl Host for AwsContainer {
+    const ADDRESS: Address = Address::Fixed {
+        host: "169.254.170.2",
+        port: 80,
+    };
+}
+
+/// The credentials endpoint that this env gives as a whole URL.
+pub struct AwsContainerFullUri;
+
+impl Host for AwsContainerFullUri {
+    const ADDRESS: Address = Address::Env {
+        key: "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+        default: None,
+    };
+}
+
+/// STS and SSO, which give the credentials of a role. They are AWS hosts also
+/// for a bucket with its own `endpoint_url`.
+pub struct AwsIdentity;
+
+impl Host for AwsIdentity {
+    const ADDRESS: Address = Address::Fixed {
+        host: "*.amazonaws.com",
+        port: 443,
+    };
+}
+
+/// What the AWS library can use to get the credentials of a client that has no
+/// keys. It does so on a request and to sign a URL, so each of them has this.
+pub fn aws_chain<T>(client: T) -> T {
+    client
+        .fx::<Read<AwsCredentialsFile>>()
+        .fx::<Read<AwsConfigFile>>()
+        .fx::<Read<AwsWebIdentityTokenFile>>()
+        .fx::<Read<AwsContainerTokenFile>>()
+        .fx::<Get<AwsContainer>>()
+        .fx::<Get<AwsContainerFullUri>>()
+        .fx::<Get<GceMetadata>>()
+        .fx::<Post<GceMetadata>>()
+        .fx::<Get<AwsIdentity>>()
+        .fx::<Post<AwsIdentity>>()
 }
 
 /// SQS, for the queue of the object events of an `s3` bucket: the client
@@ -239,4 +347,16 @@ impl Function for OnObjectCreated {
 
 impl Function for OnObjectDeleted {
     const ID: &'static str = "storage::on-object-deleted";
+}
+
+#[cfg(test)]
+mod tests {
+    /// A seal grants the default path of a type when the file is there, and the
+    /// start is then refused: a login file in the home folder is out of the
+    /// project.
+    #[test]
+    fn no_type_has_a_default_in_the_home_folder() {
+        let source = include_str!("fx.rs");
+        assert!(!source.contains(concat!("Some(\"", "~")));
+    }
 }

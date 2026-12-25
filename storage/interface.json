@@ -2,28 +2,28 @@
   "worker": "storage",
   "source": {
     "../crates/config-client/src/initialization.rs": "sha256:3cfafb98530e0d04ca7c5c7d3e138bbd82618421fef314ce90fe5580d1dcfcd4",
-    "../crates/console-ui/Cargo.toml": "sha256:5ea9053de693e2399da8e423182d9eb691c0a8fdb1c0203aa4fc8b84c8e65736",
+    "../crates/console-ui/Cargo.toml": "sha256:62b90742f23e3001aec8092411d02801f1acc18e0f54500cf1d5073b6861cfdd",
     "../crates/console-ui/src/lib.rs": "sha256:464de6cfe529f7a10fe21916e0099928de1832f3f00bbebf44ecc04d8b0bf76f",
     "../crates/console-ui/src/ui_build.rs": "sha256:5f9222cc97eb1b429f6f7f8e2f5575f552037edf8f12137569a5cc2733b5919f",
     "../crates/worker-paths/Cargo.toml": "sha256:15a671ffafeebbeeb9716467aa376da2d8f1b42ad29dc5ab85f6ed4cbec045e2",
-    "../crates/worker-paths/src/lib.rs": "sha256:606255d1ad1b5398a905670e3a98d3a0179b1f9c508710da0533d431c3d1cb69",
-    "Cargo.lock": "sha256:414ebbf9f2b119dfdf7f68de2f570b86191386a24a425853c5cd25b46ea81001",
-    "Cargo.toml": "sha256:ba41220444b92733e475acd845d5c4bc2d14d87ad6fb4d3b9df7bebf7e9c592d",
+    "../crates/worker-paths/src/lib.rs": "sha256:246b79d79874f234c33f5f771b8fb6da5ff9a107ee00c8c160fc97475818d4fe",
+    "Cargo.lock": "sha256:61a09b1a71b2b2e01809aea10e49961d79de75096abdcebd72f7eb7a7689ba2b",
+    "Cargo.toml": "sha256:aa875c37fe455e7d8f6ab087289fbfd35bcdbdc6c27affbc58f88705e6372c5d",
     "build.rs": "sha256:072b04fcc6f374752e0a0c401ed5d46f1202011ee39d9299b111687c07747867",
-    "cases.json": "sha256:68111be9b4de632235e992a97d00583237b079ef0f8fa3d77809a6e88ca385b9",
+    "cases.json": "sha256:648d66e410216dfc8724f89d0d5217e3ea5ee7e2e15f11bacc39f796f76754bb",
     "iii.worker.yaml": "sha256:5483481d11e998791cf46af82c9bc5157b9a9a75aa7ee79a557672e97c18f28f",
     "src/backend/factory.rs": "sha256:1e9b7d5d059184883d4992af652b7304a11f09e9e2e1c9500c06ae9b27c46f7e",
     "src/backend/gcs.rs": "sha256:1ebf3a2efeed00285c2a6e1f8fd2bcc89297de87a88e3c4ab21081641095e2dc",
-    "src/backend/local.rs": "sha256:519396fdf2a666e8d36471d4d5015428a814c75e90c6a44c41f0ab9e75d71c80",
+    "src/backend/local.rs": "sha256:081a00677bd53bcd2dbac425024aef0296b7584efcdfa590108c593eec066285",
     "src/backend/mod.rs": "sha256:c85ba2a6fc6d009df6c74a094c20b211d993270962fefee9c5f8a0c6874ada15",
     "src/backend/r2.rs": "sha256:8194b8a3b7802b52103644bf1cff5e5ea0f904fde0dc0bb2ef4ab793f2d75783",
-    "src/backend/s3.rs": "sha256:237fa868e4efbe54e06c8da0aae08662f7cbd4bc143d8d224dd0f215a8be7122",
+    "src/backend/s3.rs": "sha256:327107b443f350a33f812c32ede2ff1a80c08926009dc40e05e549f8df8fff13",
     "src/backend/worker.rs": "sha256:673f3dfa82166b2d3eb475da1aee6009bda0fefc7a4fd3a8913ae3ca9b8a5cdf",
     "src/binding.rs": "sha256:ab5780816ce3c4f98b8d3db81b5c0f07ac5df31dff7d4aee55d384f04f8b32dc",
     "src/config.rs": "sha256:20c96b35db7dbe3c96bbca0edfa498b0ef59e1ab36a9d58f21fbe0d5ee27b8a2",
-    "src/configuration.rs": "sha256:d04d4f654b5197ed42940ce9a603bb665a4a4bc2911b7f92c03953148811892c",
-    "src/error.rs": "sha256:e6b97be975f6ebd05975cc43f439227eb5bb2e7a1cc45b2b07cc2ac0b2031a14",
-    "src/events/dispatcher.rs": "sha256:043cfea8601c450d7fcde41cfbd1ba6bf2f95d9ae2a9fab433eeb2666702920f",
+    "src/configuration.rs": "sha256:9f6f261efd2ac70c8c40c133ef65baca8e360ca877beb6bd26fe13fd88a9df36",
+    "src/error.rs": "sha256:8ccfe3fd1e580a1c296feb77546147a050b2450fded9c9297d0bd88381070dec",
+    "src/events/dispatcher.rs": "sha256:d6565d37ae954d20fbec86f02a2edb14d18225ef0295f06eb390c24afc49f5ee",
     "src/events/mod.rs": "sha256:6472e6485f4b54c3c353df032f27d87cecf28759e3d93bca47d457421f20215b",
     "src/events/normalize.rs": "sha256:16e6149f139b30408dfec4f1973d402719c60b78d6c6cdd27a88f9c52444a630",
     "src/events/object_created.rs": "sha256:c17480af5553902f6fb01784c163c9f23645474fd52a36478afc00bbad3e9ac3",
@@ -31,9 +31,9 @@
     "src/events/pollers/cf_queue.rs": "sha256:aa7420bb9eba97614651bea79d11b8bc3fab6ca96698d4a9f61530ebd220194f",
     "src/events/pollers/mod.rs": "sha256:0428da514b6b86209b0c24a71e345317614e5dd300d16d3dcf2becf9fc10774c",
     "src/events/pollers/pubsub.rs": "sha256:dcec791d59c7f4a6690a70b77b18f9b63a2fc31297156b956d49b6572516787c",
-    "src/events/pollers/sqs.rs": "sha256:8ed427b2b9c47fb8d02e5f080d060e889ae52436410084345efb899984b16ceb",
+    "src/events/pollers/sqs.rs": "sha256:6ae4207cc84c53d469fbf33c8ff6ea573f7753dccfa7a2883d5208c976828fd5",
     "src/events/source.rs": "sha256:05c088799d3978233752423b6cdaeef5d21fc22aeda8fac87fbbe93c2354eed8",
-    "src/fx.rs": "sha256:cc56846a7565f87a00ed305f52b12858e4367aab8d83a7fd2b6a1ff8e092c29a",
+    "src/fx.rs": "sha256:a3976911585e0732f468f4f57cad4d06d39b207f70e4cb20c9a07b9eca194684",
     "src/handlers/bucket_probe.rs": "sha256:18a6db247851cd84c1c95992defa06006f22f53830797ee22094e49ecd498553",
     "src/handlers/buckets.rs": "sha256:43f1da5240948a42cc12bd1bf28a631a4b70b14ce7497ff14d8b8b4c0cb7fddf",
     "src/handlers/copy_object.rs": "sha256:af9ad57c6408b16cb889751f022ba73191c79ae98305c96184d8389ac3f898b4",
@@ -43,17 +43,17 @@
     "src/handlers/head_object.rs": "sha256:d0fbd61f2fb3c149815e7f2b9e7a28ad2b5ada7f19e9b0fb4a02ece6c6640d71",
     "src/handlers/list_buckets.rs": "sha256:6ece096dbf53cf4bd88ab2e9a545c141b4ff864e88c3afdac51a542b02e46618",
     "src/handlers/list_objects.rs": "sha256:8c4f742b355cec6e4e797a55719d2abb1b00c4b684741d010ebdc1a683eea0e0",
-    "src/handlers/mod.rs": "sha256:454edcf12d1dd2ee8b98dc9615c2a118553f1e5b83981821eb2c153573b13d44",
+    "src/handlers/mod.rs": "sha256:93588ff7523388a82e1d28e78212bb92b03787153d7d0fb313ee3bd88c3d39de",
     "src/handlers/move_object.rs": "sha256:a54bb99b5c4afe4f02ae58d45f05e92fd81333b4c7d859654bc99494c86bd89a",
     "src/handlers/multipart.rs": "sha256:b5045b51899a827150c02db8dd379e5a693c2bc5d91a7729ddbbbf23e3eff27f",
     "src/handlers/presign_post.rs": "sha256:0dfde0f81f1e0401d291887bbf7ff5812152c03f68df0b43f788008c1f98a51d",
     "src/handlers/presign_url.rs": "sha256:07e0ee985465ad453cc0f3f10a60559b7e557ebd5b870c1be04fa3ba035872b4",
     "src/handlers/put_object.rs": "sha256:dc919cadc0138d83bdfed70fe5c9a46e0e7ce888f69b8ea7dee952bf8e58d514",
-    "src/handlers/upload.rs": "sha256:91b9038e1b29f150cb10fa0710bb1bf9df2fa612e0880ac8e41117fcecb8b145",
+    "src/handlers/upload.rs": "sha256:f5d1ba5d40edddc5020fcbfd6a0938269aff92fe1fa83cea5b46d3d519297cdc",
     "src/lib.rs": "sha256:aeceeba67d133d42f1bc2b3b810c7ba054794d85d282befdd04e48d4e9d7159d",
     "src/main.rs": "sha256:0870b99d6f5190c6699b2de84d30d71ab63b4c61ef93d403f9da6ad6439013a7",
     "src/manifest.rs": "sha256:ae93ccbc2f4e1b781cc1ff23f19c72b08e4e15867f2de3c8f708157040bae1ea",
-    "src/material.rs": "sha256:258624742ab846ca7e8bcc3ba9ac295742220b6e96c1c17ebeb36b105bd55833",
+    "src/material.rs": "sha256:ff1043f66efbd1150bcbfd773c1b9978c426c6d515df24432c7f69b6a43cf87a",
     "src/redaction.rs": "sha256:a2ed3fe012202d3d58471e9a5559b1655f754ec2ba83017d6787ebf8c98bddf2",
     "src/secrets.rs": "sha256:194dc76a42c08face1347db725f64da49092bad0a4c5eedd88006715c91c1ffc",
     "src/ui.rs": "sha256:bf964c76f7947a1c4566c41eb9268f13500c96a338b9c9fd618b7c87fe832103",
@@ -125,6 +125,97 @@
             "default": "https://*.amazonaws.com",
             "host": "*.amazonaws.com",
             "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AWS_CONTAINER_CREDENTIALS_FULL_URI",
+          "place": {
+            "env": "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "host": null,
+            "port": null
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsContainer",
+          "place": {
+            "host": "169.254.170.2",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsContainerTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsWebIdentityTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_WEB_IDENTITY_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsConfigFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONFIG_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsCredentialsFile",
+          "place": {
+            "file": null,
+            "env": "AWS_SHARED_CREDENTIALS_FILE"
           },
           "evidence": "in code"
         },
@@ -257,6 +348,97 @@
             "default": "https://*.amazonaws.com",
             "host": "*.amazonaws.com",
             "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AWS_CONTAINER_CREDENTIALS_FULL_URI",
+          "place": {
+            "env": "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "host": null,
+            "port": null
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsContainer",
+          "place": {
+            "host": "169.254.170.2",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsContainerTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsWebIdentityTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_WEB_IDENTITY_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsConfigFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONFIG_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsCredentialsFile",
+          "place": {
+            "file": null,
+            "env": "AWS_SHARED_CREDENTIALS_FILE"
           },
           "evidence": "in code"
         },
@@ -429,6 +611,16 @@
           "evidence": "in code"
         },
         {
+          "kind": "delete",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "evidence": "ran"
+        },
+        {
           "kind": "read",
           "name": "storage:LocalObjects",
           "place": {
@@ -449,16 +641,6 @@
           "evidence": "seen"
         },
         {
-          "kind": "delete",
-          "name": "storage:LocalObjects",
-          "place": {
-            "folder": "data/storage",
-            "config": "providers.local.data_dir",
-            "default": "data/storage"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "get",
           "name": "storage:buckets.*.endpoint_url",
           "place": {
@@ -499,6 +681,88 @@
             "default": "https://*.amazonaws.com",
             "host": "*.amazonaws.com",
             "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AWS_CONTAINER_CREDENTIALS_FULL_URI",
+          "place": {
+            "env": "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "host": null,
+            "port": null
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsContainer",
+          "place": {
+            "host": "169.254.170.2",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsContainerTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsWebIdentityTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_WEB_IDENTITY_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsConfigFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONFIG_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsCredentialsFile",
+          "place": {
+            "file": null,
+            "env": "AWS_SHARED_CREDENTIALS_FILE"
           },
           "evidence": "in code"
         },
@@ -513,7 +777,7 @@
         {
           "kind": "call",
           "function": "storage::on-object-created",
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "unknown",
@@ -582,6 +846,97 @@
             "default": "https://*.amazonaws.com",
             "host": "*.amazonaws.com",
             "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AWS_CONTAINER_CREDENTIALS_FULL_URI",
+          "place": {
+            "env": "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "host": null,
+            "port": null
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsContainer",
+          "place": {
+            "host": "169.254.170.2",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsContainerTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsWebIdentityTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_WEB_IDENTITY_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsConfigFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONFIG_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsCredentialsFile",
+          "place": {
+            "file": null,
+            "env": "AWS_SHARED_CREDENTIALS_FILE"
           },
           "evidence": "in code"
         },
@@ -683,9 +1038,8 @@
           "kind": "read",
           "name": "storage:AdcFile",
           "place": {
-            "file": "~/.config/gcloud/application_default_credentials.json",
-            "env": "GOOGLE_APPLICATION_CREDENTIALS",
-            "default": "~/.config/gcloud/application_default_credentials.json"
+            "file": null,
+            "env": "GOOGLE_APPLICATION_CREDENTIALS"
           },
           "evidence": "in code"
         },
@@ -737,7 +1091,25 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "evidence": "ran"
+          "evidence": "seen"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsConfigFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONFIG_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsCredentialsFile",
+          "place": {
+            "file": null,
+            "env": "AWS_SHARED_CREDENTIALS_FILE"
+          },
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -805,12 +1177,76 @@
           "evidence": "in code"
         },
         {
+          "kind": "post",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AWS_CONTAINER_CREDENTIALS_FULL_URI",
+          "place": {
+            "env": "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "host": null,
+            "port": null
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsContainer",
+          "place": {
+            "host": "169.254.170.2",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsContainerTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsWebIdentityTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_WEB_IDENTITY_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "delete",
           "name": "storage:UploadSessions",
           "place": {
             "memory": "upload-sessions"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -818,7 +1254,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -996,6 +1432,88 @@
           "evidence": "in code"
         },
         {
+          "kind": "post",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AWS_CONTAINER_CREDENTIALS_FULL_URI",
+          "place": {
+            "env": "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "host": null,
+            "port": null
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsContainer",
+          "place": {
+            "host": "169.254.170.2",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsContainerTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsWebIdentityTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_WEB_IDENTITY_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsConfigFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONFIG_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsCredentialsFile",
+          "place": {
+            "file": null,
+            "env": "AWS_SHARED_CREDENTIALS_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "read",
           "name": "storage:LiveBuckets",
           "place": {
@@ -1006,7 +1524,7 @@
         {
           "kind": "call",
           "function": "storage::on-object-deleted",
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "unknown",
@@ -1179,6 +1697,88 @@
           "evidence": "in code"
         },
         {
+          "kind": "post",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AWS_CONTAINER_CREDENTIALS_FULL_URI",
+          "place": {
+            "env": "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "host": null,
+            "port": null
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsContainer",
+          "place": {
+            "host": "169.254.170.2",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsContainerTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsWebIdentityTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_WEB_IDENTITY_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsConfigFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONFIG_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsCredentialsFile",
+          "place": {
+            "file": null,
+            "env": "AWS_SHARED_CREDENTIALS_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "read",
           "name": "storage:LiveBuckets",
           "place": {
@@ -1189,7 +1789,7 @@
         {
           "kind": "call",
           "function": "storage::on-object-deleted",
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "unknown",
@@ -1408,6 +2008,88 @@
           "evidence": "in code"
         },
         {
+          "kind": "post",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AWS_CONTAINER_CREDENTIALS_FULL_URI",
+          "place": {
+            "env": "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "host": null,
+            "port": null
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsContainer",
+          "place": {
+            "host": "169.254.170.2",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsContainerTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsWebIdentityTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_WEB_IDENTITY_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsConfigFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONFIG_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsCredentialsFile",
+          "place": {
+            "file": null,
+            "env": "AWS_SHARED_CREDENTIALS_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "read",
           "name": "storage:LiveBuckets",
           "place": {
@@ -1573,6 +2255,88 @@
             "default": "https://*.amazonaws.com",
             "host": "*.amazonaws.com",
             "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AWS_CONTAINER_CREDENTIALS_FULL_URI",
+          "place": {
+            "env": "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "host": null,
+            "port": null
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsContainer",
+          "place": {
+            "host": "169.254.170.2",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsContainerTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsWebIdentityTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_WEB_IDENTITY_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsConfigFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONFIG_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsCredentialsFile",
+          "place": {
+            "file": null,
+            "env": "AWS_SHARED_CREDENTIALS_FILE"
           },
           "evidence": "in code"
         },
@@ -1847,6 +2611,97 @@
           "evidence": "in code"
         },
         {
+          "kind": "post",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AWS_CONTAINER_CREDENTIALS_FULL_URI",
+          "place": {
+            "env": "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "host": null,
+            "port": null
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsContainer",
+          "place": {
+            "host": "169.254.170.2",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsContainerTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsWebIdentityTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_WEB_IDENTITY_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsConfigFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONFIG_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsCredentialsFile",
+          "place": {
+            "file": null,
+            "env": "AWS_SHARED_CREDENTIALS_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "read",
           "name": "storage:LiveBuckets",
           "place": {
@@ -2028,6 +2883,88 @@
             "default": "https://*.amazonaws.com",
             "host": "*.amazonaws.com",
             "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AWS_CONTAINER_CREDENTIALS_FULL_URI",
+          "place": {
+            "env": "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "host": null,
+            "port": null
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsContainer",
+          "place": {
+            "host": "169.254.170.2",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsContainerTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsWebIdentityTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_WEB_IDENTITY_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsConfigFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONFIG_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsCredentialsFile",
+          "place": {
+            "file": null,
+            "env": "AWS_SHARED_CREDENTIALS_FILE"
           },
           "evidence": "in code"
         },
@@ -2222,6 +3159,16 @@
           "evidence": "in code"
         },
         {
+          "kind": "delete",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "evidence": "seen"
+        },
+        {
           "kind": "read",
           "name": "storage:LocalObjects",
           "place": {
@@ -2242,16 +3189,6 @@
           "evidence": "seen"
         },
         {
-          "kind": "delete",
-          "name": "storage:LocalObjects",
-          "place": {
-            "folder": "data/storage",
-            "config": "providers.local.data_dir",
-            "default": "data/storage"
-          },
-          "evidence": "seen"
-        },
-        {
           "kind": "get",
           "name": "storage:buckets.*.endpoint_url",
           "place": {
@@ -2292,6 +3229,88 @@
             "default": "https://*.amazonaws.com",
             "host": "*.amazonaws.com",
             "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AWS_CONTAINER_CREDENTIALS_FULL_URI",
+          "place": {
+            "env": "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "host": null,
+            "port": null
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsContainer",
+          "place": {
+            "host": "169.254.170.2",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsContainerTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsWebIdentityTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_WEB_IDENTITY_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsConfigFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONFIG_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsCredentialsFile",
+          "place": {
+            "file": null,
+            "env": "AWS_SHARED_CREDENTIALS_FILE"
           },
           "evidence": "in code"
         },
@@ -2306,12 +3325,12 @@
         {
           "kind": "call",
           "function": "storage::on-object-created",
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "call",
           "function": "storage::on-object-deleted",
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "unknown",
@@ -2371,6 +3390,97 @@
             "default": "https://*.amazonaws.com",
             "host": "*.amazonaws.com",
             "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AWS_CONTAINER_CREDENTIALS_FULL_URI",
+          "place": {
+            "env": "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "host": null,
+            "port": null
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsContainer",
+          "place": {
+            "host": "169.254.170.2",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsContainerTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsWebIdentityTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_WEB_IDENTITY_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsConfigFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONFIG_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsCredentialsFile",
+          "place": {
+            "file": null,
+            "env": "AWS_SHARED_CREDENTIALS_FILE"
           },
           "evidence": "in code"
         },
@@ -2461,9 +3571,8 @@
           "kind": "read",
           "name": "storage:AdcFile",
           "place": {
-            "file": "~/.config/gcloud/application_default_credentials.json",
-            "env": "GOOGLE_APPLICATION_CREDENTIALS",
-            "default": "~/.config/gcloud/application_default_credentials.json"
+            "file": null,
+            "env": "GOOGLE_APPLICATION_CREDENTIALS"
           },
           "evidence": "in code"
         },
@@ -2516,6 +3625,24 @@
             "default": "data/storage"
           },
           "evidence": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsConfigFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONFIG_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsCredentialsFile",
+          "place": {
+            "file": null,
+            "env": "AWS_SHARED_CREDENTIALS_FILE"
+          },
+          "evidence": "in code"
         },
         {
           "kind": "post",
@@ -2583,6 +3710,70 @@
           "evidence": "in code"
         },
         {
+          "kind": "post",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AWS_CONTAINER_CREDENTIALS_FULL_URI",
+          "place": {
+            "env": "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "host": null,
+            "port": null
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsContainer",
+          "place": {
+            "host": "169.254.170.2",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsContainerTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsWebIdentityTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_WEB_IDENTITY_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "delete",
           "name": "storage:UploadSessions",
           "place": {
@@ -2604,7 +3795,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "call",
@@ -2986,9 +4177,8 @@
           "kind": "read",
           "name": "storage:AdcFile",
           "place": {
-            "file": "~/.config/gcloud/application_default_credentials.json",
-            "env": "GOOGLE_APPLICATION_CREDENTIALS",
-            "default": "~/.config/gcloud/application_default_credentials.json"
+            "file": null,
+            "env": "GOOGLE_APPLICATION_CREDENTIALS"
           },
           "evidence": "in code"
         },
@@ -3020,7 +4210,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -3039,6 +4229,24 @@
             "folder": "data/storage",
             "config": "providers.local.data_dir",
             "default": "data/storage"
+          },
+          "evidence": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsConfigFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONFIG_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsCredentialsFile",
+          "place": {
+            "file": null,
+            "env": "AWS_SHARED_CREDENTIALS_FILE"
           },
           "evidence": "in code"
         },
@@ -3104,6 +4312,70 @@
           "place": {
             "host": "*.amazonaws.com",
             "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AWS_CONTAINER_CREDENTIALS_FULL_URI",
+          "place": {
+            "env": "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "host": null,
+            "port": null
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsContainer",
+          "place": {
+            "host": "169.254.170.2",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsContainerTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsWebIdentityTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_WEB_IDENTITY_TOKEN_FILE"
           },
           "evidence": "in code"
         },
@@ -3316,6 +4588,97 @@
       "laws": [],
       "effects": [
         {
+          "kind": "post",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AWS_CONTAINER_CREDENTIALS_FULL_URI",
+          "place": {
+            "env": "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "host": null,
+            "port": null
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsContainer",
+          "place": {
+            "host": "169.254.170.2",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsContainerTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsWebIdentityTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_WEB_IDENTITY_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsConfigFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONFIG_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsCredentialsFile",
+          "place": {
+            "file": null,
+            "env": "AWS_SHARED_CREDENTIALS_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "read",
           "name": "storage:LiveBuckets",
           "place": {
@@ -3493,6 +4856,88 @@
           "place": {
             "file": null,
             "config": "buckets.*.credentials_file"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AWS_CONTAINER_CREDENTIALS_FULL_URI",
+          "place": {
+            "env": "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "host": null,
+            "port": null
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsContainer",
+          "place": {
+            "host": "169.254.170.2",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsContainerTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsWebIdentityTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_WEB_IDENTITY_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsConfigFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONFIG_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsCredentialsFile",
+          "place": {
+            "file": null,
+            "env": "AWS_SHARED_CREDENTIALS_FILE"
           },
           "evidence": "in code"
         },
@@ -3744,6 +5189,16 @@
           "evidence": "in code"
         },
         {
+          "kind": "delete",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "evidence": "seen"
+        },
+        {
           "kind": "write",
           "name": "storage:LocalObjects",
           "place": {
@@ -3762,16 +5217,6 @@
             "default": "data/storage"
           },
           "evidence": "ran"
-        },
-        {
-          "kind": "delete",
-          "name": "storage:LocalObjects",
-          "place": {
-            "folder": "data/storage",
-            "config": "providers.local.data_dir",
-            "default": "data/storage"
-          },
-          "evidence": "seen"
         },
         {
           "kind": "post",
@@ -3796,6 +5241,88 @@
           "evidence": "in code"
         },
         {
+          "kind": "post",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AWS_CONTAINER_CREDENTIALS_FULL_URI",
+          "place": {
+            "env": "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "host": null,
+            "port": null
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsContainer",
+          "place": {
+            "host": "169.254.170.2",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsContainerTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsWebIdentityTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_WEB_IDENTITY_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsConfigFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONFIG_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsCredentialsFile",
+          "place": {
+            "file": null,
+            "env": "AWS_SHARED_CREDENTIALS_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "read",
           "name": "storage:LiveBuckets",
           "place": {
@@ -3806,7 +5333,7 @@
         {
           "kind": "call",
           "function": "storage::on-object-created",
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "unknown",
@@ -3969,9 +5496,8 @@
           "kind": "read",
           "name": "storage:AdcFile",
           "place": {
-            "file": "~/.config/gcloud/application_default_credentials.json",
-            "env": "GOOGLE_APPLICATION_CREDENTIALS",
-            "default": "~/.config/gcloud/application_default_credentials.json"
+            "file": null,
+            "env": "GOOGLE_APPLICATION_CREDENTIALS"
           },
           "evidence": "in code"
         },
@@ -4023,7 +5549,25 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "evidence": "ran"
+          "evidence": "seen"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsConfigFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONFIG_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsCredentialsFile",
+          "place": {
+            "file": null,
+            "env": "AWS_SHARED_CREDENTIALS_FILE"
+          },
+          "evidence": "in code"
         },
         {
           "kind": "get",
@@ -4113,12 +5657,76 @@
           "evidence": "in code"
         },
         {
+          "kind": "post",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AWS_CONTAINER_CREDENTIALS_FULL_URI",
+          "place": {
+            "env": "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "host": null,
+            "port": null
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsContainer",
+          "place": {
+            "host": "169.254.170.2",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsContainerTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsWebIdentityTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_WEB_IDENTITY_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "delete",
           "name": "storage:UploadSessions",
           "place": {
             "memory": "upload-sessions"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -4126,7 +5734,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -4336,9 +5944,8 @@
           "kind": "read",
           "name": "storage:AdcFile",
           "place": {
-            "file": "~/.config/gcloud/application_default_credentials.json",
-            "env": "GOOGLE_APPLICATION_CREDENTIALS",
-            "default": "~/.config/gcloud/application_default_credentials.json"
+            "file": null,
+            "env": "GOOGLE_APPLICATION_CREDENTIALS"
           },
           "evidence": "in code"
         },
@@ -4393,6 +6000,24 @@
           "evidence": "ran"
         },
         {
+          "kind": "read",
+          "name": "storage:AwsConfigFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONFIG_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsCredentialsFile",
+          "place": {
+            "file": null,
+            "env": "AWS_SHARED_CREDENTIALS_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "get",
           "name": "storage:buckets.*.endpoint_url",
           "place": {
@@ -4411,6 +6036,70 @@
             "default": "https://*.amazonaws.com",
             "host": "*.amazonaws.com",
             "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AWS_CONTAINER_CREDENTIALS_FULL_URI",
+          "place": {
+            "env": "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "host": null,
+            "port": null
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsContainer",
+          "place": {
+            "host": "169.254.170.2",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsContainerTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsWebIdentityTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_WEB_IDENTITY_TOKEN_FILE"
           },
           "evidence": "in code"
         },
@@ -4533,7 +6222,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "evidence": "in code"
+          "evidence": "seen"
         },
         {
           "kind": "post",
@@ -4558,6 +6247,97 @@
           "evidence": "in code"
         },
         {
+          "kind": "post",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AWS_CONTAINER_CREDENTIALS_FULL_URI",
+          "place": {
+            "env": "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "host": null,
+            "port": null
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsContainer",
+          "place": {
+            "host": "169.254.170.2",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsContainerTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsWebIdentityTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_WEB_IDENTITY_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsConfigFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONFIG_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsCredentialsFile",
+          "place": {
+            "file": null,
+            "env": "AWS_SHARED_CREDENTIALS_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "read",
           "name": "storage:UploadSessions",
           "place": {
@@ -4571,7 +6351,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -4686,7 +6466,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "evidence": "in code"
+          "evidence": "seen"
         },
         {
           "kind": "delete",
@@ -4721,12 +6501,94 @@
           "evidence": "in code"
         },
         {
+          "kind": "post",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AWS_CONTAINER_CREDENTIALS_FULL_URI",
+          "place": {
+            "env": "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "host": null,
+            "port": null
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsContainer",
+          "place": {
+            "host": "169.254.170.2",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsContainerTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsWebIdentityTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_WEB_IDENTITY_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsConfigFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONFIG_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsCredentialsFile",
+          "place": {
+            "file": null,
+            "env": "AWS_SHARED_CREDENTIALS_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "read",
           "name": "storage:LiveBuckets",
           "place": {
             "memory": "live-buckets"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -4750,7 +6612,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         }
       ]
     },
@@ -4848,6 +6710,16 @@
           "evidence": "in code"
         },
         {
+          "kind": "delete",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "evidence": "seen"
+        },
+        {
           "kind": "write",
           "name": "storage:LocalObjects",
           "place": {
@@ -4855,7 +6727,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "evidence": "in code"
+          "evidence": "seen"
         },
         {
           "kind": "read",
@@ -4865,17 +6737,7 @@
             "config": "providers.local.data_dir",
             "default": "data/storage"
           },
-          "evidence": "in code"
-        },
-        {
-          "kind": "delete",
-          "name": "storage:LocalObjects",
-          "place": {
-            "folder": "data/storage",
-            "config": "providers.local.data_dir",
-            "default": "data/storage"
-          },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "post",
@@ -4900,12 +6762,94 @@
           "evidence": "in code"
         },
         {
+          "kind": "post",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AWS_CONTAINER_CREDENTIALS_FULL_URI",
+          "place": {
+            "env": "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "host": null,
+            "port": null
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsContainer",
+          "place": {
+            "host": "169.254.170.2",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsContainerTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsWebIdentityTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_WEB_IDENTITY_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsConfigFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONFIG_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsCredentialsFile",
+          "place": {
+            "file": null,
+            "env": "AWS_SHARED_CREDENTIALS_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
           "kind": "read",
           "name": "storage:LiveBuckets",
           "place": {
             "memory": "live-buckets"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -4921,7 +6865,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -4929,7 +6873,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "call",
@@ -5080,7 +7024,7 @@
           "evidence": "in code"
         },
         {
-          "kind": "read",
+          "kind": "delete",
           "name": "storage:LocalObjects",
           "place": {
             "folder": "data/storage",
@@ -5088,6 +7032,16 @@
             "default": "data/storage"
           },
           "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:LocalObjects",
+          "place": {
+            "folder": "data/storage",
+            "config": "providers.local.data_dir",
+            "default": "data/storage"
+          },
+          "evidence": "ran"
         },
         {
           "kind": "write",
@@ -5100,16 +7054,6 @@
           "evidence": "seen"
         },
         {
-          "kind": "delete",
-          "name": "storage:LocalObjects",
-          "place": {
-            "folder": "data/storage",
-            "config": "providers.local.data_dir",
-            "default": "data/storage"
-          },
-          "evidence": "in code"
-        },
-        {
           "kind": "get",
           "name": "storage:buckets.*.endpoint_url",
           "place": {
@@ -5150,6 +7094,88 @@
             "default": "https://*.amazonaws.com",
             "host": "*.amazonaws.com",
             "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsIdentity",
+          "place": {
+            "host": "*.amazonaws.com",
+            "port": 443
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "post",
+          "name": "storage:GceMetadata",
+          "place": {
+            "host": "169.254.169.254",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AWS_CONTAINER_CREDENTIALS_FULL_URI",
+          "place": {
+            "env": "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "host": null,
+            "port": null
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "get",
+          "name": "storage:AwsContainer",
+          "place": {
+            "host": "169.254.170.2",
+            "port": 80
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsContainerTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsWebIdentityTokenFile",
+          "place": {
+            "file": null,
+            "env": "AWS_WEB_IDENTITY_TOKEN_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsConfigFile",
+          "place": {
+            "file": null,
+            "env": "AWS_CONFIG_FILE"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "read",
+          "name": "storage:AwsCredentialsFile",
+          "place": {
+            "file": null,
+            "env": "AWS_SHARED_CREDENTIALS_FILE"
           },
           "evidence": "in code"
         },
@@ -5183,7 +7209,7 @@
           "place": {
             "memory": "upload-sessions"
           },
-          "evidence": "ran"
+          "evidence": "in code"
         },
         {
           "kind": "unknown",

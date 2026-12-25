@@ -179,7 +179,7 @@ impl AppState {
         {
             Some(error) => Err(StorageError::BucketUnavailable {
                 bucket: bucket.to_string(),
-                stage: error.stage.as_str().to_string(),
+                stage: error.stage.wire_name(),
                 message: error.message.clone(),
             }),
             None => Err(StorageError::UnknownBucket {

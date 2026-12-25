@@ -109,7 +109,7 @@ enum NotRemoved {
 impl std::fmt::Display for NotRemoved {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Refused(error) => error.fmt(f),
+            Self::Refused(error) => write!(f, "{error}"),
             Self::NoAnswer => f.write_str("the provider did not answer"),
         }
     }
@@ -382,12 +382,8 @@ impl Sessions {
     }
 
     /// How many sessions are open.
-    pub fn len(&self) -> usize {
+    pub fn open_count(&self) -> usize {
         self.table().open.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
     }
 
     fn closed(&self) -> bool {
@@ -763,7 +759,7 @@ pub async fn upload_start(state: &AppState, req: StartReq) -> Result<StartResp, 
     let stopping = |bucket: &str| {
         err_to_str(StorageError::BucketUnavailable {
             bucket: bucket.to_string(),
-            stage: crate::material::Stage::Endpoint.as_str().to_string(),
+            stage: crate::material::Stage::Endpoint.wire_name(),
             message: "the storage worker is stopping; retry".into(),
         })
     };
@@ -781,7 +777,7 @@ pub async fn upload_start(state: &AppState, req: StartReq) -> Result<StartResp, 
             retry_after_seconds: state.uploads.retry_after(),
         })
     };
-    if state.uploads.len() >= limits.max_sessions {
+    if state.uploads.open_count() >= limits.max_sessions {
         return Err(too_many());
     }
     let if_none_match = req.if_none_match.is_some();
@@ -1296,7 +1292,7 @@ mod tests {
         let relay = mock.relay.lock().unwrap();
         assert!(relay.aborted && !relay.finished);
         drop(relay);
-        assert!(state.uploads.is_empty());
+        assert_eq!(state.uploads.open_count(), 0);
     }
 
     #[tokio::test]
@@ -1431,7 +1427,7 @@ mod tests {
         let relay = mock.relay.lock().unwrap();
         assert!(relay.aborted && !relay.finished);
         drop(relay);
-        assert!(state.uploads.is_empty());
+        assert_eq!(state.uploads.open_count(), 0);
     }
 
     #[tokio::test]
@@ -1466,12 +1462,12 @@ mod tests {
             upload_finish(&state, finish_req(&id, Some(b"abc"))),
             async {
                 hold.reached().await;
-                assert_eq!(state.uploads.len(), 1, "found until it settles");
+                assert_eq!(state.uploads.open_count(), 1, "found until it settles");
                 hold.release();
             },
         );
         assert_eq!(first.unwrap().etag, again.unwrap().etag);
-        assert!(state.uploads.is_empty());
+        assert_eq!(state.uploads.open_count(), 0);
         assert!(!mock.relay.lock().unwrap().aborted);
         // Another checksum is not what was committed, however late it comes.
         let error = upload_finish(&state, finish_req(&id, Some(b"xyz")))
@@ -1530,7 +1526,7 @@ mod tests {
         assert_eq!(error["needed_bytes"], 40 * MIB + 1);
         assert!(error["retry_after_seconds"].as_u64().unwrap() >= 1);
         assert!(mock.relay.lock().unwrap().aborted, "the refused one");
-        assert_eq!(state.uploads.len(), 2);
+        assert_eq!(state.uploads.open_count(), 2);
         // A session that ends gives its memory back.
         upload_abort(&state, AbortReq { upload_id: first })
             .await
@@ -1570,7 +1566,7 @@ mod tests {
         }
         assert!(mock.relay.lock().unwrap().aborted);
         assert_eq!(mock.relay.lock().unwrap().bytes, b"abc");
-        assert!(state.uploads.is_empty());
+        assert_eq!(state.uploads.open_count(), 0);
     }
 
     #[tokio::test]
@@ -1613,7 +1609,7 @@ mod tests {
             configure(&state, LOCAL).await;
             // Nobody called meanwhile: the slot is given back all the same.
             state.uploads.abort_invalidated().await;
-            assert!(state.uploads.is_empty());
+            assert_eq!(state.uploads.open_count(), 0);
             assert!(mock.relay.lock().unwrap().aborted);
             let error = upload_finish(&state, finish_req(&id, None))
                 .await
@@ -1648,7 +1644,7 @@ mod tests {
         );
         assert_eq!(code(&started.unwrap_err())["code"], "UPLOAD_ABORTED");
         assert!(mock.relay.lock().unwrap().aborted);
-        assert!(state.uploads.is_empty());
+        assert_eq!(state.uploads.open_count(), 0);
     }
 
     #[tokio::test]
@@ -1733,7 +1729,7 @@ mod tests {
         mock.relay.lock().unwrap().hold_abort = Some(Hold::default());
         age(&state, &id, state.uploads.limits().idle_empty);
         assert_eq!(state.uploads.abort_idle().await, 1);
-        assert!(state.uploads.is_empty());
+        assert_eq!(state.uploads.open_count(), 0);
     }
 
     /// A session whose `storage::uploadAbort` was dropped half way.
@@ -1745,7 +1741,7 @@ mod tests {
             _ = upload_abort(state, AbortReq { upload_id: id.clone() }) => panic!("held"),
             () = hold.reached() => {}
         }
-        assert_eq!(state.uploads.len(), 1);
+        assert_eq!(state.uploads.open_count(), 1);
         id
     }
 
@@ -1756,7 +1752,7 @@ mod tests {
         let id = half_aborted(&state, &mock).await;
         age(&state, &id, state.uploads.limits().idle_empty);
         state.uploads.abort_idle().await;
-        assert!(state.uploads.is_empty());
+        assert_eq!(state.uploads.open_count(), 0);
         // What it staged is still asked for.
         mock.relay.lock().unwrap().hold_abort = None;
         assert!(!mock.relay.lock().unwrap().aborted);
@@ -1766,13 +1762,13 @@ mod tests {
         let id = half_aborted(&state, &mock).await;
         let error = send(&state, &id, 0, b"abc").await.unwrap_err();
         assert_eq!(code(&error)["code"], "UPLOAD_NOT_FOUND");
-        assert!(state.uploads.is_empty());
+        assert_eq!(state.uploads.open_count(), 0);
         // By a configuration, which says why.
         configure(&state, LOCAL).await;
         let id = half_aborted(&state, &mock).await;
         configure(&state, READ_ONLY).await;
         state.uploads.abort_invalidated().await;
-        assert!(state.uploads.is_empty());
+        assert_eq!(state.uploads.open_count(), 0);
         let error = send(&state, &id, 0, b"abc").await.unwrap_err();
         assert_eq!(code(&error)["code"], "BUCKET_READ_ONLY");
         // By the worker stopping.
@@ -1780,7 +1776,7 @@ mod tests {
         half_aborted(&state, &mock).await;
         mock.relay.lock().unwrap().hold_abort = None;
         state.uploads.shutdown(SOON).await;
-        assert!(state.uploads.is_empty());
+        assert_eq!(state.uploads.open_count(), 0);
         assert!(state.uploads.leftovers().is_empty());
     }
 
@@ -1793,7 +1789,7 @@ mod tests {
         configure(&state, REMOVED).await;
         state.uploads.abort_invalidated().await;
         // The session is over and its slot free, whatever the provider said.
-        assert!(state.uploads.is_empty());
+        assert_eq!(state.uploads.open_count(), 0);
         assert_eq!(state.uploads.reserved.load(Ordering::SeqCst), 0);
         let error = send(&state, &id, 0, b"abc").await.unwrap_err();
         assert_eq!(code(&error)["code"], "UPLOAD_ABORTED");
@@ -1917,7 +1913,7 @@ mod tests {
         assert_eq!(error["code"], "UPLOAD_ABORTED", "{error}");
         assert!(error["reason"].as_str().unwrap().contains("stopping"));
         assert!(!mock.relay.lock().unwrap().finished);
-        assert!(state.uploads.is_empty());
+        assert_eq!(state.uploads.open_count(), 0);
         let error = upload_start(
             &state,
             serde_json::from_value(json!({"bucket": "files", "key": "b", "size": 1})).unwrap(),
@@ -1965,7 +1961,7 @@ mod tests {
             },
         );
         assert_eq!(code(&started.unwrap_err())["code"], "BUCKET_UNAVAILABLE");
-        assert!(state.uploads.is_empty());
+        assert_eq!(state.uploads.open_count(), 0);
     }
 
     #[tokio::test]

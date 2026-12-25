@@ -25,6 +25,11 @@
     },
     {
       "function": "storage::putObject",
+      "name": "a key that is taken",
+      "payload": { "bucket": "scratch", "key": "a/one.txt", "body_base64": "aGVsbG8=", "if_none_match": "*" }
+    },
+    {
+      "function": "storage::putObject",
       "name": "a bucket that is not configured",
       "payload": { "bucket": "nope", "key": "k", "body_base64": "aGVsbG8=" }
     },
@@ -122,6 +127,19 @@
       "function": "storage::testBucket",
       "name": "a candidate entry",
       "payload": { "bucket": { "provider": "local", "bucket": "candidate" } }
+    },
+    {
+      "function": "storage::testBucket",
+      "name": "a secret that is not there",
+      "payload": {
+        "bucket": {
+          "provider": "r2",
+          "bucket": "candidate",
+          "account_id": "fxaccount",
+          "access_key_id": "env://FX_NOT_THERE",
+          "secret_access_key": "env://FX_NOT_THERE"
+        }
+      }
     },
     { "function": "storage::saveBucket", "payload": { "name": "extra", "bucket": { "provider": "local" } } },
     {
@@ -224,6 +242,199 @@
       "function": "storage::ui-content",
       "name": "an asset that the worker does not serve",
       "payload": { "path": "storage/nope.js" }
+    }
+  ],
+  "runs": [
+    {
+      "name": "uploads",
+      "config": {
+        "providers": { "local": { "data_dir": "/tmp/fxst", "http": { "bind_address": "0.0.0.0:0" } } },
+        "buckets": {
+          "scratch": { "provider": "local" },
+          "changed": { "provider": "local" },
+          "gone": { "provider": "local" }
+        }
+      },
+      "cases": [
+        {
+          "function": "storage::uploadStart",
+          "name": "to finish",
+          "payload": { "bucket": "scratch", "key": "up/whole.txt", "size": 5 }
+        },
+        {
+          "function": "storage::uploadStart",
+          "name": "of a key that is taken before the end",
+          "payload": { "bucket": "scratch", "key": "up/taken.txt", "size": 5, "if_none_match": "*" }
+        },
+        {
+          "function": "storage::uploadStart",
+          "name": "to abort",
+          "payload": { "bucket": "scratch", "key": "up/aborted.txt", "size": 5 }
+        },
+        {
+          "function": "storage::uploadStart",
+          "name": "into a bucket that changes",
+          "payload": { "bucket": "changed", "key": "up/one.txt", "size": 5 }
+        },
+        {
+          "function": "storage::uploadStart",
+          "name": "into a bucket that goes",
+          "payload": { "bucket": "gone", "key": "up/one.txt", "size": 5 }
+        },
+        {
+          "function": "storage::putObject",
+          "name": "the key of an open upload",
+          "payload": { "bucket": "scratch", "key": "up/taken.txt", "body_base64": "aGVsbG8=" }
+        },
+        {
+          "function": "storage::uploadChunk",
+          "name": "each byte of the object",
+          "payload": { "offset": 0, "body_base64": "aGVsbG8=" },
+          "take": [{ "case": "to finish", "from": "/upload_id", "to": "/upload_id" }]
+        },
+        {
+          "function": "storage::uploadChunk",
+          "name": "each byte of the key that is taken",
+          "payload": { "offset": 0, "body_base64": "aGVsbG8=" },
+          "take": [{ "case": "of a key that is taken before the end", "from": "/upload_id", "to": "/upload_id" }]
+        },
+        {
+          "function": "storage::uploadFinish",
+          "name": "a whole object",
+          "payload": {},
+          "take": [{ "case": "to finish", "from": "/upload_id", "to": "/upload_id" }]
+        },
+        {
+          "function": "storage::uploadFinish",
+          "name": "a key that is taken",
+          "payload": {},
+          "take": [{ "case": "of a key that is taken before the end", "from": "/upload_id", "to": "/upload_id" }]
+        },
+        {
+          "function": "storage::uploadAbort",
+          "name": "an open upload",
+          "payload": {},
+          "take": [{ "case": "to abort", "from": "/upload_id", "to": "/upload_id" }]
+        },
+        {
+          "function": "storage::saveBucket",
+          "name": "another folder, with an open upload",
+          "payload": {
+            "name": "changed",
+            "previous_name": "changed",
+            "bucket": { "provider": "local", "bucket": "changed-data" }
+          }
+        },
+        {
+          "function": "storage::saveBucket",
+          "name": "a secret that is not there",
+          "payload": {
+            "name": "cloud",
+            "bucket": {
+              "provider": "r2",
+              "account_id": "fxaccount",
+              "access_key_id": "env://FX_NOT_THERE",
+              "secret_access_key": "env://FX_NOT_THERE"
+            }
+          }
+        },
+        {
+          "function": "storage::deleteBucket",
+          "name": "a bucket with an open upload",
+          "payload": { "name": "gone" }
+        },
+        {
+          "function": "storage::deleteBucket",
+          "name": "a bucket whose secret is not there",
+          "payload": { "name": "cloud" }
+        }
+      ]
+    },
+    {
+      "name": "no-space",
+      "config": {
+        "providers": { "local": { "data_dir": "/tmp/fxst", "http": { "bind_address": "0.0.0.0:0" } } },
+        "buckets": { "scratch": { "provider": "local" } }
+      },
+      "cases": [
+        {
+          "function": "storage::putObject",
+          "payload": { "bucket": "scratch", "key": "one.txt", "body_base64": "aGVsbG8=" }
+        },
+        {
+          "function": "storage::copyObject",
+          "name": "no space for the copy",
+          "payload": { "source_bucket": "scratch", "source_key": "one.txt", "bucket": "scratch", "key": "two.txt" },
+          "fails": [
+            { "op": "rename", "path": "/tmp/fxst/buckets/scratch/objects/*/*", "error": "ENOSPC", "times": 1 }
+          ]
+        },
+        {
+          "function": "storage::moveObject",
+          "name": "no space for the new name",
+          "payload": { "bucket": "scratch", "source_key": "one.txt", "key": "three.txt" },
+          "fails": [
+            { "op": "rename", "path": "/tmp/fxst/buckets/scratch/objects/*/*", "error": "ENOSPC", "times": 1 }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "observed",
+      "config": {
+        "providers": { "local": { "data_dir": "/tmp/fxst", "http": { "bind_address": "0.0.0.0:0" } } },
+        "buckets": {
+          "scratch": { "provider": "local" },
+          "gone": { "provider": "local" }
+        }
+      },
+      "observe": [
+        { "function": "storage::on-object-created", "args": { "bucket": "scratch" } },
+        {
+          "function": "storage::on-object-created",
+          "args": { "bucket": "scratch", "handler_timeout_ms": 5000 },
+          "error": { "code": "DOWN", "message": "the subscriber is down", "times": 1 }
+        },
+        { "function": "storage::on-object-deleted", "args": { "bucket": "scratch" } },
+        { "function": "storage::on-object-deleted", "args": { "bucket": "gone" } }
+      ],
+      "cases": [
+        {
+          "function": "storage::putObject",
+          "name": "a subscriber that fails",
+          "payload": { "bucket": "scratch", "key": "one.txt", "body_base64": "aGVsbG8=", "content_type": "text/plain" }
+        },
+        {
+          "function": "storage::putObject",
+          "name": "two subscribers",
+          "payload": { "bucket": "scratch", "key": "two.txt", "body_base64": "aGVsbG8=" }
+        },
+        {
+          "function": "storage::copyObject",
+          "name": "with subscribers",
+          "payload": { "source_bucket": "scratch", "source_key": "one.txt", "bucket": "scratch", "key": "three.txt" }
+        },
+        {
+          "function": "storage::moveObject",
+          "name": "with subscribers",
+          "payload": { "bucket": "scratch", "source_key": "three.txt", "key": "four.txt" }
+        },
+        {
+          "function": "storage::deleteObject",
+          "name": "with a subscriber",
+          "payload": { "bucket": "scratch", "key": "two.txt" }
+        },
+        {
+          "function": "storage::deleteObjects",
+          "name": "with a subscriber",
+          "payload": { "bucket": "scratch", "keys": ["one.txt", "four.txt"] }
+        },
+        {
+          "function": "storage::deleteBucket",
+          "name": "a bucket with a subscriber",
+          "payload": { "name": "gone" }
+        }
+      ]
     }
   ]
 }
