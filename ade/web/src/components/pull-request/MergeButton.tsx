@@ -7,13 +7,16 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
-import { autoMergeLabel, autoMergeWaits, methodLabel } from '@/lib/merge-button'
+import {
+  autoMergeLabel,
+  autoMergeWaits,
+  type MergeStep,
+  methodLabel,
+  sureLabel,
+} from '@/lib/merge-button'
 import { useSecondClick } from './use-second-click'
 
-const WORDS = {
-  merge: { sure: 'Confirm merge?', busy: 'Merging…' },
-  'turn-on-auto-merge': { sure: 'Confirm auto-merge?', busy: 'Turning it on…' },
-}
+const BUSY = { merge: 'Merging…', 'turn-on-auto-merge': 'Turning it on…' }
 
 /** Merges a pull request, or lets the service do it, with the second click. */
 export function MergeButton({
@@ -26,9 +29,10 @@ export function MergeButton({
   why,
   busy,
   sending,
+  isAskedElsewhere,
   onConfirm,
 }: {
-  does: keyof typeof WORDS
+  does: MergeStep
   /** The pull request as people know it, with its repository. */
   name: string
   /** What the person sees, whole: it is what goes in. */
@@ -42,14 +46,19 @@ export function MergeButton({
   /** Something is on its way; `sending`: this button's own. */
   busy?: boolean
   sending?: boolean
+  /** The first click already counts: it opens a dialog that asks. */
+  isAskedElsewhere?: boolean
   onConfirm: () => void
 }) {
   const second = useSecondClick([name, commit, base, method, does].join(' '))
   const isArmed = !why && second.isArmed(does)
-  const { sure, busy: isSent } = WORDS[does]
   const full = does === 'merge' ? methodLabel(method) : autoMergeLabel(method)
   const short = does === 'merge' ? full : autoMergeLabel()
-  const label = sending ? isSent : isArmed ? sure : null
+  const label = sending
+    ? BUSY[does]
+    : isArmed
+      ? sureLabel(does, commit, base)
+      : null
   return (
     <Tooltip>
       <TooltipTrigger
@@ -62,7 +71,11 @@ export function MergeButton({
             aria-description={why ?? undefined}
             aria-label={label ?? full}
             data-agent-confirm={`${full} ${name}`}
-            {...(why ? {} : second.props(does, onConfirm))}
+            {...(why
+              ? {}
+              : isAskedElsewhere
+                ? { onClick: onConfirm }
+                : second.props(does, onConfirm))}
           >
             {isArmed ? <Check aria-hidden /> : <GitMerge aria-hidden />}
             <span className="grid">
@@ -70,7 +83,9 @@ export function MergeButton({
               <span aria-hidden className="invisible col-start-1 row-start-1">
                 {short}
               </span>
-              <span className="col-start-1 row-start-1">{label ?? short}</span>
+              <span className="col-start-1 row-start-1 max-w-72 truncate">
+                {label ?? short}
+              </span>
             </span>
           </Button>
         }

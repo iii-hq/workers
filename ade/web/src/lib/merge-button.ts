@@ -59,6 +59,12 @@ export const methodLabel = (method: string) => METHODS[method] ?? 'Merge'
 export const autoMergeLabel = (method?: string | null) =>
   method ? `Auto-merge (${methodLabel(method).toLowerCase()})` : 'Auto-merge'
 
+export type MergeStep = 'merge' | 'turn-on-auto-merge'
+
+/** Before the second click. It names what goes in: a phone has no tooltip. */
+export const sureLabel = (does: MergeStep, commit: string, base: string) =>
+  `${does === 'merge' ? 'Merge' : 'Auto-merge'} ${commit.slice(0, 7)} into ${base}?`
+
 /** The one chosen here, or the one auto-merge has, or the last one anywhere. */
 export function chooseMethod(
   allowed: readonly string[],

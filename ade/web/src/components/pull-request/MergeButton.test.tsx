@@ -45,7 +45,7 @@ it('merges with the second click only', async () => {
   await show()
   expect(label()).toBe('Squash and merge')
   await click()
-  expect(label()).toBe('Confirm merge?')
+  expect(label()).toBe('Merge aaaaaaa into main?')
   expect(onConfirm).not.toHaveBeenCalled()
   await click()
   expect(onConfirm).toHaveBeenCalledTimes(1)
@@ -100,11 +100,17 @@ it('does nothing while it can’t be done, and says why', async () => {
   expect(label()).toBe('Merging…')
 })
 
+it('leaves the question to a dialog where there is one', async () => {
+  await show({ isAskedElsewhere: true })
+  await click()
+  expect(onConfirm).toHaveBeenCalledTimes(1)
+})
+
 it('turns auto-merge on the same way', async () => {
   await show({ does: 'turn-on-auto-merge' })
   expect(label()).toBe('Auto-merge (squash and merge)')
   await click()
-  expect(label()).toBe('Confirm auto-merge?')
+  expect(label()).toBe('Auto-merge aaaaaaa into main?')
   await click()
   expect(onConfirm).toHaveBeenCalledTimes(1)
 })
