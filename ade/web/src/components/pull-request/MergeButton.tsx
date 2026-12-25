@@ -67,16 +67,10 @@ export function MergeButton({
           >
             {isArmed ? <Check aria-hidden /> : <GitMerge aria-hidden />}
             <span className="grid">
-              {/* Keeps its width while the words change under the pointer. */}
-              {[short, sure].map((words) => (
-                <span
-                  key={words}
-                  aria-hidden
-                  className="invisible col-start-1 row-start-1"
-                >
-                  {words}
-                </span>
-              ))}
+              {/* It may grow under the pointer, and never shrinks away from it. */}
+              <span aria-hidden className="invisible col-start-1 row-start-1">
+                {short}
+              </span>
               <span className="col-start-1 row-start-1">{label ?? short}</span>
             </span>
           </Button>
