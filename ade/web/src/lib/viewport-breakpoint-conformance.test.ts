@@ -59,6 +59,33 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
     reason: 'phone chrome: hover-revealed actions need a pointer; 16px copy',
   },
   'components/chat/ModelPicker.tsx': { max: 22, reason: SHEET },
+  'components/chat/model-picker/ComposerControl.tsx': { max: 5, reason: TOUCH },
+  'components/chat/model-picker/ComposerEffortColumn.tsx': {
+    max: 1,
+    reason: 'phone chrome: a swipe goes on to the page around it',
+  },
+  'components/chat/model-picker/ModelPickerList.tsx': {
+    max: 1,
+    reason: 'phone chrome: a swipe goes on to the page around it',
+  },
+  'components/chat/model-picker/ModelPickerSidebar.tsx': {
+    max: 1,
+    reason: 'phone chrome: a swipe goes on to the page around it',
+  },
+  'components/chat/model-picker/DockedModelPicker.tsx': {
+    max: 11,
+    reason: 'phone chrome: the effort goes under the models on a phone',
+  },
+  'components/chat/model-picker/ModelListRow.tsx': { max: 1, reason: TOUCH },
+  'components/chat/model-picker/ModelPickerContent.tsx': {
+    max: 7,
+    reason: 'phone chrome: the list takes the width of the phone',
+  },
+  'components/chat/model-picker/ProviderModelPicker.tsx': {
+    max: 1,
+    reason: 'phone chrome: the popup takes the width of the phone',
+  },
+  'components/chat/model-picker/ui/combobox.tsx': { max: 1, reason: TOUCH },
   'components/chat/ModelWaitingIndicator.tsx': { max: 2, reason: TOUCH },
   'components/chat/ProviderSettingsForm.tsx': { max: 15, reason: TOUCH },
   'components/chat/ReasoningEffortSlider.tsx': { max: 2, reason: TOUCH },

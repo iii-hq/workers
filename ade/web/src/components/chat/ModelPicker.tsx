@@ -13,7 +13,6 @@ import {
   type RefObject,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -211,50 +210,6 @@ export function pickMenuSide(trigger: HTMLElement | null): 'top' | 'bottom' {
   return rect.top >= MENU_MIN_ROOM_ABOVE || rect.top >= below ? 'top' : 'bottom'
 }
 
-/**
- * The trigger as the open menu's anchor, without its label's changes. The
- * label grows and shrinks with the effort and the speed picked in the menu,
- * and a menu lined up with the trigger's right edge slid along where the left
- * one is held. So the picker measures the trigger right before it changes the
- * label and right after, and only that difference is taken out: the menu
- * still follows a trigger that the layout moves or resizes.
- */
-export function steadyAnchor(trigger: RefObject<HTMLElement | null>) {
-  let before: { element: HTMLElement; rect: DOMRect } | null = null
-  let shifted: { element: HTMLElement; by: number } | null = null
-  return {
-    get contextElement() {
-      return trigger.current ?? undefined
-    },
-    getBoundingClientRect: () => {
-      const element = trigger.current
-      if (!element) return new DOMRect()
-      const rect = element.getBoundingClientRect()
-      // The phone sheet and the desktop menu each have their own trigger.
-      const by = shifted?.element === element ? shifted.by : 0
-      return new DOMRect(rect.x + by, rect.y, rect.width, rect.height)
-    },
-    /** Call before a change that reaches the label. */
-    labelWillChange: () => {
-      const element = trigger.current
-      before = element && { element, rect: element.getBoundingClientRect() }
-    },
-    /** Call once the new label is laid out. */
-    labelChanged: () => {
-      if (!before || before.element !== trigger.current) return
-      const { element, rect: old } = before
-      before = null
-      const rect = element.getBoundingClientRect()
-      // Right edge held, as in the composer: there is nothing to take out.
-      if (Math.abs(rect.left - old.left) > Math.abs(rect.right - old.right)) {
-        return
-      }
-      const was = shifted?.element === element ? shifted.by : 0
-      shifted = { element, by: was - (rect.right - old.right) }
-    },
-  }
-}
-
 function stopMenuTabPropagation(event: KeyboardEvent<HTMLElement>) {
   if (event.key === 'Tab') event.stopPropagation()
 }
@@ -429,7 +384,6 @@ export function ModelPicker({
   // The library dialog behind Manage models: every model, the five slots.
   const [libraryOpen, setLibraryOpen] = useState(false)
   const [menuSide, setMenuSide] = useState<'top' | 'bottom'>('top')
-  const [menuAnchor, setMenuAnchor] = useState(() => steadyAnchor(triggerRef))
   // An add on the Add a provider page waiting to open the new provider's
   // settings holds the page's back button meanwhile.
   const [addProviderBusy, setAddProviderBusy] = useState(false)
@@ -467,7 +421,6 @@ export function ModelPicker({
   const handleSpeedChange = onSpeedChange
     ? (next: SpeedLevel) => {
         playUiSound('tick')
-        menuAnchor.labelWillChange()
         onSpeedChange(next)
       }
     : undefined
@@ -523,13 +476,6 @@ export function ModelPicker({
           ? placeholder
           : 'No models'
 
-  // Both ways in place the menu: the trigger, and a request from elsewhere.
-  const openMenu = useCallback(() => {
-    setMenuSide(pickMenuSide(triggerRef.current))
-    setMenuAnchor(steadyAnchor(triggerRef))
-    setOpen(true)
-  }, [])
-
   useEffect(() => {
     if (
       openRequest === undefined ||
@@ -543,13 +489,8 @@ export function ModelPicker({
     }
     setConfigurationProvider(null)
     setAddProviderOpen(false)
-    openMenu()
-  }, [openRequest, pickerDisabled, openMenu])
-
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the effort and the speed are the trigger: they are what the label shows
-  useLayoutEffect(() => {
-    menuAnchor.labelChanged()
-  }, [menuAnchor, thinkingLevel, shownSpeed])
+    setOpen(true)
+  }, [openRequest, pickerDisabled])
 
   useEffect(() => {
     if (pickerDisabled && open) setOpen(false)
@@ -614,7 +555,8 @@ export function ModelPicker({
   function handleOpenChange(nextOpen: boolean) {
     if (nextOpen) {
       playUiSound('tick')
-      openMenu()
+      setMenuSide(pickMenuSide(triggerRef.current))
+      setOpen(true)
       return
     }
     configurationGuard.tryNavigate(() => {
@@ -705,7 +647,6 @@ export function ModelPicker({
           providerIconSvg={provider.iconSvg}
           providerLabel={provider.label ?? provider.id ?? '?'}
           providerId={provider.id}
-          className="text-ink-faint"
         />
       ) : null}
       <span className="flex min-w-0 flex-1 items-baseline gap-x-1.5 overflow-hidden whitespace-nowrap text-left">
@@ -830,7 +771,6 @@ export function ModelPicker({
       }}
       onThinkingLevelChange={(next) => {
         playUiSound('tick')
-        menuAnchor.labelWillChange()
         onThinkingLevelChange(next)
         if (safeValue) {
           effortByModel.current.set(safeValue, next)
@@ -865,8 +805,9 @@ export function ModelPicker({
 
   // The three pages stack in one grid cell: the active one is laid out
   // and the others slide away (`iii-ui-motion-picker-page`). Stacking
-  // rather than absolute positioning gives each page the picker's whole
-  // box, whose height never changes; the subpages mount only when open.
+  // rather than absolute positioning lets the models page size the
+  // desktop popover to its rows; the subpages mount only when open, so
+  // they add no height until then.
   // ⌘⇧E inside the menu: the Fast row names the chord, and the menu renders
   // outside the chat pane where the composer listens for it.
   const toggleFastInMenu = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -987,12 +928,11 @@ export function ModelPicker({
             />
 
             <DropdownMenuContent
-              anchor={menuAnchor}
               // The side is chosen once, when the picker opens (above the
               // trigger unless there is too little room there, as for a
               // quick-edit card near the top of the editor), and held while it
-              // is open: a popup free to flip would jump between above and
-              // below when the page around it moves.
+              // is open: the list changes height as you type, and a popup free
+              // to flip jumped between above and below with each keystroke.
               side={menuSide}
               collisionAvoidance={{
                 side: 'none',
@@ -1008,11 +948,13 @@ export function ModelPicker({
               className={cn(
                 NEUTRAL_SURFACE,
                 'flex w-[min(400px,calc(100vw-24px))] flex-col overflow-hidden rounded-lg p-0',
-                // One height for every page: the lists scroll inside it, so
-                // opening All models, searching or a provider's settings
-                // never resizes the box or moves its edge from under the
-                // pointer. Never taller than the room beside the trigger.
-                'h-[min(70vh,560px,var(--available-height))]',
+                // Sized to its rows around the favorites (an open All
+                // models fills it and scrolls inside); the provider pages
+                // take the full height so their lists scroll inside. Never
+                // taller than the room beside the trigger.
+                activePage !== 'models'
+                  ? 'h-[min(70vh,560px,var(--available-height))]'
+                  : 'max-h-[min(70vh,560px,var(--available-height))]',
               )}
             >
               {pickerPages}
@@ -1287,7 +1229,6 @@ export function ModelPickerPanel({
           providerIconSvg={provider?.icon_svg}
           providerLabel={providerLabel}
           providerId={providerId}
-          className="text-ink-faint"
         />
         <span className="min-w-0 truncate">
           {formatModelLabel(option.label)}
@@ -1322,7 +1263,6 @@ export function ModelPickerPanel({
           iconSvg={provider?.icon_svg}
           label={label}
           providerId={providerId}
-          className="text-ink-faint"
         />
         <span className="min-w-0 flex-1 truncate">Configure {label}</span>
         <ChevronRight className="size-4 shrink-0 text-ink-faint" aria-hidden />
@@ -1360,7 +1300,6 @@ export function ModelPickerPanel({
             providerForModel(unavailableValue) ?? '—',
           )}
           providerId={providerForModel(unavailableValue)}
-          className="text-ink-faint"
         />
         <span className="min-w-0 truncate">
           {modelNameFromId(unavailableValue)}
@@ -1499,7 +1438,6 @@ export function ModelPickerPanel({
                       iconSvg={provider?.icon_svg}
                       label={providerLabel}
                       providerId={group.label}
-                      className="text-ink-faint"
                     />
                     <span className="min-w-0 truncate">{providerLabel}</span>
                   </h3>

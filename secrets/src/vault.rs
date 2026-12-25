@@ -107,6 +107,39 @@ impl Default for Vault {
 }
 
 impl Vault {
+    /// Whether `key` opens a value sealed here. A header without a key check
+    /// (written before the header had one, or edited by hand) is checked
+    /// this way, in memory, before its key is trusted. Any one value will
+    /// do: each is authenticated, so a wrong key opens none, and a corrupt
+    /// record beside one that opens does not make the right key look wrong.
+    /// When every value is damaged, the right key opens none either and is
+    /// refused: nothing here tells the two apart. Only a record a key
+    /// could open counts: one whose value another worker keeps (`backend`)
+    /// has nothing sealed here, and one whose nonce or ciphertext is
+    /// malformed or too short to hold the tag opens with no key, so both
+    /// are skipped. `true` when no record counts, since nothing here can
+    /// tell a right key from a wrong one.
+    pub fn opens_with(&self, key: &crate::crypto::MasterKey) -> bool {
+        let mut checked = false;
+        for record in self
+            .secrets
+            .values()
+            .filter(|record| record.backend.is_none())
+        {
+            let Ok(sealed) = record.sealed() else {
+                continue;
+            };
+            if sealed.ciphertext.len() < crate::crypto::TAG_LEN {
+                continue;
+            }
+            checked = true;
+            if key.open(&record.name, &sealed).is_ok() {
+                return true;
+            }
+        }
+        !checked
+    }
+
     pub fn new() -> Self {
         Self {
             version: VAULT_VERSION,

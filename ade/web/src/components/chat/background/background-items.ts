@@ -1,3 +1,4 @@
+import { formatDateTime, getDateTimeFormat } from '@iii-dev/console-ui/format'
 /**
  * The background shells and monitors of a conversation (chat harnesses H26):
  * Claude Code's `run_in_background` Bash calls and its Monitor tool, as the
@@ -734,6 +735,8 @@ export function appendEvents(
 
 /** An event's time of day, in the reader's clock: `21:04:12`. */
 export function formatEventTime(atMs: number): string {
+  if (getDateTimeFormat().clock !== 'system')
+    return formatDateTime(atMs, { date: false })
   const d = new Date(atMs)
   const two = (n: number) => String(n).padStart(2, '0')
   return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`

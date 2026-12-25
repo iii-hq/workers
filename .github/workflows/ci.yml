@@ -541,6 +541,30 @@ jobs:
           worker: ${{ matrix.worker }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      # The smoke action installed the pinned CLI. Use a fresh engine for
+      # the handoff so only the test's workers can answer its calls.
+      - name: Test Web page reader on a dedicated engine
+        if: github.event_name == 'pull_request' && matrix.worker == 'web'
+        run: bash tests/run-page-reader-engine.sh
+
+      # Opens the console the smoke just booted, with 129 worker page files, and
+      # fails when a visit asks for more files or bytes than the limits in
+      # ade/web/e2e/stress/cold-start.spec.ts. The smoke installed the engine.
+      - name: Cold start limits (ade)
+        if: github.event_name == 'pull_request' && matrix.worker == 'ade'
+        working-directory: ade/web
+        env:
+          COLD_START_ADE_BIN: ${{ github.workspace }}/ade/target/debug/ade
+        run: |
+          set -euo pipefail
+          III_ENGINE_BIN="$(command -v iii)"
+          export III_ENGINE_BIN
+          pnpm exec playwright install --with-deps chromium
+          pnpm test:cold-start || {
+            tail -n 100 "$GITHUB_WORKSPACE"/target/console-stress/cold-start-logs/*/*.log
+            exit 1
+          }
+
       # The next push to this pull request skips the worker if nothing it is
       # built or tested from changed (discover). main never skips.
       - name: Record that this content passed

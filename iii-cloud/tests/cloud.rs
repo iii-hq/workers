@@ -6,9 +6,11 @@ use std::sync::Arc;
 
 use iii_cloud::cloud::Req;
 use iii_cloud::connect::{connect, device_name};
+use iii_cloud::error::CloudError;
 use iii_cloud::types::*;
 use serde_json::json;
-use support::{Fake, harness};
+use support::live::{as_agent, as_person};
+use support::{Fake, Harness, harness};
 use wiremock::matchers::{body_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -726,6 +728,517 @@ async fn api_reads_only_and_api_write_is_the_pages() {
             .iter()
             .any(|s| s.function_id == "iii-cloud::api::write")
     );
+}
+
+/// A read of iii cloud, by the agents' function or by the person's.
+async fn read(h: &Harness, path: &str, persons: bool) -> Result<ApiResponse, CloudError> {
+    let request = ApiRequest {
+        method: HttpMethod::Get,
+        path: path.into(),
+        query: None,
+        body: None,
+        if_match: None,
+        idempotency_key: None,
+    };
+    match persons {
+        true => iii_cloud::api::write(&h.ctx, request).await,
+        false => iii_cloud::api::api(&h.ctx, request).await,
+    }
+}
+
+const DUMP: &str = "https://storage.example.test/exports/shop.sql.gz?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=5f3c9a&x-id=GetObject";
+
+/// iii cloud answers a `worker` session with the link to a whole database, and with the rows, values, messages and files
+/// in it: an agent gets none of them, however it writes the path, and nothing is asked of iii cloud.
+#[tokio::test]
+async fn an_agent_never_reads_what_a_resource_holds() {
+    let server = MockServer::start().await;
+    let h = key_connected(&server).await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"url": DUMP})))
+        .mount(&server)
+        .await;
+    let asked = async || {
+        let all = server.received_requests().await.unwrap();
+        let of = all.iter().filter(|r| r.url.path().contains("/resources/"));
+        of.count()
+    };
+    let r = format!("/teams/{TEAM}/environments/{ENV}/resources/r1");
+    let link = format!("{r}/exports/x1/download");
+    for path in [
+        link.clone(),
+        format!("{link}/"),
+        format!("{link} "),
+        format!("{link};a=1"),
+        format!("{r}/exports/x1/DownLoad"),
+        format!("{r}/EXPORTS/x1/download"),
+        format!("{r}/exports/x1/%64ownload"),
+        format!("{r}/%65xports/x1/downloa%44"),
+        format!("{r}/exports/x1/%2564ownload"),
+        format!("{r}/exports/x1/./download"),
+        format!("{r}/exports/x1/down\tload"),
+        format!("/teams/{TEAM}/environments/{ENV}/%52esources/r1/exports/x1/download"),
+        format!("{r}/data/entries"),
+        format!("{r}/data/values/"),
+        format!("{r}/data/failed"),
+        format!("{r}/data/objects"),
+        format!("{r}/data/object"),
+        format!("{r}/data/scopes"),
+        format!("{r}/Data/%65ntries"),
+        format!("{r}/data/something-new"),
+        format!("{r}/data/tables/entries"),
+    ] {
+        let e = read(&h, &path, false).await.unwrap_err();
+        assert_eq!(e.code, "PERSONS_DATA", "{path:?}");
+        assert!(e.message.contains("person"), "{}", e.message);
+    }
+    assert_eq!(asked().await, 0);
+    // What a resource is made of, and how its export goes.
+    for part in [
+        "",
+        "/exports",
+        "/exports/x1",
+        "/data/session",
+        "/data/tables",
+        "/data/table",
+        "/data/topics",
+        "/data/topic",
+    ] {
+        read(&h, &format!("{r}{part}"), false).await.unwrap();
+    }
+    // The person's own function gives the link, whole.
+    let given = read(&h, &link, true).await.unwrap();
+    assert_eq!(given.body["url"], json!(DUMP));
+}
+
+/// The second net: whatever route a signed link comes from, the agent's copy of it opens nothing.
+#[tokio::test]
+async fn a_signed_link_in_any_answer_reaches_no_agent() {
+    let server = MockServer::start().await;
+    let h = key_connected(&server).await;
+    let told = json!({"files": [{"url": DUMP}], "other": "https://courier.example.test/orders?page=2",
+        "said": "saved to https://b.example.test/a?Signature=Zm9v%3D\\u0026Expires=1 and https://c.example.test/a?se=1&sig=q%2Fw, SignatureVersion=2"});
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&told))
+        .mount(&server)
+        .await;
+    let route = format!("/teams/{TEAM}/environments/{ENV}/something");
+    let agents = read(&h, &route, false).await.unwrap().body;
+    assert_eq!(
+        agents,
+        json!({"files": [{"url": DUMP.replace("5f3c9a", "[redacted]")}], "other": "https://courier.example.test/orders?page=2",
+            "said": "saved to https://b.example.test/a?Signature=[redacted]\\u0026Expires=1 and https://c.example.test/a?se=1&sig=[redacted] SignatureVersion=2"})
+    );
+    assert_eq!(read(&h, &route, true).await.unwrap().body, told);
+}
+
+/// What somebody saved as an ordinary variable may be a secret all the same. An agent reads the rest of it; the person's
+/// screens, which save what they read, get it whole.
+#[tokio::test]
+async fn an_agent_reads_the_variables_and_the_configuration_without_their_secrets() {
+    let server = MockServer::start().await;
+    let h = key_connected(&server).await;
+    let env = format!("/teams/{TEAM}/environments/{ENV}");
+    let commit = "f0c2b9a1d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8";
+    let variables = json!({"planned": true, "variables": [
+        {"name": "PAY_KEY", "type": "secret", "value": null, "status": "set"},
+        {"name": "DATABASE_URL", "type": "variable", "value": "postgres://ana:natal@db.example.test/shop", "status": "set"},
+        {"name": "MAIL_KEY", "type": "variable", "value": "natal", "default": "none", "status": "set"},
+        {"name": "POOL_SIZE", "type": "variable", "value": "10", "status": "set"},
+    ]});
+    let config = json!({"version": 12, "source_commit": commit, "workers": [{"name": "mail", "fields": [
+        {"key": "smtp.password", "value": "natal", "draft": 20261224, "source": "ui"},
+        {"key": "servers", "value": [{"host": "a.example.test", "token": "natal"}], "draft": null, "source": "ui"},
+        {"key": "port", "value": 3111, "draft": 3111, "source": "managed"},
+    ]}]});
+    let diff = json!({"from": 11, "to": 12, "changes": [
+        {"worker": "mail", "key": "relay", "before": "smtp://ana:natal@old.example.test", "after": "smtp://ana:natal@new.example.test"},
+    ]});
+    let mut all = vec![];
+    for (route, told, hidden) in [
+        ("variables", &variables, 2),
+        ("config", &config, 3),
+        ("config/versions/12/diff", &diff, 2),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1{env}/{route}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(told))
+            .mount(&server)
+            .await;
+        let route = format!("{env}/{route}");
+        let agents = as_agent("a-chat", read(&h, &route, false)).await.unwrap();
+        assert_eq!(agents.hidden, Some(hidden), "{route}: {}", agents.body);
+        let text = agents.body.to_string();
+        assert!(
+            !text.contains("natal") && !text.contains("20261224"),
+            "{text}"
+        );
+        all.push(agents.body);
+        for persons in [false, true] {
+            let whole = as_person(read(&h, &route, persons)).await.unwrap();
+            assert_eq!((&whole.body, whole.hidden), (told, None), "{route}");
+        }
+    }
+    let [variables, config, diff] = &all[..] else {
+        panic!("three")
+    };
+    assert_eq!(
+        variables["variables"][1]["value"],
+        "postgres://ana:[redacted]@db.example.test/shop"
+    );
+    assert_eq!(variables["variables"][3]["value"], "10");
+    assert_eq!(config["source_commit"], commit);
+    let fields = &config["workers"][0]["fields"];
+    assert_eq!(fields[1]["value"][0]["host"], "a.example.test");
+    assert_eq!(fields[2]["value"], 3111);
+    assert_eq!(
+        diff["changes"][0]["after"],
+        "smtp://ana:[redacted]@new.example.test"
+    );
+    // However the path is written, as long as iii cloud reads it so.
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&all[0]))
+        .mount(&server)
+        .await;
+    for route in ["Variables", "%76ariables", "./variables", "variables/"] {
+        let route = format!("{env}/{route}");
+        let agents = as_agent("a-chat", read(&h, &route, false)).await.unwrap();
+        assert!(agents.hidden.is_some(), "{route}");
+    }
+    // Any other route says nothing of it.
+    let agents = as_agent("a-chat", read(&h, &format!("{env}/health"), false)).await;
+    assert_eq!(agents.unwrap().hidden, None);
+}
+
+/// iii cloud's own log says what the project's `.env` holds, as `logs::lines` would: hidden for an agent, whole for the
+/// person. And none of it when that file can't be read.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_reads_no_value_of_the_env_file_in_iii_clouds_own_log() {
+    const VALUE: &str = "copper-lantern-river";
+    let server = MockServer::start().await;
+    let h = key_connected(&server).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+    let project = json!({
+        "path": dir.path(), "repository": "acme/courier", "cloud_project_id": "p", "cloud_project_name": "courier",
+        "team_id": TEAM, "environment_id": ENV, "mode": "worktree", "used_at": "2026-12-23T00:00:00Z"
+    });
+    let recent: RecentProject = serde_json::from_value(project).unwrap();
+    h.ctx.store.update(|s| s.recent_projects.push(recent));
+    let env = format!("/teams/{TEAM}/environments/{ENV}");
+    let line = |message: &str| {
+        json!({"time": "2026-12-24T10:00:00Z", "source": "worker", "group": "web", "worker": "orders", "level": "error",
+            "message": message, "trace_id": null})
+    };
+    let log = json!({"next_cursor": "c-2", "lines": [
+        line(&format!("the bank refused {VALUE}")),
+        line("no connection in the pool"),
+        line("password=tide-lamp-9431"),
+    ]});
+    let events = json!({"events": [{"type": "log", "log": line(&format!("built with {VALUE}"))}, {"type": "stage", "stage": "build"}]});
+    let diagnosis = json!({"diagnosis": {"evidence": [
+        {"id": "e1", "locator": {"kind": "log"}, "excerpt": format!("refused {VALUE}")}
+    ], "diagnosis": {"result": {"kind": "likely_cause", "cause": {"text": format!("{VALUE} is wrong"), "evidence_ids": ["e1"]}, "next_step": "Change it."}}}});
+    let routes = [
+        ("logs", &log, 2, 3),
+        ("deployments/d1/events", &events, 1, 1),
+        ("deployments/d1/diagnoses", &diagnosis, 2, 3),
+    ];
+    for (route, told, _, _) in routes {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1{env}/{route}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(told))
+            .mount(&server)
+            .await;
+    }
+    let logs = format!("{env}/logs");
+    let file = dir.path().join(".env");
+    let pipe = support::pipe::Pipe::giving(&file, &format!("PAY_KEY={VALUE}\n"));
+    for (route, told, some, _) in routes {
+        let route = format!("{env}/{route}");
+        let agents = as_agent("a-chat", read(&h, &route, false)).await.unwrap();
+        let text = agents.body.to_string();
+        assert!(!text.contains(VALUE) && !text.contains("9431"), "{text}");
+        assert_eq!(agents.hidden, Some(some), "{route}: {text}");
+        // Nothing else of it is different.
+        assert_eq!(shape(&agents.body), shape(told));
+        let whole = as_person(read(&h, &route, false)).await.unwrap();
+        assert_eq!((&whole.body, whole.hidden), (told, None), "{route}");
+    }
+    let agents = as_agent("a-chat", read(&h, &logs, false)).await;
+    let lines = agents.unwrap().body["lines"].clone();
+    assert_eq!(lines[0]["message"], "the bank refused [redacted]");
+    assert_eq!(lines[1]["message"], "no connection in the pool");
+    // One that is no plain file, and no pipe either.
+    drop(pipe);
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", &file).unwrap();
+    for (route, told, _, all) in routes {
+        let route = format!("{env}/{route}");
+        let agents = as_agent("a-chat", read(&h, &route, false)).await.unwrap();
+        assert_eq!(agents.hidden, Some(all), "{route}: {}", agents.body);
+        assert_eq!(shape(&agents.body), shape(told));
+        let whole = as_person(read(&h, &route, false)).await.unwrap();
+        assert_eq!((&whole.body, whole.hidden), (told, None), "{route}");
+    }
+    let agents = as_agent("a-chat", read(&h, &logs, false)).await;
+    let lines = agents.unwrap().body["lines"].clone();
+    assert_eq!(lines[1]["message"], "[redacted]");
+    assert_eq!(lines[1]["worker"], "orders");
+}
+
+/// iii cloud gives the newest line first, a page at a time: a private key that an app wrote line by line is hidden
+/// wherever a page or the time that was asked for cuts it, and what only looks like a line of one stays.
+#[tokio::test]
+async fn an_agent_reads_no_private_key_in_iii_clouds_own_log() {
+    use support::keys::{BODY, TAIL, shown};
+    const ID: &str = "9Gjjt1m7cjU4OPvX9O9/8RuvnG41MRb/18Oux2o5H5MY7ISNTlXN2Dz9IG62/ILV";
+    const LAST: &str = "q81mzx57naL9d2Q=";
+    let begin = "-----BEGIN PRIVATE KEY-----";
+    let end = "-----END PRIVATE KEY-----";
+    let server = MockServer::start().await;
+    let h = key_connected(&server).await;
+    let route = format!("/teams/{TEAM}/environments/{ENV}/logs");
+    let ways = [
+        "INFO shop: ",
+        "J",
+        "msg=",
+        "privateKeyLine=",
+        "\u{1b}[1;32m",
+    ];
+    for before in ways {
+        // As it was written: each line, and who wrote it.
+        let mut log = vec![
+            ("orders", "shop started".to_string()),
+            ("support", "support started".into()),
+            ("orders", format!("the store said {ID}")),
+        ];
+        for (n, line) in [begin, BODY, TAIL, LAST, end].into_iter().enumerate() {
+            log.push((
+                "orders",
+                match before {
+                    "J" => json!({"level": "info", "msg": line, "n": n}).to_string(),
+                    _ => format!("{before}{line}"),
+                },
+            ));
+            // Another worker's, meanwhile.
+            log.push(("support", format!("asked for {ID}")));
+        }
+        log.push(("orders", "Order 57 accepted".into()));
+        log.push(("orders", format!("{before}accepted")));
+        // All of it, and each time that was asked for with a part of the key: from a line on, up to one, and both.
+        let all = log.len();
+        let keys: Vec<usize> = (3..all - 2).step_by(2).collect();
+        let mut parts = vec![(0, all)];
+        for (n, from) in keys.iter().enumerate() {
+            parts.push((*from, all));
+            parts.push((0, *from + 1));
+            parts.extend(keys[n..].iter().map(|to| (*from, to + 1)));
+        }
+        for (from, to) in parts {
+            server.reset().await;
+            let line = |n: usize| {
+                let (worker, message) = &log[n];
+                let time = format!("2026-12-24T10:00:00.{n:09}Z");
+                json!({"time": time, "source": "worker", "worker": worker, "level": "info", "message": message})
+            };
+            let lines: Vec<_> = (from..to).rev().map(line).collect();
+            Mock::given(method("GET"))
+                .and(path(format!("/api/v1{route}")))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"lines": lines, "next_cursor": null})),
+                )
+                .mount(&server)
+                .await;
+            let agents = as_agent("a-chat", read(&h, &route, false)).await.unwrap();
+            let text = agents.body.to_string();
+            assert_eq!(shown(&text), None, "{before:?} {from}..{to}: {text}");
+            // Its short last line, but for one that came with nothing of the others.
+            let alone = from == 9 && to == 10;
+            assert!(
+                alone || !text.contains(LAST),
+                "{before:?} {from}..{to}: {text}"
+            );
+            assert_eq!(
+                shape(&agents.body)["lines"].as_array().unwrap().len(),
+                to - from
+            );
+            if from == 0 {
+                assert!(
+                    text.contains(&format!("the store said {ID}")),
+                    "{to}: {text}"
+                );
+            }
+            // An id, but for one that is all of what somebody wrote here.
+            let asked = log[from..to]
+                .iter()
+                .filter(|(_, text)| text.starts_with("asked"));
+            let asked = asked.count();
+            if asked > 1 || asked == 1 && from == 0 {
+                assert!(
+                    text.contains(&format!("asked for {ID}")),
+                    "{from}..{to}: {text}"
+                );
+            }
+            if to == all {
+                assert!(text.contains("Order 57 accepted"), "{text}");
+                let last = json!(format!("{before}accepted")).to_string();
+                assert!(text.contains(&last) || before == "J", "{text}");
+            }
+            let whole = as_person(read(&h, &route, false)).await.unwrap();
+            assert_eq!(whole.body["lines"], json!(lines));
+        }
+        // A deployment's events come the oldest first.
+        let route = format!("/teams/{TEAM}/environments/{ENV}/deployments/d1/events");
+        let event = |n: usize| {
+            let (worker, message) = &log[n];
+            let time = format!("2026-12-24T10:00:00.{n:09}Z");
+            json!({"type": "log", "log": {"time": time, "worker": worker, "message": message}})
+        };
+        let events: Vec<_> = (0..all).map(event).collect();
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v1{route}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"events": events})))
+            .mount(&server)
+            .await;
+        let agents = as_agent("a-chat", read(&h, &route, false)).await.unwrap();
+        let text = agents.body.to_string();
+        assert!(shown(&text).is_none() && !text.contains(LAST), "{text}");
+        assert!(text.contains(&format!("the store said {ID}")), "{text}");
+    }
+}
+
+/// iii cloud looks for words in the values too: what it finds would tell one letter after another. So an agent's words
+/// are looked for here, in the lines as it reads them, and iii cloud never gets them.
+#[tokio::test]
+async fn an_agent_looks_for_words_only_in_the_lines_it_reads() {
+    const VALUE: &str = "copper-lantern-river";
+    let server = MockServer::start().await;
+    let h = key_connected(&server).await;
+    let known = [VALUE.to_string()];
+    h.ctx.known_secrets.lock().unwrap().extend(known);
+    let env = format!("/teams/{TEAM}/environments/{ENV}");
+    let said = [
+        format!("the bank refused {VALUE}"),
+        "the bank refused a card".into(),
+        "password=tide-lamp-9431".into(),
+    ];
+    // A page is full, as iii cloud tells it: there may be more.
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v1{env}/logs")))
+        .respond_with(move |request: &wiremock::Request| {
+            let q = request.url.query_pairs().find(|(name, _)| name == "q");
+            let has = |text: &&String| q.as_ref().is_none_or(|(_, q)| text.contains(&**q));
+            let lines: Vec<_> = said
+                .iter()
+                .filter(has)
+                .map(|text| json!({"worker": "orders", "message": text}))
+                .collect();
+            let more = (!lines.is_empty()).then_some("c-2");
+            ResponseTemplate::new(200).set_body_json(json!({"lines": lines, "next_cursor": more}))
+        })
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"total": 1})))
+        .mount(&server)
+        .await;
+    let ask = |route: &str, query: serde_json::Value| ApiRequest {
+        method: HttpMethod::Get,
+        path: format!("{env}/{route}"),
+        query: Some(query),
+        body: None,
+        if_match: None,
+        idempotency_key: None,
+    };
+    let logs = async |words: serde_json::Value| {
+        let asked = iii_cloud::api::api(&h.ctx, ask("logs", json!({"q": words, "level": "info"})));
+        let a = as_agent("a-chat", asked).await.unwrap();
+        (a.status, a.body, a.hidden)
+    };
+    let nothing = json!({"lines": [], "next_cursor": "c-2"});
+    for words in [
+        json!("refused c"),
+        json!("refused z"),
+        json!(VALUE),
+        json!("=tide"),
+        json!("=zebra"),
+        json!([VALUE]),
+        json!(9431),
+    ] {
+        assert_eq!(
+            logs(words.clone()).await,
+            (200, nothing.clone(), Some(0)),
+            "{words}"
+        );
+    }
+    let (_, found, hidden) = logs(json!("the bank refused")).await;
+    let texts: Vec<_> = found["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| &l["message"])
+        .collect();
+    assert_eq!(
+        texts,
+        ["the bank refused [redacted]", "the bank refused a card"]
+    );
+    assert_eq!((hidden, &found["next_cursor"]), (Some(1), &json!("c-2")));
+    // What counts them, or goes on with them, isn't asked at all.
+    let asked = async |words: &str| {
+        let all = server.received_requests().await.unwrap();
+        let of = all
+            .iter()
+            .filter(|r| r.url.query().unwrap_or_default().contains(words));
+        of.count()
+    };
+    for route in [
+        "logs/facets",
+        "logs/histogram",
+        "Logs/Facets/",
+        "logs/tail",
+        "events",
+        "deployments/d1/events",
+        "deployments/d1/diagnoses",
+    ] {
+        let refused = as_agent(
+            "a-chat",
+            iii_cloud::api::api(&h.ctx, ask(route, json!({"q": "refused c"}))),
+        )
+        .await;
+        assert_eq!(refused.unwrap_err().code, "PERSON_ONLY", "{route}");
+        as_agent(
+            "a-chat",
+            iii_cloud::api::api(&h.ctx, ask(route, json!({"level": "info"}))),
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!((asked("q=").await, asked("level=info").await), (0, 15));
+    // The person's own search is iii cloud's.
+    let mine = as_person(iii_cloud::api::api(
+        &h.ctx,
+        ask("logs", json!({"q": "refused c"})),
+    ))
+    .await;
+    assert_eq!(mine.unwrap().body["lines"].as_array().unwrap().len(), 1);
+    assert_eq!(asked("q=refused").await, 1);
+}
+
+/// An answer without the words in it: its fields, and how many of each.
+fn shape(of: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match of {
+        Value::String(_) => json!("a text"),
+        Value::Array(all) => all.iter().map(shape).collect(),
+        Value::Object(all) => {
+            let all = all.iter().map(|(k, v)| (k.clone(), shape(v)));
+            Value::Object(all.collect())
+        }
+        other => other.clone(),
+    }
 }
 
 /// A variable the page sets or deletes through `api::write` changes iii cloud's plan: the environment's checks before

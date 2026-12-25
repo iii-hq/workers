@@ -86,6 +86,8 @@ fn an_investigation_reads_github_and_changes_nothing_there() {
         "github::pr::review",
         "github::pr::revert",
         "github::pr::watch",
+        "github::branch::create",
+        "github::commit::create",
         "github::issue::create",
         "github::issue::edit",
         "github::issue::comment",

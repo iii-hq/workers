@@ -185,8 +185,7 @@ as, then what you do with it: the model trigger (the provider's mark, the model,
 provider's own `display_name` and the effort in `ink-faint`, so an API key and a subscription
 for the same family tell apart), the agent, memory and permission pickers; then injected
 actions, the `+` attach button and send on the right. The model menu (`PinnedModelMenu`) is a
-400px shadcn-canon popover of one height on every page (lists scroll inside it, so it never
-resizes or moves while open): a search over the whole catalog, the favorites
+360px shadcn-canon popover sized to its rows: a search over the whole catalog, the favorites
 (up to five starred models, `lib/pinned-models`; motion `Reorder` on the grip, so the list
 slides as a row is dragged; the current one checked; each with the effort it was last used
 at; the first is what a new chat starts on), the reasoning-effort slider for the current
@@ -203,8 +202,9 @@ mark and `display_name`, with a Configure link per provider. Every row carries a
 beside the select button, so starring never selects and selecting never stars; a sixth star
 does not swap a favorite out — it shows a `role="status"` notice naming the five-of-five
 limit. Add provider and Configure push the picker's provider pages into the same popover
-(the sheet does the same); the effort chord `⌘⇧/` still cycles levels from the composer. Provider marks take a brand tint from `lib/provider-brand` (Anthropic
-terracotta, Codex purple, Copilot blue); brands whose mark is black keep the ink. Do not pair
+(the sheet does the same); the effort chord `⌘⇧/` still cycles levels from the composer. A harness's or a provider's logo comes from the one set in
+`lib/logos`, in its own colours for light and dark, through `HarnessMark`, `ModelMark` or `ProviderIcon`; the
+harness's marks a chat, a model's stands only beside the model's name. Do not pair
 `ring-edge` with `ring-dashed`: tailwind-merge drops the colour and the ring turns ink —
 a dashed edge is `border border-dashed border-edge`. On phones, the empty-state toolbar remains visible;
 the existing compact blur/collapse behavior applies once a conversation has started.

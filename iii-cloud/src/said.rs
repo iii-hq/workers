@@ -5,8 +5,9 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -27,6 +28,7 @@ use crate::fold::group::{self, BUCKETS, Group, Window};
 use crate::fold::keys::{self, About};
 use crate::fold::level;
 use crate::fold::sentence::{self, Kind, Sentence};
+use crate::pipe;
 use crate::place::{self, Place, owner};
 use crate::redact::Hider;
 use crate::veil::{self, Span};
@@ -136,7 +138,8 @@ pub struct SaidRequest {
     /// Lines of this level and above.
     #[serde(default)]
     pub level: Option<LogLevel>,
-    /// Only lines that iii cloud's log search finds with this.
+    /// Only lines with these words. For the person iii cloud looks for them. For an agent they are looked for in the lines
+    /// that are read here, as it gets them: what is `[redacted]` is found by no other word (`SEARCH_HIDDEN` when all is).
     #[serde(default)]
     pub search: Option<String>,
     /// The deployment `state` compares with: before it went live, and since. Default: the one that serves.
@@ -150,7 +153,7 @@ pub struct SaidRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct Said {
     /// Lines in the window, by iii cloud's own count when not all were read, up to a minute old; null when it doesn't
-    /// tell it.
+    /// tell it, and for an agent's `search` when not all were read.
     pub total: Option<u64>,
     /// Lines read in the window.
     pub read: u64,
@@ -170,9 +173,19 @@ pub struct Said {
     /// Set when there are more sentences than an answer holds: the ones left out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rest: Option<Rest>,
-    /// A `.env` of the project couldn't be read, so a value of it may be in a line: which, in plain words.
+    /// A `.env` of the project couldn't be read, so a value of it may be in a line: which, in plain words. An agent gets
+    /// no words of the log then, only the counts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unhidden: Option<String>,
+    /// When the newest line of the window was written, whatever its level: a reading of problems looks at the others too.
+    #[serde(skip)]
+    pub(crate) newest: Option<DateTime<Utc>>,
+    /// Crashes that say no level were looked for in all of the window.
+    #[serde(skip)]
+    pub(crate) crashes: bool,
+    /// They were not, and looking again may find more: there are not too many of them.
+    #[serde(skip)]
+    pub(crate) crashes_again: bool,
 }
 
 /// Whether every line of a kind was read. A sentence of a kind that wasn't is told by what was found of it: `count`
@@ -250,6 +263,12 @@ pub struct SaidGroup {
     pub source: String,
     /// iii cloud's, or the one the line writes itself where iii cloud reads none; `error` for a crash that says none.
     pub level: LogLevel,
+    /// That is what it is: iii cloud keeps some of its lines as ordinary ones.
+    #[serde(skip)]
+    pub(crate) raised: bool,
+    /// What caused it may be in a line that wasn't read: it may be another failure, that began the same way.
+    #[serde(skip)]
+    pub(crate) open: bool,
     /// Times said in the window, as far as it was read: a stack trace is one.
     pub count: u64,
     /// The first and the last time it was found.
@@ -272,7 +291,7 @@ pub struct Before {
     pub buckets: Vec<u64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SaidState {
     /// Never said in the window before the deployment.
@@ -374,6 +393,7 @@ pub struct SaidLinesRequest {
     pub worker: Option<String>,
     #[serde(default)]
     pub level: Option<LogLevel>,
+    /// As in `iii-cloud::logs::said`.
     #[serde(default)]
     pub search: Option<String>,
 }
@@ -387,7 +407,8 @@ pub struct SaidLines {
     /// Set when this call stopped before the window's beginning without filling its answer; `cursor` goes on from
     /// there. Without one, what is older can't be looked through. Also when a moment has more lines than can be read.
     pub capped: Option<Capped>,
-    /// A `.env` of the project couldn't be read, so a value of it may be in a line: which, in plain words.
+    /// A `.env` of the project couldn't be read, so a value of it may be in a line: which, in plain words. An agent gets
+    /// no words of the log then, only the counts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unhidden: Option<String>,
 }
@@ -408,6 +429,85 @@ pub struct SaidLine {
     pub deployment_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trace_id: Option<String>,
+}
+
+// ── The words looked for ────────────────────────────────────────────────────────────────────────
+
+/// Which lines of a window are wanted.
+#[derive(Clone, Default)]
+enum Search {
+    #[default]
+    All,
+    /// Those iii cloud finds with the person's words.
+    There,
+    /// Those that have these words once their secrets are hidden, among all that were read. iii cloud isn't asked: it
+    /// looks in the secrets too, and what it finds would tell them to an agent, one letter at a time.
+    Here(Arc<str>),
+}
+
+impl Search {
+    /// The words of `query`, which are taken out of it when they are looked for `here`.
+    fn of(query: &mut Vec<(String, String)>, here: bool) -> Self {
+        let Some(at) = query.iter().position(|(name, _)| name == "q") else {
+            return Self::All;
+        };
+        match here {
+            true => Self::Here(query.remove(at).1.into()),
+            false => Self::There,
+        }
+    }
+
+    /// Each line stands for itself: the others are not there.
+    fn loose(&self) -> bool {
+        !matches!(self, Self::All)
+    }
+
+    /// Among which lines a crash is looked at.
+    fn among(&self) -> Among {
+        match self {
+            Self::There => Among::Found,
+            Self::All | Self::Here(_) => Among::All,
+        }
+    }
+
+    /// Its own words, unless some of what is hidden isn't known: then no word of the log is there to be found.
+    fn may_look(&self, unhidden: &Option<String>) -> Res<()> {
+        match (self, unhidden) {
+            (Self::Here(_), Some(unread)) => Err(crate::agent_log::nothing_to_look_in(unread)),
+            _ => Ok(()),
+        }
+    }
+
+    /// The places of the wanted ones among `lines` (oldest first), when they are looked for here; and since when, if there
+    /// was no time for all of them. `keys` are lines of private keys.
+    fn find(
+        &self,
+        lines: &[Line],
+        keys: &HashSet<&str>,
+        until: std::time::Instant,
+    ) -> Option<(Vec<usize>, Option<i64>)> {
+        let Self::Here(words) = self else {
+            return None;
+        };
+        let has = |l: &Line| {
+            let text = &l.text;
+            veil::masked(text, (0, text.len()), &secrets(text, keys)).contains(&**words)
+        };
+        let mut found = Vec::new();
+        let mut cut = None;
+        for (at, line) in lines.iter().enumerate().rev() {
+            if std::time::Instant::now() >= until {
+                cut = Some(line.at + 1);
+                break;
+            }
+            if has(line) {
+                found.push(at);
+            }
+        }
+        found.retain(|at| cut.is_none_or(|cut| lines[*at].at >= cut));
+        found.reverse();
+        Some((found, cut))
+    }
 }
 
 // ── Reading ─────────────────────────────────────────────────────────────────────────────────────
@@ -436,6 +536,18 @@ struct Reader<'a> {
     exits: OnceCell<Option<Vec<Exit>>>,
     raw: AtomicUsize,
     pages: AtomicUsize,
+    /// The newest line of all that were read.
+    last: AtomicI64,
+    how: How,
+    anew: std::sync::Mutex<Anew>,
+}
+
+/// What this call itself read of the crashes: all it goes by when nothing may come from memory.
+#[derive(Default)]
+struct Anew {
+    /// What was looked through for each word, and what was found.
+    read: Vec<(&'static str, Window)>,
+    lines: Vec<(&'static str, Line)>,
 }
 
 /// A worker's machine that ended.
@@ -751,6 +863,17 @@ fn clean(message: &str, secrets: &Hider) -> String {
     clean
 }
 
+/// Lines of a log for an agent, the oldest first, each with the worker that wrote it: without what is hidden in them
+/// here, and what may be a part of a private key whose other lines aren't among them.
+pub(crate) fn hide_all(mut all: Vec<(Option<String>, String)>, known: &Hider) -> Vec<String> {
+    all.iter_mut()
+        .for_each(|(_, text)| *text = clean(text, known));
+    let keys = veil::cut_keys(&all, |(worker, text)| (worker.as_deref(), text));
+    let keys: HashSet<&str> = keys.into_iter().collect();
+    let told = |text: &str| veil::masked(text, (0, text.len()), &secrets(text, &keys));
+    all.iter().map(|(_, text)| told(text)).collect()
+}
+
 fn hide_in(value: &mut Value, secrets: &Hider) {
     match value {
         Value::String(s) => *s = secrets.hide(s),
@@ -790,6 +913,13 @@ impl<'a> Reader<'a> {
             exits: OnceCell::new(),
             raw: AtomicUsize::new(0),
             pages: AtomicUsize::new(0),
+            last: AtomicI64::new(i64::MIN),
+            how: How {
+                compare: true,
+                apart: false,
+                crashes: Crashed::Kept,
+            },
+            anew: Default::default(),
         }
     }
 
@@ -838,6 +968,18 @@ impl<'a> Reader<'a> {
         };
         let req = self.request("/logs", window, which);
         let (until, answer) = match which {
+            // iii cloud goes through all of the window for a text too: this is one of the searches it is spared.
+            Which::Level(_) if self.how.apart && self.search().is_some() => {
+                let answer = self.looking(&req).await;
+                if answer.is_none() && self.stopped() {
+                    let e = CloudError::new(
+                        "CLOUD_UNREACHABLE",
+                        "iii cloud is slow to search its log. Try again in a minute.",
+                    );
+                    return Err(failed(CapReason::Failed, Some(e)));
+                }
+                (self.crashes, answer)
+            }
             Which::Level(_) => {
                 let answer = tokio::time::timeout_at(self.until, self.ctx.call(&req));
                 (self.until, answer.await.ok())
@@ -866,6 +1008,9 @@ impl<'a> Reader<'a> {
             .map_err(|_| failed(CapReason::Failed, None))?;
         self.raw.fetch_add(page.raw, Ordering::Relaxed);
         self.pages.fetch_add(1, Ordering::Relaxed);
+        if let Some(newest) = page.lines.first() {
+            self.last.fetch_max(newest.at, Ordering::Relaxed);
+        }
         if let Which::Crash(_, hits) = which {
             hits.fetch_add(1, Ordering::Relaxed);
         }
@@ -1224,12 +1369,20 @@ impl<'a> Reader<'a> {
 
     /// The parts of `window` that no search for the word went through.
     fn unread(&self, key: &Key, window: Window) -> Vec<Window> {
+        if self.how.crashes == Crashed::Anew {
+            let anew = self.anew.lock().unwrap();
+            let read = anew.read.iter().filter(|(word, _)| *word == key.word);
+            return crashes::minus(vec![window], read.map(|(_, window)| window));
+        }
         self.book()
             .map_or_else(|| vec![window], |book| book.unread(key, window))
     }
 
     /// Those of them to look through now.
     fn missing(&self, key: &Key, window: Window) -> Vec<Window> {
+        if self.how.crashes == Crashed::Anew {
+            return self.unread(key, window);
+        }
         let now = std::time::Instant::now();
         self.book()
             .map_or_else(|| vec![window], |book| book.missing(key, window, now))
@@ -1237,6 +1390,16 @@ impl<'a> Reader<'a> {
 
     /// `window` was looked through for the word, but for the gaps of `found`: that is kept.
     fn looked(&self, word: &'static str, window: Window, found: Read) {
+        if self.how.crashes == Crashed::Anew {
+            let read = crashes::minus(vec![window], &found.gaps);
+            let mut anew = self.anew.lock().unwrap();
+            anew.read.extend(read.into_iter().map(|w| (word, w)));
+            // As in what is kept: what is read again is told once.
+            anew.lines
+                .retain(|(of, l)| *of != word || !window.holds(l.at));
+            let lines = found.lines.iter().cloned();
+            anew.lines.extend(lines.map(|l| (word, l)));
+        }
         if let Some(mut book) = self.book() {
             let key = self.key(word);
             book.note(&key, window, found.lines, &found.gaps, found.stop, self.now);
@@ -1252,10 +1415,19 @@ impl<'a> Reader<'a> {
 
     /// What was found of `word` in `window`, oldest first.
     fn kept(&self, word: &'static str, window: Window) -> Vec<Line> {
-        let Some(mut book) = self.book() else {
-            return Vec::new();
+        let mut lines = match self.how.crashes {
+            Crashed::Anew => {
+                let anew = self.anew.lock().unwrap();
+                let lines = anew.lines.iter().filter(|(of, _)| *of == word);
+                let mut lines: Vec<Line> = lines.map(|(_, l)| l.clone()).collect();
+                group::in_order(&mut lines);
+                lines
+            }
+            _ => match self.book() {
+                Some(mut book) => book.lines(&self.key(word), window),
+                None => return Vec::new(),
+            },
         };
-        let mut lines = book.lines(&self.key(word), window);
         if let Some(search) = self.search() {
             lines.retain(|l| l.text.contains(search));
         }
@@ -1448,6 +1620,9 @@ impl<'a> Reader<'a> {
     /// in a quiet app, whose version is no longer new, where no worker left, hardly an error was written and no crash was
     /// found, for a quarter of an hour.
     async fn later(&self, window: Window, mut errors: Errors) -> Option<i64> {
+        if self.how.crashes != Crashed::Kept {
+            return None;
+        }
         let key = self.key(WORDS[0]);
         let left = self.missing(&key, window);
         let last = left.first()?;
@@ -2275,8 +2450,91 @@ pub async fn said(ctx: &Arc<Ctx>, request: SaidRequest) -> Res<Said> {
 
 /// `said`, in at most `limit`.
 pub async fn said_within(ctx: &Ctx, request: SaidRequest, limit: Duration) -> Res<Said> {
+    let how = How {
+        compare: true,
+        apart: false,
+        crashes: Crashed::Kept,
+    };
+    let here = looks_here(ctx, &request.search).await;
+    let told = read_said(ctx, request, limit, how, (pipe::Look::to_hide(), here)).await?;
+    Ok(crate::agent_log::said(ctx, told).await)
+}
+
+/// `said` for a hand-off, which looks for the same sentence again later: warnings and errors are always folded by
+/// themselves, so that one has the same id in a log that is read whole and in one that isn't. Without `compare`,
+/// nothing before the version is read, and every `state` is `unknown`. On the heap: it is large, and called from deep.
+/// Its words are for this worker, also when some couldn't be hidden.
+pub(crate) fn said_apart<'a>(
+    ctx: &'a Ctx,
+    request: SaidRequest,
+    limit: Duration,
+    compare: bool,
+    crashes: Crashed,
+    look: pipe::Look,
+) -> Pin<Box<dyn Future<Output = Res<Said>> + Send + 'a>> {
+    let how = How {
+        compare,
+        apart: true,
+        crashes,
+    };
+    Box::pin(read_said(ctx, request, limit, how, (look, false)))
+}
+
+/// Whether the words asked for are looked for in this worker: they are, when it isn't the person who asks.
+async fn looks_here(ctx: &Ctx, search: &Option<String>) -> bool {
+    search.is_some() && !Box::pin(crate::settings::are_open(ctx)).await
+}
+
+/// How the log is read and folded.
+#[derive(Clone, Copy)]
+struct How {
+    /// Against the window before the version.
+    compare: bool,
+    /// Warnings and errors by themselves, also when every line was read.
+    apart: bool,
+    crashes: Crashed,
+}
+
+/// Which of the crashes that say no level a reading has to know of.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Crashed {
+    /// Those known already, and the newest when it is time to look for them again.
+    Kept,
+    /// Those up to now.
+    UpToNow,
+    /// Those that iii cloud finds now, in all of the window: a line may come later than the time it says.
+    Anew,
+}
+
+/// The sentence one line says, as `SaidGroup::say` tells it.
+pub(crate) fn sentence_of(text: &str) -> String {
+    let line = Line {
+        at: 0,
+        source: "worker".into(),
+        worker: None,
+        group: None,
+        deployment: None,
+        level: Level::Info,
+        raised: false,
+        text: text.into(),
+        trace: None,
+    };
+    crate::fold::entry::entries(&[line], true)
+        .first()
+        .map(|e| Sentence::say(&e.sentence.template))
+        .unwrap_or_default()
+}
+
+/// `look`: whether a `.env` that is a pipe is opened for what is hidden. `here`: the words are looked for in this worker.
+async fn read_said(
+    ctx: &Ctx,
+    request: SaidRequest,
+    limit: Duration,
+    how: How,
+    (look, here): (pipe::Look, bool),
+) -> Res<Said> {
     let limits = Limits::new(limit);
-    let (window, query) = asked(
+    let (window, mut query) = asked(
         &request.from,
         &request.to,
         request.worker.as_deref(),
@@ -2285,15 +2543,23 @@ pub async fn said_within(ctx: &Ctx, request: SaidRequest, limit: Duration) -> Re
     if let Some(id) = &request.deployment_id {
         place::id("deployment_id", id)?;
     }
+    let search = Search::of(&mut query, here);
     let _turn = turn(ctx, limits.read).await?;
-    let known = known(ctx, &request.environment_id, limits.read).await?;
-    let reader = Reader::new(ctx, &known, query, limits);
+    let known = known(ctx, &request.environment_id, limits.read, look).await?;
+    search.may_look(&known.unhidden)?;
+    let mut reader = Reader::new(ctx, &known, query, limits);
+    reader.how = how;
     let (level, now) = (request.level, reader.now);
     // What went wrong first, before the version and since; the other lines with what that leaves.
-    let (log, compared) = tokio::join!(
-        reader.begin(window, level, Side::Since),
-        before(&reader, window, level, request.deployment_id.as_deref()),
-    );
+    let (log, compared) = tokio::join!(reader.begin(window, level, Side::Since), async {
+        match how.compare {
+            true => before(&reader, window, level, request.deployment_id.as_deref()).await,
+            false => Ok(Compare {
+                unknown: Some("Nothing was compared.".into()),
+                ..Compare::default()
+            }),
+        }
+    },);
     let (mut log, mut compared) = (log?, compared?);
     let covers = &log.crashes.covers[..ASKED];
     let missing =
@@ -2306,24 +2572,31 @@ pub async fn said_within(ctx: &Ctx, request: SaidRequest, limit: Duration) -> Re
             }
         },
         async {
-            match missing {
+            // iii cloud wasn't asked for the words that are looked for here.
+            match missing && !matches!(search, Search::Here(_)) {
                 true => reader.total(window, level).await,
                 false => None,
             }
         },
     );
+    let newest = Some(reader.last.into_inner()).filter(|at| window.holds(*at));
     let asked = Asked {
         window,
         now,
-        loose: request.search.is_some(),
+        search: search.clone(),
+        apart: how.apart,
         level,
         total,
         unhidden: known.unhidden,
     };
     // Folding is work for a thread of its own: the engine's other calls go on meanwhile.
-    tokio::task::spawn_blocking(move || tell(log, compared, asked, limits))
+    let told = tokio::task::spawn_blocking(move || tell(log, compared, asked, limits))
         .await
-        .map_err(|_| CloudError::new("INTERNAL", "The log could not be folded."))
+        .map_err(|_| CloudError::new("INTERNAL", "The log could not be folded."))?;
+    Ok(Said {
+        newest: newest.map(DateTime::from_timestamp_nanos),
+        ..told
+    })
 }
 
 /// Room for one more log in this worker's memory: each may hold some hundred megabytes of a stranger's
@@ -2346,11 +2619,11 @@ struct Known {
     unhidden: Option<String>,
 }
 
-async fn known(ctx: &Ctx, environment: &str, until: Instant) -> Res<Known> {
+async fn known(ctx: &Ctx, environment: &str, until: Instant, look: pipe::Look) -> Res<Known> {
     let signed = ctx.crashes.lock().unwrap().signed;
     let known = async {
         let place = place::find(ctx, environment).await?;
-        let hidden = place::hidden(ctx, &place::here(ctx, &place).await?);
+        let hidden = place::hidden(ctx, &place::here(ctx, &place).await?, look);
         Ok(Known {
             signed,
             place,
@@ -2454,8 +2727,9 @@ async fn before(
 struct Asked {
     window: Window,
     now: i64,
-    /// A search found the lines: each stands for itself.
-    loose: bool,
+    search: Search,
+    /// Warnings and errors are folded by themselves, whatever was read.
+    apart: bool,
     level: Option<LogLevel>,
     total: Option<u64>,
     unhidden: Option<String>,
@@ -2528,6 +2802,8 @@ struct Folded {
     /// Problems alone were asked for.
     alone: bool,
     looks: Vec<Look>,
+    /// The lines of private keys that were read, also when they aren't among those told.
+    keys: Vec<String>,
 }
 
 impl Folded {
@@ -2608,7 +2884,7 @@ fn fold(
     log: Log,
     window: Window,
     apart: bool,
-    loose: bool,
+    search: &Search,
     since: impl Fn(&Line) -> bool,
     skip: impl Fn(&Line) -> bool,
     until: std::time::Instant,
@@ -2622,7 +2898,7 @@ fn fold(
         all,
         ..
     } = log;
-    let among = if loose { Among::Found } else { Among::All };
+    let (loose, among) = (search.loose(), search.among());
     oldest(&mut problems.lines);
     oldest(&mut crashes.lines);
     oldest(&mut page);
@@ -2669,9 +2945,21 @@ fn fold(
         Some(all) if !apart => vec![(all, [true, true])],
         Some(all) => vec![(problems, [true, false]), (all, [false, true])],
     };
+    if matches!(search, Search::Here(_)) {
+        let keys = reads.iter().flat_map(|(read, _)| logged_keys(&read.lines));
+        out.keys = keys.map(str::to_owned).collect();
+    }
+    let keys: HashSet<&str> = out.keys.iter().map(String::as_str).collect();
     for (read, kinds) in reads {
         let mut lines = read.lines;
         lines.retain(|l| !skip(l));
+        let found = search.find(&lines, &keys, until);
+        let late = found.as_ref().and_then(|(_, cut)| *cut);
+        if let Some((found, _)) = found {
+            let mut found = found.into_iter().peekable();
+            let mut at = 0..;
+            lines.retain(|_| found.next_if_eq(&at.next().unwrap_or(usize::MAX)).is_some());
+        }
         let (entries, mut groups, cut) = group::groups_until(
             &lines,
             window,
@@ -2681,6 +2969,7 @@ fn fold(
             &since,
             Some(until),
         );
+        let cut = cut.max(late);
         let mut cover = Cover {
             gaps: read.gaps,
             stop: read.stop,
@@ -2722,6 +3011,7 @@ fn fold(
             groups,
         });
     }
+    drop(keys);
     out
 }
 
@@ -2732,12 +3022,12 @@ fn tell(log: Log, mut compared: Compare, asked: Asked, limits: Limits) -> Said {
     let ours = |l: &Line| version.is_some_and(|v| l.deployment.as_deref() == Some(v.id.as_str()));
     let since = |l: &Line| l.at >= live || ours(l);
     let whole = |log: &Log| log.all.as_ref().is_none_or(|all| all.gaps.is_empty());
-    let apart = !whole(&log) || !compared.log.as_ref().is_none_or(whole);
+    let apart = asked.apart || !whole(&log) || !compared.log.as_ref().is_none_or(whole);
     let told = fold(
         log,
         window,
         apart,
-        asked.loose,
+        &asked.search,
         since,
         |_| false,
         limits.fold,
@@ -2747,7 +3037,7 @@ fn tell(log: Log, mut compared: Compare, asked: Asked, limits: Limits) -> Said {
     // The version's own first lines, from before it had the routes, are not the log before it.
     let mut old = compared.log.take().map(|log| {
         let until = limits.before;
-        fold(log, earlier, apart, asked.loose, |_| false, ours, until)
+        fold(log, earlier, apart, &asked.search, |_| false, ours, until)
     });
     if let Some(log) = old.as_ref().filter(|log| log.read == 0)
         && let Some(stop) = log.cover[..CRASHED].iter().find_map(|c| c.stop.as_ref())
@@ -2862,6 +3152,7 @@ fn tell(log: Log, mut compared: Compare, asked: Asked, limits: Limits) -> Said {
             let bars = told.cover[kind].bars(window, &g.buckets);
             let raw = Raw::new(g.template.as_str().into(), part, g.sample);
             let mut g = shown(g, &raw, state, bars, then);
+            g.open = open[0].contains(&g.id);
             for (hole, new) in g.holes.iter_mut().zip(new) {
                 hole.new = values(new);
             }
@@ -2913,7 +3204,9 @@ fn tell(log: Log, mut compared: Compare, asked: Asked, limits: Limits) -> Said {
         .parts
         .iter()
         .chain(old.iter().flat_map(|old| &old.parts));
-    let keys: HashSet<&str> = parts.flat_map(|part| logged_keys(&part.lines)).collect();
+    let mut keys: HashSet<&str> = parts.flat_map(|part| logged_keys(&part.lines)).collect();
+    let read = [Some(&told), old.as_ref()].into_iter().flatten();
+    keys.extend(read.flat_map(|side| side.keys.iter().map(String::as_str)));
     let mut left = groups.split_off(keep);
     let sorted = std::mem::take(&mut groups);
     let mut groups = Vec::with_capacity(sorted.len());
@@ -2954,10 +3247,11 @@ fn tell(log: Log, mut compared: Compare, asked: Asked, limits: Limits) -> Said {
         };
         stop.told(asked.level != Some(LogLevel::Error), kind)
     });
-    let until = told.cover[CRASHED..CRASHED + ASKED]
-        .iter()
-        .filter_map(|c| c.until)
-        .min();
+    let covers = &told.cover[CRASHED..CRASHED + ASKED];
+    let until = covers.iter().filter_map(|c| c.until).min();
+    let crashes = until.is_none() && covers.iter().all(Cover::whole);
+    let full = |c: &Cover| c.stop.as_ref().is_some_and(Stop::full);
+    let crashes_again = until.is_some() || covers.iter().any(|c| !c.whole() && !full(c));
     Said {
         total: match &capped {
             None => Some(told.read),
@@ -2968,6 +3262,8 @@ fn tell(log: Log, mut compared: Compare, asked: Asked, limits: Limits) -> Said {
         whole: whole(&told),
         capped,
         crashes_until: until.map(stamp),
+        crashes,
+        crashes_again,
         compared: compared.version.map(|v| Compared {
             deployment_id: v.id,
             number: v.number,
@@ -2982,6 +3278,7 @@ fn tell(log: Log, mut compared: Compare, asked: Asked, limits: Limits) -> Said {
         groups,
         rest,
         unhidden: asked.unhidden,
+        newest: None,
     }
 }
 
@@ -3160,6 +3457,8 @@ fn shown(
         worker: g.worker.clone(),
         source: g.source.clone(),
         level: g.level.into(),
+        raised: g.raised || g.own,
+        open: false,
         count: g.count,
         first: stamp(g.first),
         last: stamp(g.last),
@@ -3229,6 +3528,7 @@ pub async fn lines(ctx: &Arc<Ctx>, request: SaidLinesRequest) -> Res<SaidLines> 
 
 /// What a call looks through for the lines of one sentence.
 struct Sought {
+    /// All that were read, also when only some of them are looked for.
     lines: Vec<Line>,
     entries: Vec<Entry>,
     /// The warnings and errors by themselves, when there are other lines among them: that is how they
@@ -3240,20 +3540,31 @@ struct Sought {
 
 impl Sought {
     /// Folding is work for a thread of its own.
-    async fn new(mut lines: Vec<Line>, loose: bool, until: std::time::Instant) -> Res<Self> {
+    async fn new(mut lines: Vec<Line>, search: &Search, until: std::time::Instant) -> Res<Self> {
+        let search = search.clone();
         tokio::task::spawn_blocking(move || {
-            crash::raise(&mut lines, if loose { Among::Found } else { Among::All });
-            let (entries, cut) = entry::entries_until(&lines, loose, Some(until));
-            let (at, loud): (Vec<usize>, Vec<Line>) = lines
-                .iter()
-                .enumerate()
-                .filter(|(_, l)| l.level >= Level::Warn)
-                .map(|(at, l)| (at, l.clone()))
-                .unzip();
+            crash::raise(&mut lines, search.among());
+            // The entries of the lines at these places.
+            let among = |places: &[usize]| {
+                let own: Vec<Line> = places.iter().map(|at| lines[*at].clone()).collect();
+                let (mut all, cut) = entry::entries_until(&own, search.loose(), Some(until));
+                all.iter_mut().for_each(|e| e.line = places[e.line]);
+                (all, cut)
+            };
+            let keys: HashSet<&str> = logged_keys(&lines).into_iter().collect();
+            let found = search.find(&lines, &keys, until);
+            let late = found.as_ref().and_then(|(_, cut)| *cut);
+            let (entries, cut) = match &found {
+                Some((found, _)) => among(found),
+                None => entry::entries_until(&lines, search.loose(), Some(until)),
+            };
+            let cut = cut.max(late);
+            let found = found.map_or_else(|| (0..lines.len()).collect(), |(found, _)| found);
+            let loud = |at: &&usize| lines[**at].level >= Level::Warn;
+            let at: Vec<usize> = found.iter().filter(loud).copied().collect();
             let mut problems = Vec::new();
-            if loud.len() < lines.len() {
-                problems = entry::entries_until(&loud, loose, Some(until)).0;
-                problems.iter_mut().for_each(|e| e.line = at[e.line]);
+            if at.len() < found.len() {
+                problems = among(&at).0;
             }
             Sought {
                 lines,
@@ -3345,7 +3656,7 @@ fn onward(
 /// `lines`, in at most `limit`.
 pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration) -> Res<SaidLines> {
     let limits = Limits::new(limit);
-    let (window, query) = asked(
+    let (window, mut query) = asked(
         &request.from,
         &request.to,
         request.worker.as_deref(),
@@ -3360,10 +3671,12 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
         Some(Some(found)) if window.from <= found.0 && found.0 <= window.to => found,
         Some(_) => return Err(CloudError::invalid("cursor is not one this worker gave")),
     };
+    let search = Search::of(&mut query, looks_here(ctx, &request.search).await);
     let _turn = turn(ctx, limits.read).await?;
-    let known = known(ctx, &request.environment_id, limits.read).await?;
+    let look = pipe::Look::to_hide();
+    let known = known(ctx, &request.environment_id, limits.read, look).await?;
+    search.may_look(&known.unhidden)?;
     let reader = Reader::new(ctx, &known, query, limits);
-    let loose = request.search.is_some();
     let mut level = request.level.filter(|_| way != Some(Way::All));
     let (sought, stop, lost) = loop {
         // Two seconds more: the frames of the first trace come after it.
@@ -3373,7 +3686,7 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
         };
         let enough = (wanted.as_str(), at, LINES + told + 1);
         let (mut sought, mut stop, lost) =
-            seek(&reader, &mut newest, level, enough, loose, limits.before).await?;
+            seek(&reader, &mut newest, level, enough, &search, limits.before).await?;
         let read = Window {
             from: stop.as_ref().map_or(window.from, |s| s.at),
             ..newest
@@ -3395,7 +3708,7 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
                 oldest(&mut crashes.lines);
                 let mut lines = std::mem::take(&mut sought.lines);
                 join(&mut lines, &mut crashes.lines);
-                sought = Sought::new(lines, loose, limits.before).await?;
+                sought = Sought::new(lines, &search, limits.before).await?;
                 // They matter only for a sentence that iii cloud marks no line of. One that is found among those known
                 // may be in what wasn't looked through too, but for the last minute, which waits for a later call. Once
                 // they are looked for, what is left is what couldn't be.
@@ -3469,12 +3782,13 @@ pub async fn lines_within(ctx: &Ctx, request: SaidLinesRequest, limit: Duration)
         _ if found.is_empty() => ".m",
         _ => ".l",
     };
-    Ok(SaidLines {
+    let told = SaidLines {
         lines: found,
         cursor: next.map(|(at, n)| format!("{at}.{n}{way}")),
         capped,
         unhidden: known.unhidden,
-    })
+    };
+    Ok(crate::agent_log::lines(ctx, told).await)
 }
 
 const ONE_MOMENT: &str =
@@ -3488,7 +3802,7 @@ async fn seek(
     window: &mut Window,
     level: Option<LogLevel>,
     (wanted, at, enough): (&str, i64, usize),
-    loose: bool,
+    search: &Search,
     until: std::time::Instant,
 ) -> Res<(Sought, Option<Stop>, Vec<Window>)> {
     let mut left = *window;
@@ -3530,7 +3844,7 @@ async fn seek(
         older.append(&mut lines);
         lines = older;
         group::in_order(&mut lines);
-        let sought = Sought::new(lines, loose, until).await?;
+        let sought = Sought::new(lines, search, until).await?;
         if let Some(at) = sought.cut {
             return Ok((sought, Some(Stop::new(at, CapReason::Time)), lost));
         }
@@ -3677,7 +3991,8 @@ mod tests {
         let asked = Asked {
             window: Window { from: 0, to: 240 },
             now: 240,
-            loose: false,
+            search: Search::All,
+            apart: false,
             level: None,
             total: None,
             unhidden: None,

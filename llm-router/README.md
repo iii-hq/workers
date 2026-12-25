@@ -458,9 +458,13 @@ A provider worker must:
    observer outlives router restarts. The declaration may carry `icon_svg`:
    one self-contained, monochrome `<svg>`
    document (square `viewBox`, no fixed size, at most 32 KiB). The router
-   echoes it in `router::provider::list` and the console paints it as a
-   `currentColor` mask beside the provider's models; a missing or malformed
-   mark falls back to the provider's initial.
+   echoes it in `router::provider::list` and the console paints it in one
+   colour beside the provider's models, so a new provider needs no console
+   release to show its logo; a missing or malformed mark falls back to the
+   provider's initial. For a brand the console has a logo of its own for
+   (`ade/web/src/lib/logos`), it shows that one, in the brand's colours, so a
+   service and the harness it runs look the same everywhere; change such a
+   logo there.
    The declaration may also carry `default_models`, the provider's
    recommended starting models in preference order (the current mid-range
    model first, then its predecessors), and `default_thinking_level`, the
@@ -538,6 +542,20 @@ provider has no switch; absent means the provider does not know. Consoles
 offer, hide or disable the Off choice accordingly. A provider that cannot
 switch reasoning off sends its lowest effort instead and reports a warning.
 
+A model's own levels are its `reasoning_efforts`, least first, in the vendor's
+words (`max` included, which `thinking_level` has no word for). A caller names
+one with `provider_options: {"<provider>": {"reasoning_effort": "max"}}`, which
+only `provider-anthropic` and `provider-openai-codex` read so far. They come
+from the provider's live model list. Where that list leaves them out, as a
+gateway that sends ids and limits only does, the router fills them,
+`supports_xhigh` and `supports_thinking_off` (and `supports_thinking: false`
+for a model that cannot) from its model file
+([`model-manifest.json`](model-manifest.json), by provider id and the vendor's
+model id; a gateway's prefix, a snapshot date and dots in the version make no
+difference). What a provider reports is never replaced, and a model neither of
+them describes stays unknown. The file is applied when the catalog is read, so
+the stored rows are the provider's own.
+
 ### Pricing tiers
 
 A model's `pricing` is its card in USD per million tokens (`input`,
@@ -594,9 +612,9 @@ needed.
   unknown. A
   provider tests its list against its own mapping with
   `provider_scaffold::inputs::probe`, which checks that the wire built from
-  a text, an image and a file block, and from an image inside a function
-  result, carries each declared kind as a part of its own and never the
-  file: a request schema cannot show this, since a schema can accept a
+  text and images (including an image inside a function result) carries
+  each declared kind as a part of its own. The wire must omit the file
+  reference and the audio, video and document bytes. A schema can accept a
   block its mapper drops. The probe shows what a build sends, not that the
   vendor accepts that shape, so a route whose shape is unproven stays
   undeclared.
@@ -607,8 +625,8 @@ the vendor says `no` or the build declares and leaves it out, `unknown`
 otherwise, which a caller treats as `no`. Which route a provider uses for a
 call is its own choice (a configured URL, or the tools a request asks for)
 and is not published, so a reader that cannot tell the route takes the
-answer for every route the provider might use. Today the router's content blocks carry text and inline
-images only, so no build can declare more. `provider-openai`,
+answer for every route the provider might use. Today only text and inline
+images can be declared for chat. `provider-openai`,
 `provider-anthropic`, `provider-xai` and `provider-deepseek` (text only: it
 replaces an image with a marker) declare their mappings; `provider-xai`
 declares images on Chat Completions only, since its Responses body reuses the
@@ -616,6 +634,21 @@ Chat Completions image part, which nothing shows `/v1/responses` accepts.
 Other providers list nothing yet. A new kind or transport needs the router
 upgraded before a provider declares it: an older router reads a value it
 does not know as nothing known.
+
+### Content blocks
+
+The chat schema also defines `audio`, `video` and `document` blocks with a
+`mime` type and base64 `data`. A document can include a `name`. It represents
+inline bytes of input kind `file`. The existing `file` block still refers to
+an upload by ID and carries no bytes.
+
+No chat provider maps these inline blocks yet. `router::chat`,
+`router::complete` and `router::count_tokens` reject the whole request
+before dispatch and report the block's path. Direct calls to provider
+streams and token counters also reject them. Messages and blocks need named
+fields. The check follows content inside `function_result` blocks and
+leaves function arguments alone.
+More than four nested results cause a refusal even for text alone.
 
 ### Speech providers
 

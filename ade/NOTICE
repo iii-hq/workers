@@ -1,0 +1,54 @@
+ADE third-party notices: the logos and the model picker in the console
+
+The logos of harnesses and model services belong to their companies and are
+used to name them. iii's own is iii's.
+
+web/src/lib/logos/t3.ts and web/src/assets/logos/antigravity.png come from
+T3 Code (https://github.com/pingdotgg/t3code, commit
+e97577c6a7620c8b806ddd137900d7012a99a847): OpenAI and Codex, Claude,
+Anthropic, Google Antigravity, Cursor, OpenCode, Pi, Kiro, Muse, fx, xAI and
+Grok, ElevenLabs, OpenRouter and Ollama. The drawings and their colours for
+light and dark are unchanged; Grok shows xAI's, where T3 Code shows Cursor's.
+OpenRouter, Ollama and Anthropic are Simple Icons' drawings
+(https://simpleicons.org, CC0 1.0). T3 Code is under this license:
+
+MIT License
+
+Copyright (c) 2026 T3 Tools Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+web/src/components/chat/model-picker comes from T3 Code as well (commit
+72387102edd) and is under the same license: the model picker, its search and
+the options of a model, changed to read this console's data.
+
+web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
+registry (https://github.com/agentclientprotocol/registry, as published at
+https://cdn.agentclientprotocol.com/registry/v1/latest on 23 December 2026),
+unchanged, each under the agent's id there. The registry is under the Apache
+License, Version 2.0: this repository's LICENSE file, which follows these
+notices in the console's own copy (NOTICE.txt). The console ships the logos and
+never loads one from the registry.
+
+web/src/lib/logos/services.ts takes the logos of the services neither has from
+the workers in this repository. provider-command-code, provider-deepseek,
+provider-llamacpp and provider-sarvam name the source in the file. In
+judge/assets/marks, Cloudflare's and GitHub's are Simple Icons' drawings (CC0
+1.0), laya's is from its repository (https://github.com/NandhaKishorM/laya) and
+TypeSafe's from its site's icon.

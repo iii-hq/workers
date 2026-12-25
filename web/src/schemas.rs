@@ -111,6 +111,17 @@ pub struct FetchPayload {
     /// Add `media: { images, videos, audios }` to the envelope.
     #[serde(default)]
     pub include_media: Option<bool>,
+    /// Page-reading mode: where in the page's text to start, in bytes. The
+    /// answer holds up to `max_bytes` from there and, while the text goes on,
+    /// `next_offset` to pass back as `offset`. Ignored without `format`.
+    #[serde(default)]
+    pub offset: Option<u64>,
+    /// Page-reading mode: `true`, on a first window (no `offset`, or 0), asks
+    /// a configured `page_reader` to read the link again rather than answer
+    /// from what it kept. Without a reader it changes nothing. Ignored without
+    /// `format`.
+    #[serde(default)]
+    pub fresh: Option<bool>,
 }
 
 impl FetchPayload {
@@ -216,6 +227,23 @@ pub struct FetchResponse {
     pub json: Option<serde_json::Value>,
     pub parse_error: Option<String>,
     pub redirect_chain: Option<Vec<String>>,
+    /// With `offset`: where the text goes on, to pass as `offset`; null at
+    /// its end. A page reader's answer leaves it out at the end, and where
+    /// `web` had to cut its body (`bytes_truncated`); a viewable image has none.
+    pub next_offset: Option<u64>,
+    /// Set when a page reader answered: its offsets count in its own text.
+    pub page_reader: Option<bool>,
+    /// From a page reader's answer: what it says of what it read, any of
+    /// `kind`, `site`, `author`, `published`, `duration_seconds`, `complete`,
+    /// `paywalled` and `warnings`. It takes what the body leaves of
+    /// `max_bytes`: its warnings are emptied, or it is left out, to fit.
+    pub reader: Option<serde_json::Value>,
+    /// Why web fell back to its own fetch. Contains `error` and `message`.
+    /// The code is `invalid_page_reader` for an invalid name,
+    /// `not_running` when the configured reader is missing,
+    /// `timeout` or `failed` when it did not answer usably, or the reader's
+    /// own failure code.
+    pub reader_error: Option<serde_json::Value>,
     /// The URL the response came from, after the redirects in
     /// `redirect_chain` (present with it).
     pub final_url: Option<String>,
@@ -296,6 +324,17 @@ mod tests {
                 .validate()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn page_offsets_are_unsigned_byte_counts() {
+        let page = |offset| {
+            payload(serde_json::json!({
+                "url": "https://example.org/", "format": "text", "offset": offset
+            }))
+        };
+        assert_eq!(page(10).unwrap().offset, Some(10));
+        assert!(page(-1).is_err());
     }
 
     #[test]

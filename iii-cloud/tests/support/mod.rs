@@ -3,8 +3,12 @@
 #![allow(dead_code)]
 
 pub mod keys;
+pub mod live;
+#[cfg(unix)]
+pub mod pipe;
 pub mod real_engine;
 pub mod repo;
+pub mod screens;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -140,6 +144,8 @@ pub struct Fake {
     pub fns: Mutex<HashMap<String, FakeFn>>,
     /// Every call made to a fake function: (id, payload).
     pub calls: Mutex<Vec<(String, serde_json::Value)>>,
+    /// A real engine, which is then asked what connections there are.
+    pub engine: Mutex<Option<Arc<iii_sdk::IIIClient>>>,
 }
 
 pub type FakeFn = std::sync::Arc<dyn Fn(serde_json::Value) -> Res<serde_json::Value> + Send + Sync>;
@@ -202,11 +208,23 @@ impl Platform for Fake {
     }
 
     fn emit(&self, event: ChangeEvent) {
+        if let Some(iii) = self.engine.lock().unwrap().clone() {
+            iii_cloud::ctx::IiiPlatform { iii }.emit(event.clone());
+        }
         self.events.lock().unwrap().push(event);
     }
 
     fn push(&self, function: &'static str, payload: serde_json::Value) {
+        // On a real engine it goes out as the product's does.
+        if let Some(iii) = self.engine.lock().unwrap().clone() {
+            iii_cloud::ctx::IiiPlatform { iii }.push(function, payload.clone());
+        }
         self.pushed.lock().unwrap().push((function.into(), payload));
+    }
+
+    fn is_heard(&self, function: &str, follow: &str) -> bool {
+        let real = self.engine.lock().unwrap().clone();
+        real.is_none_or(|iii| iii_cloud::ctx::IiiPlatform { iii }.is_heard(function, follow))
     }
 
     fn call<'a>(
@@ -219,6 +237,18 @@ impl Platform for Fake {
                 .lock()
                 .unwrap()
                 .push((function.to_string(), payload.clone()));
+            let real = self.engine.lock().unwrap().clone();
+            // What a test says of an observer goes before what the engine does.
+            let own = self.fns.lock().unwrap().contains_key(function);
+            if let Some(iii) = real.filter(|_| match function {
+                "engine::functions::info" => true,
+                _ if function.starts_with("engine::observers::") => !own,
+                _ => function.starts_with("engine::workers::"),
+            }) {
+                return iii_cloud::ctx::IiiPlatform { iii }
+                    .call(function, payload)
+                    .await;
+            }
             let f = self.fns.lock().unwrap().get(function).cloned();
             match f {
                 Some(f) => f(payload),
@@ -235,6 +265,23 @@ pub struct Harness {
     pub ctx: Arc<Ctx>,
     pub fake: Arc<Fake>,
     pub dir: tempfile::TempDir,
+}
+
+impl Harness {
+    /// `then`, as the registration of `id` serves this call: what is the person's is asked first.
+    pub async fn as_called<T>(
+        &self,
+        call: Option<iii_sdk::InvocationCtx>,
+        id: &str,
+        then: impl Future<Output = Result<T, iii_cloud::error::CloudError>>,
+    ) -> Result<T, iii_cloud::error::CloudError> {
+        use iii_cloud::power::{Caller, persons_call};
+        let asked = async {
+            persons_call(&self.ctx, id, &Caller::asking(&self.ctx).await).await?;
+            then.await
+        };
+        iii_sdk::scope(call, asked).await
+    }
 }
 
 /// A context against `cloud_url`, its store in a temp dir, waits of 10 ms. Its `iii` is the test's own, which

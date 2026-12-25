@@ -301,6 +301,23 @@ flowchart LR
 runtime connection settings, hosts injected worker UI assets, and transparently
 proxies `/ws` to the iii engine. The browser only ever talks to one origin.
 
+## Provider discovery
+
+The command palette, Add a provider and model setup follow **Include installable
+workers** in the Directory settings (`registry_search`, on by default). Turn it
+off to keep these views from fetching the public provider list automatically.
+ADE asks the current project's Directory for its configuration ID before
+reading the switch. If Directory is absent or predates
+`directory::configuration-id`, ADE offers **Search registry once** without
+asking you to update. If the settings read fails, times out or returns an
+invalid switch, ADE explains what to check. In each case, search waits for
+a click. Installed providers and local setup choices remain available.
+
+**Search registry once** fetches the provider list for this view without changing
+the setting. The browser contacts `api.workers.iii.dev` directly, including the
+console origin. The request uses the provider tag and pagination cursor. Search
+text stays local to the console and engine. Installing a worker is a separate action.
+
 ## Configuration
 
 The ADE worker registers a `console` entry with the central `configuration` worker.
@@ -387,10 +404,11 @@ removes it from the entry.
 | `GET /assets/*` | Embedded JS / CSS, content-hashed filenames. `Cache-Control: public, max-age=31536000, immutable` |
 | `GET /runtime` | Runtime settings for the SPA: the ADE worker namespace and the [usage reporting](#anonymous-usage-reporting) settings. `Cache-Control: no-store` |
 | `GET /ui` | Injected-asset manifest JSON (same shape as `ade::ui-manifest`). `no-cache` |
-| `GET /ui/*` | Current bytes for a registered injected UI asset. `no-cache` + `ETag: "<hash>"` (304 on `If-None-Match`) |
+| `GET /ui/*` | Current bytes for a registered injected UI asset, with `ETag: "<hash>"` (304 on `If-None-Match`). Under `?v=<hash>` with the content's own hash `private, max-age=31536000, immutable`: the browser keeps it. Any other address `no-cache` |
 | `GET /vendor/*` | Shared-dep ESM shims for injected scripts (react, `@iii-dev/console-ui`), generated at web build time. `no-cache` |
 | `GET /ws` (Upgrade) | WebSocket upgrade; transparent proxy to `engine_url` (drops a browser `registerfunction` of the console's own observable functions — `ade::ui::*`, `ade::workspace::on-changed`, `ade::compose::on-changed` — strips `private`, `args_format` and `observable` from browser registrations, and stamps `metadata.internal` on `registerfunction`) |
 | `GET /ws/ws/channels/{id}` (Upgrade) | Relays an SDK stream socket (a `File`, `Blob` or stream in a browser call payload) to the engine's `/ws/channels/{id}`, frames unchanged. Forwards only `key` and `dir`; same `Origin` check as `/ws`; the engine checks the access key. An engine that refuses the channel closes the socket with 1011, and a side lost without its close aborts the other with 1011 (never a clean end) |
+| `GET /NOTICE.txt` | The notices of the logos in the console, followed by the Apache License. `Cache-Control: no-cache, must-revalidate` |
 | anything else | `404 Not Found` |
 
 The SPA bundle is embedded into the binary at compile time via [`rust-embed`](https://docs.rs/rust-embed) — the released `ade` has no separate `dist/` directory, no side-car asset server, and no runtime filesystem dependency for the UI.

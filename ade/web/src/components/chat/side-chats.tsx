@@ -1,4 +1,5 @@
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
+import { formatDateTime } from '@iii-dev/console-ui/format'
 import {
   ArrowLeft,
   BookmarkPlus,
@@ -42,9 +43,9 @@ import { effortStopLabel } from './ReasoningEffortSlider'
  */
 
 function clockTime(at: number): string {
-  return new Date(at).toLocaleTimeString([], {
-    hour: '2-digit',
-    minute: '2-digit',
+  return formatDateTime(at, {
+    date: false,
+    time: { hour: '2-digit', minute: '2-digit' },
   })
 }
 

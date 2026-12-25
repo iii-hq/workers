@@ -332,6 +332,29 @@ def test_every_changed_binary_worker_is_booted_once() -> None:
     assert named_step(other["steps"], "Interface boot smoke")["uses"] == "./.github/actions/interface-smoke"
 
 
+def test_web_reader_handoff_runs_before_recording_a_pass() -> None:
+    steps = workflow("ci.yml")["jobs"]["rust"]["steps"]
+    handoff = named_step(steps, "Test Web page reader on a dedicated engine")
+    assert handoff["if"] == "github.event_name == 'pull_request' && matrix.worker == 'web'"
+    assert handoff["run"] == "bash tests/run-page-reader-engine.sh"
+    assert steps.index(named_step(steps, "Interface boot smoke")) < steps.index(handoff)
+    assert steps.index(handoff) < steps.index(named_step(steps, "Record that this content passed"))
+
+
+def test_the_ades_cold_start_limits_run_before_it_counts_as_passed() -> None:
+    steps = workflow("ci.yml")["jobs"]["rust"]["steps"]
+    limits = named_step(steps, "Cold start limits (ade)")
+    assert limits["if"] == "github.event_name == 'pull_request' && matrix.worker == 'ade'"
+    assert "pnpm test:cold-start" in limits["run"]
+    names = [step.get("name") for step in steps]
+    # The smoke builds the binary and installs the engine it opens.
+    assert (
+        names.index("Interface boot smoke")
+        < names.index("Cold start limits (ade)")
+        < names.index("Record that this content passed")
+    )
+
+
 def test_the_smoke_boots_in_a_clean_copy_of_the_worker() -> None:
     # What the tests left in the checkout (a data/ dir) would hide the crash
     # this smoke exists for.

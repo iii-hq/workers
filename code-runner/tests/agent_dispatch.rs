@@ -60,6 +60,20 @@ const FORBIDDEN: &[&str] = &[
     "harness::ask::open",
     "harness::ask::answer",
     "kanban::question::answer",
+    "iii-cloud::handoff",
+    "iii-cloud::handoff::reach",
+    "iii-cloud::handoff::bind",
+    "iii-cloud::handoff::stop",
+    "iii-cloud::agent::send",
+    "iii-cloud::agent::answer",
+    "iii-cloud::deploy",
+    "iii-cloud::promote",
+    "iii-cloud::api::write",
+    "iii-cloud::values::save",
+    "iii-cloud::secret::provide",
+    "iii-cloud::secret::generate",
+    "iii-cloud::clone",
+    "iii-cloud::folders",
     "secrets::resolve",
     "secrets::set",
     "secrets::compare-and-set",
@@ -69,11 +83,6 @@ const FORBIDDEN: &[&str] = &[
     "secrets::on-config-change",
     "secrets::on-changed",
     "secrets::future-operation",
-    // The person's own in iii cloud.
-    "iii-cloud::secret::generate",
-    "iii-cloud::promote",
-    "iii-cloud::clone",
-    "iii-cloud::folders",
 ];
 
 async fn denied<T: std::fmt::Debug>(

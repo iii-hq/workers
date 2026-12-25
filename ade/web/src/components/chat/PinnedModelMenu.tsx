@@ -13,6 +13,7 @@ import {
   useReducedMotion,
 } from 'motion/react'
 import {
+  type CSSProperties,
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
@@ -227,10 +228,13 @@ interface NavRow {
  * current model, and a footer with Manage models (the library dialog,
  * where the five favorites are pinned and arranged) and Add provider (the
  * registry page). All models opens collapsed under the favorites and
- * expanded when there are none, so the favorites come first and the catalog
- * is one click away. Typing searches the whole catalog: the list becomes every
+ * expanded when there are none, so the menu stays short without hiding
+ * the catalog. Typing searches the whole catalog: the list becomes every
  * matching model grouped by provider, with a Configure link per provider.
  */
+/** Five 40px rows and their padding: a search never opens a shorter list. */
+const MIN_SEARCH_LIST_HEIGHT = 5 * 40 + 4 * 2 + 12
+
 export function PinnedModelMenu({
   value,
   options,
@@ -259,6 +263,9 @@ export function PinnedModelMenu({
   const accounts = useProviderAccounts()
   const [filter, setFilter] = useState('')
   const [activeIndex, setActiveIndex] = useState<number | null>(null)
+  // The list's height when a search began: results scroll inside it, so the
+  // popover never jumps as the filter narrows or widens them.
+  const [heldListHeight, setHeldListHeight] = useState<number | null>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const allModelsRef = useRef<HTMLButtonElement>(null)
   const reduceMotion = useReducedMotion() ?? false
@@ -486,7 +493,6 @@ export function PinnedModelMenu({
           providerIconSvg={provider?.icon_svg}
           providerLabel={label}
           providerId={providerForModel(id)}
-          className="text-ink-faint"
         />
         <span className="min-w-0 truncate">
           {formatModelLabel(option.label)}
@@ -536,7 +542,6 @@ export function PinnedModelMenu({
                 iconSvg={provider?.icon_svg}
                 label={state.providerLabel}
                 providerId={group.label}
-                className="text-ink-faint"
               />
               <span className="min-w-0 truncate">{state.providerLabel}</span>
             </h3>
@@ -647,7 +652,6 @@ export function PinnedModelMenu({
             iconSvg={provider?.icon_svg}
             label={label}
             providerId={row.providerId}
-            className="text-ink-faint"
           />
           <span className="min-w-0 flex-1 truncate">Configure {label}</span>
           <ChevronRight
@@ -680,7 +684,6 @@ export function PinnedModelMenu({
             providerIconSvg={provider?.icon_svg}
             providerLabel={label}
             providerId={providerId}
-            className="text-ink-faint"
           />
           <span className="min-w-0 truncate">{name}</span>
           <ModelIdentityMeta
@@ -748,7 +751,16 @@ export function PinnedModelMenu({
           type="search"
           value={filter}
           onChange={(event) => {
-            setFilter(event.target.value)
+            const next = event.target.value
+            if (!searching && filterWordsOf(next).length > 0) {
+              setHeldListHeight(
+                Math.max(
+                  listRef.current?.offsetHeight ?? 0,
+                  MIN_SEARCH_LIST_HEIGHT,
+                ),
+              )
+            }
+            setFilter(next)
             setActiveIndex(0)
           }}
           onKeyDown={onSearchKeyDown}
@@ -774,9 +786,17 @@ export function PinnedModelMenu({
         id="model-picker-list"
         ref={listRef}
         data-model-menu-view={showCatalog ? 'catalog' : 'favorites'}
-        // `relative`: the rows' screen-reader text is absolutely placed, and
-        // would otherwise lie outside the list and let the picker itself scroll.
-        className="relative flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain p-1.5"
+        className={cn(
+          'flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain p-1.5',
+          searching &&
+            heldListHeight != null &&
+            'flex-[0_1_auto] h-(--held-list-height)',
+        )}
+        style={
+          searching && heldListHeight != null
+            ? ({ '--held-list-height': `${heldListHeight}px` } as CSSProperties)
+            : undefined
+        }
       >
         {loading ? (
           <div className="px-2 py-3 text-ink-faint">Loading model catalog…</div>
@@ -900,8 +920,8 @@ export function PinnedModelMenu({
             )}
 
             {/* All models: the whole catalog, grouped by provider, folded
- under the favorites; a model is a click away without leaving
- the menu. The wrapper is
+ under the favorites so the menu stays short; a model is a
+ click away without leaving the menu. The wrapper is
                 `display: contents` so the header is a direct child of the
  scrolling list and can stick to either edge: at the bottom
  while folded (visible even when the favorites overflow a
