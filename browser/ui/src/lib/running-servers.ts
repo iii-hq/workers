@@ -25,7 +25,7 @@ const serverSchema = z.object({
   id: z.string(),
   port: z.number(),
   url: z.string().regex(/^https?:\/\//),
-  /** The program. Absent for another user's. */
+  /** The program. Absent for another user's, or one that can't be looked into. */
   name: z.string().nullish(),
   folder: z.string().nullish(),
   /** The conversation it was started from. */
