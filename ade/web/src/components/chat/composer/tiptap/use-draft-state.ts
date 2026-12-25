@@ -34,10 +34,19 @@ import {
   nextHistoryTarget,
   queuedTargetFor,
 } from '../../queue-history'
-import type { ComposerHost, ComposerSubmitPayload } from '../host'
+import type { ComposerHost, ComposerSubmitPayload, SentPrompt } from '../host'
 import { isInCodeBlock } from './code-position'
 import type { DraftEditorHandle } from './DraftEditor'
 import type { ChipPlacement, SentDraft } from './draft'
+import { filesLeftBehind, stepPrompt } from './prompt-history'
+
+/** Pages that one ↑ looks through for a message of the person's. */
+const MAX_PAGES = 8
+
+/** Whether nothing of the message `was` is left at either end of `text`. */
+function isAnother(text: string, was: string): boolean {
+  return !text.includes(was.slice(0, 12)) && !text.includes(was.slice(-12))
+}
 
 function withoutOffset({ offset, ...attachment }: Attachment): Attachment {
   void offset
@@ -75,6 +84,10 @@ export function useDraftState(
 
   // The queued message in the editor; `null` = the person's own draft.
   const browsedRef = useRef<string | null>(null)
+  // The sent message in the box; the person's own again once they change it.
+  const recalled = useRef<SentPrompt | null>(null)
+  // ↑ for a message that isn't loaded yet: how many pages it may still take.
+  const pagesLeft = useRef(0)
   // Each browse is numbered, so a late answer never settles a newer one.
   const browseCount = useRef(0)
   const browse = useCallback((id: string | null) => {
@@ -154,6 +167,7 @@ export function useDraftState(
         return
       }
       waiting.current = null
+      pagesLeft.current = 0
       if (browsed !== null) {
         queue?.onEdit(browsed, empty ? null : payload)
         browse(null)
@@ -161,6 +175,8 @@ export function useDraftState(
         if (empty) return
         beforeSend?.()
         now.submit(payload)
+        if (recalled.current) setNotice(null)
+        recalled.current = null
       }
       clear()
       hostRef.current.draft.onTextChange('')
@@ -189,6 +205,11 @@ export function useDraftState(
     (text: string, ids: string[]) => {
       textRef.current = text
       setHasText(text.trim() !== '')
+      pagesLeft.current = 0
+      if (recalled.current && isAnother(text, recalled.current.text)) {
+        recalled.current = null
+        setNotice(null)
+      }
       if (waiting.current !== text) waiting.current = null
       if (waitsForFiles.current !== null && waitsForFiles.current !== text) {
         waitsForFiles.current = null
@@ -370,6 +391,8 @@ export function useDraftState(
       if (previous !== null && previous !== target.id) {
         hostRef.current.queue?.onRelease(previous)
       }
+      recalled.current = null
+      pagesLeft.current = 0
       browse(target.id)
       const count = browseCount.current
       show(target.attachments.map(withoutOffset))
@@ -393,19 +416,76 @@ export function useDraftState(
     if (id !== null && !queued?.some((message) => message.id === id)) drop()
   }, [queued, drop])
 
-  const history = useCallback(
-    (direction: 'up' | 'down') =>
-      load(
-        nextHistoryTarget(
-          hostRef.current.queue?.messages ?? [],
-          browsedRef.current,
-          textRef.current,
-          direction,
-          filesRef.current,
-        ),
-      ),
-    [load],
+  const recall = useCallback(
+    (direction: 'up' | 'down'): boolean => {
+      const { sent, draft: own } = hostRef.current
+      const editor = editorRef.current
+      // Files here, or on their way, make it a draft of the person's own.
+      if (!sent || filesRef.current.length > 0 || arriving.current > 0) {
+        return false
+      }
+      const at =
+        recalled.current?.text === textRef.current ? recalled.current : null
+      if (at ? !editor?.isAtEdge(direction) : textRef.current !== '') {
+        return false
+      }
+      const next = stepPrompt(sent.prompts(), at, direction)
+      if (next === undefined) {
+        if (direction === 'down' || !sent.loadEarlier) return false
+        pagesLeft.current = MAX_PAGES
+        sent.loadEarlier()
+        return true
+      }
+      recalled.current = next
+      waiting.current = null
+      pagesLeft.current = 0
+      const text = next?.text ?? ''
+      textRef.current = text
+      setHasText(text !== '')
+      editor?.replace(text)
+      own.onTextChange(text)
+      setNotice(next ? filesLeftBehind(next.files) : null)
+      return true
+    },
+    [editorRef],
   )
+
+  const history = useCallback(
+    (direction: 'up' | 'down') => {
+      const { queue, sent } = hostRef.current
+      const queued = queue?.messages ?? []
+      if (recalled.current?.text === textRef.current) return recall(direction)
+      // What waits comes first: it is taken out of the queue, and one that
+      // was sent is only copied, so one key must not mix them.
+      if (queued.length > 0 || browsedRef.current !== null) {
+        return load(
+          nextHistoryTarget(
+            queued,
+            browsedRef.current,
+            textRef.current,
+            direction,
+            filesRef.current,
+          ),
+        )
+      }
+      return sent?.waits ? false : recall(direction)
+    },
+    [load, recall],
+  )
+
+  // The page that ↑ asked for is here. Whatever the person does meanwhile
+  // takes the wish back.
+  const loadingEarlier = host.sent?.loadingEarlier
+  useEffect(() => {
+    if (loadingEarlier || pagesLeft.current === 0) return
+    const { sent } = hostRef.current
+    const left = pagesLeft.current - 1
+    pagesLeft.current = 0
+    if (!sent || sent.earlierFailed || !editorRef.current?.hasFocus()) return
+    history('up')
+    // An agent's long turn can fill a page alone.
+    if (pagesLeft.current > 0) pagesLeft.current = left
+  }, [loadingEarlier, editorRef, history])
 
   // The queue's Edit. A request already here on mount was answered before.
   const { editQueuedRequest } = host

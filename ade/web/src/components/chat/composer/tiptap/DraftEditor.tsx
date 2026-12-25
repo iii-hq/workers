@@ -3,6 +3,7 @@
 
 import type { Editor } from '@tiptap/core'
 import { type EditorState, Selection } from '@tiptap/pm/state'
+import type { EditorView } from '@tiptap/pm/view'
 import { EditorContent, useEditor } from '@tiptap/react'
 import {
   type Ref,
@@ -29,6 +30,7 @@ import {
   loadDraft,
   openWithChips,
   removeChips,
+  replaceDraft,
   type SentDraft,
   sentDraft,
 } from './draft'
@@ -48,10 +50,15 @@ import './draft-editor.css'
 export interface DraftEditorHandle {
   /** Where the caret was, or at the end of the draft. */
   focus: (atEnd?: boolean) => void
+  hasFocus: () => boolean
+  /** Whether ↑ or ↓ would leave the text: the caret is on its outer line. */
+  isAtEdge: (direction: 'up' | 'down') => boolean
   /** The draft as a message, with each chip's place. */
   read: () => SentDraft
   /** Open another draft; it starts its own undo history. */
   load: (text: string, chips?: readonly DraftChip[]) => void
+  /** Text in the place of the draft, as one step that can be undone. */
+  replace: (text: string) => void
   /** Text as if it were pasted, with files' chips at their places in it. */
   insertText: (text: string, chips?: DraftChip[]) => void
   /**
@@ -106,6 +113,15 @@ const sameIds = (a: readonly string[], b: readonly string[]) =>
  */
 function onPage(editor: Editor | null): Editor | null {
   return editor && !editor.isDestroyed ? editor : null
+}
+
+function isAtEdge(view: EditorView, direction: 'up' | 'down'): boolean {
+  const { selection, doc } = view.state
+  if (!selection.empty) return false
+  const edge = (direction === 'up' ? Selection.atStart : Selection.atEnd)(doc)
+  return (
+    selection.$from.sameParent(edge.$from) && view.endOfTextblock(direction)
+  )
 }
 
 /** A long draft opens where the caret is, at its end. */
@@ -310,6 +326,11 @@ export function DraftEditor(props: DraftEditorProps) {
         if (atEnd) shown.view.dispatch(tr.setSelection(Selection.atEnd(doc)))
         shown.view.focus()
       },
+      hasFocus: () => onPage(editor)?.view.hasFocus() ?? false,
+      isAtEdge: (direction) => {
+        const shown = onPage(editor)
+        return shown !== null && isAtEdge(shown.view, direction)
+      },
       read: () =>
         editor ? sentDraft(editor.state.doc) : { text: '', chips: [] },
       load: (text, placed = []) => {
@@ -319,6 +340,14 @@ export function DraftEditor(props: DraftEditorProps) {
         known.current = { text, ids: attachmentIds(opened.current.doc) }
         showEnd(editor)
         setEmpty(text === '' && placed.length === 0)
+      },
+      replace: (text) => {
+        if (!onPage(editor)) return
+        opened.current = openWithChips(editor.schema, text, [])
+        known.current = { text, ids: [] }
+        replaceDraft(editor, opened.current)
+        showEnd(editor)
+        setEmpty(text === '')
       },
       insertText: (text, chips) => {
         if (onPage(editor)) insertDraftText(editor, text, { chips })
