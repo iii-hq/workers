@@ -4,8 +4,8 @@ import { type Color, contrast } from './color'
  * A theme's colours are the variables of iii's own palette (`src/index.css`),
  * without the dashes. The console's surfaces, text, lines and states, and a
  * worker page's, are aliases of these, so a theme sets these and nothing
- * else. Colours that name something (a project, an account, a worker) and
- * code keep their own.
+ * else. Colours that name something (a project, an account, a worker)
+ * keep their own; code's are in `code.ts`.
  */
 export const ROLES = [
   'background',
@@ -51,6 +51,8 @@ export const ROLES = [
 ] as const
 
 export type Role = (typeof ROLES)[number]
+const ROLE_NAMES: ReadonlySet<string> = new Set(ROLES)
+export const isRole = (name: string): name is Role => ROLE_NAMES.has(name)
 export type Mode = 'light' | 'dark'
 export type Palette = Record<Role, string>
 /** The contrast setting of `appearance-prefs.ts`, as it is drawn. */

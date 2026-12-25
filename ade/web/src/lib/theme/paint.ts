@@ -1,8 +1,9 @@
 import { CODE_TONE_NAMES, codeTones } from './code'
 import { CANONICAL_COLOR } from './color'
 import { guardPalette } from './guard'
+import { findTheme } from './library'
 import { type Contrast, type Mode, type Palette, ROLES } from './palette'
-import { findTheme } from './themes'
+import type { Theme, ThemeSide } from './themes'
 
 /** What `index.html` paints before the console's script arrives. */
 export const PAINT_KEY = 'iii-theme-paint'
@@ -10,28 +11,29 @@ export const PAINT_KEY = 'iii-theme-paint'
 /** The theme chosen for light and the one for dark, by id. */
 export type ThemeChoice = Record<Mode, string>
 
-/** The palette on the page; `null` is iii's own look. For what draws its own
- *  colours, such as the code editor: `html[data-theme]` tells of a change. */
-let onThePage: Palette | null = null
-export const paintedPalette = (): Palette | null => onThePage
-
 /** One mode of a theme, ready to be put on the page. */
 interface Paint {
   id: string
   colors: Palette
+  code?: ThemeSide['code']
 }
+
+/** The theme on the page; `null` is iii's own look. For what draws its own
+ *  colours, such as the code editor: `html[data-theme]` tells of a change. */
+let onThePage: Paint | null = null
+export const paintedTheme = (): Paint | null => onThePage
 
 function paintOf(
   mode: Mode,
-  choice: ThemeChoice,
+  theme: Theme | undefined,
   contrast: Contrast,
 ): Paint | null {
-  const theme = findTheme(choice[mode])
-  const given = theme?.[mode]
-  if (!theme || !given) return null
+  const side = theme?.[mode]
+  if (!theme || !side) return null
   return {
     id: theme.id,
-    colors: guardPalette(mode, given, contrast).palette,
+    colors: guardPalette(mode, side.colors, contrast).palette,
+    code: side.code,
   }
 }
 
@@ -69,12 +71,25 @@ export function paintTheme(
   contrast: Contrast,
 ): Palette | null {
   const paints = {
-    light: paintOf('light', choice, contrast),
-    dark: paintOf('dark', choice, contrast),
+    light: paintOf('light', findTheme(choice.light), contrast),
+    dark: paintOf('dark', findTheme(choice.dark), contrast),
   }
   remember(paints)
+  return put(mode, paints[mode])
+}
+
+/** Show a theme that nobody chose yet: the one pointed at or being made. It
+ *  isn't remembered, so a reload is back at what was chosen. */
+export function showTheme(
+  mode: Mode,
+  theme: Theme,
+  contrast: Contrast,
+): Palette | null {
+  return put(mode, paintOf(mode, theme, contrast))
+}
+
+function put(mode: Mode, paint: Paint | null): Palette | null {
   const root = document.documentElement
-  const paint = paints[mode]
   for (const role of ROLES) {
     const color = paint?.colors[role]
     if (color && CANONICAL_COLOR.test(color)) {
@@ -83,13 +98,13 @@ export function paintTheme(
       root.style.removeProperty(`--${role}`)
     }
   }
-  const tones = paint && codeTones(mode, paint.colors)
+  const tones = paint && codeTones(mode, paint.colors, paint.code)
   for (const tone of CODE_TONE_NAMES) {
     const name = `--color-syntax-${tone}`
     if (tones) root.style.setProperty(name, tones[tone])
     else root.style.removeProperty(name)
   }
-  onThePage = paint?.colors ?? null
+  onThePage = paint
   if (paint) root.dataset.themeId = paint.id
   else delete root.dataset.themeId
   return paint?.colors ?? null

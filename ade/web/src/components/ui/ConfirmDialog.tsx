@@ -185,7 +185,12 @@ export function ConfirmDialog({
 export interface ConfirmOptions
   extends Pick<
     ConfirmDialogProps,
-    'title' | 'description' | 'confirmLabel' | 'cancelLabel' | 'tone'
+    | 'title'
+    | 'description'
+    | 'confirmLabel'
+    | 'cancelLabel'
+    | 'tone'
+    | 'returnFocus'
   > {}
 
 /**

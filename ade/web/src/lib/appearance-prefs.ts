@@ -74,6 +74,21 @@ export const readAppearance = store.read
 export const writeAppearance = store.write
 export const useAppearance = store.use
 
+/** Whether the browser keeps the choices for the next opening. */
+export function appearanceIsKept(): boolean {
+  try {
+    const stored = localStorage.getItem(APPEARANCE_KEY) ?? '{}'
+    const { lightTheme, darkTheme } = store.read()
+    const kept = JSON.parse(stored)
+    return (
+      (kept.lightTheme ?? OWN_LOOK) === lightTheme &&
+      (kept.darkTheme ?? OWN_LOOK) === darkTheme
+    )
+  } catch {
+    return false
+  }
+}
+
 /** The contrast to draw: what was chosen, or what the device asks for. */
 export function drawnContrast(
   contrast: Contrast,

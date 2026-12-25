@@ -21,7 +21,7 @@ import htmlWorker from 'monaco-editor/language/html/html.worker.js?worker'
 import jsonWorker from 'monaco-editor/language/json/json.worker.js?worker'
 import tsWorker from 'monaco-editor/language/typescript/ts.worker.js?worker'
 import { themedEditor } from './theme/code'
-import { paintedPalette } from './theme/paint'
+import { paintedTheme } from './theme/paint'
 
 export const CONSOLE_THEME = 'iii-console'
 
@@ -186,8 +186,8 @@ function syncTheme(): void {
   const mode =
     document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
   const own = mode === 'dark' ? VESPER : MIN_LIGHT
-  const palette = paintedPalette()
-  const p = palette ? themedEditor(own, mode, palette) : own
+  const theme = paintedTheme()
+  const p = theme ? themedEditor(own, mode, theme.colors, theme.code) : own
   const t = (hex: string) => hex.slice(1)
   monaco.editor.defineTheme(CONSOLE_THEME, {
     base: p.base,

@@ -39,7 +39,9 @@ appearance settings and the two wider chat columns
 (web/src/lib/appearance-prefs.ts, web/src/index.css), and the colour
 maths of themes (web/src/lib/theme/color.ts, from
 packages/shared/src/themeColors.ts) and the seed colours of the themes Grove,
-Ocean, Ember and Iris (web/src/lib/theme/themes.ts).
+Ocean, Ember and Iris (web/src/lib/theme/themes.ts), and which of VS Code's
+colours stands for what in an imported theme (web/src/lib/theme/theme-file.ts,
+from packages/shared/src/vscodeThemeImport.ts).
 
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at

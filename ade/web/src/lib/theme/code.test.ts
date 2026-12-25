@@ -25,7 +25,7 @@ it("starts from the stylesheet's own tones", () => {
 describe.each(BUILT_IN_THEMES)('code in $name', (theme) => {
   it('reads on the page, on a card and on a changed line', () => {
     for (const mode of ['light', 'dark'] as const) {
-      const { palette } = guardPalette(mode, theme[mode] ?? {})
+      const { palette } = guardPalette(mode, theme[mode]?.colors ?? {})
       const card = color(palette.card)
       const changed = (role: 'success' | 'destructive') =>
         flatten({ ...color(palette[role]), alpha: 0.12 }, card)
@@ -44,7 +44,10 @@ describe.each(BUILT_IN_THEMES)('code in $name', (theme) => {
 })
 
 it('gives the editor the page, readable code and only hex', () => {
-  const { palette } = guardPalette('dark', BUILT_IN_THEMES[0].dark ?? {})
+  const { palette } = guardPalette(
+    'dark',
+    BUILT_IN_THEMES[0].dark?.colors ?? {},
+  )
   const editor = themedEditor(
     {
       base: 'vs-dark',

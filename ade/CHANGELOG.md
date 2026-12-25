@@ -25,8 +25,15 @@
   console opens in the theme's colours at once. A theme is colours only, and each one is checked as
   it is painted: text, buttons and status colours stay readable, also for people who can't tell red
   from green.
+- **A theme editor.** Make a theme starts from the one you use: two colours are enough, the others can
+  be set, too. The page shows it while you work, with undo, and is as before if you leave without saving.
+  Pointing at a theme shows it, too.
+- **Your own themes from a file.** Settings, Appearance, Your themes takes theme files from iii, VS
+  Code and T3 Code, and exports them. Only colours are read; own CSS is left out and no address in a
+  file is opened. A broken or too big file says so and changes nothing. They are kept in this browser.
 - **Code follows the theme.** The code editor, code in the chat and the Traces page lie on the chosen
-  theme's page; iii's own code colours stay and are made readable there.
+  theme's page, in the theme's own code colours where it brings some and in iii's otherwise, made
+  readable there.
 - **Contrast, chat width and panel animation in Settings, Appearance.** Contrast follows the device
   (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
   wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and

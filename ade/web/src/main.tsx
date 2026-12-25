@@ -29,6 +29,7 @@ import { installRefreshTurn } from '@/lib/refresh-turn'
 import { registerServiceWorker } from '@/lib/register-service-worker'
 import { reloadOnStaleChunk } from '@/lib/reload-on-stale-chunk'
 import { initTelemetry } from '@/lib/telemetry'
+import { subscribeThemes } from '@/lib/theme/library'
 import { setUiAssetsStatus } from '@/lib/ui-slots'
 import { App } from './App'
 import './index.css'
@@ -45,6 +46,7 @@ installRandomUUIDPolyfill()
 // This device's theme, contrast, chat width and panel speed, before anything
 // renders.
 startAppearance(repaintTheme)
+subscribeThemes(repaintTheme)
 
 // Refresh buttons everywhere (console and worker pages) turn when pressed.
 installRefreshTurn()

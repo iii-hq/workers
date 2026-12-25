@@ -304,7 +304,7 @@ it("knows iii's own look", () => {
 describe.each(BUILT_IN_THEMES)('the theme $name', (theme) => {
   it('keeps its small grey text at 4.5 to 1 or more', () => {
     for (const mode of ['light', 'dark'] as const) {
-      const { palette } = guardPalette(mode, theme[mode] ?? {})
+      const { palette } = guardPalette(mode, theme[mode]?.colors ?? {})
       for (const words of ['muted-foreground', 'ink-ghost'] as const) {
         const row = mix(
           color(palette.accent),
@@ -322,7 +322,7 @@ describe.each(BUILT_IN_THEMES)('the theme $name', (theme) => {
 
   it('has an accent nobody takes for an error or a warning', () => {
     for (const mode of ['light', 'dark'] as const) {
-      const { palette } = guardPalette(mode, theme[mode] ?? {})
+      const { palette } = guardPalette(mode, theme[mode]?.colors ?? {})
       const accent = color(palette.primary)
       for (const role of ['destructive', 'warning'] as const) {
         const alarm = color(palette[role])
@@ -337,7 +337,7 @@ describe.each(BUILT_IN_THEMES)('the theme $name', (theme) => {
 
   it('reads in light and dark at every contrast, as it was drawn', () => {
     for (const mode of ['light', 'dark'] as const) {
-      const given = theme[mode] ?? {}
+      const given = theme[mode]?.colors ?? {}
       expectReadableAlways(mode, given)
       const { palette } = guardPalette(mode, given)
       const own = (role: Role, ground: Role) =>

@@ -1,18 +1,28 @@
-import { type CSSProperties, type KeyboardEvent, useMemo } from 'react'
+import {
+  type CSSProperties,
+  type KeyboardEvent,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react'
 import { Pressable } from '@/components/ui/Pressable'
 import { useMediaQuery } from '@/hooks/use-media-query'
+import { showTheme, useTheme } from '@/hooks/use-theme'
 import {
   drawnContrast,
   MORE_CONTRAST_QUERY,
   useAppearance,
   writeAppearance,
 } from '@/lib/appearance-prefs'
+import type { Draft } from '@/lib/theme/draft'
 import { guardPalette } from '@/lib/theme/guard'
+import { isBuiltIn, themesFor, useAddedThemes } from '@/lib/theme/library'
 import { type Mode, OWN_LOOK_COLORS } from '@/lib/theme/palette'
-import { OWN_LOOK, type Theme, themesFor } from '@/lib/theme/themes'
+import { OWN_LOOK, type Theme } from '@/lib/theme/themes'
 import { cn } from '@/lib/utils'
 import { SettingsRow } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
+import { AddedThemesRow } from './AddedThemesRow'
 
 const FIELD = { light: 'lightTheme', dark: 'darkTheme' } as const
 const OWN: Record<Mode, Theme> = {
@@ -28,7 +38,7 @@ function Preview({ theme, mode }: { theme: Theme; mode: Mode }) {
     () =>
       theme.id === OWN_LOOK
         ? OWN_LOOK_COLORS[mode]
-        : guardPalette(mode, theme[mode] ?? {}, drawn).palette,
+        : guardPalette(mode, theme[mode]?.colors ?? {}, drawn).palette,
     [theme, mode, drawn],
   )
   const fill = (color: string): CSSProperties => ({ backgroundColor: color })
@@ -71,18 +81,37 @@ function Preview({ theme, mode }: { theme: Theme; mode: Mode }) {
 
 /**
  * The themes that have colours for one mode, as a radio group: the arrow keys
- * move the choice, and it shows at once if the page is in that mode.
+ * move the choice, and it shows at once if the page is in that mode. So does a
+ * theme the mouse points at, until it leaves; `still` while one is being made.
  */
-function ThemeChoice({ mode, label }: { mode: Mode; label: string }) {
+function ThemeChoice({
+  mode,
+  label,
+  still,
+}: {
+  mode: Mode
+  label: string
+  still: boolean
+}) {
   const [prefs] = useAppearance()
-  const themes = [OWN[mode], ...themesFor(mode)]
+  const [pageMode] = useTheme()
+  const points = !still && pageMode === mode
+  // Settings can close under the pointer.
+  useEffect(() => {
+    if (points) return () => showTheme(null)
+  }, [points])
+  const themes = [OWN[mode], ...themesFor(mode, useAddedThemes())]
   const chosen = prefs[FIELD[mode]]
   // A theme that is gone shows as iii's own look, which is what is painted.
   const at = Math.max(
     0,
     themes.findIndex((theme) => theme.id === chosen),
   )
-  const choose = (theme: Theme) => writeAppearance({ [FIELD[mode]]: theme.id })
+  const choose = (theme: Theme) => {
+    writeAppearance({ [FIELD[mode]]: theme.id })
+    // Chosen is chosen, wherever the mouse is.
+    showTheme(null)
+  }
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const forward = event.key === 'ArrowRight' || event.key === 'ArrowDown'
@@ -103,6 +132,7 @@ function ThemeChoice({ mode, label }: { mode: Mode; label: string }) {
       role="radiogroup"
       aria-label={label}
       onKeyDown={onKeyDown}
+      onPointerLeave={points ? () => showTheme(null) : undefined}
       className="grid w-full grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))] gap-3"
     >
       {themes.map((theme, index) => (
@@ -112,6 +142,11 @@ function ThemeChoice({ mode, label }: { mode: Mode; label: string }) {
           aria-checked={index === at}
           tabIndex={index === at ? 0 : -1}
           onClick={() => choose(theme)}
+          onPointerEnter={(event) => {
+            if (points && event.pointerType === 'mouse') {
+              showTheme({ theme, mode })
+            }
+          }}
           className={cn(
             'flex min-w-0 flex-col gap-2 rounded-xl border p-1.5 text-left text-sm hover:bg-surface-hover',
             index === at
@@ -120,7 +155,17 @@ function ThemeChoice({ mode, label }: { mode: Mode; label: string }) {
           )}
         >
           <Preview theme={theme} mode={mode} />
-          <span className="truncate px-1 pb-0.5">{theme.name}</span>
+          <span className="flex min-w-0 items-baseline gap-1.5 px-1 pb-0.5">
+            <span className="truncate">
+              <bdi>{theme.name}</bdi>
+            </span>
+            {/* A name can look like one of iii's; this can't. */}
+            {isBuiltIn(theme.id) ? null : (
+              <span className="ml-auto shrink-0 text-xs text-ink-ghost">
+                yours
+              </span>
+            )}
+          </span>
         </Pressable>
       ))}
     </div>
@@ -129,6 +174,8 @@ function ThemeChoice({ mode, label }: { mode: Mode; label: string }) {
 
 /** One theme for light and one for dark; `system` switches between them. */
 export function ThemeRows() {
+  const [draft, setDraft] = useState<Draft | null>(null)
+  const still = draft !== null
   return (
     <>
       <SettingsRow
@@ -136,15 +183,16 @@ export function ThemeRows() {
         label="Light theme"
         description="The colours while iii is light."
         layout="stacked"
-        control={<ThemeChoice mode="light" label="Light theme" />}
+        control={<ThemeChoice mode="light" label="Light theme" still={still} />}
       />
       <SettingsRow
         id={GENERAL_ANCHOR.darkTheme}
         label="Dark theme"
         description="The colours while iii is dark."
         layout="stacked"
-        control={<ThemeChoice mode="dark" label="Dark theme" />}
+        control={<ThemeChoice mode="dark" label="Dark theme" still={still} />}
       />
+      <AddedThemesRow draft={draft} onDraft={setDraft} />
     </>
   )
 }

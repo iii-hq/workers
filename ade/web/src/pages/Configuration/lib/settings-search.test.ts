@@ -108,6 +108,7 @@ describe('searchSettings', () => {
       'Dark theme',
       'Interface theme',
       'Light theme',
+      'Your themes',
     ])
     expect(fieldLabels('dark', 'general')?.sort()).toEqual([
       'Dark theme',
