@@ -321,3 +321,75 @@ describe('words begun in a list', () => {
     expect(host.prop('draft', 'value')).toBe('#471 needs a second review from Mira.')
   })
 })
+
+describe('words begun in “Tell it something”', () => {
+  const sheet = async (params: Json = {}) => {
+    const at = await host.mount('new', params as never)
+    await host.tick(10)
+    return at
+  }
+
+  it('are there when it is opened again, with how they are to be told', async () => {
+    host = await app(world())
+    const first = await sheet({ bank: SHOP })
+    await host.type('text', 'The office is closed on Monday.')
+    await host.select('told', 'end')
+    await host.press('pick:A week from now')
+    await host.select('told', 'where')
+    await host.press('pick:acme/site')
+    const told = read(host, 'told')
+    await host.unmount(first)
+    // From another place.
+    const second = await sheet({ bank: YOU })
+    expect(host.prop('text', 'value')).toBe('The office is closed on Monday.')
+    expect(read(host, 'told')).toEqual(told)
+    await host.press('remember')
+    expect(called(host, 'memory::save')).toMatchObject([
+      { text: 'The office is closed on Monday.', tags: ['transient'], bank: 'site-d4e5f6' },
+    ])
+    await host.unmount(second)
+    await sheet()
+    expect(host.prop('text', 'value')).toBe('')
+  })
+
+  it('closed while they are being saved: the next one begins with nothing', async () => {
+    const { hold, open } = gate()
+    host = await app(world({ wait: (fn) => (fn === 'memory::save' ? hold : undefined) }))
+    const first = await sheet({ bank: SHOP })
+    await host.type('text', 'The office is closed on Monday.')
+    await host.press('remember')
+    await host.unmount(first)
+    open()
+    await host.tick(200)
+    expect(called(host, 'memory::save')).toHaveLength(1)
+    await sheet({ bank: SHOP })
+    expect(host.prop('text', 'value')).toBe('')
+  })
+
+  it('with the one they take the place of', async () => {
+    host = await app(world())
+    const first = await sheet({ bank: SHOP })
+    await host.type('text', 'Mira owns billing now. Ask her about invoices.')
+    await host.tick(700)
+    await host.select('keep', 1)
+    await host.unmount(first)
+    await sheet({ bank: SHOP })
+    // At once: it is not remembered as one more meanwhile.
+    expect(host.prop('keep', 'selected')).toBe(1)
+    await host.tick(700)
+    expect(host.prop('keep', 'selected')).toBe(1)
+    await host.press('remember')
+    expect(called(host, 'memory::supersede')).toMatchObject([{ id: 's5' }])
+  })
+
+  it('taken away by the person, nothing is kept', async () => {
+    host = await app(world())
+    const first = await sheet()
+    await host.type('text', 'Ana drinks tea.')
+    await host.type('text', '')
+    await host.unmount(first)
+    await sheet()
+    expect(host.prop('text', 'value')).toBe('')
+    expect(shown(host, 'ideas')).toBe(true)
+  })
+})

@@ -59,8 +59,8 @@ const REST = 120
  * of before. What others tell it meanwhile does not take its place: only what
  * the person types does, or that one saying something else.
  */
-function useClosest(words: () => string, bank: () => string): () => Memory | null {
-  const [found, setFound] = createSignal<Memory | null>(null)
+function useClosest(words: () => string, bank: () => string, first: Memory | null): () => Memory | null {
+  const [found, setFound] = createSignal(first)
   let looked = ''
   createEffect(() => {
     const [text, known] = [words(), memories()]
@@ -95,24 +95,41 @@ function useClosest(words: () => string, bank: () => string): () => Memory | nul
   return found
 }
 
+/** What was written, or picked, and not remembered: the sheet opens on it again, while the app runs. */
+interface Begun {
+  text: string
+  /** What the person chose of how it is told; null: nothing. */
+  bank: string | null
+  pins: boolean | null
+  weeks: boolean | null
+  /** The one it takes the place of. */
+  instead: Memory | null
+}
+let begun: Begun | null = null
+
 export function NewPage(props: { params: JsonObject }) {
   const page = usePage()
-  const [text, setText] = createSignal(typeof props.params.text === 'string' ? props.params.text : '')
-  const [chosen, setChosen] = createSignal(typeof props.params.bank === 'string' ? props.params.bank : null)
+  const had = begun
+  const given = typeof props.params.text === 'string' ? props.params.text : ''
+  const [text, setText] = createSignal(had?.text ?? given)
+  const [chosen, setChosen] = createSignal(had?.bank ?? null)
   /** What the person chose; null: nothing, and it is told as what it knows is, or as any new one. */
-  const [pins, setPins] = createSignal<boolean | null>(null)
-  const [weeks, setWeeks] = createSignal<boolean | null>(null)
+  const [pins, setPins] = createSignal<boolean | null>(had?.pins ?? null)
+  const [weeks, setWeeks] = createSignal<boolean | null>(had?.weeks ?? null)
   /** The one the new words take the place of, as it was when that was chosen. */
-  const [instead, setInstead] = createSignal<Memory | null>(null)
+  const [instead, setInstead] = createSignal(had?.instead ?? null)
   /** Why that is asked again ('': it is not), and how many times it was. */
   const [undone, setUndone] = createSignal({ why: '', times: 0 })
   const [saved, setSaved] = createSignal<Saved | null>(null)
 
   const words = () => text().trim()
   const full = () => !tooShort(words())
-  // The place it was opened from, when it is there; else about the person.
-  const bank = () => (chosen() && places().some((p) => p.bank === chosen()) ? (chosen() as string) : settings().main)
-  const known = useClosest(words, bank)
+  // The place chosen, or the one it was opened from, when it is there; else about the person.
+  const bank = () => {
+    const at = chosen() ?? props.params.bank
+    return places().find((p) => p.bank === at)?.bank ?? settings().main
+  }
+  const known = useClosest(words, bank, untrack(instead))
   /** It knows these very words: they are not kept twice, but said again. */
   const same = () => {
     const m = known()
@@ -144,13 +161,20 @@ export function NewPage(props: { params: JsonObject }) {
     setUndone(({ times }) => ({ why: '', times }))
     setInstead(m)
   }
+  createEffect(() => {
+    const now = { text: text(), bank: chosen(), pins: pins(), weeks: weeks(), instead: instead() }
+    begun = saved() || !words() || words() === given.trim() ? null : now
+  })
   const until = () => (!pinned() && (week() || namesWork(words())) ? moment().now + WEEK : null)
   const save = async () => {
     const chose = { pinned: pins() !== null, week: weeks() !== null }
     const how = { bank: bank(), pinned: pinned(), week: week(), chose }
-    const m = same()
-    const done = await (m ? sayAgain(m, how) : remember(words(), how, settings().main, instead()))
-    if (done) setSaved(done)
+    const [m, kept] = [same(), words()]
+    const done = await (m ? sayAgain(m, how) : remember(kept, how, settings().main, instead()))
+    if (!done) return
+    // The sheet can be closed by now.
+    if (begun?.text.trim() === kept) begun = null
+    setSaved(done)
   }
   const again = () => {
     setSaved(null)
