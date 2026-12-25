@@ -444,7 +444,9 @@ enough prose that a person typed (what a client puts around it, as
 session's metadata. What a worker, an agent or the harness sends sets none, and
 a language that was there before the person wrote gives way to theirs. A worker
 that sends a person's words inside a message of its own names them in
-`options.person_text` (`""`: none of it is a person's).
+`options.person_text` (`""`: none of it is a person's). Every chat then shows
+those words alone, as the person's: the harness keeps them as `person_text` on
+the entry's origin when the message has more in it, and none from an agent.
 
 A worker that tells the agent something no person asked it to say sends
 `options.worker_note` too: one sentence that says it to the person. Every chat

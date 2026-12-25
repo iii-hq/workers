@@ -574,6 +574,7 @@ async fn a_fix_with_a_target_starts_by_only_reading_and_leaves_the_page_alone() 
     );
     assert_eq!(first["session"]["title"], "Fix #41 · production");
     assert_eq!(first["session"]["metadata"]["project_id"], "proj_1");
+    assert_eq!(first["session"]["metadata"]["title_by"], "iii-cloud");
     assert_eq!(first["session"]["metadata"]["fs_scope"]["root"], json!(ws));
     assert_eq!(
         (&first["provider"], &first["model"]),
@@ -2798,6 +2799,34 @@ async fn what_a_check_asked_for_waits_for_the_person_once_it_is_ready() {
     assert_eq!((told.len(), told[0].state), (1, FixState::Stopped));
 }
 
+/// "Publish with your agent": production serves a fix, and the person's folder has a commit it lacks. One press
+/// takes the commit live, whose copy is the one of the work before it.
+#[tokio::test]
+async fn a_commit_made_after_a_deploy_goes_to_production_with_the_next_press() {
+    let (w, ready) = one_ready_on_the_page().await;
+    w.puts_up(&ready.handoff_id).await.unwrap();
+    w.rests().await;
+    for (file, pull) in [("offers", 42), ("prices", 43)] {
+        w.commits_in_their_folder(file, "The person's");
+        let mine = git(&w.repo.checkout, &["rev-parse", "HEAD"]);
+        let made = w
+            .ask(HandoffRequest {
+                kind: HandoffKind::Ready,
+                target: Some(w.target(PROD)),
+                ..Default::default()
+            })
+            .await;
+        let done = w.sends_as("Get it ready").await;
+        assert_eq!(done.pull_request.as_ref().unwrap().number, pull);
+        let request = deploy_of(&made.id, done.check.unwrap().id, Some(pull));
+        iii_cloud::deploy::deploy(&w.h.ctx, request).await.unwrap();
+        w.rests().await;
+        assert!(w.main_has().contains(file), "{}", w.main_has());
+        // It is theirs: neither moved nor written again.
+        assert_eq!(git(&w.repo.checkout, &["rev-parse", "HEAD"]), mine);
+    }
+}
+
 /// D-197: "Do it for me" ends with a pull request that the person merges, and they may be anywhere by then: it
 /// waits for them as what a check asked for does, and leads to its review.
 #[tokio::test]
@@ -4391,12 +4420,15 @@ async fn a_message_says_which_words_of_it_the_person_typed() {
     let typed = |sent: &Value| sent["options"]["person_text"].clone();
     let all: Vec<Value> = w.sent().iter().map(typed).collect();
     assert_eq!(all, ["", ""]);
-    // What nobody asked it to say is a note in the chat, in a sentence for the person (D-207). What a
-    // button of theirs says stays theirs.
+    // What it writes is a note in the chat, in a sentence for the person (D-207), the twenty lines a
+    // fix begins with too (R10): they came as the person's, again at each fix of the chat.
     let note = |sent: &Value| sent["options"]["worker_note"].clone();
     let all: Vec<Value> = w.sent().iter().map(note).collect();
     let goes_on = "iii cloud told your agent to go on with the fix.";
-    assert_eq!(all, [Value::Null, goes_on.into()]);
+    let begins = "iii cloud asked your agent to fix #41 in production.";
+    assert_eq!(all, [begins, goes_on]);
+    let first = w.sent()[0]["message"].as_str().unwrap().to_owned();
+    assert!(first.starts_with("iii-cloud hand-off "), "{first}");
 
     w.shows();
     let words = "Tente também com um tempo de espera maior, por favor.";
@@ -4679,6 +4711,49 @@ async fn words_in_a_conversation_the_person_did_not_open_begin_nothing() {
     }
 }
 
+/// Asked in a channel, the agent went for a shell and answered with the policy that refused it. It is told where the
+/// person presses, and nothing of what this machine has.
+#[tokio::test]
+async fn words_in_a_channel_are_answered_with_where_the_button_is() {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    let chat = opened_by(Some("slack"), Some("9f86d081884c7d65"));
+    w.h.fake.on("session::get", move |_| Ok(chat.clone()));
+    w.agent.lock().unwrap().by = Some("e_idem_slack-C1-1700_1".into());
+    // A machine with no project of iii cloud has nothing to say of it.
+    assert_eq!(w.writes_elsewhere("Deploy the fix").await, "");
+    w.links().await;
+    for (text, button) in [
+        (
+            "Conserte o deploy #41 da shop",
+            "the deployment that failed",
+        ),
+        (
+            "Fix deploy #7 of a project of another machine",
+            "the deployment that failed",
+        ),
+        ("Deploy the fix", "the fix, once it is ready"),
+        (
+            "Coloque no ar o conserto da shop.",
+            "the fix, once it is ready",
+        ),
+    ] {
+        let told = w.writes_elsewhere(text).await;
+        assert!(told.contains(button), "{text}: {told}");
+        assert!(told.contains("the language they write in"), "{told}");
+        assert!(!told.contains("::") && !told.contains("Shop"), "{told}");
+    }
+    // Of the code, or of something else that is published: the agent's, as before.
+    for text in [
+        "Fix #41 of the tracker",
+        "Fix the title",
+        "Publish the post",
+    ] {
+        assert_eq!(w.writes_elsewhere(text).await, "", "{text}");
+    }
+    assert!(w.waiting().is_empty() && w.h.ctx.store.read(|s| s.handoffs.is_empty()));
+}
+
 /// The chat of a fix may be one that a channel opened: what is written there begins no other fix either.
 #[tokio::test]
 async fn words_in_the_chat_of_a_fix_that_a_channel_opened_begin_no_other() {
@@ -4746,6 +4821,151 @@ async fn words_in_any_chat_begin_the_fix_of_the_deployment_they_name() {
         assert!(told.contains("has an agent on it already."), "{told}");
         assert!(w.waiting().is_empty());
     }
+}
+
+/// A ready fix, as the control plane says that it waits.
+fn waits(id: &str, name: &str, project: &str, environment: &str, action: &str) -> Value {
+    let of = json!({ "environment": environment, "name": name }).to_string();
+    json!({
+        "id": format!("control-plane:fix:{id}"), "kind": "action_required", "state": "open",
+        "title": "Fix ready \u{b7} 1 file", "name": name, "project": project,
+        "subject": { "type": "fix", "value": of },
+        "actions": [{ "id": action, "label": "x" }, { "id": "dismiss", "label": "Dismiss" }],
+    })
+}
+
+/// "Deploy the fix", in the words the person has: the agent of their chat said that nobody may, or that it found
+/// no project of that name, with the fix ready on the screen.
+#[tokio::test]
+async fn words_in_any_chat_that_ask_to_put_a_fix_live_say_which_one_is_ready() {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    w.links().await;
+    let open = Arc::new(Mutex::new(json!([])));
+    let reader = Arc::new(Mutex::new(None));
+    let (all, by) = (open.clone(), reader.clone());
+    w.h.fake.on("control-plane::attention::list", move |asked| {
+        assert_eq!(asked["state"], "open");
+        *by.lock().unwrap() = iii_activity::ExecutionContext::current().session_id;
+        Ok(json!({ "items": *all.lock().unwrap() }))
+    });
+    let mine = opened_by(Some("chat"), None);
+    w.h.fake.on("session::get", move |_| Ok(mine.clone()));
+    let has = |items: &[Value]| *open.lock().unwrap() = json!(items);
+    let press = |id: &str| {
+        format!(
+            r#"control-plane::attention::respond {{"action_id":"deploy","item_id":"control-plane:fix:{id}"}}"#
+        )
+    };
+    let ten = || {
+        waits(
+            "a",
+            "Fix #10 \u{b7} production",
+            "pipeline-dados",
+            "e-x",
+            "deploy",
+        )
+    };
+    let four = || waits("b", "Fix #4 \u{b7} staging", "loja", PROD, "deploy");
+    let note = json!({ "id": "note:1", "kind": "question", "title": "Which?" });
+
+    // One is ready: it is that one, however they say it, and nothing is asked.
+    has(&[note.clone(), ten()]);
+    for text in [
+        "Deploy the fix",
+        "Deploy the fix da pipeline-dados",
+        "Coloque no ar o conserto pronto da pipeline-dados.",
+        "<iii-context scope=\"machine\">\nx\n</iii-context>\n\nPublique o conserto #10",
+    ] {
+        let told = w.writes_elsewhere(text).await;
+        for says in [
+            "One fix is ready to go live: \u{201c}Fix #10 \u{b7} production\u{201d} of pipeline-dados.",
+            &*press("a"),
+            "ask them nothing first",
+        ] {
+            assert!(told.contains(says), "{text}: {told}");
+        }
+        assert_eq!(*reader.lock().unwrap(), None, "the person reads it all");
+    }
+
+    // Two: the words say which, by the number, or by either name of the project; or they are asked.
+    has(&[ten(), four()]);
+    for (text, id, other) in [
+        ("Deploy fix #4", "b", "a"),
+        ("Deploy the fix of pipeline-dados", "a", "b"),
+        ("Coloque no ar o conserto da loja", "b", "a"),
+        // iii cloud calls it Shop.
+        ("Deploy the fix of Shop", "b", "a"),
+        ("Deploy the fix that is in staging", "b", "a"),
+    ] {
+        let told = w.writes_elsewhere(text).await;
+        assert!(told.contains(&press(id)), "{text}: {told}");
+        assert!(!told.contains(&press(other)), "{text}: {told}");
+    }
+    let told = w.writes_elsewhere("Deploy the fix").await;
+    for says in [
+        "2 fixes are ready to go live",
+        "\u{201c}Fix #4 \u{b7} staging\u{201d} of loja (Shop in iii cloud)",
+        "ask them which one",
+        &*press("a"),
+        &*press("b"),
+    ] {
+        assert!(told.contains(says), "{told}");
+    }
+
+    // None is, or not the one they name: nothing goes live, and what there is is said.
+    has(&[waits(
+        "c",
+        "Fix #6 \u{b7} production",
+        "loja",
+        PROD,
+        "review",
+    )]);
+    let told = w.writes_elsewhere("Deploy the fix").await;
+    assert!(told.contains("nothing went live"), "{told}");
+    assert!(
+        told.contains("for something else first: \u{201c}Fix #6"),
+        "{told}"
+    );
+    assert!(!told.contains("attention::respond"), "{told}");
+    has(&[ten()]);
+    let told = w.writes_elsewhere("Deploy fix #9 of Shop").await;
+    assert!(told.contains("Ready: \u{201c}Fix #10"), "{told}");
+    assert!(!told.contains("attention::respond"), "{told}");
+    has(&[]);
+    let told = w.writes_elsewhere("Deploy the fix").await;
+    assert!(told.contains("No fix is ready or being made."), "{told}");
+    // Words that are not about a fix are the agent's, as they are.
+    assert_eq!(w.writes_elsewhere("Deploy my app to staging").await, "");
+
+    // iii cloud's conversation hears of what is shared with it alone: the control plane reads it as that one.
+    let theirs = opened_by(Some("cloud"), Some("m1"));
+    w.h.fake.on("session::get", move |_| Ok(theirs.clone()));
+    has(&[ten()]);
+    let told = w.writes_elsewhere("Deploy the fix").await;
+    assert!(told.contains(&press("a")), "{told}");
+    assert_eq!(reader.lock().unwrap().as_deref(), Some("talk"));
+
+    // Nobody else's conversation is told how, nor one the control plane does not answer. A channel's hears where
+    // the button is, and not that a fix is ready.
+    let slack = opened_by(Some("slack"), Some("9f86d081884c7d65"));
+    w.h.fake.on("session::get", move |_| Ok(slack.clone()));
+    let told = w.writes_elsewhere("Deploy the fix").await;
+    assert!(told.contains("never done from this channel"), "{told}");
+    assert!(
+        !told.contains("attention::respond") && !told.contains("#10"),
+        "{told}"
+    );
+    let job = opened_by(Some("cron"), Some("nightly"));
+    w.h.fake.on("session::get", move |_| Ok(job.clone()));
+    assert_eq!(w.writes_elsewhere("Deploy the fix").await, "");
+    let mine = opened_by(Some("terminal"), None);
+    w.h.fake.on("session::get", move |_| Ok(mine.clone()));
+    w.h.fake.on("control-plane::attention::list", |_| {
+        Err(iii_cloud::error::CloudError::invalid("away"))
+    });
+    assert_eq!(w.writes_elsewhere("Deploy the fix").await, "");
+    assert!(w.waiting().is_empty(), "nothing began");
 }
 
 /// D-203: what this machine has as going on may have failed since. iii cloud is read before anybody says no.
@@ -5125,6 +5345,38 @@ async fn a_pull_request_of_merges_only_says_what_it_fixes() {
     let opened = gh.split("gh pr create").last().unwrap();
     assert!(
         opened.contains("--title Fix deployment 41 of production --body ## iii cloud readiness"),
+        "{opened}"
+    );
+}
+
+/// R17b: with none of the person's commits to send, the chat and the pull request said "Publish commits" of what My
+/// work calls "Prepare the deploy".
+#[tokio::test]
+async fn work_with_none_of_the_persons_commits_is_not_called_publishing_them() {
+    let w = world(&[]).await;
+    hub(&w).await;
+    w.ask(HandoffRequest {
+        kind: HandoffKind::Ready,
+        target: Some(w.target(PROD)),
+        ..Default::default()
+    })
+    .await;
+    let name = "Prepare the deploy · production";
+    assert_eq!(w.sent()[0]["session"]["title"], name);
+    // Its only commit is a merge, whose message is git's: the pull request goes by the name of the work.
+    w.a_colleague_commits_on("main");
+    let ws = w.worktree();
+    git(&ws, &["fetch", "-q", "origin"]);
+    let merge = ["merge", "-q", "--no-commit", "--no-ff", "origin/main"];
+    git(&ws, &merge);
+    w.write("worker-compose.yaml", APP);
+    git(&ws, &["add", "-A"]);
+    git(&ws, &["commit", "-q", "--no-edit"]);
+    w.sends_as("Not used").await;
+    let gh = w.asked_gh();
+    let opened = gh.split("gh pr create").last().unwrap();
+    assert!(
+        opened.contains(&format!("--title {name} --body")),
         "{opened}"
     );
 }
@@ -7731,6 +7983,81 @@ async fn a_sending_says_to_the_person_what_it_does() {
     let edit = w.call(EDIT, json!({ "path": "release.sh", "ops": [] }));
     let said = iii_cloud::leave::allows(&w.h.ctx, edit).await.unwrap();
     assert_eq!(said.sends, None);
+}
+
+/// The check found the same error in another file, and the second request read as the first one: the person said
+/// yes twice to the same words.
+#[tokio::test]
+async fn another_sending_of_a_fix_says_so_and_what_it_adds() {
+    let w = fix_from(AskedFrom::Machine).await;
+    w.changes_the_release();
+    let first = w
+        .said_of_sending("chat-1", &w.sending().await.arguments)
+        .await;
+    let first = first.sends.expect("it is a sending");
+    assert_eq!(
+        first.title,
+        "Send Fix #41 to GitHub and open its pull request"
+    );
+    let went = w.request().await;
+    w.push(went.clone()).await.unwrap();
+
+    // The same call again adds nothing.
+    let says = async |request: &HandoffPushRequest| {
+        let arguments = serde_json::to_value(request).unwrap();
+        let said = w.said_of_sending("chat-1", &arguments).await;
+        assert_eq!(said.unreadable, None);
+        said.sends.expect("it is a sending")
+    };
+    let sends = says(&went).await;
+    assert_eq!(
+        sends.title,
+        "Send Fix #41 to GitHub again and open its pull request"
+    );
+
+    // Another file: only it is what changes, whatever the agent tells again of the first.
+    w.write("src/pay.ts", "export {}\n");
+    let mut more = w.request().await;
+    assert_eq!(more.files, ["src/pay.ts"]);
+    more.changes = serde_json::from_value(json!([
+        { "what": "The release runs the script that exists", "files": ["release.sh"], "tested": "no" },
+        { "what": "The same in the payment", "files": ["src/pay.ts"], "tested": "no" },
+    ]))
+    .unwrap();
+    let adds = |sends: &Sends| {
+        let one = |c: &FixChange| {
+            let files: Vec<String> = c.files.iter().map(|f| f.file.clone()).collect();
+            (c.what.clone().unwrap_or_default(), files.join(" "))
+        };
+        sends.changes.iter().map(one).collect::<Vec<_>>()
+    };
+    let sends = says(&more).await;
+    assert_eq!(
+        sends.title,
+        "Send Fix #41 to GitHub again, with 1 file changed since, and open its pull request"
+    );
+    assert!(
+        sends
+            .undo
+            .starts_with("It adds to a branch that is there already, and makes")
+    );
+    let only = [(
+        "The same in the payment".to_owned(),
+        "src/pay.ts".to_owned(),
+    )];
+    assert_eq!(adds(&sends), only);
+    // The files that went are named again: what is new is the same.
+    more.files.push("release.sh".into());
+    assert_eq!(adds(&says(&more).await), only);
+
+    more.pull_request = false;
+    w.write("src/ship.ts", "export {}\n");
+    more.files.push("src/ship.ts".into());
+    let sends = says(&more).await;
+    assert_eq!(
+        sends.title,
+        "Send Fix #41 to GitHub again, with 2 files changed since"
+    );
 }
 
 of_both_buttons!(the_press_lets_a_fix_change_its_copy_and_send_it);

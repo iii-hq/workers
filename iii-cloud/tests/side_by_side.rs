@@ -373,10 +373,7 @@ async fn a_fix_told_to_only_look_waits_with_what_it_found() {
     assert_eq!((now.agent.intent, now.live.reach), (Intent::Fix, None));
     let sent = &s.sent()[before..];
     assert_eq!(sent.len(), 1, "{sent:?}");
-    assert!(
-        sent[0]["message"]
-            .as_str()
-            .unwrap()
-            .contains("Go on with your plan")
-    );
+    let message = sent[0]["message"].as_str().unwrap();
+    assert!(message.contains("Go on with your plan"));
+    assert!(message.contains("what you changed") && message.contains("only if you found one"));
 }

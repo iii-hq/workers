@@ -108,7 +108,7 @@ describe('the state of an activity', () => {
       paused: 'paused',
       stopping: 'paused',
       completed: 'done',
-      stopped: 'done',
+      stopped: 'paused',
       unknown: 'unknown',
       weird: 'unknown',
     })

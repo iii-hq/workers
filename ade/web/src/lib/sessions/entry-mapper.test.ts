@@ -760,6 +760,14 @@ describe('entrySegments', () => {
     expect(entrySegments(userItem('e_1', text))[0].role).toBe('user')
   })
 
+  it('shows only what the person typed of a message with more in it', () => {
+    const text = 'iii-cloud hand-off 6dcfa94b\nDetails: brief\nShip it'
+    const origin = { person_text: 'Ship it' }
+    expect(entrySegments(userItem('e_idem_1', text, origin))).toMatchObject([
+      { role: 'user', content: 'Ship it' },
+    ])
+  })
+
   it('marks withdrawn skill guidance as a warning skill-index marker', () => {
     const content =
       'Skill guidance is no longer available. Do not use any previously listed skill.'

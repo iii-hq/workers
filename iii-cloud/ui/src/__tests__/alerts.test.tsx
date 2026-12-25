@@ -1,5 +1,5 @@
 // Alert1 and Phone-Alert of the canvas: the overlay iii cloud draws over any screen. Read once, then pushed; the
-// desktop stack (3 at most), the phone's band, Open and Review (open the page and dismiss), the ×.
+// desktop stack (3 at most), the phone's line, Open and Review (open the page and dismiss), the ×.
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -275,26 +275,22 @@ describe('the alerts overlay', () => {
     expect(h.open).toHaveBeenCalled()
   })
 
-  it('on a phone is one band with the most important alert, Open, "2 more" and ×', async () => {
+  it('on a phone is one line with the most important alert; it opens them all, and Open leads out of the list', async () => {
     phone = true
     // The restart arrived last, but the failure is the one to show.
-    mount([alerts[2], alerts[1], alerts[0]])
+    const h = mount([alerts[2], alerts[1], alerts[0]])
     await flush()
-    expect(el.querySelectorAll('.iii-cloud-alert')).toHaveLength(1)
-    expect(el.querySelector('.iii-cloud-alerts')?.hasAttribute('data-phone')).toBe(true)
-    expect(el.textContent).toContain('#20 failed at Build')
-    expect(button('Dismiss all')).toBeUndefined()
-    expect(button('Open')).toBeDefined()
-    await click(button('2 more'))
+    expect(el.querySelectorAll('.iii-cloud-alert')).toHaveLength(0)
+    const line = () => el.querySelector('.iii-cloud-alertline > button')
+    expect(line()?.textContent).toBe('#20 failed at Build+2')
+    expect(el.querySelector('.iii-cloud-alerts')?.hasAttribute('data-overlay-strip')).toBe(true)
+    await click(line())
     expect(el.querySelectorAll('.iii-cloud-alert')).toHaveLength(3)
-    expect(button('Show less')).toBeDefined()
-    await click(button('Show less'))
-    expect(el.querySelectorAll('.iii-cloud-alert')).toHaveLength(1)
-    await click(button('Dismiss'))
-    const h = mount([alerts[0]])
+    expect(el.querySelector('.iii-cloud-alert')?.textContent).toContain('#20 failed at Build')
+    await click(button('Open'))
     await flush()
-    expect(button('2 more')).toBeUndefined()
-    expect(h.calls.length).toBeGreaterThan(0)
+    expect(h.open).toHaveBeenCalled()
+    expect(el.querySelectorAll('.iii-cloud-alert')).toHaveLength(0)
   })
 })
 
@@ -387,8 +383,7 @@ describe('a worker that keeps restarting', () => {
     // The wait for the person came first in the list, the crash loop is still the one shown.
     mount([alerts[1], crashloop])
     await flush()
-    expect(el.querySelectorAll('.iii-cloud-alert')).toHaveLength(1)
-    expect(el.textContent).toContain('api keeps restarting on dev')
+    expect(el.querySelector('.iii-cloud-alertline')?.textContent).toBe('api keeps restarting on dev+1')
   })
 })
 

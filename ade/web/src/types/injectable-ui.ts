@@ -621,7 +621,8 @@ export interface SessionTurnSummaryProps {
 }
 
 /**
- * A compact per-session summary rendered immediately above the composer.
+ * A compact per-session summary rendered immediately above the composer: a
+ * pill at the right, or the whole row when its element has `data-chat-wide`.
  * Duplicate `id`: last registration wins.
  */
 export interface SessionTurnSummaryRegistration {
@@ -815,8 +816,10 @@ export interface ComposerControlRegistration {
  * component positions itself (`position: fixed`) and opts back into
  * pointer events (the layer itself lets clicks through); it renders for as
  * long as the script is loaded, so it decides on its own when to show
- * something and when to render nothing. Duplicate `id`: last registration
- * wins.
+ * something and when to render nothing. On a phone, an element with
+ * `data-overlay-strip` at `top: var(--overlay-strip-top)` has a 44px line
+ * above the pane, which the console makes room for. Duplicate `id`: last
+ * registration wins.
  */
 export interface OverlayRegistration {
   /** kebab-case; convention `<worker>-<name>`. */
@@ -1001,6 +1004,11 @@ export interface Host {
       options?: { show?: boolean },
       // biome-ignore lint/suspicious/noConfusingVoidType: an older console's openDraft returns nothing
     ): string | void
+    /**
+     * Lines for the agent alone, on top of the next message the chat sends:
+     * neither its composer nor the message shows them.
+     */
+    setDraftContext(sessionId: string, context: string): void
     /**
      * Hand text and files to a chat's composer, the way a drop or a paste
      * would, and put the caret there: the only chat open, else the one used

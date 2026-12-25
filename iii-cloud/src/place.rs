@@ -390,14 +390,14 @@ struct Use {
 
 impl Used {
     pub fn of(s: &State) -> Used {
-        let here = s.project.as_ref().and_then(|p| {
+        let here = s.projects_in_use().filter_map(|p| {
             let workspace = p.workspace.as_ref()?;
             Some((&workspace.path, &p.environment.as_ref()?.id))
         });
         let recent = s.recent_projects.iter();
         let recent = recent.filter(|r| r.mode == WorkspaceMode::Checkout);
         let recent = recent.filter_map(|r| Some((&r.path, r.environment_id.as_ref()?)));
-        let used = here.into_iter().chain(recent);
+        let used = here.chain(recent);
         let used = used.map(|(folder, environment)| Use {
             folder: folder.clone(),
             environment: environment.clone(),

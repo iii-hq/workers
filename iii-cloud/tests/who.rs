@@ -251,6 +251,14 @@ async fn one_without_its_name_yet_is_asked_for_it() {
     assert_eq!(who(Some("s-1")).await, nobody);
     let deploys = persons_call(&s.h.ctx, "iii-cloud::deploy", &nobody).await;
     assert_eq!(deploys.unwrap_err().code, "PERSON_ONLY");
+    // The agent of the person's chat hears how a ready fix goes live when they ask it to; of the rest, the screen.
+    let agent = Caller::Agent(Some("s-1".into()));
+    let deploys = persons_call(&s.h.ctx, "iii-cloud::deploy", &agent).await;
+    let why = deploys.unwrap_err().message;
+    assert!(why.contains("control-plane::attention::respond"), "{why}");
+    let promotes = persons_call(&s.h.ctx, "iii-cloud::promote", &agent).await;
+    let why = promotes.unwrap_err().message;
+    assert!(why.ends_with("ask them to do it on the screen."), "{why}");
     // The queue, with what it had left from before.
     knows(Some("queue"), 1);
     assert_eq!(who(None).await, Caller::Relay("queue".into()));

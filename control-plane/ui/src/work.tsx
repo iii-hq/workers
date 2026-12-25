@@ -282,6 +282,7 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
     },
     [summary],
   )
+  const needs = useCallback((projectId: string | null) => (summary && projectId ? countsOf(summary, projectId).wait : null), [summary])
 
   const project = filters.project !== 'all' ? filters.project : null
   const messagesHere = project ? needMessages.filter((m) => m.project?.id === project) : needMessages
@@ -314,6 +315,7 @@ export function WorkView({ snapshot, summary, order, machine, heavy, perCore, ha
     onSelect,
     projectName,
     running,
+    needs,
     cloud,
     onLinks,
   }

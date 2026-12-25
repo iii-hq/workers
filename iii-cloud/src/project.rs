@@ -1015,8 +1015,9 @@ async fn resolve_cloud(
 
 /// A selected project with a workspace is never replaced by a resolve, whatever
 /// the folder: the resolved one becomes the candidate. Otherwise it is the selection.
+/// Of the machine, from whatever screen it is asked.
 fn store_project(ctx: &Ctx, project: &Project) {
-    let stored = ctx.store.update(|s| {
+    let store = |s: &mut crate::store::State| {
         if s.project.as_ref().is_some_and(|p| p.workspace.is_some()) {
             s.candidate = Some(project.clone());
             return false;
@@ -1024,8 +1025,8 @@ fn store_project(ctx: &Ctx, project: &Project) {
         s.project = Some(project.clone());
         s.candidate = None;
         true
-    });
-    if stored {
+    };
+    if crate::in_use::of_the_machine(|| ctx.store.update(store)) {
         ctx.emit(
             EventKind::Project,
             "current",
@@ -1267,6 +1268,7 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
             });
         }
         s.note_compose_file(&env.id, env.manifest.as_deref());
+        s.leaves_for(&env.id);
         s.project = Some(project.clone());
         s.candidate = None;
         s.project_deleted = false;
@@ -1297,9 +1299,10 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
     // is recorded and emitted). Until now only the page's full refresh read them, and a fresh machine knows none.
     if let Some(team) = project.team.as_ref() {
         let (ctx, team, env) = (ctx.clone(), team.id.clone(), env.clone());
-        tokio::spawn(async move {
+        let its = env.id.clone();
+        tokio::spawn(crate::in_use::about(&its, async move {
             crate::watch::refresh_recent(&ctx, &team, &env.id, &env.name).await;
-        });
+        }));
     }
     project.fell_back_from = fell_back_from;
     Ok(project)
@@ -1402,7 +1405,7 @@ fn branches_made(s: &crate::store::State) -> Vec<(String, String)> {
         .iter()
         .chain(&s.ready_fixes)
         .map(|h| (h.workspace_path.as_str(), h.branch.as_str()));
-    let selected = s.project.iter().filter_map(|p| p.workspace.as_ref());
+    let selected = s.projects_in_use().filter_map(|p| p.workspace.as_ref());
     started
         .chain(hand_offs)
         .chain(selected.map(|w| (w.path.as_str(), w.branch.as_str())))
@@ -2205,10 +2208,10 @@ async fn prepare_worktree(
     ))
 }
 
-/// The page's selection names the branch its worktree is on: it goes where the worktree went.
+/// What is in use names the branch its worktree is on: it goes where the worktree went.
 pub(crate) fn selection_follows(s: &mut crate::store::State, path: &str, from: &str, to: &str) {
-    let shown = s.project.as_mut().and_then(|p| p.workspace.as_mut());
-    if let Some(w) = shown.filter(|w| w.path == path && w.branch == from) {
+    let copies = s.projects_in_use_mut().filter_map(|p| p.workspace.as_mut());
+    for w in copies.filter(|w| w.path == path && w.branch == from) {
         w.branch = to.to_owned();
     }
 }
@@ -2303,15 +2306,13 @@ pub(crate) async fn without(
 
 /// Who works in the worktree at `path`, on `from`, is on `to` from here on.
 fn now_on(s: &mut crate::store::State, path: &str, from: &str, to: &str) {
-    let mut projects: Vec<&mut Project> = s.project.iter_mut().collect();
+    selection_follows(s, path, from, to);
     for h in s.handoffs.iter_mut() {
         if h.workspace_path == path && h.branch == from {
             h.branch = to.to_owned();
         }
-        projects.extend(h.fix.iter_mut().map(|f| &mut f.project));
-    }
-    for w in projects.into_iter().filter_map(|p| p.workspace.as_mut()) {
-        if w.path == path && w.branch == from {
+        let copy = h.fix.as_mut().and_then(|f| f.project.workspace.as_mut());
+        if let Some(w) = copy.filter(|w| w.path == path && w.branch == from) {
             w.branch = to.to_owned();
         }
     }
@@ -2328,10 +2329,10 @@ pub(crate) async fn taken_to(ctx: &Ctx, h: &Handoff) -> Option<String> {
     let head = head.ok()?.trim().to_owned();
     let ours = ctx.store.read(|s| {
         let began = |branch: &str| s.worktree_started.get(&format!("{path}\n{branch}"));
-        let shown = s.project.as_ref().and_then(|p| p.workspace.as_ref());
+        let mut shown = s.projects_in_use().filter_map(|p| p.workspace.as_ref());
         let kept = s.ready_fixes.iter().any(|k| k.branch == head);
         !kept
-            && (shown.is_some_and(|w| w.path == *path && w.branch == head)
+            && (shown.any(|w| w.path == *path && w.branch == head)
                 || began(&head).is_some_and(|at| began(&h.branch).is_none_or(|was| at >= was)))
     });
     (ours && head != h.branch && head.starts_with(FIX_PREFIX)).then_some(head)
@@ -2497,6 +2498,28 @@ async fn merge_commit(wt: &Path, what: &str, message: &str) -> Res<Result<(), Ve
         return Err(e);
     }
     Ok(Err(files))
+}
+
+/// The newest commit of what the copy takes from the folder, when `commit` has it and the copy did not take it by
+/// a `use`: an agent merged it there. "Moved since" is of commits that the checked one does not have (D-222).
+pub(crate) async fn brought_in(
+    ctx: &Ctx,
+    sel: &crate::check::Selected,
+    commit: &str,
+) -> Option<String> {
+    let copy = sel.workspace.to_string_lossy();
+    let (source, took) = ctx.store.read(|s| {
+        let took = s.worktree_source_sha.get(&*copy)?.clone();
+        Some((s.worktree_source.get(&*copy).cloned(), took))
+    })?;
+    let folder = sel.checkout();
+    let tip = match &source {
+        Some(source) => source_commit(&folder, source).await.ok()?,
+        None => git(&folder, &["rev-parse", "HEAD"]).await.ok()?,
+    };
+    let tip = tip.trim();
+    let has = tip != took && crate::check::is_ancestor(&sel.workspace, tip, commit).await;
+    has.then(|| tip.to_owned())
 }
 
 /// A branch `use {source}` names: local, else `origin/<name>` from origin's refs.
@@ -2934,9 +2957,8 @@ pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgot
             s.recent_projects
                 .iter()
                 .any(|r| here(&r.path) && r.cloud_project_id != cp)
-                || s.project.as_ref().is_some_and(|p| {
-                    here(&p.path) && p.cloud_project.as_ref().is_none_or(|c| c.id != cp)
-                }),
+                || s.projects_in_use()
+                    .any(|p| here(&p.path) && p.cloud_project.as_ref().is_none_or(|c| c.id != cp)),
             worktrees_made(s),
         )
     });
@@ -3174,10 +3196,14 @@ pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgot
         s.run_wrote.retain(|k, _| !ours(k));
         s.run_unrecorded.retain(|k| !ours(k));
         // The project in use, as it is now (a `use` may have landed meanwhile): nothing is selected any more, and
-        // what the page showed for it goes with it.
-        let in_use = s.project.as_ref().is_some_and(|p| {
+        // what the page showed for it goes with it. So does what a screen had of it.
+        let is_it = |p: &Project| {
             here.contains(&p.path) && p.cloud_project.as_ref().is_some_and(|c| c.id == cp)
-        });
+        };
+        let screens = s.on_screen.len();
+        (s.on_screen).retain(|_, kept| !kept.project.as_ref().is_some_and(is_it));
+        let on_a_screen = s.on_screen.len() < screens;
+        let in_use = s.project.as_ref().is_some_and(is_it);
         if in_use {
             s.project = None;
             s.check = None;
@@ -3188,7 +3214,7 @@ pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgot
             s.project_deleted = false;
             s.environment_deleted = false;
         }
-        (runs, checks, in_use)
+        (runs, checks, in_use || on_a_screen)
     });
     if in_use {
         ctx.emit(

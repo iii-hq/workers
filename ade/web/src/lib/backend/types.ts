@@ -31,6 +31,8 @@ export type StreamEvent =
       pendingAt?: number
       /** The person is asked about this function every time: no "approve always". */
       asksEveryTime?: boolean
+      /** What a held call does, in the approval gate's words; `cut`: they do not say all of it. */
+      asks?: { words: string; cut: boolean }
       input: unknown
       pendingApproval?: boolean
       /** iii function_call_id — needed to resolve approval. */
@@ -174,6 +176,8 @@ export interface ChatStreamOptions {
    * (chat harnesses M2). Absent on an engine without the catalogue.
    */
   harness?: string
+  /** Lines for the agent alone, on top of the prompt: the entry keeps the prompt as what the person typed. */
+  context?: string
   /** First-send skill curation. Undefined/empty means all skills. */
   skills?: string[]
   /**

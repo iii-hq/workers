@@ -16,7 +16,7 @@ type Item = {
   title: string | null
   description: string | null
   subject?: { type: string; value: string } | null
-  actions: { id: string; label: string; open?: unknown }[]
+  actions: { id: string; label: string; open?: { page_id: string; context?: unknown } | null }[]
   created_at: number | null
   /** Closed since this page read it: it is only said while its deploy goes. */
   closed?: boolean
@@ -42,10 +42,12 @@ export type FixWaits = {
 const LIST = 'control-plane::attention::list'
 const RESPOND = 'control-plane::attention::respond'
 
+/** Its button leads to the review on the page of iii cloud. */
+const reviews = (item: Item) => item.actions.some((a) => a.open)
+
 /** The environment and the commit an item is about; null for any other item. */
 function about(item: Item): { environment: string; commit: string; about?: string } | null {
-  // One whose button leads to the review on this page: the page has that review, and its own button for it.
-  if (item.subject?.type !== 'fix' || item.actions.some((a) => a.open)) return null
+  if (item.subject?.type !== 'fix') return null
   try {
     const of = JSON.parse(item.subject.value) as { environment?: string; commit?: string; about?: string }
     return of.environment ? { environment: of.environment, commit: of.commit ?? '', about: of.about } : null
@@ -54,8 +56,16 @@ function about(item: Item): { environment: string; commit: string; about?: strin
   }
 }
 
-/** The newest one that waits for environment `envId`; null when none does. */
-export function useFixWaits(host: Host, status: Status, envId: string | null | undefined): FixWaits | null {
+/**
+ * The newest one that waits for environment `envId`; null when none does. `away`: asked from outside the page of iii
+ * cloud, which has its review and the button for it already; elsewhere the button goes there.
+ */
+export function useFixWaits(
+  host: Host,
+  status: Pick<Status, 'deploys' | 'agent' | 'sending'>,
+  envId: string | null | undefined,
+  away = false,
+): FixWaits | null {
   const [items, setItems] = useState<Item[]>([])
   const [said, setSaid] = useState<{ id: string; action: string; busy: boolean; problem?: string } | null>(null)
   const read = useCallback(
@@ -93,7 +103,7 @@ export function useFixWaits(host: Host, status: Status, envId: string | null | u
     (said?.busy && said.action === 'deploy' && said.id === i.id) ||
     (!!status.sending && sameCommit(about(i)?.commit ?? '', status.sending))
   const item = items
-    .filter((i) => about(i)?.environment === envId && (!i.closed || goes(i)))
+    .filter((i) => about(i)?.environment === envId && (away || !reviews(i)) && (!i.closed || goes(i)))
     .sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0))[0]
   const going = !!item && goes(item)
   const answer = useCallback(
@@ -129,14 +139,17 @@ export function useFixWaits(host: Host, status: Status, envId: string | null | u
       next: first
         ? {
             label: going ? 'Deploying…' : first.label,
-            run: () => void answer(item.id, first.id),
+            run: () =>
+              first.open
+                ? host.panels?.open({ pageId: first.open.page_id, context: (first.open.context ?? {}) as never })
+                : void answer(item.id, first.id),
             busy: going || mine?.busy,
           }
         : null,
       deploys: first?.id === 'deploy',
       going,
     }
-  }, [item, said, going, answer])
+  }, [host, item, said, going, answer])
 }
 
 /** The check on screen is of the very commit that waits. */

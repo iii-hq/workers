@@ -722,20 +722,34 @@ fn send_frames(ctx: &Arc<Ctx>, frames: Vec<FrameCipher>) {
     });
 }
 
+/// The start of `text` that takes at most [`MAX_MESSAGE_TEXT`] in a frame, where a quote and the end of a line are two
+/// bytes each: a message has two of these, and one frame has to hold it.
+fn that_fits(text: &str) -> &str {
+    let mut size = 0;
+    let over = text.char_indices().find(|(_, c)| {
+        size += match c {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            c if c.is_ascii_control() => 6,
+            c => c.len_utf8(),
+        };
+        size > MAX_MESSAGE_TEXT
+    });
+    over.map_or(text, |(at, _)| &text[..at])
+}
+
 /// Splits messages into frame bodies whose plaintext stays under the seal's ceiling. A text
-/// that is too long is cut at a character boundary.
+/// that is too long loses its end, and so does the whole that the agent read (`told`): it
+/// begins with the line that says which fix it is of.
 fn messages_frames(conversation: &str, messages: Vec<Value>, cursor: Option<&str>) -> Vec<Value> {
     let mut groups: Vec<Vec<Value>> = vec![Vec::new()];
     let mut size = 0;
     for mut message in messages {
-        if let Some(text) = message["text"].as_str()
-            && text.len() > MAX_MESSAGE_TEXT
-        {
-            let cut = (0..=MAX_MESSAGE_TEXT)
-                .rev()
-                .find(|i| text.is_char_boundary(*i))
-                .unwrap_or(0);
-            message["text"] = json!(&text[..cut]);
+        for part in ["text", "told"] {
+            let whole = message[part].as_str().unwrap_or_default();
+            let fits = that_fits(whole);
+            if fits.len() < whole.len() {
+                message[part] = json!(fits);
+            }
         }
         let bytes = message.to_string().len();
         if size + bytes > FRAME_BUDGET && !groups.last().is_some_and(Vec::is_empty) {
@@ -2196,6 +2210,13 @@ async fn item_body(
                 item["function_id"] = json!(function_id);
             }
         }
+        // As the sealed names say it. They go by project, and an agent of the machine itself is of none.
+        if let Some((words, cut)) = approval_words(ctx, id) {
+            item["words"] = json!(words);
+            if cut {
+                item["cut"] = json!(true);
+            }
+        }
         return Some(item);
     }
     // A question that has no `answer` action is answered on the machine.
@@ -2220,6 +2241,25 @@ async fn item_body(
             "multiple": question["multi_select"].as_bool().unwrap_or(false),
         }
     }))
+}
+
+/// What an open approval does, in one line, and whether what runs has more to it.
+fn approval_words(ctx: &Ctx, id: &str) -> Option<(String, bool)> {
+    let (subject, title, description): (String, String, String) = ctx
+        .store
+        .with_conn(|c| {
+            c.query_row(
+                "SELECT COALESCE(subject, 'null'), COALESCE(title, ''), COALESCE(description, '')
+                 FROM attention WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()?;
+    let subject = serde_json::from_str(&subject).unwrap_or_default();
+    crate::attention::words_of(&subject, &title, &description)
 }
 
 /// What the observer of `session::on-message-added` hands over: only that it fired matters.
@@ -2328,6 +2368,42 @@ mod tests {
         let none = messages_frames("act", Vec::new(), None);
         assert_eq!(none.len(), 1);
         assert_eq!(none[0]["messages"], json!([]));
+    }
+
+    /// R36: `told` went whole, and a frame over the ceiling is not sealed: every message in it was lost.
+    #[test]
+    fn what_the_agent_read_is_cut_as_the_text_is_and_keeps_the_line_of_its_fix() {
+        let line = "iii-cloud hand-off 6dcf1a2b\n";
+        let long = format!("{line}{}", "{\"a\": \"b\"}\n".repeat(20_000));
+        let short = format!("{line}Fix #4 in production.");
+        let note = |id: &str, text: &str, told: &str| json!({ "id": id, "role": "system", "text": text, "told": told, "at": 1 });
+        let typed = json!({ "id": "m3", "role": "person", "text": "Fix it", "at": 2 });
+        let messages = vec![
+            note("m1", &long, &long),
+            note("m2", "It told your agent.", &short),
+            typed.clone(),
+        ];
+        let frames = messages_frames("act", messages, None);
+        assert!(
+            frames
+                .iter()
+                .all(|f| f.to_string().len() <= seal::MAX_INPUT)
+        );
+        let sent: Vec<&Value> = frames
+            .iter()
+            .flat_map(|f| f["messages"].as_array().unwrap())
+            .collect();
+        let told = sent[0]["told"].as_str().unwrap();
+        assert!(told.starts_with(line) && long.starts_with(told));
+        // Its end and no more of it: with the quotes and the lines, it takes all it may.
+        let takes = json!(told).to_string().len() - 2;
+        assert!(
+            (MAX_MESSAGE_TEXT - 2..=MAX_MESSAGE_TEXT).contains(&takes),
+            "{takes}"
+        );
+        assert_eq!(sent[0]["text"], sent[0]["told"]);
+        assert_eq!(sent[1]["told"], short.as_str());
+        assert_eq!(sent[2], &typed, "and nothing is put where there is none");
     }
 
     #[test]

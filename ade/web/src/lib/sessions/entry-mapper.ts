@@ -33,6 +33,7 @@
  */
 
 import { SUPPORTED_IMAGE_MIME } from '@/lib/attachments/images'
+import { shiftOffsets } from '@/lib/attachments/placement'
 import {
   compactionMarkerText,
   markedCompaction,
@@ -987,13 +988,20 @@ export function entrySegments(
       // entries are `e_<turn_id>_nudge_<attempt>`.
       const isValidation =
         origin?.validation === true || /_nudge_\d+$/.test(item.entry_id)
-      const split = isReaction ? splitReactionTask(text) : { task: text }
+      const typed = personTextOf(item.origin)
+      const split = isReaction
+        ? splitReactionTask(text)
+        : { task: typed ?? text }
+      // The chips stand where they were in the person's words.
+      const above = typed ? Math.max(0, text.indexOf(typed)) : 0
       const msg: UserMessage = {
         id: item.entry_id,
         role: 'user',
         content: split.task,
         createdAt: message.timestamp,
-        ...(attachments.length > 0 ? { attachments } : {}),
+        ...(attachments.length > 0
+          ? { attachments: shiftOffsets(attachments, -above) }
+          : {}),
         ...(isNotif ? { notification: true } : {}),
         ...(observerId ? { observerId } : {}),
         ...(isReaction ? { reaction: true } : {}),
@@ -1115,6 +1123,14 @@ export function workerNoteOf(origin: unknown): string | null {
   const says = (origin as { worker_note?: unknown } | null | undefined)
     ?.worker_note
   return typeof says === 'string' && says ? says : null
+}
+
+/** What the person typed, in a message with more in it: the harness keeps it
+ * on the entry's origin, and the rest is the agent's to read. */
+export function personTextOf(origin: unknown): string | null {
+  const typed = (origin as { person_text?: unknown } | null | undefined)
+    ?.person_text
+  return typeof typed === 'string' && typed ? typed : null
 }
 
 /** The deterministic entry id of a Harness-injected notification. */
@@ -1334,6 +1350,7 @@ export type FcallPatch = Partial<
     | 'namespace'
     | 'pendingAt'
     | 'asksEveryTime'
+    | 'asks'
     | 'filesystemAccess'
     | 'functionId'
     | 'unresolvedTarget'
@@ -1517,6 +1534,7 @@ export function applyEntryUpsert(
       namespace: existing.namespace ?? segment.namespace,
       pendingAt: existing.pendingAt,
       asksEveryTime: existing.asksEveryTime,
+      asks: existing.asks,
       filesystemAccess: existing.filesystemAccess ?? segment.filesystemAccess,
       resultEntryId: existing.resultEntryId ?? segment.resultEntryId,
       ...(stillUnloaded ? { unloaded: true } : {}),

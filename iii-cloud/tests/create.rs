@@ -1827,9 +1827,11 @@ async fn a_deployment_an_alert_names_in_another_project_keeps_its_own_origin_and
     assert_eq!(row.cloud_project_id.as_deref(), Some(P1));
     assert_eq!(row.project_name.as_deref(), Some("registry"));
     assert!(row.path.is_some(), "its folder, from the recent projects");
+    // Its own page, as a screen that is still on it knows it.
+    let its_own = "/acme/registry/production/deployments/3";
     assert!(
-        !row.deploy.console_url.contains("/deployments/"),
-        "no slugs known for it: the cloud root, not the selection's page: {}",
+        row.deploy.console_url.ends_with(its_own),
+        "{}",
         row.deploy.console_url
     );
 }
@@ -1848,6 +1850,8 @@ async fn a_deployment_first_learned_from_an_alert_gets_its_console_url_once_sele
     use_project(&h.ctx, use_req(&r.checkout, Some(P2), Some(E2)))
         .await
         .unwrap();
+    // No screen is on the first one.
+    h.ctx.store.update(|s| s.on_screen.clear());
     let at = iii_cloud::alerts::Place {
         environment_id: E1.into(),
         cloud_project_id: Some(P1.into()),

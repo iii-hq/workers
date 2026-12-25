@@ -303,6 +303,8 @@ export interface FunctionCallMessage extends BaseMessage {
   pendingAt?: number
   /** The person is asked about this function every time, so the prompt offers no "approve always". */
   asksEveryTime?: boolean
+  /** What the held call does, in the approval gate's words; `cut`: they do not say all of it. */
+  asks?: { words: string; cut: boolean }
   /**
    * Present when this pending call is a filesystem-access grant request rather
    * than a plain function-call approval — renders `FilesystemAccessPrompt`
@@ -582,6 +584,7 @@ export interface MessagePatch {
   namespace?: string
   pendingAt?: number
   asksEveryTime?: boolean
+  asks?: { words: string; cut: boolean }
   filesystemAccess?: {
     requestedRoot: string
     attemptedPath?: string

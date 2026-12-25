@@ -2486,6 +2486,26 @@
   --overlay-inset-top: calc(114px + var(--spacing-control-touch));
 }
 
+/* A phone: an overlay with `data-overlay-strip` has a line of its own above
+   the pane, at `--overlay-strip-top`, and the panes begin under it. */
+@media (max-width: 639px) {
+  [data-ext-overlays] {
+    --overlay-strip-top: calc(56px + env(safe-area-inset-top, 0px));
+  }
+
+  :has(> [data-phone-tabs]) [data-ext-overlays] {
+    --overlay-strip-top: calc(
+      57px +
+      var(--spacing-control-touch) +
+      env(safe-area-inset-top, 0px)
+    );
+  }
+
+  :has(> [data-ext-overlays] [data-overlay-strip]) > [data-workspace-panes] {
+    margin-top: var(--spacing-control-touch);
+  }
+}
+
 @media (min-width: 640px) {
   [data-ext-overlays] {
     --overlay-inset-top: 93px;

@@ -45,6 +45,8 @@ export interface HarnessSendOptions {
    * (MOT-4485). Session-creating sends only — the harness REFUSES it on a
    * session with a prior turn, and combined with either prompt field. */
   agent?: string
+  /** What the person typed, in a message with more in it: every chat shows that alone, as theirs. */
+  person_text?: string
   /** Sticky per session: a send that omits BOTH prompt fields inherits the
    * prior turn's resolved prompt; naming either field resolves fresh (a bare
    * strategy is the harness's reset-to-default escape hatch). */

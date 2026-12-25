@@ -82,6 +82,9 @@
 
 ### Fixed
 
+- **What the page asks for is asked by the person.** An event that an agent caused lent the agent's
+  session to the page's next calls, so a worker answered with what that agent may see: with an agent
+  at work, Activity lost the other projects' work, and what waits for the person, for a moment.
 - **`notes.txt` in an agent's answer opens.** A text or a table file (`.txt`, `.csv`, `.tsv`,
   `.xlsx`) written as code gets its file mark and opens in the IDE, from the conversation's folder,
   as code files already did. It was drawn as a chip that did nothing.

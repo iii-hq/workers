@@ -2185,7 +2185,7 @@ async fn start_session(ctx: &Ctx, h: &Handoff, message: &str) -> Option<String> 
         })?
         .to_string();
     let (provider, name) = model.split_once("::")?;
-    let mut metadata = json!({ "model": model });
+    let mut metadata = json!({ "model": model, "title_by": crate::fix::NAMED });
     if !h.workspace_path.is_empty() {
         metadata["fs_scope"] = json!({ "root": h.workspace_path });
     }
@@ -2193,13 +2193,11 @@ async fn start_session(ctx: &Ctx, h: &Handoff, message: &str) -> Option<String> 
         metadata["project_id"] = json!(project);
     }
     // Activity and iii cloud know a chat by its title alone.
-    let what = match h.kind {
-        HandoffKind::LiveFix => "Fix the live app",
-        _ => "iii cloud",
-    };
-    let title = match &h.env {
-        Some(env) => format!("{what} · {}", env.name),
-        None => what.to_string(),
+    let title = match (h.kind, &h.env) {
+        (HandoffKind::LiveFix, env) => crate::live::name(env.as_ref().map(|e| e.name.as_str())),
+        (HandoffKind::Ask, Some(env)) => format!("iii cloud · {}", env.name),
+        (_, Some(env)) => ctx.store.read(|s| crate::fix::name(s, h, env)),
+        (_, None) => "iii cloud".into(),
     };
     let mut request = json!({
         "message": message,
@@ -2832,8 +2830,16 @@ pub fn follow(ctx: &Arc<Ctx>, id: String) {
     if !ctx.busy.lock().unwrap().insert(key.clone()) {
         return;
     }
+    let its = |h: &&Handoff| h.id == id;
+    let its = |s: &crate::store::State| {
+        s.handoffs
+            .iter()
+            .find(its)
+            .map(|h| h.environment_id.clone())
+    };
+    let environment = ctx.store.read(its).unwrap_or_default();
     let ctx = ctx.clone();
-    tokio::spawn(async move {
+    tokio::spawn(crate::in_use::about(&environment, async move {
         let mut local = Local::default();
         loop {
             match poll(&ctx, &id, &mut local).await {
@@ -2851,7 +2857,7 @@ pub fn follow(ctx: &Arc<Ctx>, id: String) {
             tokio::time::sleep(ctx.secs(5)).await;
         }
         ctx.busy.lock().unwrap().remove(&key);
-    });
+    }));
 }
 
 /// A Done hand-off with no activity for 30 minutes.
@@ -5183,7 +5189,7 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
             "{next_step} This hand-off covers only the problems listed here: fix only these and leave every other problem as it is (the person chooses those). Where the steps above say to fix the problems that are yours, they mean these."
         )
     };
-    let next_step = if s.environment_id() == Some(h.environment_id.as_str()) {
+    let next_step = if s.environment_of_the_machine() == Some(h.environment_id.as_str()) {
         next_step
     } else {
         format!(

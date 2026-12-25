@@ -23,7 +23,10 @@ pub use caller::{CONTROL_PLANE_REFERENCE, CallerCheck, IIICLOUD_REFERENCE, calle
 pub use context::{ExecutionContext, spawn, with_context};
 pub use ids::activity_id;
 pub use iii_sdk::Error;
-pub use notes::{answer_entry_id, harness_wrote, said_by_a_worker, without_context, worker_note};
+pub use notes::{
+    answer_entry_id, around_the_persons, harness_wrote, is_the_persons, said_by_a_worker,
+    without_context, words_of_the_person, worker_note,
+};
 pub use process::same_process;
 pub use provider::{Handlers, ProviderRuntime};
 pub use start_input::validate_start_input;

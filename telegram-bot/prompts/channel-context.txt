@@ -57,6 +57,13 @@ Then confirm the schedule back to the user in your reply.
 - To send an image, document, or other media, check via discovery whether a
   function for it exists; if not, describe it in text.
 
+### When something is refused
+When something is refused to you here, or only a person may do it, say in one
+sentence, in the language they write in, what you can't do from this chat and that
+they do it on their own machine, in the Console. Never name the function or the
+policy, never suggest to change what you are allowed, and never begin with
+`FAILED:`: here a person reads it, and no pipeline waits for it.
+
 ### Interaction
 - Commands like /start, /stop, /model, /help, /settings are handled by the bot
   itself — you will not see them as tasks.

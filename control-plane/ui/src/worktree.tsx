@@ -98,6 +98,8 @@ export interface TreeCtx {
   projectName: (id: string | null) => string | null
   /** The machine's own count of a project's running work (`null` is what has no project): one number everywhere. */
   running: (projectId: string | null) => number | null
+  /** The same, of what waits for the person there: the number on its chip. */
+  needs: (projectId: string | null) => number | null
   /** What iii cloud runs of a project, under its name; null without the `iii-cloud` worker. */
   cloud: (projectId: string | null) => ReactNode
   /** Opens the correction of what a project is linked to in iii cloud; null where there is nothing to correct. */
@@ -615,7 +617,16 @@ function toggled(set: ReadonlySet<string>, id: string): Set<string> {
   return next
 }
 
-/** One Panel per project: header, treegrid, then the fold of what ended. */
+/** How much of a project waits for the person, beside its name: folded, or with the deployment's fix in its line, it says so too. */
+function Needs({ n }: { n: number }) {
+  return n > 0 ? (
+    <span className="cp-wk-needs-n" title={`${n} ${n === 1 ? 'needs' : 'need'} you`}>
+      {n}
+      <span className="cp-ui-vh"> {n === 1 ? 'needs' : 'need'} you</span>
+    </span>
+  ) : null
+}
+
 /** The chosen project where its panel isn't: nothing of it runs, or the rows are sorted. Its name and its line. */
 export function ProjectHead({ id, title, ctx }: { id: string; title: string; ctx: TreeCtx }) {
   const onLinks = ctx.onLinks(id)
@@ -626,6 +637,7 @@ export function ProjectHead({ id, title, ctx }: { id: string; title: string; ctx
           {projectLetter(title)}
         </span>
         <span className="cp-wk-pname">{title}</span>
+        <Needs n={ctx.needs(id) ?? 0} />
         <span className="cp-ui-sp" />
         {onLinks && (
           <DropdownMenu>
@@ -645,6 +657,7 @@ export function ProjectHead({ id, title, ctx }: { id: string; title: string; ctx
   )
 }
 
+/** One Panel per project: header, treegrid, then the fold of what ended. */
 export function ProjectPanel({
   group,
   ctx,
@@ -692,6 +705,7 @@ export function ProjectPanel({
           )}
           <span className="cp-wk-pname">{group.title}</span>
         </button>
+        <Needs n={ctx.needs(group.projectId) ?? group.needYou} />
         {running > 0 && <span className="cp-ui-faint cp-wk-prun">{running} running</span>}
         <span className="cp-ui-sp" />
         <span className="cp-wk-tot">

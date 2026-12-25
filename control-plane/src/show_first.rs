@@ -1,13 +1,15 @@
 //! Nobody stops several things, nor deletes one, from a conversation before the person saw which (D-75,
 //! D-189). The skill says so to the agent, and [`crate::commands::execute`] holds it: a list the person
 //! said nothing after is answered with [`SHOW_FIRST`] and the names, ready to be said, and nothing runs. A
-//! list is asked about once: the word the person gave goes for a new preview of the same list too.
+//! list is asked about once: the word the person gave goes for a new preview of the same list too. Another
+//! agent or a worker may write in the conversation as well: what it writes answers nothing.
 //!
 //! What the person presses in the Console or in iii cloud shows its list by itself, and who calls with no
 //! conversation (an MCP client, the CLI) has nobody to ask here: neither comes through this.
 
 use iii_activity::{Authority, Origin, TranscriptRequest};
 use iii_sdk::Error;
+use iii_sdk::protocol::CallRequest;
 use rusqlite::params;
 use serde_json::{Value, json};
 
@@ -37,10 +39,14 @@ pub async fn holds(ctx: &Ctx, by: &Authority, plan: &Plan) -> Result<Option<Valu
     };
     let known = first_shown(ctx, conversation, &plan.plan_hash);
     let (root, since) = known.map_err(|_| failed("The store did not answer. Try again."))?;
-    match said_after(ctx, &root, since).await {
+    let answered = match said_after(ctx, &root, since).await {
+        Ok(true) => the_person_said(ctx, &root, since).await,
+        other => other,
+    };
+    match answered {
         Ok(true) => Ok(None),
         Ok(false) => Ok(Some(
-            json!({ "status": SHOW_FIRST, "message": words(plan) }),
+            json!({ "status": SHOW_FIRST, "message": words(plan, root != *conversation) }),
         )),
         Err(()) => Err(failed(
             "Could not read the conversation to see what the person answered, so nothing ran. Try again.",
@@ -109,8 +115,39 @@ async fn said_after(ctx: &Ctx, conversation: &str, since: i64) -> Result<bool, (
     Ok(false)
 }
 
-/// The list as the agent says it, with what never comes back apart.
-fn words(plan: &Plan) -> String {
+/// Whether what was written after the list is the person's: the harness marks whose words the turn that calls
+/// goes by. In one that somebody else's opened, the person may still have answered a card of the agent's. With
+/// no mark nobody can tell, and it goes on as it always did.
+async fn the_person_said(ctx: &Ctx, conversation: &str, since: i64) -> Result<bool, ()> {
+    if crate::authority::goes_by_the_person() != Some(false) {
+        return Ok(true);
+    }
+    let session: Option<String> = ctx
+        .store
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT external_id FROM activities WHERE id = ?1",
+                [conversation],
+                |r| r.get(0),
+            )
+        })
+        .map_err(|_| ())?;
+    let asked = CallRequest {
+        function_id: "harness::ask::list".into(),
+        payload: json!({ "session_id": session, "state": "answered", "limit": 200 }),
+        action: None,
+        timeout_ms: Some(5_000),
+    };
+    let listed = ctx.iii.call(asked).await.map_err(|_| ())?;
+    let mut cards = listed["entries"].as_array().into_iter().flatten();
+    Ok(cards.any(|card| {
+        card["by_person"] == true && card["settled_at"].as_i64().is_some_and(|at| at > since)
+    }))
+}
+
+/// The list as the agent says it, with what never comes back apart. A sub-agent (`inside`) has nobody to say
+/// it to: the person answers the agent that started it.
+fn words(plan: &Plan, inside: bool) -> String {
     let (gone, ends): (Vec<&Info>, Vec<&Info>) =
         plan.will_apply.iter().partition(|i| deletes(plan, i));
     let names = |items: &[&Info]| {
@@ -126,6 +163,12 @@ fn words(plan: &Plan) -> String {
          deleted apart, and ask if that is what they want. After they answer, execute this preview; if it \
          expired, make a new one and execute that one without asking again.",
     );
+    if inside {
+        out.push_str(
+            " You are a sub-agent, and the person answers the agent that started you: end with this list, for \
+             that agent to ask them and then do it itself.",
+        );
+    }
     if !ends.is_empty() || !with.is_empty() {
         let verb = match plan.action.as_str() {
             "pause" => "Paused",

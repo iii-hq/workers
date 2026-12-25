@@ -276,6 +276,42 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
     }
 }
 
+/// The control plane decides who puts a fix live, and refuses the rest: a question on top asks for what the person
+/// just asked. Any other answer to what waits is asked about.
+#[test]
+fn putting_a_ready_fix_live_asks_nothing_here_and_any_other_answer_does() {
+    let permissions = repository_permissions();
+    let respond = |item: &str, action: &str| {
+        let args = json!({ "item_id": item, "action_id": action });
+        permissions.check(
+            "control-plane::attention::respond",
+            &args,
+            PermissionMode::Manual,
+        )
+    };
+    // And who reads what was said in a conversation.
+    let read = permissions.check(
+        "control-plane::activities::transcript",
+        &json!({ "activity_id": "a" }),
+        PermissionMode::Manual,
+    );
+    assert!(matches!(read, Decision::Allow { .. }));
+    let fix = "control-plane:fix:1a2b";
+    assert!(matches!(respond(fix, "deploy"), Decision::Allow { .. }));
+    for (item, action) in [
+        (fix, "dismiss"),
+        (fix, "check_again"),
+        ("approval-gate:s1:c1", "approve"),
+        ("mail:control-plane:fix:1", "deploy"),
+    ] {
+        let told = respond(item, action);
+        assert!(
+            matches!(told, Decision::NeedsApproval),
+            "{item} {action}: {told:?}"
+        );
+    }
+}
+
 /// The queue calls any function in its own name, for every worker: the person is asked before an agent's call goes in
 /// it. What is only the person's in iii cloud is denied to the agent here, and the worker refuses it from the queue.
 #[test]

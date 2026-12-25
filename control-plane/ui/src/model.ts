@@ -44,9 +44,10 @@ export function toneOf(activity: Pick<ActivitySummary, 'observed_state'>): Tone 
       return 'queued'
     case 'paused':
     case 'stopping':
+    // Green says it finished: what somebody stopped did not.
+    case 'stopped':
       return 'paused'
     case 'completed':
-    case 'stopped':
       return 'done'
     default:
       return 'unknown'

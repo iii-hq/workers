@@ -9,6 +9,7 @@ import { CloudPage } from '../CloudPage'
 import { type Board, boards } from '../fixtures'
 import { agent } from '../fixtures/base'
 import { clearHubStore } from '../hub'
+import { onScreen } from '../onScreen'
 import type { AgentRun, Status } from '../types'
 import { ui } from './hooks-mock'
 import { fakeHost, push } from './host'
@@ -58,6 +59,7 @@ export function usePage() {
   beforeEach(() => {
     clearAsked()
     clearHubStore()
+    sessionStorage.clear()
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
     ui.narrow = false
     ui.panes = {}
@@ -194,11 +196,13 @@ export function cloudAnswers(map: Record<string, unknown>) {
 }
 
 export async function mount(
-  status: Status | (() => Status),
+  status: Parameters<typeof fakeHost>[0],
   extra: Partial<PageRenderProps> = {},
   answers: Parameters<typeof fakeHost>[1] = {},
 ) {
-  const h = fakeHost(status, answers)
+  const fake = fakeHost(status, answers)
+  // As the console mounts it (`page.tsx`): the page is a screen, on a project of its own.
+  const h = { ...fake, host: onScreen(fake.host) }
   await act(async () =>
     root.render(<CloudPage host={h.host} panelSide="right" tabId="t" onRequestClose={onClose} {...extra} />),
   )

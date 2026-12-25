@@ -86,6 +86,7 @@ async fn send_it(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPush
     if sent {
         send(ws, &h.branch, &commit, &lease).await?;
     }
+    went(ctx, &h.id);
     crate::changes::tell(ctx, &h, ws, &request.changes, &edited, &commit).await;
 
     // What was sent stays sent: what fails from here on is part of the answer.
@@ -127,7 +128,7 @@ async fn send_it(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPush
             let with: Vec<String> = with.iter().map(|n| format!("#{n}")).collect();
             report = format!("Includes {}.\n\n{report}", with.join(" and "));
         }
-        let text = (what_it_fixes(ctx, &h, &env.name), report);
+        let text = (what_it_fixes(ctx, &h, &env), report);
         match pull_request(&gh_bin, ws, repository, branches, over, text, &secrets).await {
             Ok((number, url, new)) => {
                 if new {
@@ -153,6 +154,32 @@ async fn send_it(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPush
         false => nothing.unwrap_or_else(|| next(&done, is_ready, &h.branch, &env)),
     };
     Ok(done)
+}
+
+/// The fix is on GitHub: the next sending is one more.
+fn went(ctx: &Ctx, id: &str) {
+    ctx.store.update(|s| {
+        let h = s.handoffs.iter_mut().find(|h| h.is(id));
+        if let Some(fix) = h.and_then(|h| h.fix.as_mut()) {
+            fix.sent = true;
+        }
+    });
+}
+
+/// Of the files that a call names, those that changed since the fix last went to GitHub. `None`: git did not
+/// say in time.
+pub(crate) async fn changed_since(
+    ctx: &Arc<Ctx>,
+    request: &HandoffPushRequest,
+) -> Option<BTreeSet<String>> {
+    let now = arguments(ctx, &request.handoff_id);
+    let now = tokio::time::timeout(LOOKS, now).await.ok()??;
+    let its: BTreeSet<String> = request
+        .files
+        .iter()
+        .map(|f| crate::changes::named(f))
+        .collect();
+    Some(now.files.into_iter().filter(|f| its.contains(f)).collect())
 }
 
 /// How long the gate waits for what a call would be refused for: past it, the person is asked.
@@ -843,15 +870,16 @@ async fn live_in_another_commit(ws: &Path, base: &str) -> Option<String> {
 }
 
 /// The title of a pull request whose commits say nothing of their own. Its number has no "#": on
-/// GitHub that is a pull request's.
-fn what_it_fixes(ctx: &Ctx, h: &Handoff, env: &str) -> String {
+/// GitHub that is a pull request's. One that fixes no failure goes by the name its chat has.
+fn what_it_fixes(ctx: &Ctx, h: &Handoff, of: &EnvironmentInfo) -> String {
+    let env = &of.name;
     let number = ctx.store.read(|s| crate::fix::number_of(s, h));
     let worker = h.fix.as_ref().and_then(|fix| fix.worker.as_deref());
     match (h.kind, number, worker) {
         (HandoffKind::DeployFix, Some(n), _) => format!("Fix deployment {n} of {env}"),
         (HandoffKind::LiveFix, _, Some(worker)) => format!("Fix the errors of {worker} in {env}"),
         (HandoffKind::DeployFix | HandoffKind::LiveFix, ..) => format!("Fix {env}"),
-        _ => format!("Publish commits to {env}"),
+        _ => ctx.store.read(|s| crate::fix::name(s, h, of)),
     }
 }
 
@@ -861,7 +889,7 @@ fn next(done: &HandoffPushed, ready: bool, branch: &str, env: &EnvironmentInfo) 
     let run = done.check.as_ref().and_then(|c| c.run.as_ref());
     if let Some(pull) = &done.pull_request {
         return format!(
-            "Done: the pull request is {}. Tell the person: they merge and deploy it on the page.",
+            "Done: the pull request is {}. Tell the person what you changed, and that they merge and deploy it on the page.",
             pull.url
         );
     }

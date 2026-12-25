@@ -13,6 +13,26 @@ const settle = async () => {
 }
 
 describe('a failed deployment (Next5)', () => {
+  it('of a merge that takes another environment here says that, and not that nobody checked it (D-225)', async () => {
+    const b = boards['next-failed']
+    const p = b.status.project as NonNullable<Status['project']>
+    const failed = b.status.deploys.find((d) => d.commit.sha.startsWith('5d0e3aa')) as Deploy
+    const merge = {
+      ...failed,
+      commit: { ...failed.commit, message: 'Merge pull request #7 from ada/iii-cloud/test\n\nAll' },
+    }
+    const test = { ...p.environments[0], id: 'env-test', name: 'test', branch: 'iii-cloud/test', production: false }
+    const status = {
+      ...b.status,
+      project: { ...p, environments: [...p.environments, test] },
+      deploys: b.status.deploys.map((d) => (d === failed ? merge : d)),
+    }
+    await mount(status, ctx(b.context), cloudAnswers(b.cloud ?? {}))
+    await settle()
+    expect(text()).toMatch(/5d0e3aa · started .*16:10 · the merge of #7 by bruno, which takes test to dev/)
+    expect(text()).not.toContain('without a check')
+  })
+
   it('says the cause with Failed, what it was, and where it stopped as lines with the log', async () => {
     await board('next-failed')
     await settle()

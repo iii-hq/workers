@@ -2,6 +2,7 @@ import type { Host } from '@iii-dev/console-ui'
 import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { EVENTS_FN, handoffPr, heldCall, signInRequired, workerError } from './model'
+import { placeOf, stayOn } from './onScreen'
 import type {
   AgentRun,
   ChangeEvent,
@@ -190,6 +191,9 @@ export function applyChange(s: Status, ev: ChangeEvent): Status {
     }
     case 'deploy': {
       const d = ev.record as Deploy
+      const env = s.project?.environment?.id
+      // `deploys` is of the environment this screen is on.
+      if (env && d.environment_id && d.environment_id !== env) return s
       return { ...s, deploys: [d, ...s.deploys.filter((x) => x.id !== d.id)].sort(bySort).slice(0, 20) }
     }
     case 'pull':
@@ -240,6 +244,12 @@ export function hubOf(host: Host): Hub {
       if (ev.kind === 'project') void hub.refresh(false)
       return
     }
+    // Another screen, or an agent, took up a project: this screen stays on its own. Home lists the other one.
+    const here = placeOf(host)
+    if (here && ev.kind === 'project' && (ev.record as Project).environment?.id !== here) {
+      void hub.refresh(false)
+      return
+    }
     // Events can arrive out of order: an older one would put back a stage or a log already past. A check's event
     // carries its run too: a run older than the last check's is dropped, and a check older than the last run keeps
     // its own fields (ready, problems) with the newer run. ponytail: a status read still replaces what events brought
@@ -260,7 +270,13 @@ export function hubOf(host: Host): Hub {
         }
       }
     }
+    const was = records.get(`${ev.kind}:${ev.id}`)
     remember(ev.kind, ev.id, ev.record)
+    // It doesn't say whose pull request it is: the status has this screen's.
+    if (here && ev.kind === 'pull') {
+      void hub.refresh(false)
+      return
+    }
     // A check that arrived (the agent's own, one that outlived the page's call) replaces a refusal kept for it.
     if (ev.kind === 'check') {
       const c = ev.record as Check
@@ -278,7 +294,10 @@ export function hubOf(host: Host): Hub {
     // it when the person is back.
     if (before && ev.kind === 'deploy' && document.visibilityState === 'visible') {
       const { id, outcome } = ev.record as Deploy
-      if (before.deploys.find((d) => d.id === id)?.outcome !== outcome) void hub.refresh(true, true)
+      // One of another environment is in the lists of what runs, which the worker has as they are.
+      if (after === before) {
+        if ((was as Deploy | undefined)?.outcome !== outcome) void hub.refresh(false)
+      } else if (before.deploys.find((d) => d.id === id)?.outcome !== outcome) void hub.refresh(true, true)
     }
     // Another check took the place of one locked by values saved after it: the lock stays until the worker's status
     // says whether the new check is after them.
@@ -305,6 +324,13 @@ export function hubOf(host: Host): Hub {
         timeoutMs: fresh ? 60_000 : 15_000,
       })
       if (mine !== seq) return
+      // The worker has nothing more of the project this screen was on: what the machine has in use, from here on.
+      if (placeOf(host) && !next.project) {
+        stayOn(host, '')
+        return readStatus(fresh)
+      }
+      const inUse = next.project?.workspace && next.project.environment
+      if (inUse && !placeOf(host)) stayOn(host, inUse.id)
       if (next.check) remember('check', next.check.id, next.check)
       if (next.check?.run) remember('run', next.check.run.id, next.check.run)
       for (const d of next.deploys) remember('deploy', d.id, d)
@@ -361,6 +387,7 @@ export function hubOf(host: Host): Hub {
     },
     selectedEnv: () => pendingEnv || (state.status?.project?.environment?.id ?? ''),
     used(envId) {
+      stayOn(host, envId)
       pendingEnv = envId
       pendingSeq = seq
       emit()

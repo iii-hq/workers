@@ -101,6 +101,10 @@ export interface PendingApprovalRecord {
   arguments_excerpt?: unknown
   /** The person is asked about this function every time: no "approve always" for it. Absent from an older gate. */
   every_time?: boolean
+  /** What the call does, and to what, in one line for the person. Absent from an older gate. */
+  words?: string
+  /** The call does something `words` does not say, or says shortened. */
+  words_cut?: boolean
   assistant_excerpt?: string | null
   depth?: number
   pending_at: number

@@ -210,23 +210,7 @@ pub fn responded(
     action_id: &str,
     out: &Result<Value, Error>,
 ) {
-    let activity_id = ctx
-        .store
-        .with_conn(|conn| {
-            conn.query_row(
-                "SELECT activity_id FROM attention WHERE id = ?1",
-                [item_id],
-                |r| r.get::<_, Option<String>>(0),
-            )
-            .optional()
-        })
-        .ok()
-        .flatten()
-        .flatten();
-    let (name, target) = match activity_id.as_deref() {
-        Some(id) => activity(&ctx.store, id),
-        None => ("an activity".into(), json!({ "type": "machine" })),
-    };
+    let (name, target) = of_item(&ctx.store, item_id);
     record(
         ctx,
         by,
@@ -234,6 +218,34 @@ pub fn responded(
         response_said(&name, action_id, out),
         target,
     );
+}
+
+/// Who asked with an item, and where that is. A fix is told by its own name: its chat goes by the last
+/// one, and the one answered may be an earlier one.
+fn of_item(store: &Store, item_id: &str) -> (String, Value) {
+    let (activity_id, subject) = store
+        .with_conn(|conn| {
+            conn.query_row(
+                "SELECT activity_id, subject FROM attention WHERE id = ?1",
+                [item_id],
+                |r| {
+                    let subject: Option<String> = r.get(1)?;
+                    Ok((r.get::<_, Option<String>>(0)?, subject))
+                },
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let (name, target) = match activity_id.as_deref() {
+        Some(id) => activity(store, id),
+        None => ("an activity".into(), json!({ "type": "machine" })),
+    };
+    let fix = subject
+        .and_then(|subject| serde_json::from_str(&subject).ok())
+        .and_then(|subject| crate::attention::name_of(&subject));
+    (fix.unwrap_or(name), target)
 }
 
 /// What a response did, in words, with the gateway's word for it. A preview
@@ -551,6 +563,35 @@ mod tests {
                 "w1, w2 and 2 more"
             ]
         );
+    }
+
+    /// One chat takes many fixes and goes by the last one: what was answered is told by its own.
+    #[test]
+    fn a_fix_that_was_answered_is_told_by_its_own_name() {
+        let store = Store::open_in_memory().unwrap();
+        let of = json!({ "environment": "e", "about": "d", "commit": "c", "name": "Fix #7 · production" });
+        store
+            .with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO activities (id, kind, name) VALUES ('s1', 'k', 'Fix #12 · production')",
+                    [],
+                )?;
+                for (id, subject) in [
+                    ("fix", json!({ "type": "fix", "value": of.to_string() })),
+                    ("other", json!({ "type": "function_id", "value": "shell::exec" })),
+                ] {
+                    conn.execute(
+                        "INSERT INTO attention (id, activity_id, kind, subject, state) VALUES (?1, 's1', 'action_required', ?2, 'open')",
+                        [id, &subject.to_string()],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let name = |item: &str| of_item(&store, item).0;
+        assert_eq!(name("fix"), "Fix #7 · production");
+        assert_eq!(name("other"), "Fix #12 · production");
+        assert_eq!(name("nothing"), "an activity");
     }
 
     #[test]

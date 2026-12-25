@@ -8,6 +8,7 @@ import {
 import { useEffect, useState } from 'react'
 import { useHomeAddress } from '@/components/engine/EngineHost'
 import {
+  AddEngine,
   EngineGlyph,
   EngineList,
   useEngineChoices,
@@ -323,25 +324,34 @@ export function EngineIndicator({
     )
   }
 
+  const onAdd = () => {
+    setOpen(false)
+    engineUi.openAdd()
+  }
   const switcher = (
     <div className="-mx-1 flex flex-col gap-1 border-t border-border pt-2">
-      <p className="px-2 text-xs text-ink-faint">Switch engine</p>
-      <EngineList
-        choices={choices}
-        currentId={currentId}
-        onSwitch={(choice) => {
-          setOpen(false)
-          void switchEngine(choice)
-        }}
-        onRemove={(choice) => {
-          setOpen(false)
-          engineUi.askRemove(choice)
-        }}
-        onAdd={() => {
-          setOpen(false)
-          engineUi.openAdd()
-        }}
-      />
+      {choices.some((c) => c.id !== currentId) ? (
+        <>
+          <p className="px-2 text-xs text-ink-faint">Switch engine</p>
+          <EngineList
+            choices={choices}
+            currentId={currentId}
+            onSwitch={(choice) => {
+              setOpen(false)
+              void switchEngine(choice)
+            }}
+            onRemove={(choice) => {
+              setOpen(false)
+              engineUi.askRemove(choice)
+            }}
+            onAdd={onAdd}
+          />
+        </>
+      ) : (
+        // The only engine is the one named above: a list of it alone
+        // would show the same machine twice.
+        <AddEngine onAdd={onAdd} />
+      )}
     </div>
   )
 

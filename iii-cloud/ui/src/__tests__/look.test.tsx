@@ -61,8 +61,10 @@ const first: Status = {
   connection: startStatus.connection,
   linked_projects: [shop],
 }
+let press = 0
+/** A press of Details: each is a `panels.open` of its own. */
 const details = (deployment: number | null, over = {}) =>
-  ctx({ at: 'env', env: PROD, cloud_project: 'p-shop', project: 'p1', deployment, ...over })
+  ctx({ at: 'env', env: PROD, cloud_project: 'p-shop', project: 'p1', deployment, ...over }, ++press)
 const uses = (h: { calls: Call[] }) => h.calls.filter((c) => c.id === 'iii-cloud::project::use').map((c) => c.payload)
 const settle = async () => {
   for (let i = 0; i < 5; i++) await flush()
@@ -103,7 +105,7 @@ const away: Status = { ...first, linked_projects: [{ ...shop, other_repository: 
 
 describe('Details opens the project, on the folder its line is linked to (D-95)', () => {
   /** Presses Details; `project::use` answers, and the worker's status has the project from then on. */
-  const press = async (deployment: number | null, deploys: Deploy[], from: Status = first) => {
+  const opens = async (deployment: number | null, deploys: Deploy[], from: Status = first) => {
     let st = from
     const h = await mount(() => st, details(deployment), {
       ...cloudAnswers({ ...startCloud, ...cloud }),
@@ -120,7 +122,7 @@ describe('Details opens the project, on the folder its line is linked to (D-95)'
   it('what is live: straight to its production, with nothing asked', async () => {
     // The line speaks of #4, which serves and is not well: that is on the environment's page, not in #4's record.
     for (const n of [null, 4]) {
-      const h = await press(n, [record(4, 'ready')])
+      const h = await opens(n, [record(4, 'ready')])
       expect(uses(h)).toEqual([asked])
       expect(el.querySelector('[data-page=look]')).toBeNull()
       expect(el.querySelector('[data-page=record]')).toBeNull()
@@ -130,7 +132,7 @@ describe('Details opens the project, on the folder its line is linked to (D-95)'
   })
 
   it('a deployment that failed: its record, in the project', async () => {
-    const h = await press(5, [record(5, 'failed'), record(4, 'ready')])
+    const h = await opens(5, [record(5, 'failed'), record(4, 'ready')])
     expect(uses(h)).toEqual([asked])
     expect(el.querySelector('[data-page=record]')).toBeTruthy()
   })

@@ -1873,12 +1873,13 @@ pub struct HandoffAllows {
 /// What a sending of a fix would do, in the words of the request for the person's OK.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 pub struct Sends {
-    /// "Send Fix #10 to GitHub and open its pull request".
+    /// "Send Fix #10 to GitHub and open its pull request"; of one that went there before, "Send Fix #10 to
+    /// GitHub again, with 1 file changed since, and open its pull request".
     pub title: String,
     /// What can be taken back, in one line.
     pub undo: String,
     /// What the agent says it changed and tested, with the files; without its word, the commit's first
-    /// line. Last, the files it said nothing of.
+    /// line. Last, the files it said nothing of. Of one more sending, only what it adds.
     pub changes: Vec<FixChange>,
     /// The files that are not in `changes`.
     #[serde(default, skip_serializing_if = "is_zero")]
@@ -1932,6 +1933,9 @@ pub struct Fix {
     /// Of a kept fix: the hand-off whose deploy put it up, itself or one that had its commits.
     #[serde(default)]
     pub up: Option<String>,
+    /// It went to GitHub once: another sending says that it is one more, and what it adds.
+    #[serde(default)]
+    pub sent: bool,
     /// What its agent said it changed, when it last sent it.
     #[serde(default)]
     pub told_changes: Option<ToldChanges>,

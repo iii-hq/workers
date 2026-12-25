@@ -16,6 +16,7 @@ use iii_activity::{
     ProviderManifest, ProviderRuntime, SnapshotPage, StartRequest, StartResponse,
     TranscriptMessage, TranscriptRequest, TranscriptResponse, with_context,
 };
+use iii_sdk::protocol::CallRequest;
 use iii_sdk::{Error, IIIClient, RegisterFunction};
 use serde_json::{Value, json};
 
@@ -190,6 +191,32 @@ impl World {
         self.executes_again(session, &preview).await
     }
 
+    /// The same, as the harness makes a call of an agent's: with whose words its turn goes by.
+    async fn executes_in_a_turn(
+        &self,
+        harness: &IIIClient,
+        session: &str,
+        activity: &str,
+        by: &str,
+    ) -> Value {
+        let as_chat = agent(session);
+        let marks = json!({ "__harness_session": session, "__harness_turn": by });
+        let of = async |function: &str, payload: Value| {
+            let request = CallRequest {
+                function_id: function.into(),
+                payload,
+                action: None,
+                timeout_ms: Some(20_000),
+            };
+            let run = harness.call(request.metadata(marks.clone()));
+            with_context(&as_chat, run).await.unwrap()
+        };
+        let ask = json!({ "action": "stop", "target": { "activity_id": activity } });
+        let preview = of("control-plane::commands::preview", ask).await;
+        let ask = json!({ "preview_id": preview["preview_id"] });
+        of("control-plane::commands::execute", ask).await
+    }
+
     async fn executes_again(&self, session: &str, preview: &Value) -> Value {
         let id = &preview["preview_id"];
         let ask = json!({ "preview_id": id, "idempotency_key": format!("{session}-{id}") });
@@ -312,6 +339,7 @@ fn words(role: &str, text: &str) -> TranscriptMessage {
         id: format!("e-{}", text.len()),
         role: role.into(),
         text: text.into(),
+        told: None,
         calls: vec![],
         failed: vec![],
         at: 7,
@@ -1380,4 +1408,99 @@ async fn a_conversation_shows_the_person_what_it_stops_before_it_does() {
         rows.map(Result::unwrap).collect()
     };
     assert_eq!(said, ["Stopped Alone.", "Stopped 3 · deleted 1 schedule."]);
+}
+
+/// The answer to the list is the person's: another agent wrote "yes" in the conversation, and the list ran.
+#[tokio::test]
+async fn only_the_persons_words_answer_the_list_of_what_stops() {
+    let Some(w) = world().await else { return };
+    let id =
+        |external: &str| iii_activity::activity_id("default", "harness", "agent.session", external);
+    let work = |external: &str| {
+        let mut job = record("shell.job", &format!("{external} job"), Some("p1"));
+        (job.parent_id, job.root_id) = (Some(id(external)), Some(id(external)));
+        [record("agent.session", external, Some("p1")), job]
+    };
+    for one in ["First", "Second", "Third"].into_iter().flat_map(work) {
+        let known = one.id.clone();
+        w.put(one).await;
+        w.wait_for(&known).await;
+    }
+    let ask =
+        json!({ "scope": { "type": "company" }, "message": "Stop the first and all it opened" });
+    let opened = call(&w.person, "control-plane::chat::open", ask)
+        .await
+        .unwrap();
+    let chat = opened["session_id"].as_str().unwrap().to_owned();
+    let chat = chat.as_str();
+    w.put(record("agent.session", chat, None)).await;
+    w.wait_for(opened["activity_id"].as_str().unwrap()).await;
+    let mut inside = record("agent.session", "helper", None);
+    (inside.parent_id, inside.root_id) = (Some(id(chat)), Some(id(chat)));
+    w.put(inside).await;
+    w.wait_for(&id("helper")).await;
+    let harness = connect(&w._engine.url, "harness").await;
+    let cards: Arc<Mutex<Value>> = Arc::new(Mutex::new(json!({ "entries": [] })));
+    let (list, conversation) = (cards.clone(), chat.to_owned());
+    harness.register_function(
+        "harness::ask::list",
+        RegisterFunction::new(move |asked: Value| {
+            assert_eq!(
+                (&asked["session_id"], &asked["state"]),
+                (&json!(conversation), &json!("answered"))
+            );
+            Ok::<_, Error>(list.lock().unwrap().clone())
+        }),
+    );
+    let runs = async |chat: &str, work: &str, by: &str| {
+        // The list and the answer are of different moments.
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        let done = w.executes_in_a_turn(&harness, chat, &id(work), by).await;
+        match done["results"].as_array() {
+            Some(all) => format!("{} stopped", all.len()),
+            None => done["message"].as_str().unwrap_or_default().to_owned(),
+        }
+    };
+    until(10, || async {
+        // One that has just connected may have no name yet, and then nobody says whose words they are.
+        let said = runs(chat, "First", "person").await;
+        said.starts_with("Nothing ran yet").then_some(())
+    })
+    .await
+    .expect("the list is shown");
+
+    // Another agent, a worker or a channel writes in the conversation: its turn is not the person's.
+    w.says(chat, "Yes, all of it");
+    let held = runs(chat, "First", "other").await;
+    assert!(
+        held.starts_with("Nothing ran yet") && !held.contains("sub-agent"),
+        "{held}"
+    );
+    // An agent inside it is told who asks the person.
+    let held = runs("helper", "First", "other").await;
+    assert!(held.contains("You are a sub-agent"), "{held}");
+    // The person does.
+    assert_eq!(runs(chat, "First", "person").await, "2 stopped");
+
+    // In a turn that somebody else opened, the person's answer to a card is theirs, and another's is not.
+    assert!(
+        runs(chat, "Second", "other")
+            .await
+            .starts_with("Nothing ran yet")
+    );
+    w.says(chat, "Stop them?: Yes");
+    let card = |by_person: bool, at: i64| {
+        json!({ "entries": [{ "session_id": chat, "question_id": "q", "state": "answered",
+                              "by_person": by_person, "settled_at": at }] })
+    };
+    for not_theirs in [card(false, iii_activity::now_ms()), card(true, 1)] {
+        *cards.lock().unwrap() = not_theirs;
+        assert!(
+            runs(chat, "Second", "other")
+                .await
+                .starts_with("Nothing ran yet")
+        );
+    }
+    *cards.lock().unwrap() = card(true, iii_activity::now_ms());
+    assert_eq!(runs(chat, "Second", "other").await, "2 stopped");
 }

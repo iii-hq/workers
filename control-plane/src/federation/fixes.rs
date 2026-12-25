@@ -412,6 +412,17 @@ impl Change {
 }
 
 impl Changed {
+    /// The fix in one line: the first change the agent told of, and how many more it did.
+    fn in_a_line(&self) -> Option<String> {
+        let mut told = self.changes.iter().filter_map(|c| c.what.as_deref());
+        let first = crate::started::short(told.next()?.trim_end_matches('.'));
+        Some(match told.count() {
+            0 => first,
+            1 => format!("{first}, and 1 more change"),
+            more => format!("{first}, and {more} more changes"),
+        })
+    }
+
     fn known(mut self) -> Self {
         self.changes.iter_mut().for_each(Change::known);
         self
@@ -924,13 +935,16 @@ pub(super) fn shown(
             // The agent's words are of its conversation; the files and the tests are not.
             changed.changes.iter_mut().for_each(|c| c.what = None);
         }
+        let in_a_line = changed.in_a_line().filter(|_| last.state == "ready");
         if used + json!(changed).to_string().len() > CHANGES_BYTES {
             changed = Changed::default();
         }
         let over = ["ready", "failed", "stopped"].contains(&last.state.as_str());
-        let line = said
-            .filter(|_| over)
-            .and_then(|said| said.said_of_fix(&row.activity, &last.handoff_id, &last.asides));
+        // One that is ready says what it changed. The last thing its agent said may be of anything.
+        let line = in_a_line.or_else(|| {
+            said.filter(|_| over)
+                .and_then(|said| said.said_of_fix(&row.activity, &last.handoff_id, &last.asides))
+        });
         out[at].1.push(Entry {
             line,
             handoff_id: last.handoff_id,
@@ -1673,8 +1687,11 @@ mod tests {
                     (&said["changes"], &said["more_files"]),
                     (&changes("Reads the port sesame"), &json!(2))
                 );
+                // In one line, where its agent's last sentence would be.
+                assert_eq!(said["line"], "Reads the port sesame, and 1 more change");
                 // With the chat off, the agent's words stay here and all the rest goes.
                 let mut quiet = said;
+                quiet.as_object_mut().unwrap().remove("line");
                 for change in quiet["changes"].as_array_mut().unwrap() {
                     change.as_object_mut().unwrap().remove("what");
                 }

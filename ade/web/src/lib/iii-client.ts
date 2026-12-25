@@ -373,6 +373,19 @@ export function wrapSdk(
     return controlPlaneNamespace(functionId)
   }
 
+  /**
+   * What the page calls is its person's. An event that an agent caused brings
+   * the agent's session in its `baggage`, and the SDK lends it to every call
+   * made in the handler, or anywhere on the page while that handler runs. A
+   * worker would then answer with what that agent may see: the Activity lost
+   * the work of the other projects until the next event. Only a function of
+   * this page that somebody calls keeps who called it.
+   */
+  function whose(): { baggage?: string } {
+    const inside = sdk.currentInvocation()
+    return inside && !inside.activation ? {} : { baggage: '' }
+  }
+
   function sdkCall<T>(
     functionId: string,
     payload: Record<string, unknown>,
@@ -384,6 +397,7 @@ export function wrapSdk(
         function_id: functionId,
         payload,
         timeoutMs,
+        ...whose(),
         ...(namespace === undefined ? {} : { namespace }),
       })
       watch?.heard()

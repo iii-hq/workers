@@ -718,7 +718,7 @@ pub async fn folder_commits(
 
 /// `served..<tip>` in the checkout; `None` when the served commit is not here
 /// and can't be fetched.
-async fn not_served(
+pub(crate) async fn not_served(
     checkout: &Path,
     served: &str,
     tip: &str,
@@ -793,11 +793,13 @@ pub async fn checkout(ctx: &Arc<Ctx>, _: CheckoutRequest) -> Res<CheckoutNow> {
 /// The worker opened a pull request for `env`: the page has it now, and not when the window is next
 /// looked at. Reading it back is no part of the call that opened it.
 pub(crate) fn pull_opened(ctx: &Arc<Ctx>, env: &str) {
-    let of = |sel: &crate::check::Selected| sel.env.id == env;
-    if let Some(sel) = crate::check::selected(ctx).ok().filter(of) {
-        let ctx = ctx.clone();
-        tokio::spawn(async move { refresh_pull(&ctx, &sel).await });
-    }
+    let (ctx, its) = (ctx.clone(), env.to_owned());
+    tokio::spawn(crate::in_use::about(env, async move {
+        let of = |sel: &crate::check::Selected| sel.env.id == its;
+        if let Some(sel) = selected(&ctx).ok().filter(of) {
+            refresh_pull(&ctx, &sel).await;
+        }
+    }));
 }
 
 async fn refresh_pull(ctx: &Arc<Ctx>, sel: &crate::check::Selected) {

@@ -445,13 +445,21 @@ in iii cloud. The words have to say which one without doubt: the number, and the
 chat is about, or because this machine is linked to one alone. What this machine does not know as failed is read from iii
 cloud first. In doubt nothing begins, and the agent asks which one it is; it never goes for the code in the person's folder.
 The harness asks this worker (`iii-cloud::on-first-step`) only before the first step of a turn, and only in a conversation
-with a message that begins by asking for a fix, or with the note of what of the person's work it is about: no other
+with a message that begins by asking for a fix or to put one live, or with the note of what of the person's work it is about: no other
 conversation is read, or waits for this worker. A side chat is not one of them.
 
-**Only in a conversation the person opened**, both of the above: in the Console, the iii app, a terminal or iii cloud. In
+**"Deploy the fix"**, in any conversation of the person's that is no fix's, is the press of that button. The control plane
+is who takes it, from the agent of that conversation (`control-plane::attention::respond`, its README, "Attention"). This
+worker hears the words the same way and tells the agent which fix they mean, by its number and by the project's name as
+the screens show it, so that it asks nothing: one is ready, and it is that one. With more than one the agent asks which, by
+name; with none it says so, and what there is. The chat of a fix never puts it live.
+
+**Only in a conversation the person opened**, all of the above: in the Console, the iii app, a terminal or iii cloud. In
 one that a channel (Slack, Telegram, e-mail), a schedule, a webhook, another worker or an agent opened, the words may be
 anybody's, and the agent of a fix edits and runs code with no OK. There nothing begins, whoever writes, and the
-conversation goes on as any other. It goes by where the harness keeps that the conversation came from
+conversation goes on as any other. In a channel, the agent of one that asks for the fix of a deployment, or to put one
+live, is told to answer with where that is pressed (iii cloud, or Activity on the machine that has the project), and
+nothing of what this machine has. It goes by where the harness keeps that the conversation came from
 (`iii.started_from`), never by what it says; one with no origin, or that can't be read, begins nothing.
 
 The agent works on `iii-cloud/ready-<environment>-<part>`. The part is five characters that this machine drew once and
@@ -583,7 +591,7 @@ request, or leaves the open one, which the push updated. It deploys nothing.
 What the call says is what happens. It names the repository, the branch, every file, the commit's message and
 whether it opens a pull request. When the approval gate asks you, this worker writes the request from that, for a person: "Send
 Fix #10 to GitHub and open its pull request", a line for each change with its files and whether it was tested, and what
-can be taken back (a branch and a pull request, which can be closed: nothing goes live). The branch and the whole message
+can be taken back (a branch and a pull request, which can be closed: nothing goes live). Of a fix that went there before it says "again", how many files changed since, and only those changes. The branch and the whole message
 are one press away. The Console, this page, the chat and iii cloud show the same words. The worker compares the call with
 the worktree and with GitHub before the first commit, whether a person was asked or not. Nothing is committed or sent when:
 

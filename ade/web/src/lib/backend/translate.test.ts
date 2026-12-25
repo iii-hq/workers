@@ -74,6 +74,18 @@ describe('translateTurnSource — approvals', () => {
     expect(start).toMatchObject({ asksEveryTime: true })
   })
 
+  it('carries what the call does in the words of the gate', () => {
+    const asks = (over: Partial<PendingApprovalRecord>) => {
+      const record = pendingRecord(over)
+      const [start] = translateTurnSource({ kind: 'approval-created', record })
+      return start.kind === 'fcall-start' ? start.asks : null
+    }
+    const words = 'Read the conversation “Revisor de logs”'
+    expect(asks({ words })).toEqual({ words, cut: false })
+    expect(asks({ words, words_cut: true })).toEqual({ words, cut: true })
+    expect(asks({})).toBeUndefined()
+  })
+
   it('defaults input to {} when the record omits arguments_excerpt', () => {
     const event: TurnSourceEvent = {
       kind: 'approval-created',

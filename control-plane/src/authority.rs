@@ -207,6 +207,19 @@ pub async fn person_or_their_agent(ctx: &Ctx, why: &str) -> Result<(), Error> {
     Err(remote("forbidden", why))
 }
 
+/// Who reads here what was said in a conversation: the person, or the agent of
+/// one they opened, which reads what they read. Any other agent asks the
+/// person for it where it always did (`session::messages`).
+pub async fn reads_conversations(ctx: &Ctx) -> Result<(), Error> {
+    const WHY: &str = "Only the agent of a conversation the person opened reads another one. The person \
+        reads it in the Console.";
+    match current().actor.session_id {
+        None => person_here(ctx, WHY).await,
+        Some(session) if is_the_persons(ctx, &session).await? => Ok(()),
+        Some(_) => Err(remote("forbidden", WHY)),
+    }
+}
+
 const HARNESS: &str = "harness";
 const TURN_STAMP: &str = "__harness_turn";
 /// What it says when the person typed the last words that turn heard: the
@@ -219,14 +232,22 @@ const BY_PERSON: &str = "person";
 /// else (a queue, `fp`, `code-runner`, another worker) only the baggage names
 /// the session, and a mark is whatever its sender wrote.
 fn asked_in_a_turn_of(session: &str) -> bool {
-    let Some(call) = iii_sdk::current_invocation() else {
-        return false;
-    };
-    let marks = call.metadata.unwrap_or_default();
-    call.activation.is_none()
-        && call.caller.and_then(|by| by.worker_name).as_deref() == Some(HARNESS)
-        && marks[SESSION_STAMP] == session
-        && marks[TURN_STAMP] == BY_PERSON
+    let of_the_session = iii_sdk::current_invocation().is_some_and(|call| {
+        call.activation.is_none() && call.metadata.unwrap_or_default()[SESSION_STAMP] == session
+    });
+    of_the_session && goes_by_the_person() == Some(true)
+}
+
+/// Whether the turn of the agent that calls goes by the person's words, as the
+/// harness that makes the call marks it. `None`: nobody says, as when it goes
+/// through anything else, or for an agent that runs in another program.
+pub fn goes_by_the_person() -> Option<bool> {
+    let call = iii_sdk::current_invocation()?;
+    if call.caller?.worker_name? != HARNESS {
+        return None;
+    }
+    let marks = call.metadata?;
+    marks[TURN_STAMP].as_str().map(|by| by == BY_PERSON)
 }
 
 /// Whether the person opened a conversation, as `heard::is_the_persons` of the
@@ -238,7 +259,7 @@ fn asked_in_a_turn_of(session: &str) -> bool {
 async fn is_the_persons(ctx: &Ctx, session: &str) -> Result<bool, Error> {
     let (chat, handed) = tokio::try_join!(
         ask(ctx, "session::get", json!({ "session_id": session })),
-        ask(ctx, "iii-cloud::handoffs", json!({})),
+        fixes_there_are(ctx),
     )?;
     let kept = &chat["meta"]["metadata"];
     let from = &kept["activity_context"];
@@ -260,16 +281,36 @@ async fn is_the_persons(ctx: &Ctx, session: &str) -> Result<bool, Error> {
 }
 
 async fn ask(ctx: &Ctx, function: &str, payload: Value) -> Result<Value, Error> {
+    let answer = call(ctx, function, payload).await;
+    answer.map_err(|error| {
+        tracing::warn!(%error, function, "could not tell whose conversation asks");
+        cannot_tell()
+    })
+}
+
+async fn call(ctx: &Ctx, function: &str, payload: Value) -> Result<Value, Error> {
     let request = CallRequest {
         function_id: function.into(),
         payload,
         action: None,
         timeout_ms: Some(10_000),
     };
-    ctx.iii.call(request).await.map_err(|error| {
-        tracing::warn!(%error, function, "could not tell whose conversation asks");
-        cannot_tell()
-    })
+    ctx.iii.call(request).await
+}
+
+/// The chats of fixes. Without the worker that makes them there are none, and nothing it could put live.
+async fn fixes_there_are(ctx: &Ctx) -> Result<Value, Error> {
+    const HANDOFFS: &str = "iii-cloud::handoffs";
+    match call(ctx, HANDOFFS, json!({})).await {
+        Err(Error::Remote { code, .. }) if code == "function_not_found" => {
+            Ok(json!({ "handoffs": [] }))
+        }
+        Ok(all) => Ok(all),
+        Err(error) => {
+            tracing::warn!(%error, function = HANDOFFS, "could not tell whose conversation asks");
+            Err(cannot_tell())
+        }
+    }
 }
 
 fn cannot_tell() -> Error {
@@ -305,19 +346,37 @@ pub struct OfResponse {
     /// `person` when the session is one of the person's conversations, which
     /// act as the person; `agent` otherwise, an unknown session included.
     pub acts_as: &'static str,
+    /// Whether the person opened this very conversation and talks to its agent
+    /// there: the Console's chat, the app, a terminal or iii cloud. No
+    /// sub-agent of it, side chat, fix, channel, ticket nor schedule. `false`
+    /// when it can't be told now.
+    pub opened_by_person: bool,
+}
+
+/// How long whoever asks waits to hear whether the person opened a conversation.
+const OPENED_MS: std::time::Duration = std::time::Duration::from_millis(1_200);
+
+/// What another worker asks of a call of a harness session's: the cron, for an
+/// agent's schedule, whether it acts as the person; the approval gate, for a
+/// read of this machine's work, whether the person opened that conversation.
+pub async fn of(ctx: &Ctx, request: &OfRequest) -> OfResponse {
+    let opened = is_the_persons(ctx, &request.session_id);
+    let opened = tokio::time::timeout(OPENED_MS, opened).await;
+    OfResponse {
+        acts_as: acts_as(&ctx.store, &request.session_id),
+        opened_by_person: matches!(opened, Ok(Ok(true))),
+    }
 }
 
 /// Whether a harness session acts as the person, as [`current_in`] decides
-/// for the calls it makes here. Another worker asks it for a call of that
-/// session's (the cron, for an agent's schedule).
-pub fn of(store: &Store, request: &OfRequest) -> OfResponse {
-    let mut authority = build(Some(request.session_id.clone()), None, Via::default());
-    let acts_as = if is_conversation(store, &mut authority) {
+/// for the calls it makes here.
+fn acts_as(store: &Store, session: &str) -> &'static str {
+    let mut authority = build(Some(session.to_owned()), None, Via::default());
+    if is_conversation(store, &mut authority) {
         "person"
     } else {
         "agent"
-    };
-    OfResponse { acts_as }
+    }
 }
 
 /// Whether the agent's session is one of the person's conversations.
@@ -518,15 +577,7 @@ mod tests {
                 )
             })
             .unwrap();
-        let acts_as = |session: &str| {
-            of(
-                &store,
-                &OfRequest {
-                    session_id: session.into(),
-                },
-            )
-            .acts_as
-        };
+        let acts_as = |session: &str| super::acts_as(&store, session);
         for person in ["s-chat", "s-term", "s-child", "s-cloud"] {
             assert_eq!(acts_as(person), "person", "{person}");
         }

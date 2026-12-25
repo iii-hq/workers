@@ -243,7 +243,9 @@ to review and deploy on the page: the "Merge and deploy…" button for productio
 environment (an assisted deploy). Only the person deploys, merges, confirms a
 waiting deployment, rolls back, or writes variables and settings:
 `iii-cloud::deploy` and `iii-cloud::api::write` are denied to you, and you
-never do it another way (`gh pr merge`, raw HTTP), even when asked. The merge
+never do it another way (`gh pr merge`, raw HTTP), even when asked. (A ready
+fix that the person asks you to put live, in a chat of theirs that is no
+hand-off's, is another thing: the `iii-cloud` skill's Boundaries.) The merge
 is pinned to what you checked: the merged tree must equal the checked commit's
 tree, and its first parent must be the base. If the person merges on GitHub
 instead, tell them to confirm the waiting deployment on the page ("Confirm

@@ -6,7 +6,7 @@ import { Bot } from '@iii-workers/icons'
 import { useState } from 'react'
 import { isLaunching, setLaunch, useLaunch } from './asked'
 import { retryPayload } from './CheckStage'
-import { handOff, openUnsent } from './handoff'
+import { handOff, openUnsent, publish } from './handoff'
 import { hubOf, useActions } from './hub'
 import { NextButton, OnItButton, useNext } from './miniState'
 import { agentOn, recommendedMode, unsent } from './model'
@@ -57,6 +57,28 @@ export function AutoButton({ host, status, onCheck }: { host: Host; status: Stat
   if (agentOn(status)) return <OnItButton status={status} />
   if (next) return onCheck ? null : <NextButton next={next} />
   return <AskAuto host={host} status={status} />
+}
+
+export const PUBLISH = 'Publish with your agent'
+
+/**
+ * The commits of the person's folder to production, in one press: the request iii cloud makes for them. The agent
+ * brings them into its copy, checks them and opens the pull request; it waits in Needs you with Deploy.
+ */
+export function PublishButton({ host, status, size }: { host: Host; status: Status; size?: 'sm' }) {
+  const launching = useLaunch()?.kind === 'launching'
+  const env = status.project?.environment
+  // No agent here: the way that is always there.
+  if (!host.chat?.compose)
+    return (
+      <p className="iii-cloud-desc">{`Push them and open a pull request into ${env?.branch ?? 'its branch'}: ${env?.name ?? 'it'} deploys when it is merged.`}</p>
+    )
+  return (
+    <Button size={size} disabled={launching} onClick={() => void publish(host, status)}>
+      <Bot aria-hidden />
+      {PUBLISH}
+    </Button>
+  )
 }
 
 function AskAuto({ host, status }: { host: Host; status: Status }) {

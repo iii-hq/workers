@@ -57,8 +57,13 @@ export interface WorkSnapshot {
 
 const LIMIT = 500
 
-/** The whole Work view in one pass; the optional parts fall back to empty rather than failing the page. */
-export async function fetchWork(iii: ExtensionIii, now = Date.now()): Promise<WorkSnapshot> {
+const ENDED = new Set(['stopped', 'completed', 'failed'])
+
+/**
+ * The whole Work view in one pass. A part that does not answer never fails the page, nor takes away what is still
+ * there: it stays as it was `before`.
+ */
+export async function fetchWork(iii: ExtensionIii, before: WorkSnapshot | null = null, now = Date.now()): Promise<WorkSnapshot> {
   // One round trip: each read stands alone.
   const [active, status, completed, attention, projects, containers] = await Promise.all([
     iii.call<ListResponse>('control-plane::activities::list', { filter: { state: 'active' }, limit: LIMIT }),
@@ -82,15 +87,16 @@ export async function fetchWork(iii: ExtensionIii, now = Date.now()): Promise<Wo
   ])
   const seen = new Set(active.activities.map((a) => a.id))
   // One that left Docker (`removed`, a `--rm` run) has nothing to restart: it leaves the list.
-  const stoppedContainers = (containers?.activities ?? []).filter((a) => !seen.has(a.id) && a.reason !== 'removed')
+  const hadStopped = () => (before?.active ?? []).filter((a) => a.provider === 'containers' && ENDED.has(a.observed_state))
+  const stoppedContainers = (containers?.activities ?? hadStopped()).filter((a) => !seen.has(a.id) && a.reason !== 'removed')
   return {
     active: [...active.activities, ...stoppedContainers],
     // A worker that stopped cleanly is not news; one that failed still is.
-    completed: (completed?.activities ?? []).filter((a) => !(a.kind.startsWith('worker.') && a.observed_state !== 'failed')),
-    attention: (attention?.items ?? []).filter((i) => !isTogether(i)),
-    together: (attention?.items ?? []).filter(isTogether),
-    openAttention: attention?.open_count ?? 0,
-    projects: projects?.projects ?? [],
+    completed: (completed?.activities ?? before?.completed ?? []).filter((a) => !(a.kind.startsWith('worker.') && a.observed_state !== 'failed')),
+    attention: attention?.items?.filter((i) => !isTogether(i)) ?? before?.attention ?? [],
+    together: attention?.items?.filter(isTogether) ?? before?.together ?? [],
+    openAttention: attention?.open_count ?? before?.openAttention ?? 0,
+    projects: projects?.projects ?? before?.projects ?? [],
     status: { ...status, state: active.status ?? status.state },
     at: now,
   }
@@ -198,7 +204,13 @@ export function respond(iii: ExtensionIii, itemId: string, actionId: string, inp
 export function fetchResolved(iii: ExtensionIii): Promise<AttentionItem[]> {
   return iii
     .call<{ items: AttentionItem[] }>('control-plane::attention::list', { state: 'resolved', limit: 50 })
-    .then((r) => r.items.filter((i) => !isTogether(i)).slice(0, 12))
+    .then((r) =>
+      r.items
+        .filter((i) => !isTogether(i))
+        // They come by when they were asked: a person looks for what was answered last.
+        .sort((a, b) => (b.resolved_at ?? 0) - (a.resolved_at ?? 0))
+        .slice(0, 12),
+    )
 }
 
 /** What the machine recorded of these items: open again, or closed, how and by whom. */

@@ -2051,7 +2051,14 @@ pub(crate) async fn check_and(
     };
     check.deployable = is_deployable(&check);
     let took_in = crate::kept::took_in(ctx, &sel.workspace, &check).await;
+    let brought = crate::project::brought_in(ctx, &sel, &check.commit).await;
     ctx.store.update(|s| {
+        if let Some(tip) = brought {
+            let copy = sel.workspace.to_string_lossy();
+            if s.took_from_source(&copy, &tip) {
+                made_for.source_sha = Some(tip);
+            }
+        }
         if let Some(id) = check.handoff_id.as_ref().filter(|_| took_in) {
             crate::kept::caught_up(s, id);
         }

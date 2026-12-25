@@ -170,13 +170,17 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
             }
             Ok(deny(&reason))
         }
-        // 7. Nothing decided about it: it passes when it only reads, or when
+        // 7. Nothing decided about it: it passes when it only reads, when it
+        //    puts live the fix that the person asks for in words, or when
         //    the fix that a person began covers it. Whatever holds it, nobody
         //    is asked about a sending that can't be read.
         Outcome::Hold(cause) => {
             let undecided = cause == HoldCause::NoRule;
             let every_time = matches!(cause, HoldCause::AlwaysAsk { .. } | HoldCause::ForeignSpawn);
             if undecided {
+                if fixes::goes_live(&cfg, &view) {
+                    return Ok(HookOutput::Continue);
+                }
                 match reads::pass(deps, &cfg, &effective, &view).await {
                     Some(reads::Runs::AsSent) => return Ok(HookOutput::Continue),
                     Some(reads::Runs::With(arguments)) => {

@@ -108,6 +108,8 @@ struct Row {
     kind: &'static str,
     action: &'static str,
     title: String,
+    /// The fix, by its own name: "Fix #8 · production".
+    fix: Option<String>,
     at: i64,
     by: Value,
 }
@@ -135,7 +137,8 @@ fn rows(
     }
     let mut statement = conn.prepare_cached(
         "SELECT t.id, t.activity_id, COALESCE(a.external_id, ''), COALESCE(a.project_id, ''),
-                COALESCE(t.kind, ''), t.state, COALESCE(t.title, ''), t.resolved_at, t.resolved_by
+                COALESCE(t.kind, ''), t.state, COALESCE(t.title, ''), t.resolved_at, t.resolved_by,
+                COALESCE(t.subject, '')
          FROM attention t JOIN activities a ON a.id = t.activity_id
          WHERE t.state != 'open' AND t.resolved_at IS NOT NULL AND t.resolved_by IS NOT NULL
          ORDER BY t.resolved_at DESC, t.id",
@@ -175,6 +178,9 @@ fn rows(
             kind,
             action,
             title: r.get(6)?,
+            fix: serde_json::from_str(&r.get::<_, String>(9)?)
+                .ok()
+                .and_then(|subject| crate::attention::name_of(&subject)),
             at,
             by,
         });
@@ -224,7 +230,9 @@ pub(super) fn read(
     let mut out = Vec::new();
     for row in rows(conn, projects)? {
         let what = match row.kind {
-            "fix" => names::clip(&row.title).map(names::Item::line),
+            // Its own name: one chat takes many fixes, and the work goes by the last one. An item of
+            // before the name was kept has only its title.
+            "fix" => names::clip(row.fix.as_ref().unwrap_or(&row.title)).map(names::Item::line),
             kind => names::item_of(
                 conn,
                 projects,
@@ -419,6 +427,14 @@ mod tests {
                 ] {
                     closed(c, id, kind, state, at, by);
                 }
+                // Two fixes of one chat, which goes by the last one.
+                c.execute("UPDATE activities SET name = 'Fix #12 · production' WHERE id = 's1'", [])?;
+                let of = json!({ "environment": "e", "about": "d", "commit": "c", "name": "Fix #7 · production" });
+                closed(c, &fix(4), "action_required", "resolved", 45, here());
+                c.execute(
+                    "UPDATE attention SET subject = ?1 WHERE id = ?2",
+                    [json!({ "type": "fix", "value": of.to_string() }).to_string(), fix(4)],
+                )?;
                 Ok(())
             })
             .unwrap();
@@ -441,6 +457,7 @@ mod tests {
                 "here",
                 "slack",
                 "control-plane:fix:1",
+                "control-plane:fix:4",
                 "other"
             ],
             "the newest first"
@@ -470,6 +487,13 @@ mod tests {
                 "slack": answered,
                 "control-plane:fix:1":
                     of(50, "fix", "deploy_fix", json!({ "words": "Fix ready · 2 files" }), phone),
+                "control-plane:fix:4": of(
+                    45,
+                    "fix",
+                    "deploy_fix",
+                    json!({ "words": "Fix #7 · production" }),
+                    json!({ "place": "console" }),
+                ),
                 "other": of(40, "approval", "approve", line("Do other"), json!({ "place": "agent" })),
             })
         );

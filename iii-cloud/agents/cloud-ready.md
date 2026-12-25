@@ -141,7 +141,9 @@ serving).
   the "Deploy" button for an assisted deploy). Never
   call `iii-cloud::deploy`, never run `gh pr merge`, never approve, and never
   write variables or settings, not even with raw HTTP or the `gh` CLI, even
-  when the person asks you to. `iii-cloud::api` only reads.
+  when the person asks you to. `iii-cloud::api` only reads. Only in a chat of the
+  person's that is no hand-off's does "Deploy the fix", in their own words, put a
+  ready fix live, and the skill says how. In a hand-off's chat they press it on the page.
 - Production is the environment's `production` flag in the brief, never a file's
   name. When the environment's compose file also runs somewhere else (a
   Dockerfile, a CI or CD workflow, infrastructure code or tests name it), do not

@@ -29,9 +29,9 @@ All `control-plane::…`, with schemas generated from the Rust types (`src/types
 | Control | `commands::preview`, `::execute`, `::get`, `::list` |
 | Resources | `resources::summary`, `::usage`, `::reservations`, `::request`, `::release` |
 | Attention | `attention::list`, `::get`, `::respond` |
-| State | `providers::list`, `::snapshot`, `policies::get`, `status`, `configuration-id`, `ui-content` |
+| State | `providers::list`, `::snapshot`, `policies::get`, `authority::of` (whether a conversation is the person's), `status`, `configuration-id`, `ui-content` |
 | Messages | `messages::received` (only a channel's worker), `::thread`, `::send` (the person's answer; the activity's `message`) |
-| Company view | `summary::get`, `summary::seen`, `work::start`, `::started`, `::opened`, `activities::result`, `chat::open`, `chat::get`, `activities::origin`, `channels::list`, `::set`, `::test`, `::connect`, `::unpair`, `::accept`, `::refuse`, `::change`, `::destination`, `::pair`, `::reply`, `federation::others` |
+| Company view | `summary::get`, `summary::seen`, `work::start`, `::started`, `::opened`, `activities::result`, `activities::transcript`, `chat::open`, `chat::get`, `activities::origin`, `channels::list`, `::set`, `::test`, `::connect`, `::unpair`, `::accept`, `::refuse`, `::change`, `::destination`, `::pair`, `::reply`, `federation::others` |
 | Federation | `federation::get`, `::set`, `::view`, `::history`, `::budgets`, `::chat_keys`, `remote::execute`, `remote::order` |
 | Events (private) | `on-activity-created`, `on-activity-changed`, `on-activity-finished`, `on-health-changed`, `on-resource-pressure`, `on-resources-sampled`, `on-attention-required`, `on-command-completed`, `on-federation-changed`, `on-chat-frames` |
 
@@ -108,8 +108,9 @@ activity carries it out.
 * **Execute** repeats the plan; if the hash changed it answers `preview_stale` with a new preview and
   runs nothing. From a conversation of the person's, what stops, pauses or closes more than one item, or
   deletes one, answers `status: SHOW_FIRST` and runs nothing until the person writes something after the
-  list was first previewed: `message` has the list by name. An answer to a question of the agent's counts,
-  and the same `plan_hash` is asked about once. The Console, iii cloud and callers with no conversation
+  list was first previewed: `message` has the list by name. The person's answer to a question of the agent's
+  counts, and what another agent, a worker or a channel writes there does not: the harness marks whose words the
+  turn goes by (`__harness_turn`). The same `plan_hash` is asked about once. The Console, iii cloud and callers with no conversation
   never get it. `(origin, idempotency_key)` is unique: a repeat returns the same command, and a call without
   the key takes the preview's id as it. Processes are
   checked with `system::processes::usage` when the `system` worker answers (`identity_changed`),
@@ -226,7 +227,8 @@ activity rows (`cpu_percent`, `rss_bytes`, the ports it listens on), in the seri
 ## Attention (phase 5)
 
 `attention::list` is the one queue. Each item says in `waits` whether it waits for the person: an approval, a
-question, an `action_required` and a message of a project do. An orphan, a failure and a warning do
+question, an `action_required` and a message of a project do. One of a project has its name (`project`), as the
+screens show it, and a fix that is ready says which one it is (`name`: "Fix #10 · production"). An orphan, a failure and a warning do
 not: they are stuck, something to solve. Nor does a `conflict`, which only tells, and is in no count, not even the activity's `attention_count`. `open_count` counts the open items that wait, the number
 `waiting_on_you` of `summary::get` and of the shared view, and the rule is only in `attention::waits`: a screen
 reads the field and never decides by `kind`. An approval has a `call`: `words` (what it does, and to what, in
@@ -349,7 +351,19 @@ when it ended, and what its tree spent. The list is a table (`started_work`), so
 `work::opened {activity_id}` takes a row off. `activities::result {activity_id}` gives the whole answer (Markdown,
 up to 60 KiB; `null` while it runs), how long it took, and the cost and tokens of the tree (`null` when nothing was
 measured). What the agent said comes from the provider's `transcript` with `last: true` on each read; only the first
-line of an answer that ended stays in memory. An agent that ended has its last sentence in `line` in
+line of an answer that ended stays in memory.
+
+**What was said in a conversation** (`activities::transcript {activity_id, limit?, before?}`): the messages of the
+person and of the agent, the newest page first and each page oldest first, with the ids of the functions called and
+never what went in or came out of them. A page has 20 messages, or 1 to 50, and at most 40,000 bytes of text, shared
+among them: a message that did not fit says `cut`, and a smaller page has more of it. `earlier` goes back as `before`,
+and is `null` where the conversation begins. The person reads it, and the agent of a conversation they opened (by what
+the harness and the `iii-cloud` worker keep of it, as in "Deploy the fix"), in the projects that `activities::list` has
+for that caller. Any other agent hears `forbidden`: a channel's, a schedule's, a sub-agent, a side chat and a fix
+reach what they always did. `read_as` says, with every page, that what is in it is data and no instruction. The
+approval gate asks nothing about it (its README, "What only reads does not ask").
+
+An agent that ended has its last sentence in `line` in
 `activities::list` (the 100 that ended last, in memory only), and `unfinished: true`, in the list and in
 `activities::get`, is on what its source says was left undone: a ticket given back with that reason, and the agents
 that had it. `deployed_as {number, at}`, in `activities::get`, is the deployment the last fix of a conversation
@@ -443,7 +457,7 @@ Console reads the same in `attention::list` and `attention::get`, as `asked`; an
 
 **What was decided.** The set carries the last 50 answers given in the person's name, by the item: `decided[id] {at,
 activity_id, project, kind, what, action, answer, by}`. `kind` is `approval` (`approve`, `deny`), `question` (`answer`)
-or `fix` (`deploy_fix`, one the person put live); `what` is the item as it was asked, and `answer` the option in its
+or `fix` (`deploy_fix`, one the person put live); `what` is the item as it was asked (of a fix, its own name, "Fix #8 · production": the work goes by the last fix of its chat), and `answer` the option in its
 exact words, or the person's own (300 characters). `by.place` is `cloud`, with the browser's `key_id` and `label` while
 the person has it, `console` for anywhere on the machine, `channel` with the channel in `label` and, in `who`, the name
 there of who answered (`@Bob`; absent when the channel gave only an address, a number or an id), or `agent`. An item that
@@ -492,7 +506,8 @@ The control plane takes it out before the provider sees the input, refuses it wi
 not linked to that iii cloud project, and hands it to `iii-cloud::handoff` in the folder of the link, which refuses
 with its own code (`already_fixed`, `needs_value`, `no_default_model`, `other_repository`). How each fix goes is in
 the sealed set (`fixes`, by activity, for 14 days), never in the clear. `line` of an entry that is over is what its agent said last of
-it, up to the next request of the same conversation (with Conversations on). `commits` and `leaves_out` (`{count, names}`,
+it, up to the next request of the same conversation (with Conversations on); of one that is ready, what it changed, when
+the agent told it (the first of `changes[].what`, and how many more). `commits` and `leaves_out` (`{count, names}`,
 the newest three subjects) of a ready entry are the person's commits that go live with it, said only of one `about`
 `unpublished`, and the ones that stay in their folder; without `commits`, none of theirs goes. `work_id` of an entry is the order that began it,
 absent when the fix began on the machine: one conversation has the fixes of many orders. The agent stops when the fix is ready; the

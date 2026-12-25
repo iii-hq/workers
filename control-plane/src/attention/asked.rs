@@ -561,6 +561,7 @@ mod tests {
             id: format!("m{at}"),
             role: role.into(),
             text: text.into(),
+            told: None,
             at,
             calls: vec![],
             failed: vec![],

@@ -64,10 +64,7 @@ describe('Notice announces itself', () => {
 describe('the status read waits 15 s, a refresh 60 s', () => {
   it('passes timeoutMs', async () => {
     const h = await mount(base)
-    const calls = () =>
-      (h.host.iii.call as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter(
-        (c) => c[0] === 'iii-cloud::status',
-      )
+    const calls = () => h.called.mock.calls.filter((c) => c[0] === 'iii-cloud::status')
     expect(calls()[0][2]).toEqual({ timeoutMs: 15_000 })
     await act(async () => hubOf(h.host).refresh(true))
     expect(calls().at(-1)?.[2]).toEqual({ timeoutMs: 60_000 })

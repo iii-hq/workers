@@ -949,6 +949,53 @@ async fn a_check_from_the_page_takes_the_persons_new_commits_first_and_an_agents
     assert_eq!(git(&r.checkout, &["status", "--porcelain"]), "");
 }
 
+/// D-222: the agent merged the person's commit in its copy, to resolve a conflict. The check of it has the commit,
+/// and the page still said that the branch moved after it.
+#[tokio::test]
+async fn a_commit_the_agent_brought_in_has_not_moved_the_branch() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    staging(&server).await;
+    feature(&r);
+    let first = old_commit(&r.checkout, "mine.txt", "mine");
+    let w = use_project(&h.ctx, from_checkout(&r.checkout, ENV2))
+        .await
+        .unwrap()
+        .workspace
+        .unwrap();
+    let ws = std::path::PathBuf::from(&w.path);
+    let took = || {
+        let p = h.ctx.store.read(|s| s.project.clone().unwrap());
+        p.workspace.unwrap().source_sha.unwrap()
+    };
+    let checks = async || {
+        iii_cloud::check::check(&h.ctx, CheckRequest::default())
+            .await
+            .unwrap()
+    };
+    let stale = || {
+        h.ctx
+            .store
+            .read(|s| !s.source_unchanged(&s.check.as_ref().unwrap().id))
+    };
+    // The commit is in the folder alone: the branch did move.
+    let second = old_commit(&r.checkout, "more.txt", "more");
+    checks().await;
+    assert_eq!((took(), stale()), (first, false));
+    git(
+        &ws,
+        &["merge", "-q", "--no-ff", "-m", "Bring it in", &second],
+    );
+    let checked = checks().await;
+    assert!(checked.commits.iter().any(|c| c.sha == second));
+    assert_eq!((took(), stale()), (second.clone(), false));
+    // The next one is not in what was checked.
+    old_commit(&r.checkout, "last.txt", "last");
+    checks().await;
+    assert_eq!((took(), stale()), (second, false));
+}
+
 /// A commit on origin's `main` the checkout does not have.
 fn move_main(r: &Repo, file: &str, text: &str) -> String {
     let t = r.root.path().join("other");

@@ -413,17 +413,22 @@ fn read(entry: &LoadedEntry, message: &AgentMessage) -> Option<TranscriptMessage
             // was told of, a skill list that changed, a validation nudge) is
             // not the person's words (D-24).
             // A worker's own message to the agent is a note, in the words
-            // it has for the person.
+            // it has for the person. One that has the person's words in it
+            // is those words. The whole of either goes behind.
             let origin = entry.origin.as_ref();
-            let (role, text) = match iii_activity::said_by_a_worker(origin) {
-                Some(says) => ("system", says.to_owned()),
+            let whole = ContentBlock::join_text(&user.content);
+            let said = iii_activity::said_by_a_worker(origin).map(|says| ("system", says));
+            let typed = || Some(("person", iii_activity::words_of_the_person(origin)?));
+            let (role, text, told) = match said.or_else(typed) {
+                Some((role, text)) => (role, text.to_owned(), Some(whole)),
                 None if iii_activity::harness_wrote(origin) => return None,
-                None => ("person", ContentBlock::join_text(&user.content)),
+                None => ("person", whole, None),
             };
             (!text.trim().is_empty()).then(|| TranscriptMessage {
                 id: entry.entry_id.clone(),
                 role: role.into(),
                 text,
+                told,
                 at: user.timestamp,
                 calls: Vec::new(),
                 failed: Vec::new(),
@@ -447,6 +452,7 @@ fn read(entry: &LoadedEntry, message: &AgentMessage) -> Option<TranscriptMessage
                 id: entry.entry_id.clone(),
                 role: "agent".into(),
                 text,
+                told: None,
                 at: reply.timestamp,
                 calls,
                 failed: Vec::new(),
@@ -546,6 +552,25 @@ mod tests {
         let page = page_of(&[entry("e1", told, origin)], None);
         let said: Vec<_> = page.messages.iter().map(|m| (&*m.role, &*m.text)).collect();
         assert_eq!(said, [("system", "It told your agent.")]);
+        // What it told, for who opens the note, and for who knows a fix by its first line.
+        let whole = "iii-cloud hand-off 6dcf · continue\nNOTHING_CHANGED: x";
+        assert_eq!(page.messages[0].told.as_deref(), Some(whole));
+    }
+
+    /// R10: the lines that say to the agent where its brief is stood in the person's bubble.
+    #[test]
+    fn a_message_with_more_than_the_persons_words_is_read_as_their_words() {
+        let origin = iii_activity::around_the_persons("Take it to production.");
+        let whole = "iii-cloud hand-off 6dcf\nDetails: brief\nTake it to production.";
+        let page = page_of(&[entry("e1", user(whole, 1), origin)], None);
+        let said = &page.messages[0];
+        assert_eq!(
+            (&*said.role, &*said.text),
+            ("person", "Take it to production.")
+        );
+        assert_eq!(said.told.as_deref(), Some(whole));
+        let as_typed = page_of(&[entry("e1", user("Fix it", 1), None)], None);
+        assert_eq!(as_typed.messages[0].told, None);
     }
 
     #[test]
