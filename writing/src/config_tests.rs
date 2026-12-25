@@ -17,6 +17,30 @@ fn a_partial_entry_keeps_the_other_defaults() {
 }
 
 #[test]
+fn a_misspelled_setting_is_refused_by_name() {
+    for (settings, field) in [
+        (json!({ "fallback_model": [] }), "`fallback_model`"),
+        (
+            json!({ "kinds": { "commit": { "models": "a::b" } } }),
+            "`models`",
+        ),
+        (
+            json!({ "scopes": { "project:p": { "kind": {} } } }),
+            "`kind`",
+        ),
+    ] {
+        let error = WritingConfig::from_json(&settings).unwrap_err();
+        assert!(error.contains(field), "{error}");
+    }
+    // The engine refuses it as well, before it is saved.
+    let schema = WritingConfig::json_schema();
+    assert_eq!(schema["additionalProperties"], false);
+    for nested in ["KindSettings", "ScopeSettings"] {
+        assert_eq!(schema["definitions"][nested]["additionalProperties"], false);
+    }
+}
+
+#[test]
 fn an_entry_from_before_there_were_kinds_still_counts() {
     let mut config = WritingConfig::from_json(&json!({
         "model": "openai::gpt-6-luna",
