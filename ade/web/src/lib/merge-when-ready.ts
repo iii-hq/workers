@@ -123,15 +123,22 @@ export function mergeQuestion(pr: PullRequestRef, subject: MergeSubject) {
 }
 
 /**
- * Hand it over to GitHub; the error text, or null when it went through.
- * GitHub refuses when `head` is no longer the newest commit. ponytail: it
- * squashes, as these repositories do; one that forbids it says so.
+ * Hand it over to GitHub, if it still is what the question showed; the error
+ * text, or null when it went through. GitHub itself refuses a newer commit,
+ * but not another branch to go into. ponytail: it squashes, as these
+ * repositories do; one that forbids it says so.
  */
-export function mergeWhenReady(
+export async function mergeWhenReady(
   gh: GhRunner,
   pr: PullRequestRef,
-  head: string,
+  { head, base }: Pick<MergeSubject, 'head' | 'base'>,
 ): Promise<string | null> {
+  const now = await readMergeSubject(gh, pr)
+  if ('problem' in now) return now.problem
+  if (now.head !== head)
+    return `A newer commit, ${now.head.slice(0, 7)}, was pushed meanwhile. Close this and look at it first.`
+  if (now.base !== base)
+    return `It goes into ${now.base} now, no longer into ${base}. Close this and look at it first.`
   return runGh(gh, [
     'pr',
     'merge',

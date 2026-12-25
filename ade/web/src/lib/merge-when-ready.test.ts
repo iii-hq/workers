@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   mergeQuestion,
   mergeWhenReady,
@@ -16,6 +16,7 @@ const open = {
   headRefOid: 'abcdef0123456789',
   baseRefName: 'main',
 }
+const asked = { head: open.headRefOid, base: open.baseRefName }
 const NONE = "no checks reported on the 'fix/till' branch"
 const answering =
   (now: object | null, checks?: { bucket: string }[] | string) =>
@@ -99,7 +100,20 @@ describe('mergeQuestion', () => {
 describe('mergeWhenReady', () => {
   it('passes on what gh says when the commit is no longer the newest', async () => {
     const moved = 'GraphQL: Head branch was modified. Review and try again.'
-    const gh = async () => ({ exitCode: 1, stdout: '', stderr: `${moved}\n` })
-    expect(await mergeWhenReady(gh, pr, open.headRefOid)).toBe(moved)
+    const read = answering(open)
+    const gh = async (args: string[]) =>
+      args[1] === 'merge'
+        ? { exitCode: 1, stdout: '', stderr: `${moved}\n` }
+        : read(args)
+    expect(await mergeWhenReady(gh, pr, asked)).toBe(moved)
+  })
+
+  it('hands over nothing that goes elsewhere by now', async () => {
+    const read = answering({ ...open, baseRefName: 'release' })
+    const gh = vi.fn(async (args: string[]) => read(args))
+    expect(await mergeWhenReady(gh, pr, asked)).toContain(
+      'It goes into release now, no longer into main.',
+    )
+    expect(gh.mock.calls.some(([args]) => args[1] === 'merge')).toBe(false)
   })
 })

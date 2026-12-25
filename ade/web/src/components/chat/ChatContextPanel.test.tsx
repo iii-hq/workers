@@ -811,10 +811,12 @@ describe('ChatContextPanel', () => {
       await settle()
       expect(waiting).toHaveLength(1)
       await answer('Merge when ready')
+      // It looks once more, and the push isn't what was asked about.
+      await act(async () => waiting[1]())
       await settle()
-      expect(merges()).toEqual([
-        'pr merge 9 -R o/r --auto --squash --match-head-commit 1111111aaa',
-      ])
+      expect(merges()).toEqual([])
+      expect(question()?.textContent).toContain('1111111')
+      expect(question()?.textContent).toContain('A newer commit, 2222222')
     })
 
     it('keeps the question open with the reason when GitHub refuses', async () => {

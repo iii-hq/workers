@@ -6,6 +6,7 @@
 import { type ReactNode, useRef, useState } from 'react'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import type { GhRunner, PullRequestRef } from '@/lib/chat-aside'
+import { errText } from '@/lib/errors'
 import {
   type MergeSubject,
   mergeQuestion,
@@ -29,7 +30,9 @@ export function useMergeWhenReady(onMerged: () => void): {
   const ask = async (gh: GhRunner, pr: PullRequestRef) => {
     if (underWay.current) return null
     underWay.current = true
-    const subject = await readMergeSubject(gh, pr)
+    const subject = await readMergeSubject(gh, pr).catch((err: unknown) => ({
+      problem: `Couldn't read how it stands: ${errText(err)}`,
+    }))
     if ('problem' in subject) {
       underWay.current = false
       return subject.problem
@@ -55,7 +58,7 @@ export function useMergeWhenReady(onMerged: () => void): {
       onConfirm={async () => {
         if (!asked) return
         const { gh, pr, subject } = asked
-        const error = await mergeWhenReady(gh, pr, subject.head)
+        const error = await mergeWhenReady(gh, pr, subject)
         if (error) throw new Error(error)
         onMerged()
       }}
