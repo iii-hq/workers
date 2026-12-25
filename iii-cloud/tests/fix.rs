@@ -8151,6 +8151,54 @@ async fn the_ok_to_publish_names_the_persons_commits() {
     assert_eq!(lines_of(&sends), [its(first, "quiet")]);
 }
 
+/// D-247: the agent guessed how a healthcheck is written, and each try cost the person an OK to a sending that its
+/// check then stopped. What their files say already is said before the OK, with what passes.
+#[tokio::test]
+async fn nobody_approves_a_sending_that_its_check_would_stop() {
+    let w = world(&[]).await;
+    w.made(&["Say when we open"]);
+    w.publishes(AskedFrom::Cloud).await;
+    let app = |cloud: &str| {
+        let worker = "containers:\n  site:\n    worker: path://./site\n";
+        w.write("worker-compose.yaml", &format!("{worker}{cloud}"));
+    };
+    std::fs::create_dir(w.worktree().join("site")).unwrap();
+    w.write("site/iii.worker.yaml", "language: python\n");
+    let said = async |request: HandoffPushRequest| {
+        let arguments = serde_json::to_value(request).unwrap();
+        w.said_of_sending("chat-1", &arguments).await.unreadable
+    };
+
+    app("");
+    let why = said(w.request().await).await.unwrap();
+    for part in [
+        "Nothing was committed or sent",
+        "Nobody was asked.",
+        "Runs with python, but site has no lock",
+        "No healthcheck",
+        "`healthcheck: {path: /health, timeout: 5s}`",
+    ] {
+        assert!(why.contains(part), "no {part:?} in {why}");
+    }
+    // They asked for the branch alone: its check stops nothing of that.
+    let alone = HandoffPushRequest {
+        pull_request: false,
+        ..w.request().await
+    };
+    assert_eq!(said(alone).await, None);
+
+    w.write("site/requirements.txt", "# only the standard library\n");
+    app("cloud:\n  healthcheck:\n    path: /\n    timeout: 10\n");
+    let why = said(w.request().await).await.unwrap();
+    assert!(why.contains("Its `timeout` is 10, and it takes text with its unit"));
+    assert!(!why.contains("No healthcheck") && !why.contains("no lock"));
+
+    app("cloud:\n  healthcheck: {path: /health, timeout: 5s}\n");
+    let request = w.request().await;
+    assert_eq!(said(request.clone()).await, None);
+    assert!(w.told_of(&request).await.1.title.contains("your commit"));
+}
+
 /// D-244: with two commits ready, the person asks in the chat for a third of theirs. The agent brings it to the
 /// worktree, where it is another commit: the OK said that it was the agent's change, and the ready line that it
 /// stayed behind.

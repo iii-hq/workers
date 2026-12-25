@@ -191,9 +191,9 @@ pub(crate) async fn changed_since(
 /// How long the gate waits for what a call would be refused for: past it, the person is asked.
 pub(crate) const LOOKS: Duration = Duration::from_secs(2);
 
-/// Why the call would be refused with nothing sent, looked at before the person is asked about it: their OK is
-/// not spent on that. The call looks again when it runs. None: nothing is in its way, or git, GitHub or iii
-/// cloud did not say in time.
+/// Why the call would be refused with nothing sent, or its check would stop, looked at before the person is asked
+/// about it: their OK is not spent on that. The call looks again when it runs. None: nothing is in its way, or
+/// git, GitHub or iii cloud did not say in time.
 pub(crate) async fn refusal(
     ctx: &Arc<Ctx>,
     h: &Handoff,
@@ -217,13 +217,42 @@ pub(crate) async fn refusal(
         let lease = may_send(&gh_bin, ws, &h.branch, remote.as_deref()).await;
         lease.map(drop)
     };
-    let (in_cloud, there, here) = tokio::join!(
+    let checked = async {
+        // The branch alone, as they asked: what its check says stops nothing.
+        if env.production && !request.pull_request {
+            return Ok(());
+        }
+        let stops = crate::check::stops_here(ctx, &copy.sel).await;
+        match stops.is_empty() {
+            true => Ok(()),
+            false => Err(refused(would_stop(&stops))),
+        }
+    };
+    let (in_cloud, there, here, checked) = tokio::join!(
         tokio::time::timeout(LOOKS, in_cloud),
         tokio::time::timeout(LOOKS, there),
-        tokio::time::timeout(LOOKS, here)
+        tokio::time::timeout(LOOKS, here),
+        tokio::time::timeout(LOOKS, checked)
     );
-    let all = [in_cloud, there, here].into_iter().flatten();
+    let all = [in_cloud, there, here, checked].into_iter().flatten();
     all.filter_map(Res::err).find(is_refusal)
+}
+
+/// What the check would stop at, with the way out of each.
+fn would_stop(stops: &[Problem]) -> String {
+    let each = stops.iter().map(|p| {
+        let said = [Some(&p.title), p.detail.as_ref(), p.fix.as_ref()];
+        let said: Vec<&str> = said
+            .into_iter()
+            .flatten()
+            .map(|s| s.trim_end_matches('.'))
+            .collect();
+        format!("{}.", said.join(". "))
+    });
+    format!(
+        "its check would stop at what follows, so there is nothing for the person to approve yet.\n\n{}\n\nSettle it in the worktree, read the brief again and make this call with the `files` of its `push`.",
+        each.collect::<Vec<_>>().join("\n\n")
+    )
 }
 
 /// Said by this worker of the call, and not of a program that failed, which may answer the next time.

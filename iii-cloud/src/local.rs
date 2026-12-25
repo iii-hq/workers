@@ -240,6 +240,33 @@ impl Manifest {
         })
     }
 
+    /// What of `cloud.healthcheck` iii cloud can't read, by its own rule (`check_healthcheck`).
+    pub fn healthcheck_wrong(&self) -> Option<String> {
+        let check = self.cloud()?.get("healthcheck")?;
+        if check.is_null() {
+            return None;
+        }
+        let text = |key: &str| check.get(key).and_then(Value::as_str);
+        let path =
+            text("path").is_some_and(|p| p.starts_with('/') && !p.contains(char::is_whitespace));
+        if !path {
+            return Some("Its `path` is the path that iii cloud asks for, such as /health.".into());
+        }
+        let is_duration = |text: &str| {
+            let amount = text.strip_suffix(['s', 'm']);
+            amount
+                .and_then(|n| n.parse::<u64>().ok())
+                .is_some_and(|n| n > 0)
+        };
+        match check.get("timeout") {
+            None | Some(Value::Null) => None,
+            Some(_) if text("timeout").is_some_and(is_duration) => None,
+            Some(other) => Some(format!(
+                "Its `timeout` is {other}, and it takes text with its unit, such as 5s."
+            )),
+        }
+    }
+
     /// `cloud.web.api.prefix` and `strip` (default true, as iii cloud's plan has it).
     pub fn web_prefix(&self) -> (Option<String>, bool) {
         let api = self
@@ -1024,7 +1051,7 @@ impl Lock {
         }
     }
 
-    const ALL: [Lock; 8] = [
+    pub(crate) const ALL: [Lock; 8] = [
         Self::Npm,
         Self::Pnpm,
         Self::Yarn,

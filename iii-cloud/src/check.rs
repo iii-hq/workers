@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::cloud::Req;
 use crate::ctx::{Ctx, new_id, now, short};
 use crate::error::{CloudError, Res};
-use crate::local::{LocalInput, Manifest, accepts_cloud_block, local_checks, parse_version};
+use crate::local::{LocalInput, Lock, Manifest, accepts_cloud_block, local_checks, parse_version};
 use crate::tool::{self, git};
 use crate::types::*;
 
@@ -2549,6 +2549,60 @@ pub fn emit_check(ctx: &Ctx, check: &Check) {
         )
     };
     ctx.emit(EventKind::Check, &check.id, true, summary, check);
+}
+
+/// What a check of the worktree, as its files are now, would stop at for its agent to settle in them: it takes no
+/// commit there, nor iii cloud's plan. Empty when iii cloud did not say how the environment is set.
+pub(crate) async fn stops_here(ctx: &Ctx, sel: &Selected) -> Vec<Problem> {
+    let route = format!("/teams/{}/environments/{}", sel.team_id, sel.env.id);
+    let route = Req::get(route);
+    let (env, matrix) = tokio::join!(ctx.call(&route), support_matrix(ctx));
+    let Ok(env) = env else { return vec![] };
+    let settings = &env["settings"];
+    let own = env["manifest"].as_str();
+    let work = ctx.store.read(|s| s.work_file(&sel.env.id, own));
+    let file = work.as_deref().or(own);
+    let manifest = Manifest::load(&sel.workspace, file);
+    let mut stops = local_checks(&LocalInput {
+        workspace: &sel.workspace,
+        manifest: manifest.as_ref(),
+        filled: &[],
+        unread: None,
+        cloud_set: &[],
+        settings,
+        matrix: matrix.as_ref(),
+        local_iii: None,
+        plan_workers: None,
+    });
+    let unlocked = |dir: &String| {
+        let places = [&sel.workspace, &sel.workspace.join(dir)];
+        !places
+            .iter()
+            .any(|at| Lock::ALL.iter().any(|l| l.present(at)))
+    };
+    // Two of them are the plan's to say: the databases iii cloud has, and the runtime of a worker whose lock is for
+    // another one than its folder tells.
+    stops.retain(|p| {
+        let known = match &*p.code {
+            "DATABASE_NOT_MANAGED" => false,
+            "RUNTIME_LOCK_MISSING" => p.file.as_ref().is_some_and(unlocked),
+            _ => true,
+        };
+        known && p.severity == Severity::Block && p.owner == Owner::Agent
+    });
+    if let Some(wrong) = manifest.and_then(|m| m.healthcheck_wrong()) {
+        stops.retain(|p| p.code != "HEALTHCHECK_MISSING");
+        let code = "INVALID_CLOUD_BLOCK";
+        let title = "cloud.healthcheck is not valid".to_owned();
+        stops.push(crate::local::here(
+            code,
+            title,
+            Some(wrong),
+            Owner::Agent,
+            None,
+        ));
+    }
+    stops
 }
 
 async fn support_matrix(ctx: &Ctx) -> Option<Value> {
