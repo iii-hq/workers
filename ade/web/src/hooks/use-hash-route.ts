@@ -35,6 +35,7 @@ const CLOSED_CONFIGURATION_ROUTE: WorkersConfigurationRoute = {
   fieldPath: [],
 }
 
+const CHAT_WINDOW_PREFIX = '#/chat/'
 const WORKERS_CONFIGURATION_ROOT = '#/configuration/workers'
 const WORKERS_CONFIGURATION_PREFIX = '#/configuration/workers/'
 const LEGACY_WORKERS_CONFIGURATION_ROOT = '#/workers/configuration'
@@ -130,7 +131,8 @@ export function routeFromHash(hash: string): View | null {
   }
   // Backwards compat: `#/chat` no longer exists as a view -- chat is the
   // always-visible side dock now. Land legacy bookmarks on the default view.
-  if (hash === '#/chat') return 'traces'
+  // `#/chat/<id>` is a chat's own window: no routed view of its own either.
+  if (hash === '#/chat' || hash.startsWith(CHAT_WINDOW_PREFIX)) return 'traces'
   // Backwards compat: `#/traces-v2` was the staging route while the rebuilt
   // traces view coexisted with the original; it IS `#/traces` now.
   if (hash === '#/traces-v2') return 'traces'
@@ -197,13 +199,18 @@ export function useHashRoute(): [View, (next: View) => void] {
   return [view, navigate]
 }
 
+function urlWithHash(hash: string): string {
+  return `${window.location.pathname}${window.location.search}${hash}`
+}
+
 /** Swap the hash in place: no history entry, no `hashchange` event. */
 export function replaceHash(targetHash: string): void {
-  window.history.replaceState(
-    window.history.state,
-    '',
-    `${window.location.pathname}${window.location.search}${targetHash}`,
-  )
+  window.history.replaceState(window.history.state, '', urlWithHash(targetHash))
+}
+
+/** The same as a step in the history, still without a `hashchange` event. */
+export function pushHash(targetHash: string): void {
+  window.history.pushState(null, '', urlWithHash(targetHash))
 }
 
 /** The former built-in screen moved to the control-plane worker's page. */
@@ -277,6 +284,33 @@ export function standaloneRouteFromHash(hash: string): StandaloneRoute | null {
 export function hashForStandalone(route: StandaloneRoute): string {
   if (route.kind === 'traces') return '#/traces'
   return hashForWorkerPage(route.scope, route.pageId, route.context)
+}
+
+/**
+ * `#/chat/<session id>`: one chat in a browser window of its own
+ * (`lib/chat-window-identity.ts`). The id is encoded, whatever is in it; `#/chat`
+ * alone names no chat.
+ */
+export function chatWindowFromHash(hash: string): string | null {
+  if (!hash.startsWith(CHAT_WINDOW_PREFIX)) return null
+  const id = decodeSegment(hash.slice(CHAT_WINDOW_PREFIX.length)).trim()
+  return id.length > 0 ? id : null
+}
+
+export function hashForChatWindow(sessionId: string): string {
+  return `${CHAT_WINDOW_PREFIX}${encodeURIComponent(sessionId)}`
+}
+
+/**
+ * Which of the three shells an address boots: one surface alone
+ * (`standalone`), one chat's window (`chat:<id>`) or the workspace (`app`).
+ * Settings open over any of them, so they name none (`null`).
+ */
+export function shellForHash(hash: string): string | null {
+  if (standaloneRouteFromHash(hash) !== null) return 'standalone'
+  const chat = chatWindowFromHash(hash)
+  if (chat !== null) return `chat:${chat}`
+  return routeFromHash(hash) === 'configuration' ? null : 'app'
 }
 
 function subscribeHash(listener: () => void): () => void {

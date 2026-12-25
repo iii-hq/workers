@@ -135,6 +135,11 @@ export interface Attachment {
    */
   attachmentId?: string
   /**
+   * An `attachmentId` this chip had for a copy the session has lost: whoever
+   * still has the chip with it takes the one above instead, or none.
+   */
+  lostAttachmentId?: string
+  /**
    * Where the chip sits in its message's text, as a UTF-16 index: the
    * composer records it on send, and a transcript read takes it back from
    * where the `file` block sits among the text blocks. Copy puts it on the

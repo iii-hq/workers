@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  chatWindowFromHash,
+  hashForChatWindow,
   hashForSettingsLanding,
   hashForStandalone,
   hashForWorkerPage,
@@ -7,6 +9,7 @@ import {
   normalizeLegacyControlPlaneHash,
   normalizeWorkersConfigurationHash,
   routeFromHash,
+  shellForHash,
   standaloneRouteFromHash,
   workerRouteFromHash,
   workersConfigurationRouteFromHash,
@@ -182,5 +185,51 @@ describe('isolated worker route', () => {
     expect(workerRouteFromHash('#/ext/state')).toBeNull()
     // The app's own router never claims it either: the shell is chosen at boot.
     expect(routeFromHash('#/worker/state')).toBeNull()
+  })
+})
+
+describe("a chat's own window", () => {
+  it.each([
+    's_1',
+    'claude-code::7f3a',
+    'a/b/c',
+    'with space',
+    '100%',
+    '%2F',
+    'q?x=1&y#z',
+    'žluťoučký 🐎',
+    '..',
+  ])('goes to the address and back: %s', (id) => {
+    const hash = hashForChatWindow(id)
+    expect(chatWindowFromHash(hash)).toBe(id)
+    // The browser keeps the address as it was built.
+    expect(new URL(hash, 'http://localhost/').hash).toBe(hash)
+  })
+
+  it('reads an address typed without encoding', () => {
+    expect(chatWindowFromHash('#/chat/a/b')).toBe('a/b')
+    expect(chatWindowFromHash('#/chat/50%')).toBe('50%')
+  })
+
+  it('names no chat without an id, and #/chat keeps its default view', () => {
+    for (const hash of ['#/chat', '#/chat/', '#/chat/%20', '#/chats/x', '']) {
+      expect(chatWindowFromHash(hash)).toBeNull()
+    }
+    expect(routeFromHash('#/chat')).toBe('traces')
+  })
+
+  it('is no settings route, so closing settings over it works', () => {
+    expect(routeFromHash('#/chat/s_1')).toBe('traces')
+  })
+
+  it('is a shell of its own, one per chat', () => {
+    expect(shellForHash('#/chat/s_1')).toBe('chat:s_1')
+    expect(shellForHash('#/chat/s_2')).not.toBe(shellForHash('#/chat/s_1'))
+    expect(shellForHash('#/worker/ide')).toBe('standalone')
+    expect(shellForHash('#/traces')).toBe('standalone')
+    for (const hash of ['', '#/', '#/chat', '#/workers']) {
+      expect(shellForHash(hash)).toBe('app')
+    }
+    expect(shellForHash('#/configuration/workers/shell')).toBeNull()
   })
 })

@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  type UploadedAttachments,
+  uploadAttachments,
+} from '@/lib/attachments/store'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   fetchTranscriptTail,
@@ -10,6 +14,7 @@ import {
   setSessionDraft,
 } from '@/lib/sessions/api'
 import type { SessionMeta } from '@/lib/sessions/types'
+import type { Attachment } from '@/types/chat'
 import { type ConversationsApi, useConversations } from './use-conversations'
 
 /** What the session holds of the composer after a slow or lost save. */
@@ -22,12 +27,21 @@ vi.mock('@/lib/sessions/api', async (original) => ({
   fetchTranscriptTail: vi.fn(),
   setSessionDraft: vi.fn(),
 }))
+vi.mock('@/lib/attachments/store', async (original) => ({
+  ...(await original<typeof import('@/lib/attachments/store')>()),
+  uploadAttachments: vi.fn(),
+}))
 vi.mock('@/lib/sessions/events', () => ({
-  subscribeSessionDirectory: () => () => {},
+  subscribeSessionDirectory: (_client: unknown, handlers: typeof news) => {
+    news = handlers
+    return () => {}
+  },
   subscribeSessionTranscript: () => () => {},
 }))
 
 const ID = 's_1'
+/** What the engine tells every browser. */
+let news: { onDeleted: (event: { session_id: string }) => void }
 let meta: SessionMeta
 let api: ConversationsApi
 let root: Root | null = null
@@ -42,6 +56,17 @@ async function boot() {
   root = createRoot(document.createElement('div'))
   await act(async () => root?.render(<Probe />))
 }
+/** Stored under the chip's own name. */
+const uploaded = (files: Attachment[]) =>
+  ({
+    uploaded: files.map(({ id, name, size, type }) => ({
+      attachmentId: `stored-${id}`,
+      name,
+      size,
+      type,
+    })),
+    failures: [],
+  }) as never
 const land = (text: string | null) => {
   meta = { ...meta, draft: text ?? undefined } as SessionMeta
   return {} as never
@@ -82,6 +107,9 @@ beforeEach(() => {
     hasMore: false,
   })
   vi.mocked(setSessionDraft).mockImplementation(async (_id, text) => land(text))
+  vi.mocked(uploadAttachments).mockImplementation(async (_id, files) =>
+    uploaded(files),
+  )
 })
 
 afterEach(async () => {
@@ -135,4 +163,264 @@ it('saves the same words once', async () => {
   await write('hello')
   await write('hello')
   expect(setSessionDraft).toHaveBeenCalledOnce()
+})
+
+const file = (id: string) => ({
+  id,
+  name: `${id}.txt`,
+  size: 1,
+  type: 'text/plain',
+  file: new File(['x'], `${id}.txt`),
+})
+const attach = (id: string) =>
+  act(async () => api.setDraftAttachments(ID, [file(id)]))
+const saves = () => vi.mocked(setSessionDraft).mock.calls
+const lost = async () => {
+  throw new Error('timed out')
+}
+
+it('names a file again whose own save failed', async () => {
+  await boot()
+  vi.mocked(setSessionDraft).mockImplementationOnce(lost)
+  await attach('plan')
+  await later()
+  await write('see the plan')
+  expect(saves().at(-1)).toEqual([ID, 'see the plan', ['stored-plan']])
+  // Once: from then on the session's own list stands.
+  await write('see the plan.')
+  expect(saves().at(-1)).toEqual([ID, 'see the plan.', undefined])
+})
+
+it('names a file whose save fails behind words already on their way', async () => {
+  await boot()
+  let fail: (error: Error) => void = () => {}
+  vi.mocked(setSessionDraft).mockImplementationOnce(
+    () =>
+      new Promise((_resolve, reject) => {
+        fail = reject
+      }),
+  )
+  await attach('plan')
+  await later()
+  await write('see the plan')
+  await act(async () => fail(new Error('timed out')))
+  expect(saves().at(-1)).toEqual([ID, 'see the plan', ['stored-plan']])
+})
+
+describe('a file the session has lost', () => {
+  /** What the session stores; it refuses a draft that names anything else. */
+  let stored: Set<string>
+  let copies: number
+  beforeEach(() => {
+    stored = new Set()
+    copies = 0
+    vi.mocked(uploadAttachments).mockImplementation(async (_id, files) => {
+      const done = files.map(({ id }) => {
+        copies += 1
+        stored.add(`copy-${copies}`)
+        return { id, attachmentId: `copy-${copies}` }
+      })
+      return { blocks: [], uploaded: done, failures: [] }
+    })
+    vi.mocked(setSessionDraft).mockImplementation(async (_id, text, ids) => {
+      const lost = ids?.find((id) => !stored.has(id))
+      if (lost)
+        throw new Error(
+          `session/invalid_request: unknown attachment ${lost}; upload it with session::put-attachment first`,
+        )
+      return land(text)
+    })
+  })
+  const chips = () => api.getDraftAttachments(ID) ?? []
+  /** Deleted from the draft, and with it the stored copy; then undone. */
+  const deleteAndUndo = async (between: () => Promise<unknown> = later) => {
+    const [chip] = chips()
+    await act(async () => api.setDraftAttachments(ID, [], { reason: 'remove' }))
+    stored.clear()
+    await between()
+    await act(async () => api.setDraftAttachments(ID, [chip]))
+    await later()
+    await later()
+  }
+  const named = () => saves().flatMap(([, , ids]) => (ids ? [ids] : []))
+
+  it.each([
+    ['before anything was saved', async () => {}],
+    ['later', later],
+  ])('is stored again after an undo that comes %s', async (_when, between) => {
+    await boot()
+    await attach('plan')
+    await later()
+    await deleteAndUndo(between)
+    expect(chips().map((a) => a.attachmentId)).toEqual(['copy-2'])
+    expect(named().at(-1)).toEqual(['copy-2'])
+  })
+
+  it('is stored again every time, also after a try that failed', async () => {
+    await boot()
+    await attach('plan')
+    await later()
+    await deleteAndUndo()
+    await deleteAndUndo()
+    expect(chips()[0].attachmentId).toBe('copy-3')
+    // The composer still has the chip as it was before the store failed.
+    const [before] = chips()
+    vi.mocked(uploadAttachments).mockResolvedValueOnce({
+      blocks: [],
+      uploaded: [],
+      failures: [],
+    })
+    await deleteAndUndo()
+    expect(chips()[0].attachmentId).toBeUndefined()
+    await act(async () => api.setDraftAttachments(ID, [before]))
+    await later()
+    expect(chips()[0].attachmentId).toBe('copy-4')
+    expect(named().at(-1)).toEqual(['copy-4'])
+  })
+
+  it('takes no words with it, and is stored again', async () => {
+    await boot()
+    await attach('plan')
+    await later()
+    await deleteAndUndo()
+    await write('see the plan')
+    expect(meta.draft).toBe('see the plan')
+    expect(named().at(-1)).toEqual(['copy-2'])
+  })
+
+  it('without its bytes it is not stored any more, and refused once', async () => {
+    await boot()
+    await attach('plan')
+    await later()
+    const [{ file: _bytes, ...chip }] = chips()
+    await act(async () => api.setDraftAttachments(ID, [], { reason: 'remove' }))
+    stored.clear()
+    await act(async () => api.setDraftAttachments(ID, [chip]))
+    await write('see the plan')
+    expect(meta.draft).toBe('see the plan')
+    expect(chips().map((a) => a.attachmentId)).toEqual([undefined])
+    await later()
+    vi.mocked(setSessionDraft).mockClear()
+    await write('see the plan.')
+    expect(saves()).toEqual([[ID, 'see the plan.', undefined]])
+  })
+
+  it('is not stored over and over when the session never takes it', async () => {
+    await boot()
+    await attach('plan')
+    stored.clear()
+    vi.mocked(uploadAttachments).mockClear()
+    vi.mocked(uploadAttachments).mockImplementation(async (_id, files) => ({
+      blocks: [],
+      uploaded: files.map(({ id }) => ({ id, attachmentId: 'never' })),
+      failures: [],
+    }))
+    await later()
+    await act(async () => vi.advanceTimersByTimeAsync(10_000))
+    expect(uploadAttachments).toHaveBeenCalledOnce()
+  })
+})
+
+describe('every draft of the page, before the page goes', () => {
+  const save = () => act(async () => api.saveDrafts())
+
+  it('is saved without waiting for the next key', async () => {
+    await boot()
+    await act(async () => api.setDraftText(ID, 'half a sent'))
+    await save()
+    expect(meta.draft).toBe('half a sent')
+  })
+
+  it('has its files, also one that is still being stored', async () => {
+    let stored = () => {}
+    vi.mocked(uploadAttachments).mockImplementationOnce(
+      (_id, files) =>
+        new Promise((resolve) => {
+          stored = () => resolve(uploaded(files))
+        }),
+    )
+    await boot()
+    await attach('plan')
+    let done = false
+    await act(async () => void api.saveDrafts().then(() => (done = true)))
+    expect(done).toBe(false)
+    await act(async () => stored())
+    expect(done).toBe(true)
+    expect(saves()).toEqual([[ID, null, ['stored-plan']]])
+  })
+
+  it('is tried once more when its save failed before', async () => {
+    await boot()
+    vi.mocked(setSessionDraft).mockImplementationOnce(lost)
+    await write('hello')
+    expect(meta.draft).toBeUndefined()
+    await save()
+    expect(meta.draft).toBe('hello')
+  })
+
+  it('says so when it cannot be saved', async () => {
+    await boot()
+    vi.mocked(setSessionDraft).mockImplementation(lost)
+    await act(async () => api.setDraftText(ID, 'hello'))
+    let why: unknown
+    await act(async () => {
+      why = await api.saveDrafts().catch((error) => error)
+    })
+    expect(String(why)).toContain('your draft could not be saved')
+  })
+
+  it('names the chat with a file that could not be stored', async () => {
+    await boot()
+    vi.mocked(uploadAttachments).mockImplementation(async () => ({
+      ...(uploaded([]) as UploadedAttachments),
+      failures: [{ name: 'plan.txt', error: 'full' }] as never,
+    }))
+    await attach('plan')
+    let why: unknown
+    await act(async () => {
+      why = await api.saveDrafts().catch((error) => error)
+    })
+    expect(String(why)).toContain('A chat')
+  })
+
+  it('has the words written while it was being saved', async () => {
+    await boot()
+    let answer = () => {}
+    vi.mocked(setSessionDraft).mockImplementationOnce(
+      (_id, text) =>
+        new Promise((resolve) => {
+          answer = () => resolve(land(text))
+        }),
+    )
+    await act(async () => api.setDraftText(ID, 'one'))
+    let done = false
+    await act(async () => void api.saveDrafts().then(() => (done = true)))
+    await act(async () => api.setDraftText(ID, 'one two'))
+    await act(async () => answer())
+    expect(done).toBe(true)
+    expect(meta.draft).toBe('one two')
+  })
+
+  it('is left alone where nobody wrote', async () => {
+    meta = { ...meta, draft: 'from another window' } as SessionMeta
+    await boot()
+    await save()
+    expect(setSessionDraft).not.toHaveBeenCalled()
+  })
+
+  it.each(['heard of', 'found out by the save'])(
+    'is nothing to wait for in a chat deleted elsewhere: %s',
+    async (how) => {
+      await boot()
+      vi.mocked(setSessionDraft).mockImplementation(lost)
+      await write('hello')
+      if (how !== 'heard of')
+        vi.mocked(setSessionDraft).mockImplementation(async () => {
+          throw new Error('session/not_found: session s_1 does not exist')
+        })
+      if (how === 'heard of')
+        await act(async () => news.onDeleted({ session_id: ID }))
+      await expect(save()).resolves.toBeUndefined()
+    },
+  )
 })

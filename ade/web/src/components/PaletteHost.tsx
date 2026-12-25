@@ -37,6 +37,8 @@ import {
 } from '@/components/RegistrySearch'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
 import { hideSideChats } from '@/lib/chat-aside'
+import { chatWindowSession } from '@/lib/chat-window-identity'
+import { becomeWindow } from '@/lib/chat-window-target'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
@@ -186,6 +188,7 @@ export function PaletteHost({
     active,
     backend,
     presentProviders,
+    openConversation,
   } = useConversationsCtx()
   const live = backend.id === 'real'
   const pageCommands = usePageCommands()
@@ -221,10 +224,14 @@ export function PaletteHost({
   // rows below only know titles (and only the most recent forty).
   const openChat = useCallback(
     (id: string) => {
+      if (chatWindowSession() !== null) {
+        openConversation(id)
+        return
+      }
       select(id)
       openScreen('chat')
     },
-    [select, openScreen],
+    [select, openScreen, openConversation],
   )
   const searchableChats = useMemo(
     () =>
@@ -437,6 +444,10 @@ export function PaletteHost({
         keywords: ['conversation', 'session'],
         icon: SquarePen,
         run: () => {
+          if (chatWindowSession() !== null) {
+            void becomeWindow('#/', { kind: 'dialog', dialog: 'new-chat' })
+            return
+          }
           createNew()
           openScreen('chat')
         },
