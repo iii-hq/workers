@@ -1,7 +1,7 @@
 //! `iii-cloud::project::status`: which iii cloud projects some folders of this machine belong
 //! to, and how the work in them compares with what is live. The control plane asks it for every
 //! project of the machine, often, and for folders nobody selected on the page. So it only reads:
-//! no record, no event, no selection. A folder that git is slow in does not hold the others.
+//! no record but whether there is any project here (`State::has_projects`), no event, no selection. A folder that git is slow in does not hold the others.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -188,6 +188,12 @@ pub async fn status(ctx: &Arc<Ctx>, request: ProjectStatusRequest) -> Res<Projec
     let ((account, cloud, mut folders, fixes), iii_version) = tokio::join!(told, iii_version(ctx));
     for folder in &folders {
         ctx.linked.keep(folder, &cloud.projects, &request.removed);
+    }
+    // Signed out, or with iii cloud away, nobody says that they are gone: a push still goes live there.
+    let has = !crate::heard::begins_in(ctx).is_empty();
+    let is_known = has || account == AccountState::Connected;
+    if is_known && ctx.store.read(|s| s.has_projects) != has {
+        ctx.store.update(|s| s.has_projects = has);
     }
     crate::publish::hide_secrets(ctx, &mut folders);
     // What happens in them is told as it happens, as in the project the page has open.

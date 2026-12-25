@@ -462,6 +462,30 @@ async fn a_handoff_follows_a_session_through_a_real_engine() {
     assert_eq!(first.len(), 1, "{first:?}");
     let filters = first[0]["filters"].to_string();
     assert!(filters.contains(r#""input.step":{"$eq":0}"#), "{filters}");
+    // And how the person's work goes live is in the prompt of every one, once a folder here is of a project of iii cloud.
+    ctx.store.update(|s| s.has_projects = true);
+    let mut tells = vec![];
+    for _ in 0..200 {
+        let listed = call(&probe, "engine::observers::list", json!({})).await;
+        tells = listed.unwrap()["observers"].as_array().unwrap().clone();
+        tells.retain(|o| is_first(o) && o["args"]["inject_prompt"].is_string());
+        if !tells.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(tells.len(), 1, "{tells:?}");
+    let way = tells[0]["args"]["inject_prompt"].as_str().unwrap();
+    assert!(
+        way.contains("iii-cloud::publish { project: <its name> }"),
+        "{way}"
+    );
+    let filters = tells[0]["filters"].to_string();
+    assert!(filters.contains(r#""input.depth":{"$eq":0}"#), "{filters}");
+    assert!(
+        !filters.contains("generate"),
+        "no word is read for it: {filters}"
+    );
     let out = call(
         &probe,
         "iii-cloud::handoff",

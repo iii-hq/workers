@@ -697,6 +697,8 @@ async fn it_only_reads() {
     let server = cloud(two_on_one_repository(&sha)).await;
     let h = signed_in(&server);
     used(&h.ctx, &r.checkout, BLOG);
+    // The first folder of a project says once that this machine has some (`State::has_projects`).
+    ask(&h.ctx, &[&r.checkout], &[]).await;
     let file = h.dir.path().join("data/state.json");
     let (before, events) = (
         std::fs::read(&file).unwrap(),

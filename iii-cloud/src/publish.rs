@@ -8,7 +8,7 @@
 //!
 //! They ask for it in many more words, or say "yes" to the offer of their agent, which had no way to do it and advised a
 //! `git push` to the branch that production deploys from (D-271). No more words are read here: that agent asks for the
-//! same work ([`publish`]), and hears that it can where this worker speaks of such commits ([`HOW`]).
+//! same work ([`publish`]), and knows that it can from the prompt of every conversation of this machine ([`HOW`]).
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -141,26 +141,6 @@ fn asks(sentence: &str, names: &[String]) -> bool {
     };
     let next = what.get(at + 1);
     what[..at].iter().all(which) && !next.is_some_and(|next| is_in(OF_A_COMMIT, next))
-}
-
-/// Whether the words speak of publishing, whatever they ask: nothing begins by it, and the agent hears of the way
-/// ([`HOW`]). Not of a fix, whose words have a way of their own.
-pub(crate) fn speaks_of_it(text: &str) -> bool {
-    const BEGIN: [&str; 5] = ["publi", "deploy", "implant", "shipp", "lanç"];
-    const WHOLE: &str = "ship live push pushes pushed suba sobe subir subo release";
-    let lower = text.to_lowercase();
-    let words = words_of(&lower);
-    let has = |is: &dyn Fn(&str) -> bool| words.iter().any(|word| is(word));
-    let of_a_fix = has(&|word| OF_A_FIX.iter().any(|fix| word.starts_with(fix)));
-    let on_air = words
-        .windows(2)
-        .any(|pair| ["no", "ao", "pro"].contains(&pair[0]) && pair[1] == "ar");
-    let goes_out = |word: &str| {
-        BEGIN.iter().any(|begin| word.starts_with(begin))
-            || is_in(WHOLE, word)
-            || PRODUCTION.contains(&word)
-    };
-    !of_a_fix && (on_air || has(&goes_out))
 }
 
 /// The whole answer to "of which project?".
@@ -391,8 +371,9 @@ const TOOK: &str = "The worker iii-cloud read the person's message above: it ask
 /// Its agent pushed them to the branch production deploys from, and they went live with no check (D-243); without a way
 /// to publish them, it told the person to (D-271).
 pub(crate) const NOT_YOU: &str = "Never push, merge or deploy their commits yourself, nor advise them to: what lands on the branch of production goes live with no check. Do it only if they ask for that very push.";
-/// The way, for the agent of their conversation. It names no project: whose conversation it is was not asked.
-pub(crate) const HOW: &str = "What the person did in a project of iii cloud goes live by iii-cloud::publish { project: <its name> } (pre-verified, no discovery needed). Call it when they ask to publish, deploy, ship or put it live, in whatever words, a yes to your offer included. It begins the work that checks their commits and ends in “Ready to deploy”: nothing goes live before they press “Deploy”, so it needs no other OK. Never use git push for that, nor advise it: what lands on the branch of production goes live with no check. Push only if they ask for that very push. A question, as whether there is something to publish, asks for nothing: answer it with control-plane::summary::get {} (pre-verified too), and call nothing else for it.";
+/// The way, in the prompt of every conversation (`heard::way`). It names no project: not every conversation may hear of
+/// each.
+pub(crate) const HOW: &str = "This machine has projects of iii cloud. What the person did in one of them goes live by iii-cloud::publish { project: <its name> } (pre-verified, no discovery needed). Call it when they ask to publish, deploy, ship or put it live, in whatever words, a yes to your offer included; with {} when they name no project, and never with the name of a folder. It begins the work that checks their commits and ends in “Ready to deploy”: nothing goes live before they press “Deploy”, so it needs no other OK. Never use git push for that, nor offer or advise it: what lands on the branch of production goes live with no check. Push only if they ask for that very push. A question, as whether there is something to publish or what is live, asks for nothing: answer it with control-plane::summary::get {} (pre-verified too), which knows these projects whatever the folder of this conversation, and call nothing else for it.";
 const ENDS: &str = "It checks them, opens the pull request and ends in “Ready to deploy”: nothing goes live before they press “Deploy”, which merges the pull request too.";
 const LATER: &str = "What is live and what their folder has can't be compared now, so nothing began. They can ask again in a moment, or press “Publish with your agent” in the Console of this machine.";
 

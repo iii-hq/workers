@@ -11,7 +11,7 @@
 //! (`crate::publish`), or with the note that the chat is about the person's work (`first_steps`): the words
 //! mean the same in every chat of theirs. In a conversation that they did not open, or that is a side chat, those
 //! words begin nothing, and its agent hears where they do (`of_the_persons_screen`). No other conversation calls this
-//! worker or waits for it.
+//! worker or waits for it: how the person's work goes live is in the prompt of every one (`way`).
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -26,7 +26,6 @@ use tokio::time::{Instant, timeout_at};
 
 use crate::check::Selected;
 use crate::ctx::{Ctx, new_id};
-use crate::functions::PUBLISH_ID;
 use crate::handoff::{
     ask_text, env_values, failed_of, first_text, is_a_word, is_ours, is_sent, named, on_deployment,
 };
@@ -35,7 +34,7 @@ use crate::power::Caller;
 use crate::publish::Told;
 use crate::queue::{self, now_ms};
 use crate::stand::At;
-use crate::store::State;
+use crate::store::{Listens, State};
 use crate::types::*;
 
 const HOOK_FN: &str = "harness::hook::on-pre-generate";
@@ -69,7 +68,7 @@ const WAITS_MAX: u32 = 500;
 const WORDS_MAX: usize = 80;
 
 pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
-    tokio::spawn(listen(iii.clone(), ctx.store.chats()));
+    tokio::spawn(listen(iii.clone(), ctx.store.listens()));
     let first = ctx.clone();
     let ctx = ctx.clone();
     iii.register_function(
@@ -99,7 +98,7 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
             "type": "object",
             "properties": { "decision": { "type": "string" }, "mutations": { "type": "object" } },
         }))
-        .description("Internal: the harness asks before the first step of a turn whose conversation has a message that asks for a fix, to put one live or to publish commits; the person's words that ask for the fix of a failed deployment of a project of this machine, or to publish their commits, begin it, as its button does, and the agent is told which ready fix they ask to put live, and how it publishes their commits when they speak of that.")
+        .description("Internal: the harness asks before the first step of a turn whose conversation has a message that asks for a fix, to put one live or to publish commits; the person's words that ask for the fix of a failed deployment of a project of this machine, or to publish their commits, begin it, as its button does, and the agent is told which ready fix they ask to put live.")
         .metadata(json!({ "internal": true })),
     );
 }
@@ -114,8 +113,9 @@ fn first_steps() -> Value {
         first.chain(letters).collect::<String>()
     };
     // A filter takes 64 clauses. The first letters say if it is worth to ask, and the words are read here.
-    let words = FIX.iter().chain(LIVE).chain(WANTS);
-    let words: BTreeSet<String> = words
+    let words: BTreeSet<String> = FIX
+        .iter()
+        .chain(LIVE)
         .map(|w| w.chars().take(4).collect::<String>())
         .flat_map(|w| [capital(&w), w])
         .collect();
@@ -133,8 +133,6 @@ fn first_steps() -> Value {
 
 /// How a message of Slack's begins, with who wrote it: what it asks for is after that ([`said`]).
 const SIGNED: &str = "<@";
-/// How else a message begins that asks to publish: its agent hears of the way ([`crate::publish::HOW`]).
-const WANTS: &[&str] = &["can you", "push", "quero", "manda"];
 /// The words that say it is a deployment, and no issue of the code.
 const OF_THE_CLOUD: &[&str] = &["deploy", "implanta", "iii cloud"];
 /// The words that say it is a fix, and nothing else that goes live.
@@ -144,29 +142,63 @@ pub(crate) const OF_A_FIX: &[&str] = &["fix", "consert", "corre"];
 const ABOUT: &str = "<iii-context ";
 
 /// Listens to the chats of the fixes that there are, and to no other: a hook that names no session is
-/// asked of every one.
-async fn listen(iii: IIIClient, mut chats: tokio::sync::watch::Receiver<BTreeSet<String>>) {
+/// asked of every one. And keeps the way in the prompt of the conversations.
+async fn listen(iii: IIIClient, mut listens: tokio::sync::watch::Receiver<Listens>) {
     let args = json!({ "input": ["by_person"], "timeout_ms": TIMEOUT_MS, "on_error": "fail_open" });
     let others = Source::function(HOOK_FN).args(args).filters(first_steps());
     let _others = iii.observe(others, FIRST_FN);
-    let mut before: Option<ObserverHandle> = None;
+    let mut now = Listens::default();
+    let (mut steps, mut tells) = (None, None);
     loop {
-        let now = chats.borrow_and_update().clone();
-        let next = (!now.is_empty()).then(|| {
-            // Of the step it needs only the ids, and who typed the words.
-            let args = json!({
-                "sessions": now, "input": ["by_person"], "timeout_ms": TIMEOUT_MS, "on_error": "fail_open",
-            });
-            iii.observe(Source::function(HOOK_FN).args(args), HEARD_FN)
-        });
-        if let Some(before) = std::mem::replace(&mut before, next) {
-            // Its answer comes from the engine, which may be away.
-            tokio::spawn(async move { before.dispose().await });
+        let next = listens.borrow_and_update().clone();
+        if next.chats != now.chats {
+            observe(&iii, &mut steps, steps_of(&next), HEARD_FN);
         }
-        if chats.changed().await.is_err() {
+        if way(&next) != way(&now) {
+            // The harness puts it in the prompt by itself, and calls no target for it.
+            let of = way(&next).map(|(args, to)| Source::function(HOOK_FN).args(args).filters(to));
+            observe(&iii, &mut tells, of, FIRST_FN);
+        }
+        now = next;
+        if listens.changed().await.is_err() {
             return;
         }
     }
+}
+
+/// Observes `source` in the place of what `kept` does.
+fn observe(iii: &IIIClient, kept: &mut Option<ObserverHandle>, source: Option<Source>, by: &str) {
+    let next = source.map(|source| iii.observe(source, by));
+    if let Some(before) = std::mem::replace(kept, next) {
+        // Its answer comes from the engine, which may be away.
+        tokio::spawn(async move { before.dispose().await });
+    }
+}
+
+/// Every step of the chats that are heard. Of it this worker needs only the ids, and who typed the words.
+fn steps_of(to: &Listens) -> Option<Source> {
+    let args = json!({
+        "sessions": to.chats, "input": ["by_person"], "timeout_ms": TIMEOUT_MS, "on_error": "fail_open",
+    });
+    (!to.chats.is_empty()).then(|| Source::function(HOOK_FN).args(args))
+}
+
+/// The most that a set of a filter takes.
+const SET_MAX: usize = 256;
+
+/// How what the person did goes live ([`crate::publish::HOW`]), in the prompt of every conversation of a machine that
+/// has a project of iii cloud. It was told only to a turn whose words began as if they asked for it, and a person has any
+/// words ("Terminei a página, pode subir", "Pode fazer"): the agent pushed the code to production (D-279). Not in the chat
+/// of a work, whose brief says how it sends what it did, nor to an agent that another one called. The args and the
+/// filters of who observes the hook.
+fn way(to: &Listens) -> Option<(Value, Value)> {
+    let mut filters = json!({ "input.depth": { "$eq": 0 } });
+    if !to.works.is_empty() {
+        let works: Vec<&String> = to.works.iter().take(SET_MAX).collect();
+        filters["input.session_id"] = json!({ "$nin": works });
+    }
+    let args = json!({ "inject_prompt": crate::publish::HOW, "on_error": "fail_open" });
+    to.has_projects.then_some((args, filters))
 }
 
 /// Whether the person typed the words is the harness's to say. Of anybody else who calls this, an agent through the
@@ -192,7 +224,7 @@ pub async fn before_step(ctx: &Arc<Ctx>, step: &Value) -> Value {
 pub async fn before_first_step(ctx: &Arc<Ctx>, step: &Value) -> Value {
     let session = step["session_id"].as_str().unwrap_or_default();
     // Every step of those is heard already.
-    let heard = ctx.store.chats().borrow().contains(session);
+    let heard = ctx.store.listens().borrow().chats.contains(session);
     answer(match heard {
         true => None,
         false => elsewhere(ctx, step).await,
@@ -395,7 +427,6 @@ async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
     let linked = !ctx.linked.here().is_empty();
     // `taken`: the messages with nothing else for the agent.
     let (mut notes, mut ready, mut taken) = (vec![], None, 0);
-    let mut not_here = false;
     for entry in new.iter().filter(|entry| is_typed(entry)) {
         let text = said(entry);
         let words = iii_activity::without_context(&text);
@@ -420,7 +451,6 @@ async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
                     (None, false) => Asks::GoLive,
                 };
                 let told = where_it_is_done(ctx, &asks, &by, &text, until).await;
-                not_here |= told.is_some();
                 ready = told.or(ready);
                 continue;
             }
@@ -437,30 +467,14 @@ async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
         }
         taken += usize::from(notes.len() > told && !to_go_live);
     }
-    // No reading more: whose turn it is came with the step, and whose conversation it is the function asks. Never beside
-    // where it is done, which says to call nothing.
-    let speaks = |entry: &Value| {
-        let text = said(entry);
-        crate::publish::speaks_of_it(iii_activity::without_context(&text))
-    };
-    let how = linked
-        && !not_here
-        && notes.is_empty()
-        && step["by_person"] == true
-        && new.iter().filter(|entry| is_typed(entry)).any(speaks);
-    let how = how.then(|| crate::publish::HOW.to_owned());
     if notes.is_empty() && ready.is_none() {
-        let mut told = news().await.unwrap_or_default();
-        let is_said = told.iter().any(|told| told.contains(PUBLISH_ID));
-        told.extend(how.filter(|_| !is_said));
-        return Some(told);
+        return news().await;
     }
     let only = taken == new.len();
     if !notes.is_empty() {
         notes.push(tell(only));
     }
     notes.extend(ready);
-    notes.extend(how);
     if !notes.is_empty() {
         notes.push(their_language(ctx, &new));
     }
@@ -1854,11 +1868,6 @@ mod tests {
             "Publish my commits",
             "Publique os meus commits do site-loja",
             "ponha no ar o que eu commitei",
-            "Sobe o que eu fiz na loja-api",
-            "Manda pra produ\u{e7}\u{e3}o",
-            "Quero publicar a loja-api",
-            "Can you get my changes live?",
-            "push my work live",
             "<@U1>: Publish my commits",
         ] {
             assert!(asked("user", text, 0, 0), "{text}");
@@ -1868,12 +1877,43 @@ mod tests {
             );
             assert!(!asked("assistant", text, 0, 0), "{text}");
         }
-        for text in ["Write the page of prices", "What is #9?", ""] {
+        // How work goes live is in the prompt of each: nobody is asked for it.
+        let of_the_way = ["Tenho commits para publicar?", "Quero publicar a loja-api"];
+        for text in of_the_way
+            .into_iter()
+            .chain(["Write the page of prices", "What is #9?", ""])
+        {
             assert!(!asked("user", text, 0, 0), "{text}");
         }
         for word in FIX.iter().chain(LIVE) {
             assert!(asked("user", &format!("{word} #9"), 0, 0), "{word}");
         }
+    }
+
+    /// "Terminei a página, pode subir", "Pode fazer": no list of words has them all, and an agent that did not know the
+    /// way pushed the code to production (D-279). It is in the prompt of every conversation, whatever is said there.
+    #[test]
+    fn every_conversation_of_a_machine_with_projects_knows_the_way_and_the_work_of_none_does() {
+        let mut to = Listens::default();
+        assert_eq!(way(&to), None, "no project of iii cloud here");
+        to.has_projects = true;
+        let knows = |to: &Listens, session: &str, depth: u64| {
+            let (args, filters) = way(to).unwrap();
+            assert_eq!(
+                args,
+                json!({ "inject_prompt": crate::publish::HOW, "on_error": "fail_open" })
+            );
+            let filter = Filter::parse(&filters).expect("the engine takes it");
+            // All that the harness chooses by: the words of the conversation are not there.
+            let input = json!({ "point": "pre_generate", "session_id": session, "turn_id": "t1", "step": 3, "depth": depth });
+            filter.matches(&Doc {
+                input: Some(&input),
+                ..Doc::default()
+            })
+        };
+        assert!(knows(&to, "talk", 0) && !knows(&to, "talk", 1));
+        to.works = (0..300).map(|n| format!("fix-{n}")).collect();
+        assert!(knows(&to, "talk", 0) && !knows(&to, "fix-1", 0));
     }
 
     #[test]

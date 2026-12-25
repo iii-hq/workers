@@ -99,6 +99,10 @@ pub struct State {
     /// asked for there, by session.
     #[serde(default)]
     pub talks: std::collections::BTreeMap<String, crate::stand::Talk>,
+    /// Whether a folder of this machine is of a project of iii cloud, as was last known: every conversation here hears
+    /// how the person's work goes live then (`heard::way`), from the first one after a restart on.
+    #[serde(default)]
+    pub has_projects: bool,
     /// This machine's part of the names of its fix branches (`branch_part`).
     pub branch_part: String,
     /// The ones another took the place of, newest first (`history`).
@@ -531,8 +535,8 @@ pub struct Store {
     keep_original: bool,
     /// Who hears that a queue of fixes changed.
     hears: Mutex<Option<Hears>>,
-    /// The chats of the fixes and the conversations of `talks`, for who listens to what is written there (`heard`).
-    chats: watch::Sender<BTreeSet<String>>,
+    /// For who listens to what is written in the conversations of this machine (`heard`).
+    listens: watch::Sender<Listens>,
 }
 
 /// The chats of every hand-off this worker keeps, the ready ones too.
@@ -541,11 +545,26 @@ pub(crate) fn chats_of_works(state: &State) -> BTreeSet<String> {
     all.filter_map(|h| h.agent.session_id.clone()).collect()
 }
 
-/// The conversations whose every turn is heard: those, and the ones in which this worker spoke of a project.
-fn chats_of(state: &State) -> BTreeSet<String> {
-    let mut all = chats_of_works(state);
-    all.extend(state.talks.keys().cloned());
-    all
+/// Which conversations of this machine this worker has to do with.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Listens {
+    /// The ones whose every turn is heard: the chats of the works, and the ones in which this worker spoke of a project.
+    pub chats: BTreeSet<String>,
+    /// The chats of the works alone.
+    pub works: BTreeSet<String>,
+    /// `State::has_projects`.
+    pub has_projects: bool,
+}
+
+fn listens_to(state: &State) -> Listens {
+    let works = chats_of_works(state);
+    let mut chats = works.clone();
+    chats.extend(state.talks.keys().cloned());
+    Listens {
+        chats,
+        works,
+        has_projects: state.has_projects,
+    }
 }
 
 type Hears = Box<dyn Fn(ChangeEvent) + Send>;
@@ -576,7 +595,7 @@ impl Store {
             state: Mutex::new(State::default()),
             keep_original: false,
             hears: Mutex::new(None),
-            chats: watch::Sender::new(chats_of(&state)),
+            listens: watch::Sender::new(listens_to(&state)),
         };
         if !dropped.is_empty() {
             let file = backup_name(&path);
@@ -636,10 +655,10 @@ impl Store {
             tracing::warn!(error = %e, "could not write state.json");
         }
         let news = crate::queue::news(&queues, &state);
-        let chats = chats_of(&state);
-        self.chats.send_if_modified(|now| {
-            let other = *now != chats;
-            *now = chats;
+        let listens = listens_to(&state);
+        self.listens.send_if_modified(|now| {
+            let other = *now != listens;
+            *now = listens;
             other
         });
         drop(state);
@@ -649,8 +668,8 @@ impl Store {
         out
     }
 
-    pub(crate) fn chats(&self) -> watch::Receiver<BTreeSet<String>> {
-        self.chats.subscribe()
+    pub(crate) fn listens(&self) -> watch::Receiver<Listens> {
+        self.listens.subscribe()
     }
 
     /// Says to `tell` every change of a queue of fixes, from wherever it comes.

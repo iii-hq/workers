@@ -10823,14 +10823,8 @@ async fn where_nothing_begins_the_agent_hears_where_it_is_done_and_of_no_call_be
             );
             assert!(!told.contains("iii-cloud::publish"), "{chat}: {told}");
         }
-        // With both in one message too.
-        let told = hears("Publish my commits of Shop.\nSobe o que eu fiz.").await;
-        has(&told, &["Call no function for it"]);
-        assert!(!told.contains("iii-cloud::publish"), "{chat}: {told}");
-
-        let told = hears("Sobe o que eu fiz na loja").await;
-        assert!(!told.contains("Call no function"), "{chat}: {told}");
-        has(&told, &["iii-cloud::publish { project: <its name> }"]);
+        // In any other words its agent knows the way from its prompt, and hears where it is done when it calls.
+        assert_eq!(hears("Sobe o que eu fiz na loja").await, "", "{chat}");
         let call = by_the_agent_of("talk", json!("person"));
         let refused = w.publish_by(Some(call), Some("Shop")).await.unwrap_err();
         assert_eq!(refused.code, "PERSON_ONLY", "{chat}");

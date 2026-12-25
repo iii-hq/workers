@@ -479,11 +479,10 @@ sending asks for one OK, by the name of the commit.
   asks for the same work with `iii-cloud::publish { project? }`, and gets the same answers. Only the agent of a
   conversation the person opened may, in a turn that goes by their words, as the harness marks it: a channel, a
   schedule, a webhook, a side chat, a sub-agent, a pipe, a queue or an agent's code gets `PERSON_ONLY`, with where it is
-  done. It hears of the function from its description, from the briefing, from the notes below and, when the first step
-  of a turn follows words that speak of publishing, from a line of its own on a machine with a linked project. That line
-  begins nothing and adds no reading. It never goes beside the note that says where this is done, which a conversation
-  that begins nothing gets and which says to call nothing; words there that only speak of publishing may bring it, and
-  then the refusal says where. The agent never advises a `git push` in its place, and does one only when the person asks
+  done. On a machine with a linked project every conversation knows of the function from its first word: the way is in
+  its prompt (`inject_prompt` of an observer of `harness::hook::on-pre-generate`), whatever the person writes, so the
+  harness calls nobody for it and waits for nothing. The chats of the works are left out, as their brief says how they
+  send, and so are sub-agents. The agent never offers a `git push` in its place, and does one only when the person asks
   for that very push.
 - Which project: the one the words name, by iii cloud's name or this machine's; else the one of the card, or of the
   conversation (as the one chosen in "Send work"); else the only one that is linked. In doubt nothing begins, and the
