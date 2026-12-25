@@ -1259,6 +1259,13 @@ pub async fn resolve_route(
                 json!({ "harness": harness }),
             ));
         }
+        if has_describer(&snapshot, &harness) {
+            return Err(HarnessError::rejected(
+                "harness_unavailable",
+                format!("{harness} is not available: its worker does not answer."),
+                json!({ "harness": harness }),
+            ));
+        }
         return Err(HarnessError::rejected(
             "unsupported_harness",
             format!(

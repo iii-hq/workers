@@ -71,7 +71,8 @@ pub struct NewChatModelRequest {
     /// The chat's project; `"none"` for a chat kept out of any.
     #[serde(default)]
     pub project_id: Option<String>,
-    /// The chat's folder, which tells the project where `project_id` is absent.
+    /// The chat's folder, which tells the project where `project_id` is
+    /// absent; the default folder of new chats when left out.
     #[serde(default)]
     pub root: Option<String>,
     /// Only a default on this harness.
@@ -205,9 +206,11 @@ pub async fn read(
     request: NewChatModelRequest,
 ) -> Result<NewChatModelResponse, HarnessError> {
     let (global, projects) = stored(deps).await;
+    let home = deps.cfg().await.resolved_default_filesystem_root();
+    let root = request.root.as_deref().filter(|root| !root.is_empty());
     let project = project_of(
         request.project_id.as_deref(),
-        request.root.as_deref(),
+        root.or(home.as_deref()),
         &projects,
     );
     let only = request.harness.as_deref().filter(|id| !id.is_empty());
@@ -229,6 +232,9 @@ fn needs_iii(options: Option<&SendOptions>) -> bool {
             || o.max_total_tokens.is_some()
             || o.max_cost_usd.is_some()
             || o.budget_ledger.is_some()
+            || o.reasoning.is_some()
+            || o.max_validation_retries.is_some()
+            || o.parallel.is_some()
     })
 }
 
@@ -315,11 +321,12 @@ async fn has_a_turn(deps: &Deps, session_id: &str) -> Result<bool, HarnessError>
 pub(crate) enum Sender {
     /// Somebody wrote it.
     Person,
-    /// A client or a schedule.
-    Client,
-    /// An agent, or a worker that may send for one. Another harness's agent
-    /// works with its own permissions, so a default there does not count.
-    Agent,
+    /// An observer nobody's agent made, such as a schedule.
+    Schedule,
+    /// An agent, a worker, or a call that does not say whose it is. Another
+    /// harness's agent works with its own permissions, so a default there does
+    /// not count.
+    Other,
 }
 
 /// [`fill`] for a chat on an agent profile without a model. `effort`: the
@@ -384,7 +391,7 @@ pub(crate) async fn fill(
         let harness = session.harness.clone().filter(|id| !id.is_empty());
         harness.unwrap_or_else(|| III.to_string())
     });
-    let bound = sender == Sender::Agent || needs_iii(req.options.as_ref());
+    let bound = sender == Sender::Other || needs_iii(req.options.as_ref());
     let bound = bound.then(|| III.to_string());
     let only = sent.or(kept).or(bound);
     let metadata = session.map(|session| Value::Object(session.metadata));

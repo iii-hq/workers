@@ -576,12 +576,13 @@ async fn handle_with_delivery_lock(
     // Before the harness is chosen, as the default names one. A profile can
     // have a model of its own, so its send is filled in once that is read.
     let profile = req.options.as_ref().is_some_and(|o| o.agent.is_some());
-    let invoked = matches!(channel, DeliveryChannel::InvokedAgent);
-    let agents = invoked || iii_sdk::current_invocation().is_some_and(|ctx| may_be_an_agents(&ctx));
+    let direct = matches!(channel, DeliveryChannel::Direct);
+    let scheduled =
+        |ctx: iii_sdk::InvocationCtx| ctx.activation.is_some() && !may_be_an_agents(&ctx);
     let sender = match written_at {
         Some(_) => Sender::Person,
-        None if agents => Sender::Agent,
-        None => Sender::Client,
+        None if direct && iii_sdk::current_invocation().is_some_and(scheduled) => Sender::Schedule,
+        None => Sender::Other,
     };
     let modes = match !profile && command_of(&req).is_none() {
         true => Box::pin(crate::new_chats::fill(deps, &mut req, sender)).await?,
@@ -1036,7 +1037,7 @@ async fn start_with_delivery_lock(
         .and_then(|profile| profile.model_and_provider());
     if let (Some(profile), None, None) = (&agent, &agent_route, &prev) {
         // Its default is one on iii, whoever sends.
-        let sender = written_at.map_or(Sender::Client, |_| Sender::Person);
+        let sender = written_at.map_or(Sender::Other, |_| Sender::Person);
         let effort = profile.reasoning_effort.is_some();
         Box::pin(crate::new_chats::fill_for_profile(
             deps, &mut req, sender, effort,

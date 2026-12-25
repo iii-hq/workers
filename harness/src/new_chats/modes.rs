@@ -17,8 +17,8 @@ use crate::functions::model_options::{ModelOptionPick, PickValue};
 const SET_TIMEOUT_MS: u64 = 5_000;
 
 /// Takes the `modes` out of the default's options, by their ids. Where these
-/// are not known (`None`), all options go: an agent refuses a turn that brings
-/// a mode, so the chat starts in the agent's own.
+/// are not known (`None`), all are taken as modes: an agent refuses a turn that
+/// brings one, and its `options::set` says which it does not take.
 ///
 /// Where nobody writes (`person` false), what is `person_only` is dropped: a
 /// schedule or an agent that starts a chat would else choose what is asked
@@ -30,10 +30,10 @@ pub(super) fn take_modes(
     person: bool,
 ) -> Vec<ModelOptionPick> {
     let mut all = std::mem::take(&mut selection.options);
-    let Some(modes) = modes else {
-        return Vec::new();
-    };
     all.retain(|pick| person || !person_only.contains(&pick.id));
+    let Some(modes) = modes else {
+        return all;
+    };
     let (modes, options) = all.into_iter().partition(|pick| modes.contains(&pick.id));
     selection.options = options;
     modes

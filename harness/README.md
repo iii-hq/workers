@@ -1623,16 +1623,15 @@ model of its agent profile, the project's `new_chats` default, the global one.
 A default also chooses the harness, unless the send or its session names one,
 or the send has something only iii keeps to (functions, skills, a system
 prompt, an output schema, limits, a profile): then only a default on that
-harness counts. So it is for a send an agent makes, or a worker that may send
-for one (`workflow`, `kanban`, `code-runner` and others): only a default on
-iii counts there, and without one the send fails as it does without any
+harness counts. Only a message a person writes, or a schedule, starts another
+harness this way: for any other send, such as an agent's or a script's, only a
+default on iii counts, and without one it fails as it does without any
 default. Its options count where the send names none; one the model does not
 have is left out. A side chat, a sub-agent, a fork, an imported chat and one
 that has messages or had a turn get none. When a default is set and none can
 run, the send fails with `default_model_unavailable`, which names the model
 and why; without any default it fails as before. A harness that is there and
-does not answer is not passed over: the chat starts on it without the
-default's options, or the send says what is wrong.
+does not answer is not passed over: the send says so.
 
 An agent's mode decides what it asks before it acts, so it is set through the
 agent's own `options::set` before the first turn; one it refuses is in the
@@ -1641,8 +1640,8 @@ default, and a level at which the agent goes on by itself until somebody stops
 it (`keeps_going: true` in the row of its harness, such as Codex's
 `persistent`), count only in a chat a person writes in. One a schedule or an
 agent starts gets the model's own there, unless its send names the level
-itself. The options of an agent whose list cannot be read are held back the
-same way.
+itself. The options of an agent whose list cannot be read are all treated as
+modes.
 
 `harness::new-chat-model { project_id?, root?, harness? }` (internal) answers
 what that rule says now: `{ selection, source, person_only, skipped }`,

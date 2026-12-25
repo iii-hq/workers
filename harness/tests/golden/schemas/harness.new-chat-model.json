@@ -21,7 +21,7 @@
       },
       "root": {
         "default": null,
-        "description": "The chat's folder, which tells the project where `project_id` is absent.",
+        "description": "The chat's folder, which tells the project where `project_id` is absent; the default folder of new chats when left out.",
         "type": [
           "string",
           "null"
