@@ -87,7 +87,7 @@ describe('the Harness chip (chat harnesses M2)', () => {
 
   // Prevents: the harness's name keeping its width in a narrow composer
   // row while the model's name, the last to give way, is squeezed out.
-  it('has a name the composer row folds away, down to the mark', async () => {
+  it('is only its mark in the composer’s own line', async () => {
     const { trigger } = await mount()
     expect(trigger?.querySelector('.composer-fold-label')?.textContent).toBe(
       'iii',
@@ -96,14 +96,17 @@ describe('the Harness chip (chat harnesses M2)', () => {
       join(dirname(fileURLToPath(import.meta.url)), 'conversation-design.css'),
       'utf8',
     )
-    // In a block of that width, whichever of the file's it is.
+    // In the composer's own line, on a desktop and a phone, and at any
+    // width: outside every container query. Not in the tray above it.
     const rule =
-      /\[data-harness-trigger\]\s+:is\(\.composer-fold-label, \[data-iii-icon="chevron-down"\]\)\s*\{\s*display: none;/
-    const blocks = css
-      .split('@container (max-width: 30rem)')
-      .slice(1)
-      .map((rest) => rest.split('@container')[0])
-    expect(blocks.some((block) => rule.test(block))).toBe(true)
+      /:is\(\.composer-desktop-toolbar, \.composer-mobile-toolbar\)\s+\[data-harness-trigger\]\s+:is\(\.composer-fold-label, \[data-iii-icon="chevron-down"\]\)\s*\{\s*display: none;/
+    const at = css.search(rule)
+    expect(at).toBeGreaterThan(-1)
+    const before = css.slice(0, at)
+    expect(before.split('{').length).toBe(before.split('}').length)
+    // The name is still there to hover and to hear.
+    expect(trigger?.title).toBe('iii')
+    expect(trigger?.getAttribute('aria-label')).toBe('Harness: iii')
   })
 
   it('lists every harness with its state; only a ready one can be picked', async () => {

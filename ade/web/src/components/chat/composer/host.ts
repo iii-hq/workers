@@ -51,6 +51,7 @@ import type {
   ThinkingLevel,
 } from '@/types/chat'
 import type { AgentOptionsHandle } from '../agent-options/use-agent-options'
+import type { FolderRequest } from '../ComposerFolderButton'
 import type { WorktreePickerOptions } from '../DirectoryPicker'
 
 /**
@@ -157,6 +158,17 @@ export interface ComposerFilesHost {
     color?: ProjectColor
     noProject?: { selected: boolean; onSelect: () => void }
     worktrees?: WorktreePickerOptions
+    /** What is wrong with it (gone, can't be reached): the row says it. */
+    error?: string | null
+    /**
+     * Off once the chat has started (`shouldShowFolderRow`): the folder and
+     * its workers' controls are in the Context pane then.
+     */
+    row: boolean
+    /** The Context pane has them. False without a row: the composer offers both. */
+    inPane: boolean
+    /** An ask from the palette to change the folder or the branch here. */
+    request?: FolderRequest
     onChange: (next: string) => void
   }
 }

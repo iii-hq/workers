@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
@@ -92,6 +95,15 @@ describe('composer controls placement', () => {
     const attach = toolbar.indexOf('aria-label="attach files"')
     const judge = toolbar.indexOf('data-control="judge-provider"')
     expect(toolbar).toContain('data-fold="controls"')
+    // Prevents: the judge's label leaving the model's name no room. The
+    // composer is 760px at most, so its line is never wider than this.
+    const css = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), 'conversation-design.css'),
+      'utf8',
+    )
+    expect(css).toMatch(
+      /@container \(max-width: 48rem\) \{\s*\.composer-fold\[data-fold="controls"\] \.composer-fold-label,/,
+    )
     // Prevents: the controls' group shrinking under its own buttons, which
     // drew the harness picker over them in a narrow pane.
     const group = toolbar.match(/^[^>]*><div class="([^"]*)"/)?.[1] ?? ''

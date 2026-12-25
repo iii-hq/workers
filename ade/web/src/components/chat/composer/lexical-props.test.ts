@@ -23,7 +23,14 @@ function host(over: Partial<ComposerHost> = {}): ComposerHost {
     },
     commands: {},
     files: {
-      folder: { shown: true, pending: false, value: '/a', onChange: vi.fn() },
+      folder: {
+        shown: true,
+        pending: false,
+        value: '/a',
+        row: true,
+        inPane: false,
+        onChange: vi.fn(),
+      },
     },
     send: {
       submit: vi.fn(),

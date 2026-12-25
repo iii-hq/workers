@@ -129,7 +129,22 @@ interface DirectoryPickerProps {
    * the trigger then reads the row's label.
    */
   noProject?: { selected: boolean; onSelect: () => void }
+  /** Increment to open the picker from outside (a menu row, the palette). */
+  openRequest?: number
+  /** Open at this element instead of at a trigger of its own. */
+  anchor?: RefObject<HTMLElement | null>
 }
+
+/** What a chat's folder choice needs, wherever it is offered. */
+export type FolderPickerProps = Pick<
+  DirectoryPickerProps,
+  | 'value'
+  | 'onChange'
+  | 'externalError'
+  | 'defaultDir'
+  | 'worktrees'
+  | 'noProject'
+>
 
 /** The "No project" row: no folder, so no rename or forget. */
 function NoProjectRow({
@@ -360,6 +375,8 @@ export function DirectoryPicker({
   onSelect,
   popoverAlign = 'end',
   noProject,
+  openRequest,
+  anchor,
 }: DirectoryPickerProps) {
   const embedded = presentation === 'embedded'
   const [open, setOpen] = useState(false)
@@ -379,7 +396,8 @@ export function DirectoryPicker({
   const [wtRows, setWtRows] = useState<WorktreeInfo[]>([])
   const [wtLoading, setWtLoading] = useState(false)
   const [wtError, setWtError] = useState<string | null>(null)
-  const triggerRef = useRef<HTMLButtonElement>(null)
+  const ownTriggerRef = useRef<HTMLButtonElement>(null)
+  const triggerRef = anchor ?? ownTriggerRef
   const mobileSheet = useMediaQuery('(max-width: 767px)')
   const browseInDialog = !embedded && !mobileSheet
 
@@ -402,6 +420,13 @@ export function DirectoryPicker({
     setOpen(true)
     void refreshProjects()
   }, [externalError, refreshProjects])
+
+  const handledOpenRequest = useRef(openRequest)
+  useEffect(() => {
+    if (handledOpenRequest.current === openRequest) return
+    handledOpenRequest.current = openRequest
+    if (openRequest !== undefined && !disabled) openPanel()
+  }, [openRequest, disabled, openPanel])
 
   useEffect(() => {
     void refreshProjects()
@@ -624,16 +649,18 @@ export function DirectoryPicker({
       className={cn(
         embedded
           ? 'flex h-full min-h-0 min-w-0 w-full flex-col'
-          : 'relative inline-flex min-w-0',
+          : anchor
+            ? 'contents'
+            : 'relative inline-flex min-w-0',
         className,
       )}
     >
-      {!embedded ? (
+      {!embedded && !anchor ? (
         <Tooltip disabled={triggerAppearance !== 'chip'}>
           <TooltipTrigger
             render={
               <Pressable
-                ref={triggerRef}
+                ref={ownTriggerRef}
                 disabled={disabled}
                 aria-label={
                   triggerAppearance === 'default'
@@ -1027,7 +1054,7 @@ function DirectoryPickerSurface({
   embedded: boolean
   mobileSheet: boolean
   onOpenChange: (open: boolean) => void
-  triggerRef: RefObject<HTMLButtonElement | null>
+  triggerRef: RefObject<HTMLElement | null>
   alignToInlineTrigger: boolean
   align: 'start' | 'end'
   /** The sheet's title: "Add folder" while browsing for a new one. */

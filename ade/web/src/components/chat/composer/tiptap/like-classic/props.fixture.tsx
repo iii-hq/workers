@@ -61,6 +61,10 @@ export function RichComposerFromProps(props: Props) {
         color: props.projectColor,
         noProject: props.workingDirNoProject,
         worktrees: props.worktreePicker,
+        error: props.workingDirError,
+        row: props.folderRow ?? true,
+        inPane: props.folderInPane ?? false,
+        request: props.folderRequest,
         onChange: props.onWorkingDirChange ?? nothing,
       },
     },
@@ -91,6 +95,7 @@ export function RichComposerFromProps(props: Props) {
         shown: props.showPermissionMode ?? true,
         mode: props.permissionMode,
         loading: props.permissionModeLoading ?? false,
+        note: props.permissionNote,
         onChange: props.onPermissionModeChange,
       },
       memory: {
