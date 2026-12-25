@@ -432,6 +432,7 @@ fn forbidden_unprefixed_step(
             | "iii-cloud::on-change"
             | "iii-cloud::on-config-change"
             | "iii-cloud::ui-content"
+            | "iii-cloud::native-ui"
             | "iii-cloud::on-log"
             | "iii-cloud::on-stream"
             | "iii-cloud::agent::feed"
