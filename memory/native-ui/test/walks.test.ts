@@ -2,14 +2,15 @@
  * Two people on the same memories, at random: words begun, saved, left and taken back here, and everything a memory
  * goes through elsewhere, told by its event or found after an outage, with a few sentences told again and again. After
  * each walk every word that was begun is in one row, of the memory it was begun for or of one that is not told any
- * more; no Save went over another; and each list has what is told, once. `WALKS=3000` for more of them.
+ * more; no Save went over another; and each list has what is told, once. `WALKS=3000` for others, `FROM=43 WALKS=1` for one.
  */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { expect, it } from 'vitest'
 import { type Json, memoryOf, NOW, SHOP, SITE, YOU } from './data'
 import { answersOf, app, elsewhere, gate, read, shown, type World, world } from './fake'
 
-const WALKS = Number(process.env.WALKS ?? 40)
+const WALKS = Number(process.env.WALKS ?? 0)
+const FROM = Number(process.env.FROM ?? 1)
 const STEPS = 14
 const BANKS = [SHOP, SITE, YOU]
 const PLACES: Record<string, string> = { 'acme/shop': SHOP, 'acme/site': SITE }
@@ -418,13 +419,18 @@ async function walk(seed: number): Promise<void> {
   }
 }
 
+/** Walks that lost words, or showed them over another memory, while the app went by the worker's keys. */
+const LOST = [
+  43, 101, 178, 187, 298, 304, 336, 364, 400, 421, 450, 471, 559, 602, 628, 644, 673, 727, 749, 787, 791, 815, 861, 920,
+  966, 1008, 1013, 1029, 1173, 1191,
+]
+const seeds = WALKS ? Array.from({ length: WALKS }, (_, i) => FROM + i) : LOST
 /** So many in one test: each has the time of a few. */
 const PART = 10
-const FROM = Number(process.env.FROM ?? 1)
-it.each(Array.from({ length: Math.ceil(WALKS / PART) }, (_, i) => FROM + i * PART))(
-  'the words are with their memory, walks from %i',
-  async (from) => {
-    for (let seed = from; seed < from + PART; seed++) await walk(seed)
+it.each(Array.from({ length: Math.ceil(seeds.length / PART) }, (_, i) => seeds.slice(i * PART, (i + 1) * PART)))(
+  'the words are with their memory, walk %i and more',
+  async (...some) => {
+    for (const seed of some) await walk(seed)
   },
   60_000,
 )
