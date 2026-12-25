@@ -10,7 +10,8 @@
 //!   `delete`, and a kit apply that wrote skills (`kit`) or downloaded the
 //!   bundles of the workers it added or updated (`download`). External edits under the
 //!   read-only `agents_skills_folder` call it too, through the fs watcher
-//!   (doorbell only: the worker never writes there).
+//!   (doorbell only: the worker never writes there). A change of the installed
+//!   workers calls it with `workers`.
 //! - `directory::system-prompts::on-change`: after every successful download
 //!   that wrote at least one system prompt, a
 //!   `directory::system-prompts::update`, or a
