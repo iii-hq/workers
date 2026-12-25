@@ -1,4 +1,4 @@
-/* The chat list's 5×5 status glyph (DotMatrix.tsx): 2px dots on a 3.5px
+/* The 5×5 status glyph (DotMatrix.tsx): 2px dots on a 3.5px
    pitch in a 16px box. The grid is always drawn dim in the state's tone; lit
    dots run the state's pattern. Only opacity and a dot's fill change, on 25
    tiny elements, so many rows can animate at once. */

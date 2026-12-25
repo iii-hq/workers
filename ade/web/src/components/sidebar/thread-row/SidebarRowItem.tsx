@@ -1,0 +1,177 @@
+/**
+ * From T3 Code (apps/web/src/components/sidebar/SidebarThreadRow.tsx at
+ * 72387102edd: `itemNode` and the items it draws).
+ * Copyright (c) 2026 T3 Tools Inc., MIT: see ade/NOTICE.
+ *
+ * Changed for iii: one component per item instead of a function inside the row,
+ * the console's icons and tokens. Terminals come in ready-made. No branch, and
+ * no pull requests and issues.
+ */
+import { Bot, Monitor } from '@iii-workers/icons'
+import { Fragment, type ReactNode } from 'react'
+import { ProjectDot } from '@/components/projects/ProjectDot'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
+import type { SidebarRowToken } from '@/lib/sidebar-row-layout'
+import { textDirection } from '@/lib/text-direction'
+import { cn } from '@/lib/utils'
+import { SidebarProviderStack } from './SidebarProviderStack'
+import {
+  type SidebarRowContent,
+  sidebarRowItemFlexClassName,
+} from './sidebarRowLines'
+import type { SidebarThreadRowProps } from './types'
+
+const TEXT_CLASS_NAME = 'text-xs text-ink-faint'
+
+/** An icon that stands for a name. Its tooltip says it, or more (`tip`). */
+export function CompactIcon({
+  label,
+  tip = label,
+  className,
+  children,
+}: {
+  label: string
+  tip?: string
+  className?: string
+  children: ReactNode
+}) {
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span
+            role="img"
+            aria-label={label}
+            className={cn(
+              'inline-flex shrink-0 items-center gap-1',
+              TEXT_CLASS_NAME,
+              className,
+            )}
+          />
+        }
+      >
+        {children}
+      </TooltipTrigger>
+      <TooltipContent side="top">{tip}</TooltipContent>
+    </Tooltip>
+  )
+}
+
+interface SidebarRowItemsProps {
+  tokens: ReadonlyArray<SidebarRowToken>
+  content: SidebarRowContent
+  row: SidebarThreadRowProps
+  titleStretches: boolean
+  title: ReactNode
+  /** The status, or the time: where the layout puts it inside a line. */
+  time: ReactNode
+}
+
+function SidebarRowItem({
+  token,
+  row,
+  titleStretches,
+  title,
+  time,
+}: Omit<SidebarRowItemsProps, 'tokens' | 'content'> & {
+  token: SidebarRowToken
+}): ReactNode {
+  const { thread } = row
+  const flex = sidebarRowItemFlexClassName(token, titleStretches)
+  switch (token.id) {
+    case 'title':
+      return title
+    case 'time':
+      return (
+        // Inline, the status shrinks last rather than spilling, and its icon matches the line's text.
+        <span
+          className={cn(
+            'min-w-0 shrink-[0.01] truncate tabular-nums',
+            TEXT_CLASS_NAME,
+          )}
+        >
+          {time}
+        </span>
+      )
+    case 'projectIcon':
+      return <ProjectDot color={row.project?.color} />
+    case 'projectName':
+      return (
+        <span
+          className={cn('truncate font-normal', TEXT_CLASS_NAME, flex)}
+          dir={textDirection(row.project?.name ?? '')}
+        >
+          {row.project?.name}
+        </span>
+      )
+    case 'environment': {
+      const label = row.environmentLabel ?? ''
+      const icon = <Monitor aria-hidden className="size-4 shrink-0" />
+      return token.form === 'compact' ? (
+        <CompactIcon label={label}>{icon}</CompactIcon>
+      ) : (
+        <span
+          className={cn('flex items-center gap-1.5', TEXT_CLASS_NAME, flex)}
+        >
+          {icon}
+          <span className="min-w-0 truncate" dir={textDirection(label)}>
+            {label}
+          </span>
+        </span>
+      )
+    }
+    case 'terminals':
+      return row.terminals
+    case 'subagents': {
+      const count = thread.runningSubagentCount
+      return (
+        <CompactIcon
+          label={
+            count === 1 ? '1 sub-agent running' : `${count} sub-agents running`
+          }
+        >
+          <Bot aria-hidden className="size-4 shrink-0" />
+          {count}
+        </CompactIcon>
+      )
+    }
+    case 'agents':
+      return (
+        <span aria-hidden className="pointer-events-none inline-flex shrink-0">
+          <SidebarProviderStack
+            thread={thread}
+            providerEntryByInstanceId={row.providerEntryByInstanceId}
+          />
+        </span>
+      )
+    case 'spacer':
+      return (
+        <span
+          className={cn(
+            flex,
+            // An empty spacer still adds a gap, which would cut a truncated title short.
+            row.variant === 'card' && '-ml-1.5',
+          )}
+        />
+      )
+  }
+}
+
+/** The items of one line, without those this thread has nothing for. */
+export function SidebarRowItems({
+  tokens,
+  content,
+  ...item
+}: SidebarRowItemsProps) {
+  return tokens
+    .filter((token) => content.has(token.id))
+    .map((token) => (
+      <Fragment key={token.key}>
+        <SidebarRowItem token={token} {...item} />
+      </Fragment>
+    ))
+}

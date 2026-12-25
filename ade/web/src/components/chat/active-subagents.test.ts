@@ -158,6 +158,14 @@ describe('deriveSubagentVisualStatus', () => {
     ],
     ['failed session', conversation('child', { status: 'error' }), 'failed'],
     [
+      'session at its usage limit',
+      conversation('child', {
+        status: 'error',
+        statusFailure: { code: 'llm.usage_limit' },
+      }),
+      'limited',
+    ],
+    [
       'failure diagnostic mentioning a stop',
       conversation('child', {
         status: 'error',
@@ -326,6 +334,11 @@ describe('buildActiveSubagentChipModel', () => {
         }),
         conversation('completed', { parentId: 'root', status: 'done' }),
         conversation('failed', { parentId: 'root', status: 'error' }),
+        conversation('limited', {
+          parentId: 'root',
+          status: 'error',
+          statusFailure: { code: 'llm.usage_limit' },
+        }),
         conversation('stopped', {
           parentId: 'root',
           status: 'done',
@@ -352,8 +365,9 @@ describe('buildActiveSubagentChipModel', () => {
     expect(model.terminal).toEqual({
       completed: 1,
       failed: 1,
+      limited: 1,
       stopped: 1,
-      total: 3,
+      total: 4,
     })
   })
 })

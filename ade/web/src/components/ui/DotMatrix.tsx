@@ -75,6 +75,9 @@ const EYE = [
   at(3, 2),
   at(3, 3),
 ]
+const HOURGLASS = ALL.filter(
+  (i) => Math.abs(col(i) - 2) <= Math.abs(row(i) - 2),
+)
 const STOP = ALL.filter((i) => chebyshev(i) <= 1)
 
 /** A diamond ripples out from the centre: a call for the reader. */
@@ -131,6 +134,14 @@ export const PATTERNS: Record<RowActivity, Pattern> = {
     on: [[at(2, 2), 0]],
     lit: EYE,
     base: 0.14,
+  },
+  // An hourglass, standing still: it goes on when the limit resets.
+  limited: {
+    tone: 'amber',
+    mode: 'still',
+    duration: 0,
+    on: [],
+    lit: HOURGLASS,
   },
   // A steady ✕ under a glitch of uneven flicker.
   error: {

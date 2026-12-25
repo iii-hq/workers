@@ -12,12 +12,26 @@
   In a reply's header the model's logo now stands beside the model's name. The console serves
   their notices at `/NOTICE.txt`.
 - **A chat's row says in words what the chat does.** Where its age stood: "Working 3m",
-  "Waiting 1m", "Approval", "Input", "Failed", or "Done" for a reply not read yet; at rest the age
-  stays. Approvals and questions come from the harness's Needs-you index
+  "Waiting 1m", "Approval", "Input", "Limited", "Failed", or "Done" for a reply not read yet; at rest
+  the age stays. "Limited" is a used-up usage limit (`status_failure` of the session, from a
+  session-manager and harness that write it; "Failed" from older ones). Resting on the row says when
+  it resets, and the sub-agents above the composer and in the details say "limited" too. Approvals
+  and questions come from the harness's Needs-you index
   (`harness::needs-you::list`), one read for the whole list. Colour is for status only, so a chat
   that merely waits on an observer or a sub-agent is grey, not amber, and compacting is blue like
   other work. The minutes count from a start the page heard: after a reload a running chat says
   "Working" until its next turn.
+- **Chat rows show the project, the harness and more.** A chat's row is a card with its project and
+  status above the title and the harness that runs it beside it. After a handoff the earlier ones
+  stand greyed out behind it, from a session-manager that remembers them (`earlier_harnesses` of the
+  session); from an older one only the present harness shows. A bottom line opens when there is
+  something for it, such as sub-agents at work.
+  Resting the pointer on a row shows the whole title, the folder, the model, the agent and what the
+  chat does. Files dropped on a row go to that chat's composer, a right-click opens its menu, and
+  pin and archive are one click away while the pointer is on it. "Failed" goes once the chat was
+  opened, as "Done" does.
+  Under a project's header the project is not repeated; sub-agents keep one line. "Rows" in the
+  list's view options goes back to one line per chat ("Compact"). The words replace the dot glyph.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
@@ -28,7 +42,8 @@
 ### Added
 
 - **A chat with something unsent in its composer says so in the list,** with a pen and a light
-  yellow tint. The open chat isn't marked.
+  yellow tint. The open chat isn't marked. The X on its row empties the composer, files too, with
+  five seconds to undo.
 - **A chat you wrote but never sent stays in the list.** It leads the list in yellow, with its first
   words, and survives a reload with its text, files and settings. New chat always gives a fresh one.
   The X on its row discards it, with five seconds to undo.
@@ -84,6 +99,8 @@
 
 ### Fixed
 
+- **A chat let go right after it was dragged stays where it was dropped.** Without a last move of the
+  pointer it went back to its old place.
 - **A pinned chat stays in the list, however old it is.** Pinned was built from the sessions the list
   had read, so a pinned chat left it once 200 newer ones were there.
 - **The chat list goes on past the newest 200 sessions.** It ended there, sub-agents and side chats

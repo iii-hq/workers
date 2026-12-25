@@ -3,10 +3,7 @@ import type { Conversation } from '@/types/chat'
 
 /**
  * What a chat row says in words, where its age stands at rest. Coarser than
- * the glyph (`RowActivity`): one word per thing the reader can do about it.
- *
- * A used-up usage limit reads as `failed`: a session's status carries only
- * the turn's error text, not its code (`llm.usage_limit`).
+ * `RowActivity`: one word per thing the reader can do about it.
  */
 export type RowStatus =
   | 'working'
@@ -14,6 +11,8 @@ export type RowStatus =
   | 'waiting'
   | 'approval'
   | 'input'
+  /** At its usage limit; `failed` when the engine does not say the code. */
+  | 'limited'
   | 'failed'
   /** Finished, not read yet. */
   | 'done'
@@ -23,6 +22,7 @@ export const ROW_STATUS_WORDS: Readonly<Record<RowStatus, string>> = {
   waiting: 'Waiting',
   approval: 'Approval',
   input: 'Input',
+  limited: 'Limited',
   failed: 'Failed',
   done: 'Done',
 }
@@ -37,6 +37,7 @@ const STATUS_OF_ACTIVITY: Readonly<Record<RowActivity, RowStatus | null>> = {
   observer: 'waiting',
   approval: 'approval',
   question: 'input',
+  limited: 'limited',
   error: 'failed',
   finished: 'done',
   stopped: null,

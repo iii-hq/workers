@@ -7,6 +7,7 @@ import { claimDraftSend, sendDraftWhenReady } from '@/lib/composer-insert'
 import { getIiiClient } from '@/lib/iii-client'
 import { onDraftReplaced } from '@/lib/live-drafts'
 import {
+  deleteAttachment,
   ensureSession,
   fetchTranscriptTail,
   getSession,
@@ -29,6 +30,7 @@ import { type ConversationsApi, useConversations } from './use-conversations'
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 vi.mock('@/lib/sessions/api', async (original) => ({
   ...(await original<typeof import('@/lib/sessions/api')>()),
+  deleteAttachment: vi.fn(),
   listSessions: vi.fn(),
   getSession: vi.fn(),
   fetchTranscriptTail: vi.fn(),
@@ -963,5 +965,90 @@ describe('the new chat across a browser restart', () => {
     expect(vi.mocked(ensureSession).mock.calls[0]?.[0]).not.toHaveProperty(
       'harness',
     )
+  })
+})
+
+describe('something unsent in a chat that was started', () => {
+  const meta = {
+    session_id: 's1',
+    title: 'Started',
+    description: '',
+    status: 'done',
+    draft: 'and then rename it',
+    draft_attachments: [
+      { attachment_id: 'att-1', name: 'plan.txt', size: 3, mime: 'text/plain' },
+    ],
+    created_at: 1,
+    updated_at: 2,
+    message_count: 2,
+  } as SessionMeta
+  const discard = async () => {
+    let discarded: ReturnType<ConversationsApi['discardDraft']> = null
+    await act(async () => {
+      discarded = api.discardDraft('s1')
+    })
+    return discarded as unknown as NonNullable<
+      ReturnType<ConversationsApi['discardDraft']>
+    >
+  }
+  const names = () => api.getDraftAttachments('s1')?.map((a) => a.name)
+
+  beforeEach(async () => {
+    vi.mocked(listSessions).mockResolvedValue([meta])
+    vi.mocked(deleteAttachment).mockResolvedValue(undefined as never)
+    await boot()
+  })
+
+  it('is emptied by a discard, which keeps the chat, and comes back whole', async () => {
+    const refill = vi.fn()
+    const off = onDraftReplaced('s1', refill)
+    const discarded = await discard()
+    expect(api.conversations.some((c) => c.id === 's1')).toBe(true)
+    expect(api.getDraftText('s1')).toBeUndefined()
+    expect(names()).toBeUndefined()
+    // Until the offer runs out, the stored file has to be there for the undo.
+    expect(deleteAttachment).not.toHaveBeenCalled()
+    await act(async () => discarded.undo())
+    expect(api.getDraftText('s1')).toBe('and then rename it')
+    expect(names()).toEqual(['plan.txt'])
+    expect(refill).toHaveBeenCalledTimes(2)
+    off()
+  })
+
+  it('lets go of the stored files once the discard stands', async () => {
+    const discarded = await discard()
+    await act(async () => discarded.commit())
+    expect(vi.mocked(deleteAttachment).mock.calls[0]?.[0]).toEqual({
+      session_id: 's1',
+      attachment_id: 'att-1',
+    })
+  })
+
+  it('comes back ahead of what was written there since', async () => {
+    const refill = vi.fn()
+    const off = onDraftReplaced('s1', refill)
+    const discarded = await discard()
+    await act(async () => {
+      api.setDraftText('s1', 'something new')
+      api.setDraftAttachments('s1', [
+        { id: 'new', name: 'new.txt', size: 1, type: 'text/plain', offset: 0 },
+      ])
+    })
+    await act(async () => discarded.undo())
+    expect(api.getDraftText('s1')).toBe('and then rename it\n\nsomething new')
+    expect(names()).toEqual(['plan.txt', 'new.txt'])
+    // The new file stays with the new words.
+    expect(api.getDraftAttachments('s1')?.[1].offset).toBe(
+      'and then rename it\n\n'.length,
+    )
+    // The words in an open composer follow, and no stored file is let go.
+    expect(refill).toHaveBeenCalledTimes(2)
+    expect(deleteAttachment).not.toHaveBeenCalled()
+    off()
+  })
+
+  it('has nothing to discard when its composer is empty', async () => {
+    await discard()
+    expect(await discard()).toBeNull()
   })
 })

@@ -349,6 +349,13 @@ export interface ObserverWaiting {
  */
 export type ChatNeed = 'approval' | 'input' | 'question'
 
+/** Why a chat's last turn failed (`SessionMeta.status_failure`). */
+export interface StatusFailure {
+  code: string
+  /** When a used-up limit resets (epoch ms), when the provider said it. */
+  resetsAtMs?: number
+}
+
 /** Since when a session has had its status and its phase, as this tab heard. */
 export interface StatusSince {
   /** The status `since` belongs to. */
@@ -682,7 +689,7 @@ export interface Conversation {
    */
   awaitedTurn?: { messageId: string } & Pick<
     Conversation,
-    'status' | 'statusReason'
+    'status' | 'statusReason' | 'statusFailure'
   >
   /**
    * The engine session_id (`console-<uuid>` for console-created chats).
@@ -771,6 +778,12 @@ export interface Conversation {
    * `metadata.agent`. Such a chat cannot be switched.
    */
   legacyHarness?: true
+  /**
+   * The harnesses that ran this conversation before a `harness::switch`, by
+   * id, the one that ran last at the end (`SessionMeta.earlier_harnesses`).
+   * May name the current one: read it through `earlierHarnessIds`.
+   */
+  earlierHarnesses?: string[]
   /** Undefined/empty means all model-invocable skills; otherwise exact IDs. */
   skills?: string[]
   /**
@@ -827,6 +840,8 @@ export interface Conversation {
   /** Driver-owned session status (spinner + sidebar indicator). */
   status?: ConversationStatus
   statusReason?: string
+  /** Why the last turn failed, as a code; read it while `status` is `error`. */
+  statusFailure?: StatusFailure
   /**
    * Live observers that will notify this session (`harness::observers::waiting`):
    * a finished chat that has them is waiting on an observation, not idle.

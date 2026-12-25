@@ -7,6 +7,7 @@ type Row = Pick<
   Conversation,
   | 'status'
   | 'statusReason'
+  | 'statusFailure'
   | 'statusSince'
   | 'waitingOn'
   | 'needsYou'
@@ -56,6 +57,18 @@ describe('rowStatus', () => {
     expect(statusOf({ status: 'done' }, { depth: 1 })).toBeNull()
     expect(statusOf({ status: 'done', statusReason: 'stopped' })).toBeNull()
     expect(statusOf({ status: 'idle' })).toBeNull()
+  })
+
+  it('says Limited for a used-up usage limit', () => {
+    const row: Row = {
+      status: 'error',
+      statusReason: 'Reached its usage limit.',
+      statusFailure: { code: 'llm.usage_limit', resetsAtMs: 7 },
+    }
+    expect(statusOf(row)).toBe('limited')
+    expect(
+      spokenRowStatus('limited', rowActivityLabel(rowActivity(row), row)),
+    ).toBe('limited: reached its usage limit.')
   })
 
   it('does not read a usage limit out of the error text', () => {

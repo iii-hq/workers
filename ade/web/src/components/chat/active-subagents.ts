@@ -1,5 +1,6 @@
 import { isSideChat } from '@/lib/chat-aside'
 import type { IIIConnectionState } from '@/lib/iii-client'
+import { isLimited } from '@/lib/status-failure'
 import type {
   Conversation,
   SubagentAppearance,
@@ -35,6 +36,8 @@ export type SubagentVisualStatus =
   | 'waiting'
   | 'completed'
   | 'failed'
+  /** Failed on its usage limit: it can go on when the limit resets. */
+  | 'limited'
   | 'stopped'
   | 'disconnected'
 
@@ -65,6 +68,7 @@ export interface ActiveSubagentViewModel
 export interface TerminalSubagentSummary {
   completed: number
   failed: number
+  limited: number
   stopped: number
   total: number
 }
@@ -196,7 +200,9 @@ export function deriveSubagentVisualStatus(
   // Harness cancellations are persisted as done + stopped. An error remains
   // a failure even when its diagnostic happens to contain words like
   // "aborted" or "stopped".
-  if (conversation.status === 'error') return 'failed'
+  if (conversation.status === 'error') {
+    return isLimited(conversation) ? 'limited' : 'failed'
+  }
   if (
     STOPPED_REASON.test(conversation.statusReason ?? '') ||
     (conversation.status === 'done' && hasStoppedMarker(conversation))
@@ -270,6 +276,7 @@ export function buildActiveSubagentChipModel(
   const terminal: TerminalSubagentSummary = {
     completed: 0,
     failed: 0,
+    limited: 0,
     stopped: 0,
     total: 0,
   }

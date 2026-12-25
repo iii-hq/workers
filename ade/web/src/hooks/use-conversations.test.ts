@@ -400,6 +400,36 @@ describe('mergeConversationMeta', () => {
     ).toBeUndefined()
   })
 
+  it('reads the harnesses that ran a session before', () => {
+    const next = mergeConversationMeta(
+      undefined,
+      sessionMeta({
+        harness: 'claude-code',
+        earlier_harnesses: [{ harness: 'codex', message_count: 2 }],
+      }),
+    )
+    expect(next.earlierHarnesses).toEqual(['codex'])
+    // A session-manager without the field.
+    expect(
+      mergeConversationMeta(undefined, sessionMeta({ harness: 'codex' }))
+        .earlierHarnesses,
+    ).toBeUndefined()
+  })
+
+  it('keeps the earlier harnesses of a newer event over an older list row', () => {
+    const existing = conversation({
+      harness: 'claude-code',
+      earlierHarnesses: ['codex'],
+      serverMetadataUpdatedAt: 5_000,
+    })
+    expect(
+      mergeConversationMeta(
+        existing,
+        sessionMeta({ harness: 'codex', updated_at: 3_000 }),
+      ),
+    ).toMatchObject({ harness: 'claude-code', earlierHarnesses: ['codex'] })
+  })
+
   it('restores the parked composer draft from SessionMeta.draft', () => {
     const next = mergeConversationMeta(
       undefined,
@@ -755,6 +785,38 @@ describe('unordered directory events', () => {
     expect(completed.updatedAt).toBe(4_000)
   })
 
+  it('takes the failure of a turn at its limit, and drops it with the next status', () => {
+    const limited = applyConversationStatusEvent(conversation({}), {
+      ...statusEvent(4_000, 'error'),
+      status_reason: 'limit reached',
+      status_failure: { code: 'llm.usage_limit', resets_at_ms: 9 },
+    })
+    expect(limited.statusFailure).toEqual({
+      code: 'llm.usage_limit',
+      resetsAtMs: 9,
+    })
+    expect(
+      applyConversationStatusEvent(limited, statusEvent(5_000, 'working'))
+        .statusFailure,
+    ).toBeUndefined()
+    // A list row older than the event does not bring back "Failed".
+    expect(
+      mergeConversationMeta(
+        limited,
+        sessionMeta({ status: 'error', updated_at: 3_000 }),
+      ).statusFailure,
+    ).toEqual(limited.statusFailure)
+    expect(
+      mergeConversationMeta(
+        undefined,
+        sessionMeta({
+          status: 'error',
+          status_failure: { code: 'llm.usage_limit' },
+        }),
+      ).statusFailure,
+    ).toEqual({ code: 'llm.usage_limit' })
+  })
+
   it("keeps the conversation's time on a metadata event (D50)", () => {
     const before = conversation({ serverMetadataUpdatedAt: 2_000 })
     const moved = applyConversationMetadataEvent(
@@ -873,6 +935,22 @@ describe('a harness switch made in another tab', () => {
     expect(
       applyConversationMetadataEvent(iii, metaEvent(3_000, 'iii')).model,
     ).toBe('provider::m')
+  })
+
+  it('takes the earlier harnesses with it, and keeps them when an event has none', () => {
+    const before = conversation({
+      harness: 'codex',
+      serverMetadataUpdatedAt: 2_000,
+    })
+    const switched = applyConversationMetadataEvent(before, {
+      ...metaEvent(3_000, 'claude-code'),
+      earlier_harnesses: [{ harness: 'codex', message_count: 2 }],
+    })
+    expect(switched.earlierHarnesses).toEqual(['codex'])
+    expect(
+      applyConversationMetadataEvent(switched, metaEvent(4_000, 'claude-code'))
+        .earlierHarnesses,
+    ).toEqual(['codex'])
   })
 
   it('ignores an older switch', () => {
@@ -1719,6 +1797,20 @@ describe('withoutUnsentMessage', () => {
     expect(next).toMatchObject({
       status: 'done',
       statusReason: 'waiting for your answer',
+    })
+  })
+
+  it('gives back a used-up limit, which is no other failure', () => {
+    const limited = {
+      ...idle,
+      status: 'error',
+      statusFailure: { code: 'llm.usage_limit', resetsAtMs: 9 },
+    } as Conversation
+    const sent = appendMessageToConversation(limited, ask('a'))
+    expect(sent.statusFailure).toBeUndefined()
+    expect(withoutUnsentMessage(sent, 'a', drop)).toMatchObject({
+      status: 'error',
+      statusFailure: { code: 'llm.usage_limit', resetsAtMs: 9 },
     })
   })
 

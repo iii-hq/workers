@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { serialRefresh } from '@/lib/backend/serial-refresh'
 import type { ChatBackend } from '@/lib/backend/types'
 import { isFunctionNotFound } from '@/lib/errors'
+import { joinedCopies } from '@/lib/joined-copies'
 import type { ChatNeed, Conversation } from '@/types/chat'
 
 const NONE: ReadonlyMap<string, ChatNeed> = new Map()
@@ -56,6 +57,12 @@ function useNeedsYou(
   return needs
 }
 
+const withNeed = joinedCopies<ChatNeed | undefined>((c, needsYou) => {
+  if (needsYou) return { ...c, needsYou }
+  const { needsYou: _gone, ...rest } = c
+  return rest
+})
+
 /** Join the needs onto the list, keeping every untouched row's identity. */
 export function withNeedsYou(
   conversations: Conversation[],
@@ -66,9 +73,7 @@ export function withNeedsYou(
     const needsYou = needs.get(c.id)
     if (needsYou === c.needsYou) return c
     changed = true
-    if (needsYou) return { ...c, needsYou }
-    const { needsYou: _gone, ...rest } = c
-    return rest
+    return withNeed(c, needsYou)
   })
   return changed ? next : conversations
 }

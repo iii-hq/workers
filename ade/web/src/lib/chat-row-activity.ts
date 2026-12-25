@@ -3,14 +3,14 @@ import {
   isWaitingOnObserver,
   waitingOnObserverText,
 } from '@/lib/chat-activity'
+import { isLimited } from '@/lib/status-failure'
 import type { Conversation } from '@/types/chat'
 
 /**
- * What a chat is doing right now, as the chat list draws it: one dot-matrix
- * glyph per row (`DotMatrix`), one meaning per state. Blue is the agent at
+ * What a chat is doing right now, one meaning per state. A chat's row says it
+ * in a word (`chat-row-status`) and `DotMatrix` draws it: blue is the agent at
  * work, amber needs the reader, red is an error, green is a finished reply
- * nobody has read yet, grey waits or is at rest. The words beside it are
- * `chat-row-status`.
+ * nobody has read yet, grey waits or is at rest.
  */
 export type RowActivity =
   /** Working: the model is thinking or writing (the default working phase). */
@@ -31,6 +31,8 @@ export type RowActivity =
   | 'question'
   /** Done: a live observer will notify it. */
   | 'observer'
+  /** The last turn ended on a used-up usage limit: it can go on later. */
+  | 'limited'
   /** The last turn failed. */
   | 'error'
   /** Done: finished while the reader was elsewhere, not opened since. */
@@ -71,7 +73,12 @@ function workingActivity(reason: string | undefined): RowActivity {
 export function rowActivity(
   conversation: Pick<
     Conversation,
-    'status' | 'statusReason' | 'waitingOn' | 'needsYou' | 'parentId'
+    | 'status'
+    | 'statusReason'
+    | 'statusFailure'
+    | 'waitingOn'
+    | 'needsYou'
+    | 'parentId'
   >,
   options: { depth?: number; finishedUnseen?: boolean } = {},
 ): RowActivity {
@@ -84,7 +91,7 @@ export function rowActivity(
       (needsYou === 'question' && activity === 'pending')
     return holds ? 'question' : activity
   }
-  if (status === 'error') return 'error'
+  if (status === 'error') return isLimited(conversation) ? 'limited' : 'error'
   if (needsYou || isAwaitingAnswer(conversation)) return 'question'
   if (isWaitingOnObserver(conversation)) return 'observer'
   if (status === 'done' && statusReason === 'stopped') return 'stopped'
@@ -94,15 +101,7 @@ export function rowActivity(
   return 'idle'
 }
 
-/** The states that ask for a look: their titles keep full ink. A stop the
- *  reader made is at rest, like idle. */
-export function isAttentionActivity(activity: RowActivity): boolean {
-  return (
-    activity !== 'idle' && activity !== 'inactive' && activity !== 'stopped'
-  )
-}
-
-/** The words for an activity: the glyph's tooltip and screen-reader label. */
+/** What a chat does in full: its row's hover card and screen-reader label. */
 export function rowActivityLabel(
   activity: RowActivity,
   conversation: Pick<Conversation, 'statusReason' | 'waitingOn'>,
@@ -131,6 +130,10 @@ export function rowActivityLabel(
         ? `${head}: ${waitingOn.labels.join(', ')}`
         : head
     }
+    case 'limited':
+      return conversation.statusReason
+        ? `Limited: ${conversation.statusReason}`
+        : 'Limited: the usage limit is reached'
     case 'error':
       return conversation.statusReason
         ? `Failed: ${conversation.statusReason}`
