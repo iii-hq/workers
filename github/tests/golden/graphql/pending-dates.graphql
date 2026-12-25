@@ -1,0 +1,3 @@
+query($search: String!, $after: String) {
+  search(query: $search, type: ISSUE, first: 100, after: $after) { pageInfo { endCursor } nodes { ... on PullRequest { updatedAt } ... on Issue { updatedAt } } }
+}

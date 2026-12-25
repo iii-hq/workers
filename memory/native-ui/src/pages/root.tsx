@@ -6,7 +6,7 @@ import { memories, ready, ruleCount } from '../store'
 import { isWide, Notice, Waiting } from '../ui'
 import { BookPage, Nothing, newMemory, totals } from './book'
 import { LearntWide } from './learnt'
-import { query, reveal, SHORTCUTS, Sweep, setQuery, shortcut, useSweep } from './sweep'
+import { query, SHORTCUTS, Sweep, setQuery, shortcut, useSweep } from './sweep'
 import { ToldWide } from './told'
 import { Amiss, WhereItGoes } from './where'
 
@@ -26,7 +26,7 @@ function Wide() {
   const some = () => ready() && memories().length + ruleCount() > 0
   const knows = () => view() === 0
   const all = (m: Memory) => {
-    reveal(m)
+    sweep.reveal(m)
     setView(0)
   }
   return (
