@@ -16,16 +16,16 @@ use serde_json::{Value, json};
 use crate::clients::session::StoredSession;
 use crate::deps::Deps;
 use crate::error::HarnessError;
-use crate::functions::harnesses::{
-    self, HarnessModelsRequest, HarnessModelsResponse, HarnessState, III,
-};
-use crate::functions::model_options::{EFFORT, ModelOptionPick, PickValue};
+use crate::functions::harnesses::{self, HarnessModelsRequest, HarnessState, III};
+use crate::functions::model_options::{EFFORT, ModelOptionPick};
 use crate::functions::send::{SendOptions, SendRequest};
 use crate::projects::Project;
 
+mod fit;
 pub mod modes;
 pub mod setting;
 
+use fit::{Fitted, fit};
 use modes::take_modes;
 use setting::{NewChats, Selection, own_default};
 
@@ -104,95 +104,6 @@ fn project_of<'a>(
     }
 }
 
-/// A default that can run: what its model has of it.
-#[derive(Debug, PartialEq)]
-struct Fitted {
-    selection: Selection,
-    /// The ids of its modes, which decide what an agent asks before it acts.
-    modes: Vec<String>,
-    /// [`NewChatModelResponse::person_only`].
-    person_only: Vec<String>,
-}
-
-impl Fitted {
-    /// As it was picked, where nothing says what the model has. An option of
-    /// another harness can then be anything, so none counts unwatched.
-    fn unread(selection: &Selection) -> Self {
-        let options = selection.options.iter();
-        let foreign = options.filter(|_| selection.harness != III);
-        Self {
-            selection: selection.clone(),
-            modes: Vec::new(),
-            person_only: foreign.map(|pick| pick.id.clone()).collect(),
-        }
-    }
-}
-
-/// `selection` held against its harness's list: what the model has of it, or
-/// why it cannot run. A list with no models says nothing.
-fn fit(selection: &Selection, list: &HarnessModelsResponse) -> Result<Fitted, Why> {
-    if list.models.is_empty() {
-        return Ok(Fitted::unread(selection));
-    }
-    let (provider, id) = selection.route();
-    let group = list.providers.iter().find(|group| group.id == provider);
-    if group.is_some_and(|group| group.configured == Some(false)) {
-        return Err(Why::SignedOut);
-    }
-    if group.is_some_and(|group| group.available == Some(false)) {
-        return Err(Why::NoModel);
-    }
-    let mut rows = list.models.iter();
-    let row = rows
-        .find(|row| row.provider == provider && row.id == id)
-        .ok_or(Why::NoModel)?;
-    // An older router describes nothing: then the model's provider judges.
-    let described = row.extra.get("option_descriptors");
-    let Some(described) = described.and_then(Value::as_array) else {
-        return Ok(Fitted::unread(selection));
-    };
-    let mut fitted = Fitted::unread(selection);
-    fitted.person_only.clear();
-    fitted.selection.options.retain(|pick| {
-        let mut options = described.iter();
-        let option = options.find(|option| option["id"] == pick.id.as_str());
-        let Some(option) = option.filter(|option| has(option, &pick.value)) else {
-            return false;
-        };
-        let mode = option["role"] == "mode";
-        if mode {
-            fitted.modes.push(pick.id.clone());
-        }
-        if mode || keeps_going(option, &pick.value) {
-            fitted.person_only.push(pick.id.clone());
-        }
-        true
-    });
-    Ok(fitted)
-}
-
-/// Whether the described `option` can have `value`.
-fn has(option: &Value, value: &PickValue) -> bool {
-    match value {
-        PickValue::Switch(_) => option["type"] == "boolean",
-        PickValue::Choice(choice) => chosen(option, choice).is_some(),
-    }
-}
-
-/// The row of `choice` in the described `option`.
-fn chosen<'a>(option: &'a Value, choice: &str) -> Option<&'a Value> {
-    let mut choices = option["options"].as_array()?.iter();
-    choices.find(|own| own["id"] == choice)
-}
-
-/// Whether the model goes on by itself at `value`, as its harness says.
-fn keeps_going(option: &Value, value: &PickValue) -> bool {
-    let PickValue::Choice(choice) = value else {
-        return false;
-    };
-    chosen(option, choice).is_some_and(|own| own["keeps_going"] == true)
-}
-
 /// [`fit`], with what the engine says now. What cannot be read is no reason to
 /// pass a default over: the send tells what is wrong.
 async fn runs(deps: &Deps, selection: &Selection) -> Result<Fitted, Why> {
@@ -204,10 +115,17 @@ async fn runs(deps: &Deps, selection: &Selection) -> Result<Fitted, Why> {
         let routes = harnesses::targets(&described);
         deps.routes.remember(&snapshot, routes);
         let found = harnesses::find_described(&selection.harness, described);
-        let (function_id, entry) = found.ok_or(Why::NoHarness)?;
+        let Some((function_id, entry)) = found else {
+            // Its worker is there and did not answer.
+            return match harnesses::has_describer(&snapshot, &selection.harness) {
+                true => Ok(Fitted::unread(selection)),
+                false => Err(Why::NoHarness),
+            };
+        };
         match entry.state {
             HarnessState::SignIn => return Err(Why::SignedOut),
-            HarnessState::Install | HarnessState::Soon => return Err(Why::NoHarness),
+            HarnessState::Install => return Err(Why::NoHarness),
+            HarnessState::Soon => return Ok(Fitted::unread(selection)),
             HarnessState::Ready => {}
         }
         harnesses::described_models(deps, &function_id, entry).await
@@ -222,13 +140,13 @@ async fn runs(deps: &Deps, selection: &Selection) -> Result<Fitted, Why> {
 }
 
 /// The first default that can run: the project's, else the global one, with
-/// the ids of its modes. `only` passes over those on another harness.
+/// [`Fitted::modes`]. `only` passes over those on another harness.
 async fn choose(
     deps: &Deps,
     project: Option<&Project>,
     global: &NewChats,
     only: Option<&str>,
-) -> (NewChatModelResponse, Vec<String>) {
+) -> (NewChatModelResponse, Option<Vec<String>>) {
     let own = project
         .and_then(own_default)
         .map(|own| (own, Source::Project));
@@ -261,7 +179,7 @@ async fn choose(
         skipped,
         ..Default::default()
     };
-    (none, Vec::new())
+    (none, None)
 }
 
 /// The setting and the projects. Projects that cannot be read have no default
@@ -374,11 +292,14 @@ fn project_of_send<'a>(
     project_of(named, root, projects)
 }
 
-/// A side chat or a sub-agent: it runs on its conversation's model.
-fn is_a_child(metadata: &serde_json::Map<String, Value>) -> bool {
+/// Whether the chat is not a new one, though it may have had no turn here: a
+/// side chat or a sub-agent, which runs on its conversation's model, a fork, an
+/// imported chat, or one with messages.
+fn has_a_past(session: &StoredSession) -> bool {
     let keys = [crate::side_chat::SIDE_CHAT_OF, "parent_session_id"];
-    keys.iter()
-        .any(|key| metadata.get(*key).is_some_and(Value::is_string))
+    let metadata = &session.metadata;
+    let child = |key: &&str| metadata.get(*key).is_some_and(Value::is_string);
+    session.has_history || metadata.contains_key("external_source") || keys.iter().any(child)
 }
 
 /// Whether the chat had a turn, whose model it goes on with.
@@ -389,17 +310,29 @@ async fn has_a_turn(deps: &Deps, session_id: &str) -> Result<bool, HarnessError>
     Ok(own.is_some() || foreign.await?.is_some())
 }
 
+/// Who a send without a model comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sender {
+    /// Somebody wrote it.
+    Person,
+    /// A client or a schedule.
+    Client,
+    /// An agent, or a worker that may send for one. Another harness's agent
+    /// works with its own permissions, so a default there does not count.
+    Agent,
+}
+
 /// [`fill`] for a chat on an agent profile without a model. `effort`: the
 /// profile has one, which counts before the default's.
 pub(crate) async fn fill_for_profile(
     deps: &Deps,
     req: &mut SendRequest,
-    person: bool,
+    sender: Sender,
     effort: bool,
 ) -> Result<(), HarnessError> {
     let picks = |options: &SendOptions| options.model_options.is_some();
     let named = req.options.as_ref().is_some_and(picks);
-    fill(deps, req, person).await?;
+    fill(deps, req, sender).await?;
     if effort
         && !named
         && let Some(options) = &mut req.options
@@ -412,13 +345,12 @@ pub(crate) async fn fill_for_profile(
 }
 
 /// Fills in the model of a send that starts a chat and names neither a model
-/// nor a provider. `person`: somebody wrote it. Answers the default's modes,
-/// for [`modes::set_modes`] once the chat is there. An error only where the
+/// nor a provider. Answers the default's modes, for [`modes::set_modes`] once the chat is there. An error only where the
 /// send has nothing else to run on.
 pub(crate) async fn fill(
     deps: &Deps,
     req: &mut SendRequest,
-    person: bool,
+    sender: Sender,
 ) -> Result<Vec<ModelOptionPick>, HarnessError> {
     let existing = |options: &SendOptions| options.require_existing_session;
     if req.model.is_some() || req.provider.is_some() || req.options.as_ref().is_some_and(existing) {
@@ -428,12 +360,22 @@ pub(crate) async fn fill(
     if global.default.is_none() && !projects.iter().any(|p| own_default(p).is_some()) {
         return Ok(Vec::new());
     }
+    // A repeat gets the first one's answer, whatever the default is by now.
+    if let Some(key) = &req.idempotency_key {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        if crate::state::get_idem(&deps.iii, key, timeout)
+            .await?
+            .is_some()
+        {
+            return Ok(Vec::new());
+        }
+    }
     let session: Option<StoredSession> = match &req.session_id {
         Some(id) => deps.session().await.stored(id).await?,
         None => None,
     };
     if let (Some(id), Some(session)) = (&req.session_id, &session)
-        && (is_a_child(&session.metadata) || has_a_turn(deps, id).await?)
+        && (has_a_past(session) || has_a_turn(deps, id).await?)
     {
         return Ok(Vec::new());
     }
@@ -442,14 +384,20 @@ pub(crate) async fn fill(
         let harness = session.harness.clone().filter(|id| !id.is_empty());
         harness.unwrap_or_else(|| III.to_string())
     });
-    let bound = needs_iii(req.options.as_ref()).then(|| III.to_string());
+    let bound = sender == Sender::Agent || needs_iii(req.options.as_ref());
+    let bound = bound.then(|| III.to_string());
     let only = sent.or(kept).or(bound);
     let metadata = session.map(|session| Value::Object(session.metadata));
     let home = deps.cfg().await.resolved_default_filesystem_root();
     let project = project_of_send(req, metadata.as_ref(), home.as_deref(), &projects);
     let (answer, modes) = choose(deps, project, &global, only.as_deref()).await;
     if let Some(mut selection) = answer.selection {
-        let modes = take_modes(&mut selection, &modes, &answer.person_only, person);
+        let modes = take_modes(
+            &mut selection,
+            modes.as_deref(),
+            &answer.person_only,
+            sender == Sender::Person,
+        );
         write(req, selection);
         return Ok(modes);
     }

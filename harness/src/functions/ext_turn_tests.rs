@@ -971,7 +971,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
     };
     let read_before = StoredSession {
         harness: Some("acp-fake".into()),
-        metadata: Default::default(),
+        ..Default::default()
     };
     let send_once = || {
         send(

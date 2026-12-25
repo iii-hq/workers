@@ -2,7 +2,8 @@
 //! no name does here.
 use super::*;
 use crate::functions::ext_turn::tests::{Stack, foreign_session, request};
-use crate::functions::send::{handle, handle_call};
+use crate::functions::harnesses::HarnessModelsResponse;
+use crate::functions::send::{handle, handle_call, handle_from_invoke};
 use crate::projects::NewProject;
 use setting::{merge, validate, validate_project_setting};
 
@@ -124,7 +125,7 @@ fn a_default_keeps_what_its_model_has() {
         .map(|o| o.id.as_str())
         .collect();
     assert_eq!(ids, ["effort", "fastMode", "mode"]);
-    assert_eq!(fitted.modes, ["mode"]);
+    assert_eq!(fitted.modes.unwrap(), ["mode"]);
 
     let unknown = selection(picked("acp-fake", "fake::m", effort("high")));
     let fitted = fit(&unknown, &list()).unwrap();
@@ -155,7 +156,12 @@ fn what_nobody_should_find_running_counts_only_where_a_person_writes() {
     let own = selection(picked("acp-fake", "fake::m", all));
     let left = |fitted: &Fitted, person: bool| {
         let mut own = fitted.selection.clone();
-        let modes = take_modes(&mut own, &fitted.modes, &fitted.person_only, person);
+        let modes = take_modes(
+            &mut own,
+            fitted.modes.as_deref(),
+            &fitted.person_only,
+            person,
+        );
         (modes.len(), own.options.len())
     };
     let fitted = fit(&own, &list()).unwrap();
@@ -166,9 +172,13 @@ fn what_nobody_should_find_running_counts_only_where_a_person_writes() {
     let other = selection(picked("acp-fake", "fake::m", effort("warp")));
     assert!(fit(&other, &list()).unwrap().person_only.is_empty());
 
-    // An agent whose list cannot be read: any of its options can be a mode.
-    assert_eq!(left(&Fitted::unread(&own), true), (0, 3));
+    // An agent whose list cannot be read: any of its options can be a mode,
+    // which it refuses in a turn.
+    assert_eq!(left(&Fitted::unread(&own), true), (0, 0));
     assert_eq!(left(&Fitted::unread(&own), false), (0, 0));
+    let mut iii = own.clone();
+    iii.harness = III.into();
+    assert_eq!(left(&Fitted::unread(&iii), false), (0, 3));
 }
 
 #[test]
@@ -301,7 +311,7 @@ async fn a_level_a_schedule_names_itself_stays() {
     // It names the level and leaves the model to the default.
     let level = json!({ "message": "hello", "options": options });
     let mut level = request(level);
-    fill(&stack.deps, &mut level, false).await.unwrap();
+    fill(&stack.deps, &mut level, Sender::Client).await.unwrap();
     assert_eq!(level.model.as_deref(), Some("m"));
     let picks = level.options.unwrap().model_options.unwrap();
     assert_eq!(json!(picks), effort("forever"));
@@ -320,12 +330,12 @@ async fn the_default_is_for_new_chats_only() {
     handle(&stack.deps, request(named)).await.unwrap();
     assert_eq!(stack.calls(TURN)[0]["model"], "x");
     let mut next = request(json!({ "session_id": "s1", "message": "two" }));
-    fill(&stack.deps, &mut next, true).await.unwrap();
+    fill(&stack.deps, &mut next, Sender::Person).await.unwrap();
     assert_eq!(next.model, None, "it goes on with its own");
 
     stack.data.lock().unwrap().metadata = json!({ "side_chat_of": "s1" });
     let mut side = request(json!({ "session_id": "s2", "message": "aside" }));
-    fill(&stack.deps, &mut side, true).await.unwrap();
+    fill(&stack.deps, &mut side, Sender::Person).await.unwrap();
     assert_eq!(side.model, None);
 }
 
@@ -377,7 +387,7 @@ async fn a_restricted_send_stays_in_iii_and_a_missing_model_is_named() {
     let (stack, _dir) = stack(global).await;
     let options = json!({ "max_turns": 2 });
     let mut held = request(json!({ "message": "hi", "options": options }));
-    fill(&stack.deps, &mut held, true).await.unwrap();
+    fill(&stack.deps, &mut held, Sender::Person).await.unwrap();
     assert_eq!((held.model, held.harness), (None, None));
 
     let mut cfg = (*stack.deps.cfg().await).clone();
@@ -385,8 +395,93 @@ async fn a_restricted_send_stays_in_iii_and_a_missing_model_is_named() {
     cfg.new_chats = NewChats::from_stored(&gone);
     crate::configuration::apply_config(&stack.deps.config, cfg).await;
     let mut send = request(json!({ "message": "hi" }));
-    let error = fill(&stack.deps, &mut send, true).await.unwrap_err();
+    let error = fill(&stack.deps, &mut send, Sender::Person)
+        .await
+        .unwrap_err();
     let error = error.to_string();
     assert!(error.contains("default_model_unavailable"), "{error}");
     assert!(error.contains("fake::old"), "{error}");
+}
+
+// Prevents: an agent that starts a chat with another harness's agent, which
+// works with its own permissions, by naming no harness.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_send_stays_in_iii() {
+    let global = json!({ "default": picked("acp-fake", "fake::m", json!([])) });
+    let (stack, _dir) = stack(global).await;
+    let own = request(json!({ "message": "hi" }));
+    let sent = handle_from_invoke(&stack.deps, own, "caller", false).await;
+    let error = sent.unwrap_err().to_string();
+    assert!(error.contains("`model`"), "{error}");
+    assert!(stack.calls(TURN).is_empty());
+
+    let mut client = request(json!({ "message": "hi" }));
+    fill(&stack.deps, &mut client, Sender::Client)
+        .await
+        .unwrap();
+    assert_eq!(client.harness.as_deref(), Some("acp-fake"));
+}
+
+// Prevents: an imported chat, a fork or one with messages that goes on with
+// a model nobody picked for it.
+#[test]
+fn a_chat_with_a_past_is_no_new_one() {
+    let chat = |metadata: Value, has_history: bool| StoredSession {
+        metadata: metadata.as_object().cloned().unwrap(),
+        has_history,
+        ..Default::default()
+    };
+    assert!(!has_a_past(&chat(json!({ "title": "new" }), false)));
+    assert!(has_a_past(&chat(json!({}), true)));
+    for metadata in [
+        json!({ "external_source": { "id": "x" } }),
+        json!({ "parent_session_id": "s1" }),
+        json!({ "side_chat_of": "s1" }),
+    ] {
+        assert!(has_a_past(&chat(metadata, false)));
+    }
+}
+
+// Prevents: a chat that quietly starts on the global default, in another
+// harness, while its project's is slow to answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_harness_that_does_not_answer_is_not_passed_over() {
+    let global = json!({ "default": picked("iii", "p::m", json!([])) });
+    let (stack, _dir) = stack(global).await;
+    let own = picked("acp-fake", "fake::m", effort("warp"));
+    project(&stack, "/own", own).await;
+    let broken = json!({ "name": "no id" });
+    let describe = |answer: Value| {
+        let mut data = stack.data.lock().unwrap();
+        data.describe.insert("acp-fake".into(), answer);
+    };
+    let soon = json!({ "id": "acp-fake", "name": "Fake", "worker": "fake", "state": "soon" });
+    for answer in [broken, soon] {
+        describe(answer);
+        let ask = NewChatModelRequest {
+            root: Some("/own".into()),
+            ..Default::default()
+        };
+        let answer = read(&stack.deps, ask).await.unwrap();
+        assert_eq!(answer.source, Some(Source::Project));
+        assert!(answer.skipped.is_empty());
+    }
+}
+
+// Prevents: a repeat that fails, or starts a second chat, as the default is
+// another by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repeat_gets_the_first_answer() {
+    let global = json!({ "default": picked("acp-fake", "fake::m", json!([])) });
+    let (stack, _dir) = stack(global).await;
+    let send = || request(json!({ "message": "hello", "idempotency_key": "k" }));
+    let first = handle(&stack.deps, send()).await.unwrap();
+    let mut cfg = (*stack.deps.cfg().await).clone();
+    let gone = json!({ "default": picked("acp-fake", "fake::old", json!([])) });
+    cfg.new_chats = NewChats::from_stored(&gone);
+    crate::configuration::apply_config(&stack.deps.config, cfg).await;
+    let again = handle(&stack.deps, send()).await.unwrap();
+    assert_eq!(again.turn_id, first.turn_id);
+    assert_eq!(again.deduplicated, Some(true));
+    assert_eq!(stack.calls(TURN).len(), 1);
 }

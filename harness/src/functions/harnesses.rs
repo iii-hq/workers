@@ -429,6 +429,13 @@ pub(crate) fn describe_functions(snapshot: &FunctionsSnapshot) -> Vec<String> {
     ids
 }
 
+/// Whether the registry knows the describe function of `harness`, answered or
+/// not.
+pub(crate) fn has_describer(snapshot: &FunctionsSnapshot, harness: &str) -> bool {
+    let ids = describe_functions(snapshot);
+    ids.iter().any(|id| namespace_of(id) == harness)
+}
+
 fn is_describe_function(function_id: &str) -> bool {
     function_id
         .strip_suffix(DESCRIBE_SUFFIX)
@@ -1808,6 +1815,7 @@ mod tests {
 
     fn stored(harness: Option<&str>, metadata: Value) -> StoredSession {
         StoredSession {
+            has_history: false,
             harness: harness.map(str::to_string),
             metadata: metadata.as_object().cloned().unwrap_or_default(),
         }

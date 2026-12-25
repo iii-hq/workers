@@ -14,6 +14,7 @@ use crate::config::WorkerConfig;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::ids;
+use crate::new_chats::Sender;
 use crate::policy;
 use crate::prompt::{self, SystemPromptStrategy};
 use crate::side_chat::HELD_TO_READS;
@@ -185,8 +186,9 @@ pub struct SendRequest {
     pub session_id: Option<String>,
     /// The incoming user message text.
     pub message: MessageInput,
-    /// Required on a new session unless `options.agent` supplies a model;
-    /// an existing session inherits its last turn's model when omitted. The
+    /// Required on a new session unless `options.agent` supplies a model or a
+    /// default for new chats counts (`harness::new-chat-model`); an existing
+    /// session inherits its last turn's model when omitted. The
     /// `id` of a row of `harness::harnesses::models`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -204,8 +206,9 @@ pub struct SendRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<SendOptions>,
     /// The harness that runs the conversation (`harness::harnesses::list`).
-    /// Omit it to run in the session's own harness, else in `iii`, this
-    /// worker's own loop; only `harness::switch` moves a conversation to
+    /// Omit it to run in the session's own harness, else in that of the
+    /// default a send without a model starts on, else in `iii`, this worker's
+    /// own loop; only `harness::switch` moves a conversation to
     /// another harness. Another described harness runs in its worker, which
     /// writes the replies. Refused with `unsupported_harness` when nobody
     /// describes the id, `harness_unavailable` when its worker is not running,
@@ -468,19 +471,7 @@ pub(crate) const AUTOMATED_SENDERS: [&str; 11] = [
 /// binding's notification), a send of an [`AUTOMATED_SENDERS`] worker, `/compact`,
 /// or a custom row.
 fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
-    let automated = ctx.is_some_and(|ctx| {
-        ctx.activation.is_some()
-            || ctx
-                .metadata
-                .as_ref()
-                .and_then(|metadata| metadata.get(crate::clients::engine::SESSION_STAMP))
-                .is_some()
-            || ctx
-                .caller
-                .as_ref()
-                .and_then(|caller| caller.worker_name.as_deref())
-                .is_some_and(|worker| AUTOMATED_SENDERS.contains(&worker))
-    });
+    let automated = ctx.is_some_and(|ctx| ctx.activation.is_some() || may_be_an_agents(ctx));
     let written = match &req.message {
         MessageInput::Text(_) => true,
         MessageInput::Message(message) => matches!(message.as_ref(), AgentMessage::User(_)),
@@ -490,6 +481,19 @@ fn is_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) -> bool {
         && req.session_id.is_some()
         && req.idempotency_key.is_some()
         && command_of(req).is_none()
+}
+
+/// Whether an agent may be behind a send: a call its harness stamped, or one of
+/// an [`AUTOMATED_SENDERS`] worker.
+fn may_be_an_agents(ctx: &iii_sdk::InvocationCtx) -> bool {
+    let stamp = crate::clients::engine::SESSION_STAMP;
+    let metadata = ctx.metadata.as_ref();
+    let worker = ctx
+        .caller
+        .as_ref()
+        .and_then(|caller| caller.worker_name.as_deref());
+    metadata.is_some_and(|metadata| metadata.get(stamp).is_some())
+        || worker.is_some_and(|worker| AUTOMATED_SENDERS.contains(&worker))
 }
 
 /// The text of a person's message that may answer a card, `None` when it has
@@ -572,8 +576,15 @@ async fn handle_with_delivery_lock(
     // Before the harness is chosen, as the default names one. A profile can
     // have a model of its own, so its send is filled in once that is read.
     let profile = req.options.as_ref().is_some_and(|o| o.agent.is_some());
+    let invoked = matches!(channel, DeliveryChannel::InvokedAgent);
+    let agents = invoked || iii_sdk::current_invocation().is_some_and(|ctx| may_be_an_agents(&ctx));
+    let sender = match written_at {
+        Some(_) => Sender::Person,
+        None if agents => Sender::Agent,
+        None => Sender::Client,
+    };
     let modes = match !profile && command_of(&req).is_none() {
-        true => Box::pin(crate::new_chats::fill(deps, &mut req, written_at.is_some())).await?,
+        true => Box::pin(crate::new_chats::fill(deps, &mut req, sender)).await?,
         false => Vec::new(),
     };
     let (route, stored) =
@@ -1024,10 +1035,11 @@ async fn start_with_delivery_lock(
         .as_ref()
         .and_then(|profile| profile.model_and_provider());
     if let (Some(profile), None, None) = (&agent, &agent_route, &prev) {
-        let person = written_at.is_some();
+        // Its default is one on iii, whoever sends.
+        let sender = written_at.map_or(Sender::Client, |_| Sender::Person);
         let effort = profile.reasoning_effort.is_some();
         Box::pin(crate::new_chats::fill_for_profile(
-            deps, &mut req, person, effort,
+            deps, &mut req, sender, effort,
         ))
         .await?;
     }

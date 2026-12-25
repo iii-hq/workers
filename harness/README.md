@@ -1623,11 +1623,16 @@ model of its agent profile, the project's `new_chats` default, the global one.
 A default also chooses the harness, unless the send or its session names one,
 or the send has something only iii keeps to (functions, skills, a system
 prompt, an output schema, limits, a profile): then only a default on that
-harness counts. Its options count where the send names none; one the model does
-not have is left out. A side chat, a sub-agent and a chat that had a turn go on
-with their own model. When a default is set and none can run, the send fails
-with `default_model_unavailable`, which names the model and why; without any
-default it fails as before.
+harness counts. So it is for a send an agent makes, or a worker that may send
+for one (`workflow`, `kanban`, `code-runner` and others): only a default on
+iii counts there, and without one the send fails as it does without any
+default. Its options count where the send names none; one the model does not
+have is left out. A side chat, a sub-agent, a fork, an imported chat and one
+that has messages or had a turn get none. When a default is set and none can
+run, the send fails with `default_model_unavailable`, which names the model
+and why; without any default it fails as before. A harness that is there and
+does not answer is not passed over: the chat starts on it without the
+default's options, or the send says what is wrong.
 
 An agent's mode decides what it asks before it acts, so it is set through the
 agent's own `options::set` before the first turn; one it refuses is in the
