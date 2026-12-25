@@ -254,7 +254,8 @@ the settings action; never render a Configure button or mount
   \`${fn}::${host.iii.browserId}\`)` for the first listener, and disposes both
   with the last.
 - Collections **upsert from the payload** (remove when `deleted_at` is set) and
-  refetch only on `store.reloaded` or events without a payload. Record screens
+  refetch only on `store.reloaded` or an event without the record, such as one
+  that carries only an id. Record screens
   merge the record and append unseen comments/activity by id.
 - Guard stale responses with a request counter and never overwrite a dirty
   draft; drafts live in separate state from the fetched record.

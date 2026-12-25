@@ -332,7 +332,7 @@ async function emit(event: ChangeEvent) {
 }
 ```
 
-Emit from the store after each persisted mutation and include the **whole record** in the payload so consumers can upsert without a round trip, unless it holds private text or text written by others: then send its id, and consumers read it with your function. The UI side of this contract is in the designer's `console-injectable-ui` (`host.iii` → live data) and `patterns` §8.
+Emit from the store after each persisted mutation and include the **whole record** in the payload so consumers can upsert without a round trip, unless it holds private text or text written by others: then send its id, and consumers read it with your function whenever an event has no record. The UI side of this contract is in the designer's `console-injectable-ui` (`host.iii` → live data) and `patterns` §8.
 
 When a person follows one thing the worker reads until it is done (an issue, a channel, a page), give it a watch as well: `<worker-name>::<thing>::watch`, `unwatch` and `watch-status` beside a private `<worker-name>::<thing>::on-event`. The caller chooses a `watch_id`, observes with it as an arg, waits until the observer is active, then calls `watch`, which answers the state now. Require `watch_id` in `args_format` and compare it in `onObservationMatch`: without that hook every observer gets every watch's events.
 
@@ -364,8 +364,8 @@ const isThere = (watch_id: string) => iii.isObserved(EVENT_FN, { input: { watch_
 
 - **What an event says:** `event_id`, `watch_id`, `final_event`, and `items` with one entry for each change, each with its own `event_id` and `kind`. An observer skips the items it has seen.
 - **When it is called:** only for something to act on, never for the account's own changes. While `isThere` says no, hold the news and tell it as one event when the chat observes again.
-- **Store each watch, and what it has already reported,** in `state` or the worker's own store, and load them at the start before you look at anything. A watch in memory alone is gone after a restart, and its chat waits forever. Write news down before you call `on-event`, and mark it as told after, so that a restart neither loses nor repeats it.
-- **It ends by itself:** when the thing is done, at `expires_at`, when nobody has observed it for a while, or after repeated read failures. Unless nobody observes it or it was unwatched, the last event has `final_event: true` and says why in `stopped_because`, as `watch-status` does.
+- **Store each watch, and what it has already reported,** in `state` or the worker's own store, and load them at the start before you look at anything. A watch in memory alone is gone after a restart, and its chat waits forever. Write news down before you call `on-event`, with a plain `iii.call` that you wait for, not with `CallAction.Void()` as above, and mark it as told when the call has returned. A restart then loses nothing. It can tell something twice, with the same ids, so an observer that must act once remembers the ids it has handled.
+- **It ends by itself:** when the thing is done, at `expires_at`, when nobody has observed it for a while, or after repeated read failures. Its last event has `final_event: true` and says why in `stopped_because`, as `watch-status` does, and waits for an observer like other news. Only a watch that ended because nobody observed it, or by `unwatch`, has no last event.
 
 Consumers choose what they want with filters on the event, each with an explicit operator, and pass their metadata as an observe option:
 
