@@ -389,6 +389,23 @@ async fn send_first(
     Some((session, text("turn_id")))
 }
 
+/// What a work of the agent is called: the deployment it fixes; else, as the page has it (`workName`), what goes: the
+/// person's commits, or the agent's work alone. In production, the commits only their folder has stay in it.
+pub(crate) fn name(s: &crate::store::State, h: &Handoff, env: &EnvironmentInfo) -> String {
+    let checkout = s.project.as_ref().map(|p| &p.checkout);
+    let stay = checkout.and_then(|c| c.unsent.as_ref());
+    let stay = stay.filter(|_| env.production);
+    let left = |c: &CommitLine| stay.is_some_and(|all| all.iter().any(|x| x.sha == c.sha));
+    // With nothing live, all there is goes.
+    let served = checkout.and_then(|c| c.not_served.as_ref());
+    let what = match number_of(s, h) {
+        Some(number) => format!("Fix #{number}"),
+        None if served.is_none_or(|all| !all.iter().all(left)) => "Publish commits".into(),
+        None => "Prepare the deploy".into(),
+    };
+    format!("{what} · {}", env.name)
+}
+
 /// `title_by` of a chat this worker named: the harness then lets no agent give it another name, and the person still can.
 pub(crate) const NAMED: &str = "iii-cloud";
 

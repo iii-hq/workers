@@ -2195,7 +2195,8 @@ async fn start_session(ctx: &Ctx, h: &Handoff, message: &str) -> Option<String> 
     // Activity and iii cloud know a chat by its title alone.
     let title = match (h.kind, &h.env) {
         (HandoffKind::LiveFix, env) => crate::live::name(env.as_ref().map(|e| e.name.as_str())),
-        (_, Some(env)) => format!("iii cloud · {}", env.name),
+        (HandoffKind::Ask, Some(env)) => format!("iii cloud · {}", env.name),
+        (_, Some(env)) => ctx.store.read(|s| crate::fix::name(s, h, env)),
         (_, None) => "iii cloud".into(),
     };
     let mut request = json!({

@@ -6388,6 +6388,19 @@ async fn a_scoped_fix_starts_its_chat_from_the_worker_and_a_draft_stays_a_draft(
         (a.agent.session_id.as_deref(), a.agent.problem_ids.clone()),
         (Some("s-new"), vec![p.id.clone()])
     );
+    // It is an agent's work, named by what goes: "iii cloud · production" read as if iii cloud had done it (R15).
+    let title = |sent: &Value| sent["session"]["title"].as_str().unwrap().to_owned();
+    assert_eq!(title(&sent), "Publish commits · production");
+    h.ctx.store.update(|s| {
+        s.handoffs.clear();
+        let checkout = &mut s.project.as_mut().unwrap().checkout;
+        let only_here = json!([{ "sha": "a1", "message": "Prices of the week" }]);
+        checkout.not_served = serde_json::from_value(only_here.clone()).unwrap();
+        checkout.unsent = serde_json::from_value(only_here).unwrap();
+    });
+    create(&h.ctx, scoped(None)).await.unwrap();
+    let sent = sends(&h).pop().unwrap();
+    assert_eq!(title(&sent), "Prepare the deploy · production");
     // A draft the page asked for: the worker starts nothing.
     h.ctx.store.update(|s| s.handoffs.clear());
     let n = sends(&h).len();
