@@ -79,6 +79,8 @@ function joinedChats(hidden: readonly string[]): readonly string[] {
 function idListStore(
   key: string,
   migrate: (ids: readonly string[]) => readonly string[] = (ids) => ids,
+  /** Marks a stored list as migrated: one written here needs no migration. */
+  migratedKey?: string,
 ) {
   let value: readonly string[] | null = null
   const listeners = new Set<() => void>()
@@ -102,6 +104,7 @@ function idListStore(
       value = next
       try {
         localStorage.setItem(key, JSON.stringify(next))
+        if (migratedKey) localStorage.setItem(migratedKey, '1')
       } catch {
         // Kept for this page only.
       }
@@ -121,7 +124,7 @@ function idListStore(
 
 const folded = idListStore('iii-context-collapsed')
 const order = idListStore('iii-context-order')
-const hidden = idListStore('iii-context-hidden', joinedChats)
+const hidden = idListStore('iii-context-hidden', joinedChats, JOINED_KEY)
 
 function useIds(store: ReturnType<typeof idListStore>): ReadonlySet<string> {
   const list = useSyncExternalStore(store.subscribe, store.read, store.read)

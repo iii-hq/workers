@@ -13,7 +13,8 @@ export function useThreadTitle(
   const live = view.status === 'ready' ? view.view.label : undefined
   const last = view.status === 'missing' ? view.label : undefined
   return {
-    title: live || thread?.title || last || 'Chat',
+    // A deleted chat's last name is newer than the engine's last list.
+    title: live || last || thread?.title || 'Chat',
     // Also while the engine's last list still has it.
     gone: view.status === 'missing',
   }
