@@ -12,6 +12,7 @@ import {
   autoMergeWaits,
   type MergeStep,
   methodLabel,
+  QUEUE_WAITS,
   sureLabel,
 } from '@/lib/merge-button'
 import { cn } from '@/lib/utils'
@@ -29,6 +30,7 @@ export function MergeButton({
   method,
   provider,
   also,
+  queues,
   why,
   busy,
   sending,
@@ -46,6 +48,8 @@ export function MergeButton({
   provider: string
   /** What it does besides, such as deleting the branch. */
   also?: string
+  /** The branch has a merge queue, which it only joins. */
+  queues?: boolean
   /** Why it can't be done now. */
   why?: string | null
   /** Something is on its way; `sending`: this button's own. */
@@ -56,21 +60,27 @@ export function MergeButton({
   onConfirm: () => void
 }) {
   const second = useSecondClick(
-    [name, commit, base, method, does, also].join(' '),
+    [name, commit, base, method, does, also, queues].join(' '),
   )
   const isArmed = !why && second.isArmed(does)
-  const full = does === 'merge' ? methodLabel(method) : autoMergeLabel(method)
+  const full =
+    does === 'turn-on-auto-merge'
+      ? autoMergeLabel(method)
+      : queues
+        ? 'Add to the merge queue'
+        : methodLabel(method)
   const short = does === 'merge' ? full : autoMergeLabel()
   const label = sending
     ? BUSY[does]
     : isArmed
-      ? sureLabel(does, commit, base, provider)
+      ? sureLabel(does, commit, base, provider, queues)
       : null
   // Everything the click stands for, seen or heard, also while it asks.
   const what = [
     `${full}: ${name}, commit ${commit.slice(0, 7)} into ${base}.`,
     also && `It also does this: ${also}.`,
     does === 'turn-on-auto-merge' && autoMergeWaits(provider),
+    does === 'merge' && queues && QUEUE_WAITS,
   ]
     .filter(Boolean)
     .join(' ')

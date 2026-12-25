@@ -71,7 +71,13 @@ export function sureLabel(
   commit: string,
   base: string,
   provider: string,
+  /** The branch has a merge queue: that is where it goes. */
+  queues?: boolean,
 ): string {
+  if (queues)
+    return does === 'merge'
+      ? `Add ${commit.slice(0, 7)} to the merge queue of ${base}?`
+      : `Add to the queue of ${base} when checks pass?`
   if (does === 'turn-on-auto-merge' && provider !== 'gitlab')
     return `Auto-merge into ${base}, later pushes too?`
   const verb = does === 'merge' ? 'Merge' : 'Auto-merge'
