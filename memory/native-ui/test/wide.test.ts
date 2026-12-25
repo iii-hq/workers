@@ -189,6 +189,22 @@ describe('all it knows', () => {
     expect(host.prop('table', 'selected')).toBe(rows()[0].key)
   })
 
+  it('the words of one memory never reach another that is about the same', async () => {
+    await wide()
+    await host.select('table', `${SHOP}/s7`)
+    await host.press(`change:${SHOP}/s7`)
+    await host.type('draft', 'Releases leave on Thursdays.')
+    await host.press(`also:${SHOP}/s6`)
+    expect(read(host, 'pane-text')).toEqual(['Release 2.4 waits for #482.'])
+    // No editor, and nothing that says it changed: there is no “Keep mine” to press.
+    for (const tag of ['draft', 'meanwhile', 'mine', 'save']) expect(shown(host, tag), tag).toBe(false)
+    await host.press(`change:${SHOP}/s6`)
+    expect(host.prop('draft', 'value')).toBe('Release 2.4 waits for #482.')
+    await host.type('draft', 'Release 2.4 is out.')
+    await host.press('save')
+    expect(called(host, 'memory::correct')).toMatchObject([{ bank: SHOP, id: 's6', text: 'Release 2.4 is out.' }])
+  })
+
   it('from a memory that is not in the table the next one is the first there', async () => {
     await wide()
     await host.press(`show:${SHOP}`)

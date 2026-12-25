@@ -85,14 +85,6 @@ const turn = (to: string): void => {
   setTimes(null)
 }
 
-/** Shows one memory here, wherever it is asked from. */
-export function reveal(m: Memory): void {
-  if (!fitting(untrack(show), moment())(m, learntOn(m))) turn('all')
-  setQuery('')
-  setTimes(null)
-  pick(m.key)
-}
-
 /** Rows the table gets at once. */
 const ROWS = 100
 const roomy = (): boolean => iii.env.width === 0 || iii.env.width >= 1180
@@ -191,6 +183,14 @@ export function useSweep() {
     turn(to)
     if (!opened.editing()) pick('')
   }
+  /** Shows one memory here, wherever it is asked from: the words of another don't come with it. */
+  const reveal = (m: Memory) => {
+    opened.leave()
+    if (!fitting(show(), moment())(m, learntOn(m))) turn('all')
+    setQuery('')
+    setTimes(null)
+    pick(m.key)
+  }
   const step = (by: number) => {
     const next = at() < 0 ? beside(picked(), by) : rows()[at() + by]?.key
     if (!next) return
@@ -205,7 +205,7 @@ export function useSweep() {
     return q() ? `Nothing about “${q()}”.` : 'Nothing it knows fits that.'
   }
   const beyond = () => (show() === 'gone' ? gone.beyond() : unread())
-  return { q, base, rows, done: () => looked().done, at, one, shown, steady, opened, look, step, none, beyond }
+  return { q, base, rows, done: () => looked().done, at, one, shown, steady, opened, look, reveal, step, none, beyond }
 }
 export type Sweeping = ReturnType<typeof useSweep>
 
@@ -524,7 +524,7 @@ function Pane(props: { sweep: Sweeping }) {
               <Text testTag="pane-text" role="title" selectable tone={m().gone === null ? 'default' : 'muted'}>
                 {m().text}
               </Text>
-              <Show when={m().gone === null} fallback={<Gone memory={m()} />}>
+              <Show when={m().gone === null} fallback={<Gone memory={m()} reveal={sweep.reveal} />}>
                 <Text testTag="pane-meta" role="small" tone="muted">
                   {[heard(m(), moment()), ends(m().until, moment())].filter(Boolean).join(', ')}
                 </Text>
@@ -554,12 +554,12 @@ function Here(props: { memory: Memory; sweep: Sweeping }) {
       </Column>
       <How memory={m()} shown={shown} />
       <UsedToSay memory={m()} />
-      <AlsoAbout memory={m()} onPick={reveal} />
+      <AlsoAbout memory={m()} onPick={props.sweep.reveal} />
     </>
   )
 }
 
-function Gone(props: { memory: Memory }) {
+function Gone(props: { memory: Memory; reveal: (m: Memory) => void }) {
   const m = () => props.memory
   const now = () => (m().into ? memory(keyOf(m().bank, m().into ?? '')) : null)
   const line = () => {
@@ -582,7 +582,7 @@ function Gone(props: { memory: Memory }) {
           kind="outline"
           small
           visible={now() !== null}
-          onPress={() => reveal(now() as Memory)}
+          onPress={() => props.reveal(now() as Memory)}
         >
           See what it says now
         </Button>
