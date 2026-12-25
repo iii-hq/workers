@@ -12,6 +12,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
+use crate::accents;
 use crate::answers::{MOST_LIST_BYTES, json, refusal_text};
 use crate::errors::{Refusal, refusal, upstream_status};
 use crate::speech::{Resolved, resolve};
@@ -22,6 +23,8 @@ const PAGE_SIZE: usize = 100;
 const MAX_PAGES: usize = 10;
 /// The router waits 10 seconds: past this, what came so far is the answer.
 const DEADLINE: Duration = Duration::from_secs(8);
+/// Asked once for each voice, before it speaks.
+const HOME_TIMEOUT: Duration = Duration::from_secs(3);
 /// What a row of a picker has room for, in characters.
 const MOST_NAME: usize = 80;
 const MOST_DESCRIPTION: usize = 300;
@@ -46,8 +49,9 @@ pub struct ListedVoice {
     /// The voice id; pass it to `speak` as `voice`.
     pub id: String,
     pub name: String,
-    /// The languages ElevenLabs verified the voice in, and the one it is
-    /// labelled with. Its models read the others with it too.
+    /// Where the voice is from first, as `pt-BR`, when its labels or its first
+    /// verified language say so; then the languages ElevenLabs verified it in,
+    /// and the one it is labelled with. Its models read the others with it too.
     pub languages: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gender: Option<String>,
@@ -146,8 +150,47 @@ fn line(value: &str, most: usize) -> Option<String> {
     Some(format!("{}…", cut.trim_end()))
 }
 
+impl WireVoice {
+    /// The country the voice itself is from, as `pt-BR`: what its labels say,
+    /// else the first language it was verified in.
+    fn home(&self) -> Option<String> {
+        let label = |key: &str| self.labels.as_ref()?.get(key)?.as_str();
+        let labelled = || accents::labelled(label("language")?, label("accent")?);
+        let verified = || {
+            let first = self.verified_languages.as_ref()?.first()?;
+            let (language, region) = accents::country(first.locale.as_deref()?)?;
+            Some(format!("{language}-{region}"))
+        };
+        labelled().or_else(verified)
+    }
+}
+
+/// Where the voice `id` is from; `None` when ElevenLabs does not say.
+pub(crate) async fn home_of(
+    http: &reqwest::Client,
+    api_url: &str,
+    credential: &str,
+    id: &str,
+) -> Result<Option<String>, Error> {
+    let response = http
+        .get(format!("{api_url}/voices/{id}"))
+        .header("xi-api-key", credential)
+        .timeout(HOME_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| Error::Handler(format!("provider/upstream: {}", e.without_url())))?;
+    if !response.status().is_success() {
+        let status = response.status().as_u16();
+        let said = refusal_text(response).await;
+        return Err(upstream_status(status, &said, credential));
+    }
+    let voice: WireVoice = json(response, MOST_LIST_BYTES, credential).await?;
+    Ok(voice.home())
+}
+
 impl From<WireVoice> for ListedVoice {
     fn from(wire: WireVoice) -> Self {
+        let home = wire.home();
         let mut labels = wire.labels.unwrap_or_default();
         let mut label = |key: &str| line(labels.remove(key)?.as_str()?, MOST_LABEL);
         let text = |value: Option<String>, most| line(&value?, most);
@@ -158,7 +201,7 @@ impl From<WireVoice> for ListedVoice {
             .into_iter()
             .filter_map(|v| text(v.locale, MOST_LABEL).or_else(|| text(v.language, MOST_LABEL)))
             .chain(label("language"));
-        for language in spoken {
+        for language in home.into_iter().chain(spoken) {
             if !languages.iter().any(|l| l.eq_ignore_ascii_case(&language)) {
                 languages.push(language);
             }
