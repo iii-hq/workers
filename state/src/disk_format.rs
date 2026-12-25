@@ -138,15 +138,8 @@ pub(crate) fn encode_legacy<W: Write>(out: &mut W, json: &[u8]) -> io::Result<()
         root[..json.len()].copy_from_slice(json);
         return out.write_all(&root);
     }
-    if json.len() > LEGACY_MAX_JSON_BYTES {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!(
-                "{}-byte JSON exceeds the legacy format limit of {LEGACY_MAX_JSON_BYTES} bytes",
-                json.len()
-            ),
-        ));
-    }
+    // The caller sends a longer text in the large format.
+    debug_assert!(json.len() <= LEGACY_MAX_JSON_BYTES);
     let padding = json.len().next_multiple_of(4) - json.len();
     let root_position = json.len() + padding;
     // Both fit: json.len() <= 2^30 - 1, so root_position <= 2^30 + 2.

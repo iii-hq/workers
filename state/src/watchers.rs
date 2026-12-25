@@ -26,7 +26,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::functions::event;
-use crate::on_changed::{ON_CHANGED_FN, event_json};
+use crate::on_changed::{ON_CHANGED_FN, change_json};
 use crate::structs::{StateEventType, StateWatcher, StateWatchersResult};
 
 /// The functions that write a key, all with its `scope` and `key` as input.
@@ -228,9 +228,9 @@ impl Writes {
 
     /// As the events of `state::on-changed`.
     fn told(scope: &str, key: Option<&str>) -> Self {
-        let write = |kind| {
+        let sample = |kind| {
             let key = key.unwrap_or_default().to_owned();
-            event_json(event(
+            Value::Object(change_json(event(
                 kind,
                 scope.to_owned(),
                 key,
@@ -238,13 +238,13 @@ impl Writes {
                 Value::Null,
                 None,
                 None,
-            ))
+            )))
         };
         Self {
             inputs: vec![
-                write(StateEventType::Created),
-                write(StateEventType::Updated),
-                write(StateEventType::Deleted),
+                sample(StateEventType::Created),
+                sample(StateEventType::Updated),
+                sample(StateEventType::Deleted),
             ],
             known: match key {
                 Some(_) => &["type", "event_type", "scope", "key"],
@@ -258,9 +258,10 @@ impl Writes {
     /// these writes: `None` when it gets none, else for each of the inputs
     /// whether it surely does, or that depends on the write.
     fn reach(&self, filters: &Value) -> Option<Vec<bool>> {
-        let compiled = |unknown: bool| Filter::from_normalized(&self.settle(filters, unknown));
+        let compiled =
+            |unknown: bool| Filter::from_normalized(&self.fill_unknown(filters, unknown));
         let (Ok(at_most), Ok(at_least)) = (compiled(true), compiled(false)) else {
-            // An operator of a newer engine than this worker's SDK.
+            // A filter that this SDK cannot compile, as one nested deeper than its limit.
             return Some(vec![false; self.inputs.len()]);
         };
         let matches = |filter: &Filter, input: &Value| {
@@ -280,19 +281,22 @@ impl Writes {
     /// always holds (`unknown`) or never does. Under a `$not` it is the other
     /// way round, so `true` gives the widest the filter can be and `false` the
     /// narrowest.
-    fn settle(&self, filter: &Value, unknown: bool) -> Value {
+    fn fill_unknown(&self, filter: &Value, unknown: bool) -> Value {
         let Value::Object(clauses) = filter else {
             return filter.clone();
         };
         let settled = |filters: &Value| match filters {
-            Value::Array(filters) => filters.iter().map(|f| self.settle(f, unknown)).collect(),
+            Value::Array(filters) => filters
+                .iter()
+                .map(|f| self.fill_unknown(f, unknown))
+                .collect(),
             other => other.clone(),
         };
         let clauses: Vec<Value> = clauses
             .iter()
             .map(|(name, operand)| match name.as_str() {
                 "$and" | "$or" => json!({ name: settled(operand) }),
-                "$not" => json!({ name: self.settle(operand, !unknown) }),
+                "$not" => json!({ name: self.fill_unknown(operand, !unknown) }),
                 path if self.is_known(path, operand) => json!({ as_input(path): operand }),
                 _ if unknown => json!({}),
                 _ => json!({ "input.scope": { "$exists": false } }),
@@ -336,6 +340,7 @@ fn as_input(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::on_changed::event_json;
 
     /// What the engine stores for a filter as an observer writes it.
     fn normal(filters: Value) -> Value {
