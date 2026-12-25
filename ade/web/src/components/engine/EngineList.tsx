@@ -151,18 +151,36 @@ export function EngineList({
           )
         })}
       </ul>
-      <Pressable
-        data-engine-add
-        onClick={onAdd}
-        className={cn(
-          navRowVariants({ size: 'auto' }),
-          'mt-1 gap-2.5',
-          touch ? 'min-h-11' : 'min-h-9',
-        )}
-      >
-        <Plus className="size-4" aria-hidden />
-        Add engine
-      </Pressable>
+      <AddEngine onAdd={onAdd} className="mt-1" />
     </div>
+  )
+}
+
+/** The way to one more engine, and what one is for. */
+export function AddEngine({
+  onAdd,
+  className,
+}: {
+  onAdd: () => void
+  className?: string
+}) {
+  return (
+    <Pressable
+      data-engine-add
+      onClick={onAdd}
+      className={cn(
+        navRowVariants({ size: 'auto' }),
+        'min-h-11 gap-2.5 py-2 font-inter font-normal',
+        className,
+      )}
+    >
+      <Plus className="size-4" aria-hidden />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="text-sm">Add engine</span>
+        <span className="text-xs text-ink-faint">
+          Use another machine or iii Cloud here
+        </span>
+      </span>
+    </Pressable>
   )
 }
