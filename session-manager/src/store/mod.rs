@@ -181,8 +181,8 @@ pub trait SessionStore: Send + Sync {
     fn holds_files(&self) -> bool {
         false
     }
-    /// Whether work on the files that can wait has to stop: another store may
-    /// take them over, or the process ends.
+    /// Whether work on the files that can wait has to stop: the folder is
+    /// left, or the process ends.
     fn is_retired(&self) -> bool {
         false
     }

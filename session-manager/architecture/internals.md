@@ -197,25 +197,29 @@ Record per line, discriminated by `type`:
   meanwhile are copied after them, and the file is renamed into place under
   the lock. All but the last few lines are synced before the rename, those
   right after it. A rewrite or a delete in between drops the copy; a failed
-  trim leaves the file as it is and is tried again 16 MiB later. An adapter
-  change and a shutdown retire the store, which ends its trims: a new store
-  may be on the same folder. A file with a whole line the index lacks (a
-  record of another version, or a late write of another store) is not
-  trimmed until a replay reads every line, and entries and the meta keep
-  fields this version does not know.
-- **One lock per folder** (`FolderLock`). After an adapter change the old
-  store finishes its requests while a new one may be on the same folder, under
-  another spelling of its path. All stores of the process on one folder share a
-  lock. An append holds it from opening the file to its last byte, a trim from
-  its last look at the old file to the rename, as does the nightly pass (§5.6),
-  a delete while it replaces or removes the file. So no confirmed line ends up
-  in a file that was just replaced. It is taken after the cache lock, never
-  before it, and not held for a sync. It does not reach another process on the
-  same folder.
+  trim leaves the file as it is and is tried again 16 MiB later. A shutdown,
+  and an adapter change to another folder or to a bridge, retire the store,
+  which ends its trims. A file with a whole line the index lacks (a record of
+  another version, or a write of another process) is not trimmed until a replay
+  reads every line, and entries and the meta keep fields this version does not
+  know.
+  The new file gets the owner, group and mode of the old one; where the worker
+  may not set them, there is no trim. Access lists beyond the mode are not
+  copied.
+- **One cache per folder.** After an adapter change the old store finishes its
+  requests while a new one may be on the same folder, under another spelling of
+  its path. `FsStore::open` gives all stores of the process on one folder the
+  same cache, with its lock and its index. Every append, trim and delete, and
+  the last step of the nightly pass (§5.6), is made under that lock, so none
+  works from an index that another store has made stale. This does not reach
+  another process on the same folder, nor the same folder mounted twice.
 - **Leftover copies.** The first store a process opens on a folder removes the
-  `*.jsonl.trim` and `*.jsonl.cut` (§5.6) files a crash left there. An older
-  version does not know them: after going back to one, stop the worker and
-  remove them by hand, or the text of a chat deleted later can stay on disk.
+  `*.jsonl.trim` and `*.jsonl.cut` (§5.6) files a crash left there, and
+  deleting a chat's entries or meta removes its copies. Both only try: a copy
+  that cannot be removed is logged and stays, with the text in it. Where that
+  text has to be gone, check that no such file is left. An older version does
+  not know them: after going back to one, stop the worker and remove them by
+  hand.
 - **Deletes rewrite or remove.** `delete_entries` / `delete_meta` rewrite
   the file from the live snapshot via tmp-file + rename; when the session
   state becomes empty the file is removed. `delete_active_leaf` appends a
@@ -337,9 +341,9 @@ Off by default. `SessionService::delete_old_tool_output` goes over every chat;
 - **A crash** leaves the old file or the new one, each complete. A `.cut` file
   left behind is never listed; the next start, rewrite or delete of the chat
   removes it.
-- **Stopping.** The setting is read before each chat. An adapter change and a
-  shutdown retire the store, which also ends a copy in progress and refuses the
-  rename.
+- **Stopping.** The setting is read before each chat. A change of folder, or
+  to a bridge, and a shutdown retire the store, which also ends a copy in
+  progress and refuses the rename.
 - **No event, no new `revision`, the same `updated_at`.** The text kept for
   search has no tool results in it, so it stays as it is.
 - **Not installed is not known.** To a caller, a harness or an approval gate

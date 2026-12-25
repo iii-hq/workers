@@ -318,10 +318,15 @@ async fn swap_runtime(state: &AppState, new_runtime: SessionRuntime) {
     *state.ctx.config_cell.write().await = new_runtime.config.clone();
     let old_runtime = {
         let mut guard = state.runtime.write().await;
-        // The new store may be on the same folder, under another spelling or
-        // after a bridge in between.
-        if let Some(fs_store) = &guard.fs_store {
-            fs_store.retire();
+        // The new store may be on the same folder, under another spelling: both
+        // then share what `retire` would stop.
+        if let Some(old) = &guard.fs_store
+            && new_runtime
+                .fs_store
+                .as_ref()
+                .is_none_or(|new| !new.shares_folder_with(old))
+        {
+            old.retire();
         }
         std::mem::replace(&mut *guard, new_runtime)
     };
@@ -648,10 +653,8 @@ mod tests {
         );
     }
 
-    /// A change of `index_cache_mb` alone keeps the store: a second one
-    /// over the same `data_dir` would have its own cache and lock, so an
-    /// append still running on the old one and one on the new one could
-    /// both commit from the same leaf.
+    /// A change of `index_cache_mb` alone keeps the store and the event
+    /// plumbing: it applies to the live cache.
     #[tokio::test]
     async fn index_cache_only_change_keeps_store() {
         let tmp = tempfile::tempdir().unwrap();
@@ -693,6 +696,35 @@ mod tests {
         assert!(fs_before.is_retired(), "the old store must stop trimming");
         let fs_after = state.runtime.read().await.fs_store.clone().unwrap();
         assert!(!fs_after.is_retired());
+
+        // Back, while a request still uses the first store.
+        apply_runtime(&state, fs_config(tmp1.path()))
+            .await
+            .expect("adapter reload");
+        let fs_again = state.runtime.read().await.fs_store.clone().unwrap();
+        assert!(fs_again.shares_folder_with(&fs_before));
+        assert!(!fs_again.is_retired(), "the folder is in use again");
+    }
+
+    // Prevents: two stores with an index each on one folder, or one that never
+    // trims again, after a change of how `data_dir` is written.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn another_spelling_of_data_dir_keeps_the_index_and_the_trims() {
+        let tmp = tempfile::tempdir().unwrap();
+        let link = tmp.path().join("same");
+        std::os::unix::fs::symlink(tmp.path(), &link).unwrap();
+        let state = fs_state(tmp.path());
+        let before = state.runtime.read().await.fs_store.clone().unwrap();
+
+        apply_runtime(&state, fs_config(&link))
+            .await
+            .expect("adapter reload");
+
+        let after = state.runtime.read().await.fs_store.clone().unwrap();
+        assert!(!Arc::ptr_eq(&before, &after), "the adapter was reloaded");
+        assert!(after.shares_folder_with(&before));
+        assert!(!after.is_retired());
     }
 
     fn session(session_id: &str, metadata: Option<serde_json::Value>) -> SessionMeta {
