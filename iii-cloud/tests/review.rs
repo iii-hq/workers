@@ -182,6 +182,46 @@ async fn progress_is_bound_to_the_callers_handoff() {
 
 /// M14: only the record of an earlier request says that a commit is of an earlier try. Its age says nothing, and
 /// what nobody knows of holds nothing back.
+/// D-245: two of the three are on GitHub's main, as one commit of its own.
+#[tokio::test]
+async fn a_check_calls_unsent_only_what_github_has_in_no_commit() {
+    let (h, _s, repo, ws) = setup().await;
+    let folder = &repo.checkout;
+    let commits = |file: &str, message: &str| {
+        std::fs::write(folder.join(file), message).unwrap();
+        git(folder, &["add", "."]);
+        git(folder, &["commit", "-qm", message]);
+    };
+    for text in ["one day", "two days"] {
+        commits("lead.txt", text);
+    }
+    let main = git(folder, &["rev-parse", "origin/main"]);
+    let squash = ["commit-tree", "HEAD^{tree}", "-p", &main, "-m", "Both (#8)"];
+    let to = format!("{}:refs/heads/main", git(folder, &squash));
+    git(folder, &["push", "-q", "origin", &to]);
+    commits("zones.txt", "zones");
+    let mine = git(folder, &["rev-parse", "HEAD"]);
+    git(&ws, &["merge", "-q", "--ff-only", &mine]);
+    let made = create(&h.ctx, ready_req()).await.unwrap();
+    let request = || CheckRequest {
+        handoff_id: Some(made.id.clone()),
+        ..Default::default()
+    };
+    let checked = check(&h.ctx, request()).await.unwrap();
+    let names: Vec<&str> = checked.unsent.iter().map(|c| &*c.message).collect();
+    assert_eq!(names, ["zones"]);
+
+    // One more that the agent brought: it goes, by the identifier that it has in their folder (D-244).
+    commits("phone.txt", "phone");
+    let theirs = git(folder, &["rev-parse", "HEAD"]);
+    later(&ws, &["cherry-pick", &theirs]);
+    let brought = git(&ws, &["rev-parse", "HEAD"]);
+    let checked = check(&h.ctx, request()).await.unwrap();
+    let shas: Vec<&str> = checked.unsent.iter().map(|c| &*c.sha).collect();
+    assert_ne!(brought, theirs);
+    assert_eq!(shas, [&theirs, &mine]);
+}
+
 #[tokio::test]
 async fn a_commit_is_of_an_earlier_try_only_by_its_record() {
     let (h, _s, repo, ws) = setup().await;

@@ -15,7 +15,7 @@ use iii_cloud::store::State;
 use iii_cloud::types::*;
 use serde_json::{Value, json};
 use support::real_engine::RealEngine;
-use support::repo::{Repo, git, repo};
+use support::repo::{Repo, git, later, repo};
 use support::{Fake, Harness, harness};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -4183,6 +4183,35 @@ async fn a_ready_fix_says_what_stays_in_the_persons_folder() {
     );
 }
 
+/// D-245: their three commits went live as one of GitHub's, and they brought that one to their folder, as the
+/// Overview says. The next fix leaves none of them out, and a new one over them counts alone.
+#[tokio::test]
+async fn a_ready_fix_leaves_out_nothing_that_is_live_in_another_commit() {
+    let (w, _) = one_ready_on_the_page().await;
+    let folder = &w.repo.checkout;
+    let before = git(folder, &["rev-parse", "HEAD"]);
+    let names =
+        |fix: FixStatus| -> Vec<String> { fix.leaves_out.into_iter().map(|c| c.message).collect() };
+    let all = ["Show the phone", "List the ways to pay", "Say when we open"];
+    for name in all.iter().rev() {
+        w.commits_in_their_folder("site", name);
+    }
+    assert_eq!(names(w.status_with(&before).await), all);
+    let main = git(folder, &["rev-parse", "origin/main"]);
+    let squash = ["commit-tree", "HEAD^{tree}", "-p", &main, "-m", "All (#8)"];
+    let live = git(folder, &squash);
+    let to = format!("{live}:refs/heads/main");
+    git(folder, &["push", "-q", "origin", &to]);
+    let none: Vec<String> = vec![];
+    assert_eq!(names(w.status_with(&live).await), none, "before the pull");
+    let pull = ["pull", "-q", "--no-rebase", "--no-edit", "origin", "main"];
+    git(folder, &pull);
+    assert_eq!(names(w.status_with(&live).await), none);
+
+    w.commits_in_their_folder("zones", "Add the zones");
+    assert_eq!(names(w.status_with(&live).await), ["Add the zones"]);
+}
+
 impl World {
     /// The page has the project of the hand-off that is there, in its worktree.
     fn shows(&self) {
@@ -8120,6 +8149,151 @@ async fn the_ok_to_publish_names_the_persons_commits() {
     );
     let first = "Point the release at the new script";
     assert_eq!(lines_of(&sends), [its(first, "quiet")]);
+}
+
+/// D-247: the agent guessed how a healthcheck is written, and each try cost the person an OK to a sending that its
+/// check then stopped. What their files say already is said before the OK, with what passes.
+#[tokio::test]
+async fn nobody_approves_a_sending_that_its_check_would_stop() {
+    let w = world(&[]).await;
+    w.made(&["Say when we open"]);
+    w.publishes(AskedFrom::Cloud).await;
+    let app = |cloud: &str| {
+        let worker = "containers:\n  site:\n    worker: path://./site\n";
+        w.write("worker-compose.yaml", &format!("{worker}{cloud}"));
+    };
+    std::fs::create_dir(w.worktree().join("site")).unwrap();
+    w.write("site/iii.worker.yaml", "language: python\n");
+    let said = async |request: HandoffPushRequest| {
+        let arguments = serde_json::to_value(request).unwrap();
+        w.said_of_sending("chat-1", &arguments).await.unreadable
+    };
+
+    app("");
+    let why = said(w.request().await).await.unwrap();
+    for part in [
+        "Nothing was committed or sent",
+        "Nobody was asked.",
+        "Runs with python, but site has no lock",
+        "No healthcheck",
+        "`healthcheck: {path: /health, timeout: 5s}`",
+    ] {
+        assert!(why.contains(part), "no {part:?} in {why}");
+    }
+    // They asked for the branch alone: its check stops nothing of that.
+    let alone = HandoffPushRequest {
+        pull_request: false,
+        ..w.request().await
+    };
+    assert_eq!(said(alone).await, None);
+
+    w.write("site/requirements.txt", "# only the standard library\n");
+    app("cloud:\n  healthcheck:\n    path: /\n    timeout: 10\n");
+    let why = said(w.request().await).await.unwrap();
+    assert!(why.contains("Its `timeout` is 10, and it takes text with its unit"));
+    assert!(!why.contains("No healthcheck") && !why.contains("no lock"));
+
+    app("cloud:\n  healthcheck: {path: /health, timeout: 5s}\n");
+    let request = w.request().await;
+    assert_eq!(said(request.clone()).await, None);
+    assert!(w.told_of(&request).await.1.title.contains("your commit"));
+}
+
+/// D-244: with two commits ready, the person asks in the chat for a third of theirs. The agent brings it to the
+/// worktree, where it is another commit: the OK said that it was the agent's change, and the ready line that it
+/// stayed behind.
+#[tokio::test]
+async fn a_commit_they_ask_for_later_is_theirs_in_the_ok_and_in_what_goes() {
+    let w = world(&[]).await;
+    let live = git(&w.repo.checkout, &["rev-parse", "origin/main"]);
+    w.made(&["Say when we open", "List the ways to pay"]);
+    w.publishes(AskedFrom::Cloud).await;
+    let first = w.request().await;
+    w.push(first.clone()).await.unwrap();
+    w.the_run_passed().await;
+    w.push(first).await.unwrap();
+
+    w.commits_in_their_folder("price-1", "Show the phone");
+    let third = git(&w.repo.checkout, &["rev-parse", "HEAD"]);
+    later(&w.worktree(), &["cherry-pick", &third]);
+    let brief = w.brief().await.brief;
+    let names =
+        |all: &[CommitLine]| -> Vec<String> { all.iter().map(|c| c.message.clone()).collect() };
+    let all = ["Show the phone", "List the ways to pay", "Say when we open"];
+    assert_eq!(names(&brief.takes), all);
+    let request = HandoffPushRequest {
+        message: "Send the changes".into(),
+        ..w.request().await
+    };
+    let (_, sends) = w.told_of(&request).await;
+    assert_eq!(
+        sends.title,
+        "Send your 3 commits (the last one is “Show the phone”) to GitHub again, with 1 file changed since, and update pull request #7"
+    );
+    let only = [("Show the phone", "price-1".to_owned(), "yours")];
+    assert_eq!((lines_of(&sends), &sends.message), (only.to_vec(), &None));
+
+    // One more came after the brief was read: what goes is read again as it goes.
+    w.commits_in_their_folder("price-1", "Say the hours");
+    let fourth = git(&w.repo.checkout, &["rev-parse", "HEAD"]);
+    later(&w.worktree(), &["cherry-pick", &fourth]);
+    w.push(request.clone()).await.unwrap();
+    w.the_run_passed().await;
+    w.push(request).await.unwrap();
+    let told = w.status_with(&live).await;
+    assert_eq!((told.state, told.takes), (FixState::Ready, 4));
+    assert_eq!(names(&told.commits)[0], "Say the hours");
+    assert_eq!(names(&told.commits)[1..], all);
+    assert_eq!(names(&told.leaves_out), [""; 0]);
+    let whose: Vec<bool> = told.changes.iter().map(|c| c.yours).collect();
+    assert_eq!(whose, [true], "{:?}", told.changes);
+    // One more, that nobody asked to take, is left out.
+    w.commits_in_their_folder("price-1", "Not yet");
+    assert_eq!(names(&w.status_with(&live).await.leaves_out), ["Not yet"]);
+}
+
+/// Over a change of the agent's, the commit that it brought is still theirs. In doubt none is: one that the person
+/// took from the agent, or that the agent wrote again under the same name.
+#[tokio::test]
+async fn a_commit_is_theirs_only_when_their_folder_had_it_first() {
+    let w = world(&[]).await;
+    w.made(&["Say when we open"]);
+    w.publishes(AskedFrom::Cloud).await;
+    let (copy, folder) = (w.worktree(), w.repo.checkout.clone());
+    let commits = |file: &str, text: &str, message: &str| {
+        std::fs::write(copy.join(file), text).unwrap();
+        git(&copy, &["add", "."]);
+        git(&copy, &["commit", "-qm", message]);
+        git(&copy, &["rev-parse", "HEAD"])
+    };
+    let its = commits("quiet", "x", "Describe the app");
+    w.commits_in_their_folder("phone", "Show the phone");
+    let theirs = git(&folder, &["rev-parse", "HEAD"]);
+    later(&copy, &["cherry-pick", &theirs]);
+    let sends = w.told_of(&w.request().await).await.1;
+    assert_eq!(
+        sends.title,
+        "Send your 2 commits (the last one is “Show the phone”) and the agent's changes to GitHub and open their pull request"
+    );
+    let yours = |sends: &Sends| -> Vec<String> {
+        let all = lines_of(sends).into_iter().filter(|line| line.2 == "yours");
+        all.map(|(what, files, _)| format!("{what}: {files}"))
+            .collect()
+    };
+    let both = [
+        "Show the phone: phone",
+        "Say when we open: price-0 worker-compose.yaml",
+    ];
+    assert_eq!(yours(&sends), both);
+
+    later(&folder, &["cherry-pick", &its]);
+    w.commits_in_their_folder("sizes", "Say the sizes");
+    let theirs = git(&folder, &["rev-parse", "HEAD"]);
+    later(&copy, &["cherry-pick", &theirs]);
+    std::fs::write(copy.join("sizes"), "In another way").unwrap();
+    later(&copy, &["commit", "-qa", "--amend", "--no-edit"]);
+    let sends = w.told_of(&w.request().await).await.1;
+    assert_eq!(yours(&sends), both);
 }
 
 #[tokio::test]

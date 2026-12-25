@@ -14,6 +14,7 @@ use iii_secret_shapes::SHAPES;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::check::Picked;
 use crate::ctx::Ctx;
 use crate::error::Res;
 use crate::handoff::{blocks, env_values, first_text, is_call};
@@ -584,13 +585,14 @@ fn is_test(words: &[String]) -> bool {
 // --- what a fix changed ------------------------------------------------------------------------------
 
 /// The changes of a fix's commit: what the agent said of each, then the files it said nothing of, then the
-/// ones only the person changed, in `theirs`, their commits that it has; and how many files are left out. `None`
-/// when git does not say.
+/// ones only the person changed, in `theirs`, their commits that it has, and in `picked`, theirs by another
+/// identifier; and how many files are left out. `None` when git does not say.
 pub(crate) async fn of(
     ws: &Path,
     fix: &Fix,
     check: &Check,
     theirs: &[String],
+    picked: &[Picked],
 ) -> Option<(Vec<FixChange>, u32)> {
     if check.base.is_empty() {
         return None;
@@ -618,7 +620,21 @@ pub(crate) async fn of(
         true => None,
         false => Some(as_the_person_left(ws, check, theirs).await),
     };
-    let only_theirs = |file: &str| same.as_ref().is_some_and(|same| same(file));
+    let its = match picked.is_empty() {
+        true => None,
+        false => {
+            let not: Vec<&str> = theirs.iter().map(String::as_str).collect();
+            let not = [&not[..], &[&*check.base]].concat();
+            let its = crate::push::files_but_picked(ws, &check.commit, &not, picked).await;
+            its.ok()
+        }
+    };
+    let only_theirs = |file: &str| {
+        same.as_ref().is_some_and(|same| same(file))
+            || its
+                .as_ref()
+                .is_some_and(|its| !its.iter().any(|f| f == file))
+    };
     let mut left: BTreeSet<&String> = own.keys().collect();
     let mut all = vec![];
     // What was said when another commit was sent is of that one.

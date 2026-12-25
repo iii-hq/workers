@@ -751,16 +751,19 @@ async fn compare(
                 };
                 // The commits of a squash before that one are live too: what is live has all they changed (D-237).
                 let same = async {
-                    let on = local.checkout.is_some() && compared;
-                    match on {
-                        true => crate::check::in_another_commit(&local.root, &served, "HEAD").await,
-                        false => None,
+                    if local.checkout.is_none() || !compared {
+                        return vec![];
                     }
+                    let up = ctx
+                        .store
+                        .read(|s| crate::status::sent_as_another(s, &env.id));
+                    crate::check::in_other_commits(&local.root, &served, "HEAD", &up).await
                 };
-                let same = within(until, same).await.flatten();
-                let live: Vec<&str> = [Some(&served), squashed, same.as_ref()]
+                let same = within(until, same).await.unwrap_or_default();
+                let live: Vec<&str> = [Some(&served), squashed]
                     .into_iter()
                     .flatten()
+                    .chain(&same)
                     .map(String::as_str)
                     .collect();
                 let last = async {
@@ -860,7 +863,7 @@ async fn of_theirs(
     let mut all = folders.iter().flat_map(|f| &f.projects);
     let env = all.find_map(|p| p.environments.iter().find(|e| e.id == fix.environment_id))?;
     let commit = fix.commit.as_deref()?;
-    let (copy, folder, tip) = ctx.store.read(|s| {
+    let (copy, folder, tip, up) = ctx.store.read(|s| {
         let mut all = s.handoffs.iter().chain(&s.ready_fixes);
         let h = all.find(|h| h.id == fix.handoff_id)?;
         let project = &h.fix.as_ref()?.project;
@@ -869,43 +872,31 @@ async fn of_theirs(
             h.workspace_path.clone(),
             project.path.clone(),
             source.unwrap_or_else(|| "HEAD".into()),
+            crate::status::sent_as_another(s, &env.id),
         ))
     })?;
     let (copy, folder) = (Path::new(&copy), Path::new(&folder));
+    let served = match &env.current {
+        None => None,
+        // Code that came with no commit: what is new over it is not known.
+        Some(live) => Some(live.sha.as_deref()?),
+    };
+    let mut live: Vec<String> = served.map(str::to_owned).into_iter().collect();
+    live.extend(env.current.as_ref().and_then(|c| c.pull_head.clone()));
+    if let Some(served) = served {
+        live.extend(crate::check::in_other_commits(copy, served, commit, &up).await);
+    }
+    // With nothing live all there is goes, and only the newest is news.
+    let most = if live.is_empty() { 1 } else { 50 };
     // The fix of a failure is not named by them.
-    let theirs = match is_going(fix) {
-        true => crate::check::of_the_person(ctx, copy, commit).await,
+    let goes = match is_going(fix) {
+        true => crate::check::theirs_in(ctx, copy, commit, &live, most).await?,
         false => vec![],
     };
-    let live: Vec<String> = match &env.current {
-        None => vec![],
-        // Code that came with no commit: what is new over it is not known.
-        Some(live) => [Some(live.sha.as_ref()?), live.pull_head.as_ref()]
-            .into_iter()
-            .flatten()
-            .map(|sha| format!("^{sha}"))
-            .collect(),
-    };
-    let goes = match theirs.is_empty() {
-        true => vec![],
-        false => {
-            // With nothing live all there is goes, and only the newest is news.
-            let most = if live.is_empty() { "1" } else { "50" };
-            let mut log = vec!["log", "--no-merges", "--format=%H%x1f%s", "-n", most];
-            log.extend(theirs.iter().chain(&live).map(String::as_str));
-            crate::check::commit_lines(&git(copy, &log).await.ok()?)
-        }
-    };
     let branch = format!("origin/{}", env.branch.as_deref().unwrap_or("HEAD"));
-    let mut stays = crate::check::only_here(folder, &tip, &branch)
-        .await
-        .unwrap_or_default();
-    if !stays.is_empty() {
-        let without = git(folder, &["rev-list", &tip, &format!("^{commit}")])
-            .await
-            .ok()?;
-        stays.retain(|c| without.lines().any(|sha| sha == c.sha));
-    }
+    let on = [Some(&*branch), served, Some(commit)];
+    let stays = crate::check::only_here(folder, &tip, &on, &up).await;
+    let stays = stays.unwrap_or_default();
     Some((goes, stays))
 }
 

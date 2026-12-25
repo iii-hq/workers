@@ -18,7 +18,8 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::check::{
-    Selected, check_and, copies_of_the_folders_changes, fix_branch, is_deployable, selected_for,
+    Picked, Selected, check_and, copies_of_the_folders_changes, fix_branch, is_deployable,
+    selected_for,
 };
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
@@ -87,6 +88,7 @@ async fn send_it(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPush
         send(ws, &h.branch, &commit, &lease).await?;
     }
     went(ctx, &h.id);
+    let h = crate::fix::takes_now(ctx, h, &copy.sel).await;
     crate::changes::tell(ctx, &h, ws, &request.changes, &edited, &commit).await;
 
     // What was sent stays sent: what fails from here on is part of the answer.
@@ -189,9 +191,9 @@ pub(crate) async fn changed_since(
 /// How long the gate waits for what a call would be refused for: past it, the person is asked.
 pub(crate) const LOOKS: Duration = Duration::from_secs(2);
 
-/// Why the call would be refused with nothing sent, looked at before the person is asked about it: their OK is
-/// not spent on that. The call looks again when it runs. None: nothing is in its way, or git, GitHub or iii
-/// cloud did not say in time.
+/// Why the call would be refused with nothing sent, or its check would stop, looked at before the person is asked
+/// about it: their OK is not spent on that. The call looks again when it runs. None: nothing is in its way, or
+/// git, GitHub or iii cloud did not say in time.
 pub(crate) async fn refusal(
     ctx: &Arc<Ctx>,
     h: &Handoff,
@@ -215,13 +217,42 @@ pub(crate) async fn refusal(
         let lease = may_send(&gh_bin, ws, &h.branch, remote.as_deref()).await;
         lease.map(drop)
     };
-    let (in_cloud, there, here) = tokio::join!(
+    let checked = async {
+        // The branch alone, as they asked: what its check says stops nothing.
+        if env.production && !request.pull_request {
+            return Ok(());
+        }
+        let stops = crate::check::stops_here(ctx, &copy.sel).await;
+        match stops.is_empty() {
+            true => Ok(()),
+            false => Err(refused(would_stop(&stops))),
+        }
+    };
+    let (in_cloud, there, here, checked) = tokio::join!(
         tokio::time::timeout(LOOKS, in_cloud),
         tokio::time::timeout(LOOKS, there),
-        tokio::time::timeout(LOOKS, here)
+        tokio::time::timeout(LOOKS, here),
+        tokio::time::timeout(LOOKS, checked)
     );
-    let all = [in_cloud, there, here].into_iter().flatten();
+    let all = [in_cloud, there, here, checked].into_iter().flatten();
     all.filter_map(Res::err).find(is_refusal)
+}
+
+/// What the check would stop at, with the way out of each.
+fn would_stop(stops: &[Problem]) -> String {
+    let each = stops.iter().map(|p| {
+        let said = [Some(&p.title), p.detail.as_ref(), p.fix.as_ref()];
+        let said: Vec<&str> = said
+            .into_iter()
+            .flatten()
+            .map(|s| s.trim_end_matches('.'))
+            .collect();
+        format!("{}.", said.join(". "))
+    });
+    format!(
+        "its check would stop at what follows, so there is nothing for the person to approve yet.\n\n{}\n\nSettle it in the worktree, read the brief again and make this call with the `files` of its `push`.",
+        each.collect::<Vec<_>>().join("\n\n")
+    )
 }
 
 /// Said by this worker of the call, and not of a program that failed, which may answer the next time.
@@ -241,6 +272,7 @@ pub async fn arguments(ctx: &Arc<Ctx>, handoff_id: &str) -> Option<BriefPush> {
     }
     let h = crate::project::catches_up(ctx, h).await;
     let copy = its_copy(ctx, &h).await.ok()?;
+    let h = crate::fix::takes_now(ctx, h, &copy.sel).await;
     let ws = copy.sel.workspace.as_path();
     let (changed, _) = crate::run::dirty_split(ctx, ws).await?;
     let going: BTreeSet<String> = changed.into_iter().chain(unsent(ws).await.ok()?).collect();
@@ -586,11 +618,12 @@ fn told_of_theirs(h: &Handoff, next: String) -> String {
 
 /// Of the files a sending names, the ones that the agent changed: what is not committed, and what its own commits
 /// that GitHub does not have changed. `theirs`: the newest commits of the person's here. Whether it makes a commit
-/// goes with them.
+/// goes with them. `picked`: theirs too, by another identifier.
 pub(crate) async fn by_the_agent(
     ctx: &Ctx,
     ws: &Path,
     theirs: &[String],
+    picked: &[Picked],
     named: &BTreeSet<String>,
 ) -> Option<(BTreeSet<String>, bool)> {
     let (changed, left) = crate::run::dirty_split(ctx, ws).await?;
@@ -599,9 +632,30 @@ pub(crate) async fn by_the_agent(
     let commits = !its.is_empty();
     let not = theirs.iter().map(String::as_str);
     let not: Vec<&str> = not.chain(["--remotes=origin"]).collect();
-    let own = files_of_commits(ws, &[], &not).await.ok()?;
+    let own = files_but_picked(ws, "HEAD", &not, picked).await.ok()?;
     its.extend(own.into_iter().filter(|file| named.contains(file)));
     Some((its, commits))
+}
+
+/// The files of the commits that `tip` has and `not` doesn't, but for the ones that are the person's by another
+/// identifier.
+pub(crate) async fn files_but_picked(
+    ws: &Path,
+    tip: &str,
+    not: &[&str],
+    picked: &[Picked],
+) -> Res<Vec<String>> {
+    let mut args = vec!["rev-list", tip, "--not"];
+    args.extend(not);
+    let all = git(ws, &args).await?;
+    let its = all
+        .lines()
+        .filter(|sha| !picked.iter().any(|p| p.sha == *sha));
+    let its: Vec<&str> = its.collect();
+    match its.is_empty() {
+        true => Ok(vec![]),
+        false => files_of_commits(ws, &[&["--no-walk"], &its[..]].concat()).await,
+    }
 }
 
 /// The files of the commits that are here and on no branch of origin.
@@ -610,11 +664,12 @@ async fn unsent(ws: &Path) -> Res<Vec<String>> {
 }
 
 async fn files_of_the_unsent(ws: &Path, only: &[&str]) -> Res<Vec<String>> {
-    files_of_commits(ws, only, &["--remotes=origin"]).await
+    let unsent = ["HEAD", "--not", "--remotes=origin"];
+    files_of_commits(ws, &[only, &unsent].concat()).await
 }
 
-/// The files of the commits that are here and not in `not`.
-async fn files_of_commits(ws: &Path, only: &[&str], not: &[&str]) -> Res<Vec<String>> {
+/// The files of the commits that a `git log` with `which` has.
+async fn files_of_commits(ws: &Path, which: &[&str]) -> Res<Vec<String>> {
     // `-c`: of a merge, only what is in neither side.
     let mut args = vec![
         "log",
@@ -624,9 +679,7 @@ async fn files_of_commits(ws: &Path, only: &[&str], not: &[&str]) -> Res<Vec<Str
         "--no-renames",
         "--format=",
     ];
-    args.extend(only);
-    args.extend(["HEAD", "--not"]);
-    args.extend(not);
+    args.extend(which);
     let out = git(ws, &args).await?;
     let files: BTreeSet<String> = out
         .split('\0')

@@ -2973,7 +2973,8 @@ pub struct Check {
     /// base was not read or the commit is not on this machine.
     #[serde(default)]
     pub commits: Vec<CommitLine>,
-    /// Those of `commits` that the person made in their folder and GitHub does not have yet: they go too.
+    /// Those of `commits` that the person made in their folder and GitHub does not have yet: they go too. One
+    /// that the agent brought with `git cherry-pick` has here the identifier it has in their folder.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unsent: Vec<CommitLine>,
     /// This commit was deployed: it is not a next step any more.

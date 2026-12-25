@@ -113,14 +113,22 @@ pub(crate) async fn of(ctx: &Arc<Ctx>, call: &HandoffAllowsRequest) -> Option<Se
 /// The person's own commits that a sending takes, told apart from what the agent changed: they made them, and the
 /// agent's words for them were read as its own work (D-236).
 struct Theirs {
-    /// By its name, with its files; the newest first.
-    made: Vec<(String, BTreeSet<String>)>,
+    /// The newest first.
+    made: Vec<Made>,
     /// How many there are.
     count: usize,
     /// The files the agent changed.
     its: BTreeSet<String>,
     /// The call commits something of the agent's.
     commits: bool,
+}
+
+/// One of them, by its name.
+struct Made {
+    name: String,
+    files: BTreeSet<String>,
+    /// The sending before this one had it.
+    went: bool,
 }
 
 impl Theirs {
@@ -142,12 +150,19 @@ impl Theirs {
         }
         let named = request.files.iter().map(|file| named(file)).collect();
         let tips = crate::check::of_the_person(ctx, ws, "HEAD").await;
-        let (its, commits) = crate::push::by_the_agent(ctx, ws, &tips, &named).await?;
+        let picked = crate::check::picked(ws, "HEAD").await;
+        let (its, commits) = crate::push::by_the_agent(ctx, ws, &tips, &picked, &named).await?;
+        let new = ["rev-list", "HEAD", "--not", "--remotes=origin"];
+        let new = crate::tool::git(ws, &new).await.ok()?;
         let mut made = vec![];
         for commit in all.iter().take(COMMITS_MAX) {
             let files = files_of(ws, &commit.sha).await;
             let files = files.into_iter().filter(|file| named.contains(file));
-            made.push((clean(&commit.message, secrets, WHAT_MAX), files.collect()));
+            made.push(Made {
+                name: clean(&commit.message, secrets, WHAT_MAX),
+                files: files.collect(),
+                went: !new.lines().any(|sha| sha == commit.sha),
+            });
         }
         Some(Self {
             made,
@@ -159,7 +174,7 @@ impl Theirs {
 
     /// What goes, for the line of the request, and "its" or "their" of it.
     fn title(&self) -> (String, &'static str) {
-        let (what, its) = made(self.count, &self.made[0].0);
+        let (what, its) = made(self.count, &self.made[0].name);
         match self.its.is_empty() {
             true => (what, its),
             false => (format!("{what} and the agent's changes"), "their"),
@@ -255,17 +270,15 @@ fn changes_of(
         let others = theirs.count - theirs.made.len();
         let mut rest = sent.clone();
         rest.retain(|file| !going.contains(file));
-        for (name, files) in theirs.made {
+        for Made { name, files, went } in theirs.made {
             rest.retain(|file| !files.contains(file));
-            let files: BTreeSet<String> = files.intersection(&sent).cloned().collect();
-            // It went with the sending before this one.
-            if again && files.is_subset(&going) {
+            if again && went {
                 continue;
             }
             all.push(FixChange {
                 what: Some(name),
                 yours: true,
-                files: files.into_iter().map(file).collect(),
+                files: files.intersection(&sent).cloned().map(file).collect(),
                 ..FixChange::default()
             });
         }

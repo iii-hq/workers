@@ -2326,3 +2326,43 @@ fn a_database_url_the_person_gave_iii_cloud_is_an_ordinary_value_not_a_block() {
         .expect("a value missing here becomes a value");
     assert_eq!(unset.owner, Owner::Person);
 }
+
+/// D-247: what the agent reads of a healthcheck shows one that passes, and what iii cloud refuses is known here.
+#[test]
+fn the_healthcheck_that_the_agent_reads_is_one_that_passes() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("worker-compose.yaml");
+    let of = |block: &str| {
+        std::fs::write(&file, format!("containers: {{}}\ncloud:\n  {block}\n")).unwrap();
+        Manifest::load(dir.path(), None).unwrap()
+    };
+    for code in ["HEALTHCHECK_MISSING", "INVALID_CLOUD_BLOCK"] {
+        let fix = iii_cloud::problems::fix_for(code, true).unwrap();
+        let mut shown = fix.split('`').filter(|s| s.starts_with("healthcheck: "));
+        let app = of(shown.next().expect("it shows one"));
+        let check = app.cloud_healthcheck().unwrap();
+        assert_eq!(check.path, "/health");
+        assert_eq!(check.timeout.as_deref(), Some("5s"));
+        assert_eq!(app.healthcheck_wrong(), None);
+    }
+    for good in ["{path: /}", "{path: /up, timeout: 2m}"] {
+        let app = of(&format!("healthcheck: {good}"));
+        assert_eq!(app.healthcheck_wrong(), None, "{good}");
+    }
+    for bad in [
+        "/health",
+        "{timeout: 5s}",
+        "{path: health}",
+        "{path: /, timeout: 10}",
+        "{path: /, timeout: '10'}",
+        "{path: /, timeout: 0s}",
+        "{path: /, timeout: 1h}",
+    ] {
+        let app = of(&format!("healthcheck: {bad}"));
+        assert!(app.healthcheck_wrong().is_some(), "{bad}");
+    }
+    // iii cloud takes these as none set, and that has its own code.
+    for none in ["web: {container: site}", "healthcheck:"] {
+        assert_eq!(of(none).healthcheck_wrong(), None, "{none}");
+    }
+}

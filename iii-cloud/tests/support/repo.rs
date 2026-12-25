@@ -21,6 +21,15 @@ pub const TEAM: &str = "11111111-1111-4111-8111-111111111111";
 pub const ENV: &str = "22222222-2222-4222-8222-222222222222";
 
 pub fn git(dir: &Path, args: &[&str]) -> String {
+    git_at(dir, args, None)
+}
+
+/// `git`, whose commits are made in 2030: a cherry-pick gets another identifier than what it picks.
+pub fn later(dir: &Path, args: &[&str]) -> String {
+    git_at(dir, args, Some("2030-01-01T00:00:00Z"))
+}
+
+fn git_at(dir: &Path, args: &[&str], at: Option<&str>) -> String {
     let out = Command::new("git")
         .args(args)
         .current_dir(dir)
@@ -28,6 +37,7 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
         .env("GIT_AUTHOR_EMAIL", "t@example.test")
         .env("GIT_COMMITTER_NAME", "t")
         .env("GIT_COMMITTER_EMAIL", "t@example.test")
+        .envs(at.map(|at| ("GIT_COMMITTER_DATE", at)))
         .output()
         .unwrap();
     assert!(

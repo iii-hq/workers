@@ -191,15 +191,7 @@ pub(crate) async fn start(
     };
     guard(Path::new(&worktree.path), &project).await;
     let takes = match request.kind {
-        HandoffKind::Ready => {
-            let copy = Path::new(&worktree.path);
-            let mut theirs = crate::check::theirs_to_go(ctx, copy, &sel.env).await;
-            let secrets = crate::handoff::values_at(ctx, &sel);
-            for commit in &mut theirs {
-                commit.message = crate::changes::clean(&commit.message, &secrets, 160);
-            }
-            theirs
-        }
+        HandoffKind::Ready => theirs_in_its_copy(ctx, &sel, Path::new(&worktree.path)).await,
         _ => vec![],
     };
     project.workspace = Some(copy_of(ctx, &worktree.path, &worktree.branch));
@@ -347,6 +339,36 @@ pub(crate) async fn start(
         reach_note: None,
         confirm: None,
     })
+}
+
+/// The person's commits that a copy takes to its environment, as it has them now, by names that can be shown.
+async fn theirs_in_its_copy(ctx: &Ctx, sel: &Selected, copy: &Path) -> Vec<CommitLine> {
+    let mut theirs = crate::check::theirs_to_go(ctx, copy, &sel.env).await;
+    let secrets = crate::handoff::values_at(ctx, sel);
+    for commit in &mut theirs {
+        commit.message = crate::changes::clean(&commit.message, &secrets, 160);
+    }
+    theirs
+}
+
+/// `h` with the commits that it takes now: the person may ask for one more once it began (D-244). With none found,
+/// it takes what it took.
+pub(crate) async fn takes_now(ctx: &Ctx, mut h: Handoff, sel: &Selected) -> Handoff {
+    let Some(fix) = h.fix.as_mut().filter(|_| h.kind == HandoffKind::Ready) else {
+        return h;
+    };
+    let now = theirs_in_its_copy(ctx, sel, &sel.workspace).await;
+    if now.is_empty() || now == fix.takes {
+        return h;
+    }
+    fix.takes = now.clone();
+    ctx.store.update(|s| {
+        let of = s.handoffs.iter_mut().find(|of| of.id == h.id);
+        if let Some(fix) = of.and_then(|of| of.fix.as_mut()) {
+            fix.takes = now;
+        }
+    });
+    h
 }
 
 /// None of the person's commits goes with this work.
@@ -1975,11 +1997,14 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
         let (changes, more_files) = match &ready {
             Some(c) => {
                 let ws = Path::new(&h.workspace_path);
-                let theirs = match about_of(&h) == UNPUBLISHED {
-                    true => crate::check::of_the_person(ctx, ws, &c.commit).await,
-                    false => vec![],
+                let (theirs, picked) = match about_of(&h) == UNPUBLISHED {
+                    true => (
+                        crate::check::of_the_person(ctx, ws, &c.commit).await,
+                        crate::check::picked(ws, &c.commit).await,
+                    ),
+                    false => (vec![], vec![]),
                 };
-                crate::changes::of(ws, fix, c, &theirs).await
+                crate::changes::of(ws, fix, c, &theirs, &picked).await
             }
             None => None,
         }
