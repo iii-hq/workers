@@ -221,11 +221,41 @@ describe('a command of a worker', () => {
   })
 
   it('says so when it has nothing to say', async () => {
-    call.mockResolvedValue({ insert: 7 })
+    call.mockResolvedValue({})
     await chat()
     await run('/standup Friday')
     expect(host.giveBack).not.toHaveBeenCalled()
     expect(host.say).toHaveBeenCalledWith('kanban: done, with no answer.')
+  })
+
+  // Prevents: half of a long text in the composer, sent as if it were all.
+  it('refuses an answer it cannot put into the composer whole', async () => {
+    await chat()
+    for (const [insert, why] of [
+      ['x'.repeat(20_001), '20001 characters'],
+      [7, 'no text'],
+    ] as const) {
+      call.mockResolvedValue({ insert })
+      await run('/standup Friday')
+      expect(host.giveBack).toHaveBeenLastCalledWith({
+        text: '/standup Friday',
+        attachments: [],
+      })
+      expect(host.warn).toHaveBeenLastCalledWith(expect.stringContaining(why))
+    }
+  })
+
+  // Prevents: a command nobody could look up reaches the agent as words.
+  it('sends nothing while the lists cannot be read, until it is sent again', async () => {
+    listed.mockResolvedValue('unread')
+    await chat()
+    expect(await run('/standup Friday')).toBe(true)
+    expect(host.giveBack).toHaveBeenCalledTimes(1)
+    expect(host.warn).toHaveBeenCalledWith(expect.stringContaining('/standup'))
+    expect(await run('/standup Friday')).toBe(false)
+    // Asked anew each time.
+    expect(await run('/standup Friday')).toBe(true)
+    expect(await run('/standup Monday')).toBe(true)
   })
 
   it('gives the words back when it fails, or nobody knows which is meant', async () => {

@@ -154,8 +154,16 @@ export async function runWorkerCommand(
       { timeoutMs: RUN_TIMEOUT_MS },
     ),
   )
-  const insert =
-    typeof answer.insert === 'string' ? answer.insert.slice(0, MAX_INSERT) : ''
+  const insert = answer.insert ?? ''
+  // Never a part of it: nobody would see that the rest is missing.
+  if (typeof insert !== 'string') {
+    throw new Error('its answer has an `insert` that is no text.')
+  }
+  if (insert.length > MAX_INSERT) {
+    throw new Error(
+      `its answer has ${insert.length} characters for the composer, and at most ${MAX_INSERT} are allowed.`,
+    )
+  }
   const notice = line(answer.notice, MAX_NOTICE)
   return {
     ...(insert.trim() ? { insert } : {}),
