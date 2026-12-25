@@ -283,6 +283,7 @@ import {
   Composer,
   type ComposerSubmitPayload,
   composerControlNodes,
+  type HeldDropReason,
 } from './Composer'
 import { ContextUsage } from './ContextUsage'
 import {
@@ -723,6 +724,12 @@ export function ChatView({
       (conversation.hydrated !== false &&
         harnessId !== DEFAULT_HARNESS_ID &&
         !effectiveModel))
+  // It comes by itself once the harness's list is read, right after a switch
+  // above all: until then a message waits instead of asking for a model.
+  const startingModelComing =
+    needsStartingModel &&
+    ownModelList &&
+    (catalogLoading || ownStartingModel !== null)
   useEffect(() => {
     if (!needsStartingModel || !ownStartingModel) return
     conversationsCtx?.setHarness(conversation.id, harnessId, ownStartingModel)
@@ -1901,6 +1908,13 @@ export function ChatView({
     await retryTurn(conversation.id)
   }, [conversation.id])
 
+  // Switches of model or harness that did not happen. An Enter pressed while
+  // one ran was meant for the other model, so it stays in the composer.
+  const [failedSwitches, setFailedSwitches] = useState(0)
+  const markStayed = useCallback(
+    () => setFailedSwitches((count) => count + 1),
+    [],
+  )
   const modelSwitch = useModelSwitch({
     backend,
     sessionId: conversation.id,
@@ -1917,6 +1931,7 @@ export function ChatView({
     transcript: conversation.messages,
     revision: conversation.updatedAt,
     onSwitch: (model) => onUpdateModel(conversation.id, model),
+    onStayed: markStayed,
     onCompacted: (switchApplied) => {
       announcer.announce(
         switchApplied
@@ -1930,6 +1945,7 @@ export function ChatView({
     sessionId: conversation.id,
     catalog: harnessCatalog,
     onSwitched: (to) => conversationsCtx?.setHarness(conversation.id, to),
+    onStayed: markStayed,
     onNotice: (text) => {
       onAppendMessage(conversation.id, makeSystemNotice(text, 'warn'))
       announcer.announceAssertive(text)
@@ -1938,8 +1954,13 @@ export function ChatView({
   // Synchronous send guard covers the check, confirmation and compaction.
   // `submit` re-checks an imported session itself, so the ref keeps the execution blocks
   // only (see `executionBlocked`), plus a model or harness switch in flight.
-  submitBlockedRef.current =
-    executionBlocked || modelSwitch.pending || harnessSwitch.pending
+  const switching = modelSwitch.pending || harnessSwitch.pending
+  submitBlockedRef.current = executionBlocked || switching
+  // Sends that are not with the harness yet: their folder is checked, their
+  // files go up. The next one waits, or it could overtake them.
+  const [preparing, setPreparing] = useState(0)
+  const composerBlocked =
+    submitBlocked || switching || startingModelComing || preparing > 0
 
   const contextWindow = useMemo(() => {
     const match = modelOptions.find((o) => o.id === effectiveModel)
@@ -2681,8 +2702,12 @@ export function ChatView({
   // its lock (chat-projects §2.2), and refuses a different value.
   const sideLocked = Boolean(side?.locked)
   const sideLockedModel = side?.locked?.model ?? null
+  /** Tells the composer that the send being prepared is with the harness. */
+  const handedOverRef = useRef<() => void>(() => {})
   const submit = useCallback(
     async (payload: ComposerSubmitPayload) => {
+      const handedOver = handedOverRef.current
+      handedOverRef.current = () => {}
       if (submitBlockedRef.current) {
         await composerCleared()
         restoreDraft(payload)
@@ -2969,6 +2994,7 @@ export function ChatView({
           createdAt: Date.now(),
         })
         setIsStreaming(true)
+        handedOver()
         try {
           const result = await backend.compactSession(
             sessionId,
@@ -3210,7 +3236,7 @@ export function ChatView({
         setQueuedDrafts((drafts) => [...drafts, userMsg])
         setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
         try {
-          await backend.queueMessage(
+          const queued = backend.queueMessage(
             payload.text || '(attachments only)',
             model,
             {
@@ -3238,6 +3264,8 @@ export function ChatView({
                 : {}),
             },
           )
+          handedOver()
+          await queued
           markQuoteSent()
         } catch (err) {
           if (await notSent(`could not queue the message — ${errText(err)}`)) {
@@ -3268,6 +3296,7 @@ export function ChatView({
       const controller = new AbortController()
       abortRef.current = controller
       setIsStreaming(true)
+      handedOver()
       setDrainingQueue(false)
       stopSeenRef.current = false
       setTurnPhase('sending')
@@ -3699,8 +3728,35 @@ export function ChatView({
     [submit, sideQuote, onQuoteSent],
   )
   const handleSubmit = useMemo(
-    () => withScreenWakeLock(submitWithQuote),
+    () =>
+      withScreenWakeLock(async (payload: ComposerSubmitPayload) => {
+        let open = true
+        const handedOver = () => {
+          if (!open) return
+          open = false
+          setPreparing((count) => count - 1)
+        }
+        setPreparing((count) => count + 1)
+        handedOverRef.current = handedOver
+        try {
+          await submitWithQuote(payload)
+        } finally {
+          handedOver()
+        }
+      }),
     [submitWithQuote],
+  )
+  const tellNotSent = useCallback(
+    (why: HeldDropReason) => {
+      const text = `${
+        why === 'failed'
+          ? 'the switch did not happen'
+          : 'the chat cannot send right now'
+      }, so your message was not sent. It is still in the composer.`
+      onAppendMessage(conversation.id, makeSystemNotice(text, 'warn'))
+      announcer.announceAssertive(text)
+    },
+    [onAppendMessage, conversation.id, announcer],
   )
 
   // An untouched original going back to the queue is not a new ask: a side
@@ -5413,12 +5469,20 @@ export function ChatView({
                 isStreaming={streamingIndicator}
                 queueWhileStreaming={!!backend.queueMessage}
                 blocked={harnessBlocked}
-                submitBlocked={
-                  submitBlocked || modelSwitch.pending || harnessSwitch.pending
+                submitBlocked={composerBlocked}
+                // Blocks that end by themselves: an Enter meanwhile waits for
+                // it instead of doing nothing. The folder is checked after
+                // every turn.
+                holdSubmit={
+                  sessionHydrating ||
+                  workingDirResolving ||
+                  (checkingImportedTurn && !importTurnError) ||
+                  switching ||
+                  startingModelComing ||
+                  preparing > 0
                 }
-                // An Enter while the transcript still loads (a side chat
-                // just opened) waits for it instead of doing nothing.
-                holdSubmit={sessionHydrating}
+                dropHeld={failedSwitches}
+                onHeldDropped={tellNotSent}
                 heldSends={heldSendsRef}
                 claimDraftSend={claimComposerSend}
                 autoFocus={

@@ -50,6 +50,7 @@ function setup(result?: HarnessSwitchResult) {
   const switchHarness = vi.fn().mockResolvedValue(result)
   const backend = { id: 'real', switchHarness } as unknown as ChatBackend
   const onSwitched = vi.fn()
+  const onStayed = vi.fn()
   const onNotice = vi.fn()
   let latest!: ReturnType<typeof useHarnessSwitch>
   const root = createRoot(
@@ -61,17 +62,18 @@ function setup(result?: HarnessSwitchResult) {
       sessionId: 's-1',
       catalog,
       onSwitched,
+      onStayed,
       onNotice,
     })
     return <>{latest.dialog}</>
   }
   act(() => root.render(<Probe />))
   cleanup.push(() => act(() => root.unmount()))
-  return { api: () => latest, switchHarness, onSwitched, onNotice }
+  return { api: () => latest, switchHarness, onSwitched, onStayed, onNotice }
 }
 
 it('asks once, then switches and hands the new harness over', async () => {
-  const { api, switchHarness, onSwitched, onNotice } = setup({
+  const { api, switchHarness, onSwitched, onStayed, onNotice } = setup({
     status: 'switched',
     from: 'codex',
     to: 'claude-code',
@@ -89,6 +91,7 @@ it('asks once, then switches and hands the new harness over', async () => {
   expect(switchHarness).toHaveBeenCalledTimes(1)
   expect(switchHarness).toHaveBeenCalledWith('s-1', 'claude-code')
   expect(onSwitched).toHaveBeenCalledWith('claude-code')
+  expect(onStayed).not.toHaveBeenCalled()
   expect(onNotice).not.toHaveBeenCalled()
 })
 
@@ -113,7 +116,7 @@ it('does nothing when the person cancels', async () => {
 it('shows a refusal’s sentence as a notice, word for word', async () => {
   const sentence =
     'This chat has observers that would notify it: deploy finished. Remove them, then switch.'
-  const { api, onSwitched, onNotice } = setup({
+  const { api, onSwitched, onStayed, onNotice } = setup({
     status: 'refused',
     code: 'switch_refused',
     message: sentence,
@@ -126,6 +129,7 @@ it('shows a refusal’s sentence as a notice, word for word', async () => {
     button('Continue').click()
     await done
   })
+  expect(onStayed).toHaveBeenCalledOnce()
   expect(onNotice).toHaveBeenCalledWith(sentence)
   expect(onSwitched).not.toHaveBeenCalled()
 })
