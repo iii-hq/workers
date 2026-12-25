@@ -277,6 +277,20 @@ it('Resume asks the harness once', async () => {
   expect(said).toEqual([])
 })
 
+it('a Resume whose answer was lost claims no failure and reads the queue again', async () => {
+  queue = [plums({ held: true })]
+  resumeQueued.mockImplementation(async () => {
+    queue = []
+    throw Object.assign(new Error('the connection was lost'), {
+      code: 'TIMEOUT',
+    })
+  })
+  await show('idle')
+  await click(resume())
+  expect(words('system')).toEqual([])
+  expect(strip()).toBeNull()
+})
+
 it('a Resume that failed says so and leaves the messages', async () => {
   queue = [plums({ held: true })]
   resumeQueued.mockRejectedValue(new Error('timed out'))

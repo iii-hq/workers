@@ -2,6 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { QueuedMessagePreview } from '@/lib/backend/types'
 import { heldRows, orderAfterRead } from './held-queue'
 
+/** The connection went before the answer came: what was asked for may have
+ *  happened. */
+const answerLost = (error: unknown) =>
+  (error as { code?: unknown } | null)?.code === 'TIMEOUT'
+
 /** How often an idle chat asks for a queue it cannot read, before it waits
  *  for the harness to ring or the connection to come back. */
 const IDLE_TRIES = 5
@@ -103,7 +108,8 @@ export function useHeldQueue({
   )
 
   /** Runs `release`, which may let the held messages go, and reads the queue
-   *  again. What `release` throws is said, unless the chat was left. */
+   *  again. What `release` throws is said, unless the chat was left, or only
+   *  the answer was lost: then the chat shows what became of it. */
   const releasing = useCallback(
     async (
       release: () => Promise<unknown>,
@@ -112,7 +118,7 @@ export function useHeldQueue({
       setResuming(true)
       const failed = await release().then(
         () => null,
-        (error: unknown) => said(error),
+        (error: unknown) => (answerLost(error) ? null : said(error)),
       )
       if (latest.current.conversationId !== conversationId) return
       if (failed) latest.current.warn(failed)
