@@ -56,7 +56,9 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(first.group(1), self.field("version"))
 
     def test_the_kit_holds_only_what_it_ships(self):
-        top = sorted(p.name for p in KIT.iterdir() if p.name not in ("tests", "__pycache__", ".pytest_cache"))
+        # `tests` and `evals` are for this repository: iii-directory installs only agents/ and skills/.
+        beside = ("tests", "evals", "__pycache__", ".pytest_cache")
+        top = sorted(p.name for p in KIT.iterdir() if p.name not in beside)
         self.assertEqual(top, ["CHANGELOG.md", "README.md", "agents", "iii.kit.yaml", "skills"])
 
 

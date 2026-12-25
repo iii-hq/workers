@@ -36,4 +36,5 @@ through iii-directory's kits update (plan, review, apply), never on its own.
 ## Tests
 
 `python -m pytest tests -q` (or `python3 -m unittest discover -s tests`) checks the manifest, the profile and the
-skill.
+skills, and the grader of [`evals/babysit`](evals/babysit/README.md). That eval shows whether a real model follows
+`babysit`; it is run by hand against an ADE, not in CI.
