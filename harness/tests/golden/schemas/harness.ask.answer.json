@@ -481,6 +481,14 @@
           "null"
         ]
       },
+      "answered_at": {
+        "description": "When its answer was given (epoch ms): before it is delivered, which a failure can delay.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "answers": {
         "items": {
           "$ref": "#/definitions/Answer"
