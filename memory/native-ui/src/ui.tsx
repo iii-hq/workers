@@ -30,7 +30,7 @@ import {
   untrack,
 } from '@iii-dev/native-ui'
 import { forget, reword, right } from './actions'
-import { acted, MOMENT, type Shown, useHand, useShown } from './hand'
+import { acted, leftAs, MOMENT, type Shown, useHand, useShown } from './hand'
 import { keyOf, type Memory } from './model/api'
 import { count, dateText, daysAway, parts, WEEKDAY_NAMES } from './model/time'
 import { capital, clipped, dayTime, quote, TOO_LONG, tooLong, tooShort, WEEK } from './model/words'
@@ -560,7 +560,7 @@ export function Open(props: {
     <Column gap={12} padding={[4, 0, 0, 0]} testTag={`open:${props.memory.key}`}>
       <Heard memory={props.memory} />
       <Rewording memory={props.memory} read={shown.got}>
-        <Answers news={shown.news()} about={mark(props.memory)} got={got}>
+        <Answers news={shown.news() ?? leftAs(props.memory)} about={mark(props.memory)} got={got}>
           <Decide memory={props.memory} opened={props.opened} all={props.all}>
             {props.children}
           </Decide>

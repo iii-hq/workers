@@ -10,6 +10,7 @@
 
 import { createSignal, untrack } from '@iii-dev/native-ui'
 import { keyOf, type Memory } from './model/api'
+import { sameWords } from './model/words'
 
 // ── By the worker's key ─────────────────────────────────────────────────────
 
@@ -89,6 +90,7 @@ const both = (held: Held, there: Held | undefined): boolean => there !== undefin
 let made = 0
 /** The name of a memory, told or not: the one it has, or its first. */
 export function whoOf(m: Memory): Who {
+  turn()
   const who = names.get(asOf(m.key, m.first)) ?? ''
   // It went on from here: the one that is here now is told a second time.
   if (table.get(who)?.key === m.key) return who
@@ -139,6 +141,9 @@ export function whoAt(key: string): Who {
 /** Whether the worker has another memory under the key of this one. */
 export const isAside = (m: Memory): boolean => m.key.includes(ASIDE)
 const ASIDE = '~'
+/** Whether that one says the same still: its words can be changed in place, and its key stays. */
+export const saysTheSame = (by: Memory | null, m: Memory): boolean =>
+  by !== null && isAside(m) && sameWords(by.text, m.text)
 /** The key of this one is `by`'s now. The worker has no record of it any more. */
 function aside(held: Held, by: Memory): void {
   const { first } = held.m

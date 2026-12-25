@@ -364,6 +364,51 @@ describe('an answer that comes after what somebody wrote since was read', () => 
     expect([row(S7), row(SITE7)]).toEqual([[], []])
   })
 
+  it('and when it was asked for with that reading on its way', async () => {
+    const [answer, banks] = [gate(), gate()]
+    let slow = false
+    const w = world({
+      tells: false,
+      wait: (fn) =>
+        fn === 'memory::move' ? answer.hold : slow && fn === 'memory::bank::list' ? banks.hold : undefined,
+    })
+    await wide(w)
+    await host.select('table', S7)
+    await host.select('told', 'where')
+    slow = true
+    await back()
+    await host.press('pick:acme/site')
+    unseen(w, 'memory::delete', { bank: SITE, id: 's7' })
+    banks.open()
+    await host.tick(700)
+    expect([row(S7), row(SITE7)]).toEqual([[], []])
+    answer.open()
+    await host.tick(200)
+    expect([row(S7), row(SITE7)]).toEqual([[], []])
+  })
+
+  it('and when all of it is being read as it comes', async () => {
+    const [answer, reads] = [gate(), gate()]
+    let slow = false
+    const w = world({
+      tells: false,
+      wait: (fn) => (fn === 'memory::move' ? answer.hold : slow && fn === 'memory::list' ? reads.hold : undefined),
+    })
+    await wide(w)
+    await host.select('table', S7)
+    await host.select('told', 'where')
+    await host.press('pick:acme/site')
+    unseen(w, 'memory::delete', { bank: SITE, id: 's7' })
+    slow = true
+    await back()
+    answer.open()
+    await host.tick(20)
+    expect(row(SITE7)).toHaveLength(1)
+    reads.open()
+    await host.tick(200)
+    expect([row(S7), row(SITE7)]).toEqual([[], []])
+  })
+
   it('an Undo’s, of one that was taken elsewhere since: the words are there still', async () => {
     const [saved, undoing_] = [gate(), gate()]
     const w = world({
@@ -489,6 +534,24 @@ describe('the next one, after an answer', () => {
   })
 })
 
+describe('the next one, after one that is told again', () => {
+  it.each([
+    ['j', 'x8'],
+    ['k', 'x1'],
+  ])('is one that is not told, as they all are there: %s', async (key, id) => {
+    await wide()
+    await host.press('show:gone')
+    await host.tick(200)
+    expect(rows().map((r) => r.key.split('/')[1])).toEqual(expect.arrayContaining(['x1', 'x3', 'x8']))
+    await host.select('table', `${YOU}/x3`)
+    await host.press('pane-back')
+    await host.tick(200)
+    expect(row(`${YOU}/x3`)).toEqual([])
+    await host.shortcut(key)
+    expect(host.prop('table', 'selected')).toBe(`${SHOP}/${id}`)
+  })
+})
+
 describe('where it went, and the worker takes a while to say', () => {
   const slow = () => {
     const { hold, open } = gate()
@@ -525,6 +588,28 @@ describe('where it went, and the worker takes a while to say', () => {
     await host.tick(20)
     expect([marked(), host.prop('draft', 'value')]).toEqual([[SITE7], WORDS])
     expect(row(SITE7)).toHaveLength(1)
+  })
+})
+
+describe('where it went, said after all of it was read again', () => {
+  it('has no row, when it was forgotten there since', async () => {
+    const { hold, open } = gate()
+    let asked = 0
+    const w = world({
+      wait: (fn, p) => (fn === 'memory::list' && p.bank === SITE && p.ids && ++asked === 2 ? hold : undefined),
+    })
+    await wide(w)
+    await begin()
+    unseen(w, 'memory::move', moving(w, SHOP, SITE))
+    await events([SHOP, 's7'])
+    await host.tick(600)
+    expect([asked, row(S7)]).toEqual([2, []])
+    await host.press('leave')
+    unseen(w, 'memory::delete', { bank: SITE, id: 's7' })
+    await back()
+    open()
+    await host.tick(200)
+    expect([row(S7), row(SITE7)]).toEqual([[], []])
   })
 })
 
@@ -606,6 +691,23 @@ describe('a list on the phone', () => {
     expect(host.prop('draft', 'value')).toBe(WORDS)
   })
 
+  it('said late where it went, with its row open: it has one row there', async () => {
+    const { hold, open } = gate()
+    const w = world({ wait: (fn, p) => (fn === 'memory::list' && p.bank === YOU && p.ids ? hold : undefined) })
+    await phone('find', w)
+    await host.press(`text:${S7}`)
+    await host.press(`change:${S7}`)
+    await host.type('draft', WORDS)
+    unseen(w, 'memory::move', moving(w, SHOP, SITE))
+    await events([SITE, 's7'])
+    await events([SHOP, 's7'])
+    await host.tick(600)
+    open()
+    await host.tick(20)
+    expect(cards('found', 'row:').filter((key) => key.endsWith('/s7'))).toEqual([SITE7])
+    expect(host.findAll('draft').map((n) => n.props?.value)).toEqual([WORDS])
+  })
+
   it('forgotten, and the same words told in another place: its page says that it left, and where they are', async () => {
     const w = world()
     await phone('memory', w, { bank: SHOP, id: 's7' })
@@ -640,7 +742,72 @@ describe('a list on the phone', () => {
     expect([shown(host, 'empty'), shown(host, `row:${S7}`)]).toEqual([true, false])
   })
 
-  it('its key another memory’s, it says that one says the same for as long as that is told', async () => {
+  // Its row was closed meanwhile, and is opened again for them.
+  it.each([
+    ['forgotten', 'Forgotten just now', (w: World) => theirs(w, 'memory::delete', { bank: SHOP, id: 's7' })],
+    [
+      'replaced',
+      'Replaced just now',
+      (w: World) => theirs(w, 'memory::correct', { ...at(w, SHOP, 's7'), text: OTHER, reason: 'It was wrong.' }),
+    ],
+    [
+      'taken elsewhere, and nobody can say where',
+      'Told in acme/site now',
+      async (w: World) => {
+        // What it is asked of that never comes.
+        w.wait = (fn, p) => (fn === 'memory::list' && p.bank === YOU && p.ids ? gate().hold : undefined)
+        await theirs(w, 'memory::move', moving(w, SHOP, SITE))
+        await host.tick(600)
+      },
+    ],
+    [
+      'replaced by the person, with a new one',
+      'Replaced just now',
+      async () => {
+        const sheet = await host.mount('new', { bank: SHOP } as never)
+        await host.tick(10)
+        await host.type('text', 'Releases leave on Fridays, before 17:00.')
+        await host.tick(700)
+        expect(read(host, 'knows')).toContain(OLD)
+        await host.select({ testTag: 'keep', type: 'Segmented' } as never, 1)
+        await host.press('remember')
+        await host.unmount(sheet)
+      },
+    ],
+  ])('%s, and its words left: the row says how it left, and nothing else is asked', async (_, news, leaves) => {
+    const w = world()
+    await phone('root', w)
+    await host.press(`place:${SHOP}`)
+    await host.press(`text:${S7}`)
+    await host.press(`change:${S7}`)
+    await host.type('draft', WORDS)
+    await host.press(`text:${S7}`)
+    await leaves(w)
+    await host.press(`text:${S7}`)
+    expect(host.prop('draft', 'value')).toBe(WORDS)
+    await host.press('leave')
+    expect(read(host, 'news')).toEqual([news])
+    for (const tag of ['right', 'change', 'forget']) expect(shown(host, `${tag}:${S7}`)).toBe(false)
+    await host.press('got')
+    expect(shown(host, `row:${S7}`)).toBe(false)
+  })
+
+  it('gone with no word of how, it says no more than that', async () => {
+    const w = world()
+    await phone('root', w)
+    await host.press(`place:${SHOP}`)
+    await host.press(`text:${S7}`)
+    unseen(w, 'memory::delete', { bank: SHOP, id: 's7' })
+    await back()
+    expect(read(host, 'news')).toEqual(['Not told any more'])
+  })
+
+  /** Its key is another one's, that says the same, and then does not. */
+  const ends: [string, (w: World) => Promise<unknown>, string][] = [
+    ['is told', (w) => theirs(w, 'memory::delete', { bank: SHOP, id: 's7' }), ''],
+    ['says it', (w) => theirs(w, 'memory::update', { ...at(w, SHOP, 's7'), text: OTHER }), ` by “${OTHER}”`],
+  ]
+  it.each(ends)('its key another memory’s, that one says the same for as long as it %s', async (_, then, by) => {
     const w = world()
     await phone('memory', w, { bank: SHOP, id: 's7' })
     await host.press('change')
@@ -648,15 +815,15 @@ describe('a list on the phone', () => {
     await theirs(w, 'memory::delete', { bank: SHOP, id: 's7' })
     await theirs(w, 'memory::correct', reword(w, 's6', OLD))
     expect(read(host, 'left')[0]).toBe('Another memory says the same now')
-    await theirs(w, 'memory::delete', { bank: SHOP, id: 's7' })
+    await then(w)
     expect(read(host, 'left')[0]).toBe('Replaced just now')
     await host.mount('find', { view: 'gone' } as never)
     await host.tick(700)
     const kept = cards('found', 'gone:').filter((key) => read(host, `gone:${key}`)[1].includes('not saved'))
-    expect(kept.map((key) => read(host, `gone:${key}`)[1])).toEqual(['acme/shop · not saved · replaced today'])
+    expect(kept.map((key) => read(host, `gone:${key}`)[1])).toEqual([`acme/shop · not saved · replaced today${by}`])
   })
 
-  it('and in the pane beside the table, for as long as that is told', async () => {
+  it.each(ends)('and in the pane beside the table, for as long as it %s', async (_, then, by) => {
     const w = world()
     await wide(w)
     await begin()
@@ -665,8 +832,8 @@ describe('a list on the phone', () => {
     await host.press('show:gone')
     await host.select('table', marked()[0])
     expect(read(host, 'pane-meta')).toEqual(['Another memory says the same now.'])
-    await theirs(w, 'memory::delete', { bank: SHOP, id: 's7' })
-    expect(read(host, 'pane-meta')).toEqual(['Replaced just now.'])
+    await then(w)
+    expect(read(host, 'pane-meta')).toEqual([`Replaced just now${by}.`])
   })
 
   it('its key another memory’s now, there is no id of its own to copy', async () => {

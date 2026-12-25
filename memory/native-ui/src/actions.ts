@@ -37,7 +37,7 @@ async function act(what: string, fn: string, payload: JsonObject, again = false)
       try {
         const before = readings()
         const answer = await iii.call<JsonObject>(fn, payload)
-        // All of it was read meanwhile, and what the answer says may be older than that: read again, once it is shown.
+        // All of it was being read meanwhile, and the answer may say what is older: read again, once it is shown.
         if (readings() !== before) setTimeout(() => void load(), 0)
         return answer
       } catch (e) {

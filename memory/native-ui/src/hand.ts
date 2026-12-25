@@ -54,22 +54,25 @@ export function useKeptAll(keys: () => readonly string[]): Accessor<readonly Mem
   return createMemo(() => whos().flatMap((who) => whatIs(who) ?? []))
 }
 
+/** How one that is not told any more left; null: it is told. */
+export function leftAs(m: Memory): string | null {
+  if (m.gone === null) return null
+  const when = dayTime(moment(), m.gone)
+  if (m.into) {
+    // Other words of the same memory keep the day it was learnt.
+    const same = memory(keyOf(m.bank, m.into))?.first === m.first
+    return `${same ? 'Reworded' : 'Replaced'} ${when}`
+  }
+  const there = memories().find((x) => x.id === m.id && x.first === m.first)
+  if (there) return `Told in ${place(there.bank).where} now`
+  // It is not among the ones read any more, and nothing says how it left.
+  return m.written === m.gone ? `Forgotten ${when}` : 'Not told any more'
+}
 /** What somebody else did to a memory since it was read here; null: it says the same, or it was done here. */
 function news(then: Memory, now: Memory): string | null {
   if (isOurs(now)) return null
-  if (now.gone === null || then.gone !== null) {
-    return now.text === then.text ? null : `Reworded ${dayTime(moment(), now.last)}`
-  }
-  const when = dayTime(moment(), now.gone)
-  if (now.into) {
-    // Other words of the same memory keep the day it was learnt.
-    const same = memory(keyOf(now.bank, now.into))?.first === then.first
-    return `${same ? 'Reworded' : 'Replaced'} ${when}`
-  }
-  const there = memories().find((m) => m.id === then.id && m.first === then.first)
-  if (there) return `Told in ${place(there.bank).where} now`
-  // It is not among the ones read any more, and nothing says how it left.
-  return now.revision === then.revision ? 'Not told any more' : `Forgotten ${when}`
+  if (now.gone !== null && then.gone === null) return leftAs(now)
+  return now.text === then.text ? null : `Reworded ${dayTime(moment(), now.last)}`
 }
 
 export interface Shown {

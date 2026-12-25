@@ -52,7 +52,7 @@ import {
   useRising,
   Waiting,
 } from '../ui'
-import { isAside, stillGone, type Who } from '../who'
+import { saysTheSame, stillGone, type Who } from '../who'
 import { NOT_SAVED, unsaved } from '../writing'
 import { newMemory } from './book'
 
@@ -358,7 +358,7 @@ function Gone(props: { memory: Memory }) {
     const when = day(moment(), m().gone ?? 0)
     const by = now()
     const how = m().into ? `replaced ${when}${by ? ` by “${by.text}”` : ''}` : `forgotten ${when}`
-    const left = by && isAside(m()) ? 'another memory says the same now' : how
+    const left = saysTheSame(by, m()) ? 'another memory says the same now' : how
     return [place(m().bank).name, unsaved().has(m().key) ? NOT_SAVED : '', left].filter(Boolean).join(' · ')
   }
   return (

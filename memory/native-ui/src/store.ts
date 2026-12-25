@@ -409,15 +409,18 @@ const inAMoment = (found: Promise<readonly Memory[]>): Promise<readonly Memory[]
       resolve(all)
     })
   })
-/** They came after that was drawn: the words go along then. */
-const follow = (found: Promise<readonly Memory[]>): void =>
-  void found.then((all) =>
+/** They came after that was drawn: the words go along then. With all of it read again since, that looks for itself. */
+function follow(found: Promise<readonly Memory[]>): void {
+  const before = wholes
+  void found.then((all) => {
+    if (wholes !== before) return
     batch(() => {
       goOn()
       arrive(all)
       settleAll(untrack(now))
-    }),
-  )
+    })
+  })
+}
 /** Its new place may be read later than the one it left: it is shown there in one step with that. */
 function arrive(found: readonly Memory[]): void {
   for (const m of found) {
@@ -660,7 +663,7 @@ let showingDays = 0
 /** What this app wrote since the reading that runs began, which may answer what was there before. */
 let since: Memory[] = []
 let reading = false
-/** How many times all of it was read. */
+/** How many times all of it began to be read, or was. */
 let wholes = 0
 export const readings = (): number => wholes
 
@@ -714,6 +717,7 @@ function fresh(bank: string, read: readonly Memory[]): Memory[] {
 }
 
 async function readAll(): Promise<void> {
+  wholes++
   const [found] = await Promise.all([read(FN.banks, {}).then(readBanks), readHues()])
   const names = found.banks.map((b) => b.name)
   const most = shareOf(found)

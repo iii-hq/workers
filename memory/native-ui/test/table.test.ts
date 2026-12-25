@@ -225,6 +225,18 @@ describe('one whose key is another memory’s now', () => {
     expect(who.whatIs(mine)).toBe(back)
     expect(who.whoOf(back)).toBe(mine)
   })
+
+  it('is told that one says the same, whatever the case and the space, for as long as it does', () => {
+    const { mine } = start()
+    const by = { ...one('a/k', 2, { written: 30 }), text: 'A/K ' }
+    reads(30, [by])
+    const aside = who.whatIs(mine) as Memory
+    expect(who.saysTheSame(by, aside)).toBe(true)
+    expect(who.saysTheSame({ ...by, text: 'other words' }, aside)).toBe(false)
+    expect(who.saysTheSame(null, aside)).toBe(false)
+    // The words a person gave it, and took back in place, are its own.
+    expect(who.saysTheSame(one('a/n', 1), { ...gone(one('a/k', 1), 20, 'n'), text: 'a/n' })).toBe(false)
+  })
 })
 
 describe('what is not told any more', () => {

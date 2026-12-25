@@ -348,16 +348,14 @@ export function answersOf(w: World, tell: Told = () => undefined): Answers {
       if (m.edited) return { corrected: false, skipped: 'edited' }
       if (text === m.text) return { corrected: false, skipped: 'no_change' }
       if (!p.keep_count) {
-        // As the nightly pass does: a memory of its own, that takes the place of this one.
+        // As the nightly pass does: a memory of its own takes the place of this one, or the one told in those words.
         if (m.pinned) return { corrected: false, skipped: 'pinned' }
-        if (w.records[bank].some((x) => x !== m && words(x, text))) return { corrected: false, skipped: 'text_exists' }
+        const twin = w.records[bank].find((x) => x !== m && words(x, text))
+        // One that is not told is not brought back.
+        if (twin && (twin.invalid_at !== undefined || twin.edited)) return { corrected: false, skipped: 'text_exists' }
         const { entities, tags, source, confidence, stated_at, updated_at } = m
-        const memory = create(
-          bank,
-          text,
-          { entities, tags, source, confidence, stated_at: stated_at ?? updated_at },
-          host,
-        )
+        const kept = { entities, tags, source, confidence, stated_at: stated_at ?? updated_at }
+        const memory = twin ?? create(bank, text, kept, host)
         const left = { invalid_at: host.clock, superseded_by: memory.id }
         return { corrected: true, memory, superseded: write(bank, m, left, host, 'superseded') }
       }

@@ -106,12 +106,14 @@ const [weeks, setWeeks] = createSignal<boolean | null>(null)
 const [instead, setInstead] = createSignal<Memory | null>(null)
 /** Why that is asked again ('': it is not), and how many times it was. */
 const [undone, setUndone] = createSignal({ why: '', times: 0 })
-/** The words being remembered, or that were, and what came of them. */
-const [sent, setSent] = createSignal('')
+/** Whether it is being remembered, and what came of it. */
 const [busy, setBusy] = createSignal(false)
-/** The key of the one that they take the place of; '': none. */
-let took = ''
 const [saved, setSaved] = createSignal<Saved | null>(null)
+/**
+ * Which draft this is, the one that was sent, and the one that what it takes the place of was chosen for. What the
+ * person types or chooses makes it another one, whatever it says: the very same words can be for another place.
+ */
+let [draft, sent, chosen] = [0, 0, 0]
 const words = () => text().trim()
 /** What came of asking for more of `was`; closed meanwhile, the sheet is another one's, which keeps its own. */
 const after = (was: Saved, now: Saved | null): void => void setSaved((saved) => (saved === was ? now : saved))
@@ -122,16 +124,26 @@ const choose = (m: Memory | null): void => {
 }
 /** Another one: it begins with what was typed on while the last one was being remembered, if anything was. */
 const again = (): void => {
-  const more = words() !== sent()
   setSaved(null)
-  // What was chosen for those stays with them; what the last one took the place of was chosen for that.
-  const chosen = instead()?.key ?? took
-  if (chosen === took) choose(null)
-  if (more) return
+  // What the last one took the place of was chosen for that.
+  if (chosen <= sent) choose(null)
+  if (draft > sent) return
   setText('')
   setPins(null)
   setWeeks(null)
 }
+
+/** Each thing the person does to it. */
+const type = (text: string): void => {
+  if (text.trim() !== words()) draft++
+  setText(text)
+}
+const bySelf =
+  <T,>(set: (value: T) => unknown) =>
+  (value: T): void => {
+    draft++
+    set(value)
+  }
 
 export function NewPage(props: { params: JsonObject }) {
   const page = usePage()
@@ -180,8 +192,7 @@ export function NewPage(props: { params: JsonObject }) {
     const chose = { pinned: pins() !== null, week: weeks() !== null }
     const how = { bank: bank(), pinned: pinned(), week: week(), chose }
     const m = same()
-    setSent(words())
-    took = instead()?.key ?? ''
+    sent = draft
     setBusy(true)
     const done = await (m ? sayAgain(m, how) : remember(words(), how, settings().main, instead())).finally(() =>
       setBusy(false),
@@ -252,7 +263,7 @@ export function NewPage(props: { params: JsonObject }) {
                   lines={2}
                   autofocus
                   value={text()}
-                  onChange={setText}
+                  onChange={type}
                   placeholder="Say it in one sentence"
                   error={tooLong(words()) ? TOO_LONG : null}
                 />
@@ -267,7 +278,10 @@ export function NewPage(props: { params: JsonObject }) {
                     same={same() !== null}
                     replace={instead() !== null}
                     undone={undone().why}
-                    onReplace={(on) => choose(on ? old() : null)}
+                    onReplace={(on) => {
+                      chosen = ++draft
+                      choose(on ? old() : null)
+                    }}
                   />
                 )}
               </Show>
@@ -276,9 +290,9 @@ export function NewPage(props: { params: JsonObject }) {
                   <Heading text="How to tell it" />
                   <Telling
                     how={{ pinned: pinned(), bank: bank(), until: until(), names: namesWork(words()) }}
-                    onWhen={setPins}
-                    onWhere={setPlace}
-                    onEnd={setWeeks}
+                    onWhen={bySelf(setPins)}
+                    onWhere={bySelf(setPlace)}
+                    onEnd={bySelf(setWeeks)}
                   />
                 </Column>
                 <Keywords text={words()} pinned={pinned()} />

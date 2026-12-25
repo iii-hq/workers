@@ -68,7 +68,7 @@ import {
   Waiting,
   written,
 } from '../ui'
-import { isAside } from '../who'
+import { isAside, saysTheSame } from '../who'
 import { begin, isWriting } from '../writing'
 
 /** Rows of "Also about": the rest is a tap away in Find. */
@@ -304,7 +304,7 @@ function Left(props: { memory: Memory }) {
   const other = () => elsewhere(props.memory)
   const says = (): [how: string, more: string] => {
     const { memory: m } = props
-    if (into() && isAside(m)) return ['Another memory says the same now', 'Chats are told that one.']
+    if (saysTheSame(into(), m)) return ['Another memory says the same now', 'Chats are told that one.']
     const when = dayTime(moment(), m.gone ?? 0)
     if (m.into) return [`Replaced ${when}`, 'Newer words took its place. No chat is told these any more.']
     if (other()) return [`Left here ${when}`, `The same words are told in ${other()}.`]

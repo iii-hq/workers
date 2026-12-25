@@ -58,7 +58,7 @@ import {
 } from '../store'
 import { useQuestions } from '../tidying'
 import { Busy, Heading, Open, once, openPage, Rewording, Unread, useOpened } from '../ui'
-import { isAside, isIt, stillGone, under, type Who, whatIs, whoOf } from '../who'
+import { isIt, saysTheSame, stillGone, under, type Who, whatIs, whoOf } from '../who'
 import { begin, isWriting, NOT_SAVED, unsaved } from '../writing'
 import { AlsoAbout, How, UsedToSay } from './memory'
 import { Goings } from './where'
@@ -186,11 +186,12 @@ export function useSweep() {
   /** The nearest there is after, or before, where one was. */
   const beside = (i: number, by: number): Memory | undefined => {
     const way = by > 0 ? order.slice(i + 1) : order.slice(0, Math.max(0, i)).reverse()
-    const among = new Set(rows().map((m) => m.key))
+    const among = new Map(rows().map((m) => [m.key, m]))
     // Rows that came late, by a search, have none that was there with it: the next one is the first of them.
     if (by > 0 && !order.some((m) => among.has(m.key))) return rows()[0]
     for (const was of way) {
-      const m = since(was)
+      const there = among.get(was.key)
+      const m = there?.first === was.first ? there : since(was)
       if (m && among.has(m.key)) return m
     }
     return undefined
@@ -592,7 +593,7 @@ function Gone(props: { memory: Memory; reveal: (m: Memory) => void }) {
     if (other) return `It left here ${when}. The same words are told in ${other}.`
     if (!m().into) return `Forgotten ${when}. Kept on disk, told to nobody.`
     const by = now()
-    if (by && isAside(m())) return 'Another memory says the same now.'
+    if (saysTheSame(by, m())) return 'Another memory says the same now.'
     return `Replaced ${when}${by ? ` by “${by.text}”` : ''}.`
   }
   return (

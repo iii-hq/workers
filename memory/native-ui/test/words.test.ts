@@ -965,12 +965,12 @@ describe('words begun in “Tell it something”', () => {
     await host.press('pick:A week from now')
     await host.select('told', 'where')
     await host.press('pick:acme/site')
-    const told = read(host, 'told')
+    const told = host.prop('told', 'parts')
     await host.unmount(first)
     // From another place.
     const second = await sheet({ bank: YOU })
     expect(host.prop('text', 'value')).toBe('The office is closed on Monday.')
-    expect(read(host, 'told')).toEqual(told)
+    expect(host.prop('told', 'parts')).toEqual(told)
     await host.press('remember')
     expect(called(host, 'memory::save')).toMatchObject([
       { text: 'The office is closed on Monday.', tags: ['transient'], bank: 'site-d4e5f6' },
@@ -987,10 +987,10 @@ describe('words begun in “Tell it something”', () => {
     host = await app(world())
     const first = await sheet(from)
     await host.type('text', 'The office is closed on Monday.')
-    const told = read(host, 'told')
+    const told = host.prop('told', 'parts')
     await host.unmount(first)
     await sheet(next)
-    expect(read(host, 'told')).toEqual(told)
+    expect(host.prop('told', 'parts')).toEqual(told)
     await host.press('remember')
     expect(called(host, 'memory::save')).toMatchObject([{ text: 'The office is closed on Monday.', bank }])
   })
@@ -1118,10 +1118,108 @@ describe('words begun in “Tell it something”', () => {
     expect(read(host).filter((text) => /Choose again|not told any more/.test(text))).toEqual([])
   })
 
+  it.each([
+    ['the old one is told still: it is chosen', true],
+    ['the old one is not told any more: it is said, and asked again', false],
+  ])('chosen again for the next words, before the last ones have its place, and %s', async (_, stays) => {
+    const { hold, open } = gate()
+    const w = world({ wait: (fn) => (fn === 'memory::save' ? hold : undefined) })
+    if (stays) w.broken['memory::supersede'] = new HostError('invocation_failed', 'the disk is full')
+    host = await app(w)
+    await sheet({ bank: SHOP })
+    await host.type('text', 'Mira owns billing now. Ask her about invoices.')
+    await host.tick(700)
+    await host.select('keep', 1)
+    await host.press('remember')
+    await host.type('text', 'Mira owns billing now. Ask her about all invoices.')
+    await host.tick(700)
+    await host.select('keep', 0)
+    await host.select('keep', 1)
+    open()
+    await host.tick(200)
+    await host.press('another')
+    await host.tick(700)
+    expect(host.prop('text', 'value')).toBe('Mira owns billing now. Ask her about all invoices.')
+    if (stays) expect(host.prop('keep', 'selected')).toBe(1)
+    else expect(read(host, 'knows')).toContain('The one you chose is not told any more. This is another.')
+  })
+
+  it('the very same words for another place, while the first are being remembered: they are other ones', async () => {
+    const { hold, open } = gate()
+    host = await app(world({ wait: (fn) => (fn === 'memory::save' ? hold : undefined) }))
+    const first = await sheet({ bank: SHOP })
+    await host.type('text', 'The office is closed on Monday.')
+    await host.press('remember')
+    await host.type('text', '')
+    await host.unmount(first)
+    await sheet({ bank: SITE })
+    await host.press('idea:0')
+    await host.type('text', 'The office is closed on Monday.')
+    open()
+    await host.tick(200)
+    await host.press('another')
+    expect(host.prop('text', 'value')).toBe('The office is closed on Monday.')
+    await host.press('remember')
+    expect(called(host, 'memory::save').map((c) => [c.bank, c.text])).toEqual([
+      [SHOP, 'The office is closed on Monday.'],
+      [SITE, 'The office is closed on Monday.'],
+    ])
+  })
+
   const tells = async (what: string, how: string) => {
     await host.select('told', what)
     await host.press(`pick:${how}`)
   }
+  it.each([
+    ['when', 'In every chat', { bank: SHOP, pinned: true }],
+    ['where', 'acme/site', { bank: SITE, pinned: false }],
+    ['end', 'A week from now', { bank: SHOP, tags: ['transient'] }],
+  ])('told otherwise (%s) once they were sent, they are there to be sent again', async (what, how, told) => {
+    const { hold, open } = gate()
+    host = await app(world({ wait: (fn) => (fn === 'memory::save' ? hold : undefined) }))
+    await sheet({ bank: SHOP })
+    await host.type('text', 'The office is closed on Monday.')
+    await host.press('remember')
+    await tells(what, how)
+    open()
+    await host.tick(200)
+    await host.press('another')
+    expect(host.prop('text', 'value')).toBe('The office is closed on Monday.')
+    // For another place, or as it is not told yet.
+    if (what === 'where') {
+      await host.press('remember')
+      expect(called(host, 'memory::save').at(-1)).toMatchObject(told)
+    } else
+      expect(JSON.stringify(host.prop('told', 'parts'))).toContain(what === 'when' ? 'in\u00a0every' : 'Friday\u00a025')
+  })
+
+  it('chosen to take the place of one once they were sent, they are there still', async () => {
+    const { hold, open } = gate()
+    host = await app(world({ wait: (fn) => (fn === 'memory::save' ? hold : undefined) }))
+    await sheet({ bank: SHOP })
+    await host.type('text', 'Mira owns billing now. Ask her about invoices.')
+    await host.tick(700)
+    await host.press('remember')
+    await host.select('keep', 1)
+    open()
+    await host.tick(200)
+    await host.press('another')
+    expect(host.prop('text', 'value')).toBe('Mira owns billing now. Ask her about invoices.')
+  })
+
+  it('a space after them is nothing typed: the next one begins with none', async () => {
+    const { hold, open } = gate()
+    host = await app(world({ wait: (fn) => (fn === 'memory::save' ? hold : undefined) }))
+    await sheet({ bank: SHOP })
+    await host.type('text', 'The office is closed on Monday.')
+    await host.press('remember')
+    await host.type('text', 'The office is closed on Monday. ')
+    open()
+    await host.tick(200)
+    await host.press('another')
+    expect(host.prop('text', 'value')).toBe('')
+  })
+
   it('how they are to be told goes with them: the next ones are told as any other', async () => {
     host = await app(world())
     const pinned = () => called(host, 'memory::save').map((c) => [c.pinned, c.tags])
