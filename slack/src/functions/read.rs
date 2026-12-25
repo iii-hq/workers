@@ -27,12 +27,13 @@ const RESULT_PICTURE: u64 = 95_000;
 pub const MESSAGE_PICTURE: u64 = 1_000_000;
 const PICTURE_EDGE: u64 = 8_000;
 /// Slack's previews of a picture, the largest first.
-const PREVIEWS: [&str; 5] = [
+const PREVIEWS: [&str; 6] = [
     "thumb_1024",
     "thumb_960",
     "thumb_720",
     "thumb_480",
     "thumb_360",
+    "thumb_160",
 ];
 const PDF_TIMEOUT_MS: u64 = 30_000;
 
@@ -83,22 +84,34 @@ pub async fn read(deps: &Deps, req: ReadReq) -> Result<ReadResponse, Error> {
     let content = content(deps, &req.file, req.workspace, RESULT_PICTURE).await?;
     let mut blocks = Vec::new();
     if !content.text.is_empty() || content.picture.is_none() {
-        let text = window(&content.text, req.offset, RESULT_TEXT);
+        let text = window(&content.text, req.offset, RESULT_TEXT, in_json);
         blocks.push(Block::Text { text });
     }
     blocks.extend(content.picture);
     Ok(ReadResponse { content: blocks })
 }
 
-/// At most `bytes` of `text` from character `offset` on, and where the rest starts.
-pub fn window(text: &str, offset: usize, bytes: usize) -> String {
-    let mut out = String::new();
-    for c in text.chars().skip(offset) {
-        if out.len() + c.len_utf8() > bytes {
-            break;
-        }
-        out.push(c);
+/// Bytes of a character in the JSON of a result.
+fn in_json(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' => 2,
+        c if c.is_ascii_control() => 6,
+        c => c.len_utf8(),
     }
+}
+
+/// `text` from character `offset` on, at most `bytes` of it by `size`, and where
+/// the rest starts.
+pub fn window(text: &str, offset: usize, bytes: usize, size: fn(char) -> usize) -> String {
+    let mut left = bytes;
+    let fits = |c: &char| match left.checked_sub(size(*c)) {
+        Some(rest) => {
+            left = rest;
+            true
+        }
+        None => false,
+    };
+    let mut out: String = text.chars().skip(offset).take_while(fits).collect();
     let total = text.chars().count();
     let end = offset.saturating_add(out.chars().count());
     if end < total {
@@ -274,11 +287,15 @@ mod tests {
 
     #[test]
     fn a_long_text_says_where_it_goes_on() {
-        let first = window("ééééé", 1, 5);
+        let first = window("ééééé", 1, 5, char::len_utf8);
         assert!(first.starts_with("éé\n[cut at character 3 of 5"));
         assert!(first.ends_with("from offset 3]"));
-        assert_eq!(window("ééééé", 3, 5), "éé");
-        assert_eq!(window("abc", 9, 5), "");
+        assert_eq!(window("ééééé", 3, 5, char::len_utf8), "éé");
+        assert_eq!(window("abc", 9, 5, char::len_utf8), "");
+        for text in ["a\0\"\n\\é\u{7f}", "\t\r\u{8}\u{1f}"] {
+            let size: usize = text.chars().map(in_json).sum();
+            assert!(size + 2 >= serde_json::to_string(text).unwrap().len());
+        }
     }
 
     #[test]

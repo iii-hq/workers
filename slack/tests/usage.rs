@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 use slack::config::ModelRef;
+use slack::deps::RunningTurn;
 use slack::usage::{Asked, UsageReq, count, usage};
 use slack::{WorkerConfig, turn};
 use support::standin::{self, Response};
@@ -54,6 +55,18 @@ async fn each_turn_is_counted_once_for_who_asked() {
     count(&deps, "child", None).await.unwrap();
     count(&deps, "s1", asked("U1", true)).await.unwrap();
     // Somebody else goes on in the thread, and then a timer does.
+    spent.store(5, Ordering::SeqCst);
+    let turn_id = "t2".to_string();
+    deps.runtime
+        .asked
+        .insert(turn_id.clone(), asked("U2", false).unwrap());
+    let running = RunningTurn {
+        turn_id,
+        started_at: 0,
+    };
+    deps.runtime.turns.insert("s1".into(), running);
+    count(&deps, "child", None).await.unwrap();
+    deps.runtime.turns.clear();
     spent.store(9, Ordering::SeqCst);
     count(&deps, "s1", asked("U2", false)).await.unwrap();
     spent.store(10, Ordering::SeqCst);

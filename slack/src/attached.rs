@@ -55,7 +55,7 @@ pub async fn attached(deps: &Deps, files: &[SlackFile]) -> Attached {
         };
         out.text.push_str(&format!(
             "\n<attached-file {attributes}{picture}>\n{}\n</attached-file>",
-            read::window(&content.text, 0, INLINE_BYTES as usize)
+            read::window(&content.text, 0, INLINE_BYTES as usize, char::len_utf8)
                 .replace("</attached-file", "<\\/attached-file")
         ));
     }

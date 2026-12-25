@@ -110,7 +110,13 @@ pub async fn count(deps: &Deps, session_id: &str, asked: Option<Asked>) -> Resul
         return Ok(());
     };
     let (turns, new) = (u64::from(asked.is_some()), asked.as_ref().map(|a| a.new));
-    let Some(user) = asked.map(|a| a.user).or(target.recipient_user_id) else {
+    // Of a sub-agent, the message its conversation is working on.
+    let working = || {
+        let turn = deps.runtime.turns.get(&root)?.turn_id.clone();
+        Some(deps.runtime.asked.get(&turn)?.user.clone())
+    };
+    let user = asked.map(|a| a.user).or_else(working);
+    let Some(user) = user.or(target.recipient_user_id) else {
         return Ok(());
     };
     let timeout = deps.cfg().await.timeout_ms;

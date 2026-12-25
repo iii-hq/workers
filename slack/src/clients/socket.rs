@@ -35,6 +35,8 @@ struct SocketFrame {
 /// backoff while the configuration still asks for that connection.
 pub async fn run(deps: Arc<Deps>, cancel: CancellationToken, identity: SocketIdentity) {
     let mut backoff = 1u64;
+    // Of every connection: an event can outlast the one it came by.
+    let mut threads = Threads::default();
     loop {
         if cancel.is_cancelled() {
             return;
@@ -50,7 +52,7 @@ pub async fn run(deps: Arc<Deps>, cancel: CancellationToken, identity: SocketIde
             }
             continue;
         }
-        match connect_once(&deps, &cancel, &identity).await {
+        match connect_once(&deps, &cancel, &identity, &mut threads).await {
             Ok(()) => backoff = 1, // clean disconnect — reconnect promptly
             Err(e) => {
                 tracing::warn!(error = %e, backoff, "socket mode connection failed");
@@ -73,6 +75,7 @@ async fn connect_once(
     deps: &Arc<Deps>,
     cancel: &CancellationToken,
     identity: &SocketIdentity,
+    threads: &mut Threads,
 ) -> Result<(), Error> {
     let connect = async {
         let url = open_connection(deps, identity).await?;
@@ -86,7 +89,6 @@ async fn connect_once(
     };
     tracing::info!("socket mode connected");
     let (mut write, mut read) = ws.split();
-    let mut threads = Threads::default();
 
     loop {
         tokio::select! {
@@ -141,7 +143,7 @@ async fn connect_once(
                         return Ok(());
                     }
                     // Acknowledged: Slack will not send it again, so it is handled.
-                    dispatch_frame(deps, &mut threads, &frame);
+                    dispatch_frame(deps, threads, &frame);
                 }
             }
         }
