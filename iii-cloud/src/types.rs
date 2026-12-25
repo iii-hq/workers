@@ -439,6 +439,10 @@ pub struct FixStatus {
     /// When `ready`, the commit that passed.
     #[serde(default)]
     pub commit: Option<String>,
+    /// Once it was put up: the deployment that has it, also while its agent answers something else and it is not
+    /// `ready`. Absent: it was not, or nobody knows its deployment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployed: Option<String>,
     /// Asked for with "Do it for me": what goes live, and what it creates there, is the person's to read at
     /// its review on the page first.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -3247,8 +3251,8 @@ pub struct DeployOrigin {
     pub path: String,
 }
 
-/// A deploy still moving, with where it was made from. A field is null when
-/// the worker never knew it.
+/// A deploy with where it was made from. A field is null when the worker never
+/// knew it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RunningDeploy {
     pub deploy: Deploy,
@@ -3352,10 +3356,17 @@ pub struct Status {
     /// deployment is among `deploys`, or it was refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sending: Option<String>,
+    /// Every deploy being sent, of every project and environment (`sending` has the selected environment's only).
+    #[serde(default)]
+    pub sending_deploys: Vec<SendingDeploy>,
     /// Every deploy still moving, of every project and environment, newest
     /// first (`deploys` has the selected environment's only).
     #[serde(default)]
     pub running_deploys: Vec<RunningDeploy>,
+    /// The deploys that ended, of every project and environment, that took a fix which is still in
+    /// `iii-cloud::project::status`: what became of it. Newest first.
+    #[serde(default)]
+    pub fix_deploys: Vec<RunningDeploy>,
     /// The person's choice per console override of the selected environment
     /// (`override::choose`), by setting: only choices made for the newest
     /// check's console and file values.
@@ -3408,7 +3419,7 @@ pub enum EventKind {
 
 /// The deploy that is on its way to iii cloud, from the press until its deployment is there or it
 /// was refused.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SendingDeploy {
     pub environment_id: String,
     /// Null: none is being sent.

@@ -814,9 +814,18 @@ async fn a_second_deploy_of_the_environment_while_one_is_sent_is_refused() {
             .read(|x| x.find_check("chk").unwrap().commit.clone());
     let status = || iii_cloud::status::status(&s.h.ctx, StatusRequest::default());
     assert_eq!(status().await.unwrap().sending, Some(commit.clone()));
+    // Also with the page on another project (D-233).
+    let project = s.h.ctx.store.update(|x| x.project.take());
+    let elsewhere = status().await.unwrap();
+    s.h.ctx.store.update(|x| x.project = project);
+    assert_eq!(elsewhere.sending, None);
+    let going = &elsewhere.sending_deploys;
+    let going: Vec<_> = going.iter().map(|d| d.commit.clone()).collect();
+    assert_eq!(going, [Some(commit.clone())]);
     // The first one ends, and the environment is free again.
     let _ = first.await.unwrap();
-    assert_eq!(status().await.unwrap().sending, None);
+    let after = status().await.unwrap();
+    assert!(after.sending.is_none() && after.sending_deploys.is_empty());
     let told = || -> Vec<Value> {
         let events = s.h.fake.events.lock().unwrap();
         let sending = events.iter().filter(|e| e.kind == EventKind::Sending);

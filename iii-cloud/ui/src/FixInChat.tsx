@@ -9,33 +9,46 @@ import { type FixStatus, fixName, lineOf, namedFix, useFixes } from './fixLine'
 import { isFixOf, useFixWaits } from './fixWaits'
 import { useStatusSnapshot } from './hub'
 import { type Mark, MarkIcon } from './marks'
-import { failedStage, isFailedDeploy, needsAction, PAGE_ID, planHeld, stageRows } from './model'
+import { failedStage, isFailedDeploy, needsAction, PAGE_ID, planHeld, sendingTo, stageRows } from './model'
 import { openDeploy } from './openDeploy'
 import { NewTabHint } from './parts'
 import type { Deploy, Status } from './types'
 
-/** Of the chat's fixes that are ready, the one that goes live for the newest of them: itself, or the one that has it too. */
+/**
+ * Of the chat's fixes that are ready or went up, the one that goes live for the newest of them: itself, or the one that
+ * has it too. One that went up stays while its agent answers what the person asks of it.
+ */
 export function fixOfChat(fixes: readonly FixStatus[], sessionId: string): FixStatus | null {
   const goes = fixes
     .filter((f) => f.session_id === sessionId)
     .flatMap((f) => {
       const other = f.goes_with ?? f.fixed_by?.handoff_id
       const one = other ? fixes.find((x) => x.handoff_id === other) : f
-      return one?.state === 'ready' && one.commit ? [one] : []
+      return one && ((one.state === 'ready' && one.commit) || one.deployed) ? [one] : []
     })
-  return goes.sort((a, b) => Date.parse(b.checked_at ?? '') - Date.parse(a.checked_at ?? ''))[0] ?? null
+  // One that went up and is not `ready` has no date: at work now, it is the newest.
+  const at = (f: FixStatus) =>
+    Date.parse(f.checked_at ?? '') || (f.state === 'stopped' || f.state === 'failed' ? 0 : Number.MAX_VALUE)
+  return goes.sort((a, b) => at(b) - at(a))[0] ?? null
 }
+
+const elsewhere = (s: Status) => [...(s.running_deploys ?? []), ...(s.fix_deploys ?? [])]
 
 /** The deployment that took `fix`: of its check (a merge makes a commit of its own), else of its commit. */
 export function deployOfFix(s: Status, fix: FixStatus): Deploy | null {
-  const known = [...s.deploys, ...(s.running_deploys ?? []).map((r) => r.deploy)]
+  // Of another project than the one this screen is on, too, and also once it ended (D-233).
+  const known = [...s.deploys, ...elsewhere(s).map((r) => r.deploy)]
   const has = (d: Deploy) =>
-    fix.check_id && d.check_id ? d.check_id === fix.check_id : !!fix.commit && sameCommit(d.commit.sha, fix.commit)
+    d.id === fix.deployed ||
+    (fix.check_id && d.check_id ? d.check_id === fix.check_id : !!fix.commit && sameCommit(d.commit.sha, fix.commit))
   return (
     known.filter((d) => d.environment_id === fix.environment_id && has(d)).sort((a, b) => b.number - a.number)[0] ??
     null
   )
 }
+
+const nameOf = (fix: FixStatus, other: string) =>
+  fixName({ number: fix.deployment_number ?? null, worker: fix.worker }, other)
 
 function Bar({
   mark,
@@ -84,9 +97,10 @@ function Waits({
   const item = useFixWaits(host, status, envId, true)
   const waits = isFixOf(item, fix.commit) ? item : null
   const d = deployOfFix(status, fix)
-  const running = status.running_deploys?.find((r) => r.deploy.id === d?.id)
+  const from = elsewhere(status).find((r) => r.deploy.id === d?.id)
   const env = status.project?.environments.find((e) => e.id === envId)
-  const place = env?.name ?? running?.environment_name
+  const place = env?.name ?? from?.environment_name
+  const inPlace = place ? ` · ${place}` : ''
   const { environment } = status.project ?? {}
   const url = environment?.id === envId ? environment.url : null
 
@@ -102,19 +116,23 @@ function Waits({
       </Bar>
     )
   }
-  if (!d) return null
+  if (!d) {
+    // A page that was opened after the press doesn't know of it: what is being sent says it.
+    const sending = sendingTo(status, envId)
+    if (!sending || !sameCommit(sending, fix.commit ?? '')) return null
+    return <Bar mark="work" title={`Deploying ${nameOf(fix, 'the fix')}${inPlace}`} detail="Starting" />
+  }
   const n = `#${d.number}`
   // A project that isn't the one in use is read as it is: nothing is taken up to show it.
   const route =
-    !env && running?.cloud_project_id
-      ? { at: 'env', env: envId, cloud_project: running.cloud_project_id, deployment: d.number }
+    !env && from?.cloud_project_id
+      ? { at: 'env', env: envId, cloud_project: from.cloud_project_id, deployment: d.number }
       : openDeploy(d)
   const open = (label: string, variant: 'primary' | 'secondary' = 'secondary') => (
     <Button size="sm" variant={variant} onClick={() => host.panels?.open({ pageId: PAGE_ID, context: route as never })}>
       {label}
     </Button>
   )
-  const inPlace = place ? ` · ${place}` : ''
   if (needsAction(d) && !planHeld(d))
     return (
       <Bar mark="warn" title={`${n} waits for your OK${inPlace}`} detail="Nothing changes until you approve it.">
@@ -138,11 +156,7 @@ function Waits({
   // Canceled, or something newer took its place: it is no longer this conversation's news.
   if (d.outcome !== 'ready') return null
   return (
-    <Bar
-      mark="ok"
-      title={`${fixName({ number: fix.deployment_number ?? null, worker: fix.worker }, 'The fix')} is live`}
-      detail={`In ${n}${inPlace}`}
-    >
+    <Bar mark="ok" title={`${nameOf(fix, 'The fix')} is live`} detail={`In ${n}${inPlace}`}>
       {url ? (
         <Button asChild size="sm" variant="secondary">
           <a href={url} target="_blank" rel="noreferrer">

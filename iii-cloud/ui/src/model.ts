@@ -587,8 +587,13 @@ export function inAgentScope(s: Status, id: string): boolean {
 }
 
 /** The commit of the deploy on its way to `envId`: pressed here or elsewhere, with no deployment yet. */
-export const sendingTo = (s: Status, envId: string) =>
-  s.project?.environment?.id === envId ? (s.sending ?? null) : null
+export const sendingTo = (
+  s: Pick<Status, 'project' | 'sending' | 'sending_deploys'>,
+  envId: string | null | undefined,
+): string | null =>
+  (s.project?.environment?.id === envId
+    ? s.sending
+    : s.sending_deploys?.find((d) => d.environment_id === envId)?.commit) ?? null
 
 /** The deploy-fix agent is on this deployment (an older worker's brief names none: then it is). */
 export const fixingThis = (s: Status, d: Deploy) =>

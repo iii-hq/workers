@@ -14,6 +14,7 @@ import { btn, click, el, flush, root, text, usePage } from './util'
 usePage()
 
 const LIST = 'control-plane::attention::list'
+const GET = 'control-plane::attention::get'
 const RESPOND = 'control-plane::attention::respond'
 const ENV = base.project!.environment!.id
 const CHAT = 'chat-41'
@@ -79,7 +80,161 @@ async function show(
 const settle = async () => {
   for (let i = 0; i < 6; i++) await flush()
 }
+const tell = (h: ReturnType<typeof fakeHost>, kind: string, id: string, record: unknown, rev = 1) =>
+  act(async () => h.handlers.get(`${EVENTS_FN}::console-test`)?.({ kind, id, record, rev }))
+/** Needs you changed: an item came, or was closed. */
+const itemsMoved = (h: ReturnType<typeof fakeHost>) =>
+  act(async () => h.handlers.get([...h.handlers.keys()].find((k) => k.startsWith(`${EVENTS_FN}-fix-`)) ?? '')?.({}))
 const steps = () => [...el.querySelectorAll('.iii-cloud-fixbar-steps > i')].map((i) => i.getAttribute('data-tone'))
+
+/** The panel is on another project (D-233): of this fix's environment it has only the lists of every project. */
+const elsewhere: Status = {
+  ...quiet,
+  project: {
+    ...base.project!,
+    environment: { ...base.project!.environment!, id: 'env-shop' },
+    environments: [{ ...base.project!.environments[0], id: 'env-shop', name: 'production' }],
+  },
+}
+const from = (d: Deploy) => ({
+  deploy: d,
+  cloud_project_id: 'p-api',
+  project_name: 'loja-api',
+  repository: 'ada/loja-api',
+  environment_name: 'live',
+  path: '/w/loja-api',
+})
+const live = deploy({ status: 'ready', outcome: 'ready' })
+
+describe('the fix of a conversation, with the panel on another project (D-233)', () => {
+  it('its way up is followed to the end, and the end stays', async () => {
+    let now: Status = { ...elsewhere, running_deploys: [from(deploy())] }
+    const h = await show([fix()], {}, () => now)
+    expect(text()).toContain('Deploying #42 · live')
+    expect(steps()).toEqual(['ok', 'live', 'edge'])
+    const further = deploy({
+      stages: [stage('validation', 'passed'), stage('build', 'passed'), stage('workers', 'running')],
+    })
+    // The first one read here has the status read again; from then on each step comes with its event alone.
+    await tell(h, 'deploy', 'd42', deploy())
+    await settle()
+    await tell(h, 'deploy', 'd42', further, 2)
+    expect(steps()).toEqual(['ok', 'ok', 'live'])
+    now = { ...elsewhere, fix_deploys: [from(live)] }
+    await tell(h, 'deploy', 'd42', live, 3)
+    expect(text()).toContain('Fix #41 is live')
+    await settle()
+    expect(text()).toContain('Fix #41 is live')
+    expect(text()).toContain('In #42 · live')
+    await click(btn('Open'))
+    expect(h.open.mock.lastCall?.[0]).toEqual({
+      pageId: 'iii-cloud',
+      context: { at: 'env', env: ENV, cloud_project: 'p-api', deployment: 42 },
+    })
+  })
+
+  it('a page opened after it ended says how: live, or where it failed', async () => {
+    await show([fix()], {}, { ...elsewhere, fix_deploys: [from(live)] })
+    expect(text()).toContain('Fix #41 is live')
+    const error = { stage: 'build', worker: 'api', code: 'BUILD_FAILED', hint: '', action: null }
+    const failed = deploy({ status: 'failed', outcome: 'failed', error })
+    await show([fix()], {}, { ...elsewhere, fix_deploys: [from(failed)] })
+    expect(text()).toContain('#42 failed at Build · live')
+    expect(btn('Open')).toBeTruthy()
+  })
+
+  it('the press is answered before its deployment is there: it is on its way all the same', async () => {
+    let items = [item()]
+    let now: Status = elsewhere
+    const answers = {
+      [LIST]: () => ({ items }),
+      [GET]: { state: 'resolved', resolved_by: { origin: 'local' } },
+      [RESPOND]: () => {
+        items = []
+        return { status: 'completed' }
+      },
+    }
+    const h = await show([fix()], answers, () => now)
+    await click(btn('Deploy the fix'))
+    await settle()
+    expect(btn('Deploying…')?.hasAttribute('disabled')).toBe(true)
+    now = { ...elsewhere, running_deploys: [from(deploy())] }
+    await tell(h, 'deploy', 'd42', deploy())
+    await settle()
+    expect(text()).toContain('Deploying #42')
+  })
+
+  it('a page opened while it is sent says so, and nothing is lost between the sending and the deployment', async () => {
+    let now: Status = { ...elsewhere, sending_deploys: [{ environment_id: ENV, commit: ready.commit }] }
+    const h = await show([fix()], {}, () => now)
+    expect(text()).toContain('Deploying Fix #41')
+    // The sending ends when the deployment is there: the status brings both.
+    const said: string[] = []
+    now = { ...elsewhere, running_deploys: [from(deploy())] }
+    await tell(h, 'sending', ENV, { environment_id: ENV, commit: null })
+    said.push(text())
+    await settle()
+    said.push(text())
+    expect(said[0]).toMatch(/Deploying (Fix #41|#42)/)
+    expect(said[1]).toContain('Deploying #42')
+  })
+
+  it('it stays while the agent answers what the person asks after it went live', async () => {
+    const answers = fix({ handoff_id: 'h43', deployment_number: 43, state: 'working', commit: null, checked_at: null })
+    const newer = deploy({ id: 'd44', number: 44, check_id: 'chk-43', status: 'ready', outcome: 'ready' })
+    const now = { ...elsewhere, fix_deploys: [from(newer), from(live)] }
+    await show([fix(), { ...answers, check_id: null, deployed: 'd44' }], {}, now)
+    expect(text()).toContain('Fix #43 is live')
+    expect(text()).toContain('In #44 · live')
+    // The next one begins, and what is ready or live before it is still what there is to say.
+    await show([fix(), { ...answers, check_id: null }], {}, now)
+    expect(text()).toContain('Fix #41 is live')
+  })
+
+  it('of the fixes of the conversation, the one that is ready last is said', async () => {
+    const next = fix({
+      handoff_id: 'h42',
+      deployment_number: 42,
+      check_id: 'chk-42',
+      commit: 'd'.repeat(40),
+      checked_at: '2026-12-24T21:00:00Z',
+    })
+    const answers = { [LIST]: { items: [item({ title: 'Fix ready · 1 file' }, 'd'.repeat(40))] } }
+    await show([fix(), next], answers, { ...elsewhere, fix_deploys: [from(live)] })
+    expect(text()).toContain('Fix #42 ready · 1 file')
+    expect(text()).not.toContain('is live')
+  })
+})
+
+describe('the fix of a conversation, pressed on another screen', () => {
+  const pressed = async (closed: unknown) => {
+    let items = [item()]
+    const h = await show([fix()], { [LIST]: () => ({ items }), [GET]: closed })
+    expect(btn('Deploy the fix')).toBeTruthy()
+    items = []
+    await itemsMoved(h)
+    await settle()
+    return h
+  }
+
+  it('is on its way from the press on, before anything is sent', async () => {
+    const h = await pressed({ state: 'resolved', resolved_by: { origin: 'cloud', actor: { type: 'user' } } })
+    expect(btn('Deploying…')?.hasAttribute('disabled')).toBe(true)
+    expect(h.calls.filter((c) => c.id === GET).map((c) => c.payload)).toEqual([{ item_id: 'control-plane:fix:1' }])
+  })
+
+  it('closed by anything but its deploy, it does not say that it goes', async () => {
+    for (const closed of [
+      { state: 'dismissed', resolved_by: { origin: 'cloud' } },
+      { state: 'resolved', resolved_by: { origin: 'cloud', reason: 'check_again' } },
+      { state: 'resolved', resolved_by: { type: 'system', reason: 'no_longer_waits' } },
+      new Error('no such function'),
+    ]) {
+      await pressed(closed)
+      expect(el.textContent).toBe('')
+    }
+  })
+})
 
 describe('the fix of a conversation', () => {
   it('is ready: the button of Needs you is here, one press, and its way up is followed to the end', async () => {

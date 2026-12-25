@@ -488,11 +488,14 @@ impl State {
             None => self.deploys.insert(0, deploy),
         }
         self.deploys.sort_by(|a, b| b.created_at.cmp(&a.created_at));
-        // The newest ones, and every one still moving, whatever its project.
+        // The newest ones, every one still moving, whatever its project, and what became of each fix in hand.
+        let of_fixes = crate::fix::deploys(self);
+        let of_fixes: std::collections::BTreeSet<String> =
+            of_fixes.into_iter().map(|d| d.id.clone()).collect();
         let mut kept = 0;
         self.deploys.retain(|d| {
             kept += 1;
-            kept <= MAX_DEPLOYS || d.is_moving()
+            kept <= MAX_DEPLOYS || d.is_moving() || of_fixes.contains(&d.id)
         });
         let ids: std::collections::BTreeSet<&str> =
             self.deploys.iter().map(|d| d.id.as_str()).collect();

@@ -161,6 +161,10 @@ A screen that shows an environment asks for it by its id, in every call; it does
 project in use, and what is in use stays as it was. `iii-cloud::status` answers `can`, the functions
 this version of the worker has for a screen.
 
+Its `deploys` are of that environment alone. Of every project and environment it has the ones being sent
+(`sending_deploys`), the ones still moving (`running_deploys`) and, once they ended, the ones that took a fix of
+`iii-cloud::project::status` (`fix_deploys`): the conversation of a fix says how it ended, whatever the screen shows.
+
 | Function | Args | Does |
 |---|---|---|
 | `iii-cloud::logs::said` | `environment_id`, `from`, `to`, `worker?`, `level?`, `search?`, `deployment_id?`, `unasked?` | What the log said between two times, each sentence once: the lines that differ only in numbers, ids and names are one group, with its count, when it was said, and whether it is `new` since the version that serves, `more` than before, or `gone` (said before it and not since, which can be told only once the version has served for as long as passed between two of them before). The lines that iii cloud marks as a warning or an error are read first, all of them; then crashes that say no level (`TypeError: ...`, `panicked at`) are looked for and told as errors; then the other lines, up to 40,000 of the window and as many before the version. In a busier log the others are a sample from the whole window: `whole` says which kinds were read to the end, `total` is iii cloud's own count, and a bar or a comparison that a sample can't give is `null` or `unknown`. A name never seen before the version (a setting, a host) is in the group's `holes[].new`. An agent may call it: its `search` looks in the lines that are read here, as it gets them, and iii cloud never gets those words, because what it finds would tell a value one letter after another. `SEARCH_HIDDEN` when a `.env` can't be read. |
@@ -415,7 +419,7 @@ then on is asked of nobody, and another press on the same thing is another fix. 
 that is work again, from the moment its worktree has changes for it.
 
 The records say it. The agent and the check it deployed have `went_up`, so neither is a next step on the page, and the
-deployment has `fixes`, the ids of the failed ones it has the fix of. After a merge made on GitHub only the agent has it:
+deployment has `fixes`, the ids of the failed ones it has the fix of. The fix has `deployed`, the id of that deployment. After a merge made on GitHub only the agent has it:
 which deployment came of it is not guessed, and one may still have to be made.
 
 It is the same on the page. "Fix with your agent" on a deployment, or on what is live, goes into the queue, and so do

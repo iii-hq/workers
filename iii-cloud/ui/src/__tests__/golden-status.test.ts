@@ -32,6 +32,8 @@ const STATUS_KEYS: Record<keyof Status, true> = {
   work_file: true,
   sending: true,
   running_deploys: true,
+  sending_deploys: true,
+  fix_deploys: true,
   agents: true,
   production: true,
   project_missing: true,

@@ -377,6 +377,13 @@
             },
             "type": "array"
           },
+          "deployed": {
+            "description": "Once it was put up: the deployment that has it, also while its agent answers something else and it is not `ready`. Absent: it was not, or nobody knows its deployment.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "deployment_id": {
             "description": "The deployment that failed, when it is about one.",
             "type": [

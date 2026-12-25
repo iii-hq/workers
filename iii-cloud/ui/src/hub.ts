@@ -127,6 +127,12 @@ function hides(d: Deploy): boolean {
   return !!d.unhidden || JSON.stringify([d.log_tail, d.failure]).includes('[redacted]')
 }
 
+/** A deployment of another environment than the one this screen is on: `deploys` is of that one alone. */
+const isElsewhere = (s: Status, d: Deploy) => {
+  const env = s.project?.environment?.id
+  return !!env && !!d.environment_id && d.environment_id !== env
+}
+
 /** Applies one `iii-cloud::on-change` record to the status: upsert by kind and id. */
 export function applyChange(s: Status, ev: ChangeEvent): Status {
   switch (ev.kind) {
@@ -191,16 +197,23 @@ export function applyChange(s: Status, ev: ChangeEvent): Status {
     }
     case 'deploy': {
       const d = ev.record as Deploy
-      const env = s.project?.environment?.id
-      // `deploys` is of the environment this screen is on.
-      if (env && d.environment_id && d.environment_id !== env) return s
+      if (isElsewhere(s, d)) {
+        // It goes on step by step where it is listed; which ones are listed is the worker's to say.
+        const running = s.running_deploys ?? []
+        if (!running.some((r) => r.deploy.id === d.id)) return s
+        return { ...s, running_deploys: running.map((r) => (r.deploy.id === d.id ? { ...r, deploy: d } : r)) }
+      }
       return { ...s, deploys: [d, ...s.deploys.filter((x) => x.id !== d.id)].sort(bySort).slice(0, 20) }
     }
     case 'pull':
       return { ...s, pr: ev.record as PullRequest, pr_error: null }
     case 'sending': {
-      const { environment_id, commit } = ev.record as SendingDeploy
-      return s.project?.environment?.id === environment_id ? { ...s, sending: commit } : s
+      const going = ev.record as SendingDeploy
+      if (s.project?.environment?.id === going.environment_id) return { ...s, sending: going.commit }
+      // One of another environment ends with its deployment there: a read of the status brings both together.
+      if (!going.commit) return s
+      const rest = s.sending_deploys?.filter((d) => d.environment_id !== going.environment_id) ?? []
+      return { ...s, sending_deploys: [...rest, going] }
     }
     case 'production':
       return { ...s, production: (ev.record as Production).handoffs }
@@ -295,10 +308,11 @@ export function hubOf(host: Host): Hub {
     if (before && ev.kind === 'deploy' && document.visibilityState === 'visible') {
       const { id, outcome } = ev.record as Deploy
       // One of another environment is in the lists of what runs, which the worker has as they are.
-      if (after === before) {
+      if (isElsewhere(before, ev.record as Deploy)) {
         if ((was as Deploy | undefined)?.outcome !== outcome) void hub.refresh(false)
       } else if (before.deploys.find((d) => d.id === id)?.outcome !== outcome) void hub.refresh(true, true)
     }
+    if (ev.kind === 'sending' && after === before) void hub.refresh(false)
     // Another check took the place of one locked by values saved after it: the lock stays until the worker's status
     // says whether the new check is after them.
     if (before?.check_values_changed && after?.check && after.check.id !== before.check?.id) void hub.refresh(false)

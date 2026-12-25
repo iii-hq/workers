@@ -3,11 +3,11 @@
 // the two never say different things of one fix. Without the control plane there is no item, and the page is as it was.
 import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
-import { useCallback, useEffect, useId, useMemo, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { sameCommit } from './commits'
 import { hubOf } from './hub'
 import type { Next } from './miniState'
-import { EVENTS_FN } from './model'
+import { EVENTS_FN, sendingTo } from './model'
 import type { Status } from './types'
 
 /** An item of `control-plane::attention::list`, as much of it as is read here. */
@@ -20,6 +20,8 @@ type Item = {
   created_at: number | null
   /** Closed since this page read it: it is only said while its deploy goes. */
   closed?: boolean
+  /** Of a closed one: a person's press put it live. Known only `away`, where the deployment takes its place. */
+  pressed?: boolean
 }
 
 export type FixWaits = {
@@ -41,6 +43,15 @@ export type FixWaits = {
 
 const LIST = 'control-plane::attention::list'
 const RESPOND = 'control-plane::attention::respond'
+const GET = 'control-plane::attention::get'
+
+/** The control plane closes an item at the press, before anything is sent, and opens it again when it is refused. */
+const wasPressed = (host: Host, id: string) =>
+  host.iii
+    .call<{ state?: string; resolved_by?: { reason?: string } | null }>(GET, { item_id: id })
+    // With a reason, it was closed by something else than its deploy: a check asked again, or nothing left to do.
+    .then((now) => now?.state === 'resolved' && !now.resolved_by?.reason)
+    .catch(() => false)
 
 /** Its button leads to the review on the page of iii cloud. */
 const reviews = (item: Item) => item.actions.some((a) => a.open)
@@ -62,27 +73,32 @@ function about(item: Item): { environment: string; commit: string; about?: strin
  */
 export function useFixWaits(
   host: Host,
-  status: Pick<Status, 'deploys' | 'agent' | 'sending'>,
+  status: Pick<Status, 'project' | 'deploys' | 'agent' | 'sending' | 'sending_deploys'>,
   envId: string | null | undefined,
   away = false,
 ): FixWaits | null {
   const [items, setItems] = useState<Item[]>([])
   const [said, setSaid] = useState<{ id: string; action: string; busy: boolean; problem?: string } | null>(null)
-  const read = useCallback(
-    () =>
-      host.iii
-        .call<{ items?: Item[] }>(LIST, { state: 'open', limit: 200 })
-        .then((answer) => {
-          const open = answer?.items?.filter(about) ?? []
-          setItems((had) => [
-            ...open,
-            ...had.filter((i) => !open.some((o) => o.id === i.id)).map((i) => ({ ...i, closed: true })),
-          ])
-        })
-        // No control plane on this machine, or it doesn't answer: nothing is said of what is not known.
-        .catch(() => setItems([])),
-    [host],
-  )
+  const known = useRef<{ items: Item[]; read: number }>({ items: [], read: 0 })
+  const asked = useRef(0)
+  const read = useCallback(async () => {
+    const mine = ++asked.current
+    let next: Item[] = []
+    try {
+      const answer = await host.iii.call<{ items?: Item[] }>(LIST, { state: 'open', limit: 200 })
+      const open = answer?.items?.filter(about) ?? []
+      const left = known.current.items.filter((i) => !open.some((o) => o.id === i.id))
+      const how = (i: Item) => (i.closed ? i.pressed : away && !reviews(i) && wasPressed(host, i.id))
+      const closed = left.map(async (i) => ({ ...i, closed: true, pressed: (await how(i)) || undefined }))
+      next = [...open, ...(await Promise.all(closed))]
+    } catch {
+      // No control plane on this machine, or it doesn't answer: nothing is said of what is not known.
+    }
+    // One that was asked before the last answered says nothing new.
+    if (mine < known.current.read) return
+    known.current = { items: next, read: mine }
+    setItems(next)
+  }, [host, away])
   const fn = `${EVENTS_FN}-fix-${useId()}`
   useEffect(() => {
     void read()
@@ -99,9 +115,11 @@ export function useFixWaits(
   useEffect(() => void read(), [at, read])
 
   // The press closes the item, and the deployment comes a moment later: until then it is on its way (D-169).
+  const sending = sendingTo(status, envId)
   const goes = (i: Item) =>
+    i.pressed ||
     (said?.busy && said.action === 'deploy' && said.id === i.id) ||
-    (!!status.sending && sameCommit(about(i)?.commit ?? '', status.sending))
+    (!!sending && sameCommit(about(i)?.commit ?? '', sending))
   const item = items
     .filter((i) => about(i)?.environment === envId && (away || !reviews(i)) && (!i.closed || goes(i)))
     .sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0))[0]

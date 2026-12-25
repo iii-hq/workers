@@ -41,6 +41,8 @@ export type FixStatus = {
   check_id?: string | null
   /** When that commit last passed. */
   checked_at?: string | null
+  /** The deployment that has it, once it was put up: also while its agent answers something else, and it isn't `ready`. */
+  deployed?: string | null
   /** The fix that has this one's commits: that one's deploy puts both live. */
   goes_with?: string | null
   /** With `failed`, `why: already_fixed`: the ready fix that fixes this failure too. */

@@ -745,6 +745,19 @@ pub(crate) fn sending(ctx: &Ctx, env: &str) -> Option<String> {
     busy.iter().find(|(e, _)| *e == key)?.1.clone()
 }
 
+/// The same, of every environment.
+pub(crate) fn every_sending(ctx: &Ctx) -> Vec<SendingDeploy> {
+    let mine = sending_key(ctx, "");
+    let busy = SENDING.lock().unwrap();
+    let going = busy.iter().filter_map(|(key, commit)| {
+        Some(SendingDeploy {
+            environment_id: key.strip_prefix(&mine)?.to_owned(),
+            commit: Some(commit.clone()?),
+        })
+    });
+    going.collect()
+}
+
 /// Frees the environment when the deploy ends, however it ends.
 pub(crate) struct Sending {
     ctx: Arc<Ctx>,

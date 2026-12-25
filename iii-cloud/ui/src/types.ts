@@ -68,6 +68,10 @@ export type Status = {
   sending?: string | null
   /** Every deploy still moving (`outcome: 'running'`, which includes `needs_action`), of every project and environment, newest first. `deploys` has only the selected environment's. */
   running_deploys?: RunningDeploy[]
+  /** Every deploy being sent, of every project and environment (`sending` has the selected environment's only). */
+  sending_deploys?: SendingDeploy[]
+  /** The deploys that ended, of every project and environment, that took a fix which is still in `iii-cloud::project::status`: what became of it. */
+  fix_deploys?: RunningDeploy[]
   /** Every open hand-off on this machine (not stopped; a done one while its pull request is open), of every project
       and environment, newest first, each with `environment_id`, `path` and `cloud_project_id`. `agent` stays the
       selected environment's. */
@@ -85,7 +89,7 @@ export type Status = {
   skipped_problems?: string[]
 }
 
-/** A deploy still moving, with where it was made from. A field is null when the worker never knew it (a deploy it first saw in another session). */
+/** A deploy with where it was made from. A field is null when the worker never knew it (a deploy it first saw in another session). */
 export type RunningDeploy = {
   deploy: Deploy
   cloud_project_id: string | null

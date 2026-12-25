@@ -3731,7 +3731,7 @@
         "type": "string"
       },
       "RunningDeploy": {
-        "description": "A deploy still moving, with where it was made from. A field is null when the worker never knew it.",
+        "description": "A deploy with where it was made from. A field is null when the worker never knew it.",
         "properties": {
           "cloud_project_id": {
             "type": [
@@ -4206,6 +4206,25 @@
           "env",
           "team_id",
           "workspace"
+        ],
+        "type": "object"
+      },
+      "SendingDeploy": {
+        "description": "The deploy that is on its way to iii cloud, from the press until its deployment is there or it was refused.",
+        "properties": {
+          "commit": {
+            "description": "Null: none is being sent.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "environment_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "environment_id"
         ],
         "type": "object"
       },
@@ -4916,6 +4935,14 @@
         },
         "type": "array"
       },
+      "fix_deploys": {
+        "default": [],
+        "description": "The deploys that ended, of every project and environment, that took a fix which is still in `iii-cloud::project::status`: what became of it. Newest first.",
+        "items": {
+          "$ref": "#/definitions/RunningDeploy"
+        },
+        "type": "array"
+      },
       "handoff_brief": {
         "anyOf": [
           {
@@ -5053,6 +5080,14 @@
           "string",
           "null"
         ]
+      },
+      "sending_deploys": {
+        "default": [],
+        "description": "Every deploy being sent, of every project and environment (`sending` has the selected environment's only).",
+        "items": {
+          "$ref": "#/definitions/SendingDeploy"
+        },
+        "type": "array"
       },
       "skipped_problems": {
         "default": [],

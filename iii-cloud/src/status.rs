@@ -236,32 +236,17 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                 })
                 .collect(),
             sending: env.as_deref().and_then(|e| crate::deploy::sending(ctx, e)),
+            sending_deploys: crate::deploy::every_sending(ctx),
             running_deploys: s
                 .deploys
                 .iter()
                 .filter(|d| d.is_moving())
-                .map(|d| {
-                    let o = s.deploy_origins.get(&d.id);
-                    let mut deploy = d.clone();
-                    deploy.from_console = s.from_console(d);
-                    // No origin recorded: the project that owns the environment, when one does.
-                    let owner = o
-                        .is_none()
-                        .then(|| origin_of(s, &d.environment_id))
-                        .flatten();
-                    RunningDeploy {
-                        deploy,
-                        cloud_project_id: o
-                            .and_then(|o| o.cloud_project_id.clone())
-                            .or_else(|| owner.as_ref().and_then(|w| w.cloud_project_id.clone())),
-                        project_name: o
-                            .and_then(|o| o.project_name.clone())
-                            .or_else(|| owner.as_ref().and_then(|w| w.project_name.clone())),
-                        repository: o.map(|o| o.repository.clone()),
-                        environment_name: o.map(|o| o.environment_name.clone()),
-                        path: o.map(|o| o.path.clone()).or_else(|| owner.map(|w| w.path)),
-                    }
-                })
+                .map(|d| from_where(s, d))
+                .collect(),
+            fix_deploys: crate::fix::deploys(s)
+                .into_iter()
+                .filter(|d| !d.is_moving())
+                .map(|d| from_where(s, d))
                 .collect(),
             work_file: s.project.as_ref().and_then(|p| {
                 p.environment
@@ -287,6 +272,30 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
     status.handoff_brief = brief.map(crate::handoff::with_worktree);
     crate::agent_log::status(ctx, &mut status).await;
     crate::history::hide(ctx, status)
+}
+
+/// A deployment, with where it was made from.
+fn from_where(s: &crate::store::State, d: &Deploy) -> RunningDeploy {
+    let o = s.deploy_origins.get(&d.id);
+    let mut deploy = d.clone();
+    deploy.from_console = s.from_console(d);
+    // No origin recorded: the project that owns the environment, when one does.
+    let owner = o
+        .is_none()
+        .then(|| origin_of(s, &d.environment_id))
+        .flatten();
+    RunningDeploy {
+        deploy,
+        cloud_project_id: o
+            .and_then(|o| o.cloud_project_id.clone())
+            .or_else(|| owner.as_ref().and_then(|w| w.cloud_project_id.clone())),
+        project_name: o
+            .and_then(|o| o.project_name.clone())
+            .or_else(|| owner.as_ref().and_then(|w| w.project_name.clone())),
+        repository: o.map(|o| o.repository.clone()),
+        environment_name: o.map(|o| o.environment_name.clone()),
+        path: o.map(|o| o.path.clone()).or_else(|| owner.map(|w| w.path)),
+    }
 }
 
 /// A done hand-off whose last word is under 24 h old (its pull request's state is not known).

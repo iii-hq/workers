@@ -6199,6 +6199,85 @@ async fn what_went_live_says_so_and_what_it_fixed() {
     assert!(again.unwrap().went_up);
 }
 
+/// D-233: the page is on another project, and the conversation of a fix still has its deployment: while it
+/// goes, once it ended, and after many others of every project.
+#[tokio::test]
+async fn what_became_of_a_fix_is_said_with_the_page_on_another_project() {
+    let (w, first, second) = one_ready_and_the_next_at_work().await;
+    let shown = async || {
+        let request = StatusRequest::default();
+        iii_cloud::status::status(&w.h.ctx, request).await.unwrap()
+    };
+    let ids = |all: &[RunningDeploy]| -> Vec<String> {
+        let ids = all.iter().map(|r| r.deploy.id.clone());
+        ids.collect()
+    };
+    let deploys = w.h.dir.path().join("pulls/deploys");
+    std::fs::write(&deploys, "deploying").unwrap();
+    let id = "d0000000-0000-4000-8000-000000000043";
+    let one = format!("/api/v1/teams/{ACME}/environments/{PROD}/deployments/{id}");
+    let (origin, said) = (w.repo.origin.clone(), deploys.clone());
+    Mock::given(method("GET"))
+        .and(path(one))
+        .respond_with(move |_: &wiremock::Request| {
+            let sha = git(&origin, &["rev-parse", "main"]);
+            let status = std::fs::read_to_string(&said).unwrap();
+            ResponseTemplate::new(200).set_body_json(deployment(id, 43, &sha, &status))
+        })
+        .mount(&w.server)
+        .await;
+    assert_eq!(w.fix(&first).await.deployed, None);
+    let up = w.puts_up(&first).await.unwrap();
+    let now = shown().await;
+    assert_eq!(ids(&now.running_deploys), [up.id.as_str()]);
+    assert!(now.fix_deploys.is_empty(), "{:?}", now.fix_deploys);
+    assert!(now.sending_deploys.is_empty(), "it is there: not sent now");
+
+    std::fs::write(&deploys, "ready").unwrap();
+    // The worker follows it by itself.
+    let mut now = shown().await;
+    for _ in 0..400 {
+        if now.running_deploys.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        now = shown().await;
+    }
+    assert!(now.running_deploys.is_empty() && now.deploys.is_empty());
+    assert_eq!(ids(&now.fix_deploys), [up.id.as_str()], "and no other one");
+    let one = &now.fix_deploys[0];
+    assert_eq!(one.deploy.outcome, Outcome::Ready);
+    assert_eq!(one.cloud_project_id.as_deref(), Some(SHOP));
+    assert_eq!(one.environment_name.as_deref(), Some("production"));
+    let listed = w.fix(&first).await;
+    assert_eq!(listed.deployed.as_ref(), Some(&up.id));
+    assert_eq!(w.fix(&second).await.deployed, None);
+
+    // Twenty are kept of all the projects together, and the ones the fixes in hand went up with.
+    for n in 0..30 {
+        let mut other = up.clone();
+        other.id = format!("e0000000-0000-4000-8000-0000000000{n:02}");
+        (other.environment_id, other.number) = (STAGING.into(), 100 + n);
+        other.created_at = format!("2099-01-01T00:00:{n:02}Z");
+        w.h.ctx.store.update(|s| s.put_deploy(other));
+    }
+    assert_eq!(ids(&shown().await.fix_deploys), [up.id]);
+}
+
+/// D-233: it is answered to after it went live. The turn has no commit that is ready, and its deployment is said.
+#[tokio::test]
+async fn a_live_fix_keeps_its_deployment_while_its_agent_answers() {
+    let (w, id, _) = ready_before_the_turn_ends("squash").await;
+    let up = w.puts_up(&id).await.unwrap();
+    w.rests().await;
+    {
+        let mut agent = w.agent.lock().unwrap();
+        (agent.said, agent.status) = (Some("Thanks! What was it?".into()), "running".into());
+    }
+    let working = w.until("at work", |f| f.state == FixState::Working).await;
+    assert_eq!((working.commit, working.deployed), (None, Some(up.id)));
+}
+
 /// A fix that is put up while the next one works names only what it is the fix of.
 #[tokio::test]
 async fn the_kept_fix_alone_names_its_own_failure() {

@@ -1912,6 +1912,11 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
                 });
             }
         }
+        let went_up = h.went_up.is_some() || fix.up.is_some();
+        let deployed = check.as_ref().filter(|_| went_up).and_then(|c| {
+            ctx.store
+                .read(|s| deployment_of(s, c).map(|d| d.id.clone()))
+        });
         let ready = check.filter(|_| state == FixState::Ready);
         let (changes, more_files) = match &ready {
             Some(c) => {
@@ -1950,6 +1955,7 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
             checked_at: ready.as_ref().map(|c| c.checked_at.clone()),
             commit: ready.as_ref().map(|c| c.commit.clone()),
             check_id: ready.map(|c| c.id),
+            deployed,
             review: h.kind == HandoffKind::Auto,
             worker: fix.worker.clone(),
             waits_for: None,
@@ -2005,6 +2011,7 @@ fn of_queue(s: &crate::store::State, q: &QueuedFix) -> FixStatus {
         cause: None,
         risk: None,
         check_id: None,
+        deployed: None,
         review: false,
         pull_request: None,
         commit: None,
@@ -2041,6 +2048,32 @@ pub(crate) fn check_of<'a>(
     own_checks(s, h)
         .find(|c| opened && c.ready && c.commit == newest.commit)
         .or(Some(newest))
+}
+
+/// The newest deployment that took a check that passed: made from it, or elsewhere of its commit.
+fn deployment_of<'a>(s: &'a crate::store::State, c: &Check) -> Option<&'a Deploy> {
+    let took = |d: &&Deploy| {
+        let its = match &d.check_id {
+            Some(id) => *id == c.id,
+            None => crate::deploy::same_commit(&d.commit.sha, &c.commit),
+        };
+        c.ready && its && d.environment_id == c.environment_id
+    };
+    s.deploys.iter().filter(took).max_by_key(|d| d.number)
+}
+
+/// The deployments that took the fixes in hand, whatever became of them, the newest first.
+pub(crate) fn deploys(s: &crate::store::State) -> Vec<&Deploy> {
+    let kept = s.ready_fixes.iter();
+    let kept = kept.filter_map(|h| crate::kept::check(s, h));
+    let own = s.handoffs.iter();
+    let own = own.filter_map(|h| check_of(s, h, h.fix.as_deref()?));
+    let took: Vec<&str> = kept
+        .chain(own)
+        .filter_map(|c| Some(deployment_of(s, c)?.id.as_str()))
+        .collect();
+    let all = s.deploys.iter();
+    all.filter(|d| took.contains(&d.id.as_str())).collect()
 }
 
 /// One of the six states a fix is shown in, and a short code when it did not get there.
