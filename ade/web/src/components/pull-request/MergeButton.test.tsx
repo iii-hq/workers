@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { MergeButton } from './MergeButton'
+import { SOONEST_MS } from './use-second-click'
 
 const onConfirm = vi.fn()
 let root: Root
@@ -26,7 +27,12 @@ const show = (more: Partial<ComponentProps<typeof MergeButton>> = {}) =>
   )
 const button = () => document.querySelector('button') as HTMLButtonElement
 const label = () => button().getAttribute('aria-label')
-const click = () => act(async () => button().click())
+/** Once the words can have been read. */
+const click = () =>
+  act(async () => {
+    vi.advanceTimersByTime(SOONEST_MS)
+    button().click()
+  })
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -60,6 +66,8 @@ it('takes a double click and a key held down for one', async () => {
     })
   await twice(1)
   await twice(2)
+  // Two quick presses of a key: a click without a count.
+  await twice(0)
   expect(onConfirm).not.toHaveBeenCalled()
   const held = new KeyboardEvent('keydown', {
     key: 'Enter',
@@ -104,6 +112,7 @@ it('starts anew when another commit, branch or method stands there', async () =>
     { commit: 'bbbbbbbbbb' },
     { base: 'next' },
     { method: 'merge' },
+    { also: 'Delete the branch' },
   ]) {
     await show()
     await click()
@@ -135,6 +144,8 @@ it('says what goes in where, before the first click and while it asks', async ()
   expect(heard()).toBe(all)
   await click()
   expect(heard()).toBe(all)
+  await show({ also: 'Delete the branch winter' })
+  expect(heard()).toContain('It also does this: Delete the branch winter.')
   await show({ does: 'turn-on-auto-merge' })
   expect(heard()).toContain('What is pushed until then goes in too.')
 })

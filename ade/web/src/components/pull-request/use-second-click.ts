@@ -3,11 +3,15 @@
 import { type KeyboardEvent, type MouseEvent, useState } from 'react'
 
 const HOLDS_MS = 3_000
+/** Sooner than that nobody has read the question. */
+export const SOONEST_MS = 500
 
 interface Armed {
   subject: string
   action: string
   element: HTMLElement
+  /** When it was. */
+  at: number
   /** The same for one arming, so React attaches it once. Taking it off again,
    * because the button went or is about something else, takes it back. */
   ref: (node: HTMLElement | null) => (() => void) | undefined
@@ -16,8 +20,7 @@ interface Armed {
 /**
  * A click arms a button, and only the second one does it. After three seconds,
  * with Escape, a press elsewhere or another window in front it is as before.
- * Unlike T3's, a double click and a key held down count once: nobody has read
- * the question by then.
+ * Unlike T3's, two quick clicks or presses and a key held down count once.
  *
  * `subject`: everything the click stands for, such as the commit. When that
  * changes in between, the second click is a first one again.
@@ -32,6 +35,7 @@ export function useSecondClick(subject: string) {
       subject,
       action,
       element,
+      at: Date.now(),
       ref: (node) => {
         if (!node) return undefined
         const listeners = new AbortController()
@@ -83,6 +87,7 @@ export function useSecondClick(subject: string) {
           active?.action === action &&
           active.element === event.currentTarget
         ) {
+          if (Date.now() - active.at < SOONEST_MS) return
           setArmed(null)
           onConfirm()
         } else arm(action, event.currentTarget)
