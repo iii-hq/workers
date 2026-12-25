@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
-import { act, useState } from 'react'
+import { act, useEffect, useRef, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Conversation } from '@/types/chat'
 
-const mocks = vi.hoisted(() => ({ useConversationsCtx: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  useConversationsCtx: vi.fn(),
+  phone: false,
+  /** Whether a view that opens takes the caret, as on a desktop. */
+  caret: false,
+}))
 
 vi.mock('@/lib/conversations-context', () => ({
   useConversationsCtx: mocks.useConversationsCtx,
@@ -14,7 +19,7 @@ vi.mock('@/hooks/use-container-narrow', () => ({
 }))
 vi.mock('@/hooks/use-media-query', () => ({
   DESKTOP_POINTER_QUERY: '(hover: hover) and (pointer: fine)',
-  useMediaQuery: () => false,
+  useMediaQuery: (query: string) => mocks.phone && query.includes('max-width'),
 }))
 // The sidebar as one button per chat, so a test can pick one in a pane.
 vi.mock('@/components/sidebar/ConversationSidebar', () => ({
@@ -38,14 +43,36 @@ vi.mock('@/components/sidebar/ConversationSidebar', () => ({
   ),
 }))
 vi.mock('./ChatView', () => ({
-  ChatView: ({ conversation }: { conversation: Conversation }) => (
-    <div data-chat-conversation-id={conversation.id} />
-  ),
+  ChatView: ({
+    conversation,
+    onBack,
+    takesCaret = true,
+    onUsed,
+  }: {
+    conversation: Conversation
+    onBack?: () => void
+    takesCaret?: boolean
+    onUsed?: () => void
+  }) => {
+    const box = useRef<HTMLTextAreaElement>(null)
+    useEffect(() => {
+      if (mocks.caret && takesCaret) box.current?.focus()
+    }, [takesCaret])
+    return (
+      <div data-chat-conversation-id={conversation.id}>
+        <textarea ref={box} />
+        <button type="button" data-use onClick={onUsed} />
+        <button type="button" data-back onClick={onBack} />
+      </div>
+    )
+  },
 }))
 
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { resolveActiveConversationId } from '@/hooks/use-conversations'
 import {
   chatPaneKey,
+  loadPaneChat,
   resetChatPanesForTest,
   savePaneChat,
 } from '@/lib/chat-pane-selection'
@@ -67,6 +94,25 @@ function conversation(id: string): Conversation {
 const conversations = ['chat-a', 'chat-b', 'chat-c'].map(conversation)
 let globalActive: string | null = null
 
+/** What of the store does not matter here. */
+const store = {
+  watchConversation: vi.fn(() => vi.fn()),
+  createNew: vi.fn(),
+  rename: vi.fn(),
+  remove: vi.fn(),
+  setModel: vi.fn(),
+  setWorkingDir: vi.fn(),
+  appendMessage: vi.fn(),
+  updateMessage: vi.fn(),
+  compactConversation: vi.fn(),
+  getDraftText: () => undefined,
+  getDraftAttachments: () => undefined,
+  backend: {},
+  modelOptions: [],
+  catalogLoading: false,
+  connectionState: 'connected',
+}
+
 /**
  * The store's one active chat, live: `select` moves it and every pane
  * re-renders, the way the conversations provider does.
@@ -85,23 +131,11 @@ function Store({
   const [activeId, setActiveId] = useState<string | null>(initial)
   globalActive = activeId
   mocks.useConversationsCtx.mockImplementation(() => ({
+    ...store,
     conversations,
     activeId,
     active: conversations.find((c) => c.id === activeId) ?? null,
-    watchConversation: vi.fn(() => vi.fn()),
-    createNew: vi.fn(),
     select: setActiveId,
-    rename: vi.fn(),
-    remove: vi.fn(),
-    setModel: vi.fn(),
-    setWorkingDir: vi.fn(),
-    appendMessage: vi.fn(),
-    updateMessage: vi.fn(),
-    compactConversation: vi.fn(),
-    backend: {},
-    modelOptions: [],
-    catalogLoading: false,
-    connectionState: 'connected',
     missingConversationIds: new Set(missing),
   }))
   return <TooltipProvider>{children()}</TooltipProvider>
@@ -168,6 +202,422 @@ async function pick(pane: string, id: string) {
   })
 }
 
+/* A page that was just loaded: until the engine answers, the list holds only
+   an empty draft, and the store's active chat is swapped for it. */
+
+let draft: Conversation = { ...conversation('draft'), draft: true }
+const draftIs = (now: Partial<Conversation>) => {
+  draft = { ...draft, ...now }
+}
+let page: {
+  arrive: (list: Conversation[], missing?: string[]) => void
+  select: (id: string) => void
+}
+
+/** The store as it boots, its rule for the active chat included. */
+function Booting({ children }: { children: () => React.ReactNode }) {
+  const [list, setList] = useState<Conversation[]>([draft])
+  const [missing, setMissing] = useState<ReadonlySet<string>>(new Set())
+  const [activeId, setActiveId] = useState<string | null>(() =>
+    localStorage.getItem('active'),
+  )
+  const pending = useRef<string | null>(null)
+  const select = (id: string) => {
+    pending.current = id
+    setActiveId(id)
+  }
+  useEffect(() => {
+    const next = resolveActiveConversationId({
+      conversationIds: list.map((c) => c.id),
+      activeId,
+      pendingSelectId: pending.current,
+    })
+    pending.current = next.pendingSelectId
+    if (next.activeId !== activeId) setActiveId(next.activeId)
+  }, [list, activeId])
+  useEffect(() => {
+    if (activeId) localStorage.setItem('active', activeId)
+  }, [activeId])
+  globalActive = activeId
+  page = {
+    arrive: (found, gone = []) => {
+      setList([...found, draft])
+      setMissing((was) => (gone.length > 0 ? new Set(gone) : was))
+    },
+    select,
+  }
+  mocks.useConversationsCtx.mockImplementation(() => ({
+    ...store,
+    conversations: list,
+    activeId,
+    active: list.find((c) => c.id === activeId) ?? null,
+    createNew: () => {
+      select('draft')
+      return 'draft'
+    },
+    select,
+    missingConversationIds: missing,
+  }))
+  return <TooltipProvider>{children()}</TooltipProvider>
+}
+
+/** Load the page anew, with what each pane and the store remember. */
+async function reload(
+  remembered: Record<string, string>,
+  active = Object.values(remembered)[0],
+) {
+  for (const [pane, id] of Object.entries(remembered))
+    savePaneChat(chatPaneKey('tab-a', pane), id)
+  localStorage.setItem('active', active)
+  await showPanes(Object.keys(remembered))
+}
+const showPanes = (panes: string[]) =>
+  render(
+    <Booting>
+      {() =>
+        panes.map((pane) => (
+          <section key={pane} data-pane={`tab-a:${pane}`}>
+            <ChatPanel density="dock" paneKey={chatPaneKey('tab-a', pane)} />
+          </section>
+        ))
+      }
+    </Booting>,
+  )
+const inPane = (pane: string) =>
+  document.activeElement?.closest(`[data-pane="tab-a:${pane}"]`) != null
+const press = (pane: string) =>
+  act(async () => {
+    host
+      .querySelector(`[data-pane="tab-a:${pane}"] > *`)
+      ?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))
+  })
+/** What the view reports when somebody writes, attaches or sends in it. */
+const use = (pane: string) =>
+  act(async () =>
+    host
+      .querySelector<HTMLElement>(`[data-pane="tab-a:${pane}"] [data-use]`)
+      ?.click(),
+  )
+const arrive = (list = conversations, missing?: string[]) =>
+  act(async () => page.arrive(list, missing))
+
+describe('a reload', () => {
+  beforeEach(() => {
+    draftIs({ draft: true, messages: [] })
+    mocks.phone = false
+    mocks.caret = false
+  })
+
+  it('opens the chat again once the engine has listed it', async () => {
+    await reload({ 'pane-1': 'chat-c' })
+    // Nothing to wait in front of: the new chat can be used meanwhile.
+    expect(shownIn('tab-a:pane-1')).toBe('draft')
+    await arrive()
+    expect(shownIn('tab-a:pane-1')).toBe('chat-c')
+    expect(globalActive).toBe('chat-c')
+  })
+
+  it('does so when another browser tab has used another chat since', async () => {
+    await reload({ 'pane-1': 'chat-c' }, 'chat-b')
+    await arrive()
+    expect(shownIn('tab-a:pane-1')).toBe('chat-c')
+    expect(globalActive).toBe('chat-c')
+  })
+
+  it('stays on the active chat when the old one is gone', async () => {
+    await reload({ 'pane-1': 'chat-gone' })
+    await arrive(conversations, ['chat-gone'])
+    expect(shownIn('tab-a:pane-1')).toBe('draft')
+    expect(host.textContent).not.toContain('No chat selected')
+    expect(loadPaneChat(chatPaneKey('tab-a', 'pane-1'))).toBe('draft')
+    // And follows it again.
+    await act(async () => page.select('chat-b'))
+    expect(shownIn('tab-a:pane-1')).toBe('chat-b')
+  })
+
+  it('leaves the person in the new chat they have used', async () => {
+    await reload({ 'pane-1': 'chat-c' })
+    const view = host.querySelector('[data-chat-conversation-id]')
+    await use('pane-1')
+    await arrive()
+    expect(shownIn('tab-a:pane-1')).toBe('draft')
+    expect(globalActive).toBe('draft')
+    // The very same view: a new one would lose the caret and an open menu.
+    expect(host.querySelector('[data-chat-conversation-id]')).toBe(view)
+    // What they sent makes it a chat of the list.
+    draftIs({ draft: false })
+    await arrive([...conversations])
+    expect(shownIn('tab-a:pane-1')).toBe('draft')
+  })
+
+  it('does so in the pane they used, wherever they go next', async () => {
+    await reload({ 'pane-1': 'chat-c', 'pane-2': 'chat-b' })
+    await press('pane-1')
+    await use('pane-1')
+    await press('pane-2')
+    await arrive()
+    expect(shownIn('tab-a:pane-1')).toBe('draft')
+    expect(shownIn('tab-a:pane-2')).toBe('chat-b')
+    expect(globalActive).toBe('chat-b')
+  })
+
+  it('also when they come back to it', async () => {
+    await reload({ 'pane-1': 'chat-c', 'pane-2': 'chat-b' })
+    await use('pane-1')
+    await press('pane-2')
+    await press('pane-1')
+    await arrive()
+    expect(shownIn('tab-a:pane-1')).toBe('draft')
+    expect(globalActive).toBe('draft')
+  })
+
+  it('leaves the person in a chat they picked before the list came', async () => {
+    await reload({ 'pane-1': 'chat-c' })
+    // The palette, or a link: the chat itself isn't listed yet either.
+    await act(async () => page.select('chat-b'))
+    await arrive()
+    expect(shownIn('tab-a:pane-1')).toBe('chat-b')
+    expect(globalActive).toBe('chat-b')
+  })
+
+  it('also in one that the list does not hold', async () => {
+    await reload({ 'pane-1': 'chat-c' })
+    await act(async () => page.select('chat-far-back'))
+    await arrive()
+    expect(globalActive).toBe('chat-far-back')
+    await arrive([...conversations, conversation('chat-far-back')])
+    expect(shownIn('tab-a:pane-1')).toBe('chat-far-back')
+  })
+
+  it('so too in the pane they picked it in', async () => {
+    await reload({ 'pane-1': 'chat-c', 'pane-2': 'chat-b' })
+    await press('pane-2')
+    await act(async () => page.select('chat-a'))
+    await arrive()
+    expect(shownIn('tab-a:pane-2')).toBe('chat-a')
+    expect(shownIn('tab-a:pane-1')).toBe('chat-c')
+  })
+
+  it('leaves the person in a new chat they asked for', async () => {
+    await reload({ 'pane-1': 'chat-c' })
+    await pick('tab-a:pane-1', 'draft')
+    await arrive()
+    expect(shownIn('tab-a:pane-1')).toBe('draft')
+  })
+
+  it('gives two panes each their own chat back, also after a press', async () => {
+    await reload({ 'pane-1': 'chat-c', 'pane-2': 'chat-b' })
+    await press('pane-2')
+    await arrive()
+    expect(shownIn('tab-a:pane-1')).toBe('chat-c')
+    expect(shownIn('tab-a:pane-2')).toBe('chat-b')
+    // The pane pressed last is the one the person is in.
+    expect(globalActive).toBe('chat-b')
+  })
+
+  it('leaves a phone on the list it was opened on meanwhile', async () => {
+    mocks.phone = true
+    await reload({ 'pane-1': 'chat-c' })
+    await act(async () =>
+      host.querySelector<HTMLElement>('[data-back]')?.click(),
+    )
+    expect(shownIn('tab-a:pane-1')).toBeUndefined()
+    await arrive()
+    expect(shownIn('tab-a:pane-1')).toBeUndefined()
+    expect(globalActive).toBe('chat-c')
+    // A chat somebody asks for still leaves the list.
+    await act(async () => page.select('chat-b'))
+    expect(shownIn('tab-a:pane-1')).toBe('chat-b')
+  })
+
+  it('leaves the caret with somebody who is writing elsewhere', async () => {
+    mocks.caret = true
+    await reload({ 'pane-1': 'chat-c' })
+    const terminal = document.body.appendChild(
+      document.createElement('textarea'),
+    )
+    terminal.focus()
+    await arrive()
+    expect(shownIn('tab-a:pane-1')).toBe('chat-c')
+    expect(document.activeElement).toBe(terminal)
+    terminal.remove()
+    // A chat they pick there has it, as ever.
+    await pick('tab-a:pane-1', 'chat-b')
+    expect(inPane('pane-1')).toBe(true)
+  })
+
+  it('takes the caret along when it was in this pane, or nowhere', async () => {
+    mocks.caret = true
+    await reload({ 'pane-1': 'chat-c' })
+    expect(inPane('pane-1')).toBe(true)
+    await arrive()
+    expect(shownIn('tab-a:pane-1')).toBe('chat-c')
+    expect(inPane('pane-1')).toBe(true)
+  })
+
+  it('gives it to a chat somebody asks for later, the same one too', async () => {
+    mocks.caret = true
+    await reload({ 'pane-1': 'chat-c' })
+    const terminal = document.body.appendChild(
+      document.createElement('textarea'),
+    )
+    terminal.focus()
+    await arrive()
+    for (const id of ['chat-b', 'chat-c']) {
+      terminal.focus()
+      // The palette: outside the pane.
+      await act(async () => page.select(id))
+      expect(shownIn('tab-a:pane-1')).toBe(id)
+      expect(inPane('pane-1')).toBe(true)
+    }
+    terminal.remove()
+  })
+
+  it('leaves it in the other pane, whose draft somebody writes in', async () => {
+    mocks.caret = true
+    await reload({ 'pane-1': 'chat-c', 'pane-2': 'chat-b' })
+    await act(async () =>
+      host
+        .querySelector<HTMLElement>('[data-pane="tab-a:pane-2"] textarea')
+        ?.focus(),
+    )
+    await use('pane-2')
+    await arrive()
+    expect(shownIn('tab-a:pane-2')).toBe('draft')
+    expect(shownIn('tab-a:pane-1')).toBe('chat-c')
+    expect(inPane('pane-2')).toBe(true)
+    expect(globalActive).toBe('draft')
+  })
+
+  it('is not taken by a pane that still waits', async () => {
+    mocks.caret = true
+    await reload({ 'pane-1': 'chat-c', 'pane-2': 'chat-b' })
+    const first = '[data-pane="tab-a:pane-1"] textarea'
+    await act(async () => host.querySelector<HTMLElement>(first)?.focus())
+    // The second one's chat is further back than the list reaches.
+    await arrive([conversation('chat-c')])
+    expect(shownIn('tab-a:pane-1')).toBe('chat-c')
+    expect(inPane('pane-1')).toBe(true)
+    await arrive()
+    expect(shownIn('tab-a:pane-2')).toBe('chat-b')
+    expect(inPane('pane-1')).toBe(true)
+    expect(globalActive).toBe('chat-c')
+  })
+
+  it('nor when its chat turns out to be gone', async () => {
+    mocks.caret = true
+    await reload({ 'pane-1': 'chat-c', 'pane-2': 'chat-gone' })
+    const first = '[data-pane="tab-a:pane-1"] textarea'
+    await act(async () => host.querySelector<HTMLElement>(first)?.focus())
+    await arrive()
+    await arrive(conversations, ['chat-gone'])
+    expect(inPane('pane-1')).toBe(true)
+    // The second one follows the first from here on, without the caret.
+    await pick('tab-a:pane-1', 'chat-a')
+    expect(shownIn('tab-a:pane-2')).toBe('chat-a')
+    expect(inPane('pane-1')).toBe(true)
+  })
+
+  it('nor when somebody asks for a new chat in the other one', async () => {
+    mocks.caret = true
+    await reload({ 'pane-1': 'chat-c', 'pane-2': 'chat-b' })
+    const first = '[data-pane="tab-a:pane-1"] textarea'
+    await act(async () => host.querySelector<HTMLElement>(first)?.focus())
+    await arrive([conversation('chat-c')])
+    await pick('tab-a:pane-1', 'draft')
+    expect(shownIn('tab-a:pane-1')).toBe('draft')
+    expect(inPane('pane-1')).toBe(true)
+    await arrive()
+    expect(shownIn('tab-a:pane-2')).toBe('chat-b')
+  })
+
+  it('nor when both have their chats back in one go', async () => {
+    mocks.caret = true
+    await reload({ 'pane-1': 'chat-c', 'pane-2': 'chat-b' })
+    const first = '[data-pane="tab-a:pane-1"] textarea'
+    await act(async () => host.querySelector<HTMLElement>(first)?.focus())
+    await act(async () => {
+      page.arrive([conversation('chat-c')])
+      page.arrive(conversations)
+    })
+    expect(shownIn('tab-a:pane-2')).toBe('chat-b')
+    expect(inPane('pane-1')).toBe(true)
+  })
+
+  it('stays out of the box when somebody only presses the pane', async () => {
+    mocks.caret = true
+    await reload({ 'pane-1': 'chat-c', 'pane-2': 'chat-b' })
+    const first = '[data-pane="tab-a:pane-1"] textarea'
+    await act(async () => host.querySelector<HTMLElement>(first)?.focus())
+    await arrive()
+    await press('pane-2')
+    expect(globalActive).toBe('chat-b')
+    expect(inPane('pane-2')).toBe(false)
+  })
+
+  it('goes to the chat although a button was pressed for it', async () => {
+    mocks.caret = true
+    await reload({ 'pane-1': 'chat-c' })
+    const button = document.body.appendChild(document.createElement('button'))
+    button.focus()
+    await arrive()
+    expect(inPane('pane-1')).toBe(true)
+    button.remove()
+  })
+
+  it('goes to a chat that came back quietly, once it is picked', async () => {
+    mocks.caret = true
+    mocks.phone = true
+    await reload({ 'pane-1': 'chat-c' })
+    const terminal = document.body.appendChild(
+      document.createElement('textarea'),
+    )
+    terminal.focus()
+    await arrive()
+    expect(document.activeElement).toBe(terminal)
+    await act(async () =>
+      host.querySelector<HTMLElement>('[data-back]')?.click(),
+    )
+    await pick('tab-a:pane-1', 'chat-c')
+    expect(inPane('pane-1')).toBe(true)
+    terminal.remove()
+  })
+
+  it('waits on for its own chat when the other pane is closed', async () => {
+    await reload({ 'pane-1': 'chat-c', 'pane-2': 'chat-b' })
+    await press('pane-2')
+    await arrive([conversation('chat-b')])
+    expect(globalActive).toBe('chat-b')
+    await showPanes(['pane-1'])
+    await arrive()
+    expect(shownIn('tab-a:pane-1')).toBe('chat-c')
+    expect(globalActive).toBe('chat-c')
+  })
+
+  it('waits on in one pane when the other has its chat already', async () => {
+    await reload({ 'pane-1': 'chat-c', 'pane-2': 'chat-b' })
+    await arrive([conversation('chat-c')])
+    expect(shownIn('tab-a:pane-1')).toBe('chat-c')
+    await press('pane-2')
+    await arrive()
+    expect(shownIn('tab-a:pane-2')).toBe('chat-b')
+    expect(shownIn('tab-a:pane-1')).toBe('chat-c')
+  })
+
+  it('has a chat to write in when the engine never answers', async () => {
+    await reload({ 'pane-1': 'chat-c' })
+    expect(shownIn('tab-a:pane-1')).toBe('draft')
+    // The next reload still knows the chat.
+    await act(async () => root?.unmount())
+    resetChatPanesForTest()
+    root = createRoot(host)
+    await reload({}, localStorage.getItem('active') ?? '')
+    expect(sessionStorage.getItem('console:chat:pane-chats')).toContain(
+      'chat-c',
+    )
+  })
+})
+
 describe('ChatPanel in workspace panes', () => {
   it('keeps each workspace tab on its own chat', async () => {
     // One store across tab switches: re-rendering Workspace keeps its state.
@@ -200,13 +650,16 @@ describe('ChatPanel in workspace panes', () => {
   })
 
   it('remembers a pane’s chat across a reload', async () => {
-    await render(<Workspace tab="tab-a" />)
+    await reload({ 'pane-1': 'chat-a' })
+    await arrive()
     await pick('tab-a:pane-1', 'chat-c')
     await act(async () => root?.unmount())
     resetChatPanesForTest()
     root = createRoot(host)
 
-    await render(<Workspace tab="tab-a" initial="chat-a" />)
+    // A list that is empty at first, as on every page that was just loaded.
+    await reload({ 'pane-1': 'chat-c' }, localStorage.getItem('active') ?? '')
+    await arrive()
     expect(shownIn('tab-a:pane-1')).toBe('chat-c')
     expect(globalActive).toBe('chat-c')
   })
