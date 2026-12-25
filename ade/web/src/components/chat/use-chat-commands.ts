@@ -210,6 +210,7 @@ export function useChatCommands(host: ChatCommandsHost): {
       )
       return true
     }
+    askedAbout.current = null
     if (found) await askWorker(found, typed)
     return found !== null
   }
