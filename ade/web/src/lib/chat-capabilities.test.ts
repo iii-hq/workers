@@ -18,6 +18,7 @@ const DEFAULT_LIST = [
   'harness::set-description',
   'harness::projects::on-changed',
   'harness::chat-settings::on-changed',
+  'harness::link',
 ]
 const INTERNAL = [
   'harness::folders::list',
@@ -56,6 +57,7 @@ describe('chat capabilities (spec §0.2)', () => {
       projects: true,
       setDescription: true,
       contextItems: true,
+      links: true,
       chatSettings: true,
       sideChats: true,
       harnessRetry: false,
@@ -91,6 +93,7 @@ describe('chat capabilities (spec §0.2)', () => {
       projects: true,
       setDescription: false,
       contextItems: true,
+      links: false,
       chatSettings: false,
       sideChats: true,
       harnessRetry: false,
