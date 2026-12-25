@@ -847,6 +847,30 @@ export function describePlaces(
       )
     })
 
+    it('swaps the second of two that waited, and the gap stays', async () => {
+      await open('', editing)
+      const places = [await hold(), await hold()]
+      await show(
+        chat('one', { ...editing, editQueuedRequest: { id: 'q1', nonce: 1 } }),
+      )
+      await run(() => {})
+      const got: PlacedWords[] = []
+      for (const [i, text] of ['First one.', 'Second one.'].entries()) {
+        await run(() => {
+          places[i].insert(text, { placed: (words) => got.push(words) })
+        })
+      }
+      await show(chat('one', { ...editing, queuedForEdit: [] }))
+      await run(() => {})
+      expect(got.map((words) => words.text())).toEqual([
+        'First one.',
+        'Second one.',
+      ])
+      await run(() => void got[1].replace('uh second one'))
+      expect(got[1].text()).toBe('uh second one')
+      expect(draft()?.split(' ')).toHaveLength(5)
+    })
+
     it('goes into the message that was being edited', async () => {
       await open('', editing)
       await show(

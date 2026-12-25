@@ -20,7 +20,7 @@ function continued(line: string, count = 1): string {
 }
 
 /** Spoken lines behind `before`, and what is `after` them with its numbers right. */
-export function inLines(
+function inLines(
   before: string,
   words: string,
   after: string,
@@ -53,7 +53,7 @@ export function inLines(
 }
 
 /** Where `offset` in `was` is in `is`, which only has other numbers in front of its lines. */
-export function renumbered(was: string, is: string, offset: number): number {
+function renumbered(was: string, is: string, offset: number): number {
   const line = was.slice(0, offset).split('\n').length - 1
   const toEnd = was.slice(offset).split('\n')[0].length
   return (
@@ -66,3 +66,37 @@ export function renumbered(was: string, is: string, offset: number): number {
 
 export const isInCode = (before: string) =>
   (before.match(/^[ \t]*(```|~~~)/gm)?.length ?? 0) % 2 === 1
+
+/** A place in a stored draft; not `found`, it is the end of it. */
+export interface StoredSpot {
+  text: string
+  before: string
+  after: string
+  found: boolean
+}
+
+/** The draft with `words` there, and where its files stand in it then. */
+export function writeInto(
+  { text, before, after: rest, found }: StoredSpot,
+  words: string,
+  files: ReadonlyMap<string, number> | undefined,
+  behindIt: ReadonlySet<string> | undefined,
+): { text: string; files?: ReadonlyMap<string, number> } {
+  const { lines, after } = inLines(before, words, rest)
+  const written = (before + lines).length
+  const behind = text.length - rest.length
+  const move = (id: string, offset: number) => {
+    if (!found) return Math.min(offset, text.length)
+    // A message put back since can have moved it in front.
+    return behindIt?.has(id) && offset >= behind
+      ? written + renumbered(rest, after, offset - behind)
+      : Math.min(offset, before.length)
+  }
+  const moved = new Map(
+    [...(files ?? [])].map(([id, at]) => [id, move(id, at)]),
+  )
+  return {
+    text: before + lines + after,
+    ...(moved.size > 0 ? { files: moved } : {}),
+  }
+}

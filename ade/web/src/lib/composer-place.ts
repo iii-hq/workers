@@ -14,7 +14,7 @@ import {
   composerUsedLast,
   forgetComposer,
 } from './composer-insert'
-import { inLines, isInCode, renumbered } from './stored-draft-lines'
+import { isInCode, type StoredSpot, writeInto } from './stored-draft-lines'
 
 export interface PlaceAround {
   before: string
@@ -244,16 +244,20 @@ export function flushPlaces(composerId: string): void {
   }
 }
 
+/**
+ * Words that waited were fitted to an empty draft. By now others that waited
+ * can stand there, or a message that was put back.
+ */
+const gapBetween = (before: string, text: string) =>
+  /\S$/.test(before) && /^\S/.test(text) ? ' ' : ''
+
 /** Words that waited, into the editor that has their draft now. */
 function putWaiting(place: Held): void {
   if (!place.waiting || !place.here) return
   const { text, dictation } = place.waiting
   held.delete(place)
-  // They were fitted to an empty draft; others that waited can stand there now.
-  const joins = /\S$/.test(place.here.around().before) && /^\S/.test(text)
-  if (!putInEditor(place, joins ? ` ${text}` : text, dictation)) {
-    dictation?.lost?.()
-  }
+  const gap = gapBetween(place.here.around().before, text)
+  if (!putInEditor(place, text, dictation, gap)) dictation?.lost?.()
   place.here.release()
 }
 
@@ -277,7 +281,9 @@ function deliver(place: Held, tries = EDITOR_COMES_TRIES): void {
     return
   }
   held.delete(place)
-  if (boxes.length > 0 || !writeStored(place, place.waiting.text)) {
+  const { text } = place.waiting
+  const gap = gapBetween(storedPlace(place)?.before ?? '', text)
+  if (boxes.length > 0 || !writeStored(place, gap + text)) {
     place.waiting.dictation?.lost?.()
   }
 }
@@ -293,11 +299,12 @@ function putInEditor(
   place: Held,
   text: string,
   dictation?: Dictation,
+  gap = '',
 ): boolean {
   const { here, keeper } = place
   if (!here || !keeper) return false
   try {
-    const words = here.insert(text, dictation)
+    const words = behindGap(here.insert(gap + text, dictation), gap)
     if (dictation?.placed) dictation.placed(placedIn(keeper, here, words))
     else words.release()
     return true
@@ -306,6 +313,16 @@ function putInEditor(
     return false
   }
 }
+
+/** The words without the gap in front of them, which stays when they change. */
+const behindGap = (words: EditorWords, gap: string): EditorWords =>
+  gap === ''
+    ? words
+    : {
+        text: () => words.text()?.slice(gap.length) ?? null,
+        replace: (next) => words.replace(gap + next),
+        release: () => words.release(),
+      }
 
 function placedIn(
   keeper: PlaceKeeper,
@@ -325,7 +342,12 @@ function placedIn(
     text,
     replace(next) {
       if (text() === null) return false
-      words.replace(next)
+      try {
+        words.replace(next)
+      } catch (error) {
+        console.error('the other wording did not go into the draft', error)
+        return false
+      }
       if (!typesOutside(keeper.element())) keeper.focus()
       return true
     },
@@ -334,9 +356,7 @@ function placedIn(
 }
 
 /** What is on either side of the place in the stored draft; null without one. */
-function storedPlace(
-  place: Held,
-): { text: string; before: string; after: string; found: boolean } | null {
+function storedPlace(place: Held): StoredSpot | null {
   const text =
     place.chatId === undefined ? null : (drafts?.text(place.chatId) ?? null)
   if (text === null) return null
@@ -349,26 +369,9 @@ function storedPlace(
 function writeStored(place: Held, words: string): boolean {
   const at = storedPlace(place)
   if (!at || place.chatId === undefined || !drafts) return false
-  const { text, before, found } = at
-  const { lines, after } = inLines(before, words, at.after)
-  const next = before + lines + after
-  const written = (before + lines).length
-  const behind = text.length - at.after.length
-  const moved = [...(drafts.places(place.chatId) ?? [])].map(
-    ([id, offset]): [string, number] => [
-      id,
-      !found
-        ? Math.min(offset, text.length)
-        : place.saved?.behind.has(id)
-          ? written + renumbered(at.after, after, offset - behind)
-          : Math.min(offset, before.length),
-    ],
-  )
-  drafts.write(
-    place.chatId,
-    next,
-    moved.length > 0 ? new Map(moved) : undefined,
-  )
+  const files = drafts.places(place.chatId)
+  const next = writeInto(at, words, files, place.saved?.behind)
+  drafts.write(place.chatId, next.text, next.files)
   return true
 }
 

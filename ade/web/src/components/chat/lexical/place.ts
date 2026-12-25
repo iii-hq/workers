@@ -239,12 +239,19 @@ function putWords(
       stop()
       states.push({ draft: editor.getEditorState(), at })
       const { from, to } = at
-      const end = write(next, at, (first, last) => first >= from && last <= to)
-      at = { from, to: end }
-      whole = read()
-      wordings.set(shown(), next)
-      states.push({ draft: editor.getEditorState(), at })
-      stop = listen()
+      try {
+        const end = write(
+          next,
+          at,
+          (first, last) => first >= from && last <= to,
+        )
+        at = { from, to: end }
+        whole = read()
+        wordings.set(shown(), next)
+        states.push({ draft: editor.getEditorState(), at })
+      } finally {
+        stop = listen()
+      }
     },
     release: () => stop(),
   }

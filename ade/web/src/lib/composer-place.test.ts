@@ -129,6 +129,55 @@ it('keeps a file behind the text of a draft that was put together anew', () => {
   ])
 })
 
+it('keeps words that waited apart from a message put back meanwhile', async () => {
+  const written = vi.fn()
+  undo.push(
+    connectStoredDrafts({
+      text: () => 'first',
+      places: () => undefined,
+      write: written,
+    }),
+  )
+  const { state, leave } = box('b', 'one', '')
+  const place = holdComposerPlace()
+  state.subject = 'queued'
+  expect(place?.insert('The log.')).toBe(true)
+  leave()
+  await vi.waitFor(() => expect(written).toHaveBeenCalledOnce())
+  expect(written.mock.calls[0][1]).toBe('first The log.')
+})
+
+it('leaves a file in front that a message put back moved there', () => {
+  const written = vi.fn()
+  const saved = { before: 'Check ', after: 'now see it ' }
+  const text = 'message\n\nCheck now see it '
+  undo.push(
+    connectStoredDrafts({
+      text: () => text,
+      places: () => new Map([['a1', 9]]),
+      write: written,
+    }),
+  )
+  const { leave, keeper } = box('b', 'one', 'Check now see it ')
+  const hold = keeper.hold
+  keeper.hold = () => ({
+    ...(hold() as EditorPlace),
+    saved: () => ({
+      text: 'Check now see it ',
+      start: saved,
+      end: saved,
+      behind: new Set(['a1']),
+    }),
+  })
+  const place = holdComposerPlace()
+  leave()
+  expect(place?.insert('the log ')).toBe(true)
+  expect(written.mock.calls[0].slice(1)).toEqual([
+    'message\n\nCheck the log now see it ',
+    new Map([['a1', 9]]),
+  ])
+})
+
 it('asks for the box in focus when what is near stands beside several', () => {
   const near = document.createElement('button')
   const boxes = ['a', 'b'].map((id) => {
