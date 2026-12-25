@@ -187,7 +187,7 @@ async fn close(deps: &Deps, st: &StreamState) {
         let _ = slack::call(
             deps,
             "chat.stopStream",
-            json!({ "channel": st.channel, "message_ts": ts, "thread_ts": st.thread_ts }),
+            json!({ "channel": st.channel, "ts": ts }),
         )
         .await;
     }
@@ -249,8 +249,7 @@ async fn append_stream(deps: &Deps, st: &StreamState, ts: &str, delta: &str) -> 
         "chat.appendStream",
         json!({
             "channel": st.channel,
-            "message_ts": ts,
-            "thread_ts": st.thread_ts,
+            "ts": ts,
             "chunks": [{ "type": "markdown_text", "text": delta }],
         }),
     )
