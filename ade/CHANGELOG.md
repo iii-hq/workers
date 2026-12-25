@@ -4,9 +4,8 @@
 
 ### Changed
 
-- **Storing a key again never takes it from the workers that had it.** When the console could not
-  read who may use a stored key, it wrote the key for the asking worker alone. Now it writes
-  nothing and says why.
+- **A key is no longer stored while the console can't read who may use it.** It wrote the key for the
+  asking worker alone then, and the others lost it without a word. Now it writes nothing and says why.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP

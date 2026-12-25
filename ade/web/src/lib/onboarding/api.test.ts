@@ -8,6 +8,7 @@ import {
   SignInRequiredError,
   type StepProgress,
 } from './api'
+import { awaitFunctions } from './functions'
 import type { PlanStep } from './plan'
 
 const call = vi.fn()
@@ -43,6 +44,11 @@ vi.mock('@/lib/iii-client', () => ({
     },
   }),
 }))
+
+vi.mock('./functions', async (importOriginal) => {
+  const real = await importOriginal<typeof import('./functions')>()
+  return { ...real, awaitFunctions: vi.fn(real.awaitFunctions) }
+})
 
 vi.mock('@/pages/Workers/api/workers', () => ({
   fetchEngineWorkersList: async () => {
@@ -134,6 +140,18 @@ describe('runStep store-secret', () => {
       'secrets::access',
       { name: 'DEEPSEEK_API_KEY', consumers: ['llm-router'], store: 'env' },
       expect.anything(),
+    )
+  })
+
+  // Prevents: a step that fails because the secrets worker it has just added
+  // cannot say yet who may read the key.
+  it.each([
+    { mode: 'paste', value: 'sk-e2e-pasted-7777' },
+    { mode: 'env' },
+  ] as const)('waits for the read of its readers, $mode', async (input) => {
+    await runStep(storeStep(input), context)
+    expect(vi.mocked(awaitFunctions).mock.lastCall?.[0]).toContain(
+      'secrets::get',
     )
   })
 
