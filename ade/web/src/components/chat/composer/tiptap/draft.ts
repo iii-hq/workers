@@ -241,9 +241,28 @@ export function loadDraft(editor: Editor, { doc }: OpenedDraft): void {
   )
   editor.emit('transaction', {
     editor,
-    transaction: editor.state.tr,
+    transaction: editor.state.tr.setMeta(DRAFT_LOADED, true),
     appendedTransactions: [],
   })
+}
+
+const DRAFT_LOADED = 'composerDraftLoaded'
+
+/** Whether it put a whole draft in, which nobody is typing in yet. */
+export function isDraftLoad(tr: Transaction): boolean {
+  return tr.getMeta(DRAFT_LOADED) === true
+}
+
+/** Put a draft in the place of what is there, which an undo brings back. */
+export function replaceDraft(editor: Editor, { doc }: OpenedDraft): void {
+  const tr = closeHistory(editor.state.tr)
+  tr.replaceWith(0, tr.doc.content.size, doc.content)
+  editor.view.dispatch(
+    tr
+      .setSelection(Selection.atEnd(tr.doc))
+      .setStoredMarks([])
+      .setMeta(DRAFT_LOADED, true),
+  )
 }
 
 /** Take chips out whose files are gone. It is no undo step of its own. */
