@@ -295,15 +295,6 @@ export function FileDiff({
     ownIgnoreWhitespace ??
     // Who edits a file has to see all that they change.
     (prefs.diffIgnoreWhitespace && whitespaceOf !== file && !edit)
-  const [place, setPlace] = useState<HTMLElement | null>(null)
-  const wantsSplit =
-    (ownDiffStyle ?? (prefs.diffLayout === 'split' ? 'split' : 'unified')) ===
-      'split' &&
-    // A new or a deleted file would be half a page of nothing.
-    oldFile.contents !== '' &&
-    newFile.contents !== ''
-  const tooNarrow = useTooNarrow(place, wantsSplit)
-  const diffStyle = wantsSplit && !tooNarrow ? 'split' : 'unified'
   const [EditorConstructor, setEditorConstructor] =
     useState<PierreEditorConstructor | null>(null)
   const [editLoadFailed, setEditLoadFailed] = useState(false)
@@ -387,6 +378,15 @@ export function FileDiff({
     draft.over === newFile.contents
       ? draft.contents
       : newFile.contents
+  const [place, setPlace] = useState<HTMLElement | null>(null)
+  const wantsSplit =
+    (ownDiffStyle ?? (prefs.diffLayout === 'split' ? 'split' : 'unified')) ===
+      'split' &&
+    // A new or a deleted file would be half a page of nothing.
+    oldFile.contents !== '' &&
+    newText !== ''
+  const tooNarrow = useTooNarrow(place, wantsSplit)
+  const diffStyle = wantsSplit && !tooNarrow ? 'split' : 'unified'
   const parsed = useMemo(
     () =>
       newText === newFile.contents
