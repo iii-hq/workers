@@ -394,6 +394,7 @@ same in place — always with a reason.
 | Rule | Level | Flags |
 |---|---|---|
 | `no-window-dialogs` | error | `window.confirm/alert/prompt(` — use `useConfirm()`/`ConfirmDialog` |
+| `console-root` | error | a script that sets a style, a class or the theme on `document.documentElement` or `body`: they are the console's and every other page's |
 | `icon-size` | error | Lucide `size`, `<svg width/height>` or `size-3`/`w-3 h-3` classes below the icon baseline |
 | `accent-selection` | error | `var(--color-accent…)` in a selected/active/current rule (focus excepted) |
 | `no-inline-svg` | warning | `<svg` in a `.tsx` outside `icons.tsx`/`icons/` — import from `lucide-react` |

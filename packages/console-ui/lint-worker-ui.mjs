@@ -17,6 +17,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { drawnColors, drawsColor } from './color-rules.mjs'
 import { controlFindings } from './control-rules.mjs'
+import { rootWrites } from './root-rule.mjs'
 
 /**
  * rule id → [default level, hint]. `strict` promotes every warning. A `new`
@@ -25,6 +26,7 @@ import { controlFindings } from './control-rules.mjs'
  */
 export const rules = Object.freeze({
   'no-window-dialogs': ['error', 'use useConfirm()/ConfirmDialog from @iii-dev/console-ui'],
+  'console-root': ['error', 'the root is the console’s and every page’s; set it on your own element'],
   'icon-size': ['error', 'application icons are 16px'],
   'accent-selection': ['error', 'selection is neutral: --color-surface-selected + --color-ink (+ --color-edge)'],
   'no-inline-svg': ['warning', 'import from lucide-react'],
@@ -188,6 +190,7 @@ export function lintWorkerUi({ root = process.cwd(), scope = inferScope(root), s
       }
     } else {
       const src = stripTs(text)
+      for (const index of rootWrites(src, file)) report('console-root', index)
       each(/\bwindow\.(?:confirm|alert|prompt)\s*\(/g, src, (m) => report('no-window-dialogs', m.index))
       for (const index of drawnColors(src, file)) report('drawn-color', index)
       if (tsx) {

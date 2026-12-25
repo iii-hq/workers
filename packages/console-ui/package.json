@@ -78,6 +78,7 @@
     "build-worker-ui.d.mts",
     "color-rules.mjs",
     "control-rules.mjs",
+    "root-rule.mjs",
     "lint-new.mjs",
     "lint-new.d.mts",
     "lint-worker-ui.mjs",
