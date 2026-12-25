@@ -1166,7 +1166,7 @@ test('undoes a discarded invalid worker draft without writing it', async ({
   expect(await page.evaluate(() => window.scrollY)).toBe(0)
 })
 
-test('the editor gets its colours on a page that is never idle', async ({
+test('the editor gets its colours on a page that never reports an idle moment', async ({
   page,
 }) => {
   // As on a busy page: only a request with a limit is ever answered.
@@ -1178,6 +1178,7 @@ test('the editor gets its colours on a page that is never idle', async ({
             options.timeout,
           )
         : 0
+    window.cancelIdleCallback = (handle) => window.clearTimeout(handle)
   })
   await page.goto(`${fixture}?monacoCase=json`)
   await expect(
