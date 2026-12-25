@@ -2240,7 +2240,13 @@ export function CheckStage(props: CheckStageProps) {
             <TextLink href={pr.url}>Open on GitHub</TextLink>
           </p>
         ) : atTip ? (
-          <p className="iii-cloud-cs-sub">Nothing to merge: {env} is already at this commit. Deploy it here.</p>
+          <p className="iii-cloud-cs-sub">
+            {up
+              ? publishes
+                ? `All of ${p?.environment?.branch} is live.`
+                : `Nothing to deploy: all of ${p?.environment?.branch} is live.`
+              : `Nothing to merge: ${env} is already at this commit. Deploy it here.`}
+          </p>
         ) : (
           <p className="iii-cloud-cs-sub">
             No pull request yet. Your agent opens it with these commits; merging it here deploys.
@@ -2325,8 +2331,15 @@ export function CheckStage(props: CheckStageProps) {
   } else if (deployable) {
     // The same lock reason as every other control that sends `iii-cloud::deploy` (`deployLock`), plus this action's own.
     const off = lock ?? takenLock ?? prLock ?? deployLock
-    primary = (
-      <PageAction quiet={!!up || !!there} disabled={!!off || running} onClick={startDeploy}>
+    // It is live: deploying it again stays possible, and is nothing the page asks for.
+    primary = up ? (
+      off ? null : (
+        <Button variant="ghost" onClick={startDeploy}>
+          Deploy again
+        </Button>
+      )
+    ) : (
+      <PageAction quiet={!!there} disabled={!!off || running} onClick={startDeploy}>
         <Rocket aria-hidden />
         {assisted || merged || atTip || sent ? `Deploy to ${env}` : `Merge and deploy to ${env}…`}
       </PageAction>

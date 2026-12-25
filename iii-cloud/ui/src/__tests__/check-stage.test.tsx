@@ -110,7 +110,7 @@ const handoffs = (h: { calls: { id: string }[] }) =>
 const marker = { 'iii-cloud::handoff': { id: 'ho-9', marker: '[iii-cloud handoff ho-9]' } }
 const deployButton = () =>
   [...el.querySelectorAll('button:not(.iii-cloud-pipe-step)')].find((b) =>
-    /^(Deploy to \w+|Merge and deploy to \w+)/.test(b.textContent ?? ''),
+    /^(Deploy to \w+|Merge and deploy to \w+|Deploy again)/.test(b.textContent ?? ''),
   )
 /** Every deploy goes through its confirmation: press it (the typed name is for production and unchecked deploys). */
 const confirmDeploy = (label = 'Deploy') =>
@@ -3813,7 +3813,7 @@ describe('the review fixes', () => {
     }
     await stage({ ...base, check: ready, checks: [], pr: merged, deploys: [live] })
     expect(text()).toContain('merged and live')
-    expect(btn('Deploy to production')?.hasAttribute('disabled')).toBe(true)
+    expect(btn('Deploy to production') ?? btn('Deploy again')).toBeNull()
     expect(text()).toContain('is merged and live: nothing new to deploy')
   })
 
@@ -4180,8 +4180,36 @@ describe('the check as a place of its own', () => {
       expect(el.querySelector('.cl-pagehead .cl-pill')?.textContent).toBe('Live')
       expect(title()).toBe(`dev already serves ${c.commit.slice(0, 7)} (#1)`)
       expect(text()).not.toContain('Not everything was checked here')
-      expect(btn('Deploy to dev')?.hasAttribute('disabled')).toBe(false)
+      // Nothing to publish: no button that says so, and the one that stays is not strong (R14).
+      expect(btn('Deploy to dev')).toBeNull()
+      expect(btn('Deploy again')?.getAttribute('data-variant')).toBe('ghost')
     }
+  })
+
+  it('all of production is live: the page says so, and has no strong button to deploy (R14)', async () => {
+    const p = base.project!
+    const env = p.environment!
+    const live = {
+      ...base.deploys[0],
+      id: 'dep-live',
+      number: 4,
+      environment_id: env.id,
+      outcome: 'ready' as const,
+      commit: { sha: ready.commit, message: null },
+    }
+    const project = {
+      ...p,
+      checkout: { ...p.checkout, not_served: [], unsent: [] },
+      cloud_projects: [{ ...p.cloud_project!, environments: [{ ...env, head: ready.commit }] }],
+    } as typeof p
+    const check = { ...ready, commits: [] }
+    await stage({ ...base, project, check, checks: [], pr: null, deploys: [live], agent: null })
+    expect(text()).toContain('Nothing to deploy: all of main is live.')
+    expect(text()).not.toContain('Deploy it here')
+    const strong = [...el.querySelectorAll('.cl-pagehead button[data-variant=primary]')]
+    expect([strong.map((b) => b.textContent), btn('Deploy to production')]).toEqual([[], null])
+    await click(btn('Deploy again'))
+    expect(el.querySelector('[role=dialog]')).toBeTruthy()
   })
 
   it('with more than a few findings: a pill per kind with its count and a find box narrow the list', async () => {
