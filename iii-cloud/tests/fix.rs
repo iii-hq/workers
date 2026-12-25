@@ -10387,6 +10387,45 @@ async fn commits_that_are_live_in_another_one_are_not_published_again() {
     has(&told, &["begins now", "It takes “Add the zones”. "]);
 }
 
+/// D-274: the control plane asks about one project at a time and keeps the last answer. In the one of another project,
+/// a work took no commit of the person's, and the screens gave it the name of one that takes none.
+#[tokio::test]
+async fn what_a_work_takes_is_said_whatever_folder_is_asked_about() {
+    let w = world(&[]).await;
+    w.has_their_commits_ready(&["Explain the swaps"]).await;
+    w.rests().await;
+    w.commits_in_their_folder("hours", "Say the hours");
+    let live = git(&w.repo.checkout, &["rev-parse", "origin/main"]);
+    let its = w.shown_with(&live).await;
+    let other = tempfile::tempdir().unwrap();
+    let other = other.path().to_string_lossy().into_owned();
+    let asks = async |folders: &[&String]| {
+        let request = json!({ "folders": folders });
+        let request = serde_json::from_value(request).unwrap();
+        let told = iii_cloud::linked::status(&w.h.ctx, request).await.unwrap();
+        let of: Vec<String> = told.folders.into_iter().map(|f| f.folder).collect();
+        assert_eq!(of.iter().collect::<Vec<_>>(), folders);
+        told.fixes
+    };
+    for folders in [&[][..], &[&other]] {
+        let told = asks(folders).await;
+        assert_eq!(names(&told[0].commits), ["Explain the swaps"]);
+        assert_eq!(names(&told[0].leaves_out), ["Say the hours"]);
+        assert_eq!(told, its.fixes);
+    }
+
+    // Nor is one that went live by another way ready for whoever asks about another project.
+    let commit = its.fixes[0].commit.as_ref().unwrap();
+    let tree = format!("{commit}^{{tree}}");
+    let squash = ["commit-tree", &tree, "-p", &live, "-m", "Squashed"];
+    w.shown_with(&git(&w.repo.checkout, &squash)).await;
+    let told = &asks(&[&other]).await[0];
+    assert_eq!(
+        (told.state, told.why.as_deref()),
+        (FixState::Stopped, Some("already_live"))
+    );
+}
+
 /// Whoever writes in a channel, a schedule, an agent, a side chat: the words may be anybody's, and begin nothing. The
 /// agent hears where they do: with nothing said, it pushed the commits to production (D-269).
 #[tokio::test]

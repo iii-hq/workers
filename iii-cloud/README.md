@@ -407,6 +407,7 @@ commit, in the same worktree and chat, on a branch of its own (`…-2`), so the 
 and the commit that was checked, and `iii-cloud::deploy` with its `handoff_id` and `check_id` puts up exactly that. The pull
 request of the next one shows the commits of both and says `Includes #41.`. In `iii-cloud::project::status`:
 
+- `fixes` has every one with what it takes (`commits`, `leaves_out`), whatever `folders` are asked about;
 - while the next one works, fails or is stopped, the ready one stays `ready`;
 - when the next one is ready over it, that one has `carries` (the ids that go up with it), and the earlier one is
   `stopped`, `why: replaced`, with `goes_with`. Works again, stopped or failed, it gives the earlier one its `ready` back;
