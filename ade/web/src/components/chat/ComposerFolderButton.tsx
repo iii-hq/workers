@@ -26,16 +26,20 @@ export function focusProjectControl(within: HTMLElement | null) {
 }
 
 /**
- * Folder and branch of a started chat that has them in no Context pane:
- * the same picker and the same controls as in the row, behind one button.
+ * Folder and branch of a started chat whose Context pane is closed or has
+ * them not: the same picker and the same controls as in the row, behind one
+ * button. Once it was opened it stays mounted while it is not `shown`: a
+ * worker's control that is making a worktree still moves the chat there.
  */
 export function ComposerFolderButton({
+  shown,
   picker,
   color,
   controls,
   lockReason,
   request,
 }: {
+  shown: boolean
   picker: FolderPickerProps
   color?: ProjectColor
   controls?: ReactNode
@@ -55,6 +59,7 @@ export function ComposerFolderButton({
   useEffect(() => {
     if (!request || handled.current === request) return
     handled.current = request
+    if (!shown) return
     setOpening((n) => n + 1)
     setOpen(true)
     // After the palette has given the focus back.
@@ -63,8 +68,12 @@ export function ComposerFolderButton({
       else contentRef.current?.querySelector('input')?.focus()
     })
     return () => cancelAnimationFrame(frame)
-  }, [request])
+  }, [request, shown])
+  useEffect(() => {
+    if (!shown) setOpen(false)
+  }, [shown])
 
+  if (!shown && opening === 0) return null
   const name = picker.value ?? 'No folder'
   return (
     <Popover open={open} onOpenChange={changeOpen}>
@@ -76,6 +85,7 @@ export function ComposerFolderButton({
                 <Button
                   variant="quiet"
                   size="icon"
+                  className={shown ? undefined : 'hidden'}
                   aria-label={`folder and branch, current folder: ${name}`}
                 />
               }

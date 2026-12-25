@@ -747,18 +747,18 @@ export interface ComposerControlProps {
 /**
  * A compact per-session control rendered in the composer: beside the model
  * picker (a value that applies to the session from its next turn on, the way
- * the model does), or with `placement: 'project'` in the working-directory
- * strip after the folder. Duplicate `id`: last registration wins.
+ * the model does), or with `placement: 'project'` beside the chat's folder. Duplicate `id`: last registration wins.
  */
 export interface ComposerControlRegistration {
   /** kebab-case; convention `<worker>-<name>`. */
   id: string
   render: React.ComponentType<ComposerControlProps>
   /**
-   * `footer` (the default) sits beside the model picker. `project` sits in
-   * the working-directory strip above the composer, right after the folder,
-   * for what belongs to that folder (its git branch); it shows only where
-   * the console shows that strip. `agent` sits right after the agent
+   * `footer` (the default) sits beside the model picker. `project` sits
+   * beside the chat's folder, for what belongs to that folder (its git
+   * branch): above the composer in a new chat, in the Context pane's Project
+   * section or behind the composer's folder button once it has started. It
+   * can be mounted in two of them at once. `agent` sits right after the agent
    * picker, for what belongs to the chat's agent profile (its run
    * settings); a chat without that picker shows it in the footer.
    * Consoles that predate a placement render the control in the footer.

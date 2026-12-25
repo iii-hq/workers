@@ -648,6 +648,8 @@ export function ChatView({
   // The pane in sight (the column or the phone drawer), for the header's
   // button and the context items' refresh rules (chat-projects §1.2.4).
   const [asideVisible, setAsideVisible] = useState(false)
+  // Only once the pane has said so: no button that shows and goes again.
+  const [asideClosed, setAsideClosed] = useState(false)
   const realBackend = backend.id === 'real'
   const chatCaps = useChatCapabilities(realBackend)
   // The harness that runs this conversation (chat harnesses M2): its chip,
@@ -1069,6 +1071,8 @@ export function ChatView({
     message: string
     moved?: boolean
   } | null>(null)
+  const folderProblemRef = useRef(folderProblem)
+  folderProblemRef.current = folderProblem
   const folderError =
     folderProblem && folderProblem.dir === conversationWorkingDir
       ? folderProblem.message
@@ -2860,6 +2864,7 @@ export function ChatView({
 
       let workingDirForSend = conversation.workingDir
       if (workingDirEnabled && workingDirForSend) {
+        const saidBefore = folderProblemRef.current
         const reconciled = await reconcileWorkingDir(workingDirForSend)
         if (reconciled === undefined) {
           // A sub-agent's folder is gone: nothing is sent, the text goes
@@ -2875,7 +2880,11 @@ export function ChatView({
           return
         }
         workingDirForSend = reconciled
-        setFolderProblem((current) => (current?.moved ? null : current))
+        // Said before this message, so it was seen. A folder found gone only
+        // now says so until the next one.
+        setFolderProblem((current) =>
+          current?.moved && current === saidBefore ? null : current,
+        )
       }
 
       // `harness::send` carries `idempotency_key: messageId`, so the harness
@@ -4334,7 +4343,7 @@ export function ChatView({
     conversationsCtx?.conversationLoadErrors?.[conversation.id],
   )
   // Above the composer while the chat is new, afterwards in the Context
-  // pane; behind a button here where that has no Project section.
+  // pane; behind a button here where that is closed or has no Project section.
   const keepFolderRow = useKeepFolderRow()
   const folderRow = shouldShowFolderRow({
     chat: conversation,
@@ -5515,7 +5524,11 @@ export function ChatView({
                 workingDirLocked={false}
                 workingDirError={folderError}
                 folderRow={folderRow}
-                folderInPane={folderInPane}
+                folderButton={
+                  !sessionHydrating &&
+                  !checkingImportedTurn &&
+                  (!folderInPane || (asideEnabled && asideClosed))
+                }
                 folderRequest={folderRequest}
                 defaultWorkingDir={defaultWorkingDir}
                 onWorkingDirChange={handleWorkingDirChange}
@@ -5661,7 +5674,10 @@ export function ChatView({
               engineSideChats={engineSideChats}
               onSideChatsChanged={contextItems.refresh}
               onShowInConversation={showInConversation}
-              onVisibleChange={setAsideVisible}
+              onVisibleChange={(visible) => {
+                setAsideVisible(visible)
+                setAsideClosed(!visible)
+              }}
               onJumpToMessage={(id) => {
                 // A source outside the loaded history would leave the jump
                 // pending until some later page happened to load it.

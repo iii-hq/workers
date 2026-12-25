@@ -520,8 +520,8 @@ interface ComposerProps {
    * its controls are in the Context pane then, or behind one button here.
    */
   folderRow?: boolean
-  /** The chat's Context pane has the folder: no button for it here. */
-  folderInPane?: boolean
+  /** The folder is in sight nowhere else: a button for it here. */
+  folderButton?: boolean
   /** An ask from the palette to change the folder or the branch here. */
   folderRequest?: FolderRequest
   functionEntries?: FunctionEntry[]
@@ -685,7 +685,7 @@ export function Composer({
   projectControls,
   projectColor,
   folderRow = true,
-  folderInPane = false,
+  folderButton = false,
   folderRequest,
   functionEntries,
   searchFiles,
@@ -1759,17 +1759,16 @@ export function Composer({
                   disabled={inputDisabled}
                 />
               ) : null}
-              {workingDirShown &&
-              !showTray &&
-              !folderInPane &&
-              !mobileLayout ? (
+              {workingDirShown && !mobileLayout ? (
                 <ComposerFolderButton
+                  shown={folderButton && !showTray}
                   picker={folderPicker}
                   color={projectColor}
                   controls={projectControls}
                   lockReason={folderLockReason({
                     working: !!isStreaming,
-                    blocked: !!blocked || workingDirPending,
+                    blocked: !!blocked,
+                    loading: workingDirPending,
                   })}
                   request={folderRequest}
                 />

@@ -38,9 +38,12 @@ export function shouldShowFolderRow(input: {
 export function folderLockReason(input: {
   working: boolean
   blocked: boolean
+  /** The worker that reads folders is still being looked for. */
+  loading?: boolean
 }): string | null {
   if (input.working) return "Can't be changed while the agent works."
   if (input.blocked) return "Can't be changed until the harness runs."
+  if (input.loading) return 'The folders are still loading.'
   return null
 }
 

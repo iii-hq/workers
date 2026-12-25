@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useState } from 'react'
+import { act, useEffect, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -24,17 +24,21 @@ const mocks = vi.hoisted(() => ({
   ctx: null as Record<string, unknown> | null,
   activate: null as unknown as (dir: string) => Promise<unknown>,
   phone: false,
+  gone: () => {},
   controls: [
     {
       id: 'branch',
       placement: 'project' as const,
       path: 'ide/page.js',
       scope: 'ide',
-      render: () => (
-        <button type="button" data-branch="">
-          main
-        </button>
-      ),
+      render: () => {
+        useEffect(() => () => mocks.gone(), [])
+        return (
+          <button type="button" data-branch="">
+            main
+          </button>
+        )
+      },
     },
   ],
 }))
@@ -193,6 +197,7 @@ beforeEach(() => {
   commands = []
   picked = []
   mocks.phone = false
+  mocks.gone = vi.fn()
   mocks.activate = async (path) => ({ status: 'valid', path })
   let draftText: string | undefined
   mocks.ctx = {
@@ -296,6 +301,7 @@ describe('the folder row', () => {
   it('is not there while a chat still loads', async () => {
     await open({ ...newChat, draft: false, hydrated: false })
     expect(row()).toBeNull()
+    expect(button()).toBeNull()
   })
 
   it('stays with the setting', async () => {
@@ -322,6 +328,24 @@ describe('the folder row', () => {
     expect(row()).toBeNull()
   })
 
+  // Prevents: a chat that goes on in another folder without a word.
+  it('says so when the folder is found gone by a message', async () => {
+    await open(oldChat, {
+      queueMessage: async () => {},
+      stream: async function* () {},
+    })
+    mocks.activate = async (path) =>
+      path === '/work/repo'
+        ? { status: 'recovered', path: '/work/main' }
+        : { status: 'valid', path }
+    await send('On you go')
+    expect(row()?.textContent).toContain(
+      'repo is gone. The chat works here now.',
+    )
+    await send('Fine')
+    expect(row()).toBeNull()
+  })
+
   it("comes back when the folder can't be reached", async () => {
     mocks.activate = async (path) => ({ status: 'unavailable', path })
     await open(oldChat)
@@ -342,6 +366,43 @@ describe('once the row is gone, with a Context pane', () => {
       'iii:page-sidebar:v1:console:chat:aside',
       JSON.stringify({ collapsed: true }),
     )
+
+  // Prevents: a started chat that shows its folder nowhere.
+  it('has the folder button while the pane is closed', async () => {
+    closePane()
+    await open(oldChat)
+    expect(button()?.getAttribute('aria-label')).toContain('/work/repo')
+    await act(async () => button()?.click())
+    await settle()
+    expect(popup()?.querySelector('[data-branch]')).not.toBeNull()
+  })
+
+  // Prevents: a worktree that is made, and a chat that never moves there.
+  it("never drops a worker's control that is at work", async () => {
+    await open(oldChat)
+    await act(async () => toggleGroup('project'))
+    await act(async () =>
+      [...(pane()?.querySelectorAll<HTMLElement>('[role="tab"]') ?? [])]
+        .find((tab) => tab.textContent?.includes('Side chat'))
+        ?.click(),
+    )
+    await settle()
+    // Under the side chat, out of sight.
+    expect(pane()?.querySelector('.hidden [data-branch]')).not.toBeNull()
+    expect(mocks.gone).not.toHaveBeenCalled()
+  })
+
+  it("nor one behind the composer's button, once the pane opens", async () => {
+    closePane()
+    await open(oldChat)
+    await act(async () => button()?.click())
+    await settle()
+    await run('folder')
+    await settle()
+    expect(closed()).toBe(false)
+    expect(button()?.className).toContain('hidden')
+    expect(mocks.gone).not.toHaveBeenCalled()
+  })
 
   it('has no folder button in the composer', async () => {
     await open(oldChat)
