@@ -76,6 +76,9 @@
     "agent-symbol.d.mts",
     "build-worker-ui.mjs",
     "build-worker-ui.d.mts",
+    "control-rules.mjs",
+    "lint-new.mjs",
+    "lint-new.d.mts",
     "lint-worker-ui.mjs",
     "lint-worker-ui.d.mts",
     "tsconfig.worker-ui.json"

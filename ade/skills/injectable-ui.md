@@ -408,11 +408,19 @@ same in place — always with a reason.
 | `keyframes-shared` | warning | `@keyframes …spin/pulse/shimmer/fade` — use `uiClasses.spin`/`uiClasses.pulse` |
 | `viewport-media` | warning | `@media (max-width|min-width …)` — use `@container` |
 | `tailwind-in-worker` | warning | `className` strings with several Tailwind utilities |
+| `plain-control` | new | a `<button>`, `<input>`, `<textarea>` or `<select>` — use the shared part, or `Pressable` for one with a look of its own, read from `host.components.Pressable` with a `<button>` to fall back to: older consoles lack it, and a page that imports a missing name doesn't load. Hidden fields and file fields are fine |
+| `control-name` | new | a button or a field with no words, `aria-label`, `id` or label around it. People who hear the page and agents find a control by its name |
+| `risky-control` | new | a button that starts with "Delete", "Remove", "Revoke", "Uninstall", "Sign out", "Log out", "Publish", "Deploy" or "Pay" and has no `risky` |
 
 The baseline, floor and radius the rules check are the values in
 `ade/design-system` › Numbers. CLI: `node
 packages/console-ui/lint-worker-ui.mjs <worker>/ui [--strict] [--json]`;
 `--all` from the repo root prints one row per worker.
+
+A `new` rule came when pages had many findings already, so it fails no build,
+not even a strict one. Run `node packages/console-ui/lint-new.mjs` before you
+hand a page over: it shows what your branch adds to these rules. CI warns about
+the same.
 
 ## 4. Registration (the worker side)
 

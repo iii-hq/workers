@@ -65,6 +65,27 @@ jobs:
       - run: scripts/check-terminology.sh --self-test
       - run: scripts/check-terminology.sh
 
+  # Rules of the page check that came when worker pages had many findings
+  # already: only what a change adds is shown. It warns; without `--warn` it
+  # fails.
+  page-lint:
+    name: Worker pages, what is new
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          # A pull request's checkout is its merge commit: the first parent is
+          # the base it was merged with.
+          fetch-depth: 2
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: node packages/console-ui/lint-new.mjs --base HEAD^1 --warn
+
   # ──────────────────────────────────────────────────────────────
   # Discover: enumerate changed catalog workers and bucket their artifact
   # kinds for the matrix jobs below.

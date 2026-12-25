@@ -384,8 +384,8 @@ and `checkTokens` from the same module. `tsconfig.json` extends
 
 `@iii-dev/console-ui/lint-worker-ui` — `lintWorkerUi({ root, scope, strict,
 disable, allow })` — scans `styles.css`, `page.tsx` and `src/**` (never
-`dist/` or tests) and returns `{ errors, warnings }` of `{ rule, file, line,
-excerpt, hint }`. The driver prints the findings grouped by rule after every
+`dist/` or tests) and returns `{ errors, warnings, noted }` of `{ rule, file,
+line, excerpt, hint }`. The driver prints the findings grouped by rule after every
 non-watch build and fails on errors; `strict: true` promotes every warning,
 `disable: ['rule']` drops a rule, `allow: { rule: ['substring', /re/] }`
 ignores matching excerpts, and a `lint-allow <rule>` comment on the line
@@ -413,6 +413,13 @@ a regex heuristic (ids and `data-*` values show up), so grep before deleting.
 | `keyframes-shared` | warning | `@keyframes …spin/pulse/shimmer/fade` — use `uiClasses.spin`/`uiClasses.pulse` |
 | `viewport-media` | warning | `@media (max-width|min-width …)` — use `@container` |
 | `tailwind-in-worker` | warning | `className` strings with 3+ Tailwind utilities |
+| `plain-control` | new | a `<button>`, `<input>`, `<textarea>` or `<select>` — use the shared part, or `Pressable` for one with a look of its own, read from `host.components.Pressable` with a `<button>` to fall back to: older consoles lack it, and a page that imports a missing name doesn't load. Hidden fields and file fields are fine |
+| `control-name` | new | a button or a field with no words, `aria-label`, `id` or label around it. People who hear the page and agents find a control by its name |
+| `risky-control` | new | a button that starts with "Delete", "Remove", "Revoke", "Uninstall", "Sign out", "Log out", "Publish", "Deploy" or "Pay" and has no `risky` |
+
+A `new` rule came when pages had many findings already. The build prints their
+number, and `packages/console-ui/lint-new.mjs` shows what your branch adds; CI
+warns about that.
 
 ## Transcript annotation renderers
 
