@@ -181,6 +181,28 @@ or when a column starts closing. Older consoles omit it, so check
 separately with `document.visibilityState`. A modal or a change of focus
 leaves the page's layout visibility unchanged.
 
+The console also keeps the workspaces used last mounted while another one is on
+screen. What a worker mounted starts over then, unless it is a page registered
+with `resumable: true`. A resumable page keeps its state and its DOM. It isn't told
+through `visible`: React runs the cleanup of every effect, as on unmount,
+renders nothing while the page is out of sight, and runs the effects again when
+the person comes back. Before you set it:
+
+- Start timers, observers and requests in effects and stop them in the cleanup.
+  What was started elsewhere goes on out of sight.
+- Set again in the effect what its cleanup unset: `mounted.current = false`
+  without the `= true` leaves the page dead when it comes back.
+- Don't reset state for a new selection in an effect: it runs on return too, and
+  wipes what was typed. Give the component a `key`, or compare with the last
+  selection while rendering.
+- Don't put unsaved work aside for the next mount in a cleanup. It is still in
+  the page, and what was put aside goes stale.
+- Put `data-unmount-when-left` on an element while the page can't wait, because
+  its state shows work that its cleanup ends. Leaving then unmounts the
+  workspace, as it does when a page holds an `<iframe>` that runs scripts or
+  has a dialog open (an element with that role and `data-open`, as the console's
+  own dialogs have).
+
 Any workspace screen, a built-in one like `traces` included, opens the same
 local way, placed beside a screen of your choice in the tab the operator is
 looking at, with no bus round trip:
