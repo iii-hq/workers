@@ -5525,6 +5525,7 @@ export function ChatView({
                 workingDirLocked={false}
                 workingDirError={folderError}
                 folderRow={folderRow}
+                folderInPane={folderInPane}
                 folderButton={
                   !sessionHydrating &&
                   !checkingImportedTurn &&

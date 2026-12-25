@@ -33,6 +33,7 @@ export function focusProjectControl(within: HTMLElement | null) {
  */
 export function ComposerFolderButton({
   shown,
+  inPane,
   picker,
   color,
   controls,
@@ -40,6 +41,9 @@ export function ComposerFolderButton({
   request,
 }: {
   shown: boolean
+  /** One click away in the Context pane: in a narrow composer the button
+   *  gives way to the model's name. */
+  inPane: boolean
   picker: FolderPickerProps
   color?: ProjectColor
   controls?: ReactNode
@@ -85,7 +89,8 @@ export function ComposerFolderButton({
                 <Button
                   variant="quiet"
                   size="icon"
-                  className={shown ? undefined : 'hidden'}
+                  className={shown ? 'composer-folder' : 'hidden'}
+                  data-in-pane={inPane || undefined}
                   aria-label={`folder and branch, current folder: ${name}`}
                 />
               }

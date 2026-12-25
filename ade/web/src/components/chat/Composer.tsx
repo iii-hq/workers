@@ -522,6 +522,8 @@ interface ComposerProps {
   folderRow?: boolean
   /** The folder is in sight nowhere else: a button for it here. */
   folderButton?: boolean
+  /** The chat has a Context pane with the folder, open or not. */
+  folderInPane?: boolean
   /** An ask from the palette to change the folder or the branch here. */
   folderRequest?: FolderRequest
   functionEntries?: FunctionEntry[]
@@ -686,6 +688,7 @@ export function Composer({
   projectColor,
   folderRow = true,
   folderButton = false,
+  folderInPane = false,
   folderRequest,
   functionEntries,
   searchFiles,
@@ -1770,6 +1773,7 @@ export function Composer({
               {workingDirShown && !mobileLayout ? (
                 <ComposerFolderButton
                   shown={folderButton && !showTray}
+                  inPane={folderInPane}
                   picker={folderPicker}
                   color={projectColor}
                   controls={projectControls}
