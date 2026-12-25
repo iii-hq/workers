@@ -17,6 +17,8 @@ export const SKILL_PREFIX = '/skill:'
 
 /** The whole name, or that without its accents. */
 const EXACT = 1
+/** Scores from here on are letters found somewhere, not the word itself. */
+const CLOSE = 100
 /** Scores from here on are not of the name; every spelling of one is below. */
 const IN_DESCRIPTION = 100_000
 
@@ -49,7 +51,7 @@ function score(entry: SlashCommand, typed: string): number | null {
       prefixBase: 2,
       boundaryBase: 4,
       includesBase: 6,
-      fuzzyBase: 100,
+      fuzzyBase: CLOSE,
       ignorePosition: true,
       boundaryMarkers: ['-', '_', '/', ':', '.'],
     }),
@@ -82,6 +84,17 @@ export function searchSlash(
   return [...hits.filter((hit) => !last(hit)), ...hits.filter(last)].map(
     ({ entry }) => entry,
   )
+}
+
+/**
+ * Whether `query` is part of the name of `best`, the first entry it finds.
+ * Enter takes that one at once; a close spelling or a description only once
+ * somebody moves to it, so `/tmp` never turns into `template-picker`.
+ */
+export function namesIt(query: string, best: SlashCommand): boolean {
+  const typed = query.trim().normalize('NFC').toLowerCase()
+  const found = typed ? score(best, typed) : 0
+  return found !== null && found < CLOSE
 }
 
 interface Hit {

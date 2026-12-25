@@ -73,6 +73,16 @@ describe('in a chat with another agent', () => {
     })
   })
 
+  // Prevents: the agent's `/Review` runs a worker's `review`.
+  it('leaves it a name written with capitals', async () => {
+    call.mockImplementation(async (id: string) =>
+      id === WORKERS ? standup : { commands: [{ name: 'StandUp' }] },
+    )
+    const find = await freshPage()
+    expect(await find('/StandUp', 'claude-code', [])).toBeNull()
+    expect(await find('/kanban:standup', 'claude-code', [])).not.toBeNull()
+  })
+
   it('takes no bare name while its commands are unknown', async () => {
     call.mockImplementation(async (id: string) => {
       if (id === AGENT) throw new Error('down')

@@ -21,6 +21,9 @@ It is called when the person sends the command, with what they wrote after it:
 { "text": "Friday, short", "session_id": "s_…" }
 ```
 
+`session_id` is the chat's, also of a new one: until its first message is sent,
+no worker knows a session of that id.
+
 It answers within 60 seconds with either field, both, or neither:
 
 ```json
@@ -54,7 +57,11 @@ Register it as `metadata.command`:
 - `name`: lowercase letters, digits and `-`, starting with a letter, at most 40
   characters. Another worker, iii or the chat's agent can have the same name:
   then yours is written `/<worker>:<name>`. So it is while the agent's own
-  commands are unknown. `goal` is always the agent's.
+  commands are unknown. `goal` is always the agent's, and so is a full name
+  that the agent has as well.
+- `<worker>` is the name your worker registers with. If that can't be typed, as
+  the SDK's default of computer and process number, it is the function id's first
+  part.
 - `description`: one line of at most 200 characters that says what happens.
 - `hint`: what to write after the command, if anything.
 

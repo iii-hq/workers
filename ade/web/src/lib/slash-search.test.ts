@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SlashCommand } from './slash-commands'
-import { searchSlash } from './slash-search'
+import { namesIt, searchSlash } from './slash-search'
 
 const list = (...rows: [command: string, description?: string][]) =>
   rows.map(
@@ -72,6 +72,17 @@ describe('searchSlash', () => {
       '/clear',
       '/skill:docs',
     ])
+  })
+
+  // Prevents: Enter after "look in /tmp" puts `template-picker` in its place.
+  it('knows a word in the name from letters that only occur in it', () => {
+    const [best] = list(['/skill:template-picker', 'tidies /cost and more'])
+    for (const word of ['', 'temp', 'Pick', 'skill:', 'skill:pla']) {
+      expect(namesIt(word, best)).toBe(true)
+    }
+    for (const word of ['tmp', 'cost', 'ski', 'zzz']) {
+      expect(namesIt(word, best)).toBe(false)
+    }
   })
 
   it('keeps the order of the list for no word', () => {

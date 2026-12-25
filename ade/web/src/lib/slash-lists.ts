@@ -130,7 +130,10 @@ function takenNames(
   agent: readonly SlashCommand[] | null,
 ): TakenNames {
   if (!agent) return null
-  const names = [...page, ...SLASH_COMMANDS, ...agent].map((e) => e.command)
+  // In small letters, as a typed command is looked up.
+  const names = [...page, ...SLASH_COMMANDS, ...agent].map((e) =>
+    e.command.toLowerCase(),
+  )
   // An agent that has one of its own, as Claude Code does, need not list it.
   return new Set([...names, '/goal'])
 }
