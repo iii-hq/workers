@@ -272,6 +272,19 @@ describe('words begun in a list', () => {
     expect(read(host, 'book')).not.toContain('not saved')
   })
 
+  it('in the week, the line under it says so', async () => {
+    await page('week')
+    const key = `${YOU}/y4`
+    // The first of the day is open already.
+    await host.press(`change:${key}`)
+    await host.type('draft', 'Ana is away until 4 January.')
+    await host.press(`text:${key}`)
+    expect(shown(host, 'draft')).toBe(false)
+    expect(read(host, `day:${key}`)[2]).toBe('You · not saved')
+    await host.press(`text:${key}`)
+    expect(host.prop('draft', 'value')).toBe('Ana is away until 4 January.')
+  })
+
   it('go with it to its own page, and are there the next time', async () => {
     await page('find')
     await host.press(`text:${S7}`)
