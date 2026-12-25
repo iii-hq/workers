@@ -128,6 +128,17 @@ it('does nothing while it can’t be done, and says why', async () => {
   expect(label()).toBe('Merging…')
 })
 
+it('says what goes in where, before the first click and while it asks', async () => {
+  await show()
+  const heard = () => button().getAttribute('aria-description')
+  const all = 'Squash and merge: harbor/ferry#12, commit aaaaaaa into main.'
+  expect(heard()).toBe(all)
+  await click()
+  expect(heard()).toBe(all)
+  await show({ does: 'turn-on-auto-merge' })
+  expect(heard()).toContain('What is pushed until then goes in too.')
+})
+
 it('leaves the question to a dialog where there is one', async () => {
   await show({ isAskedElsewhere: true })
   await click()

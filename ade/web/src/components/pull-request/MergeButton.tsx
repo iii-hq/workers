@@ -60,6 +60,13 @@ export function MergeButton({
     : isArmed
       ? sureLabel(does, commit, base, provider)
       : null
+  // Everything the click stands for, seen or heard, also while it asks.
+  const what = [
+    `${full}: ${name}, commit ${commit.slice(0, 7)} into ${base}.`,
+    does === 'merge' ? '' : autoMergeWaits(provider),
+  ]
+    .join(' ')
+    .trim()
   const dim = why ? 'opacity-50' : undefined
   return (
     <>
@@ -74,7 +81,7 @@ export function MergeButton({
               focusableWhenDisabled
               // Not `disabled`: it still has to say why.
               aria-disabled={why || busy || sending ? true : undefined}
-              aria-description={why ?? undefined}
+              aria-description={why ?? what}
               aria-label={label ?? full}
               data-agent-confirm={`${full} ${name}`}
               {...(why
@@ -100,12 +107,7 @@ export function MergeButton({
             </Button>
           }
         />
-        <TooltipContent className="max-w-72">
-          {why ??
-            (does === 'merge'
-              ? `${full}: commit ${commit.slice(0, 7)} into ${base}`
-              : `${full}. ${autoMergeWaits(provider)}`)}
-        </TooltipContent>
+        <TooltipContent className="max-w-72">{why ?? what}</TooltipContent>
       </Tooltip>
       {/* Another name for the button isn't read out everywhere. */}
       <span role="status" className="sr-only">
