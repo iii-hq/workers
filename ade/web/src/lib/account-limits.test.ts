@@ -144,11 +144,14 @@ it('knows the account a chat runs on: its own, its project’s, the default', ()
   expect(own({ account_in_use: 'b' }, null)).toBe('b')
   expect(own({ account_in_use: 'gone' }, null)).toBeNull()
   expect(own(undefined, null)).toBeNull()
+  // iii's own loop picks no account but Claude Code's.
+  expect(chatAccountOf(codex, {}, project, true)).toBeNull()
 
   const claude = { ...codex, id: 'claude-code' }
   const account = project.accounts.codex
   expect(chatAccountOf(claude, { claude_account: 'a' }, { account })).toBe('a')
   expect(chatAccountOf(claude, {}, { account })).toBe('b')
+  expect(chatAccountOf(claude, {}, { account }, true)).toBe('b')
 })
 
 describe('a window', () => {

@@ -263,7 +263,12 @@ describe('/usage-limits', () => {
   it('is there only where somebody knows the limits', async () => {
     await chat()
     expect(names()).not.toContain('/usage-limits')
-    expect(await run('/usage-limits')).toBe(false)
+    // Typed all the same, it says so and costs no turn.
+    expect(await run('/usage-limits')).toBe(true)
+    expect(host.warn).toHaveBeenCalledWith(
+      'Nobody here knows how much of the plan this chat has used.',
+    )
+    expect(await run('/usage-limits what is that')).toBe(false)
     await chat({ openUsageLimits: vi.fn() })
     expect(names()).toContain('/usage-limits')
   })

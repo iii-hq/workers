@@ -141,7 +141,12 @@ describe('usage limits', () => {
     current = 'other'
     await show('acp-codex')
     await act(async () => limits.open?.())
-    expect(accounts()[0]).toMatch(/^Other/)
+    expect(accounts()[0]).toMatch(/^Other · this chat/)
+    expect(host.textContent?.match(/this chat/g)).toHaveLength(1)
+    // One that is gone stands for no other.
+    current = 'gone'
+    await show('acp-codex')
+    expect(host.textContent).not.toContain('this chat')
   })
 
   it('reads the accounts again when it is opened', async () => {
@@ -172,8 +177,15 @@ describe('usage limits', () => {
     listed = async () => Promise.reject(new Error('timeout'))
     await show('acp-codex')
     expect(limits.pending).toBe(true)
-    listed = async () => list()
+    const lists = () =>
+      call.mock.calls.filter(([fn]) => fn === 'harness::accounts::list').length
     await act(async () => vi.advanceTimersByTimeAsync(20_000))
+    const before = lists()
+    // The next one waits twice as long.
+    await act(async () => vi.advanceTimersByTimeAsync(39_000))
+    expect(lists()).toBe(before)
+    listed = async () => list()
+    await act(async () => vi.advanceTimersByTimeAsync(1_000))
     expect(limits.pending).toBe(false)
     expect(limits.open).not.toBeNull()
   })

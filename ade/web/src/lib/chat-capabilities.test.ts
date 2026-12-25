@@ -246,7 +246,7 @@ describe('chat capabilities (spec §0.2)', () => {
     expect(getChatCapabilities().claudeAccounts).toBe(true)
   })
 
-  it('turns the harnesses and their model lists on with their functions (chat harnesses M2)', () => {
+  it('turns the harness chip and the harness model list on with their functions (chat harnesses M2)', () => {
     expect(CAPABILITY_FUNCTIONS.harnesses).toBe('harness::harnesses::list')
     expect(CAPABILITY_FUNCTIONS.harnessModels).toBe(
       'harness::harnesses::models',

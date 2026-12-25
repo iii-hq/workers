@@ -24,6 +24,14 @@ interface Typed {
   attachments: Attachment[]
 }
 
+/** Not in the menu; typed all the same, it is no message for an agent. */
+const NO_LIMITS: SlashCommand = {
+  command: '/usage-limits',
+  description: '',
+  disabled: 'Nobody here knows how much of the plan this chat has used.',
+  alone: true,
+}
+
 interface ChatCommandsHost {
   conversationId: string
   /** The harness that runs the chat; iii when absent. */
@@ -218,7 +226,10 @@ export function useChatCommands(host: ChatCommandsHost): {
     return found !== null
   }
   const run = (typed: Typed) => {
-    const own = parseOwnCommand(typed.text, commands)
+    const own = parseOwnCommand(
+      typed.text,
+      enabled ? [...commands, NO_LIMITS] : commands,
+    )
     if (own) return carryOut(own, typed).then(() => true)
     // Null at once for all that can't be one: a message must not wait.
     return enabled && leadingCommand(typed.text) ? ofWorker(typed) : null

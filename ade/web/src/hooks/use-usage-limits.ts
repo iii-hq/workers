@@ -14,13 +14,16 @@ import {
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { getIiiClient } from '@/lib/iii-client'
 
-/** After a list that didn't come, while a chat still needs it. */
+/** After a list that didn't come, while a chat still needs it: each time
+ *  twice as long, up to the most. */
 const AGAIN_MS = 20_000
+const AGAIN_MOST_MS = 10 * 60_000
 
 /** Null until the harness has said which accounts there are. */
 let families: readonly AccountFamily[] | null = null
 let reading: Promise<void> | null = null
 let again: ReturnType<typeof setTimeout> | undefined
+let wait = AGAIN_MS
 let openings = 0
 const listeners = new Set<() => void>()
 
@@ -34,10 +37,14 @@ function readList(): Promise<void> {
   reading ??= getIiiClient()
     .then(readFamilies)
     .then(
-      (next) => set(mergeFamilies(families ?? [], next)),
+      (next) => {
+        wait = AGAIN_MS
+        set(mergeFamilies(families ?? [], next))
+      },
       () => {
-        if (!families && listeners.size > 0)
-          again = setTimeout(readList, AGAIN_MS)
+        if (families || listeners.size === 0) return
+        again = setTimeout(readList, wait)
+        wait = Math.min(wait * 2, AGAIN_MOST_MS)
       },
     )
     .finally(() => {
@@ -131,6 +138,7 @@ export function useUsageLimits(
 
 /** Tests: forget everything. */
 export function resetUsageLimitsForTests(): void {
+  wait = AGAIN_MS
   clearTimeout(again)
   reading = null
   set(null)

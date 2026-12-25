@@ -58,12 +58,15 @@ function WindowBar({
 function Account({
   account,
   named,
+  mine,
   failed,
   times,
 }: {
   account: AccountLimits
   /** There are several: each says whose it is. */
   named: boolean
+  /** The one this chat runs on. */
+  mine: boolean
   failed: boolean
   times: TimeStyle
 }) {
@@ -77,7 +80,9 @@ function Account({
     >
       {named ? (
         <h4 className="truncate text-xs text-ink-faint">
-          {[account.name, account.plan].filter(Boolean).join(' · ')}
+          {[account.name, account.plan, mine ? 'this chat' : null]
+            .filter(Boolean)
+            .join(' · ')}
         </h4>
       ) : null}
       {account.usage && account.usage.windows.length > 0 ? (
@@ -176,6 +181,7 @@ export function UsageLimitsPanel({
             key={account.id}
             account={account}
             named={!single}
+            mine={account.id === first}
             failed={failed}
             times={{ now }}
           />

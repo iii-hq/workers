@@ -1,4 +1,5 @@
-ADE third-party notices: the logos and the search in the console
+ADE third-party notices: the logos, the search and the usage limits in the
+console
 
 The logos of harnesses and model services belong to their companies and are
 used to name them. iii's own is iii's.
@@ -36,7 +37,9 @@ SOFTWARE.
 
 web/src/lib/search-ranking.ts and the order in web/src/lib/slash-search.ts come
 from T3 Code as well (commits 72387102edd and 04013154f47) and are under the
-same license.
+same license. So are the pace of a usage window in web/src/lib/account-limits.ts
+and its bar in web/src/components/chat/UsageLimitsPanel.tsx (commit
+5d2e69c1741).
 
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at

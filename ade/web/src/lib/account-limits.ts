@@ -187,14 +187,18 @@ export function mergeFamilies(
  * The account of `family` a chat runs on, as the harness picks it
  * (`resolve_turn`): its own choice, its project's, then the one its agent runs
  * on already. Null: the family's default. Claude Code has keys of its own.
+ * `iiiLoop`: iii runs the chat itself, and there it picks an account for Claude
+ * Code alone; every other provider goes by its default.
  */
 export function chatAccountOf(
   family: AccountFamily,
   metadata: unknown,
   project: Pick<ChatProject, 'account' | 'accounts'> | undefined,
+  iiiLoop = false,
 ): string | null {
   const meta = record(metadata)
   const claude = family.id === CLAUDE_CODE
+  if (iiiLoop && !claude) return null
   const choice = word(
     claude ? meta.claude_account : record(meta.accounts)[family.id],
   )
