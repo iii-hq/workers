@@ -3162,7 +3162,12 @@ export function useConversations(
           }
         },
         onMetaUpdated: (event) => {
-          mentionRenamed('session', event.session_id, chatLabel(event.title))
+          mentionRenamed(
+            'session',
+            event.session_id,
+            chatLabel(event.title),
+            event.timestamp,
+          )
           clearConversationMissing(event.session_id)
           missingSessionLookupGenerationRef.current.delete(event.session_id)
           const current = conversationsRef.current.find(

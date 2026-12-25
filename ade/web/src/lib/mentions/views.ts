@@ -39,6 +39,8 @@ interface Entry {
   read?: number
   /** Renamed to this while a read was on its way, which may not know it yet. */
   expect?: string
+  /** The newest change its name is known to hold: an older rename is no news. */
+  renamedAt?: number
 }
 
 let lastRead = 0
@@ -67,8 +69,12 @@ function setEntry(key: string, entry: Entry): void {
   entries.delete(key)
   entries.set(key, entry)
   if (entries.size > VIEW_CACHE_MAX) {
-    const oldest = entries.keys().next().value
-    if (oldest !== undefined) entries.delete(oldest)
+    // One that waits for its read stays: it knows what the answer may miss.
+    for (const [oldest, { inflight }] of entries) {
+      if (inflight || oldest === key) continue
+      entries.delete(oldest)
+      break
+    }
   }
   emit()
 }
@@ -104,7 +110,13 @@ export async function requestMentionView(
     existing?.state.status === 'ready' || existing?.state.status === 'missing'
       ? existing.state
       : LOADING
-  setEntry(key, { state: shown, at: existing?.at ?? 0, inflight: true, read })
+  setEntry(key, {
+    state: shown,
+    at: existing?.at ?? 0,
+    inflight: true,
+    read,
+    renamedAt: existing?.renamedAt,
+  })
 
   const settle = (state: MentionViewState) => {
     if (outdated.delete(read)) return
@@ -117,7 +129,12 @@ export async function requestMentionView(
       state.status === 'error' && shown.status !== 'loading'
         ? withLabel(shown, now?.expect)
         : withLabel(state, now?.expect)
-    setEntry(key, { state: keep, at: Date.now(), inflight: false })
+    setEntry(key, {
+      state: keep,
+      at: Date.now(),
+      inflight: false,
+      renamedAt: Math.max(now?.renamedAt ?? 0, changedAt(state)),
+    })
     if (
       now?.expect !== undefined &&
       state.status === 'ready' &&
@@ -178,6 +195,12 @@ export function primeMentionView(name: string, item: MentionItem): void {
   })
 }
 
+/** When the item last changed, as its view says; 0 when it doesn't. */
+function changedAt(state: MentionViewState): number {
+  const at = state.status === 'ready' ? state.view.updated_at : undefined
+  return (at && Date.parse(at)) || 0
+}
+
 function withLabel(state: MentionViewState, label?: string): MentionViewState {
   if (state.status !== 'ready' || label === undefined) return state
   return { ...state, view: { ...state.view, label } }
@@ -189,13 +212,19 @@ function labelOf(state: MentionViewState): string | undefined {
 }
 
 /**
- * An item is called `label` now: read it again if something shows it under
- * another name. A read already on its way may have missed the change, so its
- * answer is checked against the name.
+ * An item is called `label` since `at`: read it again if something shows it
+ * under another name. A read already on its way may have missed the change, so
+ * its answer is checked against the name.
  */
-export function mentionRenamed(name: string, id: string, label: string): void {
+export function mentionRenamed(
+  name: string,
+  id: string,
+  label: string,
+  at: number,
+): void {
   const entry = entries.get(mentionKey(name, id))
-  if (!entry) return
+  if (!entry || at < (entry.renamedAt ?? 0)) return
+  entry.renamedAt = at
   const same =
     entry.state.status === 'ready' && entry.state.view.label === label
   if (same && !entry.inflight) return

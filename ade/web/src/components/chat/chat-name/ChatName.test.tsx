@@ -198,8 +198,8 @@ describe('ChatName', () => {
     await render(<ChatName sessionId="s_1" />)
     stored.s_1 = 'Fix the login loop'
     await act(async () => {
-      mentionRenamed('session', 's_1', 'Fix the login loop')
-      mentionRenamed('session', 's_1', 'Fix the login loop')
+      mentionRenamed('session', 's_1', 'Fix the login loop', Date.now())
+      mentionRenamed('session', 's_1', 'Fix the login loop', Date.now())
     })
     expect(get).toHaveBeenCalledTimes(1)
     await answer({ id: 's_1', label: 'Fix login bug' })
@@ -211,7 +211,9 @@ describe('ChatName', () => {
   it('takes a new name even when the read for it fails', async () => {
     await render(<ChatName sessionId="s_1" />)
     get.mockRejectedValueOnce(new Error('worker restarting'))
-    await act(async () => mentionRenamed('session', 's_1', 'Second name'))
+    await act(async () =>
+      mentionRenamed('session', 's_1', 'Second name', Date.now()),
+    )
     await settle()
     expect(button()?.textContent).toBe('Second name')
 
@@ -223,7 +225,9 @@ describe('ChatName', () => {
     await act(async () => {
       void requestMentionView('session', 's_1', { force: true })
     })
-    await act(async () => mentionRenamed('session', 's_1', 'Third name'))
+    await act(async () =>
+      mentionRenamed('session', 's_1', 'Third name', Date.now()),
+    )
     await act(async () => fail(new Error('worker restarting')))
     expect(button()?.textContent).toBe('Third name')
   })
@@ -231,7 +235,9 @@ describe('ChatName', () => {
   it('keeps a new name when an old answer comes and the next read fails', async () => {
     const answer = heldRead()
     await render(<ChatName sessionId="s_1" />)
-    await act(async () => mentionRenamed('session', 's_1', 'New name'))
+    await act(async () =>
+      mentionRenamed('session', 's_1', 'New name', Date.now()),
+    )
     get.mockRejectedValueOnce(new Error('worker restarting'))
     await answer({ id: 's_1', label: 'Fix login bug' })
     await settle()
@@ -245,7 +251,9 @@ describe('ChatName', () => {
     await act(async () => {
       void requestMentionView('session', 's_1', { force: true })
     })
-    await act(async () => mentionRenamed('session', 's_1', 'New name'))
+    await act(async () =>
+      mentionRenamed('session', 's_1', 'New name', Date.now()),
+    )
     expect(button()?.textContent).toBe('New name')
     await answer({ id: 's_1', label: 'New name' })
     await settle()
@@ -324,11 +332,13 @@ describe('the @session pill', () => {
 
   it('follows a rename of a chat it does not hold', async () => {
     await render(<WorkerMentionPill name="session" id="s_1" openOnClick />)
-    await act(async () => mentionRenamed('session', 's_1', 'Fix login bug'))
+    await act(async () =>
+      mentionRenamed('session', 's_1', 'Fix login bug', Date.now()),
+    )
     expect(get).toHaveBeenCalledTimes(1)
     stored.s_1 = 'Fix the login loop'
     await act(async () =>
-      mentionRenamed('session', 's_1', 'Fix the login loop'),
+      mentionRenamed('session', 's_1', 'Fix the login loop', Date.now()),
     )
     await settle()
     expect(container.textContent).toBe('Fix the login loop')
@@ -351,7 +361,7 @@ describe('the @session pill', () => {
 
 describe('a rename and a delete', () => {
   it('reads nothing for a chat no name shows', () => {
-    mentionRenamed('session', 's_9', 'Anything')
+    mentionRenamed('session', 's_9', 'Anything', Date.now())
     mentionDeleted('session', 's_9')
     expect(get).not.toHaveBeenCalled()
   })
