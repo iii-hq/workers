@@ -1,7 +1,7 @@
 /** A pull request and an issue: what they say, and what a touch does on GitHub. */
 import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { app, called, deck, type Json, NOW, pressed, read, shown, type World, world } from './fake'
+import { app, called, deck, type Json, NOW, pressed, read, shown, WIDE, type World, world } from './fake'
 
 let host: TestHost
 afterEach(() => {
@@ -26,6 +26,69 @@ const menu = (label: string, more: Json = {}) => ({
   },
 })
 const press = (tag: string) => pressed(host, tag)
+
+describe('the answers', () => {
+  /** What each takes with its words whole: 14 px Inter, its paddings, a check before "Approved". */
+  const takes = { ask: 142, merge: 76, 'stop-auto': 172, approve: 89, approved: 122 }
+  type Drawn = { type: string; props?: Json; slots?: Record<string, Drawn[]> }
+  const inside = (n: Drawn) => Object.values(n.slots ?? {}).flat()
+  /** How wide each button of the row called `answers`, or of those in the column called so, is drawn `wide` across. */
+  const drawn = (wide: number) => {
+    const all = host.findAll('answers').at(-1) as unknown as Drawn
+    const own = (all.props?.padding ?? 0) === 0 ? 0 : 32
+    const out: Record<string, number> = {}
+    for (const row of all.type === 'Row' ? [all] : [...inside(all), all]) {
+      const seen = inside(row).filter((c) => c.type === 'Button' && c.props?.visible !== false)
+      if (row.type !== 'Row') {
+        for (const c of seen) out[c.props?.testTag] = wide - own
+        continue
+      }
+      const words = (c: Drawn) => takes[c.props?.text === 'Approved' ? 'approved' : (c.props?.testTag as keyof typeof takes)]
+      const heavy = seen.reduce((n, c) => n + (c.props?.weight ?? 0), 0)
+      const still = seen.reduce((n, c) => n + (c.props?.weight ? 0 : words(c)), 0)
+      const left = wide - own - still - (row.props?.gap ?? 0) * (seen.length - 1)
+      for (const c of seen) out[c.props?.testTag] = c.props?.weight ? (left * c.props.weight) / heavy : words(c)
+    }
+    return out
+  }
+  const whole = (at: string, wide: number, approved: boolean) => {
+    const got = drawn(wide)
+    for (const [tag, w] of Object.entries(got)) {
+      const need = takes[tag === 'approve' && approved ? 'approved' : (tag as keyof typeof takes)]
+      expect(Math.ceil(w), `${tag}, ${at}, ${wide}`).toBeGreaterThanOrEqual(need)
+    }
+    return Object.keys(got).sort()
+  }
+
+  it('have room for their words on every phone, and beside a list', async () => {
+    for (const approved of [false, true])
+      for (const auto of [false, true]) {
+        const w = world()
+        const { pull } = of(w, 'acme/shop', 482)
+        if (approved) pull.my_review = { id: 71, approved: true, older: false }
+        if (auto) pull.auto_method = 'squash'
+        const at = `${approved ? 'approved' : 'open'}${auto ? ', goes in by itself' : ''}`
+        for (const width of [360, 375, 390, 393, 402, 412, 440, 480, 500]) {
+          await item('acme/shop', 482, w, { env: { width, height: 800 } })
+          expect(whole(at, width, approved), at).toEqual(['approve', 'ask', auto ? 'stop-auto' : 'merge'])
+          host.dispose()
+        }
+        for (const width of [720, 745, 753, 800, 860, 1000]) {
+          host = await app(w, { env: { windowClass: 'wide', width, height: 800 } })
+          await host.mount('root', {})
+          await host.settle()
+          whole(`${at}, beside the list`, width - 361, approved)
+          host.dispose()
+        }
+        host = await app(w, WIDE)
+        await host.mount('root', {})
+        await host.settle()
+        whole(`${at}, in the column`, 288, approved)
+        host.dispose()
+      }
+    await item('acme/shop', 482)
+  })
+})
 
 describe('a pull request', () => {
   it('says how it stands, what it carries and what it looks like', async () => {

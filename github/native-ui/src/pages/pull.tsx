@@ -608,6 +608,9 @@ export interface Answers {
   merge: () => void
 }
 
+/** What the list beside a pull request takes of a wide page. */
+const LIST = 361
+
 /** The three answers, and what stands in their way: in a row under a page, or in a column of a wide one. */
 export function PullFooter(props: { item: Item; seen: Seen; stacked?: boolean; bind?: (keys: Answers) => void }) {
   const [sheet, setSheet] = createSignal<'' | 'ask' | 'merge'>('')
@@ -638,11 +641,17 @@ export function PullFooter(props: { item: Item; seen: Seen; stacked?: boolean; b
   })
   // Three answers in a narrow row need all of it.
   const hint = (key: string) => (props.bind && (props.stacked || !under(840)) ? key : undefined)
-  const Ask = () => (
+  const stops = () => isOpen() && props.item.can.merge && auto()
+  // What the answers take beside each other, their words whole; with less, two rows.
+  const rows = () => {
+    const needs = !reviews() ? 0 : merges() ? 392 : stops() ? 488 : 0
+    return !!props.stacked || under(needs + (props.bind ? LIST : 0))
+  }
+  const Ask = (p: { weight: number }) => (
     <Button
       testTag="ask"
       kind="outline"
-      weight={1}
+      weight={p.weight}
       visible={reviews()}
       enabled={still()}
       onPress={() => setSheet('ask')}
@@ -686,7 +695,7 @@ export function PullFooter(props: { item: Item; seen: Seen; stacked?: boolean; b
         kind="outline"
         weight={p.weight ?? 0}
         width={p.width}
-        visible={isOpen() && props.item.can.merge && auto()}
+        visible={stops()}
         onPress={() => void stopAuto(card())}
       >
         Don’t merge by itself
@@ -706,7 +715,7 @@ export function PullFooter(props: { item: Item; seen: Seen; stacked?: boolean; b
   // Where there is room for it; either way the sheet asks first.
   const verb = () => {
     const { step } = mergeStep(card(), pullOf(props.item), props.item.can)
-    if (!props.stacked) return 'Merge'
+    if (!rows()) return 'Merge'
     return step === 'rerun' ? 'Run again, then merge' : step === 'auto' ? 'Merge when it passes' : 'Merge'
   }
   const Since = () => (
@@ -720,10 +729,10 @@ export function PullFooter(props: { item: Item; seen: Seen; stacked?: boolean; b
     <Column>
       <Since />
       <Show
-        when={props.stacked}
+        when={rows()}
         fallback={
-          <Row gap={10} padding={[12, 16]} testTag="answers">
-            <Ask />
+          <Row gap={8} padding={[12, 16]} testTag="answers">
+            <Ask weight={merges() ? 1.9 : 0.8} />
             <Yes />
             <In weight={1} />
             <Act
@@ -738,11 +747,11 @@ export function PullFooter(props: { item: Item; seen: Seen; stacked?: boolean; b
           </Row>
         }
       >
-        <Column gap={8} testTag="answers">
+        <Column gap={8} padding={props.stacked ? 0 : [12, 16]} testTag="answers">
           <In width={-1} />
           <Row gap={8} visible={reviews()}>
             <Yes weight={1} />
-            <Ask />
+            <Ask weight={1.25} />
           </Row>
         </Column>
       </Show>
