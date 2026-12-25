@@ -151,7 +151,7 @@ export async function handOff(
       await sendBack(host, id, word)
       return true
     } catch (e) {
-      setLaunch({ kind: 'refused', error: workerError(e, errorCode(e), errorMessage(e)) })
+      refuse(host, e)
       return false
     }
   }

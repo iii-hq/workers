@@ -101,6 +101,7 @@ test.describe('an engine started anew', () => {
   // The first stack waits while the second one starts, so it needs the longer
   // of the scenarios' limits.
   test.use({ scenario: 'console-account-usage-limit' })
+  test.describe.configure({ timeout: 240_000 })
 
   test('an engine and an ADE started anew load the page again', async ({
     page,
