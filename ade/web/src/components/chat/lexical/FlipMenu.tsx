@@ -175,7 +175,10 @@ export function FlipMenu<T extends MenuOption>({
  listbox/option roles preserve the screen-reader semantics without
  dragging in semantic <ul>/<li> structure that Biome's a11y rules
           (correctly) treat as non-interactive. */}
-      <div role="listbox" className="min-h-0 overflow-y-auto py-1">
+      <div
+        role="listbox"
+        className={cn('min-h-0 overflow-y-auto', options.length > 0 && 'py-1')}
+      >
         {options.map((opt, i) => {
           const active = i === selectedIndex
           const section = getOptionSection?.(opt) ?? null
@@ -226,7 +229,10 @@ export function FlipMenu<T extends MenuOption>({
       {footer ? (
         <div
           role="status"
-          className="shrink-0 border-t border-border px-3 py-1 font-mono text-xs text-ink-faint"
+          className={cn(
+            'shrink-0 px-3 py-1 font-mono text-xs text-ink-faint',
+            options.length > 0 && 'border-t border-border',
+          )}
         >
           {footer}
         </div>
