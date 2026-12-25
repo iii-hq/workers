@@ -13,6 +13,11 @@
 
 ### Added
 
+- **`InertMarkdown` for worker pages.** Markdown from a file nobody vouches
+  for, such as a notebook that opens as its preview, without anything
+  happening by itself: mentions and file or storage references stay text,
+  only the pictures in the text or handed over with it are drawn, and links
+  lead to the web or a mail address on a click. `Markdown` stays as it is.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
