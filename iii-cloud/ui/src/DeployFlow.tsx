@@ -32,6 +32,7 @@ import {
   TypedConfirm,
 } from './CheckStage'
 import * as cl from './cloud'
+import { ElsewhereEnv } from './Elsewhere'
 import { useMembers } from './EnvDeploys'
 import { useDeployments } from './EnvOverview'
 import { FailureCard } from './FailureCard'
@@ -203,13 +204,7 @@ export function DeployArea({ host, status, route, go, narrow }: AreaProps<RouteA
   if (gone) {
     body = <Deleted host={host} status={status} problem={gone} />
   } else if (state === 'unknown') {
-    body = (
-      <EmptyState
-        title="Not an environment of this project"
-        description="It may have been deleted. Pick one from the project's environments."
-        action={{ label: 'Back to Home', onClick: () => go({ at: 'start' }) }}
-      />
-    )
+    body = <ElsewhereEnv host={host} status={status} envId={env} go={go} />
   } else if (state === 'switching') {
     checkPlace = true
     body = <CheckSkeleton />

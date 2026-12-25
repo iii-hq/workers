@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { CloudPage } from '../CloudPage'
 import { ACME, startStatus } from '../fixtures/start'
-import { clearHubStore } from '../hub'
+import { clearHubStore, hubOf } from '../hub'
 import { EVENTS_FN } from '../model'
 import { onScreen } from '../onScreen'
 import type { Route } from '../route'
@@ -159,5 +159,31 @@ describe('two screens in two projects', () => {
     await pass(100)
     expect(pc.on()).toBe('shop')
     expect(pc.text()).not.toMatch(/deleted|removed|Not an environment/)
+  })
+
+  const places: [string, Route | undefined][] = [
+    ['its Details', undefined],
+    ['the Check', { at: 'deploy', env: envOf('shop') }],
+    ['the secrets', { at: 'secrets', env: envOf('shop') }],
+  ]
+  it.each(
+    places,
+  )('one whose project the machine has nothing of any more, on %s, says so with one press back, and takes nothing up by itself', async (_, at) => {
+    const m = machine()
+    m.agent('shop')
+    const pc = await open(m, 'pc', 'shop', at)
+    await open(m, 'phone', 'loja')
+    const before = m.uses.length
+    m.drop('shop')
+    await act(async () => void (await hubOf(pc.h.host).refresh(true)))
+    await pass(100)
+    expect(m.uses).toHaveLength(before)
+    expect(pc.text()).not.toMatch(/deleted|Not an environment/)
+    const back = [...pc.el.querySelectorAll('button')].find((b) => b.textContent === 'Open shop')
+    expect(back).toBeTruthy()
+    await act(async () => back?.click())
+    await pass(100)
+    expect(m.uses.slice(before)).toEqual([{ by: 'pc', env: 'e-shop' }])
+    expect(pc.on()).toBe('shop')
   })
 })

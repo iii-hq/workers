@@ -282,8 +282,8 @@ describe('Manage', () => {
   })
 
   it('an environment in no project of this machine is an empty state with the way to Projects', async () => {
-    const h = await mount(live, ctx({ at: 'env', env: 'nope' }))
-    expect(text()).toContain('Not in a project on this machine')
+    const h = await mount(live, ctx({ at: 'env', env: 'nope' }), cloudAnswers({}))
+    expect(text()).toContain("iii cloud doesn't show this environment")
     expect(uses(h)).toEqual([])
     // No Home button in the sidebar: the empty state's own action goes home.
     expect(el.querySelector('aside button[aria-label="Home"]')).toBeNull()
@@ -661,7 +661,7 @@ describe('the hand-over between places, end to end', () => {
       await mount(live, ctx(route, i + 1), cloudAnswers({ [apiPath('/deployments')]: { deployments: [] } }))
       await settle()
       expect(path()).toMatch(shown)
-      expect(text()).not.toContain('Not in a project on this machine')
+      expect(text()).not.toContain("iii cloud doesn't show this environment")
     }
   })
 })
