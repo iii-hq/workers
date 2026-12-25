@@ -70,6 +70,8 @@
 
 ### Fixed
 
+- **Backspace deletes everything that is selected, also with a skill, a mention or a file in it.** It
+  took only that one and left the words, so select all and Backspace didn't empty the composer.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
