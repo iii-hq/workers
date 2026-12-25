@@ -55,6 +55,7 @@ it('asks nobody about a skill or a command that iii has', async () => {
     '/skill:x go',
     '/compact',
     '/clear up',
+    '/usage-limits',
     'hello',
     '/a/b',
   ]) {

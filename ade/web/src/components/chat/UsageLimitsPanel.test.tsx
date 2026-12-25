@@ -109,7 +109,7 @@ describe('usage limits', () => {
     expect(host.innerHTML).toBe('')
     await act(async () => limits.open?.())
     // The chat's own first; one nobody has read is not 0 %.
-    expect(accounts()[0]).toMatch(/^Main.*40%.*Read an hour ago\.$/)
+    expect(accounts()[0]).toMatch(/^This chat · Main.*40%.*Read an hour ago\.$/)
     expect(accounts()[1]).toMatch(/^Other.*Unknown/)
     expect(accounts()[1]).not.toContain('%')
     expect(host.textContent).toContain('reading…')
@@ -141,12 +141,12 @@ describe('usage limits', () => {
     current = 'other'
     await show('acp-codex')
     await act(async () => limits.open?.())
-    expect(accounts()[0]).toMatch(/^Other · this chat/)
-    expect(host.textContent?.match(/this chat/g)).toHaveLength(1)
+    expect(accounts()[0]).toMatch(/^This chat · Other/)
+    expect(host.textContent?.match(/This chat/g)).toHaveLength(1)
     // One that is gone stands for no other.
     current = 'gone'
     await show('acp-codex')
-    expect(host.textContent).not.toContain('this chat')
+    expect(host.textContent).not.toContain('This chat')
   })
 
   it('reads the accounts again when it is opened', async () => {

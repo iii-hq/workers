@@ -17,7 +17,7 @@ import { getIiiClient } from '@/lib/iii-client'
 /** After a list that didn't come, while a chat still needs it: each time
  *  twice as long, up to the most. */
 const AGAIN_MS = 20_000
-const AGAIN_MOST_MS = 10 * 60_000
+const AGAIN_MOST_MS = 60_000
 
 /** Null until the harness has said which accounts there are. */
 let families: readonly AccountFamily[] | null = null

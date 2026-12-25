@@ -67,6 +67,8 @@ export async function fetchHarnessCommands(
 }
 
 export const COMPACT_COMMAND = '/compact'
+/** Always iii's, also in a chat whose limits nobody knows. */
+export const USAGE_LIMITS_COMMAND = '/usage-limits'
 
 export const SLASH_COMMANDS: SlashCommand[] = [
   {

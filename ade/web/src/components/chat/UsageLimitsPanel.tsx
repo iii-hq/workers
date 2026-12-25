@@ -80,7 +80,7 @@ function Account({
     >
       {named ? (
         <h4 className="truncate text-xs text-ink-faint">
-          {[account.name, account.plan, mine ? 'this chat' : null]
+          {[mine ? 'This chat' : null, account.name, account.plan]
             .filter(Boolean)
             .join(' · ')}
         </h4>

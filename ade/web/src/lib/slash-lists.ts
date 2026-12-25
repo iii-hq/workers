@@ -9,6 +9,7 @@ import {
   SKILL_PREFIX,
   SLASH_COMMANDS,
   type SlashCommand,
+  USAGE_LIMITS_COMMAND,
 } from '@/lib/slash-commands'
 import {
   type FoundWorkerCommand,
@@ -135,7 +136,7 @@ function takenNames(
     e.command.toLowerCase(),
   )
   // An agent that has one of its own, as Claude Code does, need not list it.
-  return new Set([...names, '/goal'])
+  return new Set([...names, USAGE_LIMITS_COMMAND, '/goal'])
 }
 
 function readCommands(agent: string | null): Promise<unknown> {
@@ -213,7 +214,9 @@ export function useSlashEntries({
         ...(skills.entries ?? []),
       ]
     }
-    const commands = other ? (own.entries ?? []) : []
+    const commands = (other ? (own.entries ?? []) : []).filter(
+      (entry) => entry.command !== USAGE_LIMITS_COMMAND,
+    )
     const taken = takenNames(page, other ? own.entries : [])
     const all = workers.entries ?? []
     const brought = all.map(
