@@ -1102,13 +1102,13 @@
   .shui-search-match .text { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: pre; color: var(--color-ink-faint); }
   .shui-search-match .text del.shui-hl-del {
     padding: 0 1px;
-    background: color-mix(in oklab, var(--shui-status-deleted) 12%, transparent);
+    background: var(--diff-deletion-muted, var(--color-alert-muted));
     color: var(--color-ink);
     text-decoration: line-through;
   }
   .shui-search-match .text ins.shui-hl-ins {
     padding: 0 1px;
-    background: color-mix(in oklab, var(--shui-status-added) 12%, transparent);
+    background: var(--diff-addition-muted, var(--color-ok-muted));
     color: var(--color-ink);
     text-decoration: none;
   }

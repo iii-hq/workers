@@ -191,7 +191,7 @@
 - **Diffs follow the console's diff settings** (Settings, Diffs). "Split view" in a diff's menu
   changes the setting, so the next diff opens the same way, a commit's preview too; an old pane's
   split view becomes the setting once. "Hide whitespace" starts as the setting says and can differ
-  in this pane. The file tree, the tabs and the counts take the chosen colours.
+  in this pane until the page is loaded anew or the setting changes. The file tree, the tabs and the counts take the chosen colours.
 - The counts above a diff agree with it when more than some 200 lines changed. They counted
   everything between the first and the last change.
 - **A `C211` from `coder::*` names where the protected paths are listed.**

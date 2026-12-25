@@ -19,8 +19,10 @@ function onlyLineEndDiffers({
       for (let i = 0; i < Math.min(part.deletions, part.additions); i++) {
         const before = deletionLines[part.deletionLineIndex + i]
         const after = additionLines[part.additionLineIndex + i]
-        // Both end here: a lost last line end has a mark of its own.
+        // Both end here: a lost last line end has a mark of its own. In a coarse
+        // diff the same line can stand on both sides.
         if (
+          before !== after &&
           before.endsWith('\n') &&
           after.endsWith('\n') &&
           before.replace(/\r?\n$/, '') === after.replace(/\r?\n$/, '')
