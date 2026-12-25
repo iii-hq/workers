@@ -18,6 +18,7 @@ pub mod autocompact;
 pub mod bindings;
 pub mod budget;
 pub mod call;
+pub(crate) mod chat_folders;
 pub mod child_report;
 pub mod clients;
 pub mod compaction;
@@ -82,6 +83,7 @@ pub mod types;
 pub mod usage_daily;
 pub mod usage_report;
 pub mod window;
+pub(crate) mod worktree_tidy;
 
 /// The name this worker registers under.
 pub const WORKER_NAME: &str = "harness";

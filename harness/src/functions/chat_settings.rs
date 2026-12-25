@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::config::{
-    AutocompactConfig, ClaudeCodeConfig, DefaultModel, DescriptionsConfig, WorkerConfig,
+    AutocompactConfig, ClaudeCodeConfig, DefaultModel, DescriptionsConfig, TIDY_DAYS, WorkerConfig,
     WorktreesConfig,
 };
 use crate::deps::Deps;
@@ -24,7 +24,7 @@ pub const GET_ID: &str = "harness::chat-settings::get";
 pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descriptions: { agent_writes }, \
      autocompact: { mode: \"off\" | \"tokens\", tokens?, instructions? }, default_model: { model: \
      \"<provider>::<id>\", thinking_level } | null, titles: \"harness\", claude_code: { skip_permissions }, \
-     worktrees: { new_chats, from_remote } }. `default_model` is the model new conversations start with on this engine (the harness does not \
+     worktrees: { new_chats, from_remote, tidy_after_days } }. `default_model` is the model new conversations start with on this engine (the harness does not \
      apply it to sends); the key is always there, null when unset. `titles` is always \"harness\": the \
      harness names a new conversation after its first turn (`title_by: \"harness\"`) unless the person \
      or the agent named it, and may replace a client's provisional title (`title_by: \"client\"`). \
@@ -32,12 +32,14 @@ pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descrip
      --dangerously-skip-permissions in every project that inherits it (a project's skip_permissions \
      { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it. \
      `worktrees.new_chats` (false by default) gives a new chat a git worktree of its own in every \
-     project that inherits it, from the remote's newest commit unless `from_remote` is false.";
+     project that inherits it, from the remote's newest commit unless `from_remote` is false. \
+     `worktrees.tidy_after_days` (null by default: never) removes worktrees made for chats that nobody \
+     used for that many days, when nothing gets lost with them.";
 pub const SET_ID: &str = "harness::chat-settings::set";
 pub const SET_DESC: &str = "Internal control-plane: change the Chat settings with a patch, { patch: { descriptions: \
      { agent_writes }, autocompact: { mode, tokens, instructions }, default_model: { model, thinking_level } \
      | null, claude_code: { skip_permissions: true | false | null }, \
-     worktrees: { new_chats, from_remote } } }, merged into the harness \
+     worktrees: { new_chats, from_remote, tidy_after_days } } }, merged into the harness \
      configuration on the server (an autocompact field set to null is removed; default_model is replaced \
      whole, null clears it; skip_permissions null resets it to false). Refused with `bad_setting` (an \
      unknown mode, `tokens` mode without tokens, a default_model whose model is not \"<provider>::<id>\" \
@@ -248,13 +250,15 @@ fn merge_claude_code(chat: &mut Map<String, Value>, value: &Value) -> Result<(),
 }
 
 /// Merge a `worktrees` patch into the chat entry: `new_chats` and
-/// `from_remote` take a boolean, `null` resets one, any other key is refused.
+/// `from_remote` take a boolean, `tidy_after_days` a number of [`TIDY_DAYS`];
+/// `null` resets one, any other key is refused.
 /// The default is left out of the entry; a later harness's key stays.
 fn merge_worktrees(chat: &mut Map<String, Value>, value: &Value) -> Result<(), HarnessError> {
     let refuse = || {
         HarnessError::rejected(
             "bad_setting",
-            "The worktree settings are { new_chats, from_remote }, each true or false.",
+            "The worktree settings are { new_chats, from_remote }, each true or false, and \
+             tidy_after_days, a whole number from 1 to 365 or null.",
             json!({ "field": "worktrees", "value": value }),
         )
     };
@@ -265,17 +269,19 @@ fn merge_worktrees(chat: &mut Map<String, Value>, value: &Value) -> Result<(), H
         .cloned()
         .unwrap_or_default();
     for (field, value) in changes {
-        let default = match field.as_str() {
-            "new_chats" => false,
-            "from_remote" => true,
+        let days = || u16::try_from(value.as_u64()?).ok();
+        let is_default = match (field.as_str(), value) {
+            ("new_chats" | "from_remote" | "tidy_after_days", Value::Null) => true,
+            ("new_chats", Value::Bool(on)) => !on,
+            ("from_remote", Value::Bool(on)) => *on,
+            ("tidy_after_days", _) if days().is_some_and(|n| TIDY_DAYS.contains(&n)) => false,
             _ => return Err(refuse()),
         };
-        match value {
-            Value::Null => worktrees.remove(field),
-            Value::Bool(on) if *on == default => worktrees.remove(field),
-            Value::Bool(_) => worktrees.insert(field.clone(), value.clone()),
-            _ => return Err(refuse()),
-        };
+        if is_default {
+            worktrees.remove(field);
+        } else {
+            worktrees.insert(field.clone(), value.clone());
+        }
     }
     if worktrees.is_empty() {
         chat.remove("worktrees");
@@ -503,7 +509,8 @@ mod tests {
             json!({ "descriptions": { "agent_writes": true }, "autocompact": { "mode": "off" },
                     "default_model": null, "titles": "harness",
                     "claude_code": { "skip_permissions": false },
-                    "worktrees": { "new_chats": false, "from_remote": true } })
+                    "worktrees": { "new_chats": false, "from_remote": true,
+                        "tidy_after_days": null } })
         );
         let stored: WorkerConfig = serde_json::from_value(json!({})).unwrap();
         assert!(stored.descriptions.agent_writes);
@@ -523,6 +530,12 @@ mod tests {
             json!(true),
             json!({ "new_chats": "yes" }),
             json!({ "branch": true }),
+            json!({ "tidy_after_days": 0 }),
+            json!({ "tidy_after_days": 366 }),
+            json!({ "tidy_after_days": 7.5 }),
+            json!({ "tidy_after_days": "7" }),
+            json!({ "tidy_after_days": true }),
+            json!({ "new_chats": 7 }),
         ] {
             let error = merge_chat(&on, &json!({ "worktrees": bad })).unwrap_err();
             assert_eq!(
@@ -530,6 +543,20 @@ mod tests {
                 Some("bad_setting"),
                 "{bad}"
             );
+        }
+    }
+
+    #[test]
+    fn set_says_after_how_many_days_old_worktrees_go() {
+        let days = |n: Value| json!({ "worktrees": { "tidy_after_days": n } });
+        let on = merge_chat(&Value::Null, &days(json!(365))).unwrap();
+        assert_eq!(on, days(json!(365)));
+        assert_eq!(with_chat(&on).worktrees.tidy_after_days, Some(365));
+        assert_eq!(merge_chat(&on, &days(Value::Null)).unwrap(), json!({}));
+        // Written by hand: as with its neighbours, the default counts.
+        for unreadable in [json!(0), json!(400), json!("soon")] {
+            let read = with_chat(&days(unreadable)).worktrees;
+            assert_eq!(read, WorktreesConfig::default());
         }
     }
 

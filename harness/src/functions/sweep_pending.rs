@@ -13,7 +13,8 @@ use crate::types::message::AgentMessage;
 pub const SWEEP_PENDING_ID: &str = "harness::sweep-pending";
 pub const SWEEP_PENDING_DESC: &str = "Internal cron sweep: resolve pending function calls past their timeout and re-enqueue the \
      step of running turns left without one, so a turn never wedges; then move finished turn \
-     records' inline prompts to shared bodies and delete unused bodies. Not called directly.";
+     records' inline prompts to shared bodies and delete unused bodies; once a day, have the IDE \
+     worker remove old worktrees (Chat setting worktrees.tidy_after_days). Not called directly.";
 
 /// Cron event payload (ignored — the sweep scans all turn records). A struct
 /// keeps the request schema concrete.
@@ -53,6 +54,7 @@ pub async fn handle(deps: &Deps, _event: SweepEvent) -> Result<SweepResponse, Ha
         }
     };
     let compacted = crate::turn_compaction::compact(deps, &listing, AgentMessage::now_ms()).await;
+    crate::worktree_tidy::start(deps, &listing).await;
     Ok(SweepResponse {
         ok: true,
         resolved,

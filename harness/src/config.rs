@@ -458,6 +458,23 @@ pub struct WorktreesConfig {
     /// `worktree` names no `from_remote`, also one with `mode: "on"`.
     #[serde(default = "default_true")]
     pub from_remote: bool,
+    /// Worktrees made for chats that nobody used for this many days are
+    /// removed, once a day, when nothing gets lost with them. A whole number
+    /// from 1 to 365; `null`, the default, removes none.
+    #[serde(default, deserialize_with = "tidy_days")]
+    pub tidy_after_days: Option<u16>,
+}
+
+/// What [`WorktreesConfig::tidy_after_days`] can be.
+pub const TIDY_DAYS: std::ops::RangeInclusive<u16> = 1..=365;
+
+fn tidy_days<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u16>, D::Error> {
+    match Option::<u16>::deserialize(d)? {
+        Some(days) if !TIDY_DAYS.contains(&days) => Err(serde::de::Error::custom(
+            "tidy_after_days is a whole number from 1 to 365",
+        )),
+        days => Ok(days),
+    }
 }
 
 fn default_true() -> bool {
@@ -469,6 +486,7 @@ impl Default for WorktreesConfig {
         Self {
             new_chats: false,
             from_remote: true,
+            tidy_after_days: None,
         }
     }
 }

@@ -1,7 +1,8 @@
 //! An iii sub-agent in a git worktree of its own (`crate::spawn_worktree`), on
 //! the mock of `send_delivery_tests.rs`.
 use super::*;
-use crate::spawn_worktree::{CREATE_FN, EXEC_FN, REMOVE_FN};
+use crate::chat_folders::{EXEC_FN, REMOVE_FN};
+use crate::spawn_worktree::CREATE_FN;
 use crate::types::turn::TurnRecord;
 
 /// Beside the parent's folder `/repo`, as `shell::worktree::create` puts it.

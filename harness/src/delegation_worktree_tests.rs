@@ -1,7 +1,8 @@
 //! A sub-agent another harness runs, in a git worktree of its own
 //! (`spawn_worktree`), on the mock of `delegation_tests.rs`.
 use super::*;
-use crate::spawn_worktree::{CREATE_FN, EXEC_FN};
+use crate::chat_folders::EXEC_FN;
+use crate::spawn_worktree::CREATE_FN;
 
 /// Beside the parent's folder `/work`, as `shell::worktree::create` puts it.
 const FOLDER: &str = "/work.agent-1/app";

@@ -1582,7 +1582,7 @@ wrote since is never replaced.
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
-claude_code: { skip_permissions }, worktrees: { new_chats, from_remote } }`
+claude_code: { skip_permissions }, worktrees: { new_chats, from_remote, tidy_after_days } }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations after their first turn);
 `harness::chat-settings::set { patch }` merges the patch into the stored
@@ -1605,10 +1605,31 @@ or a `skip_permissions` that is not a boolean is `bad_setting`, with `field`
 naming it (`claude_code`, `claude_code.<key>` or
 `claude_code.skip_permissions`).
 
-`worktrees` is `{ new_chats, from_remote }`: whether new chats get a git
-worktree of their own in the projects that inherit it (`false` until someone
-turns it on), and whether its base branch is fetched first (`true`). It is
-stored in `harness-chat` and always in the answer, like `claude_code`.
+`worktrees` is `{ new_chats, from_remote, tidy_after_days }`: whether new
+chats get a git worktree of their own in the projects that inherit it (`false`
+until someone turns it on), whether its base branch is fetched first (`true`),
+and after how many days without use a worktree is removed (a whole number from
+1 to 365; `null`, the default: never). It is stored in `harness-chat` and
+always in the answer, like `claude_code`.
+
+**Old worktrees.** With `tidy_after_days` set, the harness has the `ide`
+worker clean up each repository the projects' folders are in, once a day, with
+the pending sweep's cron run (`sweep_expression`; one that runs less often
+cleans up less often). `shell::worktree::sweep` names the worktrees that worker
+made, last used longer ago than that, with nothing to lose. The harness then
+removes each by itself (`shell::worktree::remove`), right after another look at
+the chats, as one can come back meanwhile. The folders still in use stay
+whatever their age: of every session that is not archived, sub-agents and side
+chats included, of every running turn, and the projects' own. A chat archived in
+the last 24 hours still counts as open. A chat that works in a folder above the
+worktrees (the home folder, say) keeps none of them.
+
+When the sessions or the turns can't be read whole, nothing more is removed. One
+log line says how many worktrees went and how many stayed, with the reasons
+counted; a failure, or an `ide` worker that is absent or too old, is one line
+too, and the next try is a day later. Harnesses that share a projects file share
+the day's run (`harness_worktree_tidy/<digest of its path>`); two that don't may
+both sweep a repository, which does no harm.
 
 `default_model` is the model new conversations start with on this engine, for
 every device: the last one picked for a new conversation, also set from

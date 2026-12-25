@@ -15,9 +15,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use iii_sdk::errors::Error;
-use iii_sdk::protocol::CallRequest;
-
+use crate::chat_folders::{EXEC_FN, REMOVE_FN, call, reason};
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -27,8 +25,6 @@ use crate::policy::PlannedCall;
 use crate::types::turn::{CallCheckpoint, CallState, FS_SCOPE_KEY, FS_SCOPE_ROOT_KEY, TurnRecord};
 
 pub(crate) const CREATE_FN: &str = "shell::worktree::create";
-pub(crate) const REMOVE_FN: &str = "shell::worktree::remove";
-pub(crate) const EXEC_FN: &str = "shell::exec";
 /// Outwaits the IDE worker's own limit for a checkout.
 const CREATE_TIMEOUT_MS: u64 = 660_000;
 const GIT_TIMEOUT_MS: u64 = 15_000;
@@ -343,34 +339,6 @@ async fn create(
         folder: works_in.to_string_lossy().into_owned(),
         note: made.note,
     })
-}
-
-/// A function of the IDE worker, called by the harness itself.
-pub(crate) async fn call(
-    deps: &Deps,
-    function_id: &str,
-    payload: Value,
-    timeout_ms: u64,
-) -> Result<Value, Error> {
-    deps.iii
-        .call(CallRequest {
-            function_id: function_id.into(),
-            payload,
-            action: None,
-            timeout_ms: Some(timeout_ms),
-        })
-        .await
-}
-
-fn reason(error: &Error) -> String {
-    match error {
-        Error::Remote { code, .. } if code == "function_not_found" || code == "NOT_FOUND" => {
-            "the IDE worker (`ide`) is not running here, or is older than this harness".into()
-        }
-        Error::Remote { message, .. } => message.clone(),
-        Error::Timeout => "the IDE worker did not answer in time".into(),
-        other => other.to_string(),
-    }
 }
 
 fn failed(why: &str) -> HarnessError {

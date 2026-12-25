@@ -127,6 +127,16 @@
             "default": false,
             "description": "A new chat in a git repository gets a worktree and a branch of its own. Off by default. A project's `worktree` overrides it.",
             "type": "boolean"
+          },
+          "tidy_after_days": {
+            "default": null,
+            "description": "Worktrees made for chats that nobody used for this many days are removed, once a day, when nothing gets lost with them. A whole number from 1 to 365; `null`, the default, removes none.",
+            "format": "uint16",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "type": "object"
@@ -186,7 +196,8 @@
         ],
         "default": {
           "from_remote": true,
-          "new_chats": false
+          "new_chats": false,
+          "tidy_after_days": null
         },
         "description": "Whether new chats get a git worktree of their own, for the projects that inherit it. Always in the answer: clients hide its controls on a harness whose answer has no `worktrees`."
       }

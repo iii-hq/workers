@@ -27,6 +27,11 @@
   out. The answer (`worktree {branch, folder, note?}`) and the notification of
   the child's end name both. No worktree, no child: the spawn is refused
   (`no_worktree`). Needs an `ide` worker with `shell::worktree::create`.
+- **Old worktrees can go by themselves.** The Chat setting `worktrees` takes
+  `tidy_after_days` (1 to 365, or `null`, the default: never). Once a day the
+  harness has the `ide` worker remove the worktrees it made that nobody used for
+  that long and that hold nothing to lose, and never one a chat still works in.
+  Needs an `ide` worker with `shell::worktree::sweep`.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
