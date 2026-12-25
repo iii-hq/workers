@@ -318,6 +318,9 @@ that:
   field they do not know; it applies from the next connect, without a restart
   of the worker.
 
+Where agents may call `fp::pipe`, upgrade `fp` too, before this worker: an
+older one does not refuse `email::state::*`, which holds the marks, as a step.
+
 #### Where the marks are kept
 
 The marks are kept apart from the public state. At start the worker claims

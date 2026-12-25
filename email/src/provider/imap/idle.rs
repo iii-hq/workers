@@ -362,7 +362,7 @@ where
         let answer = timeout(ANSWER_TIMEOUT, fetch::fetched_headers(session, uid)).await;
         let fetched = match answer {
             Ok(Ok(Some(summary))) => Ok(summary),
-            Ok(Ok(None)) => Err(anyhow!("the server sent no FETCH for uid {uid}")),
+            Ok(Ok(None)) => Err(anyhow!("the server sent no headers for uid {uid}")),
             Ok(Err(e)) => Err(e),
             // What the session answers next may still belong to this fetch.
             Err(_) => {
@@ -378,9 +378,16 @@ where
                     account = %account,
                     folder = %folder,
                     uid,
+                    "imap IDLE: new message; dispatching email::on-new-mail"
+                );
+                // Not at info: a catch-up may find a hundred, observed or not.
+                tracing::debug!(
+                    account = %account,
+                    folder = %folder,
+                    uid,
                     from = summary.from.as_deref().unwrap_or(""),
                     subject = summary.subject.as_deref().unwrap_or(""),
-                    "imap IDLE: new message; dispatching email::on-new-mail"
+                    "imap IDLE: new message's sender and subject"
                 );
                 let delivery = feed
                     .dispatcher

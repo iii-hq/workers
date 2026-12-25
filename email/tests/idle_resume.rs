@@ -152,6 +152,9 @@ struct Folder {
     /// A UID whose fetch the server answers by ending its side cleanly, as a
     /// TLS `close_notify` does: what the client still writes is accepted.
     hang_up_on_fetch: Option<u32>,
+    /// A UID about which the server sends only flags when it is fetched, and
+    /// then ends its side cleanly.
+    flags_then_hang_up: Option<u32>,
     /// A UID whose fetch the server never answers, keeping the connection.
     ignore_fetch: Option<u32>,
     /// A UID whose fetch the server answers with a line no client can parse.
@@ -182,6 +185,7 @@ impl Folder {
             lands_during_fetch: None,
             close_on_fetch: None,
             hang_up_on_fetch: None,
+            flags_then_hang_up: None,
             ignore_fetch: None,
             garble_fetch: None,
             refuse_fetch_once: None,
@@ -209,6 +213,7 @@ async fn serve(
         mut lands_during_fetch,
         close_on_fetch,
         hang_up_on_fetch,
+        flags_then_hang_up,
         ignore_fetch,
         garble_fetch,
         mut refuse_fetch_once,
@@ -273,7 +278,11 @@ async fn serve(
             if close_on_fetch == Some(uid) {
                 return;
             }
-            if hang_up_on_fetch == Some(uid) {
+            if hang_up_on_fetch == Some(uid) || flags_then_hang_up == Some(uid) {
+                if flags_then_hang_up == Some(uid) {
+                    let flags = format!("* 1 FETCH (UID {uid} FLAGS (\\Seen))\r\n");
+                    write.write_all(flags.as_bytes()).await.unwrap();
+                }
                 write.write_all(b"* BYE\r\n").await.unwrap();
                 write.shutdown().await.unwrap();
                 while let Ok(Some(_)) = lines.next_line().await {}
@@ -394,9 +403,8 @@ impl Run {
         observed: bool,
     ) -> Self {
         let mut run = Self::launch(folder, marks, max_catch_up, observed, None).await;
-        tokio::time::timeout(Duration::from_secs(60), run.idling.recv())
-            .await
-            .expect("the listener idles");
+        run.idles(Duration::from_secs(60), "the listener idles")
+            .await;
         run
     }
 
@@ -429,9 +437,8 @@ impl Run {
     async fn on_state(folder: Folder, marks: Arc<StateMarks>, place: Place) -> Self {
         let mut run =
             Self::launch_on(folder, marks, place, Journal::default(), 500, true, None).await;
-        tokio::time::timeout(Duration::from_secs(60), run.idling.recv())
-            .await
-            .expect("the listener idles");
+        run.idles(Duration::from_secs(60), "the listener idles")
+            .await;
         run
     }
 
@@ -517,12 +524,18 @@ impl Run {
         marks.loads.load(Ordering::SeqCst)
     }
 
+    /// Waits until the server enters IDLE. A listener that ended instead
+    /// closes the channel, which is not an answer.
+    async fn idles(&mut self, within: Duration, what: &str) {
+        let entered = tokio::time::timeout(within, self.idling.recv()).await;
+        assert_eq!(entered.expect(what), Some(()), "the listener ended: {what}");
+    }
+
     /// Delivers `uid` while the listener idles and waits until it idles again.
     async fn arrive(&mut self, uid: u32) {
         self.arrive.send(Some(uid)).unwrap();
-        tokio::time::timeout(Duration::from_secs(60), self.idling.recv())
-            .await
-            .expect("the listener idles again");
+        self.idles(Duration::from_secs(60), "the listener idles again")
+            .await;
     }
 }
 
@@ -773,7 +786,11 @@ async fn a_message_that_ends_every_session_is_passed_over_and_later_mail_is_anno
         garble_fetch: Some(42),
         ..Folder::new(vec![40, 41, 42, 43])
     };
-    let servers: [&dyn Fn() -> Folder; 4] = [&closes, &hangs_up, &ignores, &garbles];
+    let sends_flags = || Folder {
+        flags_then_hang_up: Some(42),
+        ..Folder::new(vec![40, 41, 42, 43])
+    };
+    let servers: [&dyn Fn() -> Folder; 5] = [&closes, &hangs_up, &ignores, &garbles, &sends_flags];
     for server in servers {
         let marks = Arc::new(Marks::new(mark(VALIDITY, 41)));
         let lost_fetches = Arc::new(LostFetches::default());
@@ -822,9 +839,8 @@ async fn a_refused_search_is_tried_again_after_29_silent_minutes() {
 
     // Nothing arrives: the clock runs on until the listener idles again.
     let silent = tokio::time::Instant::now();
-    tokio::time::timeout(Duration::from_secs(60 * 60), run.idling.recv())
-        .await
-        .expect("the listener idles again");
+    run.idles(Duration::from_secs(60 * 60), "the listener idles again")
+        .await;
     assert_eq!(silent.elapsed().as_secs() / 60, 29);
     assert_eq!(run.announced(), vec![41, 42]);
 }
@@ -937,9 +953,8 @@ async fn a_call_that_fails_is_passed_over() {
         Some(42),
     )
     .await;
-    tokio::time::timeout(Duration::from_secs(60), run.idling.recv())
-        .await
-        .expect("the listener idles");
+    run.idles(Duration::from_secs(60), "the listener idles")
+        .await;
     assert_eq!(run.announced(), vec![43]);
     assert_eq!(run.saved(), vec![42, 43], "the mark moves past it");
 }

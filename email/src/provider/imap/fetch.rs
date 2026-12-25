@@ -65,9 +65,9 @@ where
     Err(anyhow!("connection lost during {query}"))
 }
 
-/// `uid`'s headers; a fetch the server answered with nothing (a `NO`, which
-/// the fetch stream does not report as an error, or a message already gone)
-/// gives a summary with every field empty.
+/// What the server sent about `uid`; a fetch it answered with nothing (a
+/// `NO`, which the fetch stream does not report as an error, or a message
+/// already gone) gives a summary with every field empty.
 pub async fn header_summary<T>(
     session: &mut async_imap::Session<T>,
     uid: u32,
@@ -75,25 +75,28 @@ pub async fn header_summary<T>(
 where
     T: AsyncRead + AsyncWrite + Unpin + Debug + Send,
 {
-    Ok(fetched_headers(session, uid)
-        .await?
-        .unwrap_or(HeaderSummary {
-            uid,
-            message_id: None,
-            from: None,
-            subject: None,
-            snippet: None,
-            ts: None,
-            seen: false,
-            flagged: false,
-        }))
+    Ok(fetch_summary(session, uid).await?.0)
 }
 
-/// `uid`'s headers, or `None` when the server sent no `FETCH` for it.
+/// `uid`'s headers, or `None` when the server sent none. A `FETCH` without
+/// them is not an answer to this: a flags update of that message, say, before
+/// the connection ends, which the fetch stream does not report as an error.
 pub async fn fetched_headers<T>(
     session: &mut async_imap::Session<T>,
     uid: u32,
 ) -> Result<Option<HeaderSummary>>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Debug + Send,
+{
+    let (summary, has_headers) = fetch_summary(session, uid).await?;
+    Ok(has_headers.then_some(summary))
+}
+
+/// What the server sent about `uid`, and whether its headers were in it.
+async fn fetch_summary<T>(
+    session: &mut async_imap::Session<T>,
+    uid: u32,
+) -> Result<(HeaderSummary, bool)>
 where
     T: AsyncRead + AsyncWrite + Unpin + Debug + Send,
 {
@@ -114,14 +117,13 @@ where
         flagged: false,
     };
 
-    let mut found = false;
+    let mut has_headers = false;
     while let Some(msg) = stream.next().await {
         let msg = msg.map_err(|e| anyhow!("fetch stream: {e}"))?;
         // Unsolicited FETCH responses about other messages can arrive too.
         if msg.uid != Some(uid) {
             continue;
         }
-        found = true;
         if let Some(flags) = msg.flags().next() {
             // Iterate via flags() lazily — async-imap exposes Flag enum per item.
             // We re-iterate below to scan all flags.
@@ -137,15 +139,16 @@ where
         if let Some(date) = msg.internal_date() {
             summary.ts = Some(date.with_timezone(&Utc));
         }
-        if let Some(header_bytes) = msg.header()
-            && let Some(parsed) = MessageParser::default().parse(header_bytes)
-        {
-            summary.message_id = parsed.message_id().map(|s| s.to_string());
-            summary.from = parsed
-                .from()
-                .and_then(|addrs| addrs.first())
-                .and_then(|a| a.address.as_ref().map(|s| s.to_string()));
-            summary.subject = parsed.subject().map(|s| s.to_string());
+        if let Some(header_bytes) = msg.header() {
+            has_headers = true;
+            if let Some(parsed) = MessageParser::default().parse(header_bytes) {
+                summary.message_id = parsed.message_id().map(|s| s.to_string());
+                summary.from = parsed
+                    .from()
+                    .and_then(|addrs| addrs.first())
+                    .and_then(|a| a.address.as_ref().map(|s| s.to_string()));
+                summary.subject = parsed.subject().map(|s| s.to_string());
+            }
         }
         // BODY.PEEK[TEXT]<0.512> — short snippet.
         if let Some(text_section) = msg.text() {
@@ -157,7 +160,7 @@ where
         }
     }
 
-    Ok(found.then_some(summary))
+    Ok((summary, has_headers))
 }
 
 pub async fn full_body(session: &mut Session, uid: u32) -> Result<Vec<u8>> {

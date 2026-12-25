@@ -420,6 +420,14 @@ impl MarkStore for StateMarks {
         for _ in 0..CAS_ATTEMPTS {
             let mut request = json!({ "scope": STATE_SCOPE, "key": key, "value": value });
             let expected = self.seen(&key);
+            // A listener of this process may have written a higher mark since
+            // `keep`: the compare would match it, and move the mark back.
+            if let Ok(theirs) = serde_json::from_value::<Mark>(expected.clone())
+                && behind(Some(theirs), mark)
+            {
+                self.keep(&key, theirs);
+                return;
+            }
             // Left out, it expects nothing stored.
             if !expected.is_null() {
                 request["expected"] = expected;
@@ -534,6 +542,8 @@ mod tests {
         /// Whether the public `state::get` answers.
         public_get: AtomicBool,
         claim_errors: Mutex<Vec<Error>>,
+        /// Whether the claim lets other tasks run before it answers.
+        claim_yields: AtomicBool,
         calls: Mutex<Vec<String>>,
         values: Mutex<HashMap<String, Value>>,
     }
@@ -560,6 +570,9 @@ mod tests {
             if self.hang.load(Ordering::SeqCst) {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 return Err(Error::Timeout);
+            }
+            if function_id == CLAIM_FN && self.claim_yields.load(Ordering::SeqCst) {
+                tokio::task::yield_now().await;
             }
             let key = payload["key"].as_str().unwrap_or_default().to_string();
             let mut values = self.values.lock().unwrap();
@@ -661,6 +674,28 @@ mod tests {
             .insert(inbox().state_key(), json!(mark(40)));
         marks.save(&inbox(), mark(46)).await;
         assert_eq!(bus.stored(), Some(json!(mark(46))));
+    }
+
+    #[tokio::test]
+    async fn a_save_overtaken_by_a_higher_one_does_not_move_the_mark_back() {
+        let bus = Arc::new(Bus::default());
+        bus.claim_yields.store(true, Ordering::SeqCst);
+        let marks = StateMarks::on(bus.clone());
+        let inbox = inbox();
+        // Two listeners of one folder. The second is kept in memory with 42
+        // and waits for the first one's claim; until it goes on, the first
+        // has saved 43.
+        futures_util::future::join(
+            async {
+                marks.save(&inbox, mark(41)).await;
+                marks.save(&inbox, mark(43)).await;
+            },
+            marks.save(&inbox, mark(42)),
+        )
+        .await;
+        assert_eq!(bus.calls(CLAIM_FN), 1, "the second waited for it");
+        assert_eq!(bus.stored(), Some(json!(mark(43))));
+        assert_eq!(marks.load(&inbox, VALIDITY).await, Stored::Mark(mark(43)));
     }
 
     #[tokio::test]
