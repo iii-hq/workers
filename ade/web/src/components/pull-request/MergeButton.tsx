@@ -15,6 +15,7 @@ import {
   sureLabel,
 } from '@/lib/merge-button'
 import { cn } from '@/lib/utils'
+import { PressAgain } from './PressAgain'
 import { useSecondClick } from './use-second-click'
 
 const BUSY = { merge: 'Merging…', 'turn-on-auto-merge': 'Turning it on…' }
@@ -27,6 +28,7 @@ export function MergeButton({
   base,
   method,
   provider,
+  also,
   why,
   busy,
   sending,
@@ -42,6 +44,8 @@ export function MergeButton({
   method: string
   /** `github`, `gitlab`: they differ in what a push does to auto-merge. */
   provider: string
+  /** What it does besides, such as deleting the branch. */
+  also?: string
   /** Why it can't be done now. */
   why?: string | null
   /** Something is on its way; `sending`: this button's own. */
@@ -51,7 +55,9 @@ export function MergeButton({
   isAskedElsewhere?: boolean
   onConfirm: () => void
 }) {
-  const second = useSecondClick([name, commit, base, method, does].join(' '))
+  const second = useSecondClick(
+    [name, commit, base, method, does, also].join(' '),
+  )
   const isArmed = !why && second.isArmed(does)
   const full = does === 'merge' ? methodLabel(method) : autoMergeLabel(method)
   const short = does === 'merge' ? full : autoMergeLabel()
@@ -63,10 +69,11 @@ export function MergeButton({
   // Everything the click stands for, seen or heard, also while it asks.
   const what = [
     `${full}: ${name}, commit ${commit.slice(0, 7)} into ${base}.`,
-    does === 'merge' ? '' : autoMergeWaits(provider),
+    also && `It also does this: ${also}.`,
+    does === 'turn-on-auto-merge' && autoMergeWaits(provider),
   ]
+    .filter(Boolean)
     .join(' ')
-    .trim()
   const dim = why ? 'opacity-50' : undefined
   return (
     <>
@@ -109,10 +116,7 @@ export function MergeButton({
         />
         <TooltipContent className="max-w-72">{why ?? what}</TooltipContent>
       </Tooltip>
-      {/* Another name for the button isn't read out everywhere. */}
-      <span role="status" className="sr-only">
-        {isArmed ? 'Press again to confirm.' : ''}
-      </span>
+      <PressAgain isArmed={isArmed} />
     </>
   )
 }
