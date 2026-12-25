@@ -1350,13 +1350,14 @@ fn has_answer_form(entry: &Entry, text: &str) -> bool {
 }
 
 /// Whether the person's message `text` is their answer to an open card of
-/// `session_id`. Unreadable cards count as none.
+/// `session_id`. Unreadable cards count as one it may answer: what is held
+/// stays held, and a later message or Resume still releases it.
 pub(crate) async fn answers_open_card(deps: &Deps, session_id: &str, text: &str) -> bool {
     let entries = match all(deps).await {
         Ok(entries) => entries,
         Err(error) => {
             tracing::warn!(session_id, %error, "could not look for open cards");
-            return false;
+            return true;
         }
     };
     entries.iter().any(|entry| {
