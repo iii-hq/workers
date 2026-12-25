@@ -22,7 +22,7 @@
 
 - **Menu opacity in Settings, Appearance.** Menus and popovers can let the page shine through, from solid,
   which stays the default, down to 40 %. The settings say from where on quiet text can be hard to read.
-  Dialogs, approvals and the composer stay solid; so do menus with more contrast, or when the device asks
+  Dialogs, approvals, the composer and a menu that takes a key stay solid; so do all with more contrast, or when the device asks
   for less transparency.
 - **Contrast, chat width and panel animation in Settings, Appearance.** Contrast follows the device
   (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,

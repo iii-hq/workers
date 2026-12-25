@@ -8,15 +8,20 @@ import {
 } from '@/components/shadcn/select'
 import { Slider } from '@/components/shadcn/slider'
 import { IconButton } from '@/components/ui/IconButton'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import {
   type AppearancePrefs,
   type ChatWidth,
   type Contrast,
   DEFAULT_APPEARANCE,
+  drawnMenuOpacity,
+  FORCED_COLORS_QUERY,
+  LESS_TRANSPARENCY_QUERY,
   MAX_MENU_OPACITY,
   MAX_PANEL_MS,
   MENU_OPACITY_STEP,
   MIN_MENU_OPACITY,
+  MORE_CONTRAST_QUERY,
   PANEL_MS_STEP,
   useAppearance,
   writeAppearance,
@@ -178,6 +183,17 @@ function SliderRow({
 /** Contrast, chat width, panel speed and menus: this device's, like the theme. */
 export function AppearanceRows() {
   const [{ chatWidth, contrast, panelMs, menuOpacity }] = useAppearance()
+  const asks: Record<string, boolean> = {
+    [MORE_CONTRAST_QUERY]: useMediaQuery(MORE_CONTRAST_QUERY),
+    [LESS_TRANSPARENCY_QUERY]: useMediaQuery(LESS_TRANSPARENCY_QUERY),
+    [FORCED_COLORS_QUERY]: useMediaQuery(FORCED_COLORS_QUERY),
+  }
+  // The same whatever is chosen, so it says why the slider does nothing.
+  const keptSolid =
+    drawnMenuOpacity(
+      { contrast, menuOpacity: MIN_MENU_OPACITY },
+      (query) => asks[query],
+    ) === MAX_MENU_OPACITY
   return (
     <>
       <ChoiceRow
@@ -209,9 +225,11 @@ export function AppearanceRows() {
         anchor={GENERAL_ANCHOR.menuOpacity}
         label="Menu opacity"
         description={
-          menuOpacity < READS_FROM
-            ? 'Lower lets the page shine through menus. At this value, quiet text can be hard to read.'
-            : 'Lower lets the page shine through menus. Always solid with more contrast, or when your device asks for less transparency.'
+          keptSolid
+            ? 'Menus are solid now, because of more contrast or what your device asks for.'
+            : menuOpacity < READS_FROM
+              ? 'Lower lets the page shine through menus. At this value, quiet text can be hard to read.'
+              : 'Lower lets the page shine through menus.'
         }
         min={MIN_MENU_OPACITY}
         max={MAX_MENU_OPACITY}

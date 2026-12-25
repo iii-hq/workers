@@ -41,8 +41,17 @@ export const MAX_MENU_OPACITY = 100
 export const MENU_OPACITY_STEP = 5
 
 export const APPEARANCE_KEY = 'iii-appearance'
-const MORE_CONTRAST_QUERY = '(prefers-contrast: more)'
-const LESS_TRANSPARENCY_QUERY = '(prefers-reduced-transparency: reduce)'
+export const MORE_CONTRAST_QUERY = '(prefers-contrast: more)'
+export const LESS_TRANSPARENCY_QUERY = '(prefers-reduced-transparency: reduce)'
+export const FORCED_COLORS_QUERY = '(forced-colors: active)'
+/** What a device can ask for that changes the look, here or in `index.css`. */
+const WISHES = [
+  MORE_CONTRAST_QUERY,
+  LESS_TRANSPARENCY_QUERY,
+  FORCED_COLORS_QUERY,
+]
+const deviceWants = (query: string): boolean =>
+  window.matchMedia?.(query).matches ?? false
 
 const CHAT_WIDTHS: readonly unknown[] = ['comfortable', 'wide', 'full']
 const CONTRASTS: readonly unknown[] = ['system', 'softer', 'standard', 'more']
@@ -85,19 +94,27 @@ export const writeAppearance = store.write
 export const useAppearance = store.use
 
 /** The contrast to draw: what was chosen, or what the device asks for. */
-function drawnContrast(contrast: Contrast): 'softer' | 'more' | null {
+function drawnContrast(
+  contrast: Contrast,
+  wants = deviceWants,
+): 'softer' | 'more' | null {
   if (contrast === 'softer' || contrast === 'more') return contrast
   if (contrast === 'standard') return null
-  return window.matchMedia?.(MORE_CONTRAST_QUERY).matches ? 'more' : null
+  return wants(MORE_CONTRAST_QUERY) ? 'more' : null
 }
 
 /** How solid a menu is drawn: wholly where the device or the person asks for
- *  the opposite of see-through. */
-function drawnMenuOpacity(prefs: AppearancePrefs): number {
+ *  the opposite of see-through. A component passes `wants` from
+ *  `useMediaQuery`, so that it hears of a change. */
+export function drawnMenuOpacity(
+  { contrast, menuOpacity }: Pick<AppearancePrefs, 'contrast' | 'menuOpacity'>,
+  wants = deviceWants,
+): number {
   const solid =
-    drawnContrast(prefs.contrast) === 'more' ||
-    window.matchMedia?.(LESS_TRANSPARENCY_QUERY).matches
-  return solid ? MAX_MENU_OPACITY : prefs.menuOpacity
+    drawnContrast(contrast, wants) === 'more' ||
+    wants(LESS_TRANSPARENCY_QUERY) ||
+    wants(FORCED_COLORS_QUERY)
+  return solid ? MAX_MENU_OPACITY : menuOpacity
 }
 
 function setOrRemove(name: string, value: string | null): void {
@@ -134,9 +151,7 @@ export function applyAppearance(prefs: AppearancePrefs): void {
 export function startAppearance(): () => void {
   const apply = () => applyAppearance(readAppearance())
   apply()
-  const wishes = [MORE_CONTRAST_QUERY, LESS_TRANSPARENCY_QUERY].map((query) =>
-    window.matchMedia?.(query),
-  )
+  const wishes = WISHES.map((query) => window.matchMedia?.(query))
   const unsubscribe = store.subscribe(apply)
   for (const wish of wishes) wish?.addEventListener('change', apply)
   return () => {

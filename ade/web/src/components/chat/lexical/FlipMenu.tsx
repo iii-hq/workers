@@ -163,7 +163,11 @@ export function FlipMenu<T extends MenuOption>({
         </div>
       ) : null}
       {header ? (
-        <Eyebrow as="div" size="lg" className="shrink-0 bg-paper-2 px-3 py-1">
+        <Eyebrow
+          as="div"
+          size="lg"
+          className="glass shrink-0 bg-paper-2 px-3 py-1"
+        >
           {header}
         </Eyebrow>
       ) : null}

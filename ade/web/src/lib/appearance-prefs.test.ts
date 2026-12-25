@@ -5,6 +5,9 @@ import {
   APPEARANCE_KEY,
   applyAppearance,
   DEFAULT_APPEARANCE,
+  FORCED_COLORS_QUERY,
+  LESS_TRANSPARENCY_QUERY,
+  MORE_CONTRAST_QUERY,
   readAppearance,
   startAppearance,
   writeAppearance,
@@ -17,24 +20,27 @@ function stored(raw: string) {
   return readAppearance()
 }
 
-let deviceWantsMore = false
-let deviceWantsLessTransparency = false
-let deviceChanged: (() => void) | undefined
+/** What the device asks for, and who listens to each wish. */
+const wishes = new Set<string>()
+const listeners = new Map<string, () => void>()
+function deviceAsks(query: string, on = true) {
+  if (on) wishes.add(query)
+  else wishes.delete(query)
+  listeners.get(query)?.()
+}
 
 beforeEach(() => {
-  deviceWantsMore = false
-  deviceWantsLessTransparency = false
+  wishes.clear()
+  listeners.clear()
   vi.stubGlobal('matchMedia', (query: string) => ({
     get matches() {
-      return query.includes('transparency')
-        ? deviceWantsLessTransparency
-        : deviceWantsMore
+      return wishes.has(query)
     },
     addEventListener: (_: string, listener: () => void) => {
-      deviceChanged = listener
+      listeners.set(query, listener)
     },
     removeEventListener: () => {
-      deviceChanged = undefined
+      listeners.delete(query)
     },
   }))
 })
@@ -105,8 +111,7 @@ describe('what the page draws', () => {
   it('follows the device to more contrast, unless something is chosen', () => {
     const stop = startAppearance()
     expect(root.dataset.contrast).toBeUndefined()
-    deviceWantsMore = true
-    deviceChanged?.()
+    deviceAsks(MORE_CONTRAST_QUERY)
     expect(root.dataset.contrast).toBe('more')
     writeAppearance({ contrast: 'standard' })
     expect(root.dataset.contrast).toBeUndefined()
@@ -126,10 +131,14 @@ describe('what the page draws', () => {
     expect(drawn()).toEqual([false, ''])
     writeAppearance({ contrast: 'standard' })
     expect(drawn()).toEqual([true, '60%'])
-    deviceWantsLessTransparency = true
-    deviceChanged?.()
-    expect(drawn()).toEqual([false, ''])
+    for (const query of [LESS_TRANSPARENCY_QUERY, FORCED_COLORS_QUERY]) {
+      deviceAsks(query)
+      expect(drawn(), query).toEqual([false, ''])
+      deviceAsks(query, false)
+      expect(drawn(), query).toEqual([true, '60%'])
+    }
     stop()
+    expect(listeners.size).toBe(0)
   })
 
   it("follows another tab's change", () => {

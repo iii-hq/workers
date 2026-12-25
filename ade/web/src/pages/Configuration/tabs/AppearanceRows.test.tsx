@@ -97,4 +97,8 @@ it('says when quiet text can be hard to read, and forbids nothing', () => {
   act(() => reset('menu opacity')?.click())
   expect(readAppearance().menuOpacity).toBe(100)
   expect(host.textContent).not.toContain('hard to read')
+  // More contrast keeps them solid, so there is nothing to warn of.
+  act(() => void writeAppearance({ menuOpacity: 40, contrast: 'more' }))
+  expect(host.textContent).toContain('Menus are solid now')
+  expect(host.textContent).not.toContain('hard to read')
 })
