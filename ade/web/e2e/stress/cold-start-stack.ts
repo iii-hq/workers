@@ -10,11 +10,12 @@
 
 import { type ChildProcess, spawn } from 'node:child_process'
 import { openSync, rmSync } from 'node:fs'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { stripVTControlCharacters } from 'node:util'
 import { registerWorker } from 'iii-browser-sdk'
 import { coldStartAssets } from './cold-start-fixture'
 
@@ -206,6 +207,18 @@ export async function startColdStartStack(options: {
     children.push(child)
   }
 
+  /**
+   * Wait for our own process to say that it has its port. Another program may
+   * take the port between `freePort` and the start: an engine then keeps
+   * running without it, and whoever answers there is not ours to write to.
+   */
+  const listening = async (name: string, line: string) => {
+    const log = path.join(options.logDir, `${name}.log`)
+    await until(`"${line}" in ${log}`, async () =>
+      stripVTControlCharacters(await readFile(log, 'utf8')).includes(line),
+    )
+  }
+
   const stop = async () => {
     for (const close of closers.reverse()) await close()
     await Promise.all(
@@ -236,19 +249,14 @@ export async function startColdStartStack(options: {
       path.join(dir, 'engine.yaml'),
       '--no-update-check',
     ])
-    await until('the engine', async () => {
-      const socket = net.connect(enginePort, '127.0.0.1')
-      return new Promise((resolve) => {
-        socket.once('connect', () => resolve(true))
-        socket.once('error', () => resolve(false))
-      }).finally(() => socket.destroy()) as Promise<boolean>
-    })
+    await listening('engine', `listening on address: 127.0.0.1:${enginePort}`)
     await start('ade', options.adeBin, [
       '--url',
       engineUrl,
       '--config',
       path.join(dir, 'ade.yaml'),
     ])
+    await listening('ade', `ade http listening addr=127.0.0.1:${adePort}`)
 
     const assets = coldStartAssets()
     const byPath = new Map(assets.map((asset) => [asset.path, asset]))
@@ -270,7 +278,9 @@ export async function startColdStartStack(options: {
     }
     let count = 0
     await until('every worker page file to be served', async () => {
-      const response = await fetch(`http://127.0.0.1:${adePort}/ui`)
+      const response = await fetch(`http://127.0.0.1:${adePort}/ui`, {
+        signal: AbortSignal.timeout(5_000),
+      })
       const manifest = (await response.json()) as { assets: { path: string }[] }
       const served = new Set(manifest.assets.map((asset) => asset.path))
       // The ADE and the engine add files of their own: wait for those too.
@@ -279,15 +289,6 @@ export async function startColdStartStack(options: {
       if (!settled) await sleep(400)
       return settled && assets.every((asset) => served.has(asset.path))
     })
-
-    // Another program may have taken a port between `freePort` and the start:
-    // then ours has exited, and something else answered above.
-    const gone = children.find(
-      (child) => child.exitCode !== null || child.signalCode !== null,
-    )
-    if (gone) {
-      throw new Error(`${gone.spawnfile} exited: see ${options.logDir}`)
-    }
 
     const proxy = recordingProxy(adePort)
     const port = await listen(proxy.server)

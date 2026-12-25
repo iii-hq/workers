@@ -14,7 +14,9 @@
   new one. The entry and the result details carry it. A turn that finishes with
   a question still open now reads `awaiting answer`, and withdrawing the last
   open question clears that. What the model reads about an ask now says, for
-  each mode, whether its turn ends.
+  each mode, whether its turn ends. The entry keeps when its answer was given
+  (`answered_at`), so a Stop pressed after it still holds when the delivery is
+  late, for an hour and until the harness restarts.
 - **An option of a question can carry a preview.** `harness::ask` and
   `harness::ask::open` take `preview` on an option: markdown of up to 4,000
   characters that a client may show under it. The entry carries it while the

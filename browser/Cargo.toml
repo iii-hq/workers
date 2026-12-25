@@ -50,6 +50,7 @@ async-trait = "0.1"
 futures = "0.3"
 base64 = "0.22"
 url = "2"
+percent-encoding = "2"
 regex = "1"
 chromiumoxide = "0.9"
 
