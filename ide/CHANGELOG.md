@@ -24,6 +24,15 @@
 - **A file that stops the page does so only once.** When the page did not get
   through the preview of a file, it says so after the reload and waits for
   Open anyway, instead of stopping again.
+- **A Jupyter notebook opens as a notebook.** A click on an `.ipynb` shows its
+  text, code, results, errors and pictures as they were saved, instead of
+  JSON. No code runs, and nothing is loaded or looked up because a notebook
+  says so: saved HTML sits in a frame without scripts, links or network, and a
+  note says what is missing from it. A drawing that is built in a way that can
+  hold up the page waits for a click. Its formatted text needs an ADE with
+  `InertMarkdown`; an older one shows that text as it is written. Notebooks up
+  to 8 MB are shown, and of a very long one the first 2,000 cells; a larger,
+  damaged or pre-2015 one says so and offers its source.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When

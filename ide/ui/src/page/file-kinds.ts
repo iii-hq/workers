@@ -21,6 +21,7 @@ export function monacoLangFromPath(path: string): string {
       return 'javascript'
     case 'json':
     case 'jsonc':
+    case 'ipynb':
       return 'json'
     case 'yml':
     case 'yaml':

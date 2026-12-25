@@ -3,8 +3,10 @@ import { FileWarning } from '@iii-workers/icons'
 import type React from 'react'
 import { DelimitedPreview } from './DelimitedPreview'
 import { ImagePreview } from './image-preview'
+import { NotebookPreview } from './NotebookPreview'
 import { PreviewNotice } from './PreviewNotice'
 import type { PreviewFile } from './preview-state'
+import { asImage } from './saved-drawings'
 
 export function isRichPreviewPath(path: string): boolean {
   const lower = path.toLowerCase()
@@ -21,11 +23,15 @@ export function isRichPreviewPath(path: string): boolean {
 /** Files whose text says little to a person: they open as their preview, and
     the source is one click away. */
 export function opensAsPreview(path: string): boolean {
-  return isDelimitedPath(path)
+  return isDelimitedPath(path) || isNotebookPath(path)
 }
 
 function isDelimitedPath(path: string): boolean {
   return /\.(?:csv|tsv)$/i.test(path)
+}
+
+function isNotebookPath(path: string): boolean {
+  return /\.ipynb$/i.test(path)
 }
 
 export function isHtmlPath(path: string): boolean {
@@ -62,6 +68,7 @@ export function richPreviewNode(file: PreviewFile): React.ReactNode | null {
   const { path, contents } = file
   const lower = path.toLowerCase()
   if (isDelimitedPath(lower)) return <DelimitedPreview {...file} />
+  if (isNotebookPath(lower)) return <NotebookPreview {...file} />
   if (isHtmlPath(lower)) {
     const limits = htmlPreviewLimits(contents)
     return (
@@ -76,7 +83,7 @@ export function richPreviewNode(file: PreviewFile): React.ReactNode | null {
     )
   }
   if (lower.endsWith('.svg')) {
-    const src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(contents)}`
+    const src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(asImage(contents))}`
     return <ImagePreview src={src} name={path} inline />
   }
   if (lower.endsWith('.md') || lower.endsWith('.markdown')) {
