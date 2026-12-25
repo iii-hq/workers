@@ -418,6 +418,8 @@ function ChangeDetail({
         {head}
         {file.kind === 'agent' ? <FrontmatterSummary file={file} /> : null}
         <ConflictView
+          // It keeps the text it began with: another file is another one.
+          key={file.path}
           plan={plan}
           record={record}
           file={file}
