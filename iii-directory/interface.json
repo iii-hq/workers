@@ -25,11 +25,11 @@
     "iii.worker.yaml": "sha256:c771c671c9afdae978db69b1ed5e1c2d0c7933aabbdff4610fb1d82c4fda78f6",
     "prompts/iii-minimal.md": "sha256:147a3ab74d0e9906a3874fc89ab710bb12c44b6b2e57b206d9d43afde6a6b8c0",
     "prompts/iii.md": "sha256:4b50b28ab226c0f8ccdbab389b99fe06ecf7691369a885d15054283ed3dfaf1b",
-    "skills/SKILL.md": "sha256:d9998a0bdbdfc874f394a406f4c079739ce8f7e08b86d58ae042df04bda52d43",
+    "skills/SKILL.md": "sha256:f6d74beffd65e8f1753178ff038350f1d9db434e653121ec0d398e6a6263ad61",
     "src/bundled.rs": "sha256:301bf0bda46a197c8b9d34a94141b7ed62fc85a35ec58253add9ef75fea2ac3f",
     "src/config.rs": "sha256:345108aef6c64ab8308ee2f2268efb0fa4ef32398f09d27a4e55bcc36e47fae6",
     "src/configuration.rs": "sha256:2582e5d52b4a07d881cd1873d86521488f117f3c8057bd4d2bcc97465c062a12",
-    "src/events.rs": "sha256:3014eea3c2599eaa23e1ee8a7e9bedf218f10a9cf95a9e0de621202b66054ad0",
+    "src/events.rs": "sha256:50a84db9efd54d3cca4b8f8b5f1965dfe1f85aa1ace6771ff3b0776f68281adb",
     "src/fs_source.rs": "sha256:4537a3f69d8af9f8f1bf0e0c6aadd9883f75886894a1efc9486a53ad12fa2a6c",
     "src/functions/agents.rs": "sha256:f4dd8317d4c4a7577498a5c7ac0634cff501504ae287a9efd702b5b92e63e881",
     "src/functions/catalog_rounds.rs": "sha256:142ba3371874bd948a01896f54a970503e81855d4e68972cea48eefd98f2c55d",
@@ -37,7 +37,7 @@
     "src/functions/embed_provider.rs": "sha256:58b1ea4b787e6d9992d0f42d5e1c7c11639ff43c231da89857835ffc4712a058",
     "src/functions/engine_fn.rs": "sha256:fff478fa51a0e23664ba97e4c20a9cb06f3a9f4390fe005753d90bddb32abe45",
     "src/functions/error.rs": "sha256:e53c484725c60a8f0fb86ab21a42ee5b823bf6a6b887849fe4b8a3a18c61c34f",
-    "src/functions/kits.rs": "sha256:51ef8fb6d59c85f52eb6fa31f835cf645ceb81ddfa28c7bac89a80ff73abf5aa",
+    "src/functions/kits.rs": "sha256:fcfb6958a73920430a77760ac67884b58a68be93eaf185668f75c5de9262ccda",
     "src/functions/mod.rs": "sha256:423d5da58cbdf2845a8a346b6eb93ac01fc78a47fedde3ed44efa0c954734eb5",
     "src/functions/prompts.rs": "sha256:38762af92b3e0ede8c4492d4ce3c6a88aa47fff56fc953e2c5af9de792631d90",
     "src/functions/registry/catalog.rs": "sha256:ad1d95128caa30517e11ff9e4bca8c044cd77fd94c7cdf22f8dc4daf84f2b84f",
@@ -46,7 +46,7 @@
     "src/functions/search_index.rs": "sha256:d9c579a8441ece68c05c810b44674d624d551b5d8fe2bc055582860604d795e9",
     "src/functions/search_judge.rs": "sha256:b59fdeafd822b390831b2db384fc058bbb5f7be9386e59058dce8f58ab9d5d4c",
     "src/functions/search_semantic.rs": "sha256:85bc7b7df44f48e1ec6840f8ed33c589f308b50ce9990f547b49df3e980b3b9a",
-    "src/functions/skills.rs": "sha256:e51733db1d529e679be1da4429706c2d05521c7201ad790210b45e89dc1dfa25",
+    "src/functions/skills.rs": "sha256:4bc9d0c26c51b744db3c96a6c83b41c9d0c1512edd17d8dc3788dd8bd2e23c91",
     "src/functions/update.rs": "sha256:3cdb40041d7c7cfb0050ee2864fab1a227da05d3ffa4af94e7a02a06d61f6c19",
     "src/fx.rs": "sha256:dbd7828f0bca5f402128fb28454be9e08689a1c7b94157a717e6fe5354909077",
     "src/hook.rs": "sha256:4f42d0573092aef6a34b438261e137b2a5ca01a533ab1498b6ce9b7fd5639e0b",
@@ -1164,7 +1164,7 @@
             "type": ["string", "null"]
           },
           "op": {
-            "description": "`create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply) or `external` (an edit on disk outside this worker).",
+            "description": "`create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply), `external` (an edit on disk outside this worker) or `workers` (the installed workers changed, so another set of skills shows).",
             "type": "string"
           },
           "plan_id": {
@@ -1201,7 +1201,7 @@
             "type": ["string", "null"]
           },
           "op": {
-            "description": "`create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply) or `external` (an edit on disk outside this worker).",
+            "description": "`create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply), `external` (an edit on disk outside this worker) or `workers` (the installed workers changed, so another set of skills shows).",
             "type": "string"
           },
           "plan_id": {
@@ -2770,12 +2770,12 @@
         },
         {
           "kind": "call",
-          "function": "directory::skills::on-change",
+          "function": "directory::agents::on-change",
           "evidence": "in code"
         },
         {
           "kind": "call",
-          "function": "directory::agents::on-change",
+          "function": "directory::skills::on-change",
           "evidence": "in code"
         },
         {
@@ -4423,12 +4423,12 @@
         },
         {
           "kind": "call",
-          "function": "directory::skills::on-change",
+          "function": "directory::agents::on-change",
           "evidence": "in code"
         },
         {
           "kind": "call",
-          "function": "directory::agents::on-change",
+          "function": "directory::skills::on-change",
           "evidence": "in code"
         },
         {
@@ -11439,6 +11439,11 @@
         },
         {
           "kind": "call",
+          "function": "directory::skills::on-change",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
           "function": "compose::status",
           "evidence": "in code"
         },
@@ -12539,7 +12544,7 @@
     {
       "id": "directory::skills::on-change",
       "private": true,
-      "description": "Called after a directory::skills::download or auto-download that wrote at least one skill markdown file, or a directory::skills::update, create, or delete. Also called with { op: \"external\" } when a watched skills root changes on disk outside this worker, including the read-only agents skills root when that root exists at startup. Observe it; filter on input.op, input.name (the skill id) or input.namespace.",
+      "description": "Called after a directory::skills::download or auto-download that wrote at least one skill markdown file, or a directory::skills::update, create, or delete. Also called with { op: \"external\" } when a watched skills root changes on disk outside this worker, including the read-only agents skills root when that root exists at startup, and with { op: \"workers\" } when the installed workers change. Observe it; filter on input.op, input.name (the skill id) or input.namespace.",
       "request": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "description": "A change to the skills, system prompts or agent profiles this worker manages: what `directory::skills::on-change`, `directory::system-prompts::on-change` and `directory::agents::on-change` observers receive.",
@@ -12561,7 +12566,7 @@
             "type": ["string", "null"]
           },
           "op": {
-            "description": "`create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply) or `external` (an edit on disk outside this worker).",
+            "description": "`create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply), `external` (an edit on disk outside this worker) or `workers` (the installed workers changed, so another set of skills shows).",
             "type": "string"
           },
           "plan_id": {
@@ -12598,7 +12603,7 @@
             "type": ["string", "null"]
           },
           "op": {
-            "description": "`create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply) or `external` (an edit on disk outside this worker).",
+            "description": "`create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply), `external` (an edit on disk outside this worker) or `workers` (the installed workers changed, so another set of skills shows).",
             "type": "string"
           },
           "plan_id": {
@@ -13077,7 +13082,7 @@
             "type": ["string", "null"]
           },
           "op": {
-            "description": "`create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply) or `external` (an edit on disk outside this worker).",
+            "description": "`create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply), `external` (an edit on disk outside this worker) or `workers` (the installed workers changed, so another set of skills shows).",
             "type": "string"
           },
           "plan_id": {
@@ -13114,7 +13119,7 @@
             "type": ["string", "null"]
           },
           "op": {
-            "description": "`create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply) or `external` (an edit on disk outside this worker).",
+            "description": "`create`, `update`, `delete` (one file), `download` (a bundle), `kit` (a kit apply), `external` (an edit on disk outside this worker) or `workers` (the installed workers changed, so another set of skills shows).",
             "type": "string"
           },
           "plan_id": {
