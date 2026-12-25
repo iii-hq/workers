@@ -10,6 +10,7 @@ import {
   getSession,
   listSessions,
   patchSessionMeta,
+  setSessionDraft,
   setSessionMeta,
 } from '@/lib/sessions/api'
 import { subscribeSessionDirectory } from '@/lib/sessions/events'
@@ -24,6 +25,7 @@ vi.mock('@/lib/sessions/api', async (original) => ({
   fetchTranscriptTail: vi.fn(),
   ensureSession: vi.fn(),
   patchSessionMeta: vi.fn(),
+  setSessionDraft: vi.fn(),
   setSessionMeta: vi.fn(),
 }))
 vi.mock('@/lib/sessions/events', () => ({
@@ -129,6 +131,45 @@ describe('the new chat across a browser restart', () => {
     await act(async () => api.ensureSession(id, 'send me'))
     await boot()
     expect(api.getDraftText(newChat().id)).toBeUndefined()
+  })
+
+  it('saves what is typed while the first message still starts the chat', async () => {
+    await boot()
+    const { id } = newChat()
+    const meta: SessionMeta = {
+      session_id: id,
+      title: 'send me',
+      description: '',
+      status: 'idle',
+      metadata: {},
+      created_at: 1,
+      updated_at: 1,
+      message_count: 0,
+    }
+    let started = (_: unknown) => {}
+    vi.mocked(ensureSession).mockReturnValue(
+      new Promise((resolve) => {
+        started = resolve
+      }) as never,
+    )
+    vi.mocked(getSession).mockResolvedValue(meta)
+    await act(async () => api.setDraftText(id, 'send me'))
+    let sending: Promise<unknown> = Promise.resolve()
+    await act(async () => {
+      sending = api.ensureSession(id, 'send me')
+      api.setDraftText(id, '')
+    })
+    // The next message, and not a letter more once the chat is there.
+    await act(async () => api.setDraftText(id, 'and one more thing'))
+    await act(async () => {
+      started({ meta })
+      await sending
+    })
+    await act(() => new Promise((resolve) => setTimeout(resolve, 600)))
+    expect(vi.mocked(setSessionDraft).mock.calls.at(-1)?.slice(0, 2)).toEqual([
+      id,
+      'and one more thing',
+    ])
   })
 
   it('records the harness the person picked when it creates the session (D14)', async () => {
