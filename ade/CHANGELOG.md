@@ -70,6 +70,9 @@
 
 ### Fixed
 
+- **A sent message no longer comes back as a draft.** Sent while its draft was still being saved, or
+  after a save whose answer got lost, a message stayed in the session as an unsent draft and was
+  back in the composer after a reload.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
