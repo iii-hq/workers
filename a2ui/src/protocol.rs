@@ -826,9 +826,8 @@ const RESERVED_FUNCTION_PREFIXES: &[&str] = &[
     "iii::",
 ];
 /// Functions that are ingress, scheduling, queue consumption, console asset
-/// setup, deprecated pubsub/stream membership or a report of calls
-/// (`github::on-called`: most reads of `github` report there, so a binding that
-/// queries one would set itself off) rather than data-change feeds.
+/// setup or deprecated pubsub/stream membership rather than data-change
+/// feeds.
 const RESERVED_FUNCTIONS: &[&str] = &[
     "http::on-request",
     "cron::on-tick",
@@ -837,8 +836,9 @@ const RESERVED_FUNCTIONS: &[&str] = &[
     "stream::on-join",
     "stream::on-leave",
     "ade::ui::asset",
-    "github::on-called",
 ];
+/// Reports the calls of `github`, most of its reads among them.
+const GITHUB_ON_CALLED_FN: &str = "github::on-called";
 
 /// How a validated binding is delivered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -904,7 +904,14 @@ pub fn validate_live_binding(binding: &LiveBinding) -> Result<BindingKind, Strin
         }
     };
     match (&binding.query, kind) {
-        (Some(query), BindingKind::Owned) => validate_binding_query(query)?,
+        (Some(query), BindingKind::Owned) => {
+            validate_binding_query(query)?;
+            if sets_itself_off(binding) {
+                return Err(format!(
+                    "a query of a binding on `{GITHUB_ON_CALLED_FN}` is reported there and would set it off again: add the filter {{\"input.wrote\": {{\"$eq\": true}}}}, or leave the query out"
+                ));
+            }
+        }
         (Some(_), _) => {
             return Err(format!(
                 "binding query is only supported for a worker's own event functions, not `{}`",
@@ -914,6 +921,15 @@ pub fn validate_live_binding(binding: &LiveBinding) -> Result<BindingKind, Strin
         (None, _) => {}
     }
     Ok(kind)
+}
+
+/// Whether the binding's own query, which only reads, is an event of it.
+fn sets_itself_off(binding: &LiveBinding) -> bool {
+    let wrote = binding.filters.as_ref().map(|all| &all["input.wrote"]);
+    binding
+        .function_id
+        .eq_ignore_ascii_case(GITHUB_ON_CALLED_FN)
+        && wrote != Some(&serde_json::json!({ "$eq": true }))
 }
 
 fn require_no_args(binding: &LiveBinding) -> Result<(), String> {
@@ -1911,7 +1927,6 @@ mod tests {
             "stream::on-join",
             "stream::on-leave",
             "ade::ui::asset",
-            "github::on-called",
             "HTTP::on-request",
             "observability::on-log",
             "observability::on-span",
@@ -1924,6 +1939,24 @@ mod tests {
                 "{reserved}: {error}"
             );
         }
+        // Its own query is reported there: only writes, or no query.
+        let mut calls = binding.clone();
+        calls.function_id = "github::on-called".into();
+        for filters in [
+            None,
+            Some(json!({"input.ok": {"$eq": true}})),
+            Some(json!({"input.wrote": {"$eq": false}})),
+        ] {
+            calls.filters = filters;
+            let error = validate_live_binding(&calls).unwrap_err();
+            assert!(error.contains("set it off again"), "{error}");
+        }
+        calls.filters = Some(json!({"input.wrote": {"$eq": true}, "input.ok": {"$eq": true}}));
+        assert_eq!(validate_live_binding(&calls), Ok(BindingKind::Owned));
+        calls.filters = None;
+        calls.query = None;
+        assert_eq!(validate_live_binding(&calls), Ok(BindingKind::Owned));
+
         let mut invalid = binding.clone();
         invalid.function_id = "orders on-changed".into();
         assert!(validate_live_binding(&invalid).is_err());
