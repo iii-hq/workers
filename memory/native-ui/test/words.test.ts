@@ -1,8 +1,8 @@
 /** Words begun and not saved: they stay with their memory, wherever the person goes meanwhile. */
-import type { TestHost } from '@iii-dev/native-ui/testing'
+import { HostError, type TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { type Json, SHOP, YOU } from './data'
-import { app, called, elsewhere, gate, read, shown, type World, world } from './fake'
+import { type Json, memoryOf, NOW, SHOP, SITE, YOU } from './data'
+import { answersOf, app, called, elsewhere, find, gate, read, shown, undoing, type World, world } from './fake'
 import { cellOf, type Drawn } from './widths'
 
 let host: TestHost
@@ -332,6 +332,599 @@ describe('words begun in a list', () => {
     expect(shown(host, 'draft')).toBe(false)
     await host.press('change')
     expect(host.prop('draft', 'value')).toBe('#471 needs a second review from Mira.')
+  })
+})
+
+describe('words over a memory that becomes another one', () => {
+  const SITE7 = `${SITE}/s7`
+  const NEW1 = `${SHOP}/new1`
+  const OLD = 'Releases leave on Fridays, before 16:00.'
+  const MONDAYS = 'Releases leave on Mondays.'
+  const page = async (name: string, w: World = world(), params: Json = {}) => {
+    host = await app(w, { env: { windowClass: 'compact', width: 390, height: 844 } } as never)
+    const at = await host.mount(name, params as never)
+    await host.tick(10)
+    return at
+  }
+  const reworded = (w: World, id = 's7', text = MONDAYS) =>
+    theirs(w, 'memory::correct', {
+      bank: SHOP,
+      id,
+      text,
+      reason: 'reworded by the person',
+      expected_memory: { revision: find(w, SHOP, id).revision },
+      keep_count: true,
+    })
+  /** Somebody else writes, and nothing tells it. */
+  const unseen = (w: World, fn: string, payload: Json) => answersOf(w)[fn](payload, host)
+  const moveTo = async (name: string) => {
+    await host.select('told', 'where')
+    await host.press(`pick:${name}`)
+    await host.tick(200)
+  }
+  const marked = () =>
+    (host.items('table') as { key: string; cells: unknown[] }[])
+      .filter((r) => r.cells.includes('not saved'))
+      .map((r) => r.key)
+  const field = () => host.find('draft').id
+
+  it('reworded elsewhere, read, and then moved here: they go along each time', async () => {
+    const w = world()
+    await wide(w)
+    await begin()
+    const editor = field()
+    await reworded(w)
+    // The pane goes with them: it is the same field, and says what changed.
+    expect(read(host, 'pane-text')).toEqual([MONDAYS])
+    expect(read(host, 'meanwhile').slice(0, 2)).toEqual(['IT CHANGED WHILE YOU WROTE', MONDAYS])
+    expect(marked()).toEqual([NEW1])
+    await host.tick(700)
+    await host.press('mine')
+    await moveTo('acme/site')
+    expect(marked()).toEqual([`${SITE}/new1`])
+    expect(host.prop('draft', 'value')).toBe(WORDS)
+    expect(field()).toBe(editor)
+    // From another row it is found again.
+    await host.select('table', S6)
+    await host.select('table', `${SITE}/new1`)
+    expect(host.prop('draft', 'value')).toBe(WORDS)
+    await host.press('save')
+    expect(called(host, 'memory::correct')).toMatchObject([{ bank: SITE, id: 'new1', text: WORDS }])
+    await host.press('show:gone')
+    expect(marked()).toEqual([])
+  })
+
+  it('reworded elsewhere, read and saved, what is typed on meanwhile goes on from there', async () => {
+    const { hold, open } = gate()
+    const w = world({ wait: (fn) => (fn === 'memory::correct' ? hold : undefined) })
+    await wide(w)
+    await begin()
+    await reworded(w)
+    await host.tick(700)
+    await host.press('mine')
+    const editor = field()
+    await host.press('save')
+    const more = 'Releases leave on Thursdays, before 16:00.'
+    await host.type('draft', more)
+    open()
+    await host.tick(200)
+    expect([field(), host.prop('draft', 'value'), shown(host, 'meanwhile')]).toEqual([editor, more, false])
+    expect(read(host, 'pane-text')).toEqual([WORDS])
+    await host.press('save')
+    expect(wrote()).toEqual([
+      ['new1', WORDS],
+      ['new2', more],
+    ])
+  })
+
+  it.each([
+    ['in the pane', true],
+    ['on its page', false],
+  ])('moved here, and the same sentence told again where it was: that is another one, %s', async (_, inPane) => {
+    const w = world()
+    if (inPane) await wide(w)
+    else await page('memory', w, { bank: SHOP, id: 's7' })
+    if (inPane) await begin()
+    await moveTo('acme/site')
+    if (!inPane) {
+      await host.press('change')
+      await host.type('draft', WORDS)
+    }
+    await theirs(w, 'memory::save', { bank: SHOP, text: OLD })
+    expect(find(w, SHOP, 's7').invalid_at).toBeUndefined()
+    expect(host.prop('draft', 'value')).toBe(WORDS)
+    if (inPane) {
+      expect(read(host, 'pane-where')).toEqual(['acme/site · releases'])
+      expect(marked()).toEqual([SITE7])
+      await host.select('table', S7)
+      expect(shown(host, 'draft')).toBe(false)
+      await host.select('table', SITE7)
+    }
+    await host.press('save')
+    expect(called(host, 'memory::correct')).toMatchObject([{ bank: SITE, id: 's7', text: WORDS }])
+    expect([find(w, SHOP, 's7').text, find(w, SHOP, 's7').invalid_at]).toEqual([OLD, undefined])
+  })
+
+  const away: [string, (w: World) => void, string, string][] = [
+    [
+      'reworded twice',
+      (w) => {
+        const more = { bank: SHOP, reason: 'x', keep_count: true }
+        const say = (id: string, text: string) =>
+          unseen(w, 'memory::correct', {
+            ...more,
+            id,
+            text,
+            expected_memory: { revision: find(w, SHOP, id).revision },
+          })
+        say('s7', 'Releases leave on Tuesdays.')
+        say('new1', MONDAYS)
+      },
+      `${SHOP}/new2`,
+      MONDAYS,
+    ],
+    [
+      'moved',
+      (w) => {
+        const expected_memory = { revision: find(w, SHOP, 's7').revision }
+        unseen(w, 'memory::move', { id: 's7', from: SHOP, to: SITE, expected_memory })
+      },
+      SITE7,
+      OLD,
+    ],
+  ]
+  it.each(away)('%s elsewhere while the app was away: it finds them by reading', async (_, change, key, text) => {
+    const w = world()
+    await wide(w)
+    await begin()
+    await host.select('table', S6)
+    await host.env({ online: false })
+    change(w)
+    await host.env({ online: true })
+    await host.tick(200)
+    expect(marked()).toEqual([key])
+    await host.select('table', key)
+    expect(read(host, 'pane-text')).toEqual([text])
+    expect(host.prop('draft', 'value')).toBe(WORDS)
+    expect(shown(host, 'meanwhile')).toBe(text !== OLD)
+  })
+
+  it('forgotten elsewhere while the app was away: they stay with it, and it says so', async () => {
+    const w = world()
+    await wide(w)
+    await begin()
+    await host.env({ online: false })
+    unseen(w, 'memory::delete', { bank: SHOP, id: 's7' })
+    await host.env({ online: true })
+    await host.tick(200)
+    expect(read(host, 'meanwhile')).toEqual(['IT WAS FORGOTTEN WHILE YOU WROTE'])
+    expect(host.prop('draft', 'value')).toBe(WORDS)
+    await host.press('show:gone')
+    expect(marked()).toEqual([S7])
+    await host.press('pane-back')
+    await host.tick(700)
+    await host.press('save')
+    expect(wrote()).toEqual([['s7', WORDS]])
+  })
+
+  it('moved elsewhere, which it is told in two steps', async () => {
+    const w = world()
+    await wide(w)
+    await begin()
+    const expected_memory = { revision: find(w, SHOP, 's7').revision }
+    unseen(w, 'memory::move', { id: 's7', from: SHOP, to: SITE, expected_memory })
+    for (const bank of [SHOP, SITE]) {
+      await host.emitObserved('memory::on-item-changed', { event_type: 'updated', bank, memory: { id: 's7' } } as never)
+      await host.tick(200)
+    }
+    expect(read(host, 'pane-where')).toEqual(['acme/site · releases'])
+    expect([host.prop('draft', 'value'), shown(host, 'meanwhile')]).toEqual([WORDS, false])
+  })
+
+  it('a Save refused before it was told of the change shows what it says now', async () => {
+    const w = world()
+    await wide(w)
+    await begin()
+    unseen(w, 'memory::correct', {
+      bank: SHOP,
+      id: 's7',
+      text: MONDAYS,
+      reason: 'x',
+      expected_memory: { revision: find(w, SHOP, 's7').revision },
+    })
+    await host.press('save')
+    await host.tick(200)
+    expect(host.toasts[0]).toMatchObject({ text: 'It changed meanwhile. This is what it says now.' })
+    expect(read(host, 'pane-text')).toEqual([MONDAYS])
+    expect(read(host, 'meanwhile').slice(0, 2)).toEqual(['IT CHANGED WHILE YOU WROTE', MONDAYS])
+    expect(host.prop('draft', 'value')).toBe(WORDS)
+  })
+
+  it('reworded elsewhere and taken back there, they are with it as it was', async () => {
+    const w = world()
+    await wide(w)
+    await begin()
+    await reworded(w)
+    const [s7, new1] = [find(w, SHOP, 's7'), find(w, SHOP, 'new1')]
+    await theirs(w, 'memory::restore', {
+      memories: [
+        { bank: SHOP, id: 'new1', revision: new1.revision },
+        { bank: SHOP, id: 's7', revision: s7.revision, to: Number(s7.revision) - 1 },
+      ],
+    })
+    expect(read(host, 'pane-text')).toEqual([OLD])
+    expect([host.prop('draft', 'value'), shown(host, 'meanwhile')]).toEqual([WORDS, false])
+    expect(marked()).toEqual([S7])
+  })
+
+  it('one that took its place, learnt another day, is not it', async () => {
+    const w = world()
+    await wide(w)
+    await begin()
+    const [s7, s6] = [find(w, SHOP, 's7'), find(w, SHOP, 's6')]
+    await theirs(w, 'memory::supersede', {
+      bank: SHOP,
+      id: 's7',
+      superseded_by: 's6',
+      expected_memory: { revision: s7.revision },
+      expected_superseded_by: { revision: s6.revision },
+    })
+    expect(marked()).toEqual([])
+    expect(read(host, 'meanwhile')).toEqual(['IT WAS REPLACED WHILE YOU WROTE'])
+    expect(host.prop('draft', 'value')).toBe(WORDS)
+    await host.tick(700)
+    await host.press('pane-now')
+    expect(read(host, 'pane-text')).toEqual([s6.text])
+    expect(shown(host, 'draft')).toBe(false)
+    await host.press('show:gone')
+    expect(marked()).toEqual([S7])
+  })
+
+  it('into one with words of its own: each keeps its own', async () => {
+    const w = world()
+    // Learnt in the same instant, as two of one message are.
+    find(w, SHOP, 's6').created_at = find(w, SHOP, 's7').created_at
+    await wide(w)
+    await begin()
+    await begin(S6, 'Release 2.4 is out.')
+    await theirs(w, 'memory::supersede', {
+      bank: SHOP,
+      id: 's7',
+      superseded_by: 's6',
+      expected_memory: { revision: find(w, SHOP, 's7').revision },
+      expected_superseded_by: { revision: find(w, SHOP, 's6').revision },
+    })
+    expect(host.prop('draft', 'value')).toBe('Release 2.4 is out.')
+    expect(shown(host, 'meanwhile')).toBe(false)
+    await host.press('show:gone')
+    await host.select('table', S7)
+    expect(host.prop('draft', 'value')).toBe(WORDS)
+  })
+
+  it.each([
+    ['moved there and told again here, before', false],
+    ['told there by itself, at that very instant', true],
+  ])('forgotten elsewhere, the same sentence in another place is not it: %s', async (_, now) => {
+    const w = world()
+    await wide(w)
+    if (!now) {
+      const expected_memory = { revision: find(w, SHOP, 's7').revision }
+      await theirs(w, 'memory::move', { id: 's7', from: SHOP, to: SITE, expected_memory })
+      await theirs(w, 'memory::save', { bank: SHOP, text: OLD })
+      expect(find(w, SITE, 's7').created_at).toBe(find(w, SHOP, 's7').created_at)
+    }
+    await begin()
+    unseen(w, 'memory::delete', { bank: SHOP, id: 's7' })
+    if (now) {
+      const { id, created_at } = (unseen(w, 'memory::save', { bank: SITE, text: OLD }) as { memory: Json }).memory
+      expect(created_at).not.toBe(find(w, SHOP, 's7').created_at)
+      // The worker makes an id of the words.
+      Object.assign(find(w, SITE, String(id)), { id: 's7' })
+    }
+    await host.env({ online: false })
+    await host.env({ online: true })
+    await host.tick(200)
+    expect(read(host, 'pane-where')).toEqual(['acme/shop · releases'])
+    expect(read(host, 'meanwhile')).toEqual(['IT WAS FORGOTTEN WHILE YOU WROTE'])
+    expect(marked()).toEqual([])
+    expect((host.items('table') as { key: string }[]).map((x) => x.key)).toContain(SITE7)
+  })
+
+  it('moved here, told again where it was, and then forgotten elsewhere: they stay with it', async () => {
+    const w = world()
+    await wide(w)
+    await begin()
+    await moveTo('acme/site')
+    await theirs(w, 'memory::save', { bank: SHOP, text: OLD })
+    await theirs(w, 'memory::delete', { bank: SITE, id: 's7' })
+    expect(read(host, 'pane-where')).toEqual(['acme/site · releases'])
+    expect(read(host, 'meanwhile')).toEqual(['IT WAS FORGOTTEN WHILE YOU WROTE'])
+    expect([host.prop('draft', 'value'), marked()]).toEqual([WORDS, []])
+  })
+
+  it('among the newest 3000 of a bank no more, it is still told, and still has them', async () => {
+    const w = world()
+    const shelf = (i: number) => {
+      const at = NOW - i * 60_000
+      return memoryOf(`l${i}`, `Shelf ${i} is counted on Mondays.`, { stated_at: at, updated_at: at })
+    }
+    w.records[SHOP] = Array.from({ length: 3000 }, (_, i) => shelf(i))
+    await wide(w)
+    await host.type('wide-find', 'Shelf 2999 is')
+    await host.tick(500)
+    await begin(`${SHOP}/l2999`, 'Shelf 2999 is counted on Fridays.')
+    unseen(w, 'memory::save', { bank: SHOP, text: 'Shelf 3000 is new.' })
+    await host.env({ online: false })
+    await host.env({ online: true })
+    await host.tick(500)
+    expect(marked()).toEqual([`${SHOP}/l2999`])
+    expect(shown(host, 'meanwhile')).toBe(false)
+    await host.press('save')
+    expect(wrote()).toEqual([['l2999', 'Shelf 2999 is counted on Fridays.']])
+  })
+
+  it.each([
+    ['moved', 'acme/site', {}],
+    ['moved, and taken back', 'acme/shop', undoing],
+  ])('%s, the pane is never of one that left', async (_, where, ui) => {
+    host = await app(world(), { ui, env: { windowClass: 'wide', width: 1368, height: 900 } } as never)
+    await host.mount('root')
+    await host.select('table', S7)
+    // The same controls all along: a finger or a keyboard on them stays there.
+    const how = host.find('told').id
+    await moveTo('acme/site')
+    expect(called(host, 'memory::restore')).toHaveLength(ui === undoing ? 1 : 0)
+    expect(read(host, 'pane-where')).toEqual([`${where} · releases`])
+    expect(host.find('told').id).toBe(how)
+  })
+
+  it('saved and taken back, what was typed on meanwhile goes back with it', async () => {
+    const { hold, open } = gate()
+    const w = world({ wait: (fn) => (fn === 'memory::correct' ? hold : undefined) })
+    host = await app(w, { ui: undoing, env: { windowClass: 'wide', width: 1368, height: 900 } } as never)
+    await host.mount('root')
+    await begin()
+    const editor = field()
+    await host.press('save')
+    const more = 'Releases leave on Thursdays, before 16:00.'
+    await host.type('draft', more)
+    open()
+    await host.tick(200)
+    expect(read(host, 'pane-text')).toEqual([OLD])
+    expect([field(), host.prop('draft', 'value'), marked()]).toEqual([editor, more, [S7]])
+  })
+
+  it('its page goes with it, and says what it says now', async () => {
+    const w = world()
+    await page('memory', w, { bank: SHOP, id: 's7' })
+    await host.press('change')
+    await host.type('draft', WORDS)
+    const editor = field()
+    await reworded(w)
+    expect(field()).toBe(editor)
+    expect(read(host, 'meanwhile').slice(0, 2)).toEqual(['IT CHANGED WHILE YOU WROTE', MONDAYS])
+    await host.tick(700)
+    await host.press('leave')
+    expect(read(host, 'words')).toEqual([MONDAYS])
+    // What somebody else did is read before it is answered.
+    expect(read(host, 'news')).toEqual(['Reworded just now'])
+    await host.press('got')
+    expect(shown(host, 'right')).toBe(true)
+  })
+
+  it('its page, forgotten or replaced elsewhere: the words, and a way on', async () => {
+    const w = world()
+    const first = await page('memory', w, { bank: SHOP, id: 's7' })
+    await host.press('change')
+    await host.type('draft', WORDS)
+    await theirs(w, 'memory::delete', { bank: SHOP, id: 's7' })
+    expect(read(host, 'left')[0]).toBe('Forgotten just now')
+    expect(host.prop('save', 'visible')).toBe(false)
+    await host.press('bring-back')
+    await host.tick(700)
+    expect([host.prop('draft', 'value'), shown(host, 'left')]).toEqual([WORDS, false])
+    await theirs(w, 'memory::supersede', {
+      bank: SHOP,
+      id: 's7',
+      superseded_by: 's6',
+      expected_memory: { revision: find(w, SHOP, 's7').revision },
+      expected_superseded_by: { revision: find(w, SHOP, 's6').revision },
+    })
+    expect(host.prop('into', 'title')).toBe('Release 2.4 waits for #482.')
+    expect(host.prop('draft', 'value')).toBe(WORDS)
+    await host.unmount(first)
+    // Find says where they are.
+    await host.mount('find', { view: 'gone' } as never)
+    await host.tick(700)
+    expect(read(host, `gone:${S7}`)[1]).toMatch(/^acme\/shop · not saved · replaced /)
+  })
+
+  it.each([
+    ['find', 'the answer comes first', false],
+    ['find', 'the event comes first', true],
+    ['root', 'the answer comes first', false],
+    ['root', 'the event comes first', true],
+  ])('in a list (%s), its row and its field stay the same ones as it is saved, when %s', async (name, _, tells) => {
+    let answer = gate()
+    const w = world({ tells, wait: (fn) => (fn === 'memory::correct' ? answer.hold : undefined) })
+    await page(name, w)
+    if (name === 'root') await host.press(`place:${SHOP}`)
+    await host.press(`text:${S7}`)
+    await host.press(`change:${S7}`)
+    await host.type('draft', WORDS)
+    const editor = field()
+    await host.press('save')
+    // Told by its event before it is answered, that is not somebody else's.
+    await host.tick(200)
+    expect(shown(host, 'meanwhile')).toBe(false)
+    const more = 'Releases leave on Thursdays, before 16:00.'
+    await host.type('draft', more)
+    answer.open()
+    await host.tick(200)
+    expect([field(), host.prop('draft', 'value')]).toEqual([editor, more])
+    expect(shown(host, `row:${NEW1}`)).toBe(true)
+    expect(shown(host, `row:${S7}`)).toBe(false)
+    // And once more.
+    answer = gate()
+    await host.press('save')
+    await host.tick(200)
+    const last = 'Releases leave on Thursdays, before 15:00.'
+    await host.type('draft', last)
+    answer.open()
+    await host.tick(200)
+    expect([field(), host.prop('draft', 'value')]).toEqual([editor, last])
+    // By somebody else too.
+    await reworded(w, 'new2')
+    expect([field(), host.prop('draft', 'value')]).toEqual([editor, last])
+    expect(shown(host, 'meanwhile')).toBe(true)
+    // Told again as they were, the ones before have rows of their own.
+    for (const [id, text] of [
+      ['new2', more],
+      ['new1', WORDS],
+      ['s7', OLD],
+    ]) {
+      const revision = Number(find(w, SHOP, id).revision)
+      await theirs(w, 'memory::restore', { memories: [{ bank: SHOP, id, revision, to: revision - 1 }] })
+      expect(read(host, `row:${SHOP}/${id}`)[0]).toBe(text)
+      expect(read(host, `row:${SHOP}/new3`)[0]).toBe(MONDAYS)
+      expect(host.prop('draft', 'value')).toBe(last)
+    }
+  })
+
+  it('saved, the one after it is still the one after it', async () => {
+    await wide()
+    await host.select('table', S7)
+    const keys = (host.items('table') as { key: string }[]).map((r) => r.key)
+    const next = keys[keys.indexOf(S7) + 1]
+    await host.press(`change:${S7}`)
+    await host.type('draft', WORDS)
+    await host.press('save')
+    await host.tick(700)
+    await host.press(`right:${NEW1}`)
+    await host.tick(10)
+    expect(host.prop('table', 'selected')).toBe(next)
+  })
+})
+
+describe('what a tap or a key does while words are begun', () => {
+  it('no key answers for a memory they are begun for', async () => {
+    await wide()
+    await begin()
+    await host.select('table', S6)
+    await host.select('table', S7)
+    await host.tick(1000)
+    for (const key of ['y', 'delete']) await host.shortcut(key)
+    await host.tick(200)
+    expect(called(host, 'memory::update').length + called(host, 'memory::delete').length).toBe(0)
+    expect(host.prop('draft', 'value')).toBe(WORDS)
+  })
+
+  it('from one with words to another with words, each has a field of its own', async () => {
+    await wide()
+    await begin()
+    await begin(S6, 'Release 2.4 is out.')
+    const editor = host.find('draft').id
+    await host.select('table', S7)
+    expect(host.find('draft').id).not.toBe(editor)
+  })
+
+  it('a second Save waits for the first, wherever the person was meanwhile', async () => {
+    const { hold, open } = gate()
+    await wide(world({ wait: (fn) => (fn === 'memory::correct' ? hold : undefined) }))
+    await begin()
+    await host.press('save')
+    await host.select('table', S6)
+    await host.select('table', S7)
+    expect(host.prop('save', 'enabled')).toBe(false)
+    open()
+    await host.tick(200)
+    expect(wrote()).toEqual([['s7', WORDS]])
+    expect(shown(host, 'draft')).toBe(false)
+    expect(host.toasts.map((t) => (t as Json).text)).toEqual(['Saved. New chats get the new words.'])
+  })
+
+  it('a Save that fails leaves them, to be saved again', async () => {
+    const w = world({ broken: { 'memory::correct': new HostError('invocation_failed', 'the disk is full') } })
+    await wide(w)
+    await begin()
+    await host.press('save')
+    await host.tick(200)
+    expect(host.prop('draft', 'value')).toBe(WORDS)
+    w.broken = {}
+    await host.press('save')
+    expect(wrote().at(-1)).toEqual(['s7', WORDS])
+    await host.tick(10)
+    expect(shown(host, 'draft')).toBe(false)
+  })
+
+  it('left during a Save and begun again, it has the words that were saved', async () => {
+    const { hold, open } = gate()
+    await wide(world({ tells: false, wait: (fn) => (fn === 'memory::correct' ? hold : undefined) }))
+    await begin()
+    await host.press('save')
+    await host.press('leave')
+    await host.press(`change:${S7}`)
+    open()
+    await host.tick(200)
+    expect(host.prop('draft', 'value')).toBe(WORDS)
+    expect(host.prop('save', 'enabled')).toBe(false)
+    expect(shown(host, 'meanwhile')).toBe(false)
+  })
+
+  it('a page over a list with an open editor leaves the keyboard alone', async () => {
+    host = await app(world(), { env: { windowClass: 'compact', width: 390, height: 844 } } as never)
+    await host.mount('find')
+    await host.press(`text:${S7}`)
+    await host.press(`change:${S7}`)
+    await host.type('draft', WORDS)
+    await host.mount('memory', { bank: SHOP, id: 's7' } as never)
+    await host.tick(10)
+    expect(host.findAll('draft').map((n) => n.props?.autofocus === true)).toEqual([true, false])
+  })
+
+  it('the only memory there was, forgotten by somebody else: they are still there', async () => {
+    const w = world({ rules: {} })
+    for (const bank of Object.keys(w.records)) w.records[bank] = w.records[bank].filter((m) => m.id === 's7')
+    await wide(w)
+    await begin()
+    await theirs(w, 'memory::delete', { bank: SHOP, id: 's7' })
+    expect(host.prop('draft', 'value')).toBe(WORDS)
+    await host.press('leave')
+    expect(shown(host, 'pane')).toBe(false)
+  })
+
+  it('what runs out says that letting it go drops words', async () => {
+    host = await app(world())
+    const first = await host.mount('memory', { bank: SHOP, id: 's8' } as never)
+    await host.tick(10)
+    await host.press('change')
+    await host.type('draft', '#471 was reviewed by Mira.')
+    await host.unmount(first)
+    await host.mount('ending')
+    await host.tick(700)
+    expect(read(host, 'unsaved')).toEqual(['You began other words for it, and they are not saved.'])
+  })
+
+  it('a long table marks a row that comes later', async () => {
+    const w = world()
+    w.records[SHOP] = Array.from({ length: 400 }, (_, i) =>
+      memoryOf(`l${i}`, `Shelf ${i} is counted on Mondays.`, {
+        stated_at: NOW - i * 60_000,
+        updated_at: NOW - i * 60_000,
+      }),
+    )
+    await wide(w)
+    const far = `${SHOP}/l390`
+    await host.type('wide-find', 'Shelf 390 is')
+    await host.tick(500)
+    await begin(far, 'Shelf 390 is counted on Fridays.')
+    await host.type('wide-find', '')
+    await host.tick(500)
+    for (let i = 0; i < 6 && !cells(far); i++) {
+      await host.emit('table', 'endReached')
+      await host.tick(200)
+    }
+    expect(cells(far)?.[3]).toBe('not saved')
   })
 })
 

@@ -41,6 +41,8 @@ export interface World {
   wait: (fn: string, payload: Json) => Promise<unknown> | undefined
   /** It tells its own writes, as the worker does. */
   tells: boolean
+  /** How many records were made, whoever wrote them. */
+  made: number
 }
 
 /** What a chat is told of how memory works, shorter. */
@@ -102,6 +104,7 @@ export function world(more: Partial<World> = {}): World {
     others: [],
     wait: () => undefined,
     tells: true,
+    made: 0,
     ...more,
   }
 }
@@ -124,7 +127,6 @@ const theirs = (m: Json): Json => (isNote(m) ? { confidence: 'extracted' } : {})
 const WEEK_TAG = 'transient'
 
 export function answersOf(w: World, tell: Told = () => undefined): Answers {
-  let fresh = 0
   /** As items.rs › until: when chats stop being told it, 0 when its tickets are closed. */
   const until = (m: Json): number | undefined => {
     if (m.pinned || m.invalid_at !== undefined) return undefined
@@ -149,7 +151,7 @@ export function answersOf(w: World, tell: Told = () => undefined): Answers {
     ...(m.tags as string[]).filter((t) => t !== WEEK_TAG),
   ]
   const create = (bank: string, text: string, more: Json, host: { clock: number }): Json => {
-    const m = memoryOf(`new${++fresh}`, text, {
+    const m = memoryOf(`new${++w.made}`, text, {
       created_at: host.clock,
       updated_at: host.clock,
       stated_at: host.clock,

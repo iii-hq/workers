@@ -43,6 +43,8 @@ import {
   memories,
   memoriesOf,
   moment,
+  named,
+  nameOf,
   place,
   places,
   ready,
@@ -234,6 +236,7 @@ function Book() {
         .slice(0, rows())
         .map((m) => m.key),
     opened,
+    nameOf,
   )
   const pick = (to: string) => {
     if (to === untrack(bank)) return
@@ -295,7 +298,7 @@ function Book() {
 }
 
 function BookRow(props: { id: string; opened: ReturnType<typeof useOpened> }) {
-  const m = useKept(() => props.id)
+  const m = useKept(() => named(props.id))
   return (
     <Show when={m()}>
       {(m) => {

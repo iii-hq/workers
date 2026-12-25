@@ -4,7 +4,7 @@
  * there, and refuses when somebody changed it since.
  */
 
-import { iii, type JsonObject } from '@iii-dev/native-ui'
+import { batch, iii, type JsonObject } from '@iii-dev/native-ui'
 import { type Memory, readMemory, WEEK_TAG } from './model/api'
 import { FN, follow, load, place, put, toast, why } from './store'
 import { dropOf } from './writing'
@@ -72,16 +72,28 @@ export interface Saying {
   undone?: () => void
 }
 
+/** Shows a memory with other words, or in another place, and takes along what has it, in one step: it is never gone. */
+function become(from: Memory, to: Memory, written: Memory[], then?: (after: Memory) => void): void {
+  batch(() => {
+    put(...written)
+    follow(from.key, to.key)
+    then?.(to)
+  })
+}
+
 /** Says it is done and offers the way back. Gives the changes, for a screen that keeps them. */
-function done(text: string, changes: Written[], undone?: () => void): Written[] {
-  void iii.ui.toast(text, { kind: 'success', action: 'Undo' }).then(async (back) => {
-    if (back && (await undo(changes, true))) undone?.()
+function done(text: string, changes: Written[], undone?: () => void, back?: () => void): Written[] {
+  void iii.ui.toast(text, { kind: 'success', action: 'Undo' }).then(async (pressed) => {
+    if (pressed && (await undo(changes, true, back))) undone?.()
   })
   return changes
 }
 
-/** Takes a change back; false when it was not. The same one asked for again finishes one that stopped half way. */
-export async function undo(changes: readonly Written[], again = false): Promise<boolean> {
+/**
+ * Takes a change back; false when it was not. The same one asked for again finishes one that stopped half way. `back`:
+ * what goes back with it, in the same step.
+ */
+export async function undo(changes: readonly Written[], again = false, back?: () => void): Promise<boolean> {
   const memories = changes.map(({ to, ...c }) => (to === null ? c : { ...c, to })) as unknown as JsonObject[]
   const answer = await act('undo', FN.restore, { memories }, again)
   if (!answer) return false
@@ -89,8 +101,11 @@ export async function undo(changes: readonly Written[], again = false): Promise<
     refused(answer.skipped)
     return false
   }
-  const back = Array.isArray(answer.memories) ? answer.memories : []
-  put(...changes.map((c, i) => readMemory(back[i], c.bank)).filter((m): m is Memory => m !== null))
+  const were = Array.isArray(answer.memories) ? answer.memories : []
+  batch(() => {
+    put(...changes.map((c, i) => readMemory(were[i], c.bank)).filter((m): m is Memory => m !== null))
+    back?.()
+  })
   return true
 }
 
@@ -128,8 +143,8 @@ export async function bringBack(m: Memory): Promise<Written[] | null> {
   return after && done('It is back. New chats are told it.', [wrote(after)])
 }
 
-/** New words for a memory: its count, its pin and the day it was learnt stay. */
-export async function reword(m: Memory, text: string): Promise<Written[] | null> {
+/** New words for a memory: its count, its pin and the day it was learnt stay. `landed`: in the step that shows them. */
+export async function reword(m: Memory, text: string, landed: (after: Memory) => void): Promise<Written[] | null> {
   const answer = await act('save it', FN.correct, {
     ...at(m),
     text,
@@ -142,6 +157,7 @@ export async function reword(m: Memory, text: string): Promise<Written[] | null>
     // Its words were changed in place before, so they are not its name: they are changed in place again.
     if (answer.skipped === 'edited') {
       const after = await change('save it', m, { text })
+      if (after) landed(after)
       return after && done(said, [wrote(after)])
     }
     refused(answer.skipped)
@@ -149,9 +165,8 @@ export async function reword(m: Memory, text: string): Promise<Written[] | null>
   }
   const [after, old] = [readMemory(answer.memory, m.bank), readMemory(answer.superseded, m.bank)]
   if (!after || !old) return null
-  put(old, after)
-  follow(m.key, after.key)
-  return done(said, [wrote(after), wrote(old)], () => follow(after.key, m.key))
+  become(m, after, [old, after], landed)
+  return done(said, [wrote(after), wrote(old)], undefined, () => follow(after.key, m.key))
 }
 
 const FOLLOWS = 'Saved. The next chat follows it.'
@@ -186,9 +201,8 @@ export async function move(m: Memory, to: string): Promise<Written[] | null> {
     refused(answer.skipped)
     return null
   }
-  put(left, after)
-  follow(m.key, after.key)
-  return done(FOLLOWS, [wrote(left), wrote(after)], () => follow(after.key, m.key))
+  become(m, after, [left, after])
+  return done(FOLLOWS, [wrote(left), wrote(after)], undefined, () => follow(after.key, m.key))
 }
 
 /** One of two that say the same, or not the same, leaves and points to the one that stays. */

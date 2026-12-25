@@ -47,11 +47,12 @@ import {
   ready,
   settings,
   sourceOf,
+  useKey,
   useMemory,
   useWhere,
   whereabouts,
 } from './store'
-import { askedOf, begin, drop, go, saved, take, useWriting, write, writingId } from './writing'
+import { askedOf, begin, drop, go, landed, send, take, useWriting, write, writingId } from './writing'
 
 export const isWide = (): boolean => iii.env.windowClass === 'wide' && !(iii.env.width > 0 && iii.env.width < WIDE)
 /** Under it, a wide window takes the phone's screens, in a column. */
@@ -198,22 +199,29 @@ export interface Opened {
 }
 
 export function useOpened(first = '', settled?: (m: Memory, right: boolean) => void): Opened {
-  const [key, set] = createSignal(first)
+  const [key, set] = useKey(first)
   const is = (m: Memory | null) => m !== null && key() !== '' && (key() === m.key || memory(key())?.key === m.key)
   return {
     at: () => (key() ? whereabouts(key()) : ''),
     settled: (m, right) => (settled ? settled(m, right) : set('')),
     is,
-    toggle: (m) => void set(is(m) ? '' : m.key),
-    show: (m) => void set(m.key),
-    close: () => void set(''),
+    toggle: (m) => set(is(m) ? '' : m.key),
+    show: (m) => set(m.key),
+    close: () => set(''),
   }
 }
 
-/** The rows, and the open one where it was when it left them: it goes when the person has read why. */
-export const useHeld = (keys: () => readonly string[], opened: Opened): Accessor<readonly string[]> =>
+/**
+ * The rows, and the open one where it was when it left them: it goes when the person has read why. `name`: what a row
+ * goes by, its key unless it has to stay the same row when that changes.
+ */
+export const useHeld = (
+  keys: () => readonly string[],
+  opened: Opened,
+  name = (key: string): string => key,
+): Accessor<readonly string[]> =>
   createMemo<readonly string[]>((was) => {
-    const [now, at] = [keys(), opened.at()]
+    const [now, at] = [keys().map(name), name(opened.at())]
     const i = was.indexOf(at)
     return !at || i < 0 || now.includes(at) ? now : [...now.slice(0, i), at, ...now.slice(i)]
   }, [])
@@ -395,25 +403,32 @@ export interface Draft {
   asked: () => object | null
 }
 
-export function useDraft(of: Accessor<Memory | null>): Draft {
+/** `read`: the person says which words stay, so they read what somebody else did. */
+export function useDraft(of: Accessor<Memory | null>, read: () => void): Draft {
   const writing = useWriting(of)
   const id = () => writing()?.id ?? ''
   const from = () => writing()?.from ?? null
   const text = () => writing()?.text ?? ''
   const over = (put: (id: string, m: Memory) => void) => () => {
     const m = of()
-    if (m) put(id(), m)
+    if (!m) return
+    put(id(), m)
+    read()
   }
   const clean = () => text().trim() === (from()?.text ?? '') || tooShort(text())
   const error = () => (tooLong(text()) ? TOO_LONG : null)
   const meanwhile = () => {
     const [then, now] = [from(), of()]
+    // The person's own, told before the answer comes.
+    if (now?.gone === null && now.text === writing()?.sent) return null
     return then && now && (now.text !== then.text || now.gone !== then.gone) ? now : null
   }
-  const able = () => !clean() && !error() && !meanwhile()
+  const able = () => !clean() && !error() && !meanwhile() && writing()?.sent === null
   const save = async () => {
     const [m, at, words] = [of(), id(), text().trim()]
-    if (m && able() && (await reword(m, words))) saved(at, words)
+    if (!m || !able()) return
+    send(at, words)
+    await reword(m, words, (after) => landed(at, words, after)).finally(() => send(at, null))
   }
   return {
     text,
@@ -455,18 +470,21 @@ export function Meanwhile(props: { draft: Draft }) {
 }
 
 /** Changing the words in place, while they are being changed; else what is inside. */
-export function Rewording(props: { memory: Memory; children?: JSX.Element }) {
+export function Rewording(props: { memory: Memory; read: () => void; children?: JSX.Element }) {
   // One for each: what the field still tells as another memory comes is of the one it was for.
   return (
     <Show keyed when={writingId(props.memory)} fallback={props.children}>
-      <Editor memory={props.memory} />
+      <Editor memory={props.memory} read={props.read} />
     </Show>
   )
 }
 
 /** The field, what changes, and Save. */
-function Editor(props: { memory: Memory }) {
-  const draft = useDraft(() => props.memory)
+function Editor(props: { memory: Memory; read: () => void }) {
+  const draft = useDraft(
+    () => props.memory,
+    () => props.read(),
+  )
   let field: NodeRef | undefined
   // Asked for again with the field there already: the keyboard goes to it.
   createEffect((had: object | null | undefined) => {
@@ -482,7 +500,7 @@ function Editor(props: { memory: Memory }) {
         ref={(node: NodeRef) => {
           field = node
         }}
-        autofocus={draft.asked() !== null}
+        autofocus={untrack(draft.asked) !== null}
         value={draft.text()}
         onChange={draft.setText}
         placeholder="The new words"
@@ -525,7 +543,7 @@ export function Open(props: {
   return (
     <Column gap={12} padding={[4, 0, 0, 0]} testTag={`open:${props.memory.key}`}>
       <Heard memory={props.memory} />
-      <Rewording memory={props.memory}>
+      <Rewording memory={props.memory} read={shown.got}>
         <Answers news={shown.news()} about={mark(props.memory)} got={got}>
           <Decide memory={props.memory} opened={props.opened} all={props.all}>
             {props.children}

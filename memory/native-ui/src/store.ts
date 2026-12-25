@@ -303,15 +303,50 @@ export const ruleCount = (): number =>
     .flat()
     .reduce((n, content) => n + rulesIn(content), 0)
 
-/** Where a memory went when its words or its place changed here: its page goes with it. */
+/** Where a memory went when its words or its place changed here, or words begun for it went with it: its page goes too. */
 const [went, setWent] = createSignal<ReadonlyMap<string, string>>(new Map())
+/** What has a memory by its key: a page, the one picked, words begun for it. */
+type Holder = (from: string, to: string) => void
+const holders = new Set<Holder>()
+/**
+ * What it has goes with the memory, the moment that goes. The key alone does not tell it later: it is made of the words,
+ * so the same sentence told again where it was has the old one.
+ */
+export function holds(go: Holder): () => void {
+  holders.add(go)
+  return () => holders.delete(go)
+}
+/** The key of a memory a page has, which goes with it. */
+export function useKey(first: string): [Accessor<string>, (key: string) => void] {
+  const [key, setKey] = createSignal(first)
+  onCleanup(holds((from, to) => void setKey((key) => (key === from ? to : key))))
+  return [key, (key) => void setKey(key)]
+}
+
+/** What the row of a memory is called: the first key it had here, so that it stays the same row. By the key of now. */
+const names = new Map<string, string>()
+export function nameOf(key: string): string {
+  const name = names.get(key) ?? key
+  // Told again where it was, that is another row.
+  return name !== key && told(name) ? key : name
+}
+/** The key of now of the memory that has this row. */
+export const named = (name: string): string =>
+  told(name) ? name : ([...names].find(([, first]) => first === name)?.[0] ?? name)
+
 export function follow(from: string, to: string): void {
-  setWent((all) => {
-    const next = new Map(all)
-    // Taken back: the way there is no way any more.
-    next.delete(to)
-    if (from !== to) next.set(from, to)
-    return next
+  if (from === to) return
+  batch(() => {
+    const name = names.get(from) ?? from
+    // What is told of it a second time, by its event and by the answer, names it once.
+    if (names.delete(from) || !names.has(to)) names.set(to, name)
+    setWent((all) => {
+      const next = new Map(all).set(from, to)
+      // Taken back: the way there is no way any more.
+      next.delete(to)
+      return next
+    })
+    for (const go of holders) go(from, to)
   })
 }
 
@@ -351,6 +386,48 @@ export function whatIs(key: string, last: Memory | null = null): Memory | null {
   if (now) return now
   if (last?.key !== at) return null
   return last.gone === null ? { ...last, gone: moment().now } : last
+}
+
+/** Words begun for a memory: its key, and the day it was learnt, which other words and another place leave as it was. */
+export interface Begun {
+  key: string
+  first: number
+}
+let begun: () => readonly Begun[] = () => []
+export const followsWords = (all: () => readonly Begun[]): void => {
+  begun = all
+}
+
+/**
+ * What one that is not told any more became, whoever did it: other words, the same in another place, or what it was
+ * before. The worker writes what comes and what leaves in the same instant: the same sentence told there before that,
+ * or after, is another one.
+ */
+function became({ key, first }: Begun): string | null {
+  const seen = new Set<string>()
+  let at = key
+  for (let into = lately().get(at)?.into; into && !told(at) && !seen.has(at); into = lately().get(at)?.into) {
+    seen.add(at)
+    at = keyOf(at.slice(0, at.indexOf('/')), into)
+  }
+  // One that others took the place of was learnt another day: that is not this one.
+  if (told(at)) return told(at)?.first === first ? at : null
+  const gone = lately().get(at)
+  if (!gone) return null
+  const is = (m: Memory | undefined) => m?.first === first && m.written === gone.gone
+  const there = memories().find((m) => m.id === gone.id && is(m))
+  return there?.key ?? [...went()].find(([from, to]) => to === at && is(told(from)))?.[0] ?? null
+}
+
+/** The words go with their memory in the step that shows what somebody else did to it. */
+function goAlong(): void {
+  untrack(() => {
+    for (const w of begun()) {
+      const to = became(w)
+      // That one has words of its own: these stay where they are, and are found there.
+      if (to && !begun().some((x) => x.key === to)) follow(w.key, to)
+    }
+  })
 }
 
 /** What this app wrote: `<key> <revision>`. */
@@ -432,6 +509,43 @@ async function readBank(bank: string, most: number, more: JsonObject = {}): Prom
     if (offset >= total) break
   }
   return { bank, memories: [...all.values()], beyond: total > most ? total - all.size : 0 }
+}
+
+interface Whole extends Part {
+  /** Of the ones words were begun for, those that left. */
+  gone: readonly Memory[]
+}
+/** A bank read whole, and how the memories words were begun for left it: no event may have said it. */
+async function readWhole(bank: string, most: number): Promise<Whole> {
+  const part = await readBank(bank, most)
+  const there = new Set(part.memories.map((m) => m.id))
+  const [more, gone]: Memory[][] = [[], []]
+  const from = `${bank}/`
+  let ids = begun().flatMap(({ key }) => (key.startsWith(from) ? [key.slice(from.length)] : []))
+  for (;;) {
+    ids = ids.filter((id) => !there.has(id))
+    if (!ids.length) break
+    for (const id of ids) there.add(id)
+    const asked = { bank, ids, include_superseded: true, titles: true, until: true }
+    const { memories } = await inTurn(ids.length * LONGEST, async () => readList(await read(FN.list, asked), bank))
+    // An older worker answers a page instead.
+    const some = memories.filter((m) => ids.includes(m.id))
+    more.push(...some.filter((m) => m.gone === null))
+    gone.push(...some.filter((m) => m.gone !== null))
+    ids = some.flatMap((m) => m.into ?? [])
+  }
+  return {
+    ...part,
+    memories: [...part.memories, ...more],
+    beyond: Math.max(0, part.beyond - more.length),
+    gone,
+  }
+}
+/** The same, as it is when it is drawn. */
+function wholeNow(part: Whole): Part {
+  const { bank, memories, beyond, gone } = part
+  left(bank, new Set(gone.map((m) => m.id)), gone)
+  return { bank, memories: fresh(bank, memories), beyond }
 }
 
 /** What changed of a bank: these memories; null: too many, or not known which. */
@@ -588,7 +702,7 @@ async function readAll(): Promise<void> {
   const [found] = await Promise.all([read(FN.banks, {}).then(readBanks), readHues()])
   const names = found.banks.map((b) => b.name)
   const most = shareOf(found)
-  const [rules, ...parts] = await Promise.all([readRulesOf(names), ...names.map((bank) => readBank(bank, most))])
+  const [rules, ...parts] = await Promise.all([readRulesOf(names), ...names.map((bank) => readWhole(bank, most))])
   // After them: how long theirs are says how many changes fit.
   const days = await readDays(new Map((names.length ? names : ['']).map((bank) => [bank, null])))
   // What came last is taken in; what is drawn with all of it is another step.
@@ -596,15 +710,11 @@ async function readAll(): Promise<void> {
   batch(() => {
     setNow(present())
     setBanks(found)
-    setByBank(
-      byName(
-        parts.map((p) => ({ ...p, memories: fresh(p.bank, p.memories) })),
-        'memories',
-      ),
-    )
+    setByBank(byName(parts.map(wholeNow), 'memories'))
     setBeyond(byName(parts, 'beyond'))
     setRulesBy(rules)
     setDaysOf(days)
+    goAlong()
   })
   forgetGone(names)
 }
@@ -633,8 +743,8 @@ async function readSome(take: Stale): Promise<void> {
       // An older worker, that answers a page instead.
     }
     whole.push(bank)
-    const all = await readBank(bank, shareOf(known))
-    return () => ({ ...all, memories: fresh(bank, all.memories) })
+    const all = await readWhole(bank, shareOf(known))
+    return () => wholeNow(all)
   }
   const days = showingDays ? take.days : new Map<string, Changed>()
   const [some, rules, ...merges] = await Promise.all([
@@ -649,6 +759,7 @@ async function readSome(take: Stale): Promise<void> {
     if (parts.length) {
       setByBank((all) => ({ ...all, ...byName(parts, 'memories') }))
       setBeyond((all) => ({ ...all, ...byName(parts, 'beyond') }))
+      goAlong()
     }
     if (take.rules.size) setRulesBy((all) => ({ ...all, ...rules }))
     if (days.size) setDaysOf((all) => ({ ...all, ...some }))

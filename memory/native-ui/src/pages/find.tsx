@@ -34,7 +34,7 @@ import { hits, inTile, inView, perBank, tiles, VIEWS, type View } from '../model
 import { count } from '../model/time'
 import { marked } from '../model/told'
 import { day, ends, heard } from '../model/words'
-import { mark, memory, moment, place, places, ready, recent, stillGone, unread, useGone } from '../store'
+import { mark, memory, moment, named, nameOf, place, places, ready, recent, stillGone, unread, useGone } from '../store'
 import {
   Body,
   Busy,
@@ -125,6 +125,7 @@ export function FindPage(props: { params: JsonObject }) {
         .slice(0, rows())
         .map((m) => m.key),
     opened,
+    nameOf,
   )
   const label = () => {
     if (!looked().done) return q() === query().trim() ? `${found().length} found so far` : 'Looking…'
@@ -304,7 +305,7 @@ function Where(props: { found: readonly Memory[]; bank: string; pick: (bank: str
 }
 
 function Found(props: { id: string; query: string; opened: Opened }) {
-  const m = useKept(() => props.id)
+  const m = useKept(() => named(props.id))
   return (
     <Show when={m()}>
       {(m) => {
@@ -361,9 +362,9 @@ function Gone(props: { memory: Memory }) {
   const now = () => (m().into ? memory(keyOf(m().bank, m().into ?? '')) : null)
   const meta = () => {
     const when = day(moment(), m().gone ?? 0)
-    if (!m().into) return `${place(m().bank).name} · forgotten ${when}`
     const by = now()
-    return `${place(m().bank).name} · replaced ${when}${by ? ` by “${by.text}”` : ''}`
+    const left = m().into ? `replaced ${when}${by ? ` by “${by.text}”` : ''}` : `forgotten ${when}`
+    return [place(m().bank).name, unsaved().has(m().key) ? NOT_SAVED : '', left].filter(Boolean).join(' · ')
   }
   return (
     <Column testTag={`gone:${m().key}`}>

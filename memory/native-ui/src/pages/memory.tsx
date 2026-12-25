@@ -27,6 +27,7 @@ import {
   Spinner,
   Text,
   TextField,
+  untrack,
   usePage,
 } from '@iii-dev/native-ui'
 import { bringBack, forAWeek, forget, move, pin, right } from '../actions'
@@ -47,6 +48,7 @@ import {
   ready,
   sourceOf,
   toast,
+  useKey,
   useOne,
   useWas,
   why,
@@ -73,9 +75,8 @@ const ALSO = 4
 
 export function MemoryPage(props: { params: JsonObject }) {
   const page = usePage()
-  const key = () => keyFrom(props.params)
+  const [key] = useKey(keyFrom(props.params))
   const { m, none } = useOne(key)
-  const draft = useDraft(m)
   const editing = () => isWriting(m())
   // It can be opened to be changed, and before it is read.
   let edit = props.params.edit === true
@@ -86,6 +87,7 @@ export function MemoryPage(props: { params: JsonObject }) {
   })
   const alive = () => m() !== null && m()?.gone === null
   const shown = useShown(() => (m() ? [m() as Memory] : []))
+  const draft = useDraft(m, shown.got)
   const about = () => (m() ? mark(m() as Memory) : '')
   return (
     <Page
@@ -101,7 +103,15 @@ export function MemoryPage(props: { params: JsonObject }) {
               <Busy testTag="leave" kind="outline" offline large weight={1} act={draft.leave}>
                 Leave it
               </Busy>
-              <Busy testTag="save" kind="primary" large weight={1} enabled={draft.able()} act={draft.save}>
+              <Busy
+                testTag="save"
+                kind="primary"
+                large
+                weight={1}
+                visible={alive()}
+                enabled={draft.able()}
+                act={draft.save}
+              >
                 Save
               </Busy>
             </Show>
@@ -125,8 +135,16 @@ export function MemoryPage(props: { params: JsonObject }) {
                 </Busy>
               </Answers>
             </Show>
-            <Show when={!editing() && !alive()}>
-              <Busy testTag="back-to" kind="outline" offline large weight={1} act={() => page.pop()}>
+            <Show when={!alive()}>
+              <Busy
+                testTag="back-to"
+                kind="outline"
+                offline
+                large
+                weight={1}
+                visible={!editing()}
+                act={() => page.pop()}
+              >
                 Back to Memory
               </Busy>
               <Busy
@@ -155,7 +173,7 @@ export function MemoryPage(props: { params: JsonObject }) {
                     testTag="draft"
                     role="display"
                     lines={2}
-                    autofocus={draft.asked() !== null}
+                    autofocus={untrack(draft.asked) !== null}
                     value={draft.text()}
                     onChange={draft.setText}
                     placeholder="The new words"
@@ -165,8 +183,11 @@ export function MemoryPage(props: { params: JsonObject }) {
                   <Changes before={m().text} after={draft.text().trim()} shown={!draft.clean()} />
                 </Column>
               </Show>
+              <Show when={!alive()}>
+                <Left memory={m()} />
+              </Show>
               <Show when={!editing()}>
-                <Show when={alive()} fallback={<Left memory={m()} />}>
+                <Show when={alive()}>
                   <How memory={m()} shown={shown} />
                 </Show>
                 <CameFrom memory={m()} />

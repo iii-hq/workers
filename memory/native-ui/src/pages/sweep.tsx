@@ -39,12 +39,14 @@ import { dayTime, ends, heard, type Moment, subject } from '../model/words'
 import { everyStep, useLate } from '../slices'
 import {
   countOf,
+  holds,
   learning,
   learntOn,
   mark,
   memories,
   memory,
   moment,
+  nameOf,
   place,
   places,
   ready,
@@ -70,6 +72,8 @@ const [often, setTimes] = createSignal<number | null>(null)
 const times = (): number | null => (often() !== null && laid().ids.includes('said') ? often() : null)
 /** The one beside the table; '': the first one there is, once there is one. */
 const [picked, setPicked] = createSignal('')
+// Of a page or of none: what is picked is there when the page comes back.
+holds((from, to) => void setPicked((key) => (key === from ? to : key)))
 /** Changes with each pick of the person's, an answer that goes on to the next one included. */
 const [picks, setPicks] = createSignal(0)
 const pick = (key: string): void => {
@@ -167,14 +171,22 @@ export function useSweep() {
   }, undefined)
   /** The order there was when it was picked: an answer moves the row, not the reader. */
   let order: readonly string[] = []
-  createEffect(() => {
+  onCleanup(
+    holds((from, to) => {
+      order = order.map((key) => (key === from ? to : key))
+    }),
+  )
+  createEffect((before: readonly unknown[] | undefined) => {
     if (!ready()) return
-    for (const what of [picked, show, q, sort, times, gone.all]) what()
+    const asked = [nameOf(picked()), show(), q(), sort(), times(), gone.all()]
+    // The one picked has another key, and is the same one.
+    if (before?.every((x, i) => x === asked[i])) return asked
     const now = untrack(rows).map((m) => m.key)
     const among = new Set(now)
     // One that left is still where it was, unless none of these was there with it.
     if (!untrack(picked) || among.has(untrack(picked)) || !order.some((key) => among.has(key))) order = now
-  })
+    return asked
+  }, undefined)
   /** The nearest there is after, or before, where one was. */
   const beside = (key: string, by: number): string | undefined => {
     const i = order.indexOf(key)
@@ -536,7 +548,7 @@ function Pane(props: { sweep: Sweeping }) {
               when={m().gone === null}
               fallback={
                 <Column padding={[14, 16, 0, 16]} visible={isWriting(m())}>
-                  <Rewording memory={m()} />
+                  <Rewording memory={m()} read={sweep.shown.got} />
                 </Column>
               }
             >

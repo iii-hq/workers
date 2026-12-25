@@ -27,6 +27,7 @@ import { DAY, HOUR, MINUTE, midnight, parts, WEEKDAY_NAMES } from '../model/time
 import { dayTime, left, namesWork, times, WEEK } from '../model/words'
 import { clock, mark, memories, memory, moment, onTime, place, ready, whatIs, whereabouts } from '../store'
 import { Answers, Busy, Notice, openPage, Waiting } from '../ui'
+import { unsaved } from '../writing'
 import { More } from './week'
 
 /** One that ended longer ago than this is only in Find. */
@@ -200,6 +201,9 @@ export function Fate(props: { id: string; next: string; go: (key: string) => voi
             </Text>
             <Text tone="secondary" visible={fate() !== ''}>
               {fate()}
+            </Text>
+            <Text testTag="unsaved" role="small" tone="muted" visible={unsaved().has(m().key)}>
+              You began other words for it, and they are not saved.
             </Text>
             <Answers news={news()} about={mark(m())} got={got}>
               <Row gap={8} wrap>
