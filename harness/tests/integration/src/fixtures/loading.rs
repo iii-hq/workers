@@ -82,8 +82,8 @@ pub struct StandInFunction {
     pub response: serde_json::Value,
 }
 
-/// A call made before the send (`harness::projects::create`), so the send's
-/// turn starts from that state. `{{run_id}}`/`{{session_id}}` in the payload
+/// A call made before the send (`harness::projects::create`), or an observer
+/// ([`OBSERVE_ACTION`]), so the send's turn starts from that state. `{{run_id}}`/`{{session_id}}` in the payload
 /// expand.
 #[derive(Debug, Clone)]
 pub struct SetupCall {
@@ -304,8 +304,9 @@ impl ScenarioFixture {
                         "stop-held-call needs a controlled function that holds its response"
                     );
                     anyhow::ensure!(
-                        self.expected_turn_statuses == ["cancelled"],
-                        "stop-held-call must end with one cancelled turn"
+                        self.expected_turn_statuses.first().map(String::as_str)
+                            == Some("cancelled"),
+                        "stop-held-call must cancel the first turn"
                     );
                 }
             }
