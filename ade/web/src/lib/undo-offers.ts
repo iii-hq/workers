@@ -3,6 +3,7 @@
  * the offer holds how to undo it, and what to clean up once it stands.
  */
 import { useSyncExternalStore } from 'react'
+import { insideDialog, isTyping } from '@/hooks/use-keybindings'
 import { matchesKeybinding } from '@/lib/keybindings/registry'
 
 export const UNDO_MS = 5_000
@@ -28,8 +29,10 @@ export interface UndoNotice {
 let offers: UndoOffer[] = []
 let notice: UndoNotice | null = null
 let timer: ReturnType<typeof setTimeout> | undefined
-let held = false
-/** The undo shortcut is this notice's, also in a text field, until the person
+/** What keeps the notice open: either one is enough. */
+export type UndoHold = 'pointer' | 'focus'
+const holds = new Set<UndoHold>()
+/** The undo shortcut is this notice's, also in the composer, until the person
  *  presses another key or edits text: from then on it is the field's own. */
 let claimsShortcut = false
 const listeners = new Set<() => void>()
@@ -60,7 +63,7 @@ function refresh(focus = false): void {
     : null
   if (!notice) {
     clearTimeout(timer)
-    held = false
+    holds.clear()
     releaseShortcut()
   }
   for (const listener of listeners) listener()
@@ -68,7 +71,7 @@ function refresh(focus = false): void {
 
 function countDown(): void {
   clearTimeout(timer)
-  if (held) return
+  if (holds.size > 0) return
   timer = setTimeout(() => {
     const expired = offers
     offers = []
@@ -79,7 +82,11 @@ function countDown(): void {
 
 const MODIFIERS = new Set(['Meta', 'Control', 'Alt', 'Shift'])
 
-/** Heard before the page: the composer's editor answers the key itself. */
+/**
+ * Heard before the page: the composer's editor answers the key itself. Any
+ * other field, a terminal or a code editor keeps its own, and where nobody is
+ * typing the page's shortcut is enough (`shortcutUndo`).
+ */
 function onKeyDown(event: KeyboardEvent): void {
   if (event.isComposing || MODIFIERS.has(event.key)) return
   if (!matchesKeybinding('chat.undo', event)) {
@@ -87,7 +94,11 @@ function onKeyDown(event: KeyboardEvent): void {
     return
   }
   const target = event.target as Element | null
-  if (target?.closest?.('[role="dialog"],[role="alertdialog"]')) return
+  if (insideDialog(target)) return
+  if (!target?.closest?.('.composer-shell')) {
+    releaseShortcut()
+    return
+  }
   event.preventDefault()
   event.stopImmediatePropagation()
   if (!event.repeat) notice?.undo()
@@ -115,10 +126,11 @@ export function offerUndo(offer: UndoOffer): void {
   countDown()
 }
 
-/** The pointer or the focus is on the notice: it stays until they leave. */
-export function holdUndo(hold: boolean): void {
-  if (held === hold || !notice) return
-  held = hold
+/** The pointer or the focus is on the notice: it stays until both are gone. */
+export function holdUndo(by: UndoHold, hold: boolean): void {
+  if (holds.has(by) === hold || !notice) return
+  if (hold) holds.add(by)
+  else holds.delete(by)
   countDown()
 }
 
@@ -126,10 +138,10 @@ export function currentUndo(): UndoNotice | null {
   return notice
 }
 
-/** What the undo shortcut does once it is no longer claimed: nothing in a
- *  field, whose own undo it is. */
-export function shortcutUndo(typing: boolean): (() => void) | undefined {
-  return typing ? undefined : notice?.undo
+/** What the undo shortcut does where it is not claimed: nothing in a field,
+ *  whose own undo it is, and nothing behind a dialog. */
+export function shortcutUndo(at: Element | null): (() => void) | undefined {
+  return isTyping(at) || insideDialog(at) ? undefined : notice?.undo
 }
 
 function subscribe(listener: () => void): () => void {

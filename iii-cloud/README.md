@@ -264,6 +264,12 @@ What the log, the versions and the files can't tell, so that nobody takes them f
   not one whose pieces are shorter than 24 signs and have no line breaks. Shown are: one in short pieces or in hex with
   neither line around it, a last line of less than 24 signs, and one that was logged line by line when neither its first
   nor its last line was read, as in the sample of a busy log or in the answer to a search.
+- **An agent reads no part of such a key in iii cloud's own log and in a deployment's lines either**, wherever a page or
+  the time it asks for cuts it. With neither the first nor the last line there, a line is taken for a key's when it has
+  64, 70 or 76 signs of Base64, as those have, and is the first that a worker wrote there and comes once, or comes with
+  others like it and the same words around them (its colour, a time and other numbers may change). So an agent can lose an
+  id that looks like that. Shown are: a last line that comes with no other line of the key, a line of another length or
+  with a second one in the same record, and one with something else before it that changes each time, as a span's id.
 - **In a file, each secret it can tell in the same way is hidden, and no other**. Shown are: a password in the values
   of an SQL `INSERT` or as an argument of a call; in a document, one in a table, one of letters only and a short one;
   the words of a wallet; one under a name in another language (`senha`, `contraseña`); a short token whose beginning it
@@ -276,10 +282,15 @@ What the log, the versions and the files can't tell, so that nobody takes them f
   observer (`PERSON_ONLY`), also one that was there before this worker started, and one whose worker the engine can't
   tell. An engine from before iii 0.26 can't refuse one, and doesn't get these functions at all. A screen older than this
   version (a page that is still open, or an iii app that doesn't close its own function yet) can be observed in their
-  place: such a screen gets its lines as an agent reads them, with the values of the `.env` files hidden. Of the other
-  functions only `iii-cloud::on-change` can be observed, and it tells what an agent may read.
-- **A value is hidden in a log as it is, as JSON has it and as an address has it** (`%2F`, `\/`, `\u002f`), not when it is
-  written in JSON twice, or in Base64.
+  place: such a screen gets its lines as an agent reads them, with the values of the `.env` files hidden. While one of
+  those files can't be read it gets no words, and each event says why (`unhidden`). Of the other functions only
+  `iii-cloud::on-change` can be observed, and it tells what an agent may read: the lines of a deployment and its release
+  command with the same hidden in them as in the log. An agent still reads that command as it is where you wrote it: in
+  the compose file, and in the environment's settings (`iii-cloud::api`).
+- **A value is hidden in a log however JSON or an address writes its signs** (`\/`, `\u003d`, `%2F`, `%2f`, the `+` of a
+  form), also when one is written over the other, as JSON in JSON. Shown is one written three times over, in Base64 or
+  hex, as HTML has it (`&amp;`), or with the signs that a shell (`\=`), a `.properties` file (`\:`), a compose file (`$$`)
+  or Python's bytes (`\xc3`) put in it.
 - **What a repository says is read within limits.** A compose file isn't read when it has more than 4 MB (also once the
   parts it repeats are written out), 128 parts one inside the other, 300 containers, 2,000 variables or 300 env
   files, more lists than can be read for its size, or takes 2 seconds: the check (`COMPOSE_FILE_NOT_READ`), the values,
