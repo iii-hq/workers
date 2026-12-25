@@ -9,7 +9,7 @@
     "Cargo.lock": "sha256:85d1848733819c72d3e394720bbe68ae2cf718dffb122b73150e029edcba0ce3",
     "Cargo.toml": "sha256:8567a02a52a6ab67b7ff2580c3db602af96e821feb5e5fee047345bd1f92c383",
     "build.rs": "sha256:c894144dfb7800d96e1ba9826279319160303e3f36e713a42a48752184a9a769",
-    "cases.json": "sha256:b22bdf33882dd304961138dc6e3981815e7368ad127a04689b173028e8d8878b",
+    "cases.json": "sha256:349e1a0d19ec27a1dcadeb7f9de3579b1e8bc3cfeeb2331ff00d84871de373a6",
     "iii.worker.yaml": "sha256:5ca3b2f7dcae2e8680f10f3a4b855d426d4db8beeee4e0f3294ed6d0c74469b1",
     "native-ui/build.mjs": "sha256:4bb51af7490f87531c2f665744ba013c39940fbf02528947c35c2445187cc3ff",
     "native-ui/package.json": "sha256:08e53404313e4f9382887a3518fef877d065f655675d6849dd5239ed88b1af96",
@@ -1960,7 +1960,7 @@
         {
           "kind": "call",
           "function": "cron::state::get",
-          "evidence": "in code"
+          "evidence": "seen"
         },
         {
           "kind": "call",
@@ -2037,6 +2037,19 @@
           "kind": "call",
           "function": "cron::state::list",
           "evidence": "seen"
+        },
+        {
+          "kind": "call",
+          "function": "acme::tick",
+          "evidence": "seen"
+        },
+        {
+          "kind": "unknown",
+          "function": "acme::tick",
+          "from": {
+            "function": "acme::tick",
+            "grade": "unknown"
+          }
         }
       ]
     },
@@ -2176,25 +2189,12 @@
         {
           "kind": "call",
           "function": "cron::state::get",
-          "evidence": "seen"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "cron::state::compare-and-set",
           "evidence": "seen"
-        },
-        {
-          "kind": "call",
-          "function": "acme::tick",
-          "evidence": "seen"
-        },
-        {
-          "kind": "unknown",
-          "function": "acme::tick",
-          "from": {
-            "function": "acme::tick",
-            "grade": "unknown"
-          }
         }
       ]
     },
@@ -7805,25 +7805,12 @@
         {
           "kind": "call",
           "function": "cron::state::get",
-          "evidence": "seen"
+          "evidence": "in code"
         },
         {
           "kind": "call",
           "function": "cron::state::compare-and-set",
           "evidence": "seen"
-        },
-        {
-          "kind": "call",
-          "function": "acme::tick",
-          "evidence": "seen"
-        },
-        {
-          "kind": "unknown",
-          "function": "acme::tick",
-          "from": {
-            "function": "acme::tick",
-            "grade": "unknown"
-          }
         }
       ]
     },

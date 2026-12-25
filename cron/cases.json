@@ -318,27 +318,55 @@
         },
         {
           "function": "cron::schedules::create",
-          "name": "a schedule that fires each second",
+          "name": "a schedule that fires each second, two times",
           "payload": {
             "id": "fedcba9876543210fedcba9876543210",
             "name": "Tick",
             "expression": "* * * * * *",
             "timezone": "UTC",
-            "target": { "function_id": "acme::tick", "input": {} }
-          },
-          "before": [{ "wait": { "ms": 5000 } }]
+            "target": { "function_id": "acme::tick", "input": {} },
+            "max_fires": 2
+          }
+        },
+        {
+          "function": "cron::schedules::create",
+          "name": "a request that is not one, while the schedule fires, 1",
+          "payload": { "name": "", "expression": "nope", "target": {} }
+        },
+        {
+          "function": "cron::schedules::create",
+          "name": "a request that is not one, while the schedule fires, 2",
+          "payload": { "name": "", "expression": "nope", "target": {} }
+        },
+        {
+          "function": "cron::schedules::create",
+          "name": "a request that is not one, while the schedule fires, 3",
+          "payload": { "name": "", "expression": "nope", "target": {} }
+        },
+        {
+          "function": "cron::schedules::create",
+          "name": "a request that is not one, while the schedule fires, 4",
+          "payload": { "name": "", "expression": "nope", "target": {} }
+        },
+        {
+          "function": "cron::schedules::create",
+          "name": "a request that is not one, while the schedule fires, 5",
+          "payload": { "name": "", "expression": "nope", "target": {} }
+        },
+        {
+          "function": "cron::schedules::create",
+          "name": "a request that is not one, while the schedule fires, 6",
+          "payload": { "name": "", "expression": "nope", "target": {} }
         },
         {
           "function": "cron::schedules::update",
           "name": "a new name, after two fires",
-          "payload": { "id": "fedcba9876543210fedcba9876543210", "name": "Tock" },
-          "before": [{ "wait": { "ms": 2500 } }]
+          "payload": { "id": "fedcba9876543210fedcba9876543210", "name": "Tock" }
         },
         {
           "function": "cron::schedules::delete",
-          "name": "a schedule that fires",
-          "payload": { "id": "fedcba9876543210fedcba9876543210" },
-          "before": [{ "wait": { "ms": 1000 } }]
+          "name": "a schedule that fired",
+          "payload": { "id": "fedcba9876543210fedcba9876543210" }
         }
       ]
     }
