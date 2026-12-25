@@ -301,6 +301,13 @@ class BabysitTests(unittest.TestCase):
             step = section(self.text, title)
             self.assertLess(step.index(first), step.index("remove the observer", step.index(first)))
 
+    def test_a_wrong_end_is_mended_once_and_a_change_is_handled_once(self):
+        start = " ".join(section(self.text, "2. Start the watch, in this order").split())
+        self.assertIn("Read what day it is, don't guess", start)
+        self.assertIn("One refusal is yours to mend, once", start)
+        again = " ".join(section(self.text, "3. When it notifies you").split())
+        self.assertIn("what you found by reading in step 2.5 or 3.6", again)
+
     def test_it_says_when_nothing_is_watched_yet(self):
         start = " ".join(section(self.text, "2. Start the watch, in this order").split())
         again = " ".join(section(self.text, "3. When it notifies you").split())

@@ -36,7 +36,8 @@ If the description fits several things, ask which one is meant before you start.
 Events are not replayed, so whatever happens before you observe is lost.
 
 1. **Choose a new `watch_id`**: letters, digits and `-`, such as `pr-12-k3f9`.
-2. **Choose the end**: the time the user named, else 7 days from now, or less if the worker caps it.
+2. **Choose the end**: the time the user named, else 7 days from now, or less if the worker caps it. Read what day it
+   is, don't guess: `date -u` in a coding agent. In iii's own chat nothing says it before step 4, which allows for that.
 3. **Observe** `<worker>::<thing>::on-event` with `harness::observe`:
    - the `watch_id` in `args` when the event's `args_format` has that field, else as the filter
      `{ "input.watch_id": { "$eq": "<watch_id>" } }`;
@@ -52,6 +53,10 @@ Events are not replayed, so whatever happens before you observe is lost.
 4. **Call `watch`** with the same `watch_id`, the thing and `expires_at`. If it fails, call `unwatch` with that
    `watch_id`: a failed call may have left a watch that goes on by itself. An answer that there is no such watch is
    fine. Then, and also when the call was declined, remove the observer with `harness::unobserve` and say why.
+
+   One refusal is yours to mend, once: an end that has passed or is too far away. The refusal may say what time it is,
+   and `created_at` of your observer in `harness::observers::list` does, in milliseconds since 1970. Remove the
+   observer and start again at 2.1 with the right end.
 5. **Read the thing whole, once,** with the worker's own function, such as `github::item` with `fresh: true`. What
    already needs doing (a failed check, an open question) will not come as an event: do it now.
 6. **Tell the user** in a sentence or two what you watch, what brings you back and when it stops. When `watch` answered
@@ -67,7 +72,8 @@ show that to the user.
 
 ## 3. When it notifies you
 
-1. Skip what you have already handled, by its `event_id`: of each entry when the event has `items`, else of the event.
+1. Skip what you have already handled: by its `event_id`, of each entry when the event has `items`, else of the event;
+   and what you found by reading in step 2.5 or 3.6, which comes as an event too, with an id you have not seen.
 2. Read the thing as it is now, as in step 2.5. The event may be older than the last change.
 3. Do what the user's request covers, such as fixing the failed check on the pull request you were given. For the rest,
    say what happened and what you suggest.
