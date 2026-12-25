@@ -11,6 +11,7 @@
 //! fields it consumes hot-reload without a restart:
 //!
 //! - `middleware` — the global middleware chain.
+//! - `expose_error_detail` — whether a 500 body carries the handler's text.
 //! - `default_timeout` — the request timeout (the 504, read by the
 //!   [`crate::server::HotRouter`]), and the per-request invocation,
 //!   middleware, and streaming-drain timeouts read inside the handler and
