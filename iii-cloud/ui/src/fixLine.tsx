@@ -303,11 +303,14 @@ function Row({
           <MarkIcon mark={look === 'work' ? 'work' : look === 'failed' ? 'bad' : 'ok'} size="sm" decorative />
         )}
       </span>
-      <span className="iii-cloud-line-text">
-        <b>{title}</b>
-        <span>{sub}</span>
+      {/* The buttons go under the words where both do not fit. */}
+      <span className="iii-cloud-line-main">
+        <span className="iii-cloud-line-text">
+          <b>{title}</b>
+          <span>{sub}</span>
+        </span>
+        {act}
       </span>
-      {act}
     </li>
   )
 }

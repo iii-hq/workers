@@ -377,6 +377,15 @@ describe('the line of fixes', () => {
     for (let i = 0; i < 5; i++) await flush()
     const line = () => el.querySelector('section[aria-label="Fixes in line"]')
     expect(line()?.textContent).toContain('Fix #41Asks you')
+    // Its buttons share a box that wraps with the words: in a narrow column they go under them, never over (R9).
+    for (const b of line()?.querySelectorAll('button') ?? [])
+      expect(b.closest('.iii-cloud-line-main')?.querySelector('.iii-cloud-line-text'), b.textContent ?? '').toBeTruthy()
+    const { process } = globalThis as unknown as {
+      process: { cwd(): string; getBuiltinModule(n: string): { readFileSync(p: string, e: string): string } }
+    }
+    const css = process.getBuiltinModule('node:fs').readFileSync(`${process.cwd()}/src/css/check.css`, 'utf8')
+    expect(css).toMatch(/\.iii-cloud-line-main \{[^}]*flex-wrap: wrap;/)
+    expect(css).toMatch(/\.iii-cloud-line-text \{[^}]*flex: 1 1 140px;/)
     expect(line()?.querySelector('[role=status]')?.textContent).toBe('2 fixes wait for Fix #41, which asks you.')
     await click(line()?.querySelector('button[aria-label="Cancel Fix #43"]'))
     await act(async () => void (await flush()))
