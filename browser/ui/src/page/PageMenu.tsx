@@ -15,6 +15,7 @@ import {
   DropdownMenuTrigger,
 } from '@iii-dev/console-ui'
 import { EllipsisVertical, Minus, Plus, RefreshCw } from '@iii-workers/icons'
+import type { ReactNode } from 'react'
 import { cn } from '../lib/cn'
 
 export interface PageMenuActions {
@@ -42,6 +43,8 @@ interface PageMenuProps {
   zoom: number
   devtoolsOpen: boolean
   canSendToChat: boolean
+  /** Rows of this tab's own settings, under the zoom. */
+  children?: ReactNode
 }
 
 export function PageMenu({
@@ -49,6 +52,7 @@ export function PageMenu({
   zoom,
   devtoolsOpen,
   canSendToChat,
+  children,
 }: PageMenuProps) {
   const row = (
     label: string,
@@ -123,6 +127,7 @@ export function PageMenu({
             </button>
           </span>
         </fieldset>
+        {children}
         <DropdownMenuSeparator />
         {row(
           devtoolsOpen ? 'Hide developer tools' : 'Developer tools',

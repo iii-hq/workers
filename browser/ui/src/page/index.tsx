@@ -502,6 +502,7 @@ export function BrowserPage({
             enabled
             tabId={tabId}
             actionsRef={sessionActionsRef}
+            commands={commands}
             onSessionsRefresh={refresh}
             onNewTab={(incognito) => void handleNewTab(incognito)}
             onLoadingChange={onLoadingChange}
