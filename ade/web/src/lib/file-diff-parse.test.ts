@@ -125,6 +125,16 @@ describe('parseFileDiff', () => {
     ).toBeNull()
   })
 
+  it.each(['\n', '\r\n'])(
+    'counts a line of 1,000 characters without its line end %j',
+    (end) => {
+      // Pierre still marks the words in it.
+      const row = (mark: string) =>
+        lines(100, () => `${mark},`.repeat(500).concat(end))
+      expect(parse(row('a'), row('b')).simplified).toBe('words')
+    },
+  )
+
   it('leaves the code colours off long lines only where there are many', () => {
     const wide = (count: number) => lines(count, () => `${'a,'.repeat(490)}\n`)
     const limit = (text: string) =>
