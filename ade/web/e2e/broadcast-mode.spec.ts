@@ -95,6 +95,41 @@ const look = async (page: Page, id: string) =>
       .screenshot({ animations: 'disabled', caret: 'hide' })
   ).toString('base64')
 
+/** The browser draws an edge up to 2 of 255 lighter or darker from one time to
+ *  the next. A letter that shows through is far above this. */
+const NOISE = 8
+
+/** How far the two pictures, or two lists of them, are apart at most. */
+const apart = (page: Page, one: string | string[], other: string | string[]) =>
+  page.evaluate(
+    async (pairs) => {
+      const pixels = async (picture: string) => {
+        const image = new Image()
+        image.src = `data:image/png;base64,${picture}`
+        await image.decode()
+        const { width, height } = image
+        const context = new OffscreenCanvas(width, height).getContext('2d')
+        if (!context) throw new Error('no canvas')
+        context.drawImage(image, 0, 0)
+        return context.getImageData(0, 0, width, height)
+      }
+      let most = 0
+      for (const pair of pairs) {
+        const [a, b] = await Promise.all(pair.map(pixels))
+        if (a.width !== b.width || a.height !== b.height) return 255
+        for (const [at, value] of a.data.entries())
+          most = Math.max(most, Math.abs(value - b.data[at]))
+      }
+      return most
+    },
+    [one].flat().map((picture, index) => [picture, [other].flat()[index]]),
+  )
+type Looks = [one: string | string[], other: string | string[]]
+const expectAlike = async (page: Page, ...looks: Looks) =>
+  expect(await apart(page, ...looks)).toBeLessThanOrEqual(NOISE)
+const expectDifferent = async (page: Page, ...looks: Looks) =>
+  expect(await apart(page, ...looks)).toBeGreaterThan(NOISE)
+
 /** Pairs of the same width in a monospace font: only what is hidden differs. */
 const PAIRS: [what: string, one: string, other: string][] = [
   ['an email', 'ana@example.com', 'bob@company.net'],
@@ -129,9 +164,9 @@ for (const [what, one, other] of PAIRS) {
     // Without broadcast mode each of them differs, so each comparison can fail.
     const plain = [await looks(one), await looks(other)]
     for (const [index, seen] of plain[0].entries())
-      expect(seen, `picture ${index}`).not.toBe(plain[1][index])
+      await expectDifferent(page, seen, plain[1][index])
     await broadcast(page, true)
-    expect(await looks(one)).toEqual(await looks(other))
+    await expectAlike(page, await looks(one), await looks(other))
     await show(page, one)
     await expect(page.getByTestId('field')).toHaveAttribute(
       'data-broadcast-mask',
@@ -142,7 +177,7 @@ for (const [what, one, other] of PAIRS) {
     await expect(page.getByTestId('reply')).toContainText(one)
     await broadcast(page, false)
     await expect(page.getByTestId('field')).toHaveAttribute('title', one)
-    expect(await looks(one)).not.toEqual(await looks(other))
+    await expectDifferent(page, await looks(one), await looks(other))
   })
 }
 
@@ -151,7 +186,7 @@ test('text that has nothing to hide looks the same', async ({ page }) => {
   await show(page, 'Run `pnpm test` at 12:30, then read chapter 4.2.')
   const before = await look(page, 'reply')
   await broadcast(page, true)
-  expect(await look(page, 'reply')).toBe(before)
+  await expectAlike(page, await look(page, 'reply'), before)
 })
 
 test('the words a person adds are hidden, in any case', async ({ page }) => {
@@ -161,16 +196,19 @@ test('the words a person adds are hidden, in any case', async ({ page }) => {
   await show(page, '`for ACME today`')
   const one = await look(page, 'reply')
   await page.evaluate(() => window.words('zeta'))
-  await page.waitForTimeout(400)
   await show(page, '`for Zeta today`')
-  expect(await look(page, 'reply')).toBe(one)
+  // Words count once somebody stops typing them.
+  await expect
+    .poll(async () => apart(page, await look(page, 'reply'), one))
+    .toBeLessThanOrEqual(NOISE)
   // Two letters would hide half of every page, so that line does nothing.
   await page.evaluate(() => window.words('ab'))
-  await page.waitForTimeout(400)
-  await show(page, '`about tabs`')
-  const plain = await look(page, 'reply')
   await broadcast(page, false)
-  expect(await look(page, 'reply')).toBe(plain)
+  await show(page, '`Zeta is about tabs`')
+  const plain = await look(page, 'reply')
+  // Turned on, it takes the newest words at once.
+  await broadcast(page, true)
+  await expectAlike(page, await look(page, 'reply'), plain)
 })
 
 test('a covered detail stays covered under the pointer', async ({ page }) => {
@@ -201,11 +239,11 @@ test('pictures and terminals are hidden, whatever is in them', async ({
   await draw('red')
   const red = await look(page, 'picture')
   await draw('blue')
-  expect(await look(page, 'picture')).not.toBe(red)
+  await expectDifferent(page, await look(page, 'picture'), red)
   await broadcast(page, true)
   const hidden = await look(page, 'picture')
   await draw('red')
-  expect(await look(page, 'picture')).toBe(hidden)
+  await expectAlike(page, await look(page, 'picture'), hidden)
   await expect(page.getByTestId('terminal')).toHaveCSS('opacity', '0')
   // It still takes keys: hiding the field they go to would drop the focus.
   const keys = page.getByLabel('terminal keys')
@@ -226,11 +264,15 @@ test('a page in a shadow root is covered as it changes', async ({ page }) => {
   // Two inline elements make one address.
   const line = (name: string) =>
     `<p style="font-family: monospace"><b>${name}@</b><i>example.com</i></p>`
-  expect(await looks(line('ana'))).toBe(await looks(line('bob')))
+  await expectAlike(page, await looks(line('ana')), await looks(line('bob')))
   // Two neighbours with a gap are two details, not one long number.
   const row = (address: string) =>
     `<div style="display: flex; gap: 1em; font-family: monospace"><span>${address}</span><span>49134</span></div>`
-  expect(await looks(row('192.0.2.17'))).toBe(await looks(row('198.5.7.42')))
+  await expectAlike(
+    page,
+    await looks(row('192.0.2.17')),
+    await looks(row('198.5.7.42')),
+  )
 })
 
 test('a selection doesn’t uncover it, and a link doesn’t say it', async ({
@@ -249,11 +291,17 @@ test('a selection doesn’t uncover it, and a link doesn’t say it', async ({
   await page.addStyleTag({
     content: '[data-testid="reply"] * { font-family: monospace !important }',
   })
-  expect(await looks('ana@example.com')).not.toBe(
+  await expectDifferent(
+    page,
+    await looks('ana@example.com'),
     await looks('bob@company.net'),
   )
   await broadcast(page, true)
-  expect(await looks('ana@example.com')).toBe(await looks('bob@company.net'))
+  await expectAlike(
+    page,
+    await looks('ana@example.com'),
+    await looks('bob@company.net'),
+  )
   const link = page.getByTestId('reply').locator('a')
   await expect(link).not.toHaveAttribute('href')
   await broadcast(page, false)
@@ -267,7 +315,7 @@ test('a word in a detail leaves nothing of the detail', async ({ page }) => {
   await show(page, '`ana@example.com`')
   const one = await look(page, 'reply')
   await show(page, '`bob@company.net`')
-  expect(await look(page, 'reply')).toBe(one)
+  await expectAlike(page, await look(page, 'reply'), one)
 })
 
 test('a shadow root made while it is on is covered too', async ({ page }) => {
@@ -282,7 +330,7 @@ test('a shadow root made while it is on is covered too', async ({ page }) => {
     )
     return look(page, 'shadow')
   }
-  expect(await looks('ana')).toBe(await looks('bob'))
+  await expectAlike(page, await looks('ana'), await looks('bob'))
 })
 
 test('a reload keeps it on, from the first frame', async ({ page }) => {
@@ -294,7 +342,7 @@ test('a reload keeps it on, from the first frame', async ({ page }) => {
   await show(page, '`ana@example.com`')
   const one = await look(page, 'reply')
   await show(page, '`bob@company.net`')
-  expect(await look(page, 'reply')).toBe(one)
+  await expectAlike(page, await look(page, 'reply'), one)
 })
 
 test('a password stays hidden when its field starts to show it', async ({
@@ -308,9 +356,9 @@ test('a password stays hidden when its field starts to show it', async ({
       .evaluate((field: HTMLInputElement) => (field.type = 'text'))
     return look(page, 'secret')
   }
-  expect(await looks('hunter22')).not.toBe(await looks('correct9'))
+  await expectDifferent(page, await looks('hunter22'), await looks('correct9'))
   await broadcast(page, true)
-  expect(await looks('hunter22')).toBe(await looks('correct9'))
+  await expectAlike(page, await looks('hunter22'), await looks('correct9'))
 })
 
 test('a field that says it holds a secret is covered while it shows it', async ({
@@ -321,9 +369,9 @@ test('a field that says it holds a secret is covered while it shows it', async (
     await show(page, value)
     return look(page, 'shown-secret')
   }
-  expect(await looks('hunter22')).not.toBe(await looks('correct9'))
+  await expectDifferent(page, await looks('hunter22'), await looks('correct9'))
   await broadcast(page, true)
-  expect(await looks('hunter22')).toBe(await looks('correct9'))
+  await expectAlike(page, await looks('hunter22'), await looks('correct9'))
 })
 
 test('a shadow root that replaces its style sheets is covered again', async ({
@@ -344,7 +392,7 @@ test('a shadow root that replaces its style sheets is covered again', async ({
     }, `${name}@example.com`)
     return look(page, 'shadow')
   }
-  expect(await looks('ana')).toBe(await looks('bob'))
+  await expectAlike(page, await looks('ana'), await looks('bob'))
 })
 
 test('a link whose address is taken still opens', async ({ page }) => {
@@ -369,10 +417,10 @@ test('a link whose address is taken still opens', async ({ page }) => {
   await link.focus()
   await page.keyboard.press('Enter')
   await expect.poll(() => opened.length).toBeGreaterThan(1)
-  // Time for an opening too many.
-  await page.waitForTimeout(300)
-  expect(opened).toEqual(Array(2).fill('https://github.test/acme/app/pull/7'))
+  // Taken away again, so the key press is through: one opening too many would
+  // be there by now.
   await expect(link).not.toHaveAttribute('href')
+  expect(opened).toEqual(Array(2).fill('https://github.test/acme/app/pull/7'))
   await broadcast(page, false)
   await expect(link).toHaveAttribute(
     'href',

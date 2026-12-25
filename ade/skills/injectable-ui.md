@@ -276,6 +276,28 @@ never add another icon dependency. Sizes: `ade/design-system` › Numbers.
 Never bundle Monaco, CodeMirror, a diff renderer, or an ANSI parser; use
 `CodeEditor`, `FileDiff`, and the terminal atoms.
 
+### Broadcast mode
+
+Somebody who shares their screen can hide personal details. The console then
+paints over emails, phone numbers, IP addresses, keys, tokens, passwords and
+amounts of money in worker pages too, shadow roots included, and blanks
+pictures, videos, canvases, terminals and embedded pages. A page does nothing
+for that. `<html data-broadcast>` is there for as long as it is on, for what
+the console can't know:
+
+- A detail without a pattern, such as a customer's name or an account's ID:
+  cover it while the attribute is set, and don't show it on hover either.
+- A picture set as a CSS background isn't blanked: hide it if somebody can be
+  recognised in it.
+- `data-broadcast-safe` on an `<img>`, `<video>` or `<canvas>` with nothing
+  personal in it (a logo, a waveform) keeps it visible.
+- `data-broadcast-field` on a field whose secret can be shown keeps it covered.
+
+Follow it in the style sheet (`html[data-broadcast] .mywork-customer`), or
+with a `MutationObserver` on the attribute where a script has to know. Only
+the console sets it. Hide by style alone: what is copied and sent stays the
+same.
+
 ### Lazy modules
 
 Heavy code only one view needs (the ide terminal's `@xterm/xterm`) ships as
