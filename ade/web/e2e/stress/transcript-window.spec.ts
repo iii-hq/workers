@@ -675,6 +675,33 @@ test.describe('transcript window', () => {
     expect(names).toBe('none')
   })
 
+  test('in a narrow chat every button of an approval is whole (D-240)', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 240, height: 700 })
+    await open(page, 'turns=6')
+    await page.evaluate(() => window.__transcript?.holdCall('call-5-0'))
+    await settle(page)
+    const cut = await page
+      .locator('[data-approval-actions]')
+      .evaluate((row) => {
+        const { left, right } = row.getBoundingClientRect()
+        return [...row.querySelectorAll('button')].map((button) => {
+          const box = button.getBoundingClientRect()
+          const whole =
+            box.left >= left &&
+            box.right <= right &&
+            button.scrollWidth <= button.clientWidth
+          return [button.textContent, whole]
+        })
+      })
+    expect(cut).toEqual([
+      ['approve', true],
+      ['deny', true],
+      ['approve always (potentially destructive)', true],
+    ])
+  })
+
   test('a pending approval far above stays mounted and reachable', async ({
     page,
   }) => {

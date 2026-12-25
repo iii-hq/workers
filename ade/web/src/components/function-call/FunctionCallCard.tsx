@@ -1136,7 +1136,10 @@ export function FunctionCallCard({
               ? `Execution is paused until you approve or deny this call in namespace ${message.namespace}.`
               : 'Execution is paused until you approve or deny this call.'}
           </p>
-          <div className="flex items-center gap-2" data-approval-actions="">
+          <div
+            className="flex flex-wrap items-center gap-2"
+            data-approval-actions=""
+          >
             <Button
               data-message-action="approve"
               onClick={() => void runResolve('approve')}

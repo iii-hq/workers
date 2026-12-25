@@ -50,6 +50,8 @@ export function AlwaysAllowButton({
     <>
       <Button
         variant="secondary"
+        // Its words are long: in a narrow chat they take a second line.
+        className="h-auto min-h-control-md max-w-full shrink py-1 whitespace-normal"
         data-message-action="always-allow"
         onClick={handleClick}
         disabled={disabled || submitting}

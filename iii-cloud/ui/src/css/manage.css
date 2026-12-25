@@ -229,9 +229,13 @@
     align-items: stretch;
     justify-content: flex-start;
   }
+  /* In a column of the console the words of a button take a second line: cut, nobody reads what it does (D-240). */
   [data-iii-ui='iii-cloud'] :is(.iii-cloud-next-row, .iii-cloud-next-actions) > :is(button, a) {
-    height: 44px;
+    height: auto;
+    min-height: 44px;
+    padding-block: 6px;
     justify-content: center;
+    white-space: normal;
   }
   [data-iii-ui='iii-cloud'] .iii-cloud-next > .iii-cloud-next-bar,
   [data-iii-ui='iii-cloud'] .iii-cloud-next > .iii-cloud-next-more {
