@@ -138,7 +138,8 @@ serving).
   value; you only name them): that is the one write of values that is yours.
   Otherwise your job ends when `check {run: true}` passes on the commit: then tell
   the person to review and deploy on the page ("Merge and deploy…" for production,
-  the "Deploy" button for an assisted deploy). Never
+  the "Deploy" button for an assisted deploy), or, when `next` of the check names one press
+  ("Deploy the fix", "Deploy"), that one, which merges too. Never
   call `iii-cloud::deploy`, never run `gh pr merge`, never approve, and never
   write variables or settings, not even with raw HTTP or the `gh` CLI, even
   when the person asks you to. `iii-cloud::api` only reads. Only in a chat of the

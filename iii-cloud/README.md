@@ -451,8 +451,24 @@ in iii cloud. The words have to say which one without doubt: the number, and the
 chat is about, or because this machine is linked to one alone. What this machine does not know as failed is read from iii
 cloud first. In doubt nothing begins, and the agent asks which one it is; it never goes for the code in the person's folder.
 The harness asks this worker (`iii-cloud::on-first-step`) only before the first step of a turn, and only in a conversation
-with a message that begins by asking for a fix or to put one live, or with the note of what of the person's work it is about: no other
-conversation is read, or waits for this worker. A side chat is not one of them.
+with a message that begins by asking for a fix, to put one live or to publish commits, or with the note of what of the
+person's work it is about: no other conversation is read, or waits for this worker. A side chat is not one of them.
+
+**"Publish my commits"**, or "Publique os meus commits do site-loja", in any other conversation of the person's, begins the
+same work as "Publish with your agent": their commits that are not live, in a copy of their own, to a pull request of
+production. It ends in "Ready to deploy" and puts nothing live: "Deploy" does, and merges the pull request too. Its
+sending asks for one OK, by the name of the commit.
+
+- Which project: the one the words name, by iii cloud's name or this machine's; else the one of the card, or of the
+  conversation (as the one chosen in "Send work"); else the only one that is linked. In doubt nothing begins, and the
+  agent asks which, naming the ones that have commits to go. The name alone is an answer. It asks for no folder, remote
+  or branch. iii cloud's conversation is told only of the projects that are shared with it.
+- What is not live is what the screens say (`iii-cloud::project::status`: `not_live`, `fixes`), so what went live in a
+  squash is not published again. With nothing to publish, or with a work that has the commits already, nothing
+  begins and the person hears what is live, or what waits for their press and what it leaves out.
+- The agent is told that this work takes the commits, so that it pushes nothing by itself. It is guidance, and no lock.
+- A question ("Do I have commits to publish?") begins nothing, "Deploy the fix" is still the press of a fix's button, and the
+  commits of a project that iii cloud does not have are its agent's to send.
 
 **"Deploy the fix"**, in any other conversation of the person's, is the press of that button. The control plane
 is who takes it, from the agent of that conversation (`control-plane::attention::respond`, its README, "Attention"). This
@@ -490,8 +506,8 @@ on one short line.
 **Only in a conversation the person opened**, all of the above: in the Console, the iii app, a terminal or iii cloud. In
 one that a channel (Slack, Telegram, e-mail), a schedule, a webhook, another worker or an agent opened, the words may be
 anybody's, and the agent of a fix edits and runs code with no OK. There nothing begins, whoever writes, and the
-conversation goes on as any other. In a channel, the agent of one that asks for the fix of a deployment, or to put one
-live, is told to answer with where that is pressed (iii cloud, or Activity on the machine that has the project), and
+conversation goes on as any other. In a channel, the agent of one that asks for the fix of a deployment, to put one
+live or to publish commits, is told to answer with where that is done (iii cloud, or the machine that has the project), and
 nothing of what this machine has. It goes by where the harness keeps that the conversation came from
 (`iii.started_from`), never by what it says; one with no origin, or that can't be read, begins nothing.
 

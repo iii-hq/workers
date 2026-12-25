@@ -954,23 +954,37 @@ fn what_it_fixes(ctx: &Ctx, h: &Handoff, of: &EnvironmentInfo) -> String {
     }
 }
 
-/// Whether it goes live by "Deploy the fix": a fix of a deployment that failed or of the live app.
+/// What its button says: the fix of a deployment that failed or of the live app, and, with its own target, the
+/// person's commits or an environment that gets ready. `None`: it has none.
+fn button(h: &Handoff) -> Option<&'static str> {
+    match h.kind {
+        HandoffKind::DeployFix | HandoffKind::LiveFix if h.fix.is_some() => Some("Deploy the fix"),
+        HandoffKind::Ready if crate::fix::with_a_target(h) => Some("Deploy"),
+        _ => None,
+    }
+}
+
+/// Whether one press puts it live.
 pub(crate) fn by_one_press(h: &Handoff) -> bool {
-    h.fix.is_some() && matches!(h.kind, HandoffKind::DeployFix | HandoffKind::LiveFix)
+    button(h).is_some()
 }
 
 /// What is left to the person once a fix is ready, for its agent to tell them: they were asked to merge the pull
-/// request and then to deploy it, and one button does both (D-239). None: it has no such button.
+/// request and then to deploy it, and one button does both (D-239, D-243). None: it has no such button.
 fn one_press(h: &Handoff, env: &EnvironmentInfo) -> Option<String> {
-    let merges = match env.production {
-        true => " It merges the pull request and deploys it, so never ask them to merge.",
-        false => "",
-    };
-    by_one_press(h).then(|| {
-        format!(
-            "one press is all that is left to them: “Deploy the fix”, in this chat, in Activity on this machine or in iii cloud.{merges} {WRITES}"
-        )
-    })
+    let button = button(h)?;
+    let mut says = vec![format!(
+        "one press is all that is left to them: “{button}”, in this chat, in Activity on this machine or in iii cloud"
+    )];
+    if env.production {
+        says.push(
+            "It merges the pull request and deploys it, so never ask them to merge".to_owned(),
+        );
+    }
+    if h.kind != HandoffKind::Ready {
+        says.push(WRITES.to_owned());
+    }
+    Some(says.join(". "))
 }
 
 /// The words are the press in the fix's own chat too, where this worker hears them before the agent does
@@ -1156,13 +1170,38 @@ mod tests {
                 "{step}"
             );
         }
-        assert!(step("ready").contains("review and deploy on the page"));
+        assert!(step("ready").contains("what is left to the person"));
+    }
+
+    /// D-243: what takes the person's commits ended with "you still have to merge and deploy on the page".
+    #[test]
+    fn a_work_that_is_ready_leaves_the_button_of_its_screen() {
+        let live = told(&of("ready", true), true, true);
+        assert!(
+            live.ends_with("“Deploy”, in this chat, in Activity on this machine or in iii cloud. It merges the pull request and deploys it, so never ask them to merge."),
+            "{live}"
+        );
+        let staging = told(&of("ready", true), false, false);
+        assert!(
+            staging
+                .ends_with("“Deploy”, in this chat, in Activity on this machine or in iii cloud."),
+            "{staging}"
+        );
+        for told in [live, staging] {
+            assert!(
+                !told.contains("on the page") && !told.contains("the fix"),
+                "{told}"
+            );
+        }
     }
 
     /// With no such button, the way there is.
     #[test]
     fn what_has_no_button_is_told_the_way_there_is() {
-        for h in [of("ready", true), of("auto", true), of("live_fix", false)] {
+        // Asked of a check on the page, it is deployed there.
+        let mut checked = of("ready", true);
+        checked.check_id = Some("c1".into());
+        for h in [checked, of("auto", true), of("live_fix", false)] {
             let live = told(&h, true, true);
             assert!(
                 live.contains("they merge and deploy it on the page"),

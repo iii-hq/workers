@@ -6,9 +6,10 @@
 //! (`harness::hook::on-pre-generate`), so this worker reads the words before the agent does, and tells
 //! it that they are not for it; or, when they answer whether a fix goes on, who takes it from there. It
 //! is asked of every step of the chats of fixes, and, of any other conversation, of the first step of a
-//! turn when a message there begins by asking for a fix or to put one live, or with the note that the
-//! chat is about the person's work (`first_steps`): the words mean the same in every chat of theirs. No
-//! other conversation calls this worker or waits for it, and a side chat is never read.
+//! turn when a message there begins by asking for a fix, to put one live or to publish the person's commits
+//! (`crate::publish`), or with the note that the chat is about the person's work (`first_steps`): the words
+//! mean the same in every chat of theirs. No other conversation calls this worker or waits for it, and a side
+//! chat is never read.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -91,7 +92,7 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
             "type": "object",
             "properties": { "decision": { "type": "string" }, "mutations": { "type": "object" } },
         }))
-        .description("Internal: the harness asks before the first step of a turn whose conversation has a message that asks for a fix or to put one live; the person's words that ask for the fix of a failed deployment of a project of this machine begin it, as its button does, and the agent is told which ready fix they ask to put live.")
+        .description("Internal: the harness asks before the first step of a turn whose conversation has a message that asks for a fix, to put one live or to publish commits; the person's words that ask for the fix of a failed deployment of a project of this machine, or to publish their commits, begin it, as its button does, and the agent is told which ready fix they ask to put live.")
         .metadata(json!({ "internal": true })),
     );
 }
@@ -126,7 +127,7 @@ fn first_steps() -> Value {
 /// The words that say it is a deployment, and no issue of the code.
 const OF_THE_CLOUD: &[&str] = &["deploy", "implanta", "iii cloud"];
 /// The words that say it is a fix, and nothing else that goes live.
-const OF_A_FIX: &[&str] = &["fix", "consert", "corre"];
+pub(crate) const OF_A_FIX: &[&str] = &["fix", "consert", "corre"];
 
 /// How the note on top of a message begins that says what of the person's work the chat is about.
 const ABOUT: &str = "<iii-context ";
@@ -276,18 +277,31 @@ fn tell(only: bool) -> String {
 
 /// What was sent to a chat since its agent last spoke: before that, an earlier step heard it.
 async fn new_words(ctx: &Ctx, session: &str, until: Instant) -> Option<Vec<Value>> {
-    let asked = json!({ "session_id": session, "limit": TAIL });
-    let tail = ctx.plat.call("session::messages-tail", asked);
-    let tail = timeout_at(until, tail).await.ok()?.ok()?;
-    let new = tail["messages"].as_array()?.iter().rev();
-    let new = new.take_while(|entry| entry["message"]["role"] != "assistant");
-    let mut new: Vec<Value> = new.filter(|entry| is_sent(entry)).cloned().collect();
-    new.reverse();
+    let (new, _) = words_and_before(ctx, session, until).await?;
     Some(new)
 }
 
-/// What the agent of a conversation that is no fix's is told of the words that ask for one, or that ask to
-/// put one live: it would look for the code in the person's folder (D-215), or say that nobody may.
+/// The same, with the last thing the person typed before that.
+async fn words_and_before(
+    ctx: &Ctx,
+    session: &str,
+    until: Instant,
+) -> Option<(Vec<Value>, Option<Value>)> {
+    let asked = json!({ "session_id": session, "limit": TAIL });
+    let tail = ctx.plat.call("session::messages-tail", asked);
+    let tail = timeout_at(until, tail).await.ok()?.ok()?;
+    let all = tail["messages"].as_array()?;
+    let spoke = |entry: &Value| entry["message"]["role"] == "assistant";
+    let (before, new) = all.split_at(all.iter().rposition(spoke).map_or(0, |at| at + 1));
+    let new = new.iter().filter(|entry| is_sent(entry)).cloned().collect();
+    let mut before = before.iter().rev();
+    let before = before.find(|entry| is_sent(entry) && is_typed(entry));
+    Some((new, before.cloned()))
+}
+
+/// What the agent of a conversation that is no fix's is told of the words that ask for one, to put one live or to
+/// publish the person's commits: it would look for the code in the person's folder (D-215), push it (D-243), or say
+/// that nobody may.
 async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
     let session = step["session_id"].as_str()?;
     let first = step["step"].as_u64() == Some(0) && step["depth"].as_u64() == Some(0);
@@ -296,32 +310,51 @@ async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
         return None;
     }
     let until = Instant::now() + READS;
-    let new = new_words(ctx, session, until).await?;
+    let (new, before) = words_and_before(ctx, session, until).await?;
+    let before = before.map(|entry| first_text(&entry["message"]));
+    let before = before.as_deref().map(iii_activity::without_context);
     let linked = !ctx.linked.here().is_empty();
-    let (mut notes, mut ready) = (vec![], None);
+    // `taken`: the messages with nothing else for the agent.
+    let (mut notes, mut ready, mut taken) = (vec![], None, 0);
     for entry in new.iter().filter(|entry| is_typed(entry)) {
         let text = first_text(&entry["message"]);
         let words = iii_activity::without_context(&text);
+        let to_publish = crate::publish::asked(ctx, words, before);
         let to_fix = asks_to_fix(words) && linked;
-        let to_go_live = !to_fix && asks_to_go_live(words);
-        if !(to_fix || to_go_live) {
+        // To publish begins with the same words as to put live.
+        let others = match &to_publish {
+            Some(asked) => words.replace(&asked.sentence, ""),
+            None => words.to_owned(),
+        };
+        let to_go_live = !to_fix && asks_to_go_live(&others);
+        if !(to_publish.is_some() || to_fix || to_go_live) {
             continue;
         }
-        let from = match opened_from(ctx, session, false, until).await {
-            Some(Opened::Person(from)) => from,
+        let chat = match opened_from(ctx, session, false, until).await {
+            Some(Opened::Person(chat)) => chat,
             Some(Opened::Channel) if linked => {
-                ready = of_the_persons_screen(words, to_fix).or(ready);
+                let of = match (&to_publish, to_fix) {
+                    (Some(_), _) => Asks::Publish,
+                    (None, true) => Asks::Fix,
+                    (None, false) => Asks::GoLive,
+                };
+                ready = of_the_persons_screen(words, of).or(ready);
                 continue;
             }
             _ => continue,
         };
-        if to_go_live {
-            ready = to_put_live(ctx, words, (from == CLOUD).then_some(session), until).await;
-        } else if let Some(what) = of_a_project(ctx, &text, until).await {
-            notes.push(what);
+        let told = notes.len();
+        if let Some(asked) = &to_publish {
+            notes.extend(crate::publish::begin(ctx, &text, asked, &chat, until).await);
         }
+        if to_go_live {
+            ready = to_put_live(ctx, &others, chat.in_cloud(), until).await;
+        } else if to_fix {
+            notes.extend(of_a_project(ctx, &text, until).await);
+        }
+        taken += usize::from(notes.len() > told && !to_go_live);
     }
-    let only = notes.len() == new.len();
+    let only = taken == new.len();
     if !notes.is_empty() {
         notes.push(tell(only));
     }
@@ -346,12 +379,35 @@ const CLOUD: &str = "cloud";
 /// What it says of one that a message in a channel opened.
 const CHANNELS: [&str; 4] = ["slack", "telegram", "whatsapp", "email"];
 
+/// What the words of a message ask for.
+enum Asks {
+    Fix,
+    GoLive,
+    Publish,
+}
+
 /// Who opened a conversation.
 enum Opened {
-    /// The person ([`is_the_persons`]), and where.
-    Person(String),
+    /// The person ([`is_the_persons`]).
+    Person(Chat),
     /// Somebody who wrote in a channel.
     Channel,
+}
+
+/// A conversation that the person opened.
+pub(crate) struct Chat {
+    session: String,
+    /// In iii cloud, and not on this machine.
+    cloud: bool,
+    /// The machine's project it is about.
+    pub project: Option<String>,
+}
+
+impl Chat {
+    /// Its session, when it is one of iii cloud: it is told only of what is shared with it.
+    pub(crate) fn in_cloud(&self) -> Option<&str> {
+        self.cloud.then_some(&self.session)
+    }
 }
 
 /// Who opened the conversation; `None`: something else did, or it can't be told now.
@@ -376,30 +432,46 @@ async fn opened_from(ctx: &Ctx, session: &str, of_a_fix: bool, until: Instant) -
         Some(_) => false,
         None => of_a_fix,
     };
-    opened.then(|| Opened::Person(from.unwrap_or_default().to_owned()))
+    opened.then(|| {
+        Opened::Person(Chat {
+            session: session.to_owned(),
+            cloud: from == Some(CLOUD),
+            project: kept["project_id"].as_str().map(str::to_owned),
+        })
+    })
 }
 
-/// The words in a channel ask for what only the person does, on a screen of theirs: the fix of a deployment, or
-/// to put one live. Its agent is told where the button is, so that it does not try, and answers with that and not
-/// with the function it was refused. It is not told what this machine has: who writes there may be anybody.
-/// `None` when the words are of something else.
-fn of_the_persons_screen(words: &str, to_fix: bool) -> Option<String> {
+/// The words in a channel ask for what only the person does, on a screen of theirs: the fix of a deployment, to
+/// put one live, or to publish their commits. Its agent is told where that is done, so that it does not try, and
+/// answers with that and not with the function it was refused. It is not told what this machine has: who writes
+/// there may be anybody. `None` when the words are of something else.
+fn of_the_persons_screen(words: &str, of: Asks) -> Option<String> {
     let lower = words.to_lowercase();
     let says = |all: &[&str]| all.iter().any(|w| lower.contains(w));
-    let (asks, button) = if to_fix {
-        let of_a_deployment = !numbers(words).is_empty();
-        (of_a_deployment && says(OF_THE_CLOUD)).then_some((
-            "for the fix of a deployment",
-            "the button that fixes it is on the deployment that failed",
-        ))?
-    } else {
-        says(OF_A_FIX).then_some((
+    let on_the_screens = "in iii cloud or in Activity on the machine that has the project";
+    let (asks, button) = match of {
+        Asks::Fix => {
+            let of_a_deployment = !numbers(words).is_empty();
+            (of_a_deployment && says(OF_THE_CLOUD)).then_some((
+                "for the fix of a deployment",
+                format!(
+                    "the button that fixes it is on the deployment that failed, {on_the_screens}"
+                ),
+            ))?
+        }
+        Asks::GoLive => says(OF_A_FIX).then_some((
             "to put a fix live",
-            "the button that deploys it is on the fix, once it is ready",
-        ))?
+            format!(
+                "the button that deploys it is on the fix, once it is ready, {on_the_screens}"
+            ),
+        ))?,
+        Asks::Publish => (
+            "to publish commits",
+            "by the same words in a conversation of theirs in iii cloud, or by “Publish with your agent” in the Console of the machine that has the project".to_owned(),
+        ),
     };
     Some(format!(
-        "The worker iii-cloud read the message above: it asks {asks} in iii cloud, which is never done from this channel, whoever asks. Call no function for it. Answer with one short sentence, in the language they write in, that says where it is done: {button}, in iii cloud or in Activity on the machine that has the project. Say nothing of functions, permissions, policies or settings, and do nothing else about it."
+        "The worker iii-cloud read the message above: it asks {asks} in iii cloud, which is never done from this channel, whoever asks. Call no function for it. Answer with one short sentence, in the language they write in, that says where it is done: {button}. Say nothing of functions, permissions, policies or settings, and do nothing else about it."
     ))
 }
 
@@ -626,8 +698,7 @@ const FAILED_MAX: usize = 3;
 /// live, it is what the person can ask for next, and in which words ([`of_a_project`] takes them). The ones they
 /// spoke of go `first`. Nothing begins by itself.
 fn to_be_fixed(ctx: &Ctx, waits: &[Waits], first: impl Fn(u32, &str) -> bool) -> Option<String> {
-    let mut here = ctx.linked.here();
-    here.retain(|link| !link.other_repository && link.path.is_some());
+    let here = begins_in(ctx);
     // The ones that have a fix, that is ready, being made or in line for it.
     let mut taken: BTreeSet<String> = waits.iter().filter_map(|w| w.about.clone()).collect();
     ctx.store.read(|s| {
@@ -666,6 +737,35 @@ fn to_be_fixed(ctx: &Ctx, waits: &[Waits], first: impl Fn(u32, &str) -> bool) ->
     ))
 }
 
+/// The projects of iii cloud that a work can begin in on this machine, each with a folder of its repository.
+pub(crate) fn begins_in(ctx: &Ctx) -> Vec<LinkedHere> {
+    let mut here = ctx.linked.here();
+    here.retain(|link| !link.other_repository && link.path.is_some());
+    here.sort_by(|a, b| a.cloud_project_id.cmp(&b.cloud_project_id));
+    here.dedup_by(|a, b| a.cloud_project_id == b.cloud_project_id);
+    here
+}
+
+/// Whether a text, in lowercase, names this project as iii cloud does.
+pub(crate) fn is_named(lower: &str, link: &LinkedHere) -> bool {
+    let names = [&link.cloud_project_name, &link.cloud_project_slug];
+    names.iter().any(|name| says(lower, &name.to_lowercase()))
+}
+
+/// The ones whose folder is of these projects of the machine.
+pub(crate) async fn filed_under(ctx: &Ctx, links: &[LinkedHere], ids: &[&str]) -> Vec<LinkedHere> {
+    let mut there = vec![];
+    for link in links {
+        if let Some(path) = &link.path
+            && let Some(id) = crate::fix::project_at(ctx, path).await
+            && ids.contains(&id.as_str())
+        {
+            there.push(link.clone());
+        }
+    }
+    there
+}
+
 /// The person's words, in no fix's chat, ask for the fix of a failed deployment: it begins, as with its
 /// button, when they say without doubt which one it is. What to tell them of it; `None` when the words
 /// are of something else, as an issue of the code.
@@ -674,25 +774,13 @@ async fn of_a_project(ctx: &Arc<Ctx>, message: &str, until: Instant) -> Option<S
     let numbers = numbers(text);
     let (first, lower) = (*numbers.first()?, text.to_lowercase());
     let of_the_cloud = OF_THE_CLOUD.iter().any(|w| lower.contains(w));
-    let mut here = ctx.linked.here();
-    here.retain(|link| !link.other_repository && link.path.is_some());
-    here.sort_by(|a, b| a.cloud_project_id.cmp(&b.cloud_project_id));
-    here.dedup_by(|a, b| a.cloud_project_id == b.cloud_project_id);
+    let mut here = begins_in(ctx);
     let all = here.clone();
-    here.retain(|link| {
-        let names = [&link.cloud_project_name, &link.cloud_project_slug];
-        names.iter().any(|name| says(&lower, &name.to_lowercase()))
-    });
+    here.retain(|link| is_named(&lower, link));
     if here.is_empty()
         && let Some(card) = card_of(message)
     {
-        for link in &all {
-            if let Some(path) = &link.path
-                && crate::fix::project_at(ctx, path).await.as_deref() == Some(card)
-            {
-                here.push(link.clone());
-            }
-        }
+        here = filed_under(ctx, &all, &[card]).await;
     }
     if here.is_empty() && of_the_cloud && all.len() == 1 {
         here = all.clone();
@@ -1071,7 +1159,7 @@ enum Order {
 }
 
 /// Verbs that put a thing anywhere: they ask for this only with where it goes.
-const PUTS: &[&str] = &[
+pub(crate) const PUTS: &[&str] = &[
     "put",
     "coloque",
     "coloca",
@@ -1086,7 +1174,7 @@ const PUTS: &[&str] = &[
     "pode subir",
 ];
 /// What may come before the order.
-const POLITE: &[&str] = &[
+pub(crate) const POLITE: &[&str] = &[
     "please", "ok", "okay", "yes", "great", "good", "perfect", "sim", "então", "ótimo", "perfeito",
     "beleza", "por", "favor",
 ];
@@ -1144,7 +1232,7 @@ const ORDER: &[&str] = &[
     "obrigada",
     "valeu",
 ];
-const PRODUCTION: &[&str] = &["production", "produção", "prod"];
+pub(crate) const PRODUCTION: &[&str] = &["production", "produção", "prod"];
 const COMMITS: &[&str] = &["commits", "commit", "os", "them"];
 /// The one condition an order may have: it is met, or nothing goes.
 const WHEN_READY: &[&str] = &[
@@ -1217,7 +1305,7 @@ fn order_of(text: &str, own: &Own) -> Option<Order> {
 }
 
 /// The text without this name or phrase, wherever it is whole.
-fn without(text: &str, phrase: &str) -> String {
+pub(crate) fn without(text: &str, phrase: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut from = 0;
     for (at, _) in text.match_indices(phrase).filter(|_| !phrase.is_empty()) {
@@ -1238,7 +1326,7 @@ fn of_a_name(c: char) -> bool {
 }
 
 /// Whether the words have this name, whole: "shop" is not in "shop-api".
-fn says(text: &str, name: &str) -> bool {
+pub(crate) fn says(text: &str, name: &str) -> bool {
     let whole = |(at, _): (usize, &str)| {
         !text[..at].ends_with(of_a_name) && !text[at + name.len()..].starts_with(of_a_name)
     };
@@ -1246,7 +1334,7 @@ fn says(text: &str, name: &str) -> bool {
 }
 
 /// The machine's project on the card the person chose, from the note on top of their message.
-fn card_of(message: &str) -> Option<&str> {
+pub(crate) fn card_of(message: &str) -> Option<&str> {
     let note = message.strip_prefix(ABOUT)?.split_once('>')?.0;
     let (_, id) = note.split_once("project=\"")?;
     Some(id.split_once('"')?.0)
@@ -1321,7 +1409,7 @@ async fn other_fix(ctx: &Arc<Ctx>, h: &Handoff, text: &str, until: Instant) -> O
 
 /// Puts the fix a request asks for in its line, unless it is there already. What to say of it. `here`: in
 /// the chat of a fix of the same environment, whose turn goes before it.
-fn in_line(
+pub(crate) fn in_line(
     ctx: &Arc<Ctx>,
     request: &HandoffRequest,
     number: Option<u64>,
@@ -1330,7 +1418,12 @@ fn in_line(
 ) -> String {
     let env = request.target.as_ref().map_or("", |t| &t.environment_id);
     let there = ctx.store.read(|s| {
-        let of = |x: &&Handoff| x.environment_id == env && x.deployment_id == request.deployment_id;
+        // What is of no deployment is told by what it does.
+        let of = |x: &&Handoff| {
+            x.environment_id == env
+                && x.deployment_id == request.deployment_id
+                && (request.deployment_id.is_some() || x.kind == request.kind)
+        };
         let up = |x: &Handoff| x.fix.as_ref().is_some_and(|fix| fix.up.is_some());
         let ready = s.ready_fixes.iter().filter(of).any(|x| !up(x));
         let works = s.in_line(env).filter(of).is_some_and(crate::fix::at_work);
@@ -1424,6 +1517,9 @@ mod tests {
             "<iii-context scope=\"company\">\nx\n</iii-context>\n\nIt is there. Fix #9.",
             "Deploy the fix",
             "Coloque no ar o conserto pronto da loja-api.",
+            "Publish my commits",
+            "Publique os meus commits do site-loja",
+            "ponha no ar o que eu commitei",
         ] {
             assert!(asked("user", text, 0, 0), "{text}");
             assert!(
