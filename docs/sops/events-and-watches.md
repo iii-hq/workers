@@ -9,8 +9,8 @@ chat watch one thing until it is done.
 `github::pr::*` is the first watch. They are older than this page and do not
 keep all of it. Among other things, none of the three events has an `event_id`,
 `state` and `email` carry content, and `github::pr::on-event` by default also
-reports what needs nobody and the account's own comments. Follow the rules
-below, not those details.
+reports what needs nobody and the account's own comments, and does not say why
+a watch ended. Follow the rules below, not those details.
 
 ## Events
 
@@ -25,7 +25,9 @@ below, not those details.
 **Nothing is replayed.** An observer gets the calls made while it is active and
 none from before. So a consumer observes first, then reads the current state
 once, then relies on the events. Say this in the event's description when the
-worker has a function that reads the state.
+worker has a function that reads the state. A change made in between is in that
+answer and also comes as an event, so a consumer that acts on changes compares
+the event with what it has read, for example by the record's version.
 
 An event a worker cannot raise by itself needs a look at the source. Use a
 webhook where the service can reach the engine. Otherwise look on an interval,
@@ -66,16 +68,27 @@ observer is active, and only then calls `watch`. What happened before is in
 **Which watch an observer is for** goes into its args: `on-event` declares
 `args_format` with `watch_id`. Args alone choose no calls: by default every
 observer gets every call. Set a match hook (`on_observation_match_for`,
-`onObservationMatch`) that compares the observer's `watch_id` with the call's. The
-added and removed hooks tell the worker who observes each watch, which it needs
-for `no_observer` below. A worker that cannot take args lets observers filter on `input.watch_id`, and asks its
-observers, not `is_observed`, which answers for all watches at once. An observer
-may filter on more, such as `input.kind`; it still observes the watch.
+`onObservationMatch`) that compares the observer's `watch_id` with the call's.
+The added and removed hooks tell the worker who observes each watch, which it
+needs for `no_observer` below. A worker that cannot take args lets observers
+filter on `input.watch_id`, and asks its observers, not `is_observed`, which
+answers for all watches at once. An observer may filter on more, such as
+`input.final_event`; it still observes the watch.
 
 **Request of `watch`:** `watch_id`; the thing, as its link or its ids;
-`expires_at`; and where it has a choice, `stop_on`. Calling it again with the
-same `watch_id` and the same thing returns the running watch. The same
-`watch_id` for another thing is refused.
+`expires_at`; and where it has a choice, `stop_on`.
+
+**Calling `watch` again** with a `watch_id` the worker knows:
+
+| The watch | What `watch` does |
+|---|---|
+| Runs, same thing | Returns the running watch |
+| Has ended, same thing | Starts it again with the values of this request, whatever ended it. The answer is the thing's state now and names what was found but never told. New events get new ids |
+| Has ended, and the thing itself is done | Starts nothing. The answer is `completed` with `stopped_because: "done"`, and no event follows |
+| Is for another thing | Refuses |
+
+Keep an ended watch for a while (a week is a good number), so that
+`watch-status` can still say why it ended.
 
 **Answer of `watch`, `unwatch` and `watch-status`:**
 
@@ -87,8 +100,21 @@ same `watch_id` and the same thing returns the running watch. The same
 | `snapshot` | The thing's state at the last look |
 | `health` | The last read error, if any, and what the watch still waits for |
 
-**The event** has `event_id`, `watch_id`, `kind`, what names the thing, and
-`final_event`, which is true on the last one.
+**The event:**
+
+| Field | Meaning |
+|---|---|
+| `event_id` | This event. The same when it is delivered again unchanged |
+| `watch_id`, and what names the thing | Which watch it is for |
+| `items` | One entry for each change, oldest first, also when there is only one. Each has its own `event_id` and `kind`, and what a reader needs to act on it. A worker that caps the list says how many it left out |
+| `final_event` | True on the last event |
+| `stopped_because` | On the last event: why the watch ended, one of the values below |
+
+An item keeps its `event_id` in whichever event it is delivered. Before it is
+delivered again, an event may have taken in more changes: an observer that must
+act once skips the items it has seen, not the event. `kind` belongs to the item,
+because a filter on one `kind` for the whole event would miss the others. The
+last event may have no items when only the watch ended, as with `expired`.
 
 ### When it notifies
 
@@ -100,16 +126,24 @@ same `watch_id` and the same thing returns the running watch. The same
   the state now and counts it as told; say so in the description.
 - **Never for a notice that something is running,** such as a review bot's
   "review in progress". The result notifies.
-- **Several things at once are one event.** Wait a few seconds for the rest of
-  a burst.
+- **Several things at once are one event** with an item for each. Wait a few
+  seconds for the rest of a burst.
 - **Not to nobody.** An agent's observer usually delivers once and is gone until
   the agent observes again at the end of its turn. Hold what happens meanwhile
   and tell it as one event when somebody observes again. Ask right before the
-  call whether somebody does: only what reached an observer counts as told.
+  call whether somebody does, and wait for the call to return, so not with
+  `Void`: without an observer, or when the call fails, the news is still to be
+  told.
 - **Not to somebody else instead.** Only an observer that names this watch, by
   its args or a filter that refuses other ids, is the agent being there. One of
   every watch, such as a log, gets the event too, but what only it heard does
   not count as told, and it does not keep the watch of an agent that is gone.
+- **At least once, not exactly once.** Store news before the call and mark it as
+  told after. A worker that stops in between tells it again, with the same ids.
+  Nor does the call say whether an observer's target got the event: one that
+  leaves at that moment misses it. So an observer that must act once remembers
+  the ids it has handled, and an agent reads the thing once more after it
+  observes again.
 - **Text by others is data.** Say so in the description, and shorten it.
 
 ### When it ends
@@ -119,7 +153,7 @@ with one last event that says why, when:
 
 | `stopped_because` | When |
 |---|---|
-| `done` | The thing is merged, closed, resolved or deleted |
+| `done` | The thing is merged, closed, resolved or deleted. With `stop_on`, only what was chosen there: a pull request watched until it is merged goes on when it is closed without that |
 | `expired` | `expires_at` has passed. It is required, and the worker caps it |
 | `no_observer` | Nobody has observed the watch for a while. Allow more than a turn: an observer that delivers once is gone until the agent observes again |
 | `unreadable` | Reading failed several times in a row (8 is a good number). One failure is not an end: keep the state and try again later |
@@ -152,7 +186,11 @@ the event from being called.
 ## Test it
 
 - The event is private and typed, and reaches an observer after a real change.
-- The same change twice has one `event_id`; two changes have two.
+- The same change twice has one `event_id`; two changes have two, also as items
+  of one event. An event that grew before it was delivered again keeps the ids
+  of the items it had.
 - The account's own change and a "running" notice raise nothing.
-- Each row of "When it ends" ends the watch, once.
-- A restarted worker reports nothing a second time and loses nothing.
+- Each row of "When it ends" ends the watch, once, with its `stopped_because`.
+- Each row of "Calling `watch` again" does what it says.
+- A restarted worker loses nothing, and what it had marked as told does not come
+  again. What it tells a second time keeps its `event_id`.
