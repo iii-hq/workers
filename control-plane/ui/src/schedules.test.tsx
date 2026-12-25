@@ -88,3 +88,13 @@ it('Run now says it started, then how it ended, with no event to tell of it', as
   expect(lastRun()).toContain('Failed')
   expect(listed()).toEqual(['Failedno such table: orders', 'Passed'])
 })
+
+it('in a narrow column the buttons of a detail go to a second line, whole (D-254)', async () => {
+  runs = []
+  await act(async () => root.render(<Page />))
+  expect([...box.querySelectorAll('.cp-det-f > button')].map((b) => b.textContent)).toContain('Run now')
+  const { process } = globalThis as unknown as { process: { cwd(): string; getBuiltinModule(n: string): { readFileSync(p: string, e: string): string } } }
+  const css = process.getBuiltinModule('node:fs').readFileSync(`${process.cwd()}/styles.css`, 'utf8')
+  // The schedule's and the confirmation's; and the work's.
+  for (const foot of ['cp-det-f', 'cp-ui-dt-foot']) expect(css, foot).toMatch(new RegExp(`\\] \\.${foot} \\{[^}]*flex-wrap: wrap;`))
+})
