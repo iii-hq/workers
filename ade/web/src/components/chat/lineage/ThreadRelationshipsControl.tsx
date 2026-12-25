@@ -245,9 +245,7 @@ export function ThreadRelationshipsPanel({
     finished = false,
   ): ReactNode => {
     const { threadId } = row
-    const below = finished
-      ? { current: row.children, previous: [] }
-      : placeRows(row.children, places)
+    const below = placeRows(row.children, places, { flat: finished })
     const thread = graph.nodes.get(threadId)?.thread ?? null
     const kind = lineageRowKind(lineage, row)
     const more = unloaded.get(threadId)

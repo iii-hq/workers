@@ -120,4 +120,18 @@ describe('Agents and Sidechats, now one section', () => {
     setSectionHidden('subagents', true)
     expect(load(hidden())).toEqual(['subagents'])
   })
+
+  it('stays hidden also when only the list could be stored before', () => {
+    const store = Storage.prototype.setItem
+    const full = vi
+      .spyOn(Storage.prototype, 'setItem')
+      .mockImplementation(function (this: Storage, key, value) {
+        if (key !== KEY) throw new DOMException('full', 'QuotaExceededError')
+        store.call(this, key, value)
+      })
+    load(['subagents', 'links'])
+    full.mockRestore()
+    setSectionHidden('subagents', true)
+    expect(load(hidden())).toEqual(['links', 'subagents'])
+  })
 })

@@ -161,6 +161,40 @@ describe('the chats of a family', () => {
       '1 fork:orphan',
     ])
   })
+
+  it('lists an agent that was just created as the engine has it', () => {
+    const engineSubagents = [
+      {
+        session_id: 'new',
+        title: 'Reader',
+        status: 'running',
+        started_at_ms: 1,
+      },
+    ]
+    const known = (extra: Partial<Conversation>) =>
+      input([chat('new', { status: 'idle', ...extra })], { engineSubagents })
+    expect(drawn(known({}))).toEqual(['1 subagent:new'])
+    expect(lineageThreads(known({}))[1]).toMatchObject({
+      title: 'Reader',
+      status: 'running',
+    })
+    // Nobody started it, by its own metadata.
+    expect(drawn(known({ hierarchyResolved: true }))).toEqual([])
+  })
+
+  it('keeps a fork under its source that only the engine knows', () => {
+    const fork = chat('fork', { parentId: 'main', forkedFrom: 'far' })
+    const engineSubagents = ['far', 'fork'].map((session_id) => ({
+      session_id,
+      title: session_id,
+      status: 'done',
+      started_at_ms: 1,
+    }))
+    expect(drawn(input([fork], { engineSubagents }))).toEqual([
+      '1 subagent:far',
+      '2 fork:fork',
+    ])
+  })
 })
 
 describe('the state of a chat, in the words of the lineage', () => {

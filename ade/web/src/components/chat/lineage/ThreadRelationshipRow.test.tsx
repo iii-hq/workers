@@ -97,14 +97,14 @@ describe('the title of a row', () => {
     act(() => {
       publishLiveMentionViews(
         'session',
-        chatMentionViews([{ id: 'a', title: 'Read the code' }]),
+        chatMentionViews([{ id: 'a', title: 'Renamed since' }]),
       )
       mentionDeleted('session', 'a')
       publishLiveMentionViews('session', new Map())
     })
     expect(button().disabled).toBe(true)
     expect(button().lastElementChild?.textContent).toBe('Deleted')
-    expect(button().textContent).toContain('Read the code')
+    expect(button().textContent).toContain('Renamed since')
   })
 })
 

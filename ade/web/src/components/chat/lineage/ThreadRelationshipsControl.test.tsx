@@ -137,6 +137,34 @@ describe('a list in use', () => {
     expect(ids()).toEqual(['a3'])
   })
 
+  it('holds the rows in an open "Previous agents" too', () => {
+    const family = (...ids: string[]) =>
+      act(() => {
+        const under = ids.map((id) => ({ ...chat(id, 'done'), parentId: 'a1' }))
+        const lineage = deriveLineage({
+          conversation: chat('main', 'done'),
+          conversations: [chat('a1', 'done'), ...under],
+          connectionState: 'connected',
+        })
+        root.render(
+          <TooltipProvider>
+            <ThreadRelationshipsPanel
+              lineage={lineage}
+              onOpenConversation={open}
+            />
+          </TooltipProvider>,
+        )
+      })
+    family('b2')
+    act(() => pressable('Previous agents')?.click())
+    expect(ids()).toEqual(['a1', 'b2'])
+    pointer('pointerover', row('a1'))
+    family('b1', 'b2')
+    expect(ids()).toEqual(['a1', 'b2'])
+    act(() => pressable('Show 1 new')?.click())
+    expect(ids()).toEqual(['a1', 'b1', 'b2'])
+  })
+
   it('offers a chat that arrives meanwhile below the others', () => {
     draw(before)
     pointer('pointerover', row('a1'))

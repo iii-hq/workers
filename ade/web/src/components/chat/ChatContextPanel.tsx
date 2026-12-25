@@ -166,7 +166,7 @@ import {
   menuIcons,
   shareEntry,
 } from './context-items-rows'
-import { deriveLineage, lineageRows } from './lineage/lineage-tree'
+import { agentRows, deriveLineage } from './lineage/lineage-tree'
 import { ThreadRelationshipsPanel } from './lineage/ThreadRelationshipsControl'
 import {
   ObserverDetailDialog,
@@ -839,11 +839,9 @@ export function ChatContextPanel({
     () =>
       collectChatTickets(
         conversation.messages,
-        lineageRows(related.rows).flatMap(({ threadId, edge }) => {
+        agentRows(related.rows).flatMap(({ threadId }) => {
           const child = related.graph.nodes.get(threadId)?.thread?.conversation
-          return child &&
-            edge.kind === 'subagent' &&
-            edge.targetThreadId === threadId
+          return child
             ? {
                 name: resolveSubagentAppearance(child).name,
                 title: child.title,
