@@ -68,6 +68,22 @@ jobs:
       - run: scripts/check-terminology.sh --self-test
       - run: scripts/check-terminology.sh
 
+  # No new source file over 500 lines, and none that is over already may grow.
+  # Both only warn: `--over fail` and `--growth fail` make them block.
+  file-size:
+    name: File size
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          # A pull request's checkout is its merge commit: the first parent is
+          # the base it was merged with.
+          fetch-depth: 2
+      - run: python3 .github/scripts/file_size.py --base HEAD^1 --over warn --growth warn
+
   # ──────────────────────────────────────────────────────────────
   # Discover: enumerate changed catalog workers and bucket their artifact
   # kinds for the matrix jobs below.

@@ -1,0 +1,13 @@
+# Files that may be longer than file_size.py's limit.
+#
+# Format: <path> <lines> <reason>, one file per line, sorted by path. <lines>
+# is the most the file may have, so it can't go on growing unseen. Give a
+# reason why splitting would make the code worse (a list, generated tables),
+# not that there was no time. Take a line out once its file is short enough.
+
+crates/provider-integration-testkit/src/codex_login.rs 1000 tests only, a module in a file of its own
+harness/src/context_items/bench.rs 1000 tests only, a module in a file of its own
+iii-cloud/src/verify_times.rs 2300 tests only, a module in a file of its own
+iii-directory/src/functions/search_judge_integration.rs 1400 tests only, a module in a file of its own
+iii-directory/src/functions/search_relevance.rs 1000 tests only, a module in a file of its own
+memory/src/extract/eval.rs 3000 tests only, a module in a file of its own
