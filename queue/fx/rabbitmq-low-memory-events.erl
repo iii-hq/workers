@@ -29,15 +29,15 @@ Out = fun(Name) ->
     end
 end,
 Until = fun(Is) -> (fun Again() -> case Is() of true -> ok; _ -> timer:sleep(1), Again() end end)() end,
+%% How often a client asked how many messages a queue has.
+AskedAll = fun(Name) -> case ets:whereis(fx_asked) of undefined -> 0; _ -> ets:lookup_element(fx_asked, Name, 2, 0) end end,
+Asked = fun(Name) -> AskedAll(Dlq(Name)) end,
 When = fun(Name, Do) -> spawn(fun() -> Until(fun() -> Out(Name) > 0 end), Do() end) end,
 After = fun(Name, Do) -> When(Name, fun() -> Until(fun() -> Out(Name) =:= 0 end), Do() end) end,
 Defined = fun(Name, Do) -> spawn(fun() ->
     Until(fun() -> case rabbit_amqqueue:lookup(rabbit_misc:r(V, queue, <<"iii.__fn_queue::", Name/binary, ".queue">>)) of
         {ok, Q} -> rabbit_amqqueue:info(Q, [consumers]) =:= [{consumers, 1}]; _ -> false end end), Do()
 end) end,
-%% How often a client asked how many messages a queue has.
-AskedAll = fun(Name) -> case ets:whereis(fx_asked) of undefined -> 0; _ -> ets:lookup_element(fx_asked, Name, 2, 0) end end,
-Asked = fun(Name) -> AskedAll(Dlq(Name)) end,
 %% Another publisher has a job that calls this function.
 Does = fun(Function, Input) ->
     Job = {'P_basic', <<"application/json">>, undefined, [{<<"function_id">>, longstr, Function}], 2, undefined, undefined,
@@ -45,14 +45,36 @@ Does = fun(Function, Input) ->
     amqp_channel:cast(Ch, {'basic.publish', 0, <<>>, <<"iii.__fn_queue::fxjobs.queue">>, false, false}, {amqp_msg, Job, Input})
 end,
 Look = fun(Topic) -> Does(<<"queue::dead">>, <<"{\"topic\":\"", Topic/binary, "\"}">>) end,
-%% `rabbitmqctl set_vm_memory_high_watermark`: no publisher is read until it is over. That is after
-%% so many milliseconds, and not before a client asked `Last` for its messages so many times more.
-Low = fun(Ms, Last, Times) ->
-    Before = Asked(Last), P = Pid(<<"fxwait">>), sys:suspend(P),
-    vm_memory_monitor:set_vm_memory_high_watermark({absolute, 1000}), timer:sleep(Ms),
-    Until(fun() -> Asked(Last) >= Before + Times end), timer:sleep(200),
-    vm_memory_monitor:set_vm_memory_high_watermark(0.6), timer:sleep(200), sys:resume(P)
+%% `rabbitmqctl set_vm_memory_high_watermark`: no publisher is read until it is over. That is after so many
+%% milliseconds, and not before `Over`. If that does not come in 30 seconds it is over too, for the later cases.
+Watermark = fun(Memory) -> vm_memory_monitor:set_vm_memory_high_watermark(Memory) end,
+Low = fun(Ms, Over) ->
+    P = Pid(<<"fxwait">>), sys:suspend(P), timer:sleep(Ms),
+    {_, Ref} = spawn_monitor(Over), receive {'DOWN', Ref, _, _, _} -> ok after 30000 -> ok end, timer:sleep(200),
+    Watermark(0.6), timer:sleep(200), sys:resume(P)
 end,
+%% A client asked for the messages of a queue so many times more.
+More = fun(Name, Times) -> fun() -> Before = Asked(Name), Until(fun() -> Asked(Name) >= Before + Times end) end end,
+Connection = fun(Channel) -> [{_, Infos}] = ets:lookup(channel_created, Channel), proplists:get_value(connection, Infos) end,
+%% Low on memory as a look at these queues begins. Then the worker asked all that it asks before.
+Begins = fun(Name, Do) -> {Dlq(Name), spawn(fun() -> receive {low, Channel} -> Do(Channel) end end)} end,
+%% The worker waits 5 seconds for the answer on what it writes, and asks for the messages of the queue behind that.
+Late = fun(Name) -> Begins(Name, fun(_) -> Low(4000, More(Name, 1)) end) end,
+Lows = maps:from_list([
+    Begins(<<"fxtail">>, fun(_) -> Low(9000, fun() -> ok end) end),
+    %% Until the look at a queue of a later case, which writes nothing.
+    Begins(<<"fxlow">>, fun(_) -> Low(0, More(<<"fxheld">>, 1)) end),
+    %% Until the end of the look in the next case, which finds that the broker takes no messages.
+    Begins(<<"fxlate">>, fun(_) -> Low(4000, More(<<"fxlimit">>, 3)) end),
+    Late(<<"fxlate2">>), Late(<<"fxlate3">>),
+    %% Here it writes the others again before it asks: that waits too, on the connection of the look.
+    Begins(<<"fxlate4">>, fun(Channel) ->
+        Low(0, fun() -> Until(fun() -> rabbit_reader:info(Connection(Channel), [state]) =:= [{state, blocked}] end) end)
+    end),
+    Begins(<<"fxlate5">>, fun(_) ->
+        amqp_channel:call(Ch, {'exchange.delete', 0, <<"iii.__fn_queue::fxlate5::dlq">>, false, false}), Low(4000, More(<<"fxlate5">>, 1))
+    end)
+]),
 
 %% Large messages, and later a limit for one of the queues.
 [Publish(Dlq(Name), <<"fx-late">>, Text(1048576)) || Name <- [<<"fxlate">>, <<"fxlate2">>, <<"fxlate3">>, <<"fxlate4">>, <<"fxlate5">>]],
@@ -87,7 +109,7 @@ Ends = #{Dlq(<<"fxgone">>) => <<"fxgone">>, Dlq(<<"fxgone2">>) => <<"fxgone2">>,
 Drop = Dlq(<<"fxdrop">>),
 Has = fun(P, Kind) -> Until(fun() -> {_, All} = process_info(P, messages), lists:keymember(Kind, 1, All) end) end,
 Lose = fun(Channel) ->
-    Self = self(), [{_, Infos}] = ets:lookup(channel_created, Channel), Reader = proplists:get_value(connection, Infos),
+    Self = self(), Reader = Connection(Channel),
     [Socket] = [Link || Link <- element(2, process_info(Reader, links)), is_port(Link)],
     %% Not between a packet and the ask for the next one: no more would come.
     Until(fun() ->
@@ -105,11 +127,21 @@ spawn(fun() ->
     process_flag(priority, high),
     ets:new(fx_asked, [named_table, public]),
     erlang:trace_pattern({rabbit_amqqueue, stat, 1}, [{'_', [], [{return_trace}]}], []),
+    erlang:trace_pattern({rabbit_queue_type, consume, 3}, true, []),
     erlang:trace(all, true, [call]),
-    (fun Again(Asks) -> receive
+    %% The channel stands still while it does its part, so the worker does nothing before that.
+    Meanwhile = fun(Channel, Do) -> erlang:suspend_process(Channel), Do(), erlang:resume_process(Channel) end,
+    (fun Again(Asks, Rest) -> receive
+        {trace, Channel, call, {_, consume, [Q | _]}} ->
+            {resource, _, _, Name} = amqqueue:get_name(Q),
+            case Rest of
+                #{Name := P} -> Meanwhile(Channel, fun() -> Watermark({absolute, 1000}), Until(fun() -> rabbit_alarm:get_alarms() =/= [] end) end), P ! {low, Channel};
+                _ -> ok
+            end,
+            Again(Asks, maps:remove(Name, Rest));
         {trace, Channel, call, {_, stat, [Q]}} ->
             {resource, _, _, Name} = amqqueue:get_name(Q), Name =:= Drop andalso spawn(fun() -> Lose(Channel) end),
-            Again(Asks#{Channel => Q});
+            Again(Asks#{Channel => Q}, Rest);
         {trace, Channel, return_from, _, _} ->
             #{Channel := Q} = Asks, {resource, _, _, Name} = amqqueue:get_name(Q),
             ets:update_counter(fx_asked, Name, 1, {Name, 0}),
@@ -117,20 +149,13 @@ spawn(fun() ->
                 #{Name := <<"fxpage">>} -> Out(<<"fxpage">>) > 0 andalso sys:suspend(Pid(<<"fxpage">>));
                 #{Name := <<"fxheld">>} ->
                     Out(<<"fxheld">>) > 0 andalso ets:update_counter(fx_asked, held, 1, {held, 0}) =:= 2 andalso sys:suspend(Pid(<<"fxheld">>));
-                #{Name := Short} -> Out(Short) > 0 andalso rabbit_amqqueue:delete(Q, false, false, <<"guest">>);
+                #{Name := Short} -> Meanwhile(Channel, fun() -> Out(Short) > 0 andalso rabbit_amqqueue:delete(Q, false, false, <<"guest">>) end);
                 _ -> ok
             end,
-            Again(maps:remove(Channel, Asks));
-        _ -> Again(Asks)
-    end end)(#{})
+            Again(maps:remove(Channel, Asks), Rest);
+        _ -> Again(Asks, Rest)
+    end end)(#{}, Lows)
 end),
-
-%% Low on memory as it gives a message out, until the worker waits no more for the answer on it.
-When(<<"fxlate">>, fun() -> Low(5600, <<"fxlimit">>, 2) end),
-[When(Name, fun() -> Low(5600, Name, 0) end) || Name <- [<<"fxlate2">>, <<"fxlate3">>, <<"fxlate4">>, <<"fxlate5">>]],
-When(<<"fxlate5">>, fun() -> timer:sleep(50), amqp_channel:call(Ch, {'exchange.delete', 0, <<"iii.__fn_queue::fxlate5::dlq">>, false, false}) end),
-When(<<"fxlow">>, fun() -> Low(5600, <<"fxlow3">>, 1) end),
-When(<<"fxtail">>, fun() -> Low(12000, <<"fxtail">>, 0) end),
 
 %% Three queues stand still, and each has somebody who looks at it. Two of them were counted before.
 Defined(<<"fxfrozen">>, fun() -> sys:suspend(Pid(<<"fxfrozen">>)) end),
