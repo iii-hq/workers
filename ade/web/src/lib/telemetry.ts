@@ -18,12 +18,28 @@
  *
  * No text a user wrote is sent: command ids that can hold paths or titles are
  * reduced to their kind, chat screens to `chat`, URLs lose their hash and
- * query string, and session replay masks every text node and input and blocks
- * media. An exception keeps only its error type and stack frames: its message
- * can hold what a user typed.
+ * query string, and session replay masks every text node, input and attribute
+ * that holds text, and blocks media. An exception keeps only its error type
+ * and stack frames: its message can hold what a user typed.
  */
 import posthog, { type CaptureOptions, type CaptureResult } from 'posthog-js'
 import { isChatScreen, type TabScreen } from '@/lib/workspace-tabs'
+
+/** Attributes that say something in words, such as a chat's title. */
+const TEXT_ATTRIBUTES = new Set([
+  'alt',
+  'aria-description',
+  'aria-label',
+  'aria-valuetext',
+  'data-agent-confirm',
+  'placeholder',
+  'title',
+])
+
+/** An attribute as session replay records it. */
+function maskAttribute(name: string, value: string): string {
+  return TEXT_ATTRIBUTES.has(name) ? value.replace(/\S/g, '*') : value
+}
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -107,6 +123,7 @@ export async function initTelemetry(): Promise<void> {
       maskAllInputs: true,
       maskTextSelector: '*',
       blockSelector: 'img, video, canvas, iframe, svg image',
+      maskAttributeFn: maskAttribute,
     },
   })
   enabled = true

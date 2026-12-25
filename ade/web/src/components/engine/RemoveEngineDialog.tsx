@@ -100,20 +100,16 @@ export function RemoveEngineDialog({
         if (!open) onClose()
       }}
       title="Remove engine?"
-      description={
-        <>
-          {description}
-          {allowed.stop || allowed.delete ? (
-            <span className="mt-4 flex flex-col gap-3">
-              {allowed.stop
-                ? option('stop', 'Also stop it in iii Cloud')
-                : null}
-              {allowed.delete
-                ? option('delete', 'Also delete it in iii Cloud')
-                : null}
-            </span>
-          ) : null}
-        </>
+      description={description}
+      choices={
+        allowed.stop || allowed.delete ? (
+          <div className="mt-4 flex flex-col gap-3">
+            {allowed.stop ? option('stop', 'Also stop it in iii Cloud') : null}
+            {allowed.delete
+              ? option('delete', 'Also delete it in iii Cloud')
+              : null}
+          </div>
+        ) : null
       }
       confirmLabel={
         action === 'delete'

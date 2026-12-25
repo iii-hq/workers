@@ -116,6 +116,18 @@ describe('telemetry', () => {
     })
   })
 
+  it('masks the words in an attribute of a session replay, and nothing else', async () => {
+    await load()
+    const { maskAttributeFn: mask } = init.mock.calls[0][1].session_recording
+    expect(mask('data-agent-confirm', 'Delete notes.md?')).toBe(
+      '****** *********',
+    )
+    expect(mask('aria-label', 'Trip')).toBe('****')
+    expect(mask('title', 'Trip')).toBe('****')
+    expect(mask('class', 'flex gap-2')).toBe('flex gap-2')
+    expect(mask('data-state', 'open')).toBe('open')
+  })
+
   it('loads no per-click capture and no surveys', async () => {
     await load()
     expect(init.mock.calls[0][1]).toMatchObject({

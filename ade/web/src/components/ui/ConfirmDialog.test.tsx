@@ -65,6 +65,18 @@ describe('useConfirm', () => {
     expect(marks()).toEqual([
       ['Delete', 'Delete index.html? It can’t be undone.'],
     ])
+    // The words, also when the description is made of elements.
+    const Lines = ({ lines }: { lines: string[] }) =>
+      lines.map((line) => <span key={line}>{line} </span>)
+    void confirm({
+      title: 'Remove files?',
+      description: <Lines lines={['Its rule goes too.', 'For good.']} />,
+      confirmLabel: 'Remove',
+      tone: 'danger',
+    })
+    expect(marks()).toEqual([
+      ['Remove', 'Remove files? Its rule goes too. For good.'],
+    ])
     void confirm({ title: 'Reload the page?' })
     expect(marks()).toEqual([])
   })
