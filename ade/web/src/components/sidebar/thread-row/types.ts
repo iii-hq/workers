@@ -48,6 +48,8 @@ export interface SidebarThreadRowProps {
   onDiscardDraft?: (keyboard: boolean) => void
   onContextMenu?: (event: MouseEvent) => void
   onFileDropThreads?: (files: File[]) => void
+  /** A sample row in the layout editor: no hover card, and it takes no files. */
+  preview?: boolean
 
   /** What the hover card adds: the model, the agent, the status in full. */
   modelLabel?: string | null

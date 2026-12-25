@@ -14,7 +14,7 @@ let root: Root
 let host: HTMLElement
 const draw = (props: Partial<SidebarThreadRowProps> = {}) =>
   act(() => root.render(<SidebarThreadRow {...base} {...props} />))
-const row = () => host.querySelector('[role="button"]') as HTMLElement
+const row = () => host.querySelector('[data-row-variant]') as HTMLElement
 const line = (name: string) =>
   host.querySelector(`[data-row-line="${name}"]`)?.textContent ?? null
 /** The harness marks on a line, in the order they are drawn. */
@@ -340,5 +340,12 @@ describe('what the row does', () => {
     expect(onFileDropThreads.mock.calls).toEqual([])
     const file = dropFile(['Files'], gap)
     expect(onFileDropThreads.mock.calls).toEqual([[[file]]])
+  })
+
+  it('takes no files as a preview', () => {
+    const onFileDropThreads = vi.fn()
+    draw({ preview: true, onFileDropThreads })
+    dropFile(['Files'])
+    expect(onFileDropThreads).not.toHaveBeenCalled()
   })
 })

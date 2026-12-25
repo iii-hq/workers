@@ -41,6 +41,9 @@
 
 ### Added
 
+- **Arrange the chat rows yourself.** Settings › Appearance › Chat rows › Customize puts each item, such
+  as the project, the time or the harness, on the line you want, or hides it, with sample chats that
+  show the result. Kept per browser; "Compact" rows stay on one line.
 - **A chat with something unsent in its composer says so in the list,** with a pen and a light
   yellow tint. The open chat isn't marked. The X on its row empties the composer, files too, with
   five seconds to undo.

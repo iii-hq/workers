@@ -11,7 +11,7 @@ let root: Root
 let host: HTMLElement
 const draw = (props: Partial<SidebarThreadRowProps> = {}) =>
   act(() => root.render(<SidebarThreadRow {...base} {...props} />))
-const row = () => host.querySelector('[role="button"]') as HTMLElement
+const row = () => host.querySelector('[data-row-variant]') as HTMLElement
 
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW })
@@ -112,6 +112,12 @@ describe('the hover card', () => {
     expect(card()?.textContent).toMatch(/Resets .*\d+:\d\d/)
     draw({ thread: limited(NOW - MIN) })
     expect(card()?.textContent).toContain('The limit has reset')
+  })
+
+  it('has none as a preview', async () => {
+    draw({ preview: true })
+    await open(row())
+    expect(card()).toBeNull()
   })
 })
 

@@ -56,6 +56,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
     isPinned = false,
     isSettled = false,
     unsentDraft,
+    preview = false,
     touch = false,
     controlsHeld = false,
     surfaceProps,
@@ -68,12 +69,14 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
   const { lines, titleLine, titleGrows, titleWraps, titleStretches } = shape
 
   const { onFileDropThreads } = props
-  const files = onFileDropThreads
-    ? makeWorkspaceFileDropHandlers({
-        setDragActive: (active) => setFileDragActive(setIsFileDragOver, active),
-        addFiles: onFileDropThreads,
-      })
-    : null
+  const files =
+    onFileDropThreads && !preview
+      ? makeWorkspaceFileDropHandlers({
+          setDragActive: (active) =>
+            setFileDragActive(setIsFileDragOver, active),
+          addFiles: onFileDropThreads,
+        })
+      : null
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.target !== event.currentTarget) return
     surfaceProps?.onKeyDown?.(event)
@@ -252,7 +255,7 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
     // The files' target is the whole place in the list, the gap to the next card included.
     <div className={cn(variant === 'card' && 'py-0.5')} {...files}>
       <ThreadHoverCardTrigger
-        disabled={controlsHeld}
+        disabled={preview || controlsHeld}
         card={
           <SidebarThreadTooltip
             thread={thread}
@@ -264,12 +267,13 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
           />
         }
         render={
-          // biome-ignore lint/a11y/useSemanticElements: the row holds buttons of its own; a real <button> would nest them.
+          // biome-ignore lint/a11y/noStaticElementInteractions: a button by its role, but for a sample; a real <button> would nest those the row holds.
           <div
             {...surfaceProps}
             ref={props.surfaceRef}
-            role="button"
-            tabIndex={0}
+            // A sample does nothing, so it is no button and no stop for Tab.
+            role={preview ? undefined : 'button'}
+            tabIndex={preview ? undefined : 0}
             data-row-variant={variant}
             aria-current={isActive ? 'page' : undefined}
             className={surfaceClassName}
