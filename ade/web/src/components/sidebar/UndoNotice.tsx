@@ -16,7 +16,13 @@ export function UndoNotice() {
     return () => cancelAnimationFrame(frame)
   }, [notice])
   // A list that goes away under the pointer lets the time run on.
-  useEffect(() => () => holdUndo(false), [])
+  useEffect(
+    () => () => {
+      holdUndo('pointer', false)
+      holdUndo('focus', false)
+    },
+    [],
+  )
   return (
     <div className="relative">
       <div role="status" className="sr-only">
@@ -27,10 +33,10 @@ export function UndoNotice() {
         <div
           data-undo-notice=""
           className="absolute inset-x-2 bottom-2 z-10 flex items-center justify-between gap-2 rounded-md border border-border bg-popover py-1 pr-1 pl-3 text-body text-popover-foreground shadow-md"
-          onMouseEnter={() => holdUndo(true)}
-          onMouseLeave={() => holdUndo(false)}
-          onFocus={() => holdUndo(true)}
-          onBlur={() => holdUndo(false)}
+          onMouseEnter={() => holdUndo('pointer', true)}
+          onMouseLeave={() => holdUndo('pointer', false)}
+          onFocus={() => holdUndo('focus', true)}
+          onBlur={() => holdUndo('focus', false)}
         >
           <span className="min-w-0 truncate">{notice.text}</span>
           <Button ref={button} variant="ghost" size="sm" onClick={notice.undo}>

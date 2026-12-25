@@ -60,10 +60,23 @@ describe('undo offers', () => {
   it('waits while the pointer is on it', () => {
     const log: string[] = []
     offer('drafts', log, 'a')
-    holdUndo(true)
+    holdUndo('pointer', true)
     vi.advanceTimersByTime(UNDO_MS * 3)
     expect(currentUndo()).not.toBeNull()
-    holdUndo(false)
+    holdUndo('pointer', false)
+    vi.advanceTimersByTime(UNDO_MS)
+    expect(log).toEqual(['commit a'])
+  })
+
+  it('waits for the focus too, when only the pointer leaves', () => {
+    const log: string[] = []
+    offer('drafts', log, 'a')
+    holdUndo('focus', true)
+    holdUndo('pointer', true)
+    holdUndo('pointer', false)
+    vi.advanceTimersByTime(UNDO_MS * 3)
+    expect(currentUndo()).not.toBeNull()
+    holdUndo('focus', false)
     vi.advanceTimersByTime(UNDO_MS)
     expect(log).toEqual(['commit a'])
   })
@@ -79,11 +92,15 @@ describe('undo offers', () => {
     return event
   }
   /** A field that answers the undo key itself, as the composer's editor does. */
-  const editor = () => {
+  const editor = (inside = 'composer-shell', role = '') => {
+    const place = document.createElement('div')
+    place.className = inside
+    if (role) place.setAttribute('role', role)
     const field = document.createElement('div')
     const own = vi.fn((event: Event) => event.preventDefault())
     field.addEventListener('keydown', own)
-    document.body.append(field)
+    place.append(field)
+    document.body.append(place)
     return { field, own }
   }
 
@@ -107,8 +124,27 @@ describe('undo offers', () => {
     press(field)
     expect(log).toEqual([])
     expect(own).toHaveBeenCalledTimes(2)
-    expect(shortcutUndo(true)).toBeUndefined()
-    shortcutUndo(false)?.()
+    expect(shortcutUndo(document.createElement('textarea'))).toBeUndefined()
+    shortcutUndo(document.body)?.()
     expect(log).toEqual(['undo a'])
+  })
+
+  it('leaves the shortcut to a terminal or a code editor, as its first key', () => {
+    const log: string[] = []
+    const { field, own } = editor('xterm')
+    offer('chats', log, 'a')
+    expect(press(field).defaultPrevented).toBe(true)
+    expect(own).toHaveBeenCalledOnce()
+    expect(log).toEqual([])
+  })
+
+  it('does nothing behind a dialog, wherever the focus is in it', () => {
+    const log: string[] = []
+    const { field } = editor('', 'dialog')
+    offer('chats', log, 'a')
+    press(field)
+    expect(shortcutUndo(field)).toBeUndefined()
+    expect(log).toEqual([])
+    expect(currentUndo()).not.toBeNull()
   })
 })

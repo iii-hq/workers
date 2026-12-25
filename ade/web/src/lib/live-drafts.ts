@@ -1,3 +1,5 @@
+import { flushSync } from 'react-dom'
+
 /**
  * The text in every composer this tab has touched, by chat. The chat list
  * marks chats with something unsent from here, so typing never redraws the
@@ -26,10 +28,16 @@ export function onDraftReplaced(id: string, refill: () => void): () => void {
   }
 }
 
-/** The text changed from outside its composer: the open ones follow. */
+/**
+ * The text changed from outside its composer: the open ones follow, at once. A
+ * key pressed before they did would save the old text over the new one. Not
+ * from an effect or while drawing.
+ */
 export function replaceLiveDraft(id: string, text: string | undefined): void {
   publishLiveDraft(id, text)
-  for (const refill of refills.get(id) ?? []) refill()
+  flushSync(() => {
+    for (const refill of refills.get(id) ?? []) refill()
+  })
 }
 
 export function liveDraftText(id: string): string | undefined {

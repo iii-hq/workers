@@ -59,7 +59,6 @@ import { chatSearchEntries } from '@/lib/palette/chat-search'
 import { usePaletteSources } from '@/lib/palette/providers'
 import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
 import { type HeldChats, withUnlistedChats } from '@/lib/palette/unlisted-chats'
-import { bundledProviderMark } from '@/lib/provider-marks'
 import { formatRelative } from '@/lib/relative-age'
 import { getSession, searchSessions } from '@/lib/sessions/api'
 import { useExtPages } from '@/lib/ui-slots'
@@ -393,11 +392,7 @@ export function PaletteHost({
     // offers that is not installed opens the Models dialog searched for it,
     // where its Add provider action is.
     const providerMedia = (id: string, label: string, iconSvg?: string) => (
-      <ProviderIcon
-        iconSvg={iconSvg ?? bundledProviderMark(id)}
-        label={label}
-        providerId={id}
-      />
+      <ProviderIcon iconSvg={iconSvg} label={label} providerId={id} />
     )
     const installedProviderRows: PaletteEntry[] = presentProviders.map(
       (provider) => {
