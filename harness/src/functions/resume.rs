@@ -7,9 +7,11 @@
 //! second time: the agent gets it only when it never had it. Otherwise it is told to go
 //! on, or, in a harness that declares `retry`, its worker tells it.
 
+use std::collections::BTreeMap;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::ext_turn::{self, ExtTurnRecord};
 use super::harnesses::{III, Route, resolve_route};
@@ -91,8 +93,14 @@ pub struct Picked {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    /// Naming this or `provider_options` drops the last turn's whole effort, as in
+    /// `harness::send`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<ThinkingLevel>,
+    /// As in `harness::send`: by provider, `{}` for its defaults. Read by iii's own
+    /// agent only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_options: Option<BTreeMap<String, Value>>,
 }
 
 // No `deny_unknown_fields`: the engine injects `_caller_worker_id`.

@@ -2573,8 +2573,10 @@ pub(crate) async fn next_turn_options(
     options.functions = functions;
     inherit_prior_system_prompt(&mut options, &prev.options);
     inherit_prior_reasoning(&mut options, &prev.options);
-    if picked.thinking_level.is_some() {
+    // Together, as a send's: an effort left from before would beat the new level.
+    if picked.thinking_level.is_some() || picked.provider_options.is_some() {
         options.thinking_level = picked.thinking_level;
+        options.provider_options = picked.provider_options.clone();
     }
     prepare_skill_context(deps, &mut options, Some(&prev.options), None, true).await?;
     options.response_language = prev.options.response_language.clone();
@@ -4007,6 +4009,50 @@ mod tests {
         .expect("no engine call")
         .unwrap();
         assert_eq!(options.composer_args.as_deref(), Some("approve=on"));
+    }
+
+    // Prevents: a chat that goes on with the old effort after the person picked another.
+    #[tokio::test]
+    async fn a_turn_that_goes_on_takes_the_effort_picked_since() {
+        let deps = crate::functions::observe::tests::disconnected_deps();
+        let effort = |level: &str| {
+            let options = serde_json::json!({ "openai": { "reasoning_effort": level } });
+            serde_json::from_value::<BTreeMap<String, Value>>(options).unwrap()
+        };
+        let mut prev = crate::types::turn::tests::record();
+        prev.options.thinking_level = Some(ThinkingLevel::High);
+        prev.options.provider_options = Some(effort("high"));
+        let picked = |value: Value| serde_json::from_value(value).unwrap();
+        for (picked, level, native) in [
+            (
+                serde_json::json!({}),
+                Some(ThinkingLevel::High),
+                Some(effort("high")),
+            ),
+            (
+                serde_json::json!({ "thinking_level": "low" }),
+                Some(ThinkingLevel::Low),
+                None,
+            ),
+            (
+                serde_json::json!({ "provider_options": effort("max") }),
+                None,
+                Some(effort("max")),
+            ),
+        ]
+        .map(|(value, level, native)| (picked(value), level, native))
+        {
+            let cfg = WorkerConfig::default();
+            let next = next_turn_options(&deps, &cfg, &prev, &picked);
+            let next = tokio::time::timeout(std::time::Duration::from_secs(2), next)
+                .await
+                .expect("no engine call")
+                .unwrap();
+            assert_eq!(
+                (next.thinking_level, next.provider_options),
+                (level, native)
+            );
+        }
     }
 
     #[test]
