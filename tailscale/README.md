@@ -121,7 +121,7 @@ Keeping the version needs `state` 0.24.0 or newer, with storage that outlives th
 
 The kept version lives in a scope the worker claims (`state::claim-namespace`), out of reach of the public `state::*` functions; the first claim drops what was there before. The claim's own accessors (`tailscale::state::*`) do not check their caller, so another worker could still write there; `iii-permissions.yaml` denies them to agents, the harness lets no agent call or observe them, and `fp::pipe` and `code-runner` refuse them too.
 
-Use the required tests so that no policy can take your own access away:
+Use the required tests so that no policy can take your own access away. An entry without a `src`, or with nothing in `accept` and `deny`, is refused, since it would guard nothing:
 
 ```yaml
 api:
