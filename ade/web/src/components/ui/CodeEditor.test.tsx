@@ -85,7 +85,6 @@ const { editor, create } = vi.hoisted(() => {
 vi.mock('@/lib/monaco', () => ({
   CONSOLE_THEME: 'iii-console',
   codeFontFamily: () => 'monospace',
-  colorVisibleLines: async () => {},
   monaco: { editor: { create, setModelLanguage: () => {} } },
 }))
 

@@ -27,6 +27,21 @@ export const CONSOLE_THEME = 'iii-console'
 const FALLBACK_CODE =
   'Monaco, "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono", "Courier New", monospace'
 
+/**
+ * Monaco colours text, and sets up parts of the editor, in the browser's idle
+ * moments and waits for them without end. A busy page may have none for many
+ * seconds, and the code stays plain until then. So whoever asks for an idle
+ * moment without a limit gets this one, in milliseconds.
+ */
+const IDLE_WAIT_MS = 500
+
+// Safari has none, and Monaco doesn't wait there.
+if (typeof window.requestIdleCallback === 'function') {
+  const whenIdle = window.requestIdleCallback.bind(window)
+  window.requestIdleCallback = (callback, options) =>
+    whenIdle(callback, { timeout: IDLE_WAIT_MS, ...options })
+}
+
 self.MonacoEnvironment = {
   getWorker(_workerId: string, label: string) {
     switch (label) {
@@ -291,27 +306,5 @@ new MutationObserver(syncTheme).observe(document.documentElement, {
   attributes: true,
   attributeFilter: ['data-theme'],
 })
-
-/** Past this many lines, colouring in one go would be felt. */
-const COLOR_AT_ONCE_LINES = 1000
-
-/**
- * Colours the lines in view as soon as the language's grammar is there.
- * Monaco leaves that to the browser's idle moments (`requestIdleCallback`), and
- * a busy page may have none for many seconds: the text stays plain until then.
- */
-export async function colorVisibleLines(
-  editor: monaco.editor.ICodeEditor,
-): Promise<void> {
-  const model = editor.getModel()
-  if (!model) return
-  const language = model.getLanguageId()
-  // Resolves once the grammar is loaded.
-  await monaco.editor.colorize('', language, {})
-  // Gone or changed while it loaded; a change of language comes here again.
-  if (editor.getModel() !== model || model.getLanguageId() !== language) return
-  const last = editor.getVisibleRanges().at(-1)?.endLineNumber ?? 1
-  if (last <= COLOR_AT_ONCE_LINES) monaco.editor.colorizeModelLine(model, last)
-}
 
 export { monaco }
