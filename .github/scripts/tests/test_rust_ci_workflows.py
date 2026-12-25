@@ -339,6 +339,12 @@ def test_web_reader_handoff_runs_before_recording_a_pass() -> None:
     assert handoff["run"] == "bash tests/run-page-reader-engine.sh"
     assert steps.index(named_step(steps, "Interface boot smoke")) < steps.index(handoff)
     assert steps.index(handoff) < steps.index(named_step(steps, "Record that this content passed"))
+    # The same script runs the tests of page watches, which need State.
+    state = named_step(steps, "Build State (web)")
+    assert state["if"] == handoff["if"]
+    assert steps.index(state) < steps.index(handoff)
+    script = (WORKFLOWS.parents[1] / "web/tests/run-page-reader-engine.sh").read_text()
+    assert "--test page_watch_engine" in script
 
 
 def test_the_ades_cold_start_limits_run_before_it_counts_as_passed() -> None:

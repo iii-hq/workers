@@ -561,9 +561,13 @@ a fresh loopback port. The reader calls Web directly and through two other
 workers on separate connections. On the longer path, the reader is outside
 the two caller identities Web inspects, so only the recursion marker keeps
 Web from asking the reader again. A local HTTP fixture also verifies the
-missing-reader fallback. The script stops the engine on success or failure.
+missing-reader fallback. After it, on the same engine and with the `state`
+worker, the script runs the tests of page watches (`tests/page_watch_engine.rs`),
+which take about three minutes. It stops both on success or failure.
 
-To run the same check from `web/` with `iii`, Python 3 and `lsof` on PATH:
+To run the same check from `web/` with `iii`, Python 3 and `lsof` on PATH, and
+the `state` worker built (`cargo build --manifest-path ../state/Cargo.toml --bin
+state`) or `III_STATE_BIN` set:
 
 ```bash
 bash tests/run-page-reader-engine.sh
