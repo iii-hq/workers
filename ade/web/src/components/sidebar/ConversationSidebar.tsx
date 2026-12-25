@@ -998,6 +998,16 @@ export function ConversationSidebar({
     const harness = group.harnessId
       ? harnessEntry(harnessCatalog, group.harnessId)
       : undefined
+    const createInLast = () => {
+      const folder =
+        group.chatProject &&
+        projectStartFolder(
+          group.chatProject,
+          chatProjects ?? [],
+          recentFolderPaths(),
+        )
+      if (folder) onCreateInProject?.(folder)
+    }
     return (
       <ConversationGroupHeader
         label={harness?.name ?? group.label}
@@ -1012,6 +1022,7 @@ export function ConversationSidebar({
         archived={group.archived}
         reorder={reorder}
         onCreateIn={group.archived ? undefined : onCreateInProject}
+        onCreateInLast={createInLast}
         menu={
           group.chatProject ? (
             <ProjectMenu
@@ -1020,16 +1031,7 @@ export function ConversationSidebar({
               // subagents nested under them (spec §1.3.2, P11).
               conversationCount={group.roots.length}
               narrow={narrow}
-              onNewConversation={() => {
-                const folder =
-                  group.chatProject &&
-                  projectStartFolder(
-                    group.chatProject,
-                    chatProjects ?? [],
-                    recentFolderPaths(),
-                  )
-                if (folder) onCreateInProject?.(folder)
-              }}
+              onNewConversation={createInLast}
               onEdit={() =>
                 group.chatProject && onEditProject?.(group.chatProject.id)
               }

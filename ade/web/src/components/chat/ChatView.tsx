@@ -209,6 +209,8 @@ import {
   activateWorkingDir,
   fetchDefaultWorkingDir,
   fetchNewChatWorkingDir,
+  isInvalidWorkspace,
+  validateWorkspaceDir,
   workingDirScopeNotice,
 } from '@/lib/working-dir'
 import { onWorkingDirectoryChangeRequest } from '@/lib/working-directory-request'
@@ -2794,6 +2796,26 @@ export function ChatView({
         return
       }
 
+      // A folder somebody picked for a new chat is gone: its first message
+      // does not run in another one behind their back.
+      const pickedDir =
+        workingDirEnabled &&
+        conversation.draft &&
+        !conversation.workingDirPrefilled &&
+        conversation.workingDir
+      const pickedCheck = pickedDir && (await validateWorkspaceDir(pickedDir))
+      if (pickedCheck && !pickedCheck.ok && isInvalidWorkspace(pickedCheck)) {
+        restoreDraft(payload)
+        onAppendMessage(
+          conversationId,
+          makeSystemNotice(
+            `the folder of this chat no longer exists (${pickedDir}). Pick a folder in the composer and send again.`,
+            'warn',
+          ),
+        )
+        return
+      }
+
       // Materialise draft conversations in session-manager before the first
       // write (no-op for existing sessions and mock backends).
       if (backend.id === 'real' && ensureSession) {
@@ -3643,7 +3665,9 @@ export function ChatView({
       conversation.agentProfile,
       conversation.model,
       conversation.skills,
+      conversation.draft,
       conversation.workingDir,
+      conversation.workingDirPrefilled,
       effectiveModel,
       thinkingLevel,
       sendSpeed,

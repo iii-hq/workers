@@ -193,8 +193,8 @@ export function saveNewChatDraft(text: string, noProject = false): void {
   try {
     if (text) localStorage.setItem(NEW_CHAT_DRAFT_KEY, text)
     else localStorage.removeItem(NEW_CHAT_DRAFT_KEY)
-    if (text && noProject)
-      localStorage.setItem(NEW_CHAT_DRAFT_NO_PROJECT_KEY, '1')
+    if (text)
+      localStorage.setItem(NEW_CHAT_DRAFT_NO_PROJECT_KEY, noProject ? '1' : '0')
     else localStorage.removeItem(NEW_CHAT_DRAFT_NO_PROJECT_KEY)
   } catch {
     /* best-effort */
@@ -203,7 +203,9 @@ export function saveNewChatDraft(text: string, noProject = false): void {
 
 export function loadNewChatDraftNoProject(): boolean {
   try {
-    return localStorage.getItem(NEW_CHAT_DRAFT_NO_PROJECT_KEY) === '1'
+    const saved = localStorage.getItem(NEW_CHAT_DRAFT_NO_PROJECT_KEY)
+    // A text saved before this key existed went by the last pick.
+    return saved === null ? loadNewChatNoProject() : saved === '1'
   } catch {
     return false
   }

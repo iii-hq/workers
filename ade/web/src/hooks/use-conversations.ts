@@ -316,7 +316,7 @@ export function deriveTitle(text: string): string {
 export function emptyConversation(
   defaultModel: ModelId | null,
   defaultThinkingLevel: ThinkingLevel,
-  draft?: { text: string; title?: string },
+  draft?: { text: string; title?: string; noProject?: boolean },
   defaultSpeed: SpeedLevel = DEFAULT_SPEED,
 ): Conversation {
   const now = Date.now()
@@ -327,6 +327,7 @@ export function emptyConversation(
     ...(draft
       ? { draftText: draft.text, titleManual: Boolean(draft.title?.trim()) }
       : {}),
+    ...(draft?.noProject ? { noProject: true } : {}),
     kind: 'user',
     model: defaultModel,
     thinkingLevel: defaultThinkingLevel,
@@ -1863,7 +1864,11 @@ export interface ConversationsApi {
   retryConversations: () => void
   /** Exact session ids confirmed absent/deleted by session-manager. */
   missingConversationIds: ReadonlySet<string>
-  createNew: (draft?: { text: string; title?: string }) => string
+  createNew: (draft?: {
+    text: string
+    title?: string
+    noProject?: boolean
+  }) => string
   /**
    * Bring back an unsent draft under its own id (a column of the shared layout shows it, but this browser never
    * had it, or lost it in a reload): local only, materialised on its first send like any draft. Not selected.
@@ -2482,7 +2487,9 @@ export function useConversations(
     if (newChatDraftOwnerRef.current === id)
       // Its own text: another window may have saved one since.
       saveNewChatDraft(
-        draftTextsRef.current.get(id) ?? loadNewChatDraft(),
+        draftTextsRef.current.get(id) ??
+          conversationsRef.current.find((c) => c.id === id)?.draftText ??
+          loadNewChatDraft(),
         noProject,
       )
   }, [])
@@ -3835,7 +3842,7 @@ export function useConversations(
   )
 
   const createNew = useCallback(
-    (draft?: { text: string; title?: string }) => {
+    (draft?: { text: string; title?: string; noProject?: boolean }) => {
       // A chat stays off the list until its first send, so an unsent draft is
       // the new chat already: hand it back (with whatever was typed in it)
       // instead of piling up invisible drafts, and put the caret in it.

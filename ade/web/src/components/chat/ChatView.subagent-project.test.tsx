@@ -9,6 +9,7 @@ import type { Conversation } from '@/types/chat'
 const mocks = vi.hoisted(() => ({
   call: vi.fn(),
   activateWorkingDir: vi.fn(),
+  validateWorkspaceDir: vi.fn(),
   composerWorkingDir: undefined as string | null | undefined,
   composerModel: undefined as string | null | undefined,
   composerSubmit: undefined as
@@ -48,6 +49,7 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
 vi.mock('@/lib/working-dir', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   activateWorkingDir: mocks.activateWorkingDir,
+  validateWorkspaceDir: mocks.validateWorkspaceDir,
 }))
 vi.mock('./Composer', () => ({
   Composer: (props: {
@@ -135,6 +137,9 @@ beforeEach(() => {
   mocks.activateWorkingDir
     .mockReset()
     .mockResolvedValue({ status: 'recovered', path: '/home/default' })
+  mocks.validateWorkspaceDir
+    .mockReset()
+    .mockResolvedValue({ ok: false, error: 'not a directory', code: 'S211' })
   mocks.composerWorkingDir = undefined
   mocks.composerModel = undefined
   mocks.composerSubmit = undefined
@@ -250,4 +255,31 @@ it('still sends a sub-agent when the folder check itself is unavailable', async 
   expect(mocks.stream.mock.calls[0]?.[2]).toMatchObject({
     workingDir: WORKTREE,
   })
+})
+
+it('does not send a new chat elsewhere when the folder picked for it is gone', async () => {
+  await open({ ...conversation(), draft: true, started: false })
+  await act(async () => {
+    await mocks.composerSubmit?.({ text: 'first', attachments: [] })
+  })
+  expect(mocks.stream).not.toHaveBeenCalled()
+  const notice = onAppendMessage.mock.calls.at(-1)?.[1] as { content: string }
+  expect(notice.content).toContain(WORKTREE)
+  expect(mocks.setDraftText).toHaveBeenCalledWith('root', 'first')
+})
+
+it.each([
+  ['was only filled in', { workingDirPrefilled: true }],
+  ['cannot be checked', {}],
+])('sends a new chat whose folder %s', async (_what, extra) => {
+  if (!('workingDirPrefilled' in extra))
+    mocks.validateWorkspaceDir.mockResolvedValue({
+      ok: false,
+      error: 'offline',
+    })
+  await open({ ...conversation(), draft: true, started: false, ...extra })
+  await act(async () => {
+    await mocks.composerSubmit?.({ text: 'first', attachments: [] })
+  })
+  expect(mocks.stream).toHaveBeenCalledTimes(1)
 })

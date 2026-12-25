@@ -95,6 +95,19 @@ describe('the places a new chat can start in', () => {
     expect(placeGroups(places, null, 'zzz').matched).toBe(false)
   })
 
+  it('finds a folder by its whole path, as it is copied', () => {
+    const places = newChatPlaces(
+      [project('Shop', '/home/alex/code/shop'), web],
+      [saved('/home/alex/notes', 1)],
+    )
+    expect(drawn(places, '/home/alex/code/shop')[0]).toEqual([
+      'projects',
+      ['Shop'],
+    ])
+    expect(drawn(places, ' /home/alex/notes ')[0][0]).toBe('folders')
+    expect(drawn(places, '/w/web')[0]).toEqual(['projects', ['web']])
+  })
+
   it('marks "No project" when the last new chat had none', () => {
     const places = newChatPlaces([web, api], [saved('/w/api', 9)])
     const marked = markedPlace(places, { ...lastUsed, lastWasNone: true })

@@ -253,5 +253,22 @@ it('puts what was pasted for a chat that is gone into a new one', async () => {
   expect(createNew).toHaveBeenCalledWith({
     text: 'a stack trace',
     title: undefined,
+    noProject: false,
   })
+})
+
+it('starts the chat of the quick dialog without a project when that was picked', async () => {
+  saveNewChatMode('dialog')
+  await mount()
+  await click('[data-new]')
+  await act(async () =>
+    [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find((row) => row.textContent?.includes('No project'))
+      ?.click(),
+  )
+  await click('[aria-label="Open as a full chat"]')
+  // Said while the chat is made: a moment later nobody finds it yet.
+  expect(createNew).toHaveBeenCalledWith(
+    expect.objectContaining({ noProject: true }),
+  )
 })

@@ -53,6 +53,13 @@ export function usePickedProject({
   const [problem, setProblem] = useState<PickedProblem | null>(null)
   const now = useRef({ chats, projects })
   now.current = { chats, projects }
+  const gone = useRef(false)
+  useEffect(() => {
+    gone.current = false
+    return () => {
+      gone.current = true
+    }
+  }, [])
 
   const chat = picked ? unsentChat(chats, picked.chatId) : undefined
   const left = picked !== null && chat?.workingDir !== picked.dir
@@ -91,6 +98,8 @@ export function usePickedProject({
     const [first] = place.folders
     for (const dir of place.folders) {
       const result = await validateWorkspaceDir(dir)
+      // This pane is closed, so it no longer knows where the chat is.
+      if (gone.current) return
       // Sent, or put somewhere else in the meantime.
       if (unsentChat(now.current.chats, chatId)?.workingDir !== first) return
       if (result.ok) {

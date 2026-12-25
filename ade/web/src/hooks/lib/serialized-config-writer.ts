@@ -41,7 +41,7 @@ export interface SerializedConfigWriterOptions {
  */
 export class SerializedConfigWriter {
   private readonly pending: PendingConfigWrite[] = []
-  private tail: Promise<void> = Promise.resolve()
+  private tail: Promise<boolean> = Promise.resolve(true)
   private optimistic: SerializedValue | undefined
   private issuedRevision = 0
   private settledRevision = 0
@@ -90,7 +90,12 @@ export class SerializedConfigWriter {
     await this.tail
   }
 
-  private async commit(entry: PendingConfigWrite): Promise<void> {
+  /** Whether the change queued last was stored, once it has been tried. */
+  lastStored(): Promise<boolean> {
+    return this.tail
+  }
+
+  private async commit(entry: PendingConfigWrite): Promise<boolean> {
     try {
       const committed = await this.write(entry.transform)
 
@@ -107,6 +112,7 @@ export class SerializedConfigWriter {
       // rebased optimistic value.
       this.options.cancelReads?.()
       this.options.publish(visible)
+      return true
     } catch {
       this.removePending(entry.revision)
       this.settledRevision = entry.revision
@@ -115,6 +121,7 @@ export class SerializedConfigWriter {
       // owner re-reads (`onCommitError`), or its next refresh reconciles the
       // optimistic cache.
       this.options.onCommitError?.()
+      return false
     }
   }
 

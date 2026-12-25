@@ -126,6 +126,47 @@ describe('NewChatDialog', () => {
     )
   })
 
+  it.each([
+    ['Create', 'onCreate'],
+    ['Open as a full chat', 'onOpenFull'],
+  ] as const)(
+    'waits with %s for a pasted file that is still read',
+    async (label, left) => {
+      const file = new File(['x'], 'notes.txt', { type: 'text/plain' })
+      let reader: FileReader | undefined
+      const slow = vi
+        .spyOn(FileReader.prototype, 'readAsDataURL')
+        .mockImplementation(function (this: FileReader) {
+          reader = this
+        })
+      const calls = await mount({
+        workingDir: '/w/web',
+        noProject: false,
+        text: 'a stack trace',
+        files: [file],
+      })
+      const button = () =>
+        byLabel(label) ??
+        [...document.body.querySelectorAll('button')].find((b) =>
+          b.textContent?.startsWith(label),
+        )
+      await act(async () => button()?.click())
+      expect(calls[left]).not.toHaveBeenCalled()
+      slow.mockRestore()
+      reader?.readAsDataURL(file)
+      await vi.waitFor(async () => {
+        await act(async () => new Promise((done) => setTimeout(done, 5)))
+        expect(calls[left]).toHaveBeenCalledOnce()
+      })
+      expect(calls[left]).toHaveBeenCalledWith(
+        expect.objectContaining({
+          text: 'a stack trace',
+          attachments: [expect.objectContaining({ name: 'notes.txt' })],
+        }),
+      )
+    },
+  )
+
   it('keeps what is written when the model list is read again', async () => {
     await mount()
     await type('half a thought')

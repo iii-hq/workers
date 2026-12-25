@@ -9,7 +9,7 @@ vi.mock('@/components/projects/ProjectMenu', () => ({
   ),
 }))
 vi.mock('@/lib/backend/folders', () => ({
-  recentFolderPaths: () => ['/w/api', '/w/web-docs', '/w/web'],
+  recentFolderPaths: () => ['/w/app/src', '/w/web-docs', '/w/web'],
 }))
 
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -40,15 +40,34 @@ it("starts a project's new chat in the folder used last in it", async () => {
               created_at_ms: 0,
               updated_at_ms: 0,
             },
+            {
+              id: 'app',
+              name: 'app',
+              color: 'rose',
+              folders: ['/w/app'],
+              created_at_ms: 0,
+              updated_at_ms: 0,
+            },
           ]}
         />
       </TooltipProvider>,
     ),
   )
   await act(async () =>
-    host.querySelector<HTMLElement>('[data-new-in-project]')?.click(),
+    host
+      .querySelector<HTMLElement>(
+        '[data-chat-project="web"] [data-new-in-project]',
+      )
+      ?.click(),
   )
-  expect(onCreateInProject).toHaveBeenCalledWith('/w/web-docs')
+  expect(onCreateInProject).toHaveBeenLastCalledWith('/w/web-docs')
+  // The plus of a project with one folder, too.
+  await act(async () =>
+    host
+      .querySelector<HTMLElement>('[aria-label="New conversation in app"]')
+      ?.click(),
+  )
+  expect(onCreateInProject).toHaveBeenLastCalledWith('/w/app/src')
   await act(async () => root.unmount())
   host.remove()
   vi.unstubAllGlobals()

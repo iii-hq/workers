@@ -42,8 +42,8 @@ export function useNewChatProject(): {
         CONSOLE_CONFIG_QUERY_KEY,
         writer.enqueue((value) => withNewChatProject(value, next)),
       )
-      // The writer keeps a failed write to itself, so what is stored is read.
-      await writer.whenIdle()
+      if (await writer.lastStored()) return
+      // Not stored, or its answer was lost: what is there is read.
       const stored = await writer
         .readForQuery()
         .catch(() => withNewChatProject(read() ?? {}, before))

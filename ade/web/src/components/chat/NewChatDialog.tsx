@@ -122,6 +122,20 @@ export function NewChatDialog({
     DEFAULT_SYSTEM_PROMPT_STATE,
   )
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  // Files still being read, and the button pressed meanwhile: the draft
+  // leaves once they are in it.
+  const [reading, setReading] = useState(0)
+  const [leaving, setLeaving] = useState<'create' | 'full' | null>(null)
+  const opening = useRef(0)
+  const read = async (files: readonly File[]) => {
+    const own = opening.current
+    setReading((count) => count + 1)
+    const found = await attachmentsFromFiles([...files]).catch(() => [])
+    // The dialog was closed: these belong to nothing any more.
+    if (own !== opening.current) return
+    setAttachments((current) => [...current, ...found])
+    setReading((count) => count - 1)
+  }
 
   // Each opening starts from the user's last choices, not from the
   // previous dialog's leftovers. Only an opening: a model list that is read
@@ -138,11 +152,9 @@ export function NewChatDialog({
     }
     setText(start?.text ?? '')
     setAttachments([])
-    let closed = false
-    if (start?.files.length)
-      void attachmentsFromFiles(start.files).then((found) => {
-        if (!closed) setAttachments((current) => [...found, ...current])
-      })
+    setReading(0)
+    setLeaving(null)
+    if (start?.files.length) void read(start.files)
     setThinkingLevel(loadLastThinkingLevel() ?? DEFAULT_THINKING_LEVEL)
     setNoProject(start?.noProject ?? false)
     setWorkingDir(
@@ -151,7 +163,7 @@ export function NewChatDialog({
         : start.workingDir,
     )
     return () => {
-      closed = true
+      opening.current++
     }
   }, [open])
 
@@ -207,15 +219,21 @@ export function NewChatDialog({
   })
 
   const ready = text.trim().length > 0
-  const create = () => {
-    if (!ready) return
-    onCreate(draft())
+  const leave = (how: 'create' | 'full') => {
+    if (how === 'create' && !ready) return
+    if (reading > 0) {
+      setLeaving(how)
+      return
+    }
+    if (how === 'create') onCreate(draft())
+    else onOpenFull?.(draft())
     onOpenChange(false)
   }
-  const openFull = () => {
-    onOpenFull?.(draft())
-    onOpenChange(false)
-  }
+  useEffect(() => {
+    if (leaving === null || reading > 0) return
+    setLeaving(null)
+    leave(leaving)
+  })
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -254,7 +272,7 @@ export function NewChatDialog({
             <IconButton
               label="Open as a full chat"
               tooltipSide="bottom"
-              onClick={openFull}
+              onClick={() => leave('full')}
               className="ml-auto"
             >
               <Maximize2 className="size-4" aria-hidden />
@@ -275,15 +293,15 @@ export function NewChatDialog({
             if (event.nativeEvent.isComposing) return
             if (isSendEvent(sendKey, event)) {
               event.preventDefault()
-              create()
+              leave('create')
             }
           }}
           // A pasted screenshot or file attaches, as it does in the composer.
-          onPaste={async (event) => {
+          onPaste={(event) => {
             const files = Array.from(event.clipboardData.files)
             if (files.length === 0) return
             event.preventDefault()
-            attach(await attachmentsFromFiles(files))
+            void read(files)
           }}
           rows={6}
           className="min-h-44 w-full resize-none bg-transparent px-4 py-3 text-sm leading-6 text-foreground outline-none placeholder:text-ink-ghost"
@@ -342,8 +360,8 @@ export function NewChatDialog({
             <AttachmentButton onAttach={attach} />
             <Button
               type="button"
-              onClick={create}
-              disabled={!ready}
+              onClick={() => leave('create')}
+              disabled={!ready || leaving !== null}
               className="ml-1 pr-1.5"
             >
               Create

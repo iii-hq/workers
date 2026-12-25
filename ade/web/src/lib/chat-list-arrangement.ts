@@ -51,8 +51,12 @@ export function parseArrangement(value: unknown): ChatListArrangement {
   }
 }
 
+/** The arrangement the browser would not store: it lasts this visit. */
+let unsaved: ChatListArrangement | null = null
+
 function load(): ChatListArrangement {
   if (typeof window === 'undefined') return EMPTY_ARRANGEMENT
+  if (unsaved) return unsaved
   try {
     const raw = window.localStorage.getItem(CHAT_LIST_ARRANGEMENT_KEY)
     return raw ? parseArrangement(JSON.parse(raw)) : EMPTY_ARRANGEMENT
@@ -73,8 +77,10 @@ function save(arrangement: ChatListArrangement): void {
       CHAT_LIST_ARRANGEMENT_KEY,
       JSON.stringify(arrangement),
     )
+    unsaved = null
   } catch {
-    /* Private mode or a full store: the arrangement lasts this visit. */
+    /* Private mode or a full store. */
+    unsaved = arrangement
   }
 }
 
@@ -143,7 +149,9 @@ export function useChatListArrangement(): {
   const [arrangement, setArrangement] = useState(load)
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
-      if (event.key === CHAT_LIST_ARRANGEMENT_KEY) setArrangement(load())
+      if (event.key !== CHAT_LIST_ARRANGEMENT_KEY) return
+      unsaved = null
+      setArrangement(load())
     }
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)

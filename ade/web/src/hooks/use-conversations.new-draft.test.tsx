@@ -158,6 +158,44 @@ describe('the new chat across a browser restart', () => {
     expect(newChat().noProject).toBeUndefined()
   })
 
+  it('comes back as an older version left it', async () => {
+    localStorage.setItem('iii-chat-new-draft', 'half a thought')
+    localStorage.setItem('iii-chat-new-no-project', '1')
+    await boot()
+    expect(newChat()).toMatchObject({
+      draftText: 'half a thought',
+      noProject: true,
+    })
+    // From here on it goes by its own place, not by the last pick.
+    await act(async () => api.setWorkingDir(newChat().id, '/w/api'))
+    await boot()
+    expect(newChat().noProject).toBeUndefined()
+  })
+
+  it('saves its place with its own text, not with another window’s', async () => {
+    await boot()
+    await act(async () => api.setDraftText(newChat().id, 'mine'))
+    await boot()
+    localStorage.setItem('iii-chat-new-draft', 'from another window')
+    await act(async () => api.chooseNoProject(newChat().id))
+    await boot()
+    expect(newChat()).toMatchObject({ draftText: 'mine', noProject: true })
+  })
+
+  it('is made without a project when the draft says so', async () => {
+    await boot()
+    let id = ''
+    await act(async () => {
+      id = api.createNew({ text: 'pasted', noProject: true })
+      // The last used folder is not filled in behind it.
+      api.prefillWorkingDir(id, '/w/api')
+    })
+    expect(api.conversations.find((c) => c.id === id)).toMatchObject({
+      noProject: true,
+      workingDir: null,
+    })
+  })
+
   it('leaves the next new chat its project once that text is gone', async () => {
     await boot()
     const { id } = newChat()
