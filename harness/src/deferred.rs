@@ -202,7 +202,7 @@ pub async fn resolve(
                     &namespace,
                     &arguments,
                     description.as_deref(),
-                    Some(&held_by),
+                    crate::side_chat::consult::judge::resumes_after(&held_by),
                 )
                 .await
             {

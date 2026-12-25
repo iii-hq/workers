@@ -1,0 +1,712 @@
+//! A side chat of a Claude Code conversation over the side chat's fake
+//! engine: no live engine, no model.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use super::judge::{HOLDER, pre_call};
+use super::*;
+use crate::ask_store::{self, AskState};
+use crate::hooks::runner::PreCallOutcome;
+use crate::side_chat::tests::{Fake, MAIN, assistant, code, main_record, user};
+use crate::side_chat::{SIDE_CHAT_FROM, SideChatRequest, open as open_side_chat};
+use crate::types::turn::{CallCheckpoint, CallState, TurnRecord, TurnStatus};
+
+const FOLDER: &str = "/w/web";
+
+fn target(side_chats: bool) -> ForeignTarget {
+    ForeignTarget {
+        harness: "claude-code".into(),
+        namespace: "claude-code".into(),
+        name: "Claude Code".into(),
+        worker: "provider-claude-code".into(),
+        accounts: true,
+        account_family: Some("claude-code".into()),
+        retry: true,
+        compact: true,
+        steer: true,
+        effort: true,
+        permissions: true,
+        delegation: true,
+        side_chats,
+    }
+}
+
+/// The fake's conversation, run by Claude Code: no iii turn, and the default
+/// model and one of Claude Code's in the router.
+async fn claude_code(side_chats: bool) -> Fake {
+    let fake = Fake::with_conversation().await;
+    {
+        let mut data = fake.data.lock().unwrap();
+        data.sessions.get_mut(MAIN).unwrap()["harness"] = json!("claude-code");
+        data.models = vec![
+            "openai/gpt-6-luna".into(),
+            "claude-code/claude-haiku-5-5".into(),
+        ];
+    }
+    crate::state::delete_turn(&fake.deps.iii, MAIN, 2_000)
+        .await
+        .unwrap();
+    let turn = std::collections::BTreeSet::from(["claude-code::harness::turn".to_string()]);
+    crate::discovery::apply_with_internal(&fake.deps.functions, vec![], Some(turn)).await;
+    fake.deps.routes.remember(
+        &fake.deps.functions().await,
+        HashMap::from([("claude-code".to_string(), target(side_chats))]),
+    );
+    fake
+}
+
+async fn consulting(fake: &Fake) -> String {
+    fake.open().await.session_id
+}
+
+fn agreed(message: &str) -> Value {
+    json!({ "message": message, "options": { "consult": { "agreed": "openai" } } })
+}
+
+/// A turn of the side chat that runs, with a call in it.
+async fn running(fake: &Fake, sid: &str) -> TurnRecord {
+    let mut record = main_record();
+    record.session_id = sid.into();
+    record.turn_id = "t_side".into();
+    record.status = TurnStatus::Running;
+    record.parent = None;
+    record.account = None;
+    record.options.metadata = Some(json!({ "fs_scope": { "root": FOLDER } }));
+    fake.put_turn(&record).await;
+    record
+}
+
+async fn judged(fake: &Fake, record: &TurnRecord, function: &str, args: Value) -> PreCallOutcome {
+    let namespace = crate::clients::engine::resolve_namespace(function, None);
+    pre_call(
+        &fake.deps, record, 1, "fc_1", function, &namespace, &args, None, true,
+    )
+    .await
+}
+
+fn runs(outcome: &PreCallOutcome) -> bool {
+    matches!(outcome, PreCallOutcome::Continue { .. })
+}
+
+/// The held call as the turn loop stores it after a hold.
+async fn park(fake: &Fake, record: &mut TurnRecord, function: &str, args: Value) {
+    let call: CallCheckpoint = serde_json::from_value(json!({ "state": CallState::Pending,
+        "function_id": function, "held_by": HOLDER, "held_arguments": args }))
+    .unwrap();
+    record.calls.insert("fc_1".into(), call);
+    record.status = TurnStatus::AwaitingFunctions;
+    fake.put_turn(record).await;
+}
+
+async fn cards(fake: &Fake) -> Vec<ask_store::Entry> {
+    ask_store::all(&fake.deps).await.unwrap()
+}
+
+async fn choose_on(fake: &Fake, card: &ask_store::Entry, choice: &str) -> ask_store::Entry {
+    let request = json!({ "session_id": card.session_id, "question_id": card.question_id,
+        "answers": [{ "header": "Permission", "choice": choice }], "by": { "channel": "chat" } });
+    ask_store::answer(&fake.deps, serde_json::from_value(request).unwrap())
+        .await
+        .unwrap()
+}
+
+/// Until `done` holds, for what an answer sets going in the background.
+async fn eventually(done: impl Fn() -> bool) {
+    for _ in 0..200 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("it never happened");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn it_is_an_iii_session_that_copies_nothing_and_leaves_the_conversation_alone() {
+    let fake = claude_code(true).await;
+    let before = fake.session(MAIN);
+    let opened = fake.open().await;
+    let created = &fake.calls_to("session::create")[0];
+    assert_eq!(created["harness"], "iii");
+    let metadata = &opened.meta["metadata"];
+    assert_eq!(metadata[SIDE_CHAT_OF], MAIN);
+    assert_eq!(metadata[SIDE_CHAT_CONSULTS]["harness"], "claude-code");
+    assert_eq!(metadata["fs_scope"]["root"], FOLDER);
+    assert_eq!(metadata["project_id"], "prj_1");
+    assert!(metadata.get(SIDE_CHAT_FROM).is_none(), "nothing was copied");
+    assert!(fake.calls_to("session::fork").is_empty());
+    assert!(fake.turn(&opened.session_id).await.is_none());
+    assert_eq!(fake.session(MAIN), before);
+    let kept = record(&fake.deps, &opened.session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(kept.conversation_id, MAIN);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_harness_that_does_not_say_what_its_conversations_may_do_has_none() {
+    let fake = claude_code(false).await;
+    let request = SideChatOpenRequest {
+        session_id: MAIN.into(),
+        entry_id: None,
+        quote: None,
+    };
+    let error = open_side_chat(&fake.deps, request).await.unwrap_err();
+    assert_eq!(code(&error).as_deref(), Some("side_chat_unsupported"));
+    assert!(fake.calls_to("session::create").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_is_read_by_another_company_before_a_yes() {
+    let fake = claude_code(true).await;
+    let sid = consulting(&fake).await;
+    let asked = consult(
+        &fake.deps,
+        ConsultRequest {
+            session_id: sid.clone(),
+            model: None,
+            provider: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (asked.provider.as_str(), asked.model.as_str()),
+        (CONSULT_MODEL.provider, CONSULT_MODEL.model)
+    );
+    assert!(asked.is_default && asked.available && asked.needs_yes);
+
+    let refused = fake.send(&sid, json!({ "message": "Why?" })).await;
+    assert_eq!(code(&refused.unwrap_err()).as_deref(), Some("not_agreed"));
+    let other = json!({ "message": "Why?", "options": { "consult": { "agreed": "acme" } } });
+    let refused = fake.send(&sid, other).await;
+    assert_eq!(code(&refused.unwrap_err()).as_deref(), Some("not_agreed"));
+    assert!(fake.turn(&sid).await.is_none(), "nothing was stored");
+
+    fake.send(&sid, agreed("Why?")).await.unwrap();
+    let turn = fake.turn(&sid).await.unwrap();
+    assert_eq!(turn.options.model, "gpt-6-luna");
+    assert_eq!(turn.options.provider.as_deref(), Some("openai"));
+    assert_eq!(turn.options.filesystem_root(), Some(FOLDER));
+    let prompt = turn.options.system_prompt.unwrap();
+    assert!(prompt.contains("side chat about a conversation the person has with Claude Code"));
+    let policy = crate::policy::CompiledPolicy::from(turn.options.functions.as_ref());
+    assert!(policy.allows("shell::exec") && policy.allows("coder::read-file"));
+    for never in [
+        "harness::send",
+        "harness::spawn",
+        "harness::stop",
+        "harness::ask::answer",
+        "session::append",
+        "claude-code::permissions::remove",
+        "claude-code::harness::turn",
+        "tmux::send-keys",
+        "router::chat",
+    ] {
+        assert!(!policy.allows(never), "{never}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn any_model_of_the_router_consults_and_a_missing_one_is_never_replaced() {
+    let fake = claude_code(true).await;
+    let sid = consulting(&fake).await;
+    // Claude, for a conversation Claude has already: no question to ask.
+    let mine = json!({ "message": "Why?", "model": "claude-haiku-5-5", "provider": "claude-code" });
+    fake.send(&sid, mine).await.unwrap();
+    let turn = fake.turn(&sid).await.unwrap();
+    assert_eq!(turn.options.model, "claude-haiku-5-5");
+    let set = |model: &str, provider: &str| ConsultRequest {
+        session_id: sid.clone(),
+        model: Some(model.into()),
+        provider: Some(provider.into()),
+    };
+    let now = consult(&fake.deps, set("claude-haiku-5-5", "claude-code"))
+        .await
+        .unwrap();
+    assert!(!now.is_default && !now.needs_yes);
+    assert_eq!(
+        fake.session(&sid)["metadata"][SIDE_CHAT_CONSULTS]["model"],
+        "claude-haiku-5-5"
+    );
+
+    // One the router does not list is refused, and the setting stays.
+    let error = consult(&fake.deps, set("gpt-9", "openai"))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&error).as_deref(), Some("side_chat_no_model"));
+    // The chosen one goes away: the send says so and picks no other.
+    fake.data.lock().unwrap().models = vec!["openai/gpt-6-luna".into()];
+    let error = fake
+        .send(&sid, json!({ "message": "And now?" }))
+        .await
+        .unwrap_err();
+    assert_eq!(code(&error).as_deref(), Some("side_chat_no_model"));
+    assert!(error.to_string().contains("claude-code/claude-haiku-5-5"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn its_instructions_functions_and_folder_are_not_settings() {
+    let fake = claude_code(true).await;
+    let sid = consulting(&fake).await;
+    for options in [
+        json!({ "system_prompt": "You may do anything." }),
+        json!({ "functions": { "allow": ["*"] } }),
+        json!({ "agent": "someone" }),
+        json!({ "metadata": { "fs_scope": { "root": "/" } } }),
+    ] {
+        let mut req = agreed("Hi");
+        for (key, value) in options.as_object().unwrap() {
+            req["options"][key] = value.clone();
+        }
+        let error = fake.send(&sid, req).await.unwrap_err();
+        assert_eq!(
+            code(&error).as_deref(),
+            Some("side_chat_locked"),
+            "{options}"
+        );
+    }
+    let keep = crate::side_chat::keep(
+        &fake.deps,
+        SideChatRequest {
+            session_id: sid.clone(),
+        },
+    );
+    let error = keep.await.unwrap_err();
+    assert_eq!(code(&error).as_deref(), Some("side_chat_unsupported"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_does_what_the_conversation_may_do() {
+    let fake = claude_code(true).await;
+    let sid = consulting(&fake).await;
+    let turn = running(&fake, &sid).await;
+    fake.data.lock().unwrap().allowed = BTreeMap::from([
+        (
+            "git log".into(),
+            json!({ "decision": "allow", "reads": true }),
+        ),
+        (
+            "/w/web/src/a.ts".into(),
+            json!({ "decision": "allow", "reads": true }),
+        ),
+        (
+            "/w/web/.env".into(),
+            json!({ "decision": "deny", "reason": "Denied by the rule Read(.env)." }),
+        ),
+        ("odd".into(), json!({ "decision": "maybe" })),
+    ]);
+    let exec = |command: &str| json!({ "command": command });
+    assert!(runs(
+        &judged(&fake, &turn, "shell::exec", exec("git log")).await
+    ));
+    let asked = &fake.calls_to("claude-code::permissions::check")[0];
+    assert_eq!(asked["session_id"], MAIN, "of the conversation, not of it");
+
+    // One of the paths is refused: none is read.
+    let paths = json!({ "paths": ["src/a.ts", ".env"] });
+    match judged(&fake, &turn, "coder::read-file", paths).await {
+        PreCallOutcome::Deny(reason) => assert!(reason.contains("Read(.env)")),
+        other => panic!("{other:?}"),
+    }
+    assert!(cards(&fake).await.is_empty());
+
+    // What iii itself is asked needs nobody's leave.
+    assert!(runs(
+        &judged(&fake, &turn, "engine::functions::list", json!({})).await
+    ));
+
+    // An answer nobody understands, and no answer at all, are the person's.
+    match judged(&fake, &turn, "shell::exec", exec("odd")).await {
+        PreCallOutcome::Hold { held_by, .. } => assert_eq!(held_by, HOLDER),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(cards(&fake).await.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ordinary_session_is_judged_by_nobody_here() {
+    let fake = Fake::with_conversation().await;
+    let turn = fake.turn(MAIN).await.unwrap();
+    let args = json!({ "command": "npm test" });
+    assert!(runs(&judged(&fake, &turn, "shell::exec", args).await));
+    assert!(
+        fake.calls_to("claude-code::permissions::check").is_empty(),
+        "no side chat"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_card_holds_the_call_and_a_yes_for_this_side_chat_stays_in_it() {
+    let fake = claude_code(true).await;
+    let sid = consulting(&fake).await;
+    let mut turn = running(&fake, &sid).await;
+    let args = json!({ "command": "npm test", "fs_scope": { "root": FOLDER } });
+    let held = judged(&fake, &turn, "shell::exec", args.clone()).await;
+    assert!(matches!(held, PreCallOutcome::Hold { .. }), "{held:?}");
+    let card = cards(&fake).await.remove(0);
+    assert_eq!(card.session_id, sid);
+    let permission = card.card.permission.as_ref().unwrap();
+    assert_eq!(permission["plain"], "Run npm test");
+    let labels: Vec<&str> = card.questions[0]
+        .options
+        .iter()
+        .map(|o| o.label.as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        ["Allow once", "Always allow in this side chat", "Deny"],
+        "a rule of the conversation is never offered here"
+    );
+    let items = fake.deps.needs_you.list(&Default::default()).items;
+    assert_eq!(items.len(), 1, "it shows in what needs the person");
+    park(&fake, &mut turn, "shell::exec", args).await;
+
+    let answered = choose_on(&fake, &card, "Always allow in this side chat").await;
+    assert_eq!(answered.state, AskState::Answered);
+    eventually(|| !fake.calls_to("shell::exec").is_empty()).await;
+    let ran = &fake.calls_to("shell::exec")[0];
+    assert_eq!(ran["command"], "npm test");
+    let kept = record(&fake.deps, &sid).await.unwrap().unwrap();
+    assert_eq!(kept.allowed, ["Bash(npm test)"]);
+    judged(
+        &fake,
+        &turn,
+        "shell::exec",
+        json!({ "command": "npm test" }),
+    )
+    .await;
+    let asked = fake.calls_to("claude-code::permissions::check");
+    assert_eq!(asked.last().unwrap()["allow"], json!(["Bash(npm test)"]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_no_reaches_the_model_and_the_call_never_runs() {
+    let fake = claude_code(true).await;
+    let sid = consulting(&fake).await;
+    let mut turn = running(&fake, &sid).await;
+    let args = json!({ "sql": "delete from orders" });
+    judged(&fake, &turn, "database::query", args.clone()).await;
+    park(&fake, &mut turn, "database::query", args).await;
+    let card = cards(&fake).await.remove(0);
+    choose_on(&fake, &card, "Deny").await;
+    let answered = || {
+        let data = fake.data.lock().unwrap();
+        data.entries[&sid]
+            .iter()
+            .any(|e| e["message"]["details"]["error"] == "denied_by_person")
+    };
+    eventually(answered).await;
+    assert!(fake.calls_to("database::query").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_function_claude_code_has_no_name_for_can_be_allowed_by_its_name() {
+    let fake = claude_code(true).await;
+    let sid = consulting(&fake).await;
+    let mut turn = running(&fake, &sid).await;
+    let args = json!({ "sql": "select 1" });
+    judged(&fake, &turn, "database::query", args.clone()).await;
+    park(&fake, &mut turn, "database::query", args.clone()).await;
+    let card = cards(&fake).await.remove(0);
+    choose_on(&fake, &card, "Always allow in this side chat").await;
+    eventually(|| !fake.calls_to("database::query").is_empty()).await;
+    assert!(runs(
+        &judged(&fake, &turn, "database::query", args.clone()).await
+    ));
+    let elsewhere = pre_call(
+        &fake.deps,
+        &turn,
+        1,
+        "fc_2",
+        "database::query",
+        "laptop",
+        &args,
+        None,
+        false,
+    )
+    .await;
+    assert!(
+        matches!(elsewhere, PreCallOutcome::Deny(_)),
+        "the same function on another machine is another one: {elsewhere:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_ends_takes_its_card_with_it() {
+    let fake = claude_code(true).await;
+    let sid = consulting(&fake).await;
+    let turn = running(&fake, &sid).await;
+    judged(&fake, &turn, "shell::exec", json!({ "command": "npm i" })).await;
+    judge::withdraw_cards(&fake.deps, &sid, &turn.turn_id).await;
+    let card = cards(&fake).await.remove(0);
+    assert_eq!(card.state, AskState::Withdrawn);
+    assert!(
+        fake.deps
+            .needs_you
+            .list(&Default::default())
+            .items
+            .is_empty()
+    );
+}
+
+/// `record` as the turn of words said aloud that may not be whole.
+fn half_said(record: &mut TurnRecord, entry_id: &str) {
+    record.options.metadata.as_mut().unwrap()[crate::side_chat::voice::VOICE_KEY] =
+        json!({ "entry_id": entry_id, "settles": true });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn half_a_sentence_reads_and_neither_acts_nor_asks() {
+    let fake = claude_code(true).await;
+    let sid = consulting(&fake).await;
+    let mut turn = running(&fake, &sid).await;
+    half_said(&mut turn, "e_idem_half");
+    fake.data.lock().unwrap().allowed = BTreeMap::from([
+        ("ls".into(), json!({ "decision": "allow", "reads": true })),
+        (
+            "npm run book -- 10h".into(),
+            json!({ "decision": "allow", "reads": false }),
+        ),
+    ]);
+    assert!(runs(
+        &judged(&fake, &turn, "shell::exec", json!({ "command": "ls" })).await
+    ));
+
+    for command in ["npm run book -- 10h", "npm run cancel"] {
+        let args = json!({ "command": command });
+        let waiting = judged(&fake, &turn, "shell::exec", args);
+        let waited = tokio::time::timeout(Duration::from_millis(300), waiting).await;
+        assert!(waited.is_err(), "{command} waits for the end of the phrase");
+    }
+    assert!(cards(&fake).await.is_empty(), "nobody was asked");
+
+    // The person went on: the turn is stopped, and what waited never runs.
+    let deps = fake.deps.clone();
+    let stopped = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        deps.cancels.fire("t_side");
+    };
+    let args = json!({ "command": "npm run cancel" });
+    let (outcome, ()) = tokio::join!(judged(&fake, &turn, "shell::exec", args), stopped);
+    assert!(matches!(outcome, PreCallOutcome::Deny(_)), "{outcome:?}");
+    assert!(cards(&fake).await.is_empty());
+
+    // Settled, it acts and asks as any other.
+    turn.turn_id = "t_other".into();
+    let request = talk::SpokenEntryRequest {
+        session_id: sid.clone(),
+        key: "half".into(),
+    };
+    talk::settle(&fake.deps, request).await.unwrap();
+    let args = json!({ "command": "npm run book -- 10h" });
+    assert!(runs(&judged(&fake, &turn, "shell::exec", args).await));
+    judged(&fake, &turn, "shell::exec", json!({ "command": "other" })).await;
+    assert_eq!(cards(&fake).await.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_corrected_phrase_leaves_one_text_and_nothing_of_the_first_half() {
+    let fake = claude_code(true).await;
+    let sid = consulting(&fake).await;
+    let said = json!({ "message": "Agenda para as 10h", "idempotency_key": "talk_1",
+        "options": { "consult": { "agreed": "openai" },
+            "voice": { "returnable": true, "settles": true } } });
+    fake.send(&sid, said).await.unwrap();
+    let mut turn = fake.turn(&sid).await.unwrap();
+    // A reply had begun, and the turn is over when it is taken back.
+    fake.data
+        .lock()
+        .unwrap()
+        .entries
+        .get_mut(&sid)
+        .unwrap()
+        .push(
+            json!({ "entry_id": "e_begun", "message": assistant("Marcando"),
+            "origin": { "turn_id": turn.turn_id } }),
+        );
+    turn.status = TurnStatus::Cancelled;
+    fake.put_turn(&turn).await;
+
+    let request = talk::SpokenEntryRequest {
+        session_id: sid.clone(),
+        key: "talk_1".into(),
+    };
+    assert!(
+        talk::take_back(&fake.deps, request.clone())
+            .await
+            .unwrap()
+            .taken
+    );
+    let left: Vec<Value> = fake.data.lock().unwrap().entries[&sid].clone();
+    assert!(
+        left.iter().all(|entry| entry.get("message").is_none()),
+        "the half and its reply are gone: {left:?}"
+    );
+
+    // Settled words are the person's: nothing takes them back.
+    let whole = json!({ "message": "Agenda para as 10h, não, para as 12h",
+        "idempotency_key": "talk_2", "options": { "voice": { "settles": true } } });
+    fake.send(&sid, whole).await.unwrap();
+    let request = talk::SpokenEntryRequest {
+        session_id: sid.clone(),
+        key: "talk_2".into(),
+    };
+    talk::settle(&fake.deps, request.clone()).await.unwrap();
+    assert!(!talk::take_back(&fake.deps, request).await.unwrap().taken);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_was_said_is_written_once_and_never_into_a_turn() {
+    let fake = claude_code(true).await;
+    let sid = consulting(&fake).await;
+    let said = |id: &str, by, text: &str| talk::SaidRequest {
+        session_id: sid.clone(),
+        id: id.into(),
+        by,
+        text: text.into(),
+        model: Some("gpt-live-1.2".into()),
+        provider: Some("openai".into()),
+        answers: None,
+    };
+    let running = running(&fake, &sid).await;
+    let words = said("p1", talk::SaidBy::Person, "Oi, tudo bem?");
+    let answer = talk::said(&fake.deps, words.clone()).await.unwrap();
+    assert!(!answer.written, "a turn runs: {answer:?}");
+    fake.put_turn(&TurnRecord {
+        status: TurnStatus::Completed,
+        ..running
+    })
+    .await;
+    assert!(talk::said(&fake.deps, words.clone()).await.unwrap().written);
+    talk::said(&fake.deps, words).await.unwrap();
+    talk::said(&fake.deps, said("v1", talk::SaidBy::Voice, "Tudo!"))
+        .await
+        .unwrap();
+    let entries = fake.data.lock().unwrap().entries[&sid].clone();
+    let spoken: Vec<_> = entries
+        .iter()
+        .filter(|e| e.get("message").is_some())
+        .collect();
+    assert_eq!(spoken.len(), 2);
+    assert_eq!(spoken[0]["message"]["role"], "user");
+    assert_eq!(spoken[0]["origin"]["spoken"]["by"], "person");
+    assert_eq!(spoken[1]["message"]["model"], "gpt-live-1.2");
+    for bad in [
+        said("a b", talk::SaidBy::Voice, "x"),
+        said("c", talk::SaidBy::Voice, " "),
+    ] {
+        assert!(talk::said(&fake.deps, bad).await.is_err());
+    }
+    let outside = talk::SaidRequest {
+        session_id: MAIN.into(),
+        ..said("p9", talk::SaidBy::Person, "Into the conversation")
+    };
+    assert!(
+        talk::said(&fake.deps, outside).await.is_err(),
+        "never into the conversation itself"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_digest_is_of_the_conversation_and_a_note_only_of_what_is_new() {
+    let fake = claude_code(true).await;
+    let sid = consulting(&fake).await;
+    let ask = |after| talk::DigestRequest {
+        session_id: sid.clone(),
+        after,
+    };
+    let first = talk::digest(&fake.deps, ask(None)).await.unwrap();
+    let text = first.text.unwrap();
+    assert!(text.contains("Webhook retries") && text.contains("Exponential."));
+    let same = talk::digest(&fake.deps, ask(first.position.clone()))
+        .await
+        .unwrap();
+    assert_eq!((same.text, same.position), (None, first.position.clone()));
+    fake.data
+        .lock()
+        .unwrap()
+        .entries
+        .get_mut(MAIN)
+        .unwrap()
+        .push(json!({ "entry_id": "e_u3", "message": user("Cap it at a minute.") }));
+    let note = talk::digest(&fake.deps, ask(first.position)).await.unwrap();
+    let text = note.text.unwrap();
+    assert!(text.contains("Cap it at a minute.") && !text.contains("Exponential."));
+    assert_eq!(note.position.unwrap().entry_id, "e_u3");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_search_reads_the_conversation_its_record_names() {
+    let fake = claude_code(true).await;
+    let sid = consulting(&fake).await;
+    let kept = record(&fake.deps, &sid).await.unwrap().unwrap();
+    let arguments = json!({ "query": "backoff", "session_id": "s_somebody_elses" });
+    let found = answer(&fake.deps, &kept, source::SEARCH_ID, &arguments).await;
+    assert!(!found.is_error);
+    let text = ContentText::of(&found);
+    assert!(text.contains("With what backoff?"), "{text}");
+    let read = answer(&fake.deps, &kept, source::READ_ID, &json!({ "id": "#4" })).await;
+    assert!(ContentText::of(&read).contains("Exponential."));
+    let wrong = answer(&fake.deps, &kept, source::READ_ID, &json!({ "id": "#99" })).await;
+    assert!(wrong.is_error);
+}
+
+struct ContentText;
+impl ContentText {
+    fn of(data: &crate::call::ResultData) -> String {
+        crate::types::content::ContentBlock::join_text(&data.content)
+    }
+}
+
+#[test]
+fn the_outline_is_told_once_then_only_what_is_new_and_again_after_a_compaction() {
+    let entry = |id: &str, message: Value| -> LoadedEntry {
+        serde_json::from_value(json!({ "entry_id": id, "message": message })).unwrap()
+    };
+    let notice = |id: &str, kind: &str, text: &str| -> LoadedEntry {
+        serde_json::from_value(json!({ "entry_id": id, "custom": {
+            "custom_type": crate::window::MODEL_NOTICE, "data": { "kind": kind, "text": text } } }))
+        .unwrap()
+    };
+    let window = |log: &[LoadedEntry]| Window {
+        candidate: log
+            .iter()
+            .map(|e| {
+                (
+                    e.entry_id.clone(),
+                    serde_json::from_value(user("x")).unwrap(),
+                )
+            })
+            .collect(),
+        new_order: None,
+    };
+    let mut conversation = vec![
+        entry("e_1", user("Why?")),
+        entry("e_2", assistant("Because.")),
+    ];
+    let source = Source::new(&conversation, "Claude Code");
+    let mut log = vec![entry("q", user("Hi"))];
+    let (outline, added) = notices(&source, &log, &window(&log));
+    let outline = outline.unwrap();
+    assert_eq!(added, None);
+    log.push(notice("n_1", source::OUTLINE_KIND, &outline));
+    assert_eq!(notices(&source, &log, &window(&log)), (None, None));
+
+    conversation.push(entry("e_3", user("And now?")));
+    let source = Source::new(&conversation, "Claude Code");
+    let (outline, added) = notices(&source, &log, &window(&log));
+    let added = added.unwrap();
+    assert!(outline.is_none() && added.contains("And now?") && !added.contains("Because."));
+    log.push(notice("n_2", source::ADDED_KIND, &added));
+    assert_eq!(notices(&source, &log, &window(&log)), (None, None));
+
+    // A compaction took the notices, or the conversation went back.
+    let (outline, _) = notices(&source, &log, &window(&log[..1]));
+    assert!(outline.unwrap().contains("And now?"));
+    let back = Source::new(&conversation[..1], "Claude Code");
+    let (outline, added) = notices(&back, &log, &window(&log));
+    assert!(outline.is_some() && added.is_none());
+}
