@@ -97,10 +97,17 @@ pub struct Picked {
     /// `harness::send`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_level: Option<ThinkingLevel>,
-    /// As in `harness::send`: by provider, `{}` for its defaults. Read by iii's own
-    /// agent only.
+    /// As in `harness::send`: by provider, `{}` for its defaults. Another harness only
+    /// learns from it that no level is meant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_options: Option<BTreeMap<String, Value>>,
+}
+
+impl Picked {
+    /// Whether the last turn's effort is replaced, by none too.
+    pub(crate) fn names_effort(&self) -> bool {
+        self.thinking_level.is_some() || self.provider_options.is_some()
+    }
 }
 
 // No `deny_unknown_fields`: the engine injects `_caller_worker_id`.

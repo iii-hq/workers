@@ -2639,7 +2639,9 @@ pub(crate) async fn go_on(
         opts.model = picked.model.clone();
         opts.provider = picked.provider.clone();
     }
-    opts.thinking_level = picked.thinking_level.or(opts.thinking_level);
+    if picked.names_effort() {
+        opts.thinking_level = picked.thinking_level;
+    }
     let mut message = undelivered_message(deps, session_id, &last).await?;
     if message.is_none() && !target.retry {
         let go_on = AgentMessage::user_text(super::resume::GO_ON);
