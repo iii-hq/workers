@@ -15,7 +15,7 @@ use crate::clients::session::{MetaPatch, SessionSummary};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::text::one_line;
-use crate::titles::{AGENT, MAX_TITLE_CHARS, is_provisional};
+use crate::titles::{AGENT, LEFT, MAX_TITLE_CHARS, is_provisional};
 
 pub const ID: &str = "harness::agent-named";
 pub const DESC: &str = "Internal: the owning harness worker passes on the name its agent \
@@ -101,6 +101,7 @@ fn patch(req: &AgentNamedRequest, current: &SessionSummary) -> MetaPatch {
     // Without `touch` on an older session-manager (`patch_meta`'s fallback)
     // the write moves the conversation up the list, as every quiet one does.
     patch.set.insert("title_by".into(), json!(AGENT));
+    patch.set.insert(LEFT.into(), json!(title));
     patch.title = (title != current.title).then_some(title);
     patch
 }
@@ -147,6 +148,8 @@ mod tests {
                 "Mine",
                 json!({"title_by": "client", "title_left": "Read src…"}),
             ),
+            // A name from before the harness noted them.
+            ("Mine", json!({"title_by": "client", "title_left": ""})),
             ("An older client's", json!({})),
             ("Retry delays", json!({"title_by": "client"})),
             ("", json!({"parent_session_id": "s0"})),
@@ -168,7 +171,10 @@ mod tests {
         );
         assert_eq!(patch.title.as_deref(), Some("Retry delays"));
         assert!(!patch.touch);
-        assert_eq!(Value::Object(patch.set), json!({"title_by": "agent"}));
+        assert_eq!(
+            Value::Object(patch.set),
+            json!({"title_by": "agent", "title_left": "Retry delays"})
+        );
     }
 
     #[test]
@@ -180,7 +186,7 @@ mod tests {
         };
         assert_eq!(
             named(json!({"title_by": "client"})),
-            json!({"title_by": "agent"})
+            json!({"title_by": "agent", "title_left": "Retry delays"})
         );
         for metadata in [
             json!({"title_by": "client", "title_manual": true}),
@@ -203,7 +209,7 @@ mod tests {
             "description": "Reading retry.ts", "_caller_worker_id": "w"}));
         assert_eq!(both.title.as_deref(), Some("Retry delays"));
         assert_eq!(both.description, None);
-        assert_eq!(Value::Object(both.set), json!({"title_by": "agent"}));
+        assert_eq!(both.set["title_by"], "agent");
         let alone = named(json!({"session_id": "s1", "description": "Reading retry.ts"}));
         assert_eq!((alone.title, alone.description), (None, None));
         assert!(alone.set.is_empty());

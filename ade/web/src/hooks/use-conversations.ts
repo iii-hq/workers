@@ -4391,10 +4391,15 @@ export function useConversations(
           (c) => ({
             ...c,
             title,
-            sessionMetadata: { ...c.sessionMetadata, title_by: 'client' },
+            sessionMetadata: {
+              ...c.sessionMetadata,
+              title_by: 'client',
+              // The harness tells a rename by a title that isn't this one.
+              title_left: title,
+            },
           }),
           title,
-          ['title_by'],
+          ['title_by', 'title_left'],
         )
       }
     },
@@ -4603,7 +4608,9 @@ export function useConversations(
           metadata: {
             ...metadataFor(conv),
             // These words only hold the place until the harness names the chat.
-            ...(conv.titleManual ? {} : { title_by: 'client' }),
+            ...(conv.titleManual
+              ? {}
+              : { title_by: 'client', title_left: title }),
             ...(projectId ? { project_id: projectId } : {}),
           },
           // A chat someone starts here is a user session; automations and

@@ -63,7 +63,9 @@
   often expensive, model is no longer asked. This now covers conversations in
   Claude Code, Codex and other agents: their agent's later names no longer
   replace the title. Without the `writing` worker a conversation keeps its
-  opening words, and the harness tries again at the next message.
+  opening words, and the harness tries again at the next message. A
+  conversation from before that has a real title keeps it, also where an older
+  client left its provisional mark on it.
 - Observer terminology: "wake" / "arm" is now observe / observer / observing / notify in every
   model-facing text, notice, error and doc. `harness::status` answers `observing` (was
   `expects_wake`) and, verbose, `observers` (was `armed_wakes`); both old keys still go out with

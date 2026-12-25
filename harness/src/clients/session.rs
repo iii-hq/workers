@@ -13,6 +13,9 @@ use crate::error::HarnessError;
 use crate::types::content::ContentBlock;
 use crate::types::message::AgentMessage;
 
+/// The page [`SessionClient::first_user_messages`] reads.
+pub const FIRST_MESSAGES: usize = 20;
+
 /// One active-path entry as returned by `session::messages`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct LoadedEntry {
@@ -949,7 +952,7 @@ impl SessionClient {
         self.read_path(session_id, include_custom, false).await
     }
 
-    /// The first user messages of the active path, one short page.
+    /// The first user messages of the active path: at most [`FIRST_MESSAGES`].
     pub async fn first_user_messages(
         &self,
         session_id: &str,
@@ -957,7 +960,7 @@ impl SessionClient {
         let payload = json!({
             "session_id": session_id,
             "roles": ["user"],
-            "limit": 20,
+            "limit": FIRST_MESSAGES,
             "include_image_data": false,
         });
         let response = self.call("session::messages", payload).await?;

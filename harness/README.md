@@ -1508,8 +1508,10 @@ Known limitation: `session::patch-meta` takes no precondition, so a rename
 that lands between the harness's last read and its write (one RPC) is
 overwritten, with `title_manual` still set. An older
 client's rename, which doesn't set `title_manual`, is kept too: the harness
-notes the provisional title it leaves in place (`title_left`), and a different
-one by the next message is a person's.
+notes the provisional title at the first message (`title_left`), and a different
+one is a person's. A conversation from before this version can hold a real title
+under the client's mark, a heading or a typed name. It keeps it, unless the
+title is still how the first message begins.
 
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },

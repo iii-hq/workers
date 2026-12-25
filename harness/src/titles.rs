@@ -18,7 +18,9 @@
 
 use serde_json::{Value, json};
 
-use crate::clients::session::{LoadedEntry, MetaPatch, SessionSummary};
+use crate::clients::session::{
+    FIRST_MESSAGES, LoadedEntry, MetaPatch, SessionClient, SessionSummary,
+};
 use crate::deps::Deps;
 use crate::text::one_line;
 use crate::types::content::ContentBlock;
@@ -33,10 +35,13 @@ pub const CLIENT: &str = "client";
 pub const AGENT: &str = "agent";
 /// The longest title the harness or an agent gives a conversation.
 pub const MAX_TITLE_CHARS: usize = 60;
-/// Metadata key: the provisional title a failed job left in place. When the
-/// conversation has another one by the next message, a person typed it in an
-/// older client, which doesn't mark a rename.
-const LEFT: &str = "title_left";
+/// Metadata key: the title a client or an agent gave, noted at the first
+/// message or with the agent's name. While the conversation has another one,
+/// that is a name somebody typed in an older client, which doesn't mark a
+/// rename.
+pub const LEFT: &str = "title_left";
+/// The ADE's title for a chat whose first message has no text.
+const UNTITLED: &str = "New chat";
 const WRITE_ID: &str = "writing::title";
 /// `writing` answers within 100 seconds.
 const WRITE_TIMEOUT_MS: u64 = 120_000;
@@ -66,16 +71,25 @@ pub fn wants_title(summary: &SessionSummary) -> bool {
 
 /// Whether a client's opening words are still the title.
 pub fn is_provisional(summary: &SessionSummary) -> bool {
-    summary.meta_str("title_by") == Some(CLIENT)
-        && summary
-            .meta_str(LEFT)
-            .is_none_or(|left| left == summary.title)
+    summary.meta_str("title_by") == Some(CLIENT) && is_as_noted(summary)
+}
+
+/// Whether nobody changed the title since it was noted. Not `meta_str`, which
+/// takes the empty note of a name from before for none.
+fn is_as_noted(summary: &SessionSummary) -> bool {
+    let noted = summary
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get(LEFT))
+        .and_then(Value::as_str);
+    noted.is_none_or(|noted| noted == summary.title)
 }
 
 /// Whether the title just written still goes in. A name the agent gave
 /// meanwhile gives way: the person's rules for titles are in this one.
 fn may_replace(summary: &SessionSummary) -> bool {
-    wants_title(summary) || (may_name(summary) && summary.meta_str("title_by") == Some(AGENT))
+    let agents = summary.meta_str("title_by") == Some(AGENT) && is_as_noted(summary);
+    wants_title(summary) || (may_name(summary) && agents)
 }
 
 fn may_name(summary: &SessionSummary) -> bool {
@@ -106,14 +120,77 @@ pub fn first_message(entries: &[LoadedEntry]) -> Option<String> {
         let Some(AgentMessage::User(user)) = &entry.message else {
             return None;
         };
-        let peer = entry
-            .origin
-            .as_ref()
-            .is_some_and(|origin| origin.get("peer_message").is_some());
         let text = ContentBlock::join_text(&user.content).trim().to_string();
         let says_something = !text.is_empty() && crate::compaction::parse(&text).is_none();
-        (!peer && says_something).then_some(text)
+        (from_person(entry) && says_something).then_some(text)
     })
+}
+
+/// A user message no other session sent.
+fn from_person(entry: &LoadedEntry) -> bool {
+    let peer = entry
+        .origin
+        .as_ref()
+        .is_some_and(|origin| origin.get("peer_message").is_some());
+    matches!(entry.message, Some(AgentMessage::User(_))) && !peer
+}
+
+/// Notes the client's title as the provisional one, before a model is asked.
+/// `false` when it is a name from before the harness noted them: older clients
+/// left their mark also on the headings a model wrote and on what a person
+/// typed. Such a title is noted as none, which keeps it.
+async fn note_provisional(
+    session: &SessionClient,
+    summary: &SessionSummary,
+    entries: &[LoadedEntry],
+) -> bool {
+    let client = summary.meta_str("title_by") == Some(CLIENT);
+    if !client || has(summary, LEFT) || summary.title.trim().is_empty() {
+        return true;
+    }
+    // A page of other sessions' messages can hide the person's later ones.
+    let first_send = entries.iter().filter(|entry| from_person(entry)).count() < 2
+        && entries.len() < FIRST_MESSAGES;
+    let provisional = first_send
+        || summary.title == UNTITLED
+        || first_message(entries).is_some_and(|first| opens(&summary.title, &first));
+    let noted = if provisional {
+        summary.title.as_str()
+    } else {
+        ""
+    };
+    let patch = MetaPatch::set(LEFT, json!(noted)).quiet();
+    if let Err(error) = session.patch_meta(&summary.session_id, &patch).await {
+        tracing::debug!(session_id = %summary.session_id, %error, "could not note the provisional title");
+    }
+    provisional
+}
+
+/// Whether `title` is a client's opening words of `text`: all of it, or its
+/// start and "…". The ADE shortens a mention to "@name", so nothing after one
+/// can be compared.
+fn opens(title: &str, text: &str) -> bool {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut rest = text.as_str();
+    for c in title.trim().chars() {
+        if c == '@' && is_mention(rest) {
+            return true;
+        }
+        match rest.strip_prefix(c) {
+            Some(after) => rest = after,
+            None => return c == '…',
+        }
+    }
+    rest.is_empty()
+}
+
+/// `#file(…)`, or `@name(…)` such as `@session(id="…")`.
+fn is_mention(text: &str) -> bool {
+    let name = |text: &str| {
+        text.find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+            .is_some_and(|end| end > 0 && text[end..].starts_with('('))
+    };
+    text.starts_with("#file(") || text.strip_prefix('@').is_some_and(name)
 }
 
 /// After an accepted send: name the conversation in the background when it
@@ -143,35 +220,22 @@ pub async fn run(deps: &Deps, session_id: &str) -> Outcome {
     if !wants_title(&summary) {
         return Outcome::Skipped("named");
     }
-    let first = match session.first_user_messages(session_id).await {
-        Ok(entries) => first_message(&entries),
+    let entries = match session.first_user_messages(session_id).await {
+        Ok(entries) => entries,
         Err(error) => return Outcome::Failed(error.to_string()),
     };
-    let Some(first) = first else {
+    if !note_provisional(&session, &summary, &entries).await {
+        return Outcome::Skipped("named");
+    }
+    let Some(first) = first_message(&entries) else {
         return Outcome::Skipped("no message to name it after");
     };
     let answer = match write(deps, session_id, &first).await {
         Ok(answer) => answer,
-        Err(error) => {
-            if !summary.title.is_empty() {
-                let left = MetaPatch::set(LEFT, json!(summary.title)).quiet();
-                if let Err(error) = session.patch_meta(session_id, &left).await {
-                    tracing::debug!(session_id, %error, "could not note the provisional title");
-                }
-            }
-            return Outcome::Failed(error);
-        }
+        Err(error) => return Outcome::Failed(error),
     };
     let now = session.summary(session_id).await;
     let title = match (now, answer) {
-        // An older client doesn't mark the name a person types.
-        (Ok(Some(now)), _)
-            if now.title != summary.title
-                && !summary.title.trim().is_empty()
-                && now.meta_str("title_by") != Some(AGENT) =>
-        {
-            return Outcome::Skipped("named meanwhile");
-        }
         (Ok(Some(now)), Some(title)) if may_replace(&now) => title,
         // A model answered without a title, twice: the opening words are the
         // title from now on.

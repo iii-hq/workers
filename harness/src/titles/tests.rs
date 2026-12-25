@@ -366,9 +366,9 @@ async fn a_conversation_is_named_once_from_its_first_message() {
             [json!({ "kind": "chat", "text": FIRST })]
         );
         assert_eq!(
-            fake.calls_to("session::patch-meta"),
-            [json!({ "session_id": "s_main", "title": TITLE,
-                     "set": { "title_by": "harness" }, "unset": [LEFT], "touch": false })]
+            fake.calls_to("session::patch-meta").last(),
+            Some(&json!({ "session_id": "s_main", "title": TITLE,
+                          "set": { "title_by": "harness" }, "unset": [LEFT], "touch": false }))
         );
         // The next message: the title stays, and nothing is asked.
         assert_eq!(run(&fake.deps, "s_main").await, Outcome::Skipped("named"));
@@ -437,6 +437,102 @@ async fn a_rename_after_a_failed_title_is_kept() {
 /// A model that answers without a title would do so again: the opening words
 /// become the title.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rename_of_the_agents_name_is_kept() {
+    let fake = Fake::new(provisional()).await;
+    fake.data.lock().unwrap().on_write = Some(json!({
+        "title": "My retry notes",
+        "metadata": { "title_by": "agent", LEFT: "retry.ts" },
+    }));
+    assert_eq!(
+        run(&fake.deps, "s_main").await,
+        Outcome::Skipped("named meanwhile")
+    );
+    assert_eq!(fake.meta()["title"], "My retry notes");
+}
+
+#[test]
+fn a_clients_opening_words_are_told_from_a_name() {
+    let mention = "#file(/work/app/retry.ts:1-9) explain it";
+    for (title, text, opening) in [
+        ("Read src/webhooks/retry.ts and…", FIRST, true),
+        ("Fix the login", "Fix\n the  login", true),
+        ("@retry.ts:1-9 explain it", mention, true),
+        ("Ask @KAN-12", "Ask @kanban(id=\"6ac4\")", true),
+        ("Webhook retry delays", FIRST, false),
+        ("Read src", FIRST, false),
+        ("Retry…", FIRST, false),
+        ("Mail @ana", "Mail @ana about it", false),
+        ("🚀", FIRST, false),
+    ] {
+        assert_eq!(opens(title, text), opening, "{title}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_name_from_before_this_harness_is_kept() {
+    let picture = json!({ "entry_id": "e_u2", "message": {
+        "role": "user", "content": [], "timestamp": 3 } });
+    for (name, second, outcome) in [
+        (
+            "Webhook retry delays",
+            Some(user("e_u2", "And the tests?")),
+            Outcome::Skipped("named"),
+        ),
+        (
+            "Webhook retry delays",
+            Some(picture),
+            Outcome::Skipped("named"),
+        ),
+        // Still the opening words: nobody named this one.
+        (
+            "Read src/webhooks/retry.ts and…",
+            Some(user("e_u2", "And the tests?")),
+            title(TITLE),
+        ),
+        // It began with a picture, before the harness noted anything.
+        (
+            "New chat",
+            Some(user("e_u2", "And the tests?")),
+            title(TITLE),
+        ),
+        // The first message: a client's words, however it shortened them.
+        ("retry.ts", None, title(TITLE)),
+    ] {
+        let mut meta = provisional();
+        meta["title"] = json!(name);
+        let fake = Fake::new(meta).await;
+        fake.data.lock().unwrap().messages.extend(second);
+        assert_eq!(run(&fake.deps, "s_main").await, outcome, "{name}");
+        if outcome == Outcome::Skipped("named") {
+            assert_eq!(fake.meta()["title"], name);
+            assert!(fake.calls_to("writing::title").is_empty());
+            // The next message changes nothing either.
+            assert_eq!(run(&fake.deps, "s_main").await, outcome);
+            assert_eq!(fake.meta()["title"], name);
+            assert!(fake.calls_to("writing::title").is_empty());
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_that_begins_with_a_picture_is_named_by_the_first_text() {
+    let mut meta = provisional();
+    meta["title"] = json!("New chat");
+    let fake = Fake::new(meta).await;
+    let text = std::mem::replace(
+        &mut fake.data.lock().unwrap().messages,
+        vec![json!({ "entry_id": "e_u0", "message": {
+            "role": "user", "content": [], "timestamp": 1 } })],
+    );
+    assert!(matches!(
+        run(&fake.deps, "s_main").await,
+        Outcome::Skipped("no message to name it after")
+    ));
+    fake.data.lock().unwrap().messages.extend(text);
+    assert_eq!(run(&fake.deps, "s_main").await, title(TITLE));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bad_answer_settles_the_opening_words() {
     for (meta, words) in [
         (
@@ -454,7 +550,7 @@ async fn a_bad_answer_settles_the_opening_words() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rename_while_the_model_answers_is_kept() {
-    // The second is an older client's, which marks nothing.
+    // The second is an older client's: the chat keeps its provisional mark.
     for metadata in [json!({ "title_manual": true }), json!({})] {
         let fake = Fake::new(provisional()).await;
         fake.data.lock().unwrap().on_write =
@@ -463,7 +559,9 @@ async fn a_rename_while_the_model_answers_is_kept() {
             run(&fake.deps, "s_main").await,
             Outcome::Skipped("named meanwhile")
         );
-        assert!(fake.calls_to("session::patch-meta").is_empty());
+        // The next message changes nothing either.
+        assert_eq!(run(&fake.deps, "s_main").await, Outcome::Skipped("named"));
+        assert_eq!(fake.calls_to("writing::title").len(), 1);
         assert_eq!(fake.meta()["title"], "My retry notes");
     }
 }
@@ -471,7 +569,8 @@ async fn a_rename_while_the_model_answers_is_kept() {
 /// The agent's own name only fills in when nothing better came.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_name_the_agent_gave_meanwhile_gives_way_to_a_title_only() {
-    let agent = json!({ "title": "retry.ts", "metadata": { "title_by": "agent" } });
+    let agent = json!({ "title": "retry.ts",
+        "metadata": { "title_by": "agent", LEFT: "retry.ts" } });
     let fake = Fake::new(provisional()).await;
     fake.data.lock().unwrap().on_write = Some(agent.clone());
     assert_eq!(run(&fake.deps, "s_main").await, title(TITLE));
