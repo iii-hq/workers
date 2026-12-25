@@ -4,7 +4,7 @@
 
 mod support;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1656,6 +1656,168 @@ async fn the_same_failure_with_other_values_is_the_same_and_says_which_are_new()
     assert!(json["holes"][0].get("new").is_none(), "{json}");
 }
 
+/// As an agent's call comes.
+async fn by_an_agent<T>(call: impl Future<Output = T>) -> T {
+    let agent = support::called_by("harness", true);
+    iii_sdk::scope(Some(agent), Box::pin(call)).await
+}
+
+const VALUE: &str = "copper-lantern-river";
+const KEY: &str = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj";
+/// Its last line: only the lines around it tell what it is.
+const TAIL: &str = "9vQ2xLw8Rk3TzP5s";
+
+/// Lines of the hour before `at` with a value, a password and a private key in them, and a few without.
+fn with_secrets(at: f64) -> Vec<L> {
+    let mut all: Vec<L> = (0..150)
+        .map(|i| {
+            l(
+                at + f64::from(i) * 2.0,
+                format!("The bank refused {VALUE} for order {i}"),
+            )
+        })
+        .collect();
+    all.extend((0..3).map(|i| {
+        l(
+            at + 600.0 + f64::from(i),
+            format!("The bank refused a card for order {i}"),
+        )
+    }));
+    let mut login = l(at + 700.0, "login password=tide-lamp-9431 refused");
+    login.level = "error";
+    all.push(login);
+    // A crash that says no level.
+    all.push(l(at + 710.0, format!("TypeError: no route for {VALUE}")));
+    let key = [
+        "-----END PRIVATE KEY-----",
+        TAIL,
+        KEY,
+        "-----BEGIN PRIVATE KEY-----",
+    ];
+    all.extend(
+        key.iter()
+            .enumerate()
+            .map(|(i, text)| l(at + 800.0 + i as f64, format!("cert {text}"))),
+    );
+    all
+}
+
+/// iii cloud looks for words in what is hidden too. What it finds, or how much, would tell an agent a value one letter
+/// after another: so an agent's right guess is answered as a wrong one is, and iii cloud gets neither.
+#[tokio::test]
+async fn an_agents_right_guess_at_a_secret_is_answered_as_a_wrong_one() {
+    const GUESSES: [[&str; 2]; 6] = [
+        ["refused copper", "refused zebra"],
+        [VALUE, "zebra-lantern-river"],
+        ["password=tide", "password=zebr"],
+        ["route for copper", "route for zebra"],
+        ["MIIEvQIBADAN", "MIIEvQIBADAZ"],
+        ["cert 9vQ2", "cert 9vQ3"],
+    ];
+    // All of the log is read, or only what is newer than half an hour.
+    for (broken, size) in [(None, 50), (Some(1_800.0), PAGE)] {
+        let mut lines = with_secrets(100.0);
+        lines.extend(with_secrets(4_000.0));
+        if broken.is_some() {
+            lines.extend(
+                (0..1_100).map(|i| l(1_900.0 + f64::from(i), format!("Label {i} printed"))),
+            );
+        }
+        let w = world_with(3_600.0, size, lines, broken, Duration::ZERO).await;
+        w.search.person.store(true, Ordering::SeqCst);
+        w.h.ctx.known_secrets.lock().unwrap().push(VALUE.into());
+        let said = async |search: &str| {
+            let mut ask = w.request(3_600.0, 0.0);
+            ask.search = Some(search.into());
+            by_an_agent(said_within(&w.h.ctx, ask, LONG)).await.unwrap()
+        };
+        let lines = async |group: &str, search: &str, cursor: Option<String>| {
+            let mut ask = ask_lines(&w, group, 3_600.0, cursor);
+            ask.search = Some(search.into());
+            by_an_agent(lines_within(&w.h.ctx, ask, LONG))
+                .await
+                .unwrap()
+        };
+        let all = by_an_agent(said_within(&w.h.ctx, w.request(3_600.0, 0.0), LONG));
+        let all = all.await.unwrap();
+        let refused = all.groups.iter().find(|g| g.count == 150).unwrap();
+        for [right, wrong] in GUESSES {
+            let [right_said, wrong_said] = [said(right).await, said(wrong).await];
+            assert_eq!(right_said, wrong_said, "{right}");
+            assert_eq!(
+                (right_said.read, right_said.groups.len()),
+                (0, 0),
+                "{right}"
+            );
+            assert_eq!(right_said.total, broken.is_none().then_some(0), "{right}");
+            let [right_lines, wrong_lines] = [
+                lines(&refused.id, right, None).await,
+                lines(&refused.id, wrong, None).await,
+            ];
+            assert_eq!(right_lines, wrong_lines, "{right}");
+            assert_eq!(right_lines.lines, [], "{right}");
+        }
+        // What it reads it finds: by the words, and where one was hidden.
+        for (words, count) in [
+            ("The bank refused", 153),
+            ("a card", 3),
+            ("refused [redacted] for", 150),
+            ("password=[redacted]", 1),
+            ("route for [redacted]", 1),
+            ("cert ", 4),
+        ] {
+            let found = said(words).await;
+            assert_eq!(
+                (
+                    found.read,
+                    found.groups.iter().map(|g| g.count).sum::<u64>()
+                ),
+                (count, count),
+                "{words}"
+            );
+            assert_eq!(found.capped.is_some(), broken.is_some());
+            for g in &found.groups {
+                let of = all
+                    .groups
+                    .iter()
+                    .find(|o| o.id == g.id)
+                    .unwrap_or_else(|| panic!("{words}: {}", g.say));
+                assert_eq!((&g.say, g.count), (&of.say, of.count));
+                let (mut told, mut cursor) = (0, None);
+                loop {
+                    let page = lines(&g.id, words, cursor).await;
+                    assert!(page.lines.iter().all(|l| l.text.contains(words)
+                        && ![VALUE, KEY, TAIL].iter().any(|s| l.text.contains(s))));
+                    told += page.lines.len() as u64;
+                    cursor = page.cursor.filter(|_| told < g.count);
+                    if cursor.is_none() {
+                        break;
+                    }
+                }
+                assert_eq!(told, g.count, "{words}: {}", g.say);
+            }
+        }
+        let asked = async || {
+            let all = w.server.received_requests().await.unwrap();
+            let words = all.iter().filter_map(|r| {
+                let mut of = r.url.query_pairs();
+                of.find(|(name, _)| name == "q")
+                    .map(|(_, q)| q.into_owned())
+            });
+            words
+                .filter(|q| !WORDS.contains(&q.as_str()))
+                .collect::<HashSet<_>>()
+        };
+        assert_eq!(asked().await, HashSet::new());
+        // The person's search is iii cloud's, and so is the count.
+        let mut ask = w.request(3_600.0, 0.0);
+        ask.search = Some("refused copper".into());
+        let mine = said_within(&w.h.ctx, ask, LONG).await.unwrap();
+        assert_eq!((mine.total, mine.read), (Some(150), 150));
+        assert_eq!(asked().await, HashSet::from(["refused copper".into()]));
+    }
+}
+
 /// Lines of another time that iii cloud answers are neither told nor counted.
 #[tokio::test]
 async fn a_line_outside_the_window_is_not_told() {
@@ -1805,7 +1967,7 @@ async fn an_env_file_that_is_a_link_is_read_and_one_that_can_t_be_is_told() {
             folder: Some(dir.path().to_path_buf()),
             ..Default::default()
         };
-        let found = iii_cloud::place::hidden(&w.h.ctx, &here);
+        let found = iii_cloud::place::hidden(&w.h.ctx, &here, iii_cloud::pipe::Look::to_hide());
         let took = worked() - started;
         // A build without optimization takes some seconds.
         let most = if cfg!(debug_assertions) { 10.0 } else { 2.0 };
@@ -1938,7 +2100,7 @@ async fn an_env_file_that_is_a_link_is_read_and_one_that_can_t_be_is_told() {
     assert!(!told.contains("*/.env"), "{told}");
     // One folder more, or one file after as many: what is there isn't known.
     let folders = |dir: &std::path::Path| {
-        for n in 0..100 {
+        for n in 0..1_000 {
             std::fs::create_dir(dir.join(format!("w{n}"))).unwrap();
         }
     };
@@ -1957,6 +2119,107 @@ async fn an_env_file_that_is_a_link_is_read_and_one_that_can_t_be_is_told() {
     };
     let (found, _) = case("its own", &own);
     assert!(found.contains(&"only-here".to_string()), "{found:?}");
+}
+
+/// A value of a file that can't be read may be in any line: an agent gets the counts, the person the words.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_reads_no_words_of_a_log_where_a_value_may_stand() {
+    use support::live::{as_agent, as_caller, as_person};
+    let line = l(1.0, "the bank refused copper-lantern for ana");
+    let w = world(3600.0, 50, vec![line]).await;
+    let dir = tempfile::tempdir().unwrap();
+    support::pipe::make(&dir.path().join(".env"));
+    used(&w, dir.path(), ENV);
+    let ctx = &w.h.ctx;
+    let read = async || {
+        let said = said_within(ctx, w.request(3600.0, 0.0), LONG)
+            .await
+            .unwrap();
+        let asked = ask_lines(&w, &said.groups[0].id, 3600.0, None);
+        (said, lines_within(ctx, asked, LONG).await.unwrap())
+    };
+    let (whole, lines) = as_person(read()).await;
+    let g = &whole.groups[0];
+    assert!(g.sample.text.contains("copper-lantern"), "{g:?}");
+    assert!(lines.lines[0].text.contains("copper-lantern"));
+    let shown = "couldn't be read whole, so a value kept there may be shown here.";
+    assert!(whole.unhidden.unwrap().ends_with(shown));
+    let agents = [
+        as_agent("a-chat", read()).await,
+        as_caller("code-runner", read()).await,
+        as_caller("queue", read()).await,
+    ];
+    for (said, lines) in agents {
+        let all = json!([said, lines]).to_string();
+        for word in ["copper", "bank", "ana\""] {
+            assert!(!all.contains(word), "{word}: {all}");
+        }
+        let (a, b) = (&said.groups[0], &whole.groups[0]);
+        assert_eq!((&a.id, a.count, a.level), (&b.id, b.count, b.level));
+        assert_eq!((&a.last, &a.buckets), (&b.last, &b.buckets));
+        assert_eq!(lines.lines.len(), 1);
+        let why = said.unhidden.unwrap();
+        assert!(why.starts_with("`.env` couldn't be read whole"), "{why}");
+        assert!(why.contains("the counts stay"), "{why}");
+        assert_eq!(lines.unhidden, Some(why));
+    }
+}
+
+/// A page reads the log by itself: no pipe is opened for that, and it has every word. An agent that says the same of its
+/// reading gets it without what the pipe holds.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_page_that_reads_the_log_by_itself_opens_no_pipe() {
+    use support::live::{as_agent, as_person};
+    let line = l(1.0, "the bank refused copper-lantern for ana");
+    let w = world(3600.0, 50, vec![line]).await;
+    let dir = tempfile::tempdir().unwrap();
+    used(&w, dir.path(), ENV);
+    let file = dir.path().join(".env");
+    let pipe = support::pipe::Pipe::giving(&file, "PAY_KEY=copper-lantern\n");
+    let read = |unasked| {
+        let request = SaidRequest {
+            unasked,
+            ..w.request(3600.0, 0.0)
+        };
+        async {
+            let told = said_within(&w.h.ctx, request, LONG).await.unwrap();
+            (told.groups[0].sample.text.clone(), told.unhidden)
+        }
+    };
+    let whole = "the bank refused copper-lantern for ana".to_string();
+    let why = "`.env` wasn't opened, so a value kept there may be shown here.";
+    let told = as_person(read(Some(true))).await;
+    assert_eq!(told, (whole, Some(why.into())));
+    assert_eq!(pipe.asked(), 0);
+    let hidden = ("the bank refused [redacted] for ana".to_string(), None);
+    assert_eq!(as_agent("a-chat", read(Some(true))).await, hidden);
+    assert_eq!(pipe.asked(), 1);
+    // What it gave is known from now on, and hidden for the page too.
+    assert_eq!(as_person(read(Some(true))).await, hidden);
+    assert_eq!(as_person(read(None)).await, hidden);
+    assert_eq!(pipe.asked(), 1);
+}
+
+/// One that was opened and gave nothing couldn't be read, also for a page that doesn't open it again.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_pipe_that_gave_nothing_is_said_to_be_unread() {
+    use support::live::as_person;
+    let w = world(3600.0, 50, vec![l(1.0, "the bank refused ana")]).await;
+    let dir = tempfile::tempdir().unwrap();
+    support::pipe::make(&dir.path().join(".env"));
+    used(&w, dir.path(), ENV);
+    for unasked in [None, Some(true)] {
+        let request = SaidRequest {
+            unasked,
+            ..w.request(3600.0, 0.0)
+        };
+        let told = as_person(said_within(&w.h.ctx, request, LONG)).await;
+        let why = told.unwrap().unhidden.unwrap();
+        assert!(why.starts_with("`.env` couldn't be read whole, "), "{why}");
+    }
 }
 
 /// A log of the longest and slowest lines anybody can write, without an end.

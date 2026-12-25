@@ -9,10 +9,11 @@
 # agent (handoff, handoff::stop) and stopping a local run (check::cancel); the
 # page's live streams and alerts; and the internal on-* functions. The agent
 # reads (api, status, check, values, propose) and prepares; the person confirms.
-# The one exception is iii-cloud::auto::deploy and iii-cloud::auto::fill: they check the hand-off
-# themselves (automatic, still going, environment not production per iii cloud now). auto::deploy
-# does what the page's assisted deploy does, including pointing the environment at its own branch
-# and the checked compose file.
+# The one exception is iii-cloud::auto::*: each takes a hand-off, and one function of the worker
+# (`power::may`) decides from it and from iii cloud as it is now. Without the person's word they reach
+# what is not production; production takes the reach `production`, which the person gives
+# (handoff, handoff::reach), in that hand-off's own chat. auto::deploy does what the page's deploy
+# does, including pointing an environment at its own branch and the checked compose file.
 # iii-cloud::secret::provide takes a secret value: the person types it on the
 # page, and the agent only sees that it was saved.
 #
@@ -37,7 +38,10 @@ rules:
   - '!iii-cloud::handoff'
   # Ties a chat to a hand-off: the page's, after it opens the chat (another chat's work would be followed).
   - '!iii-cloud::handoff::bind'
-  # The person's words and answers into the agent's chat, from the page's mini chat: never the agent's own call.
+  # How far an agent may go in an environment: the person's word, never an agent's.
+  - '!iii-cloud::handoff::reach'
+  # The page's mini chat: what an agent says and asks, and the person's words and answers into it. Never an agent's call.
+  - '!iii-cloud::agent::feed'
   - '!iii-cloud::agent::send'
   - '!iii-cloud::agent::answer'
   # The page's sign-out and cancel of a waiting sign-in.
@@ -57,6 +61,7 @@ rules:
   - '!iii-cloud::on-change'
   - '!iii-cloud::on-config-change'
   - '!iii-cloud::ui-content'
+  - '!iii-cloud::native-ui'
   # Person-only (owner decision, 26/11): deploy, approve, merge, and every
   # write to iii cloud (variables, secrets, settings, rollback).
   - '!iii-cloud::deploy'

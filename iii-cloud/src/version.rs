@@ -37,6 +37,10 @@ pub struct VersionChangesRequest {
     pub from: String,
     /// The deployment to compare to.
     pub to: String,
+    /// Nobody asked for this, a page of the person's reads it by itself: an env file that is a pipe (1Password's, which
+    /// may ask the person first) is not opened for it, and `unhidden` names it. From anybody else it changes nothing.
+    #[serde(default)]
+    pub unasked: Option<bool>,
 }
 
 /// What `to` has that `from` has not, and the other way round.
@@ -236,7 +240,7 @@ enum Repository {
     Github { gh: String, name: String },
 }
 
-struct Pair {
+pub(crate) struct Pair {
     from: VersionRef,
     to: VersionRef,
     /// The environment's compose file.
@@ -244,6 +248,33 @@ struct Pair {
     repository: Repository,
     secrets: Hider,
     unhidden: Option<String>,
+}
+
+impl Pair {
+    /// Two commits of one folder, neither of them a deployment's.
+    pub(crate) fn of_folder(
+        folder: PathBuf,
+        [from, to]: [String; 2],
+        manifest: Option<&str>,
+        hidden: place::Hidden,
+    ) -> Self {
+        let commit = |commit| VersionRef {
+            deployment_id: String::new(),
+            number: None,
+            commit,
+        };
+        Pair {
+            from: commit(from),
+            to: commit(to),
+            manifest: manifest
+                .filter(|m| inside(m).is_ok())
+                .unwrap_or("worker-compose.yaml")
+                .to_string(),
+            repository: Repository::Folder(folder),
+            secrets: Hider::new(&hidden.values),
+            unhidden: hidden.unread,
+        }
+    }
 }
 
 async fn pair(ctx: &Ctx, environment_id: &str, from: &str, to: &str) -> Res<Pair> {
@@ -269,7 +300,8 @@ async fn pair(ctx: &Ctx, environment_id: &str, from: &str, to: &str) -> Res<Pair
         .filter(|p| place::plain(p))
         .map(str::to_owned);
     let folder = project.as_deref().and_then(|p| place::folder(ctx, p));
-    let hidden = place::hidden(ctx, &place::here_of(ctx, &place, &environment).await);
+    let here = place::here_of(ctx, &place, &environment).await;
+    let hidden = place::hidden(ctx, &here, crate::pipe::Look::to_hide());
     let secrets = Hider::new(&hidden.values);
     let here = match folder {
         Some(folder) if have(&folder, [&from.commit, &to.commit]).await => {
@@ -494,7 +526,16 @@ pub fn holds_secrets(path: &str) -> bool {
 
 /// `iii-cloud::version::changes`.
 pub async fn changes(ctx: &Ctx, request: VersionChangesRequest) -> Res<VersionChanges> {
-    let pair = pair(ctx, &request.environment_id, &request.from, &request.to).await?;
+    let pair = Box::pin(pair(
+        ctx,
+        &request.environment_id,
+        &request.from,
+        &request.to,
+    ));
+    changes_of(crate::pipe::for_page(ctx, request.unasked, pair).await?).await
+}
+
+pub(crate) async fn changes_of(pair: Pair) -> Res<VersionChanges> {
     let mut read = match &pair.repository {
         Repository::Folder(folder) => folder_changes(folder, &pair).await?,
         Repository::Github { gh, name } => github_changes(gh, name, &pair).await?,
@@ -1160,21 +1201,35 @@ fn one_secret(key: &str, value: &Value) -> bool {
 
 /// `iii-cloud::version::file`.
 pub async fn file(ctx: &Ctx, request: VersionFileRequest) -> Res<VersionFileTexts> {
-    let path = inside(&request.path)?.to_string();
+    if let Some(closed) = closed(&request.path)? {
+        return Ok(closed);
+    }
+    let pair = pair(ctx, &request.environment_id, &request.from, &request.to).await?;
+    file_of(pair, &request.path).await
+}
+
+/// What is told of a file that is a secret by its name, without asking anybody.
+pub(crate) fn closed(path: &str) -> Res<Option<VersionFileTexts>> {
+    let path = inside(path)?;
+    Ok(holds_secrets(path).then(|| unopened(path, None)))
+}
+
+fn unopened(path: &str, from_path: Option<String>) -> VersionFileTexts {
     let secret = FileText {
         state: FileState::Secret,
         ..FileText::default()
     };
-    if holds_secrets(&path) {
-        return Ok(VersionFileTexts {
-            path,
-            from_path: None,
-            from: secret.clone(),
-            to: secret,
-            unhidden: None,
-        });
+    VersionFileTexts {
+        path: path.to_string(),
+        from_path,
+        from: secret.clone(),
+        to: secret,
+        unhidden: None,
     }
-    let pair = pair(ctx, &request.environment_id, &request.from, &request.to).await?;
+}
+
+pub(crate) async fn file_of(pair: Pair, path: &str) -> Res<VersionFileTexts> {
+    let path = inside(path)?.to_string();
     let (from, to) = tokio::join!(
         blob(&pair, &pair.from.commit, &path, TEXT),
         blob(&pair, &pair.to.commit, &path, TEXT),
@@ -1195,13 +1250,7 @@ pub async fn file(ctx: &Ctx, request: VersionFileRequest) -> Res<VersionFileText
             .and_then(|f| f.from_path);
         if let Some(old) = &from_path {
             if holds_secrets(old) {
-                return Ok(VersionFileTexts {
-                    path,
-                    from_path,
-                    from: secret.clone(),
-                    to: secret,
-                    unhidden: None,
-                });
+                return Ok(unopened(&path, from_path));
             }
             from = blob(&pair, &pair.from.commit, inside(old)?, TEXT).await?;
         }

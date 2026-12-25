@@ -9,6 +9,7 @@ use crate::check::{Selected, selected, selected_for, selected_of};
 use crate::cloud::Req;
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res};
+use crate::pipe::Look;
 use crate::secret::Written;
 use crate::store::State;
 use crate::types::{ConnStatus, EnvironmentBrief, LocalOutcome, Project, WorkspaceMode};
@@ -49,15 +50,56 @@ pub fn id<'a>(field: &str, id: &'a str) -> Res<&'a str> {
     }
 }
 
+fn connected(s: &crate::store::State) -> Option<&crate::types::Connection> {
+    (s.connection.as_ref()).filter(|c| c.status == ConnStatus::Connected)
+}
+
+/// The teams to ask for something: the person's, then the ones of what they used here.
+fn teams(s: &crate::store::State) -> Vec<String> {
+    let mut teams: Vec<String> = Vec::new();
+    let conn = connected(s);
+    let mine = conn.into_iter().flat_map(|c| c.teams.iter().map(|t| &t.id));
+    let key = conn.and_then(|c| c.api_key.as_ref()).map(|k| &k.team_id);
+    let recent = s.recent_projects.iter().filter_map(|r| r.team_id.as_ref());
+    for team in mine.chain(key).chain(recent) {
+        if plain(team) && !teams.contains(team) {
+            teams.push(team.clone());
+        }
+    }
+    teams
+}
+
+/// A cloud project the person can open, as iii cloud has it now, and its team.
+pub async fn project(ctx: &Ctx, project_id: &str) -> Res<(String, Value)> {
+    let project = id("cloud_project_id", project_id)?;
+    for team in ctx.store.read(teams) {
+        let asked = Req::get(format!("/teams/{team}/projects/{project}"));
+        match ctx.call(&asked).await {
+            Ok(body) if crate::project::is_removed(&body) => {
+                return Err(CloudError::new(
+                    "PROJECT_DELETED",
+                    "That project no longer exists in iii cloud.",
+                ));
+            }
+            Ok(body) => return Ok((team, body)),
+            // Another team's, or none of the person's: ask the next.
+            Err(e) if matches!(e.status, Some(403 | 404)) => {}
+            Err(e) => return Err(owner(e)),
+        }
+    }
+    // Signed out, no team was asked: say that, not that the project isn't there.
+    ctx.credential().await?;
+    Err(CloudError::new(
+        "NO_ACCESS",
+        "You can't open that project in iii cloud.",
+    ))
+}
+
 /// Where `environment_id` is: among what this machine knows, else in the person's teams.
 pub async fn find(ctx: &Ctx, environment_id: &str) -> Res<Place> {
     let environment = id("environment_id", environment_id)?;
     let (known, teams) = ctx.store.read(|s| {
-        let conn = s
-            .connection
-            .as_ref()
-            .filter(|c| c.status == ConnStatus::Connected);
-        let key = conn.and_then(|c| c.api_key.as_ref());
+        let key = connected(s).and_then(|c| c.api_key.as_ref());
         let here = s.project.as_ref().filter(|p| {
             p.environments.iter().any(|e| e.id == environment)
                 || p.environment.as_ref().is_some_and(|e| e.id == environment)
@@ -73,16 +115,15 @@ pub async fn find(ctx: &Ctx, environment_id: &str) -> Res<Place> {
             .or_else(|| {
                 key.filter(|k| k.environment_id == environment)
                     .map(|k| k.team_id.clone())
-            });
-        let mut teams: Vec<String> = Vec::new();
-        let mine = conn.into_iter().flat_map(|c| c.teams.iter().map(|t| &t.id));
-        let recent = s.recent_projects.iter().filter_map(|r| r.team_id.as_ref());
-        for team in mine.chain(key.map(|k| &k.team_id)).chain(recent) {
-            if !teams.contains(team) {
-                teams.push(team.clone());
-            }
-        }
-        (known, teams)
+            })
+            .or_else(|| {
+                let mut worked = s.handoffs.iter().rev();
+                worked
+                    .find(|h| h.environment_id == environment)
+                    .map(|h| h.team_id.clone())
+            })
+            .filter(|team| plain(team));
+        (known, teams(s))
     });
     let at = |team: String| Place {
         team,
@@ -105,6 +146,13 @@ pub async fn find(ctx: &Ctx, environment_id: &str) -> Res<Place> {
     Err(no_environment())
 }
 
+fn unreadable() -> CloudError {
+    CloudError::new(
+        "CLOUD_UNREADABLE",
+        "iii cloud's answer about that environment can't be read.",
+    )
+}
+
 fn no_environment() -> CloudError {
     CloudError::new("NO_ENVIRONMENT", "None of your teams has that environment.")
 }
@@ -114,6 +162,15 @@ fn no_environment() -> CloudError {
 pub async fn environment(ctx: &Ctx, place: &Place) -> Res<Value> {
     match ctx.call(&Req::get(place.route(""))).await.map_err(owner) {
         Ok(found) if crate::project::is_removed(&found) => Err(no_environment()),
+        // Another one's answer is none.
+        Ok(found)
+            if found
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id != place.environment) =>
+        {
+            Err(unreadable())
+        }
         Ok(found) => {
             let file = found.get("manifest").and_then(Value::as_str);
             let known = |s: &State| {
@@ -147,6 +204,11 @@ pub struct Chosen {
 }
 
 impl Chosen {
+    /// Its project's id in iii cloud.
+    pub fn project(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
+
     /// Where its compose file is read: where it runs, else the person's folder.
     pub fn compose_dir(&self) -> Option<&Path> {
         let run = Some(self.sel.workspace.as_path()).filter(|w| !w.as_os_str().is_empty());
@@ -207,27 +269,6 @@ impl Chosen {
     }
 }
 
-/// [`chosen`], to write a value there. Who may is judged by the same reading of the one in use as where it goes: another
-/// one may be taken into use at any moment.
-pub async fn chosen_to_write(ctx: &Ctx, environment_id: Option<&str>) -> Res<Chosen> {
-    let here = Chosen::here(ctx);
-    if let Some(id) = environment_id {
-        may_write(&here, id)?;
-    }
-    chosen_from(ctx, environment_id, here).await
-}
-
-/// In another environment than `here`, the one in use, only the person sets a value.
-pub fn may_write(here: &Res<Chosen>, environment: &str) -> Res<()> {
-    if here
-        .as_ref()
-        .is_ok_and(|here| here.sel.env.id == environment)
-    {
-        return Ok(());
-    }
-    crate::generate::only_the_person("sets a value in an environment that isn't in use")
-}
-
 /// The environment `environment_id` names, as iii cloud has it now; without one, or when it is the
 /// one in use, what is in use.
 pub async fn chosen(ctx: &Ctx, environment_id: Option<&str>) -> Res<Chosen> {
@@ -246,12 +287,7 @@ async fn chosen_from(ctx: &Ctx, environment_id: Option<&str>, here: Res<Chosen>)
     if found.get("branch").is_none_or(Value::is_null) {
         found["branch"] = Value::from("");
     }
-    let env = crate::project::env_info(&found).ok_or_else(|| {
-        CloudError::new(
-            "CLOUD_UNREADABLE",
-            "iii cloud's answer about that environment can't be read.",
-        )
-    })?;
+    let env = crate::project::env_info(&found).ok_or_else(unreadable)?;
     let project = found
         .get("project_id")
         .and_then(Value::as_str)
@@ -521,12 +557,55 @@ pub fn home_of(ctx: &Ctx, place: &Place, environment: &Value) -> Option<PathBuf>
     }
 }
 
-/// Bytes read of all the `.env` files of a project, how many of them, the folders in it that are looked in, and
-/// the names looked at in each.
+/// `here`, as far as this machine's own records say it: nobody is asked.
+pub fn here_known(ctx: &Ctx, environment: &str) -> Here {
+    if let Ok(sel) = selected(ctx)
+        && sel.env.id == environment
+    {
+        return Here {
+            folder: folder_of(ctx, environment),
+            run: Some(sel.workspace),
+            manifest: sel.env.manifest,
+        };
+    }
+    let path = |p: &str| (!p.is_empty()).then(|| PathBuf::from(p));
+    let own = ctx.store.read(|s| {
+        let mut worked = s.handoffs.iter().rev();
+        let h = worked.find(|h| h.environment_id == environment)?;
+        Some(Here {
+            folder: h
+                .live
+                .home
+                .as_ref()
+                .and_then(|p| path(p.checkout.as_deref()?)),
+            run: path(&h.workspace_path),
+            manifest: h.env.as_ref().and_then(|e| e.manifest.clone()),
+        })
+    });
+    let own = own.unwrap_or_default();
+    // Where a deployment of it was made from.
+    let made = || {
+        ctx.store.read(|s| {
+            let of = |d: &&crate::types::Deploy| d.environment_id == environment;
+            let from = |d: &crate::types::Deploy| path(&s.deploy_origins.get(&d.id)?.path);
+            s.deploys.iter().filter(of).find_map(from)
+        })
+    };
+    let folder = own.folder.or_else(|| folder_of(ctx, environment));
+    Here {
+        folder: folder.or_else(made),
+        ..own
+    }
+}
+
+/// Bytes read of all the `.env` files of a project, how many of them, the folders in it that are looked in, all that
+/// is looked at to find those, the names looked at in each, and how long all of that may take.
 const ENV_BYTES: u64 = 2 << 20;
 const ENV_FILES: usize = 200;
-const FOLDERS: usize = 100;
+const FOLDERS: usize = 1_000;
+const ENTRIES: usize = 10_000;
 const NAMES: usize = 5_000;
+const LOOKS: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// What is hidden in the lines and the files of an environment.
 #[derive(Default)]
@@ -537,29 +616,59 @@ pub struct Hidden {
     pub unread: Option<String>,
 }
 
+/// How `Hidden::unread` ends: for the person, whose screens show what a log says all the same.
+pub(crate) const SHOWN: &str = "so a value kept there may be shown here.";
+
 /// The values never shown in a line or a file of the environment: the ones the person gave, and
 /// those of the project's `.env` files (`.env.local`, `.env.production`), but for the ordinary ones (`LOG_LEVEL=info`), which would
-/// hide the words of half the lines. And what couldn't be read of them.
-pub fn hidden(ctx: &Ctx, here: &Here) -> Hidden {
-    use crate::bounded::{Own, own};
+/// hide the words of half the lines. And what couldn't be read of them. `look`: whether a pipe is opened for it.
+pub fn hidden(ctx: &Ctx, here: &Here, look: Look) -> Hidden {
+    crate::pipe::waiting(|| look_for_hidden(ctx, here, look))
+}
+
+fn look_for_hidden(ctx: &Ctx, here: &Here, look: Look) -> Hidden {
+    use crate::bounded::{Own, held, own};
     let folder = here.folder.as_deref();
+    let until = std::time::Instant::now() + LOOKS;
     let mut out: Vec<String> = ctx.known_secrets.lock().unwrap().clone();
     let mut unread: Vec<String> = Vec::new();
+    // Only pipes that nobody asked to open: it isn't said that they couldn't be read.
+    let mut unopened = true;
     let mut room = ENV_BYTES;
     let mut files = 0;
-    let (dirs, more) = env_dirs(ctx, here);
+    let (dirs, mut more) = env_dirs(ctx, here);
+    let mut found: Vec<PathBuf> = Vec::new();
+    for dir in &dirs {
+        // A slow disk, or folders full of files: those that are left count as not read.
+        if std::time::Instant::now() >= until {
+            more = true;
+            break;
+        }
+        found.extend(env_files(dir));
+    }
     if more {
         unread.push(format!("`{EVERY_FOLDER}`"));
+        unopened = false;
     }
-    for file in dirs.iter().flat_map(|dir| env_files(dir)) {
+    let mut secret = |text: &[u8]| {
+        let pairs = crate::local::parse_env(&String::from_utf8_lossy(text));
+        let secret = pairs.into_iter().filter(|(n, v)| !ordinary(n, v));
+        out.extend(secret.map(|(_, value)| value));
+    };
+    crate::pipe::read_all(&found[..found.len().min(ENV_FILES)], look);
+    for file in found {
         let max = room.min(crate::values::MAX_ENV_FILE);
         let (text, more) = match file.ends_with(EVERY) || files >= ENV_FILES {
             true => (Vec::new(), true),
-            false => match own(&file, max) {
-                Own::Absent => continue,
-                Own::Bytes(text, more) => (text, more),
-                Own::Unread => (Vec::new(), true),
-            },
+            false => {
+                let (now, before) = held(&file, max, look, own);
+                before.iter().for_each(|text| secret(text));
+                match now {
+                    Own::Absent => continue,
+                    Own::Bytes(text, more) => (text, more),
+                    Own::Unread => (Vec::new(), true),
+                }
+            }
         };
         files += 1;
         if more {
@@ -567,11 +676,10 @@ pub fn hidden(ctx: &Ctx, here: &Here) -> Hidden {
             let name = name.or(file.file_name().map(Path::new));
             let name = name.unwrap_or(Path::new(".env")).to_string_lossy();
             unread.push(crate::error::cut(&format!("`{name}`"), 100));
+            unopened &= crate::pipe::is_unopened(&file, look);
         }
         room -= text.len() as u64;
-        let pairs = crate::local::parse_env(&String::from_utf8_lossy(&text));
-        let secret = pairs.into_iter().filter(|(n, v)| !ordinary(n, v));
-        out.extend(secret.map(|(_, value)| value));
+        secret(&text);
     }
     out.sort();
     out.dedup();
@@ -582,7 +690,11 @@ pub fn hidden(ctx: &Ctx, here: &Here) -> Hidden {
             0 => String::new(),
             n => format!(" and {n} more"),
         };
-        format!("{one}{more} couldn't be read whole, so a value kept there may be shown here.")
+        let why = match unopened {
+            true => "wasn't opened",
+            false => "couldn't be read whole",
+        };
+        format!("{one}{more} {why}, {SHOWN}")
     });
     Hidden {
         values: out,
@@ -649,7 +761,7 @@ fn env_dirs(ctx: &Ctx, here: &Here) -> (Vec<PathBuf>, bool) {
         let mut entries = std::fs::read_dir(folder).into_iter().flatten();
         let mut nested: Vec<PathBuf> = entries
             .by_ref()
-            .take(100 * FOLDERS)
+            .take(ENTRIES)
             .flatten()
             .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
             .map(|e| e.path())
