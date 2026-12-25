@@ -257,6 +257,8 @@ describe('the folder row', () => {
     expect(row()).toBeNull()
     expect(editor()).toBe(box)
     expect(document.activeElement).toBe(box)
+    // A worktree still being made in it moves the chat, or says why not.
+    expect(mocks.gone).not.toHaveBeenCalled()
     await act(async () => finish())
     await settle()
     expect(row()).toBeNull()
@@ -389,6 +391,8 @@ describe('once the row is gone, with a Context pane', () => {
     await settle()
     // Under the side chat, out of sight.
     expect(pane()?.querySelector('.hidden [data-branch]')).not.toBeNull()
+    // The folder isn't in sight there.
+    expect(button()).not.toBeNull()
     expect(mocks.gone).not.toHaveBeenCalled()
   })
 

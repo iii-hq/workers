@@ -2501,12 +2501,6 @@ const SectionMover = createContext<
 >(null)
 
 /**
- * A section card whose header folds it. Folded, the header keeps a one-line
- * brief of what is inside, so a failing check or a running agent stays in
- * sight. Its handle moves it among the others. Which sections are folded,
- * and where they go, is remembered in this browser, for every chat.
- */
-/**
  * The folder picker of the Project section, at the folder's row. An ask made
  * while the section is folded or out of sight waits (`ask` is null then).
  */
@@ -2541,6 +2535,12 @@ function ProjectFolderPicker({
   )
 }
 
+/**
+ * A section card whose header folds it. Folded, the header keeps a one-line
+ * brief of what is inside, so a failing check or a running agent stays in
+ * sight. Its handle moves it among the others. Which sections are folded,
+ * and where they go, is remembered in this browser, for every chat.
+ */
 function Section({
   id,
   label,

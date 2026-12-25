@@ -648,8 +648,9 @@ export function ChatView({
   // The pane in sight (the column or the phone drawer), for the header's
   // button and the context items' refresh rules (chat-projects §1.2.4).
   const [asideVisible, setAsideVisible] = useState(false)
-  // Only once the pane has said so: no button that shows and goes again.
-  const [asideClosed, setAsideClosed] = useState(false)
+  // The pane is closed or shows a side chat. Only once it has said so: no
+  // folder button that shows and goes again.
+  const [contextHidden, setContextHidden] = useState(false)
   const realBackend = backend.id === 'real'
   const chatCaps = useChatCapabilities(realBackend)
   // The harness that runs this conversation (chat harnesses M2): its chip,
@@ -5527,7 +5528,7 @@ export function ChatView({
                 folderButton={
                   !sessionHydrating &&
                   !checkingImportedTurn &&
-                  (!folderInPane || (asideEnabled && asideClosed))
+                  (!folderInPane || (asideEnabled && contextHidden))
                 }
                 folderRequest={folderRequest}
                 defaultWorkingDir={defaultWorkingDir}
@@ -5674,10 +5675,8 @@ export function ChatView({
               engineSideChats={engineSideChats}
               onSideChatsChanged={contextItems.refresh}
               onShowInConversation={showInConversation}
-              onVisibleChange={(visible) => {
-                setAsideVisible(visible)
-                setAsideClosed(!visible)
-              }}
+              onVisibleChange={setAsideVisible}
+              onContextShown={(shown) => setContextHidden(!shown)}
               onJumpToMessage={(id) => {
                 // A source outside the loaded history would leave the jump
                 // pending until some later page happened to load it.

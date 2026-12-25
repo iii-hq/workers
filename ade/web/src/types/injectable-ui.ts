@@ -757,8 +757,9 @@ export interface ComposerControlRegistration {
    * `footer` (the default) sits beside the model picker. `project` sits
    * beside the chat's folder, for what belongs to that folder (its git
    * branch): above the composer in a new chat, in the Context pane's Project
-   * section or behind the composer's folder button once it has started. It
-   * can be mounted in two of them at once. `agent` sits right after the agent
+   * section, behind the composer's folder button and in a phone's chat
+   * settings once it has started. It can be mounted in more than one of them
+   * at once. `agent` sits right after the agent
    * picker, for what belongs to the chat's agent profile (its run
    * settings); a chat without that picker shows it in the footer.
    * Consoles that predate a placement render the control in the footer.

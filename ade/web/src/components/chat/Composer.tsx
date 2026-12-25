@@ -1510,6 +1510,10 @@ export function Composer({
      at its right end, the harness. A phone gets the same layout as the
      desktop, so its toolbar row keeps room for the agent and the model. */
   const showTray = workingDirShown && folderRow
+  // Gone from sight it stays mounted: a worker's control that is making a
+  // worktree when the first message goes still moves the chat, or says why not.
+  const hadTray = useRef(false)
+  if (showTray) hadTray.current = true
   const folderPicker: FolderPickerProps = {
     value: workingDir ?? null,
     onChange: (dir) => onWorkingDirChange?.(dir),
@@ -1546,10 +1550,14 @@ export function Composer({
     >
       {/* The tray above the card: where the message runs — the folder and
  a worker's project controls (the branch). */}
-      {showTray ? (
+      {showTray || (hadTray.current && workingDirShown) ? (
         <div
           ref={trayRef}
-          className="composer-tray flex min-w-0 items-center gap-2 font-inter text-sm text-ink-faint"
+          className={
+            showTray
+              ? 'composer-tray flex min-w-0 items-center gap-2 font-inter text-sm text-ink-faint'
+              : 'hidden'
+          }
         >
           <div className="flex min-w-0 flex-1 items-center gap-0.5">
             {
@@ -1560,7 +1568,7 @@ export function Composer({
                   locked={workingDirLocked}
                   disabled={optionsDisabled || workingDirPending}
                   openRequest={
-                    folderRequest?.part === 'folder'
+                    showTray && folderRequest?.part === 'folder'
                       ? folderRequest.seq
                       : undefined
                   }
@@ -1571,7 +1579,7 @@ export function Composer({
                 <div data-project-controls="" className="contents">
                   {projectControls}
                 </div>
-                {workingDirError ? (
+                {showTray && workingDirError ? (
                   <span
                     role="status"
                     title={workingDirError}
@@ -1585,7 +1593,7 @@ export function Composer({
           </div>
           {/* Who answers sits at the tray's right end, opposite where the
               message runs; the card's own row keeps only the model. */}
-          {harnessPicker ? (
+          {showTray && harnessPicker ? (
             <div className="flex shrink-0 items-center [&_button]:h-7 [&_button]:text-sm">
               {harnessPicker}
             </div>

@@ -232,6 +232,8 @@ interface ChatAsideProps {
   }) => void
   /** The pane or drawer came into sight or left it (the header's button). */
   onVisibleChange?: (visible: boolean) => void
+  /** Whether the Context panel itself is in sight, not a side chat instead. */
+  onContextShown?: (shown: boolean) => void
   /**
    * The engine has side chats (`harness::side-chat::open`): several per
    * conversation, listed in the Context pane, opened in a side-chat view
@@ -271,6 +273,7 @@ export function ChatAside({
   itemCount = 0,
   onShowInConversation,
   onVisibleChange,
+  onContextShown,
   engineSideChats = false,
   onSideChatsChanged,
 }: ChatAsideProps) {
@@ -303,6 +306,8 @@ export function ChatAside({
   const visible = phone ? sheetOpen : expanded
   const onVisibleChangeRef = useRef(onVisibleChange)
   onVisibleChangeRef.current = onVisibleChange
+  const onContextShownRef = useRef(onContextShown)
+  onContextShownRef.current = onContextShown
 
   // "Show in conversation" from the phone drawer: the drawer closes first
   // and the transcript lands once it has gone (§1.3.6), so the row's 1.2 s
@@ -965,7 +970,11 @@ export function ChatAside({
   ) : null
 
   // The Context pane itself, not a side chat in its place.
-  const contextShown = engine ? phone || !sideOpen : tab === 'context'
+  const contextShown =
+    visible && (engine ? phone || !sideOpen : tab === 'context')
+  useEffect(() => {
+    onContextShownRef.current?.(contextShown)
+  }, [contextShown])
   const contextPanel = (
     <ChatContextPanel
       sideChats={
@@ -1013,7 +1022,7 @@ export function ChatAside({
         })
       }
       landBlocked={landBlocked}
-      active={visible && contextShown}
+      active={contextShown}
       items={contextItems}
       finishedChecklists={finishedChecklists}
       phone={phone}
