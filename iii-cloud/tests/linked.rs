@@ -608,7 +608,9 @@ async fn commits_that_went_live_before_the_last_squash_are_not_counted() {
     let current = deployment(6, Some(&live), "ready");
     let env = environment("prod", true, Some("main"), current);
     let shop = project(SHOP, "Shop", Some("ada/hello-iii"), vec![env]);
-    let h = signed_in(&cloud(vec![shop]).await);
+    // Dropped, it would go to another test, which answers for it.
+    let server = cloud(vec![shop]).await;
+    let h = signed_in(&server);
     gh(&h, "echo '[]'");
     let not_live = async || {
         h.ctx.linked.forget();

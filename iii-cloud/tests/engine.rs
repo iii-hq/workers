@@ -483,13 +483,12 @@ async fn a_handoff_follows_a_session_through_a_real_engine() {
         (agent["session_id"].as_str(), agent["current"].as_str()),
         (Some("s1"), Some("Reading the compose file"))
     );
-    // The harness asks this worker before each step of this chat, and of no other; with the ids alone,
-    // never what the chat says, and without waiting long for it.
+    // The harness asks this worker before each step of this chat, and of no other; with the ids and who typed
+    // the words, never what the chat says, and without waiting long for it.
     let heard = hooks().await;
     assert_eq!(heard.len(), 1, "{heard:?}");
     assert_eq!(heard[0]["function_id"], "harness::hook::on-pre-generate");
-    let args =
-        json!({ "sessions": ["s1"], "input": [], "timeout_ms": 3000, "on_error": "fail_open" });
+    let args = json!({ "sessions": ["s1"], "input": ["by_person"], "timeout_ms": 3000, "on_error": "fail_open" });
     assert_eq!(heard[0]["args"], args);
     let stop = call(&probe, "iii-cloud::handoff::stop", json!({"id": out["id"]}))
         .await
