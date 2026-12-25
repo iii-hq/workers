@@ -330,6 +330,10 @@ pub struct SendResponse {
     /// `harness::on-compaction`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction: Option<CompactionStarted>,
+    /// The modes of the default model (`new_chats` of the Chat settings) its
+    /// agent did not take, each with why. The turn runs without them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused_options: Option<Vec<crate::new_chats::modes::RefusedOption>>,
 }
 
 /// What a `/compact` send started.
@@ -549,7 +553,7 @@ pub(crate) async fn handle_from_invoke(
 
 async fn handle_with_delivery_lock(
     deps: &Deps,
-    req: SendRequest,
+    mut req: SendRequest,
     caller_holds_target_session_lock: bool,
     channel: DeliveryChannel,
     allow_reserved_idempotency_key: bool,
@@ -565,6 +569,13 @@ async fn handle_with_delivery_lock(
             "ask: and ask-expiry: idempotency keys are reserved for harness ask delivery".into(),
         ));
     }
+    // Before the harness is chosen, as the default names one. A profile can
+    // have a model of its own, so its send is filled in once that is read.
+    let profile = req.options.as_ref().is_some_and(|o| o.agent.is_some());
+    let modes = match !profile && command_of(&req).is_none() {
+        true => Box::pin(crate::new_chats::fill(deps, &mut req, written_at.is_some())).await?,
+        false => Vec::new(),
+    };
     let (route, stored) =
         super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
             .await?;
@@ -590,7 +601,7 @@ async fn handle_with_delivery_lock(
                 serde_json::json!({ "harness": target.harness, "what": "compact" }),
             ));
         }
-        return super::ext_turn::send(deps, req, target, stored).await;
+        return super::ext_turn::send(deps, req, target, stored, modes).await;
     }
     if let Some(command) = command_of(&req) {
         return start_compaction(deps, req, command).await;
@@ -612,6 +623,7 @@ async fn handle_with_delivery_lock(
         deduplicated: out.deduplicated.then_some(true),
         reasoning: out.reasoning,
         compaction: None,
+        refused_options: None,
     })
 }
 
@@ -678,6 +690,7 @@ async fn start_compaction(
             deduplicated: Some(true),
             reasoning: None,
             compaction: None,
+            refused_options: None,
         });
     }
     let (model, provider) = resolve_model_route(
@@ -725,6 +738,7 @@ async fn start_compaction(
             deduplicated: Some(true),
             reasoning: None,
             compaction: None,
+            refused_options: None,
         });
     }
     let request = crate::compaction::Request {
@@ -796,6 +810,7 @@ async fn start_compaction(
             compaction_id,
             entry_id,
         }),
+        refused_options: None,
     })
 }
 
@@ -1008,6 +1023,14 @@ async fn start_with_delivery_lock(
     let agent_route = agent
         .as_ref()
         .and_then(|profile| profile.model_and_provider());
+    if let (Some(profile), None, None) = (&agent, &agent_route, &prev) {
+        let person = written_at.is_some();
+        let effort = profile.reasoning_effort.is_some();
+        Box::pin(crate::new_chats::fill_for_profile(
+            deps, &mut req, person, effort,
+        ))
+        .await?;
+    }
     // A send naming only a provider starts on that provider's declared
     // default model (router-checked against its live catalog). One router
     // round trip, and only on the path that would otherwise fail.

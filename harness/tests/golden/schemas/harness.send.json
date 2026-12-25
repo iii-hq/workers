@@ -514,6 +514,37 @@
         ],
         "type": "object"
       },
+      "PickValue": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "string"
+          }
+        ]
+      },
+      "RefusedOption": {
+        "description": "A mode of the default an agent did not take: the chat runs in the agent's own.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "message": {
+            "description": "What the agent's worker said.",
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/definitions/PickValue"
+          }
+        },
+        "required": [
+          "id",
+          "message",
+          "value"
+        ],
+        "type": "object"
+      },
       "ResolvedReasoning": {
         "description": "What a `reasoning` preset resolved to for this send. `reasoning_effort` is the provider-native effort (the catalog's own string); both fields are absent when the model offers no effort choices and the provider decides.",
         "properties": {
@@ -604,6 +635,16 @@
           }
         ],
         "description": "What `options.reasoning` resolved to; absent when the send named none."
+      },
+      "refused_options": {
+        "description": "The modes of the default model (`new_chats` of the Chat settings) its agent did not take, each with why. The turn runs without them.",
+        "items": {
+          "$ref": "#/definitions/RefusedOption"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
       },
       "session_id": {
         "type": "string"

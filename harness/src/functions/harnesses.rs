@@ -134,10 +134,13 @@ pub const BACKGROUND_SUFFIXES: [&str; 4] = [
     "::background::on-changed",
 ];
 
+/// Of [`OPTIONS_SUFFIXES`], the one that picks a value.
+pub const OPTIONS_SET_SUFFIX: &str = "::harness::options::set";
+
 /// What an ACP harness registers for the agent options a chat picked: the person's composer reads and sets them; agents may not (they would loosen another agent's mode).
 pub const OPTIONS_SUFFIXES: [&str; 4] = [
     "::harness::options::get",
-    "::harness::options::set",
+    OPTIONS_SET_SUFFIX,
     "::harness::options::reset",
     "::harness::options::on-changed",
 ];
@@ -770,6 +773,16 @@ pub async fn models(
             json!({ "harness": harness }),
         ));
     };
+    described_models(deps, &function_id, entry).await
+}
+
+/// The models of a described harness: [`find_described`]'s answer.
+pub(crate) async fn described_models(
+    deps: &Deps,
+    function_id: &str,
+    entry: HarnessEntry,
+) -> Result<HarnessModelsResponse, HarnessError> {
+    let harness = entry.id;
     if !entry.capabilities.model {
         return Ok(HarnessModelsResponse {
             harness,
@@ -780,7 +793,7 @@ pub async fn models(
     }
     let namespace = function_id
         .strip_suffix(DESCRIBE_SUFFIX)
-        .unwrap_or(&function_id);
+        .unwrap_or(function_id);
     let models_fn = format!("{namespace}{MODELS_SUFFIX}");
     let answer = call_for_models(deps, &models_fn).await?;
     Ok(model_list(
@@ -1126,7 +1139,7 @@ pub struct Routes(Arc<Mutex<RouteCache>>);
 /// Harness id to its target in `described`. Only the namespace the id
 /// names serves it, so no other registrant can take a harness's
 /// conversations; a description of another namespace's id stays list-only.
-pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> {
+pub(crate) fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> {
     let mut targets = HashMap::new();
     for (function_id, value) in described {
         let Ok(entry) = entry_from(function_id, value.clone()) else {

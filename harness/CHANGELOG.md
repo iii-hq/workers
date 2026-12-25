@@ -4,6 +4,13 @@
 
 ### Added
 
+- **A default model for new chats, for the engine and for a project.** The Chat
+  setting `new_chats: { default }` and a project's `new_chats`
+  (`inherit`, or `set` with its `default`) hold a harness, a model and its
+  options. `harness::send` that names no model starts on the project's default,
+  else the global one, on any harness, where it failed before; a profile's
+  model and one the send names win. `harness::new-chat-model` answers the same
+  rule with the defaults it passed over and why.
 - **What a person picks for a model, as one list.** `harness::send` takes
   `options.model_options`, `[{ id, value }]` from the model's
   `option_descriptors`: effort, speed, and whatever another harness offers.

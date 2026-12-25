@@ -280,6 +280,13 @@ folder_preload:                  # contracts a conversation in a folder starts w
 handoff_budget_bytes: 64000       # bytes of earlier conversation an agent session that starts on a chat with history gets as text (harness::handoff::render); absent: 64000
 claude_code:                     # the Chat's settings for the claude-code harness (harness::chat-settings::set changes them)
   skip_permissions: true         # its Claude Code runs with --dangerously-skip-permissions where a project does not say otherwise; absent: false
+new_chats:                       # what a send that names no model starts a chat on (harness::chat-settings::set changes it); absent: none is set
+  default:
+    harness: iii                 # an id of harness::harnesses::list
+    model: anthropic::claude-haiku-5-5  # <provider>::<id> of that harness's list
+    options:                     # picks from the model's option_descriptors; one left out is at the model's default
+      - id: effort
+        value: low
 ```
 
 ## Anonymous usage reporting
@@ -1440,7 +1447,7 @@ deprecation is logged once per connection), `harness::projects::upsert
 
 **Projects** (`harness::projects::*`) group folders and the conversations
 started in them: `{ id: "prj_<ULID>", name, color, folders, account,
-autocompact, skip_permissions, created_at_ms, updated_at_ms }`. A name has 1-40 characters and
+autocompact, skip_permissions, new_chats, created_at_ms, updated_at_ms }`. A name has 1-40 characters and
 is unique without regard to case; the colour is one of `blue`, `purple`,
 `teal`, `green`, `amber`, `rose`; a project has 1-20 absolute folders (`~` is
 expanded) and a folder sits in one project only (a folder nested in another
@@ -1453,8 +1460,8 @@ it does not know.
 | Function | Request | Response |
 |---|---|---|
 | `harness::projects::list` | `{ version: 2 }` | `{ version: 2, revision, projects }` |
-| `harness::projects::create` | `{ name, color, folders, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
-| `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
+| `harness::projects::create` | `{ name, color, folders, account?, autocompact?, skip_permissions?, new_chats?, bring_existing? }` | `{ project, moved }` |
+| `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, new_chats?, bring_existing? }` | `{ project, moved }` |
 | `harness::projects::delete` | `{ id }` | `{ released }` |
 | `harness::projects::assign` | `{ session_ids, project: <id> \| "none" }` | `{ updated }` |
 
@@ -1496,6 +1503,11 @@ reads as `inherit`. A stored value this harness cannot read (written by hand,
 or by a later harness) is kept as written until an update sets it, but counts
 as `off`, and `list` and the writes answer it as `{ mode: "off" }` (see
 [Skipping Claude Code's permission prompts](#claude-code-accounts)).
+Its `new_chats` is `{ mode: "inherit" }` (the default: the Chat settings'
+`new_chats`) or `{ mode: "set", default: { harness, model, options } }`, the
+model its new chats start with; any other value is `bad_setting` with the
+`field` (`new_chats.mode`, `new_chats.default`), and one this harness cannot
+read counts as `inherit`.
 
 **Descriptions.** `harness::set-description { description, title?, work_remains }` is a
 tool the model gets in every turn (with its own description, in the cached
@@ -1562,12 +1574,12 @@ wrote since is never replaced.
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
-claude_code: { skip_permissions } }`
+claude_code: { skip_permissions }, new_chats: { default } }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations after their first turn);
 `harness::chat-settings::set { patch }` merges the patch into the stored
 configuration on the server, `descriptions` and `autocompact` into the
-`harness` entry and `default_model` and `claude_code` into `harness-chat` (an `autocompact` field set to `null`
+`harness` entry and `default_model`, `claude_code` and `new_chats` into `harness-chat` (an `autocompact` field set to `null`
 is removed; `tokens` and `instructions` stay while the mode is `off`; the
 default, off with neither, is not stored). A harness older than 1.13 refuses
 a configuration that holds `autocompact`.
@@ -1597,6 +1609,41 @@ is over 200 characters, and a `thinking_level` that is empty or over 32
 characters; neither is checked against the catalogue (a model can be
 offline). It is kept in the `harness-chat` entry, which an older harness never
 reads.
+
+`new_chats` is what a person picks for new chats in Settings, where
+`default_model` is what was picked last. Its `default` is
+`{ harness, model: "<provider>::<id>", options: [{ id, value }] }` or `null`,
+and always in the answer. `null` clears it; another shape is `bad_setting`, with
+`field` naming it (`new_chats.default`). The model is not checked against the
+harness's list. A project may set its own default in its `new_chats`.
+
+**The model of a new chat.** `harness::send` that starts a chat and names
+neither a model nor a provider runs on the first of these that is there: the
+model of its agent profile, the project's `new_chats` default, the global one.
+A default also chooses the harness, unless the send or its session names one,
+or the send has something only iii keeps to (functions, skills, a system
+prompt, an output schema, limits, a profile): then only a default on that
+harness counts. Its options count where the send names none; one the model does
+not have is left out. A side chat, a sub-agent and a chat that had a turn go on
+with their own model. When a default is set and none can run, the send fails
+with `default_model_unavailable`, which names the model and why; without any
+default it fails as before.
+
+An agent's mode decides what it asks before it acts, so it is set through the
+agent's own `options::set` before the first turn; one it refuses is in the
+answer's `refused_options` and in a notice, and the turn runs. A mode of the
+default, and a level at which the agent goes on by itself until somebody stops
+it (`keeps_going: true` in the row of its harness, such as Codex's
+`persistent`), count only in a chat a person writes in. One a schedule or an
+agent starts gets the model's own there, unless its send names the level
+itself. The options of an agent whose list cannot be read are held back the
+same way.
+
+`harness::new-chat-model { project_id?, root?, harness? }` (internal) answers
+what that rule says now: `{ selection, source, person_only, skipped }`,
+`source` being `project`, `global` or `null`, `person_only` the ids of the
+options that only a person's chats get, and `skipped` each default passed over
+with `why`: `no_model`, `signed_out`, `no_harness` or `other_harness`.
 
 **Context pane.** `harness::context-items { session_id }` answers what a
 conversation gathered, newest first: `subagents` (direct children, with

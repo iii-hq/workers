@@ -106,6 +106,17 @@
           "descriptions": {
             "$ref": "#/definitions/DescriptionsSettings"
           },
+          "new_chats": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/NewChats"
+              }
+            ],
+            "default": {
+              "default": null
+            },
+            "description": "The model new chats start with, `{ default }`, `null` until somebody picks one. Always in the answer: clients hide its rows on a harness whose answer has no `new_chats`."
+          },
           "titles": {
             "allOf": [
               {
@@ -164,6 +175,75 @@
         },
         "required": [
           "agent_writes"
+        ],
+        "type": "object"
+      },
+      "ModelOptionPick": {
+        "description": "One pick: the option's id, and the id of the choice or the switch's state.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/definitions/PickValue"
+          }
+        },
+        "required": [
+          "id",
+          "value"
+        ],
+        "type": "object"
+      },
+      "NewChats": {
+        "description": "The Chat setting `new_chats`.",
+        "properties": {
+          "default": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Selection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "What a new chat starts with, unless its project has its own; `null` when nobody set one."
+          }
+        },
+        "type": "object"
+      },
+      "PickValue": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "string"
+          }
+        ]
+      },
+      "Selection": {
+        "description": "A model as a person picks it.",
+        "properties": {
+          "harness": {
+            "description": "The harness that runs the chat, an id of `harness::harnesses::list`.",
+            "type": "string"
+          },
+          "model": {
+            "description": "`\"<provider>::<id>\"` of a row of that harness's models. Not checked against them: a model can be offline.",
+            "type": "string"
+          },
+          "options": {
+            "description": "What was picked from the model's `option_descriptors`; one left out is at the model's default.",
+            "items": {
+              "$ref": "#/definitions/ModelOptionPick"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "harness",
+          "model"
         ],
         "type": "object"
       },

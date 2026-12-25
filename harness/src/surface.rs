@@ -148,6 +148,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<chat_settings::ChatSettingsSetRequest, chat_settings::ChatSettingsSetResponse>(
             chat_settings::SET_ID,
         ),
+        spec::<crate::new_chats::NewChatModelRequest, crate::new_chats::NewChatModelResponse>(
+            crate::new_chats::READ_ID,
+        ),
         // chat-projects phase 2
         spec::<crate::side_chat::SideChatOpenRequest, crate::side_chat::SideChatOpenResponse>(
             crate::side_chat::OPEN_ID,

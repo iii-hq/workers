@@ -12,19 +12,19 @@ use super::send::SendOptions;
 use crate::error::HarnessError;
 use crate::types::model::ThinkingLevel;
 
-const EFFORT: &str = "effort";
+pub(crate) const EFFORT: &str = "effort";
 const DEFAULT: &str = "default";
 const FAST_MODE: &str = "fastMode";
 const SERVICE_TIER: &str = "serviceTier";
 
 /// One pick: the option's id, and the id of the choice or the switch's state.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ModelOptionPick {
     pub id: String,
     pub value: PickValue,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum PickValue {
     Switch(bool),

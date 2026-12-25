@@ -466,6 +466,7 @@ pub async fn send(
     req: SendRequest,
     target: ForeignTarget,
     stored: Option<StoredSession>,
+    modes: Vec<ModelOptionPick>,
 ) -> Result<SendResponse, HarnessError> {
     let options = req.options.clone().unwrap_or_default();
     if options.require_existing_session && (req.session_id.is_none() || stored.is_none()) {
@@ -686,6 +687,14 @@ pub async fn send(
         (None, _) => {
             let entry_id =
                 keyed_entry.unwrap_or_else(|| format!("e_{}", uuid::Uuid::new_v4().simple()));
+            let refused = crate::new_chats::modes::set_modes(
+                deps,
+                &target.namespace,
+                &session_id,
+                opts.model.as_deref(),
+                modes,
+            )
+            .await;
             let turn_id = start_turn_locked(
                 deps,
                 &target,
@@ -696,7 +705,16 @@ pub async fn send(
                 None,
             )
             .await?;
-            (accepted(session_id.clone(), turn_id), entry_id)
+            let mut response = accepted(session_id.clone(), turn_id);
+            if let Some(first) = refused.first() {
+                let message = format!(
+                    "{} runs in its own mode, as it did not take the default's: {}",
+                    target.name, first.message
+                );
+                super::carried_effort::tell(deps, &session_id, &response.turn_id, &message).await;
+                response.refused_options = Some(refused);
+            }
+            (response, entry_id)
         }
     };
     if let Some(key) = &req.idempotency_key {
@@ -967,6 +985,7 @@ fn accepted(session_id: String, turn_id: String) -> SendResponse {
         deduplicated: None,
         reasoning: None,
         compaction: None,
+        refused_options: None,
     }
 }
 
