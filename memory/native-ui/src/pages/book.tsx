@@ -69,7 +69,7 @@ import {
   useRising,
   Waiting,
 } from '../ui'
-import type { Who } from '../who'
+import { stillGone, type Who } from '../who'
 import { isOpen, NOT_SAVED, unsaved } from '../writing'
 import { Amiss, Goings, WhereItGoes } from './where'
 
@@ -126,7 +126,7 @@ export function BookPage() {
     >
       <WhereItGoes />
       <Show when={ready()} fallback={<Waiting />}>
-        <Show when={memories().length || ruleCount()} fallback={<Nothing />}>
+        <Show when={memories().length || ruleCount() || unsaved().size} fallback={<Nothing />}>
           <Book />
         </Show>
       </Show>
@@ -221,9 +221,11 @@ function Book() {
   const opened = useOpened()
   const [most, setMost] = createSignal(ROWS)
   const bank = () => shown()?.bank ?? ''
+  /** One that left with words begun for it has its row still, till they are saved or left. */
+  const left = () => stillGone([]).filter((m) => m.bank === bank())
   const all = createMemo(() =>
     descending(
-      descending(memoriesOf(bank()), (m) => m.last),
+      descending([...memoriesOf(bank()), ...left()], (m) => m.last),
       (m) => m.said,
     ),
   )
@@ -268,7 +270,7 @@ function Book() {
           {`${count(all().length - some(), 'more memory', 'more memories')}`}
         </Button>
       </Row>
-      <Unread count={countOf(bank()) - all().length} visible={all().length <= some()} />
+      <Unread count={countOf(bank()) - memoriesOf(bank()).length} visible={all().length <= some()} />
       <Column gap={8} padding={[22, 16, 20, 16]} testTag="rules">
         <Heading text="Rules, word for word" aside={place(bank()).rules} />
         <Show

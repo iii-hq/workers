@@ -302,17 +302,22 @@ export function Changes(props: { before: string; after: string; shown: boolean }
 function Left(props: { memory: Memory }) {
   const into = () => (props.memory.into ? memory(`${props.memory.bank}/${props.memory.into}`) : null)
   const other = () => elsewhere(props.memory)
+  const says = (): [how: string, more: string] => {
+    const { memory: m } = props
+    if (into() && isAside(m)) return ['Another memory says the same now', 'Chats are told that one.']
+    const when = dayTime(moment(), m.gone ?? 0)
+    if (m.into) return [`Replaced ${when}`, 'Newer words took its place. No chat is told these any more.']
+    if (other()) return [`Left here ${when}`, `The same words are told in ${other()}.`]
+    return [
+      `Forgotten ${when}`,
+      'No chat is told it any more. It stays in Find, under Forgotten, in case you want it back.',
+    ]
+  }
   return (
     <Column gap={10} padding={[24, 16, 0, 16]}>
       <Card gap={6} testTag="left">
-        <Text role="strong">{`${props.memory.into ? 'Replaced' : other() ? 'Left here' : 'Forgotten'} ${dayTime(moment(), props.memory.gone ?? 0)}`}</Text>
-        <Text tone="secondary">
-          {props.memory.into
-            ? 'Newer words took its place. No chat is told these any more.'
-            : other()
-              ? `The same words are told in ${other()}.`
-              : 'No chat is told it any more. It stays in Find, under Forgotten, in case you want it back.'}
-        </Text>
+        <Text role="strong">{says()[0]}</Text>
+        <Text tone="secondary">{says()[1]}</Text>
       </Card>
       <Show when={into()}>
         {(now) => (

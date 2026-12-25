@@ -207,7 +207,7 @@ describe('a key that is another memory’s now', () => {
     await ways[1][1](w)
     // What is picked is the one that was: its words are there, and what was said of it since.
     expect(read(host, 'meanwhile')).toEqual(REPLACED)
-    expect(read(host, 'pane-meta')).toEqual([`Replaced just now by “${OLD}”.`])
+    expect(read(host, 'pane-meta')).toEqual(['Another memory says the same now.'])
     await host.tick(700)
     await host.press('theirs')
     expect(host.prop('table', 'selected')).toBe(S7)
@@ -284,13 +284,15 @@ describe('a key that is another memory’s now', () => {
     await host.type('draft', WORDS)
     await theirs(w, 'memory::delete', { bank: SHOP, id: 's7' })
     await theirs(w, 'memory::correct', reword(w, 's6', OLD))
-    expect(read(host, 'left')[0]).toBe('Replaced just now')
+    expect(read(host, 'left')).toEqual(['Another memory says the same now', 'Chats are told that one.'])
     expect(host.prop('into', 'title')).toBe(OLD)
     await host.unmount(first)
     const list = await host.mount('find', { view: 'gone' } as never)
     await host.tick(700)
     const gone = tags('found', 'gone:').filter((key) => read(host, `gone:${key}`)[1].includes('not saved'))
-    expect(gone.map((key) => read(host, `gone:${key}`)[0])).toEqual([OLD])
+    expect(gone.map((key) => read(host, `gone:${key}`).slice(0, 2))).toEqual([
+      [OLD, 'acme/shop · not saved · another memory says the same now'],
+    ])
     const [bank, id] = gone[0].split('/')
     await host.unmount(list)
     await host.mount('memory', { bank, id } as never)

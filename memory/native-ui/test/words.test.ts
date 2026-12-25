@@ -1078,6 +1078,46 @@ describe('words begun in “Tell it something”', () => {
     expect(called(host, 'memory::supersede')).toMatchObject([{ id: 's5' }])
   })
 
+  it('typed while the last ones are being remembered, with the one they take the place of', async () => {
+    const { hold, open } = gate()
+    host = await app(world({ wait: (fn) => (fn === 'memory::save' ? hold : undefined) }))
+    await sheet({ bank: SHOP })
+    await host.type('text', 'The office is closed on Monday.')
+    await host.press('remember')
+    await host.type('text', 'Mira owns billing now. Ask her about invoices.')
+    await host.tick(700)
+    await host.select('keep', 1)
+    open()
+    await host.tick(200)
+    await host.press('another')
+    await host.tick(700)
+    expect([host.prop('text', 'value'), host.prop('keep', 'selected')]).toEqual([
+      'Mira owns billing now. Ask her about invoices.',
+      1,
+    ])
+    await host.press('remember')
+    expect(called(host, 'memory::supersede')).toMatchObject([{ id: 's5' }])
+  })
+
+  it('and what the last ones took the place of is not asked again', async () => {
+    const { hold, open } = gate()
+    host = await app(world({ wait: (fn) => (fn === 'memory::save' ? hold : undefined) }))
+    await sheet({ bank: SHOP })
+    await host.type('text', 'Mira owns billing now. Ask her about invoices.')
+    await host.tick(700)
+    await host.select('keep', 1)
+    await host.press('remember')
+    await host.type('text', 'Mira owns billing now. Ask her about all invoices.')
+    open()
+    await host.tick(200)
+    await host.press('another')
+    await host.tick(700)
+    expect(called(host, 'memory::supersede')).toMatchObject([{ id: 's5' }])
+    expect(host.prop('text', 'value')).toBe('Mira owns billing now. Ask her about all invoices.')
+    expect(host.findAll('keep').map((n) => n.props?.selected)).not.toContain(1)
+    expect(read(host).filter((text) => /Choose again|not told any more/.test(text))).toEqual([])
+  })
+
   const tells = async (what: string, how: string) => {
     await host.select('told', what)
     await host.press(`pick:${how}`)

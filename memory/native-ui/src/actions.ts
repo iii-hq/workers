@@ -6,7 +6,7 @@
 
 import { batch, iii, type JsonObject } from '@iii-dev/native-ui'
 import { type Memory, readMemory, WEEK_TAG } from './model/api'
-import { FN, load, place, put, toast, why } from './store'
+import { FN, load, place, put, readings, toast, why } from './store'
 import { goes, told, type Who, whoOf } from './who'
 import { dropOf } from './writing'
 
@@ -35,7 +35,11 @@ async function act(what: string, fn: string, payload: JsonObject, again = false)
     let lasts = again
     if (iii.env.online) {
       try {
-        return await iii.call<JsonObject>(fn, payload)
+        const before = readings()
+        const answer = await iii.call<JsonObject>(fn, payload)
+        // All of it was read meanwhile, and what the answer says may be older than that: read again, once it is shown.
+        if (readings() !== before) setTimeout(() => void load(), 0)
+        return answer
       } catch (e) {
         const changed = /changed since/.test((e as Error).message ?? '')
         said = changed ? CHANGED : `Couldn’t ${what}: ${why(e)}`
@@ -78,14 +82,16 @@ export interface Saying {
  * Gives the way back.
  */
 function become(who: Who, left: Memory, to: Memory, then?: (after: Memory) => void): Back {
+  // An answer that comes late can be of what is no more: it went on from there.
+  const isNow = (m: Memory) => told(m.key)?.revision === m.revision
   batch(() => {
     put(left, to)
-    if (told(to.key)?.revision === to.revision) goes(who, to)
+    if (isNow(to)) goes(who, to)
     then?.(to)
   })
   return (were) => {
     const old = were.find((m) => m.key === left.key)
-    if (old) goes(who, old)
+    if (old && isNow(old)) goes(who, old)
   }
 }
 /** What goes back with a change that is taken back, in the same step: the memories are as they were. */

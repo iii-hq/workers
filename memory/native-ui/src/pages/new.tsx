@@ -109,6 +109,8 @@ const [undone, setUndone] = createSignal({ why: '', times: 0 })
 /** The words being remembered, or that were, and what came of them. */
 const [sent, setSent] = createSignal('')
 const [busy, setBusy] = createSignal(false)
+/** The key of the one that they take the place of; '': none. */
+let took = ''
 const [saved, setSaved] = createSignal<Saved | null>(null)
 const words = () => text().trim()
 /** What came of asking for more of `was`; closed meanwhile, the sheet is another one's, which keeps its own. */
@@ -122,7 +124,9 @@ const choose = (m: Memory | null): void => {
 const again = (): void => {
   const more = words() !== sent()
   setSaved(null)
-  choose(null)
+  // What was chosen for those stays with them; what the last one took the place of was chosen for that.
+  const chosen = instead()?.key ?? took
+  if (chosen === took) choose(null)
   if (more) return
   setText('')
   setPins(null)
@@ -177,6 +181,7 @@ export function NewPage(props: { params: JsonObject }) {
     const how = { bank: bank(), pinned: pinned(), week: week(), chose }
     const m = same()
     setSent(words())
+    took = instead()?.key ?? ''
     setBusy(true)
     const done = await (m ? sayAgain(m, how) : remember(words(), how, settings().main, instead())).finally(() =>
       setBusy(false),

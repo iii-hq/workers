@@ -351,8 +351,9 @@ async function wayOf(m: Memory, banks: readonly string[], told: Told): Promise<s
     banks.filter((bank) => bank !== m.bank),
   )
   const since = others.filter((x) => x.first === m.first && x.written >= at)
-  const there = since.find((x) => x.gone === null && x.written === at)
-  if (there) return there.key
+  // Another one can have been written in that very instant.
+  const there = since.filter((x) => x.gone === null && x.written === at)
+  if (there.length === 1) return there[0].key
   const through = await Promise.all(
     since.map(async (x) => x.gone !== null && !x.into && (await howLeft(x)) !== 'forgotten'),
   )
@@ -397,6 +398,26 @@ async function lookFor(some: readonly Memory[], banks: readonly string[], told: 
   })
   return (await Promise.all(found)).flat()
 }
+/** How long what was read waits for where the ones that left went, so that both are drawn in one step. */
+const A_MOMENT = 500
+/** Those, when they come soon; null: they are looked for still, and what was read is not kept from being drawn. */
+const inAMoment = (found: Promise<readonly Memory[]>): Promise<readonly Memory[] | null> =>
+  new Promise((resolve) => {
+    const late = setTimeout(() => resolve(null), A_MOMENT)
+    void found.then((all) => {
+      clearTimeout(late)
+      resolve(all)
+    })
+  })
+/** They came after that was drawn: the words go along then. */
+const follow = (found: Promise<readonly Memory[]>): void =>
+  void found.then((all) =>
+    batch(() => {
+      goOn()
+      arrive(all)
+      settleAll(untrack(now))
+    }),
+  )
 /** Its new place may be read later than the one it left: it is shown there in one step with that. */
 function arrive(found: readonly Memory[]): void {
   for (const m of found) {
@@ -421,7 +442,9 @@ export function became(m: Memory): Memory | null {
 
 /** Where else the very same words are told: of one that left, that may be it, and nobody can say so for sure. */
 export const elsewhere = (m: Memory): string => {
-  const banks = m.gone === null || m.into ? [] : memories().flatMap((x) => (x.id === m.id ? [place(x.bank).where] : []))
+  if (m.gone === null || m.into) return ''
+  // By the words: one whose words were changed in place has the id of the ones before.
+  const banks = memories().flatMap((x) => (x.text === m.text ? [place(x.bank).where] : []))
   return [banks.slice(0, -1).join(', '), ...banks.slice(-1)].filter(Boolean).join(' and ')
 }
 
@@ -637,6 +660,9 @@ let showingDays = 0
 /** What this app wrote since the reading that runs began, which may answer what was there before. */
 let since: Memory[] = []
 let reading = false
+/** How many times all of it was read. */
+let wholes = 0
+export const readings = (): number => wholes
 
 const waits = (): boolean =>
   stale.whole || stale.banks.size + stale.rules.size + stale.gone.size > 0 || (showingDays > 0 && stale.days.size > 0)
@@ -692,13 +718,14 @@ async function readAll(): Promise<void> {
   const names = found.banks.map((b) => b.name)
   const most = shareOf(found)
   const [rules, ...parts] = await Promise.all([readRulesOf(names), ...names.map((bank) => readWhole(bank, most))])
-  const elsewhere = await lookFor(
+  const looking = lookFor(
     parts.flatMap((p) => p.gone),
     names,
     () => parts.flatMap((p) => p.memories),
   )
   // After them: how long theirs are says how many changes fit.
   const days = await readDays(new Map((names.length ? names : ['']).map((bank) => [bank, null])))
+  const elsewhere = await inAMoment(looking)
   // What came last is taken in; what is drawn with all of it is another step.
   await nextStep()
   batch(() => {
@@ -708,9 +735,11 @@ async function readAll(): Promise<void> {
     setBeyond(byName(parts, 'beyond'))
     setRulesBy(rules)
     setDaysOf(days)
-    arrive(elsewhere)
+    arrive(elsewhere ?? [])
     settleAll(untrack(now))
   })
+  wholes++
+  if (!elsewhere) follow(looking)
   forgetGone(names)
 }
 
@@ -752,7 +781,7 @@ async function readSome(take: Stale): Promise<void> {
     readRulesOf([...take.rules]),
     ...[...take.banks].map(part),
   ])
-  const found = await lookFor(
+  const looking = lookFor(
     seen,
     known.banks.map((b) => b.name),
     () => {
@@ -760,6 +789,7 @@ async function readSome(take: Stale): Promise<void> {
       return [...untrack(memories).filter((m) => !read.has(m.key)), ...seen]
     },
   )
+  const found = await inAMoment(looking)
   await nextStep()
   batch(() => {
     goOn()
@@ -767,12 +797,13 @@ async function readSome(take: Stale): Promise<void> {
     if (parts.length) {
       setByBank((all) => ({ ...all, ...byName(parts, 'memories') }))
       setBeyond((all) => ({ ...all, ...byName(parts, 'beyond') }))
-      arrive(found)
+      arrive(found ?? [])
       settleAll(untrack(now))
     }
     if (take.rules.size) setRulesBy((all) => ({ ...all, ...rules }))
     if (days.size) setDaysOf((all) => ({ ...all, ...some }))
   })
+  if (!found) follow(looking)
   forgetGone(whole)
 }
 

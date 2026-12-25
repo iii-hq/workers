@@ -38,6 +38,7 @@ import { clockTime, count, midnight } from '../model/time'
 import { dayTime, ends, heard, type Moment, subject } from '../model/words'
 import { everyStep, useLate } from '../slices'
 import {
+  became,
   countOf,
   elsewhere,
   learning,
@@ -57,7 +58,7 @@ import {
 } from '../store'
 import { useQuestions } from '../tidying'
 import { Busy, Heading, Open, once, openPage, Rewording, Unread, useOpened } from '../ui'
-import { isIt, stillGone, type Who, whatIs, whoOf } from '../who'
+import { isAside, isIt, stillGone, under, type Who, whatIs, whoOf } from '../who'
 import { begin, isWriting, NOT_SAVED, unsaved } from '../writing'
 import { AlsoAbout, How, UsedToSay } from './memory'
 import { Goings } from './where'
@@ -177,13 +178,22 @@ export function useSweep() {
     if (!untrack(picked) || here >= 0 || !order.some((m) => among.has(m.key))) [order, spot] = [now, here]
     return asked
   }, undefined)
+  /** What one of those is now: it can have other words since, or be in another place. */
+  const since = (m: Memory): Memory | null => {
+    const now = memory(m.key) ?? under(m.key)
+    return now?.first === m.first ? became(now) : null
+  }
   /** The nearest there is after, or before, where one was. */
   const beside = (i: number, by: number): Memory | undefined => {
     const way = by > 0 ? order.slice(i + 1) : order.slice(0, Math.max(0, i)).reverse()
     const among = new Set(rows().map((m) => m.key))
     // Rows that came late, by a search, have none that was there with it: the next one is the first of them.
     if (by > 0 && !order.some((m) => among.has(m.key))) return rows()[0]
-    return way.find((m) => among.has(m.key))
+    for (const was of way) {
+      const m = since(was)
+      if (m && among.has(m.key)) return m
+    }
+    return undefined
   }
   const opened = useOpened((m) => {
     // Answered late, with another one picked by now: that one stays.
@@ -582,6 +592,7 @@ function Gone(props: { memory: Memory; reveal: (m: Memory) => void }) {
     if (other) return `It left here ${when}. The same words are told in ${other}.`
     if (!m().into) return `Forgotten ${when}. Kept on disk, told to nobody.`
     const by = now()
+    if (by && isAside(m())) return 'Another memory says the same now.'
     return `Replaced ${when}${by ? ` by “${by.text}”` : ''}.`
   }
   return (
