@@ -119,6 +119,18 @@ describe('one that is told in another place too, learnt at the same moment', () 
     expect(host.prop('draft', 'value')).toBe(WORDS)
   })
 
+  it('said again and taken elsewhere in one instant, that it was taken is what counts', async () => {
+    const w = world()
+    await wide(w)
+    await begin()
+    host.clock += 1000
+    answersOf(w)['memory::update']({ ...at(w, SHOP, 's7'), again: true }, host)
+    answersOf(w)['memory::move'](moving(w, SHOP, SITE), host)
+    pin(w, SITE)
+    await back()
+    expect(marked()).toEqual([SITE7])
+  })
+
   it('learnt another day, the same words in another place are another memory', async () => {
     const w = world()
     await wide(w)
@@ -165,8 +177,21 @@ describe('new words taken back elsewhere, and told', () => {
     await wide(w)
     await written()
     undone(w)
+    // Another one is written after that.
+    pin(w, SHOP, 's6')
     await events([SHOP])
     expect([marked(), host.prop('draft', 'value')]).toEqual([[S7], OTHER])
+  })
+
+  it('and forgotten since: they stay, and are not another one’s that was written after it', async () => {
+    const w = world()
+    await wide(w)
+    await written()
+    undone(w)
+    unseen(w, 'memory::delete', { bank: SHOP, id: 's7' })
+    pin(w, SHOP, 's6')
+    await back()
+    expect([marked(), read(host, 'pane-text'), host.prop('draft', 'value')]).toEqual([[], [WORDS], OTHER])
   })
 })
 

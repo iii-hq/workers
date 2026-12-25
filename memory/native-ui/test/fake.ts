@@ -237,7 +237,8 @@ export function answersOf(w: World, tell: Told = () => undefined): Answers {
     'memory::journal': (p, host) => {
       const banks = p.bank ? [there(String(p.bank))] : Object.keys(w.records).filter((b) => !w.trashed.has(b))
       const start = (at: number) => Math.floor((at - 3 * 3_600_000) / DAY) * DAY + 3 * 3_600_000
-      const entries = banks.flatMap((bank) =>
+      const said: Json[] = []
+      const records = banks.flatMap((bank) =>
         w.records[bank].flatMap((m) => {
           const entry = (at: unknown, kind: string, more: Json = {}) => ({
             at,
@@ -258,7 +259,7 @@ export function answersOf(w: World, tell: Told = () => undefined): Answers {
             renewed || now?.created_at === m.created_at
               ? []
               : [entry(m.created_at, 'learnt', note ? { by: 'agent' } : {})]
-          if (Number(m.corroboration) > 0) out.push(entry(m.stated_at, 'said'))
+          if (Number(m.corroboration) > 0) said.push(entry(m.stated_at, 'said'))
           // As journal.rs: told in another place now, or as if it had never been.
           const line = w.lines[`${bank}/${m.id}@${m.revision}`]
           if (line) return line === 'moved' ? [entry(m.invalid_at, 'moved')] : []
@@ -274,6 +275,8 @@ export function answersOf(w: World, tell: Told = () => undefined): Answers {
         }),
       )
       const since = start(Number(p.since))
+      // The newest first, also of what was done in one instant.
+      const entries = [...records, ...said].reverse()
       const inside = entries.filter((e) => Number(e.at) >= since).sort((a, b) => Number(b.at) - Number(a.at))
       const days = []
       for (let s = since; s <= host.clock; s += DAY) {
