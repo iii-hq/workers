@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { READ_AGAIN_MS, type StoredMessage, streamedReplies } from './streamed'
+import {
+  END_EVENT_MS,
+  READ_AGAIN_MS,
+  type StoredMessage,
+  streamedReplies,
+} from './streamed'
 import type {
   AgentMessage,
   ContentBlock,
@@ -152,7 +157,27 @@ describe('a streaming reply put together from its pieces', () => {
     expect(reads).toHaveLength(1)
   })
 
-  it('tries a failed read again with a later piece, not with every one', async () => {
+  it('takes the event that ends a reply over a read that saw the end', async () => {
+    vi.useFakeTimers()
+    const end = { revision: 4, message: reply([text('abc.')], false) }
+    const replies = setup()
+    replies.piece(piece(3, 2, []))
+    reads[0].resolve(end)
+    await vi.advanceTimersByTimeAsync(END_EVENT_MS - 1)
+    expect(seen).toEqual([])
+    replies.whole('e', end)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(seen).toEqual([])
+
+    // The event got lost: what was read stands in.
+    const lost = setup()
+    lost.piece(piece(3, 2, []))
+    reads[1].resolve(end)
+    await vi.advanceTimersByTimeAsync(END_EVENT_MS)
+    expect(contents()).toEqual([[text('abc.')]])
+  })
+
+  it('reads again by itself after a failure, also when no piece follows', async () => {
     vi.useFakeTimers()
     const replies = setup()
     replies.piece(piece(3, 2, []))
@@ -161,11 +186,28 @@ describe('a streaming reply put together from its pieces', () => {
     replies.piece(piece(4, 3, []))
     expect(reads).toHaveLength(1)
     await vi.advanceTimersByTimeAsync(1)
-    replies.piece(piece(5, 4, []))
     expect(reads).toHaveLength(2)
-    reads[1].resolve({ revision: 5, message: reply([text('all')]) })
+    reads[1].reject(new Error('timed out'))
+    await vi.advanceTimersByTimeAsync(2 * READ_AGAIN_MS)
+    expect(reads).toHaveLength(3)
+    reads[2].resolve({ revision: 4, message: reply([text('all')]) })
     await vi.advanceTimersByTimeAsync(0)
     expect(contents()).toEqual([[text('all')]])
+  })
+
+  it('stops reading once the whole message came, or the chat is closed', async () => {
+    vi.useFakeTimers()
+    const replies = setup()
+    replies.piece(piece(3, 2, []))
+    reads[0].reject(new Error('timed out'))
+    replies.whole('e', { revision: 4, message: reply([text('abc.')], false) })
+    const closed = setup()
+    closed.piece(piece(3, 2, []))
+    reads[1].reject(new Error('timed out'))
+    await vi.advanceTimersByTimeAsync(0)
+    closed.dispose()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(reads).toHaveLength(2)
   })
 
   it('says nothing once it is closed, or when the message is gone', async () => {

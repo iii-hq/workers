@@ -189,6 +189,9 @@ interface Deps {
  */
 const RECONNECTION = { maxDelayMs: 5_000 } as const
 
+/** How long what was on its way to an observer when it ended may still arrive. */
+export const LATE_DELIVERY_MS = 5_000
+
 let _clientPromise: Promise<IiiClient> | null = null
 let _deps: Deps = defaultDeps()
 /** The engine URL the ADE worker reported on `/runtime`, if it did. */
@@ -487,7 +490,8 @@ export function wrapSdk(
       if (!active) return
       active = false
       observerDisposers.delete(disposeObserver)
-      projections.delete(handle.id)
+      // A handler that stays for what is still on its way gets it as before.
+      setTimeout(() => projections.delete(handle.id), LATE_DELIVERY_MS)
       handle.dispose().catch(() => {
         // SDK already disposed; the engine drops the observer with the tab.
       })

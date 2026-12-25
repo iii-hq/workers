@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { ObserveSource } from '@/lib/iii-client'
+import { type ObserveSource, wrapSdk } from '@/lib/iii-client'
 import { subscribeSessionTranscript } from './events'
 import type { MessageAddedEvent } from './types'
 
@@ -255,6 +255,77 @@ describe('a reply that streams', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('unwraps the end of a reply that arrives late, as the engine sends it', () => {
+    vi.useFakeTimers()
+    try {
+      const handlers = new Map<string, (payload: unknown) => void>()
+      const observers: {
+        id: string
+        kind: string
+        target: string
+        state?: (state: State) => void
+      }[] = []
+      const sdk = {
+        registerFunction: (id: string, run: (payload: unknown) => void) => {
+          handlers.set(id, run)
+          return { id, unregister: () => handlers.delete(id) }
+        },
+        observe: (source: ObserveSource, target: string) => {
+          const observer: (typeof observers)[number] = {
+            id: `obs-${observers.length}`,
+            kind: source.function_id,
+            target,
+          }
+          observers.push(observer)
+          return {
+            id: observer.id,
+            onStateChange: (state: (state: State) => void) => {
+              observer.state = state
+            },
+            dispose: async () => {},
+          }
+        },
+      } as unknown as Parameters<typeof wrapSdk>[0]
+      const onMessageUpdated = vi.fn()
+      subscribeSessionTranscript(wrapSdk(sdk, 'b'), CHAT, {
+        onMessageAdded: vi.fn(),
+        onMessageUpdated,
+      })
+      const of = (kind: string) =>
+        observers.filter((o) => o.kind === `session::on-message-${kind}`)
+      of('streamed')[0].state?.('active')
+      of('updated')[1].state?.('active')
+      const [before] = of('updated')
+      const end = {
+        session_id: CHAT,
+        entry_id: 'e',
+        revision: 9,
+        message: reply('Done', false),
+        timestamp: 1,
+      }
+      vi.advanceTimersByTime(4_000)
+      handlers.get(before.target)?.({ observer_id: before.id, output: end })
+      expect(onMessageUpdated).toHaveBeenCalledExactlyOnceWith(end)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('retires every older observer, whichever is confirmed first', () => {
+    const { client, of } = engine()
+    subscribeSessionTranscript(client, CHAT, {
+      onMessageAdded: vi.fn(),
+      onMessageUpdated: vi.fn(),
+    })
+    const [streamed] = of('streamed')
+    streamed.state?.('active')
+    streamed.state?.('suspended')
+    expect(of('updated')).toHaveLength(3)
+    const newest = of('updated')[2]
+    newest.state?.('active')
+    expect(of('updated')).toEqual([newest])
   })
 
   it('hands on the whole message for every piece, and the end as it comes', () => {

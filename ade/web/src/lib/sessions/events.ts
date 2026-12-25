@@ -14,7 +14,7 @@
  * and hidden from the Traces view (same convention as turn-events-live).
  */
 
-import type { IiiClient } from '@/lib/iii-client'
+import { type IiiClient, LATE_DELIVERY_MS } from '@/lib/iii-client'
 import { type StoredMessage, streamedReplies } from './streamed'
 import type {
   MessageAddedEvent,
@@ -72,9 +72,6 @@ function bind<P>(
     }
   }
 }
-
-/** How long a replaced observer still takes what was sent to it before. */
-const LATE_DELIVERY_MS = 5_000
 
 export interface SessionDirectoryHandlers {
   onCreated?: (event: SessionCreatedEvent) => void
@@ -174,28 +171,30 @@ export function subscribeSessionTranscript(
   })
 
   const offs: Array<() => void> = [() => replies.dispose()]
-  let offUpdated: ReturnType<typeof bind> | undefined
+  const updated: ReturnType<typeof bind>[] = []
   let pieces = false
   let turn = 0
   const observeUpdated = () => {
-    const previous = offUpdated
-    offUpdated = bind(
-      client,
-      'session::on-message-updated',
-      pieces
-        ? { ...filters, 'input.message.streaming': { $ne: true } }
-        : filters,
-      onUpdated,
-      `${scope}_${++turn}`,
-      previous
-        ? (state) => {
-            // Not before: a write in between would reach neither. One that
-            // is on its way to the old observer still arrives.
-            if (state === 'active') previous(LATE_DELIVERY_MS)
-          }
-        : undefined,
+    const older = [...updated]
+    updated.push(
+      bind(
+        client,
+        'session::on-message-updated',
+        pieces
+          ? { ...filters, 'input.message.streaming': { $ne: true } }
+          : filters,
+        onUpdated,
+        `${scope}_${++turn}`,
+        older.length > 0
+          ? (state) => {
+              // Not before: a write in between would reach neither. One that
+              // is on its way to an old observer still arrives.
+              if (state !== 'active') return
+              for (const off of older) off(LATE_DELIVERY_MS)
+            }
+          : undefined,
+      ),
     )
-    if (previous) offs.push(() => previous())
   }
   try {
     offs.push(
@@ -232,12 +231,10 @@ export function subscribeSessionTranscript(
     )
   } catch (error) {
     // A failed later observer must not leak the first into every retry.
-    offUpdated?.()
-    for (const off of offs) off()
+    for (const off of [...updated, ...offs]) off()
     throw error
   }
   return () => {
-    offUpdated?.()
-    for (const off of offs) off()
+    for (const off of [...updated, ...offs]) off()
   }
 }

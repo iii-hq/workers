@@ -25,8 +25,11 @@ export interface StoredMessage {
   origin?: Record<string, unknown>
 }
 
-/** After a read that failed, the pieces of this long wait for no new one. */
+/** The first wait after a read that failed; each further one is twice as long, up to the longest. */
 export const READ_AGAIN_MS = 1_000
+const LONGEST_WAIT_MS = 30_000
+/** How long the event that ends a reply may come after a read that saw the end. */
+export const END_EVENT_MS = 1_000
 
 interface Held {
   revision: number
@@ -71,28 +74,55 @@ export function streamedReplies(options: {
       return
     }
     reading.set(event.entry_id, [event])
+    read(event, READ_AGAIN_MS)
+  }
+
+  const later = (run: () => void, ms: number) => {
+    setTimeout(() => {
+      if (!disposed) run()
+    }, ms)
+  }
+
+  const read = (event: MessageStreamedEvent, wait: number) => {
     options.read(event.entry_id).then(
       (stored) => {
-        const pieces = reading.get(event.entry_id) ?? []
-        reading.delete(event.entry_id)
-        if (disposed || !stored) return
-        if (whole(event.entry_id, stored)) {
-          options.onUpdate({
-            session_id: event.session_id,
-            entry_id: event.entry_id,
-            message: stored.message,
-            revision: stored.revision,
-            origin: held.get(event.entry_id)?.origin,
-            timestamp: event.timestamp,
-          })
-        }
-        for (const piece of pieces) take(piece)
+        if (disposed) return
+        const { message } = stored ?? {}
+        // The event that ends the reply counts: it has the write's own time
+        // and origin. What was read stands in only when that got lost.
+        if (stored && !(message?.role === 'assistant' && message.streaming)) {
+          later(() => land(event, stored), END_EVENT_MS)
+        } else land(event, stored)
       },
       () => {
-        // The reply is written again soon: a later piece reads it then.
-        setTimeout(() => reading.delete(event.entry_id), READ_AGAIN_MS)
+        // Not left to the next piece: the writer may have stopped for good.
+        later(() => {
+          const last = held.get(event.entry_id)?.revision ?? -1
+          const missing = reading.get(event.entry_id) ?? []
+          if (missing.every(({ revision }) => revision <= last)) {
+            reading.delete(event.entry_id)
+          } else read(event, Math.min(wait * 2, LONGEST_WAIT_MS))
+        }, wait)
       },
     )
+  }
+
+  /** What was read, and the pieces that came meanwhile on top of it. */
+  const land = (event: MessageStreamedEvent, stored: StoredMessage | null) => {
+    const pieces = reading.get(event.entry_id) ?? []
+    reading.delete(event.entry_id)
+    if (!stored) return
+    if (whole(event.entry_id, stored)) {
+      options.onUpdate({
+        session_id: event.session_id,
+        entry_id: event.entry_id,
+        message: stored.message,
+        revision: stored.revision,
+        origin: held.get(event.entry_id)?.origin,
+        timestamp: event.timestamp,
+      })
+    }
+    for (const piece of pieces) take(piece)
   }
 
   const take = (event: MessageStreamedEvent) => {
