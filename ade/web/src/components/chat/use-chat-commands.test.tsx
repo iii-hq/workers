@@ -144,6 +144,9 @@ describe('/side', () => {
       { hasReply: false },
       { inSideChat: true },
       { sideChats: false },
+      // The harness forks a turn of iii's own; it would say "send a message
+      // first" after any number of replies.
+      { harness: 'claude-code' },
       { loading: true },
     ]
     for (const over of cases) {

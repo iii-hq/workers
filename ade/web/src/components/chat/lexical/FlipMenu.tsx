@@ -208,7 +208,12 @@ export function FlipMenu<T extends MenuOption>({
                 aria-selected={active}
                 aria-disabled={isDisabled?.(opt) || undefined}
                 ref={(el) => opt.setRefElement(el)}
-                onMouseEnter={() => setHighlightedIndex(i)}
+                // Not on enter: a menu that opens under a resting pointer
+                // would hand it the row that Enter picks.
+                onMouseMove={(e) => {
+                  if (active || (e.movementX === 0 && e.movementY === 0)) return
+                  setHighlightedIndex(i)
+                }}
                 onMouseDown={(e) => {
                   e.preventDefault()
                   selectOptionAndCleanUp(opt)

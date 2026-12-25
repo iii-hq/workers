@@ -1,3 +1,4 @@
+import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext'
 import {
   LexicalTypeaheadMenuPlugin,
   MenuOption,
@@ -106,20 +107,17 @@ function $slashLeads(): boolean {
   }
 }
 
-/** Lexical's own word for no row: Enter passes, Down goes to the first. */
-const NO_ROW = -1
-
 /**
- * Keeps the highlight on its row when a list that lands late moves it, so
- * Enter picks what the person was looking at. `sure`: the first row is what
- * was typed; else none is highlighted until somebody moves to it.
+ * Which row Enter picks. For a new word the first one, when it is `sure` to be
+ * what was typed, else none until somebody moves to one. When a list lands
+ * late, the row the person was looking at, wherever it is by then.
  */
-function useSteadyHighlight(
+function useHighlight(
   options: SlashCommandOption[],
   sure: boolean,
   query: string | null,
   selected: number | null,
-  highlight: (index: number) => void,
+  highlight: (index: number | null) => void,
 ) {
   const last = useRef<{
     options: SlashCommandOption[]
@@ -128,20 +126,31 @@ function useSteadyHighlight(
   } | null>(null)
   useLayoutEffect(() => {
     const before = last.current
-    const typed = before?.query !== query
-    const moved =
-      typed || before.options === options
-        ? NO_ROW
-        : options.findIndex((o) => o.entry.command === before.command)
-    const none = typed && !sure
-    const at = none ? NO_ROW : moved >= 0 ? moved : selected
+    let at = selected
+    if (before?.query !== query || before.options !== options) {
+      const kept =
+        before?.query === query
+          ? options.findIndex((o) => o.entry.command === before.command)
+          : -1
+      at = kept >= 0 ? kept : sure ? 0 : null
+    }
     last.current = {
       options,
       query,
       command: at === null ? undefined : options[at]?.entry.command,
     }
-    if (none || (moved >= 0 && moved !== selected)) highlight(at ?? NO_ROW)
+    if (at !== selected) highlight(at)
   }, [options, sure, query, selected, highlight])
+
+  // Lexical names the row to a screen reader for its own arrows only.
+  const [editor] = useLexicalComposerContext()
+  useLayoutEffect(() => {
+    const root = editor.getRootElement()
+    if (selected === null || !options[selected])
+      root?.removeAttribute('aria-activedescendant')
+    else
+      root?.setAttribute('aria-activedescendant', `typeahead-item-${selected}`)
+  }, [editor, options, selected])
 }
 
 export function SlashCommandsPlugin({
@@ -169,7 +178,7 @@ export function SlashCommandsPlugin({
       ),
     [query, entries],
   )
-  const sure = options.length === 0 || namesIt(query ?? '', options[0].entry)
+  const sure = options.length > 0 && namesIt(query ?? '', options[0].entry)
 
   /* The trigger fires on any `/slug`, so the typeahead counts as open on
  text that matches nothing ("hello /foo"). Only a menu that actually
@@ -180,16 +189,15 @@ export function SlashCommandsPlugin({
  Written only while this menu is open, so a fetch landing late never
  clears another menu's claim. */
   const openRef = useRef(false)
-  const takesEnter = sure && options.length > 0
   // The chat moved to another harness under the open menu.
   useEffect(() => {
     if (openRef.current) refresh()
   }, [refresh])
   useEffect(() => {
     if (menuOpenRef && openRef.current) {
-      menuOpenRef.current = takesEnter
+      menuOpenRef.current = sure
     }
-  }, [takesEnter, menuOpenRef])
+  }, [sure, menuOpenRef])
 
   /* The typeahead plugin wraps this callback in editor.update() and passes us
  the TextNode currently holding "/<query>". We replace it with the command
@@ -234,7 +242,7 @@ export function SlashCommandsPlugin({
       onSelectOption={onSelectOption}
       onOpen={() => {
         openRef.current = true
-        if (menuOpenRef) menuOpenRef.current = takesEnter
+        if (menuOpenRef) menuOpenRef.current = sure
         refresh()
       }}
       onClose={() => {
@@ -245,7 +253,8 @@ export function SlashCommandsPlugin({
       // NORMAL so the typeahead consumes Enter before the composer's send,
       // which listens at the front of LOW.
       commandPriority={COMMAND_PRIORITY_NORMAL}
-      preselectFirstItem={sure}
+      // `useHighlight` does it: Lexical would take the first row of any list.
+      preselectFirstItem={false}
       menuRenderFn={(anchorElementRef, props) => {
         if (!anchorElementRef.current) return null
         return createPortal(
@@ -265,7 +274,10 @@ export function SlashCommandsPlugin({
             sure={sure}
             selectedIndex={props.selectedIndex}
             selectOptionAndCleanUp={props.selectOptionAndCleanUp}
-            setHighlightedIndex={props.setHighlightedIndex}
+            // A state's setter: null is no row, where Down and Up start anew.
+            setHighlightedIndex={
+              props.setHighlightedIndex as (index: number | null) => void
+            }
           />,
           anchorElementRef.current,
         )
@@ -291,9 +303,9 @@ function SlashMenu({
   sure: boolean
   selectedIndex: number | null
   selectOptionAndCleanUp: (option: SlashCommandOption) => void
-  setHighlightedIndex: (index: number) => void
+  setHighlightedIndex: (index: number | null) => void
 }) {
-  useSteadyHighlight(options, sure, query, selectedIndex, setHighlightedIndex)
+  useHighlight(options, sure, query, selectedIndex, setHighlightedIndex)
   const listed = options.length > 0
   return (
     <FlipMenu
