@@ -97,28 +97,36 @@ test('a break in the connection keeps the page and brings what was missed', asyn
   expectPassingResult(await stack.finish())
 })
 
-test('an engine and an ADE started anew load the page again', async ({
-  page,
-  stack,
-  secondStack,
-}) => {
-  const wire = await startWire(stack.consoleUrl)
-  try {
-    await openSession(page, { ...stack, consoleUrl: wire.url })
-    await mark(page)
+test.describe('an engine started anew', () => {
+  // The first stack waits while the second one starts, so it needs the longer
+  // of the scenarios' limits.
+  test.use({ scenario: 'console-account-usage-limit' })
 
-    wire.cut()
-    await expect(overlay(page)).toHaveAttribute('data-engine-overlay', 'lost')
-    wire.restore(secondStack.consoleUrl)
+  test('an engine and an ADE started anew load the page again', async ({
+    page,
+    stack,
+    secondStack,
+  }) => {
+    const wire = await startWire(stack.consoleUrl)
+    try {
+      await openSession(page, { ...stack, consoleUrl: wire.url })
+      await mark(page)
 
-    await expect.poll(() => isSameDocument(page).catch(() => true)).toBe(false)
-    await expect(
-      page.getByRole('button', {
-        name: `open ${secondStack.ready.session.title}`,
-        exact: true,
-      }),
-    ).toBeVisible()
-  } finally {
-    wire.close()
-  }
+      wire.cut()
+      await expect(overlay(page)).toHaveAttribute('data-engine-overlay', 'lost')
+      wire.restore(secondStack.consoleUrl)
+
+      await expect
+        .poll(() => isSameDocument(page).catch(() => true))
+        .toBe(false)
+      await expect(
+        page.getByRole('button', {
+          name: `open ${secondStack.ready.session.title}`,
+          exact: true,
+        }),
+      ).toBeVisible()
+    } finally {
+      wire.close()
+    }
+  })
 })

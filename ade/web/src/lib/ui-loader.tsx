@@ -24,7 +24,7 @@ import {
   mountedComposerCount,
   requestComposerFocus,
 } from '@/lib/composer-insert'
-import { onEngineReturned } from '@/lib/engine-return'
+import { hasUnsavedWork, onEngineReturned } from '@/lib/engine-return'
 import type { IiiClient } from '@/lib/iii-client'
 import { MESSAGE_BLOCK_TAG } from '@/lib/message-blocks'
 import { registerPageCommands } from '@/lib/page-commands'
@@ -923,10 +923,15 @@ export function startUiLoader(
     }
     if (!active || failed.length === 0) return
     clearTimeout(againTimer)
-    againTimer = setTimeout(
-      () => enqueue(() => setUpAgain(failed, Math.min(wait * 2, 60_000))),
-      wait,
-    )
+    const tryAgain = () => {
+      // The page from before works meanwhile: nothing begun in it is lost.
+      if (hasUnsavedWork()) {
+        againTimer = setTimeout(tryAgain, wait)
+        return
+      }
+      enqueue(() => setUpAgain(failed, Math.min(wait * 2, 60_000)))
+    }
+    againTimer = setTimeout(tryAgain, wait)
   }
   // What the workers' pages, chips and overlays know may be old after a
   // break. Set up anew they read it again, as they do after a reload, and none
@@ -936,8 +941,12 @@ export function startUiLoader(
     // dictation ends: too much for a blink of the connection.
     if (briefly) return
     forgetPanelContexts()
-    clearTimeout(againTimer)
-    enqueue(() => setUpAgain([...loaded.values()], SETUP_AGAIN_MS))
+    enqueue(() => {
+      // Also a try that the run before this one still ordered: this one
+      // covers every page.
+      clearTimeout(againTimer)
+      return setUpAgain([...loaded.values()], SETUP_AGAIN_MS)
+    })
   })
 
   // One event at a time, in the order the ADE's asset queue sends them: a

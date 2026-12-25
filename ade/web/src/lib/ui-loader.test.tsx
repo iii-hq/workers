@@ -884,7 +884,13 @@ describe('injectable UI script updates', () => {
       expect(visit).toBe(3)
       await vi.advanceTimersByTimeAsync(9_000)
       expect(visit).toBe(3)
+      // Somebody writes in the page from before: it isn't taken away.
+      const unsaved = (event: Event) => event.preventDefault()
+      window.addEventListener('beforeunload', unsaved)
       await vi.advanceTimersByTimeAsync(1_000)
+      expect(visit).toBe(3)
+      window.removeEventListener('beforeunload', unsaved)
+      await vi.advanceTimersByTimeAsync(10_000)
       expect(renderCurrentForm()).toContain('visit 4')
       expect(error).toHaveBeenCalledTimes(2)
 

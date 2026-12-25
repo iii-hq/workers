@@ -4,7 +4,7 @@ import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import { Cloud } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef } from 'react'
 import { ChatDidntStart, LaunchNote } from './AgentRow'
-import { clearRefusal } from './asked'
+import { clearRefusal, leaveRefusal } from './asked'
 import { ConnectView } from './ConnectView'
 import { CloudHeader, onSlash } from './cloud'
 import { DeployArea } from './DeployFlow'
@@ -90,7 +90,13 @@ export function CloudPage({
     !!status && !!route && route.at !== 'start' && route.at !== 'setup' && hasAgentContext(status, route.env)
   // A refused hand-off belongs to the screen it was pressed on: it does not follow the person to another one.
   const routeKey = JSON.stringify(route)
-  useEffect(() => clearRefusal, [routeKey])
+  const refusedOn = useRef<string | null>(null)
+  useEffect(() => {
+    if (!route) return
+    if (refusedOn.current !== null && refusedOn.current !== routeKey) clearRefusal()
+    refusedOn.current = routeKey
+  }, [route, routeKey])
+  useEffect(() => leaveRefusal, [])
   // An env or deploy route for another of the project's environments: the person's own move selects it
   // (once per env); a route restored on mount, or one another pane moved the selection away from, goes home.
   const env = route && route.at !== 'start' && route.at !== 'setup' ? route.env : null

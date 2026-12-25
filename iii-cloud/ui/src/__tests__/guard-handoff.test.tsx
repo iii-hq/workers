@@ -2,14 +2,15 @@
 import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { useLaunch } from '../asked'
+import { CloudPage } from '../CloudPage'
 import { agent, base } from '../fixtures/base'
-import { chatOf, handOff } from '../handoff'
+import { askAgent, chatOf, handOff } from '../handoff'
 import { plainMessage } from '../model'
 import { WorkersTable } from '../OverviewPanels'
 import { Guard } from '../parts'
 import type { Health, Status } from '../types'
 import { fakeHost } from './host'
-import { el, flush, root, text, usePage } from './util'
+import { ctx, el, flush, onClose, root, text, usePage } from './util'
 
 usePage()
 
@@ -121,15 +122,52 @@ describe('the hand-off chat', () => {
     expect(await handOff(h.host, base, 'ready', undefined, undefined, undefined, { auto: true })).toBe(false)
     expect(chat.openDraft).not.toHaveBeenCalled()
     expect(calls.compose).toHaveLength(0)
+    // Read again: the worker knows whether it arrived.
+    expect(h.calls.filter((c) => c.id === 'iii-cloud::status')).toHaveLength(1)
+    // The console opens the page anew after the break: it still says so, until the person goes elsewhere.
     const Said = () => {
       const launch = useLaunch()
-      return launch?.kind === 'refused' ? <p>{plainMessage(launch.error)}</p> : null
+      return <output>{launch?.kind === 'refused' ? plainMessage(launch.error) : 'nothing'}</output>
     }
-    await act(async () => root.render(<Said />))
-    expect(text()).toContain('look before you try again')
+    const show = async (page: ReturnType<typeof ctx> | null) => {
+      const cloud = page && <CloudPage host={h.host} panelSide="right" tabId="t" onRequestClose={onClose} {...page} />
+      await act(async () =>
+        root.render(
+          <>
+            {cloud}
+            <Said />
+          </>,
+        ),
+      )
+      await flush()
+      return el.querySelector('output')?.textContent
+    }
+    const here = ctx({ at: 'start' })
+    expect(await show(here)).toContain('look before you try again')
+    expect(await show(null)).toContain('look before you try again')
+    expect(await show(here)).toContain('look before you try again')
+    expect(await show(ctx({ at: 'setup', step: 'confirm' }, 2))).toBe('nothing')
     // The next one can start.
     iii.call = answer
     expect(await handOff(h.host, base, 'ready')).toBe(true)
+  })
+
+  it("an answer lost while the person's own words went says to look first, too", async () => {
+    const { h } = draftHost(() => 'composed')
+    const lost = Object.assign(new Error('The connection was lost before the answer came.'), {
+      code: 'TIMEOUT',
+      connectionLost: true,
+    })
+    const iii = h.host.iii as unknown as { call: (id: string, payload: unknown) => Promise<unknown> }
+    const answer = iii.call
+    iii.call = (id, payload) => (id === 'iii-cloud::handoff' ? Promise.reject(lost) : answer(id, payload))
+    expect(await askAgent(h.host, base, 'why?', 'ask', { place: 'check' })).toBe(false)
+    const Said = () => {
+      const launch = useLaunch()
+      return <>{launch?.kind === 'refused' && plainMessage(launch.error)}</>
+    }
+    await act(async () => root.render(<Said />))
+    expect(text()).toContain('look before you try again')
   })
 
   it('automatic: a draft whose composer is not mounted yet gets the message once it is (retried, not dropped)', async () => {
