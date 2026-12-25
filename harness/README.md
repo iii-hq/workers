@@ -2460,6 +2460,12 @@ when a list changes: read `harness::harnesses::models { harness }` again. For
 `router::provider::on-changed`, which it observes with the internal
 `harness::harnesses::on-router-changed`.
 
+`harness::harnesses::on-changed` announces `{ connected }`, the namespaces of
+the agent workers that can run a turn, when one came or went. It is sent after
+the harness's own list of functions has the change, so `harness::harnesses::list`
+and `harness::resume::get` answer with it. `engine::on-functions-changed` comes
+before that.
+
 `harness::send { harness? }` runs in the request's `harness`, else in the
 session's stored `harness`, else in `iii`. Another harness runs a turn when the
 namespace its id names registers `<namespace>::harness::turn` (internal) as
@@ -2787,6 +2793,7 @@ observes only `harness::on-timer` and its own post-turn validator.
 | `harness::projects::on-changed` | none | `input.project_id`, `input.change` | `{ revision, project_id, change }`: a chat project was `created`, `updated` or `deleted`; refetch `harness::projects::list { version: 2 }`. |
 | `harness::chat-settings::on-changed` | none | — | `{ settings }`: the Chat settings changed, from a device or the configuration entry. |
 | `harness::harnesses::on-models-changed` | none | `input.harness` | `{ harness, provider? }`: a harness's model list changed (for `iii`, llm-router's models or providers); read `harness::harnesses::models { harness }` again. |
+| `harness::harnesses::on-changed` | none | none | `{ connected }`: an agent worker that can run turns came or went, and the harness knows it; read `harness::harnesses::list`, or `harness::resume::get` for a chat, again. |
 | `harness::on-timer` | `{ at }` (epoch ms) | — | `{ scheduled_at, actual_at }`: called once at `at`; an observer receives the call for its own `at`. `at` more than 7 days out is refused (`CONFIG_ERROR`). An `at` already past (an observer added again after the harness was down) is called once, as soon as the observers of that instant added together are active. |
 
 An observer whose target is `harness::spawn` is refused (`FORBIDDEN`) on the

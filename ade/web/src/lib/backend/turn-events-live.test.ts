@@ -203,38 +203,24 @@ describe('startObserversChangedSubscription', () => {
 })
 
 describe('startResumeEventsSubscription', () => {
-  it('rings a few times after this turn, any card and any function', () => {
-    vi.useFakeTimers()
+  it('rings once for the end of this turn, any card and any harness', () => {
     const { client, observers, fire } = fakeClient()
     const onChanged = vi.fn()
-    const off = startResumeEventsSubscription(client, 'sess-1', onChanged)
+    startResumeEventsSubscription(client, 'sess-1', onChanged)
     expect(observers.map((o) => o.source)).toEqual([
       {
         function_id: 'harness::on-turn-completed',
         filters: { 'input.session_id': { $eq: 'sess-1' } },
       },
       'harness::on-needs-you',
+      'harness::harnesses::on-changed',
       'engine::on-functions-changed',
     ])
-    // What happened before it observed.
-    vi.advanceTimersByTime(600_000)
-    expect(onChanged).toHaveBeenCalledTimes(3)
 
-    // Several at once count as one.
-    onChanged.mockClear()
     fire('iii::console::resume_changed', { session_id: 'sess-1' })
-    fire('iii::console::resume_changed_any', { item_id: 'x', op: 'clear' })
-    vi.advanceTimersByTime(1_000)
+    fire('iii::console::resume_changed', { session_id: 'another' })
     expect(onChanged).toHaveBeenCalledTimes(1)
-    // The harness may have noticed only since.
-    vi.advanceTimersByTime(600_000)
-    expect(onChanged).toHaveBeenCalledTimes(3)
-
-    onChanged.mockClear()
-    fire('iii::console::resume_changed_any', {})
-    off()
-    vi.advanceTimersByTime(600_000)
-    expect(onChanged).not.toHaveBeenCalled()
-    vi.useRealTimers()
+    fire('iii::console::resume_changed_any', { item_id: 'x', op: 'clear' })
+    expect(onChanged).toHaveBeenCalledTimes(2)
   })
 })

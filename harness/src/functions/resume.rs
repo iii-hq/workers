@@ -8,6 +8,7 @@
 //! on, or, in a harness that declares `retry`, its worker tells it.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -159,6 +160,13 @@ fn limit_until(failure: Option<&TurnFailure>) -> Option<i64> {
     i64::try_from(until).ok()
 }
 
+/// How long a reading waits for the note that a turn's end was announced.
+const NOTED_WITHIN: Duration = Duration::from_secs(2);
+
+fn only_owes_completion(turn: &TurnRecord) -> bool {
+    turn.status.is_terminal() && !turn.continues && turn.owes_completion
+}
+
 impl From<&TurnRecord> for Last {
     fn from(turn: &TurnRecord) -> Self {
         let runs = !turn.status.is_terminal() || turn.continues || turn.owes_completion;
@@ -256,7 +264,15 @@ async fn look(deps: &Deps, session_id: &str) -> Result<(Facts, Route), HarnessEr
             record.as_ref().map(Last::from),
         )
     } else {
-        let turn = crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout).await?;
+        let read = || crate::state::get_turn_unhydrated(&deps.iii, session_id, timeout);
+        let mut turn = read().await?;
+        // Its end was announced, and only the note of that is not stored yet: whoever
+        // heard of it and asks now gets the answer from after it.
+        if turn.as_ref().is_some_and(only_owes_completion) {
+            // Not for long: a later turn can have the lock by now, for all of its step.
+            let _guard = tokio::time::timeout(NOTED_WITHIN, deps.locks.guard(session_id)).await;
+            turn = read().await?;
+        }
         (Ok(Route::Iii), turn.as_ref().map(Last::from))
     };
     let queued = crate::state::list_queued(&deps.iii, session_id, timeout).await?;

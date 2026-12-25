@@ -636,6 +636,35 @@ async fn go_on(stack: &Stack, turn_id: Option<&str>) -> crate::functions::resume
         .unwrap()
 }
 
+// Prevents: a client that asks as soon as it hears of a turn's end being told that the
+// turn still runs, with nothing to tell it otherwise later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn whoever_heard_of_the_end_is_not_told_that_it_runs() {
+    use crate::functions::resume::{How, get};
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Cancelled).await;
+    let mut ended = turn(&stack).await;
+    ended.owes_completion = true;
+    crate::state::put_turn(&stack.deps.iii, &ended, 1000)
+        .await
+        .unwrap();
+    let ending = stack.deps.locks.guard("s").await;
+
+    let request = serde_json::from_value(json!({ "session_id": "s" })).unwrap();
+    let asked = get(&stack.deps, request);
+    let noted = async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        ended.owes_completion = false;
+        crate::state::put_turn(&stack.deps.iii, &ended, 1000)
+            .await
+            .unwrap();
+        drop(ending);
+    };
+    let (answer, ()) = tokio::join!(asked, noted);
+
+    assert_eq!(answer.unwrap().how, Some(How::Continue));
+}
+
 // Prevents: a Resume after a Stop that is refused, starts a turn per click, sends the
 // person's message again, or leaves behind what waited.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

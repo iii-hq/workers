@@ -171,6 +171,7 @@ async fn main() -> Result<()> {
     // iii's model list is llm-router's: announce its changes as
     // `harness::harnesses::on-models-changed`.
     functions::harnesses::observe_router_changes(&iii);
+    functions::harnesses::announce_changes(&iii, functions_cell);
 
     // Injectable console UI: content function + one `ade::ui::asset`
     // observer per asset. Ordering doesn't matter for the console side (an

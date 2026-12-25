@@ -35,11 +35,9 @@ const ON_ASK_FN = 'harness::on-ask'
 const ON_ASK_SETTLED_FN = 'harness::on-ask-settled'
 const ASK_SETTLE_FN = 'harness::ask::settle'
 const ON_NEEDS_YOU_FN = 'harness::on-needs-you'
+const ON_HARNESSES_CHANGED_FN = 'harness::harnesses::on-changed'
 const ON_FUNCTIONS_CHANGED_FN = 'engine::on-functions-changed'
 const RESUME_CHANGED_HANDLER = 'iii::console::resume_changed'
-/** When to look after an event. More than once: the harness first reads its own
- *  list of functions anew, and says nothing when it has. */
-const RESUME_LOOKS_MS = [1_000, 5_000, 15_000]
 
 type ClientSubset = Pick<IiiClient, 'browserId' | 'on' | 'observe'>
 
@@ -211,40 +209,36 @@ export function startAskEventsSubscription(
 /**
  * Observe what can let an idle chat go on (`harness::resume::get`): its turn
  * is over, a card or an approval came or went (`harness::on-needs-you`, for
- * the whole tree, so not filtered), or a worker did
- * (`engine::on-functions-changed`). Rings a few times after the last of them,
- * and at the start: an event from before is lost. Returns a cleanup.
+ * the whole tree, so not filtered), or a harness did. Each comes once the
+ * harness has the change. `engine::on-functions-changed` is for a question
+ * that failed because a worker behind the harness was away. Returns a cleanup.
  */
 export function startResumeEventsSubscription(
   client: ClientSubset,
   sessionId: string,
   onChanged: () => void,
 ): () => void {
-  let looks: ReturnType<typeof setTimeout>[] = []
-  const stop = () => looks.forEach(clearTimeout)
-  const ring = () => {
-    stop()
-    looks = RESUME_LOOKS_MS.map((ms) => setTimeout(onChanged, ms))
-  }
   const offTurn = bind<unknown>(
     client,
     RESUME_CHANGED_HANDLER,
     ON_TURN_COMPLETED_FN,
     sessionId,
-    ring,
+    onChanged,
   )
-  const offRing = client.on(`${RESUME_CHANGED_HANDLER}_any`, ring)
-  const offs = [ON_NEEDS_YOU_FN, ON_FUNCTIONS_CHANGED_FN].map((functionId) =>
+  const offAny = client.on(`${RESUME_CHANGED_HANDLER}_any`, onChanged)
+  const offs = [
+    ON_NEEDS_YOU_FN,
+    ON_HARNESSES_CHANGED_FN,
+    ON_FUNCTIONS_CHANGED_FN,
+  ].map((functionId) =>
     client.observe(
       functionId,
       `${RESUME_CHANGED_HANDLER}_any::${client.browserId}`,
     ),
   )
-  ring()
   return () => {
-    stop()
     offTurn()
-    offRing()
+    offAny()
     for (const off of offs) {
       try {
         off()

@@ -16,6 +16,9 @@
   held messages. The person's last message is handed over again only when the
   agent never got it. `harness::resume::get` says beforehand whether it can and
   how. `harness::retry` stays, for a failed turn only.
+- **The harness says when another harness came or went.**
+  `harness::harnesses::on-changed { connected }` follows once the harness itself
+  has the change, so nobody has to ask it again on a timer.
 - **What a person queued no longer sends itself after a restart.** A message
   sent with `options.hold_on_restart` that still waits in the queue when the
   harness starts again is held (`harness::status` → `queued[].held`): no turn

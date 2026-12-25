@@ -26,7 +26,7 @@
 //! registers `<namespace>::harness::turn` ([`resolve_route`]).
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -86,6 +86,11 @@ pub const ON_MODELS_CHANGED_FN: &str = "harness::harnesses::on-models-changed";
 pub const ON_MODELS_CHANGED_DESC: &str = "A harness's model list changed: { harness, provider? }; read \
      harness::harnesses::models { harness } again. For iii, llm-router's models or providers changed \
      (a provider registered, reconciled its models, came or went, or its credential changed).";
+
+pub const ON_CHANGED_FN: &str = "harness::harnesses::on-changed";
+pub const ON_CHANGED_DESC: &str = "A harness came or went, and this worker knows it: { connected }, the \
+     namespaces of the agent workers that can run a turn now. Read harness::harnesses::list, or \
+     harness::resume::get for a chat of one that was away, again.";
 
 /// The internal observer target that turns llm-router's change events into
 /// [`ON_MODELS_CHANGED_FN`] for `iii`.
@@ -944,6 +949,45 @@ pub async fn on_router_changed(
     )
     .await;
     Ok(RouterChangeAck { ok: true })
+}
+
+/// `harness::harnesses::on-changed`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HarnessesChangedEvent {
+    /// The namespaces of the agent workers that can run a turn, sorted. iii's own loop is
+    /// always there and not among them.
+    pub connected: BTreeSet<String>,
+}
+
+fn connected(snapshot: &FunctionsSnapshot) -> HarnessesChangedEvent {
+    let public = snapshot.functions.iter().map(|f| &f.function_id);
+    let ids = snapshot.internal_ids.iter().chain(public);
+    let connected = ids
+        .filter_map(|id| id.strip_suffix(TURN_SUFFIX))
+        // Routing reads both, and a worker registers one after the other.
+        .filter(|namespace| registered(snapshot, &format!("{namespace}{DESCRIBE_SUFFIX}")))
+        .map(str::to_string)
+        .collect();
+    HarnessesChangedEvent { connected }
+}
+
+/// Announce each harness that came or went, after this worker's own list of functions
+/// has it: `engine::on-functions-changed` reaches others before that.
+pub fn announce_changes(iii: &Arc<IIIClient>, functions: crate::discovery::FunctionsCell) {
+    let iii = iii.clone();
+    let mut swaps = crate::discovery::subscribe_changes();
+    tokio::spawn(async move {
+        let mut known = connected(&functions.read().await);
+        while swaps.changed().await.is_ok() {
+            let now = connected(&functions.read().await);
+            if now == known {
+                continue;
+            }
+            let event = serde_json::to_value(&now).unwrap_or(Value::Null);
+            crate::events::emit_void(&iii, ON_CHANGED_FN, event).await;
+            known = now;
+        }
+    });
 }
 
 /// Observe llm-router's change events with [`ON_ROUTER_CHANGED_ID`]. Each
@@ -1829,6 +1873,17 @@ mod tests {
             "acp-x"
         );
         assert_eq!(wanted_harness(None, None, None).unwrap(), "iii");
+    }
+
+    // Prevents: a harness announced as back while a chat of it still can't go on.
+    #[test]
+    fn a_harness_is_connected_once_both_its_functions_are_there() {
+        let there = |internal: &[&str]| connected(&snapshot(&["state::get"], internal)).connected;
+        assert!(there(&["acp-a::harness::turn"]).is_empty());
+        let both = ["acp-a::harness::describe", "acp-a::harness::turn"];
+        assert_eq!(there(&both), BTreeSet::from(["acp-a".to_string()]));
+        // iii's own.
+        assert!(there(&["harness::turn", "harness::harnesses::list"]).is_empty());
     }
 
     fn snapshot(functions: &[&str], internal: &[&str]) -> Arc<FunctionsSnapshot> {
