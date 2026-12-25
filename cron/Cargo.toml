@@ -18,8 +18,8 @@ name = "cron"
 path = "src/main.rs"
 
 [dependencies]
-iii-sdk = "=0.28.0-alpha.4" # iii fx: the alpha of `feat/effects`
-iii-helpers = "=0.28.0-alpha.4"
+iii-sdk = "=0.28.1-alpha.3"
+iii-helpers = "=0.28.1-alpha.3"
 iii-console-ui = { path = "../crates/console-ui" }
 # The native app for the iii app (src/native_ui.rs).
 iii-native-ui = { path = "../crates/native-ui" }

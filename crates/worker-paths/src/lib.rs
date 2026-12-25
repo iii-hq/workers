@@ -84,10 +84,8 @@ fn project_path_with(
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .or_else(|| current_dir.map(Path::to_path_buf));
-    match root {
-        Some(root) => root.join(relative),
-        None => relative,
-    }
+    // With no root, the empty path joined with `relative` is `relative`.
+    root.unwrap_or_default().join(relative)
 }
 
 fn clean_path(path: &Path) -> PathBuf {
@@ -181,6 +179,13 @@ mod tests {
         );
 
         assert_eq!(resolved, PathBuf::from("/home/user/.iii/sessions"));
+    }
+
+    #[test]
+    fn empty_root_adds_nothing_to_a_path() {
+        for path in ["data/sessions", "..", ""] {
+            assert_eq!(PathBuf::new().join(path), PathBuf::from(path));
+        }
     }
 
     #[test]

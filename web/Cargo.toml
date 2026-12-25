@@ -15,7 +15,7 @@ name = "web"
 path = "src/lib.rs"
 
 [dependencies]
-iii-sdk = "=0.28.0-alpha.4" # iii fx: the alpha of `feat/effects`
+iii-sdk = "=0.28.1-alpha.3"
 iii-console-ui = { path = "../crates/console-ui" }
 # Shared plumbing for the builtin `configuration` worker (seeding, retries,
 # NOT_FOUND semantics, serialized hot-reload, guidance observer slot).
@@ -41,7 +41,7 @@ rust-stemmers = "1"
 url = "2"
 # The baggage helpers of the SDK's own OpenTelemetry, so the loop guard's
 # baggage is the one the SDK carries.
-iii-helpers = "=0.28.0-alpha.4" # iii fx: the alpha of `feat/effects`
+iii-helpers = "=0.28.1-alpha.3"
 
 [dev-dependencies]
 jsonschema = { version = "0.18", default-features = false, features = ["draft202012"] }
