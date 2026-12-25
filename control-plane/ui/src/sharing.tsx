@@ -43,6 +43,7 @@ import {
   GRANT_EFFECT,
   grantsLine,
   isOffline,
+  kindsChange,
   kindsSettled,
   leavesRows,
   NEVER_READS,
@@ -517,7 +518,7 @@ function AcceptWork({ host, f, apply, onBack }: { host: Host; f: Federation; app
     const next = pickKind(latest.current, saved, kind)
     latest.current = next
     setWanted(next)
-    const failed = await apply({ accept_work: { kinds: next } })
+    const failed = await apply(kindsChange(next))
     if (failed) setWanted(null)
     setError(failed)
   }

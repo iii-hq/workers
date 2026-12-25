@@ -500,6 +500,9 @@ pub struct CloudLink {
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct AcceptWork {
     pub enabled: bool,
+    /// Every kind, instead of a list the person chose.
+    pub all: bool,
+    /// The kinds iii cloud may send, whether or not what starts them is connected.
     pub kinds: Vec<String>,
 }
 
@@ -555,6 +558,9 @@ pub struct SharingProject {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct AcceptWorkChange {
     pub enabled: Option<bool>,
+    /// `true`: every kind, connected or not; `kinds` is not read.
+    pub all: Option<bool>,
+    /// These kinds only. One that was not allowed yet needs a connected provider that starts it.
     pub kinds: Option<Vec<String>>,
 }
 

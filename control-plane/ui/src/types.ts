@@ -499,7 +499,7 @@ export interface FederationChange {
   machine_name?: string
   projects?: Record<string, boolean>
   remote_commands?: string
-  accept_work?: { enabled?: boolean; kinds?: string[] }
+  accept_work?: { enabled?: boolean; all?: boolean; kinds?: string[] }
   fleet_budgets?: boolean
   history_sync?: boolean
   chat?: boolean

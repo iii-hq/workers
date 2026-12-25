@@ -18,6 +18,7 @@ import {
   stageOf,
   toggleKind,
   pickKind,
+  kindsChange,
   kindsSettled,
   turnOnChange,
   wasSharing,
@@ -74,7 +75,6 @@ describe('turning sharing on', () => {
       machine_name: 'Mac',
       projects: { p1: true, p2: false },
       remote_commands: 'respond_and_control',
-      accept_work: { enabled: true, kinds: ['agent.session', 'workflow.run', 'shell.job'] },
       chat: true,
     })
   })
@@ -227,6 +227,10 @@ describe('ticking kinds of work', () => {
     wanted = pickKind(wanted, [], 'workflow.run')
     expect(wanted).toEqual(['agent.session', 'workflow.run'])
     expect(pickKind(null, ['agent.session'], 'agent.session')).toEqual([])
+  })
+  it('saves the list ticked, and with all of them it is every kind again (D-263)', () => {
+    expect(kindsChange(['shell.job'])).toEqual({ accept_work: { kinds: ['shell.job'] } })
+    expect(kindsChange(['shell.job', 'agent.session', 'workflow.run'])).toEqual({ accept_work: { all: true } })
   })
   it('settles when the machine saved the same kinds in any order', () => {
     expect(kindsSettled(['a', 'b'], ['b', 'a'])).toBe(true)

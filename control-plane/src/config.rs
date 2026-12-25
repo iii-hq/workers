@@ -570,6 +570,10 @@ impl Default for FederationSettings {
 pub struct AcceptWorkSettings {
     #[serde(default)]
     pub enabled: bool,
+    /// Every kind of iii cloud's contract, connected now or not: `kinds` is not read.
+    #[serde(default)]
+    pub all: bool,
+    /// The kinds the person chose.
     #[serde(default)]
     pub kinds: Vec<String>,
 }

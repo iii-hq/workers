@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
-use crate::config::{self, PolicyConfig};
+use crate::config::{self, AcceptWorkSettings, PolicyConfig};
 use crate::ctx::Ctx;
 use crate::ingest::Emit;
 use crate::store::{Result as StoreResult, Store};
@@ -140,13 +140,26 @@ pub fn grants(config: &PolicyConfig) -> Grants {
         },
         accept_work_on: on && f.accept_work.enabled,
         accept_work: if on && f.accept_work.enabled {
-            f.accept_work.kinds.clone()
+            f.accept_work.allowed()
         } else {
             vec![]
         },
         chat: on && f.chat,
         fleet_budgets: on && f.fleet_budgets,
         history_sync: on && f.history_sync,
+    }
+}
+
+/// The kinds of work of iii cloud's contract.
+const WORK_KINDS: [&str; 3] = ["agent.session", "shell.job", "workflow.run"];
+
+impl AcceptWorkSettings {
+    /// What the person lets iii cloud send. Whether what starts it is connected now is for the offer to say.
+    fn allowed(&self) -> Vec<String> {
+        match self.all {
+            true => WORK_KINDS.map(str::to_owned).to_vec(),
+            false => self.kinds.clone(),
+        }
     }
 }
 
@@ -403,7 +416,8 @@ pub async fn get(ctx: &Ctx) -> Result<FederationResponse, Error> {
         remote_commands: config.remote_commands,
         accept_work: AcceptWork {
             enabled: config.accept_work.enabled,
-            kinds: config.accept_work.kinds,
+            all: config.accept_work.all,
+            kinds: config.accept_work.allowed(),
         },
         chat: grants(&config::current(&ctx.policy)).chat,
         fleet_budgets: config.fleet_budgets,
@@ -531,7 +545,9 @@ pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationRespo
         .as_deref()
         .is_some_and(|mode| mode != "off")
         || req.accept_work.as_ref().is_some_and(|work| {
-            work.enabled == Some(true) || work.kinds.as_ref().is_some_and(|k| !k.is_empty())
+            work.enabled == Some(true)
+                || work.all == Some(true)
+                || work.kinds.as_ref().is_some_and(|k| !k.is_empty())
         })
         || req.chat == Some(true)
         || req.fleet_budgets == Some(true)
@@ -555,7 +571,7 @@ pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationRespo
         }
         if req.accept_work.is_none() {
             f.accept_work.enabled = true;
-            f.accept_work.kinds = startable(&ctx.store).into_keys().collect();
+            f.accept_work.all = true;
         }
         if req.chat.is_none() {
             f.chat = true;
@@ -564,8 +580,7 @@ pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationRespo
     if !turning_on {
         // Turning sharing off turns every grant off with it.
         f.remote_commands = "off".into();
-        f.accept_work.enabled = false;
-        f.accept_work.kinds.clear();
+        f.accept_work = AcceptWorkSettings::default();
         f.chat = false;
         f.fleet_budgets = false;
         f.history_sync = false;
@@ -583,9 +598,14 @@ pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationRespo
         if let Some(enabled) = change.enabled {
             f.accept_work.enabled = enabled;
         }
-        if let Some(kinds) = change.kinds {
-            let accepted = startable(&ctx.store);
-            if let Some(bad) = kinds.iter().find(|k| !accepted.contains_key(*k)) {
+        if change.all == Some(true) {
+            f.accept_work.all = true;
+            f.accept_work.kinds.clear();
+        } else if let Some(kinds) = change.kinds {
+            // One that is allowed already is not chosen now: taking another off never waits for its provider.
+            let mut accepted = f.accept_work.allowed();
+            accepted.extend(startable(&ctx.store).into_keys());
+            if let Some(bad) = kinds.iter().find(|k| !accepted.contains(k)) {
                 return Err(remote(
                     "kind_not_startable",
                     format!(
@@ -594,6 +614,7 @@ pub async fn set(ctx: &Ctx, req: FederationSetRequest) -> Result<FederationRespo
                 ));
             }
             f.accept_work.kinds = kinds;
+            f.accept_work.all = false;
         }
     }
     if let Some(value) = req.chat {

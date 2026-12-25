@@ -711,6 +711,102 @@ async fn the_first_turn_on_shares_a_project_created_a_moment_ago() {
     assert_eq!(shared.count(), 3, "{on}");
 }
 
+/// D-263: a machine that turned sharing on while its harness still started allowed shell commands only, for good. What
+/// the person allows is not what is connected: every kind is, and the offer says that a worker is away. A list that
+/// the person chose does not grow.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_kind_of_work_is_allowed_whatever_is_connected_and_a_chosen_list_does_not_grow() {
+    let Some(w) = world().await else { return };
+    let set = async |change: Value| call(&w.person, "control-plane::federation::set", change).await;
+    // What Sharing shows is what iii cloud gets.
+    let allowed = async || {
+        let read = async |id: &str| call(&w.person, id, json!({})).await.unwrap();
+        let shown = read("control-plane::federation::get").await["accept_work"].take();
+        let view = read("control-plane::federation::view").await;
+        assert_eq!(view["machine"]["accept_work"], shown["kinds"]);
+        (shown["all"] == true, shown["kinds"].clone())
+    };
+    let offer = async |work: &str, kind: &str| {
+        let input = json!({ "command": "npm" });
+        w.offer(work, kind, "p1", "machine", &input).await
+    };
+    // Waits until the provider's `status` is this one.
+    let stands = async |provider: &str, status: &str| {
+        until(10, || async {
+            let list = call(&w.person, "control-plane::providers::list", json!({}));
+            let list = list.await.ok()?["providers"].take();
+            let is = |p: &Value| p["provider"] == provider && p["status"] == status;
+            list.as_array()?.iter().any(is).then_some(())
+        })
+        .await
+        .unwrap_or_else(|| panic!("{provider} is not {status}"));
+    };
+    let connects = async |name: &str, kind: &str| {
+        let worker = connect(&w._engine.url, name).await;
+        let kind = KindManifest::new(kind, kind).start_input(shell_schema());
+        let handlers = Handlers::new(|_| async { Ok::<_, Error>(SnapshotPage::default()) }).start(
+            |_: StartRequest| async {
+                Ok::<_, Error>(StartResponse {
+                    external_id: "from-cloud".into(),
+                })
+            },
+        );
+        let manifest = ProviderManifest::new(name, "1.0.0").kind(kind);
+        let runtime = ProviderRuntime::register(&worker, manifest, handlers);
+        stands(name, "connected").await;
+        (worker, runtime)
+    };
+    let every = json!(["agent.session", "shell.job", "workflow.run"]);
+
+    set(json!({ "sharing": true })).await.unwrap();
+    assert_eq!(allowed().await, (true, every.clone()));
+    let early = offer("w-early", "agent.session").await;
+    assert_eq!(reason(&early), "provider_unavailable", "{early}");
+
+    // The harness comes up, and its work is taken with nobody touching a thing.
+    let (harness, _up) = connects("harness", "agent.session").await;
+    let taken = offer("w-late", "agent.session").await;
+    assert_eq!(taken["status"], "completed", "{taken}");
+    harness.shutdown_async().await;
+    stands("harness", "disconnected").await;
+    assert_eq!(allowed().await, (true, every.clone()));
+
+    // While it is away, one kind goes off and on again, and it is every kind as before.
+    let two = json!(["agent.session", "workflow.run"]);
+    set(json!({ "accept_work": { "kinds": two } }))
+        .await
+        .unwrap();
+    assert_eq!(allowed().await, (false, two));
+    let off = offer("w-off", "shell.job").await;
+    assert_eq!(reason(&off), "kind_not_allowed", "{off}");
+    set(json!({ "accept_work": { "all": true } }))
+        .await
+        .unwrap();
+    assert_eq!(allowed().await, (true, every));
+
+    // The person chose: what connects later is not in the list, and one that nothing starts can't be added to it.
+    let chosen = json!(["shell.job"]);
+    set(json!({ "accept_work": { "kinds": chosen } }))
+        .await
+        .unwrap();
+    let (_workflow, _up) = connects("workflow", "workflow.run").await;
+    assert_eq!(allowed().await, (false, chosen.clone()));
+    let not = offer("w-not", "workflow.run").await;
+    assert_eq!(reason(&not), "kind_not_allowed", "{not}");
+    let more = json!(["shell.job", "agent.session"]);
+    let err = set(json!({ "accept_work": { "kinds": more } })).await;
+    let err = err.unwrap_err().to_string();
+    assert!(err.contains("kind_not_startable"), "{err}");
+
+    // What a machine stored before this is a list, and stays one.
+    set(json!({ "accept_work": { "all": true } }))
+        .await
+        .unwrap();
+    let stored = json!({ "enabled": true, "kinds": chosen });
+    w.policy(|v| v["federation"]["accept_work"] = stored).await;
+    assert_eq!(allowed().await, (false, chosen));
+}
+
 #[tokio::test]
 async fn the_view_is_a_closed_list_of_the_shared_projects_and_its_revision_follows_what_it_says() {
     let Some(w) = world().await else { return };

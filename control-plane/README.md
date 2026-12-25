@@ -422,9 +422,11 @@ came meanwhile, or is not connected, one item goes to Needs you: "Work laptop wa
 and Slack for messages from then.", with "Got it". It closes by itself if the channel catches up later.
 
 **Sharing defaults.** Turning sharing on (`federation::set {sharing: true}`) also turns on, unless the same
-request says otherwise: acting from iii cloud (`respond_and_control`), work of every kind that can start here,
-the chat from iii cloud, and every project. Each one is switched off in Sharing; the chat has its own switch,
-apart from Accept work. A browser's chat key is valid
+request says otherwise: acting from iii cloud (`respond_and_control`), work of every kind, the chat from iii cloud,
+and every project. Each one is switched off in Sharing; the chat has its own switch, apart from Accept work. The
+kinds are a permission and say nothing of what is connected: every kind (`accept_work.all`) is the three of iii
+cloud's contract, and an offer whose provider is away is refused with `provider_unavailable`. Choosing the kinds in
+Sharing makes it a list; with all of them ticked it is every kind again. A browser's chat key is valid
 as soon as iii cloud hands it over; Sharing lists it, with Block. A blocked browser is allowed again there
 (`federation::set {chat_key: {id, blocked: false}}`) and reads the names and chats with the key it has. Only the
 person does it, in the Console: a conversation, which else acts as them, and iii cloud cannot. Both are in the

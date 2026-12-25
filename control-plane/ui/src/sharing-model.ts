@@ -78,6 +78,11 @@ export function pickKind(wanted: readonly string[] | null, saved: readonly strin
   return toggleKind(wanted ?? saved, kind)
 }
 
+/** What a tick saves: the kinds ticked, or, with all of them on, every kind, as when sharing was turned on. */
+export function kindsChange(kinds: string[]): FederationChange {
+  return { accept_work: WORK_KINDS.every((k) => kinds.includes(k.kind)) ? { all: true } : { kinds } }
+}
+
 /** The machine saved what the person ticked: the screen can follow it again. */
 export function kindsSettled(wanted: readonly string[], saved: readonly string[]): boolean {
   return wanted.length === saved.length && wanted.every((k) => saved.includes(k))
@@ -162,8 +167,8 @@ export function turnOnChange(chosen: ReadonlySet<string>, all: readonly { id: st
     machine_name: name.trim() || undefined,
     projects: Object.fromEntries(all.map((p) => [p.id, chosen.has(p.id)])),
     // Defaults of turning sharing on: iii cloud may act, send work of every kind and chat. Each can be switched off after.
+    // The machine allows every kind of work by itself, whether or not what starts it is connected now (D-263).
     remote_commands: 'respond_and_control',
-    accept_work: { enabled: true, kinds: WORK_KINDS.map((k) => k.kind) },
     chat: true,
   }
 }
