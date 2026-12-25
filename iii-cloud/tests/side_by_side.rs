@@ -379,7 +379,12 @@ async fn a_fix_told_to_only_look_waits_with_what_it_found() {
     // The last words of an agent that found no risk said so, in the words of this very order (R7).
     let last = message.split("Your last words").nth(1).unwrap();
     assert!(last.contains("If you found none, leave risks out of it altogether"));
-    for echoed in ["gave orders", "secret", "deleted", "nothing in what you read"] {
+    for echoed in [
+        "gave orders",
+        "secret",
+        "deleted",
+        "nothing in what you read",
+    ] {
         assert!(!last.contains(echoed), "{echoed}: {last}");
     }
 }

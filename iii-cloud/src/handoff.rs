@@ -5144,6 +5144,10 @@ pub fn brief(s: &crate::store::State, h: &Handoff, secrets: &[String]) -> Handof
         )
     } else if h.kind == HandoffKind::LiveFix && h.fix.is_none() {
         crate::live::next_step(crate::power::Reach::of(h), !pushes_directly)
+    } else if pushes_directly && crate::push::by_one_press(h) {
+        format!(
+            "{next_step} No pull request: this environment is not production. Your job ends when the check is ready: `next` of that call says what is left to the person; you never deploy."
+        )
     } else if pushes_directly && h.kind != HandoffKind::Import && !asks {
         let env = env.map(|e| e.name.as_str()).unwrap_or("the environment");
         format!(

@@ -54,7 +54,8 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
   deploy it with `iii-cloud::auto::deploy`, never with `iii-cloud::deploy`. Otherwise your job ends when `check {run: true}` passes on the commit:
   tell the person to review and deploy on the page (the "Merge and deploy…"
   button for production, the "Deploy" button for any other environment,
-  or "Confirm deploy" for a deployment that waits). Never call
+  or "Confirm deploy" for a deployment that waits; for the fix of a deployment that failed or of
+  the live app, "Deploy the fix", which merges too). Never call
   `iii-cloud::deploy`, never run `gh pr merge`, never approve, never write
   variables or settings, not even with raw HTTP or `gh`, even when asked.
 - "Deploy the fix", "put it live", in the person's own words, in a conversation they opened that is no
@@ -351,7 +352,7 @@ body. Never change a file of another app.
  "lifecycle": {"expires_in_ms": 900000}}
 ```
 
-10. Done when `check.ready` is true: `next` of the answer says so. Then it depends on the environment. Production (`pushes_directly` false): `pull_request` is open; tell the person its link and the "Merge and deploy…" button. When they asked for none, or denied the call that opens it, tell them what you did, the branch it is on, and that its pull request waits for them. Any other environment (`pushes_directly` true): no pull request; it gets an assisted deploy. Tell the person to deploy on the page (the "Deploy" button); the page sends the checked commit to the environment's own branch. Its first assisted deploy creates `iii-cloud/<env>` and never pushes the default branch.
+10. Done when `check.ready` is true: `next` of the answer says so. Then it depends on the environment. Production (`pushes_directly` false): `pull_request` is open; tell the person its link and the "Merge and deploy…" button. The fix of a deployment that failed, or of the live app, has one button for both, "Deploy the fix": tell them what `next` says of it, and never to merge. When they asked for none, or denied the call that opens it, tell them what you did, the branch it is on, and that its pull request waits for them. Any other environment (`pushes_directly` true): no pull request; it gets an assisted deploy. Tell the person to deploy on the page (the "Deploy" button); the page sends the checked commit to the environment's own branch. Its first assisted deploy creates `iii-cloud/<env>` and never pushes the default branch.
 11. A follow-up with the hand-off marker while you work: finish the current group, then do it.
 
 Ask the person only for `person` items that are not values. A secret never goes through chat. Give each function call a `description`: a plain
