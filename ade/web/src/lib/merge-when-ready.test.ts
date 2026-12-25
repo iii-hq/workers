@@ -8,6 +8,8 @@ const open = {
   isDraft: false,
   headRefOid: 'abcdef0123456789',
   baseRefName: 'main',
+  mergeable: 'MERGEABLE',
+  mergeStateStatus: 'BLOCKED',
 }
 const asked = {
   mergeable: 'MERGEABLE',
@@ -72,5 +74,40 @@ describe('mergeWhenReady', () => {
     const gh = github(now)
     expect(await mergeWhenReady(gh, pr, asked)).toContain(words)
     expect(merges(gh)).toEqual([])
+  })
+
+  it.each([
+    ['BLOCKED', 'CLEAN', 'Nothing is missing any more'],
+    ['UNKNOWN', 'UNSTABLE', 'Nothing is missing any more'],
+    ['BLOCKED', 'UNKNOWN', 'still working out'],
+    ['CLEAN', 'UNKNOWN', 'still working out'],
+    ['CLEAN', 'BLOCKED', 'A review is missing.'],
+    ['CLEAN', 'BEHIND', 'Its branch is behind main'],
+    ['CLEAN', 'DIRTY', 'It conflicts with main.'],
+  ])(
+    'hands over nothing that was asked about when %s and is %s by now',
+    async (status, mergeStateStatus, words) => {
+      const gh = github({
+        ...open,
+        mergeStateStatus,
+        reviewDecision: 'REVIEW_REQUIRED',
+      })
+      const said = await mergeWhenReady(gh, pr, { ...asked, status })
+      expect(said).toContain(words)
+      expect(said).toContain('Nothing was merged.')
+      expect(merges(gh)).toEqual([])
+    },
+  )
+
+  it('hands over what still waits, or still needs nothing', async () => {
+    for (const [status, mergeStateStatus, auto] of [
+      ['UNKNOWN', 'BLOCKED', true],
+      ['BLOCKED', 'BEHIND', true],
+      ['CLEAN', 'UNSTABLE', false],
+    ] as const) {
+      const gh = github({ ...open, mergeStateStatus })
+      expect(await mergeWhenReady(gh, pr, { ...asked, status })).toBeNull()
+      expect(merges(gh)[0][0].includes('--auto')).toBe(auto)
+    }
   })
 })

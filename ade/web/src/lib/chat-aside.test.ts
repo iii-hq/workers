@@ -15,7 +15,9 @@ import {
   hideSideChats,
   isSummaryPrompt,
   type KanbanBoard,
+  keepUnread,
   lastSpokenEntry,
+  type PullRequestRow,
   parseGithubRemote,
   parseNumstat,
   parseNumstatFiles,
@@ -354,6 +356,59 @@ describe('pull requests', () => {
     expect(summarizeChecks([{ bucket: 'pass' }, { bucket: 'skipping' }])).toBe(
       'pass',
     )
+  })
+
+  it('keeps what a failed read could not get', async () => {
+    const pr = (number: number, state = 'OPEN') => ({
+      number,
+      title: `PR ${number}`,
+      url: `u${number}`,
+      state,
+    })
+    const opts = {
+      repo: 'o/r',
+      branch: 'feat/x',
+      mentioned: [{ repo: 'o/r', number: 4, url: 'u4' }],
+    }
+    let down: string[] = []
+    const source = ghSource(async ([, verb]) => {
+      if (down.includes(verb)) return null
+      const answer =
+        verb === 'list'
+          ? [pr(9)]
+          : verb === 'view'
+            ? pr(4, 'MERGED')
+            : [{ bucket: 'pending' }]
+      return { exitCode: 0, stdout: JSON.stringify(answer), stderr: '' }
+    })
+    const read = async (last: PullRequestRow[], sameBranch = true) =>
+      keepUnread(await readPullRequests(source, opts), last, sameBranch)
+    const first = await read([])
+    expect(first.map((row) => [row.number, row.checks])).toEqual([
+      [9, 'pending'],
+      [4, null],
+    ])
+    down = ['checks']
+    expect((await read(first))[0].checks).toBe('pending')
+    down = ['list', 'view', 'checks']
+    // Nobody knows how the open one stands now; the merged one stays merged.
+    expect(await read(first)).toEqual([
+      { ...first[0], checksRead: false },
+      first[1],
+    ])
+    // Another branch: its own pull request goes, a mentioned one stays.
+    expect((await read(first, false)).map((row) => row.number)).toEqual([4])
+    // One no longer asked for goes, although another could not be read.
+    const older = { ...first[1], number: 3 }
+    expect((await read([...first, older])).map((row) => row.number)).toEqual([
+      9, 4,
+    ])
+    // Answered, and gone: it goes.
+    down = []
+    const gone = { ...first[0], number: 7 }
+    expect((await read([gone, ...first])).map((row) => row.number)).toEqual([
+      9, 4,
+    ])
   })
 
   it('merges the branch PR with mentioned ones, open first, checks on open only', async () => {
@@ -731,7 +786,12 @@ describe('pull requests through gh in the folder', () => {
         branch: 'feat/x',
         mentioned: [],
       }),
-    ).toEqual({ rows: [], branchListed: false })
+    ).toEqual({
+      rows: [],
+      branchListed: false,
+      branchUnread: true,
+      unread: new Set(),
+    })
   })
 })
 

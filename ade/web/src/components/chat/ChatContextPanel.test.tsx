@@ -5,6 +5,10 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SOONEST_MS } from '@/components/pull-request/use-second-click'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import {
+  type ContextItems,
+  parseContextItems,
+} from '@/lib/backend/context-items'
 import type { SessionObserverInfo } from '@/lib/backend/observers'
 import { resetFoldedGroups } from '@/lib/context-groups'
 import { sureLabel } from '@/lib/merge-button'
@@ -153,6 +157,7 @@ async function render(
     finishedChecklists,
     phone,
     rerender = false,
+    items,
   }: {
     conversations?: Conversation[]
     active?: boolean
@@ -161,6 +166,8 @@ async function render(
     observers?: SessionObserverInfo[]
     finishedChecklists?: FinishedChecklist[]
     phone?: boolean
+    /** What the engine gathered from the whole chat. */
+    items?: ContextItems
     /** Render again into the root of the last render (new props). */
     rerender?: boolean
   } = {},
@@ -189,6 +196,7 @@ async function render(
           onAutoFixChange={mocks.autoFix}
           finishedChecklists={finishedChecklists}
           phone={phone}
+          items={items}
         />
       </TooltipProvider>,
     )
@@ -738,19 +746,22 @@ describe('ChatContextPanel', () => {
       Promise.resolve({
         value: { exit_code: stderr ? 1 : 0, stdout, stderr },
       })
-    /** The row as it is listed, how it is when it is looked at again, and
-     * what GitHub has against the merge. */
-    const github = ({
-      listed = {},
-      now = {},
-      refuses = '',
-    }: {
+    interface Hub {
+      /** The row as it is listed. */
       listed?: object
+      /** What differs when it is looked at again. */
       now?: object
+      /** What GitHub has against the merge. */
       refuses?: string
-    }) =>
+      /** Why nothing can be read. */
+      down?: string
+    }
+    /** A made-up GitHub; what is changed in the answer counts from then on. */
+    const github = (hub: Hub) => {
       mocks.call.mockImplementation(async (fn: string, payload) => {
+        const { listed = {}, now = {}, refuses = '', down } = hub
         const verb = fn === 'github::exec' ? payload.args?.[1] : ''
+        if (verb && down) return ghSays('', down)
         if (verb === 'merge') return ghSays('', refuses)
         if (verb === 'list') {
           const { value } = (await respond(fn, payload)) as {
@@ -766,11 +777,21 @@ describe('ChatContextPanel', () => {
               isDraft: false,
               headRefOid: 'c0ffee1234567890',
               baseRefName: 'main',
+              mergeable: 'MERGEABLE',
+              mergeStateStatus: 'BLOCKED',
+              ...listed,
               ...now,
             }),
           )
         return respond(fn, payload)
       })
+      return hub
+    }
+    /** The list is read again, as when the window gets the focus. */
+    const reread = async () => {
+      await act(async () => void window.dispatchEvent(new Event('focus')))
+      for (let i = 0; i < 4; i += 1) await settle()
+    }
     const settle = () =>
       act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 0))
@@ -854,8 +875,11 @@ describe('ChatContextPanel', () => {
       github({})
       await open()
       await clickMerge()
+      // A slow one: the half second is over, and it still is the same click.
+      readIt()
       await clickMerge(2)
       expect(label()).toBe(ASKS)
+      expect(merges()).toEqual([])
       await press('Escape')
       expect(label()).toBe('Merge when ready')
       await press('Enter')
@@ -937,6 +961,145 @@ describe('ChatContextPanel', () => {
       },
     )
 
+    it('merges nothing at once that was asked about for later, and asks anew', async () => {
+      const hub = github({})
+      const view = await open()
+      await clickMerge()
+      // The last check passes, and no list was read since.
+      hub.listed = { mergeStateStatus: 'CLEAN' }
+      await clickMerge()
+      expect(merges()).toEqual([])
+      expect(view.textContent).toContain('Nothing is missing any more')
+      await settle()
+      await act(async () =>
+        view
+          .querySelector<HTMLElement>('button[aria-label="Actions for o/r#9"]')
+          ?.click(),
+      )
+      await clickMerge()
+      expect(label()).toBe(sureLabel('merge', 'c0ffee1', 'main', 'github'))
+      await clickMerge()
+      expect(merges()).toEqual([
+        'pr merge 9 -R o/r --squash --match-head-commit c0ffee1234567890',
+      ])
+    })
+
+    it('keeps the row and the reason when GitHub cannot be reached', async () => {
+      const hub = github({})
+      const view = await open()
+      await clickMerge()
+      hub.down = 'no network'
+      await clickMerge()
+      for (let i = 0; i < 4; i += 1) await settle()
+      expect(lists()).toHaveLength(2)
+      expect(view.textContent).toContain('Branch PR')
+      expect(view.textContent).toContain('Checks unavailable')
+      expect(view.textContent).toContain('GitHub did not say how it stands.')
+    })
+
+    it('asks again when a push arrives between the two clicks', async () => {
+      const hub = github({})
+      await open()
+      await clickMerge()
+      hub.listed = { headRefOid: '2222222bbb' }
+      await reread()
+      expect(label()).toBe('Merge when ready')
+      await clickMerge()
+      expect(merges()).toEqual([])
+      expect(mergeItem()?.textContent).toContain('Now at 2222222')
+    })
+
+    it('does not turn off what somebody else turned on since the question', async () => {
+      const hub = github({})
+      await open()
+      await clickMerge()
+      hub.listed = { autoMergeRequest: { enabledAt: 'x' } }
+      await reread()
+      expect(mergeItem()?.getAttribute('aria-checked')).toBe('true')
+      await clickMerge()
+      expect(merges()).toEqual([])
+      // That was the yes. The next click is meant for what it says now.
+      await clickMerge()
+      expect(merges()).toEqual(['pr merge 9 -R o/r --disable-auto'])
+    })
+
+    describe('of the fourth pull request a chat names', () => {
+      const named = [11, 12, 13, 14].map((number) => ({
+        repo: 'o/r',
+        number,
+        url: `https://github.com/o/r/pull/${number}`,
+        title: `Change ${number}`,
+        state: 'open',
+        entry_id: `e-${number}`,
+        source: 'mentioned',
+      }))
+      const openFourth = async () => {
+        const items = parseContextItems({ pull_requests: named })
+        const view = await render(chat('main', { workingDir: '/work/repo' }), {
+          items,
+        })
+        await act(async () =>
+          [...view.querySelectorAll('button')]
+            .find((el) => /^Show \d+ more$/.test(el.textContent ?? ''))
+            ?.click(),
+        )
+        const trigger = view.querySelector<HTMLElement>(
+          'button[aria-label="Actions for o/r#14"]',
+        )
+        const toggle = async () => {
+          await act(async () => trigger?.click())
+        }
+        return { view, toggle }
+      }
+      const reads = () =>
+        ghCalls().filter((call) => call.startsWith('pr view 14 '))
+
+      it('reads it when its menu opens, and merges like the others', async () => {
+        github({})
+        const { toggle } = await openFourth()
+        expect(reads()).toHaveLength(0)
+        const before = ghCalls().length
+        await toggle()
+        await settle()
+        expect(reads()).toHaveLength(1)
+        expect(ghCalls()).toHaveLength(before + 1)
+        await clickMerge()
+        expect(label()).toBe(ASKS)
+        await clickMerge()
+        expect(merges()).toEqual([
+          'pr merge 14 -R o/r --auto --squash --match-head-commit c0ffee1234567890',
+        ])
+      })
+
+      it('says that it is being read, and why it could not be', async () => {
+        const hub = github({})
+        const { toggle } = await openFourth()
+        hub.down = 'HTTP 502: Bad Gateway\nmore'
+        const answer = mocks.call.getMockImplementation()
+        let release = () => {}
+        const held = new Promise<void>((resolve) => {
+          release = resolve
+        })
+        mocks.call.mockImplementation(async (fn: string, payload) => {
+          await held
+          return answer?.(fn, payload)
+        })
+        await toggle()
+        expect(mergeItem()?.textContent).toContain('reading…')
+        await act(async () => release())
+        await settle()
+        expect(mergeItem()?.textContent).toContain('HTTP 502: Bad Gateway')
+        expect(mergeItem()?.getAttribute('aria-disabled')).toBe('true')
+        // Opened again, it is read again.
+        hub.down = undefined
+        await toggle()
+        await settle()
+        await toggle()
+        await settle()
+        expect(mergeItem()?.getAttribute('aria-disabled')).toBeNull()
+      })
+    })
+
     it("shows GitHub's refusal, and reads the list again", async () => {
       github({ refuses: 'Auto merge is not allowed for this repository' })
       const view = await open()
@@ -957,10 +1120,11 @@ describe('ChatContextPanel', () => {
     })
 
     it('cannot ask about a row nobody has read', async () => {
-      github({ listed: { headRefOid: undefined } })
+      github({ listed: { headRefOid: undefined }, now: { headRefOid: '' } })
       await open()
+      await settle()
       expect(mergeItem()?.getAttribute('aria-disabled')).toBe('true')
-      expect(mergeItem()?.textContent).toContain('not read yet')
+      expect(mergeItem()?.textContent).toContain('did not say how it stands')
       await clickMerge()
       await clickMerge()
       expect(merges()).toEqual([])

@@ -4,9 +4,9 @@
  * the row shows, and only those are handed over.
  */
 import {
-  type GhPullRequest,
   type GhRunner,
   type PullRequestRef,
+  readPullRequest,
   runGh,
 } from './chat-aside'
 import {
@@ -18,10 +18,11 @@ import {
   sureLabel,
 } from './merge-button'
 import {
-  type AskedMerge,
   changedSince,
   type MergeFacts,
+  mergeBlocked,
   nothingMissing,
+  otherStep,
 } from './pull-request-button'
 
 /** With nothing missing GitHub doesn't wait: then it is a merge now. */
@@ -53,35 +54,24 @@ export function mergeQuestion(pr: PullRequestRef, facts: MergeFacts) {
 async function whyNotAnyMore(
   gh: GhRunner,
   pr: PullRequestRef,
-  asked: AskedMerge,
+  asked: MergeFacts,
 ): Promise<string | null> {
-  const out = await gh([
-    'pr',
-    'view',
-    String(pr.number),
-    '-R',
-    pr.repo,
-    '--json',
-    'state,isDraft,headRefOid,baseRefName',
-  ])
-  let now: Partial<GhPullRequest> | null = null
-  try {
-    now = JSON.parse(out?.stdout ?? '') as Partial<GhPullRequest>
-  } catch {
-    // Said below: without an answer nobody can say what would be merged.
-  }
-  if (!now?.state || !now.headRefOid || !now.baseRefName)
+  const read = await readPullRequest(gh, pr)
+  if ('problem' in read || !read.merge)
     return 'GitHub did not say how it stands. Nothing was merged.'
-  if (now.state.toUpperCase() !== 'OPEN')
-    return `It is ${now.state.toLowerCase()} already.`
-  if (now.isDraft) return 'It is a draft.'
-  return changedSince(asked, { head: now.headRefOid, base: now.baseRefName })
+  if (read.state === 'draft') return 'It is a draft.'
+  if (read.state !== 'open') return `It is ${read.state} already.`
+  return (
+    changedSince(asked, read.merge) ??
+    otherStep(asked, read.merge, mergeBlocked(read.merge))
+  )
 }
 
 /**
  * Hand it over to GitHub, if it still is what the question showed; the error
  * text, or null when it went through. GitHub itself refuses a newer commit,
- * but not another branch to go into.
+ * but not another branch to go into, and it merges at once what was meant for
+ * later. Between this look and the merge a moment stays.
  */
 export async function mergeWhenReady(
   gh: GhRunner,
@@ -98,7 +88,8 @@ export async function mergeWhenReady(
     '-R',
     pr.repo,
     // Whoever was asked about a merge now didn't agree to one later, with
-    // whatever is pushed until then: GitHub refuses that one instead.
+    // whatever is pushed until then: without `--auto` GitHub refuses that one.
+    // Not where the branch has a merge queue: `gh` puts it in, now or later.
     ...(does === 'merge' ? [] : ['--auto']),
     '--squash',
     '--match-head-commit',
