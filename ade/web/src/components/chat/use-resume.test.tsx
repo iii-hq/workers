@@ -5,8 +5,13 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { ResumeState } from '@/lib/backend/types'
 import { useResume } from './use-resume'
 
-const stopped: ResumeState = { how: 'continue', turnId: 't1', untilMs: null }
-const nothing: ResumeState = { how: null, turnId: 't1', untilMs: null }
+const nothing: ResumeState = {
+  how: null,
+  turnId: 't1',
+  untilMs: null,
+  passing: false,
+}
+const stopped: ResumeState = { ...nothing, how: 'continue' }
 
 let root: Root
 let state: ResumeState
@@ -127,7 +132,7 @@ it('a click that ends in a chat left behind changes nothing in the open one', as
 })
 
 it('comes when a limit has ended', async () => {
-  state = { how: null, turnId: 't1', untilMs: Date.now() + 60_000 }
+  state = { ...nothing, untilMs: Date.now() + 60_000 }
   await show()
   expect(shown.resume).toBeUndefined()
   state = stopped
@@ -143,4 +148,24 @@ it('does not ask for ever where nobody answers', async () => {
   for (let step = 0; step < 20; step++) await pass(5_000)
   expect(resumeState).toHaveBeenCalledTimes(5)
   expect(shown.resume).toBeUndefined()
+})
+
+it('asks a server whose clock is behind once a second, not without a pause', async () => {
+  state = { ...nothing, untilMs: Date.now() - 30_000 }
+  await show()
+  await pass(5_000)
+  expect(resumeState.mock.calls.length).toBeLessThanOrEqual(6)
+})
+
+it('comes by itself once a card is gone or the harness is back', async () => {
+  state = { ...nothing, passing: true }
+  await show()
+  expect(shown.resume).toBeUndefined()
+  expect(shown.reading).toBe(false)
+  state = stopped
+  await pass(5_000)
+  expect(shown.resume).toBeDefined()
+  const asked = resumeState.mock.calls.length
+  await pass(60_000)
+  expect(resumeState).toHaveBeenCalledTimes(asked)
 })

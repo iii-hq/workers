@@ -69,6 +69,30 @@ it('resumes what is held', async () => {
   )
 })
 
+it.each([
+  ['max', { provider_options: { openai: { reasoning_effort: 'max' } } }],
+  ['default', { provider_options: {} }],
+  [undefined, {}],
+] as const)(
+  'goes on with the effort picked since: %s',
+  async (thinkingLevel, sent) => {
+    call.mockResolvedValue({})
+    const model = 'openai::gpt-6-astra'
+    await realBackend.resumeTurn?.('s', { turnId: 't', model, thinkingLevel })
+    expect(call).toHaveBeenCalledWith(
+      'harness::resume',
+      {
+        session_id: 's',
+        turn_id: 't',
+        provider: 'openai',
+        model: 'gpt-6-astra',
+        ...sent,
+      },
+      expect.anything(),
+    )
+  },
+)
+
 describe('an edit whose answer is lost', () => {
   const edit = () => realBackend.editQueued?.('s', 'e', 'new words')
   const lost = new Error('invocation timed out')

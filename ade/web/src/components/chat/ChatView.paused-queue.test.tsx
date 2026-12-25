@@ -773,7 +773,12 @@ describe('with a harness that goes on with a stopped chat', () => {
     expect(rows()).toEqual(['And the plums'])
     resumeTurn.mockImplementation(async () => {
       queue = []
-      resumeState.mockResolvedValue({ how: null, turnId: 't-2', untilMs: null })
+      resumeState.mockResolvedValue({
+        how: null,
+        turnId: 't-2',
+        untilMs: null,
+        passing: false,
+      })
     })
 
     await click(sendButton('resume'))
@@ -799,6 +804,13 @@ describe('with a harness that goes on with a stopped chat', () => {
     await show('working')
     expect(sendButton('resume')).toBeNull()
     expect(resume()).toBeDefined()
+    // A card waits, say: the queue can still be sent.
+    const cannot = { how: null, turnId: 't-1', untilMs: null, passing: true }
+    resumeState.mockResolvedValue(cannot)
+    await show('idle')
+    expect(sendButton('resume')).toBeNull()
+    expect(resume()).toBeDefined()
+    await show('working')
     resumeState.mockRejectedValue(new Error('connection lost'))
     await show('idle')
     expect(sendButton('resume')).toBeNull()

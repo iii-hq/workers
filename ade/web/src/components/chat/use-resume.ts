@@ -68,8 +68,12 @@ export function useResume({
     let timer: ReturnType<typeof setTimeout> | undefined
     const readAgainIn = (ms: number) => {
       timer = setTimeout(
-        () => setReads((count) => count + 1),
-        Math.min(Math.max(ms, 0), LONGEST_MS),
+        () => {
+          // A page nobody sees asks nobody.
+          if (document.hidden) readAgainIn(TRY_AGAIN_MS)
+          else setReads((count) => count + 1)
+        },
+        Math.min(ms, LONGEST_MS),
       )
     }
     resumeState(conversationId).then(
@@ -78,7 +82,10 @@ export function useResume({
         failures.current = 0
         setUnread(false)
         setKnown({ ...state, conversationId })
-        if (state.untilMs) readAgainIn(state.untilMs - Date.now() + 250)
+        // The server's clock can be behind: then it still says no at the time.
+        if (state.untilMs)
+          readAgainIn(Math.max(state.untilMs - Date.now(), 1_000))
+        else if (state.passing) readAgainIn(TRY_AGAIN_MS)
       },
       () => {
         if (left) return
@@ -117,7 +124,7 @@ export function useResume({
     /** Absent: there is nothing to go on with. */
     resume: idle && state?.how && resumeTurn ? resume : undefined,
     resuming: busy,
-    /** The harness did not say whether it can. */
-    unread,
+    /** The harness has not said yet whether it can. */
+    reading: idle && !!resumeState && !state && !unread,
   }
 }

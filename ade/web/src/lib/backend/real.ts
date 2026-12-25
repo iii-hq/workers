@@ -620,6 +620,7 @@ async function realResumeState(sessionId: string): Promise<ResumeState> {
   const client = await getIiiClient()
   const res = await client.call<{
     how?: ResumeState['how']
+    why_not?: string
     turn_id?: string
     until_ms?: number
   } | null>(
@@ -631,23 +632,29 @@ async function realResumeState(sessionId: string): Promise<ResumeState> {
     how: res?.how ?? null,
     turnId: res?.turn_id ?? null,
     untilMs: res?.until_ms ?? null,
+    passing: ['running', 'needs_you', 'not_connected'].includes(
+      res?.why_not ?? '',
+    ),
   }
 }
 
 async function realResumeTurn(
   sessionId: string,
-  { turnId, model, thinkingLevel }: ResumeOptions,
+  { turnId, model, thinkingLevel, speed }: ResumeOptions,
 ): Promise<void> {
   const client = await getIiiClient()
   const asked = Date.now()
   const level = toThinkingLevel(thinkingLevel)
+  const run = model ? resolveRunParams(model) : undefined
+  const native = run && toProviderOptions(run.provider, thinkingLevel, speed)
   const res = await client.call<{ turn_id?: string } | null>(
     'harness::resume',
     {
       session_id: sessionId,
       ...(turnId ? { turn_id: turnId } : {}),
-      ...(model ? resolveRunParams(model) : {}),
+      ...run,
       ...(level ? { thinking_level: level } : {}),
+      ...(native ? { provider_options: native } : {}),
     },
     { timeoutMs: 30_000 },
   )

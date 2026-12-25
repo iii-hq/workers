@@ -1420,6 +1420,16 @@ export function ChatView({
     warn: (text) =>
       onAppendMessage(conversation.id, makeSystemNotice(text, 'warn')),
   })
+  /* The speed a send names: only for a model that advertises speed tiers
+ (anything else keeps today's request byte-for-byte), and then always,
+ standard included, so switching back from Fast takes effect on the next
+ turn instead of the harness carrying the last turn's choice forward. */
+  const sendSpeed = useMemo(() => {
+    const match = modelOptions.find((o) => o.id === effectiveModel)
+    return speedOptionsFor(match).length > 0
+      ? effectiveSpeed(match, speed)
+      : undefined
+  }, [modelOptions, effectiveModel, speed])
   const resume = useResume({
     conversationId: conversation.id,
     idle:
@@ -1436,8 +1446,10 @@ export function ChatView({
     picked: useMemo(
       () =>
         // A side chat is locked to its conversation's model.
-        side || !effectiveModel ? {} : { model: effectiveModel, thinkingLevel },
-      [side, effectiveModel, thinkingLevel],
+        side || !effectiveModel
+          ? {}
+          : { model: effectiveModel, thinkingLevel, speed: sendSpeed },
+      [side, effectiveModel, thinkingLevel, sendSpeed],
     ),
     releasing: heldQueue.releasing,
   })
@@ -2165,17 +2177,6 @@ export function ChatView({
     const match = modelOptions.find((o) => o.id === effectiveModel)
     return match?.contextWindow
   }, [modelOptions, effectiveModel])
-
-  /* The speed a send names: only for a model that advertises speed tiers
- (anything else keeps today's request byte-for-byte), and then always,
- standard included, so switching back from Fast takes effect on the next
- turn instead of the harness carrying the last turn's choice forward. */
-  const sendSpeed = useMemo(() => {
-    const match = modelOptions.find((o) => o.id === effectiveModel)
-    return speedOptionsFor(match).length > 0
-      ? effectiveSpeed(match, speed)
-      : undefined
-  }, [modelOptions, effectiveModel, speed])
 
   /* What the send path may do with an attached picture. `undefined` when the
  catalog has no row or the router said nothing — the attachment router
@@ -5637,8 +5638,10 @@ export function ChatView({
                   draining={drainingQueue}
                   // As in T3 there is one Resume, the message box's: it goes on
                   // and then sends these. That one is Stop while a turn runs.
+                  // While it can't go on (a card, a harness that is away),
+                  // this one still sends them.
                   onResume={
-                    chatCaps.resume && !streamingIndicator && !resume.unread
+                    resume.resume || resume.reading
                       ? undefined
                       : heldQueue.resume
                   }
