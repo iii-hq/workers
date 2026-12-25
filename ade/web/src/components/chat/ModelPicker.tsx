@@ -945,6 +945,8 @@ export function ModelPicker({
               // running past the pane and being shoved against the window.
               align="end"
               collisionPadding={12}
+              // A provider's page takes its key.
+              solid={activePage !== 'models'}
               className={cn(
                 NEUTRAL_SURFACE,
                 'flex w-[min(400px,calc(100vw-24px))] flex-col overflow-hidden rounded-lg p-0',

@@ -226,7 +226,7 @@ export function AppearanceRows() {
         label="Menu opacity"
         description={
           keptSolid
-            ? 'Menus are solid now, because of more contrast or what your device asks for.'
+            ? 'Menus are solid now, because of more contrast, your device or your browser.'
             : menuOpacity < READS_FROM
               ? 'Lower lets the page shine through menus. At this value, quiet text can be hard to read.'
               : 'Lower lets the page shine through menus.'

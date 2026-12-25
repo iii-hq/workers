@@ -29,11 +29,15 @@ it.each([
   expect(read(path)).not.toMatch(/\bglass\b/)
 })
 
-it('keeps the menu that takes a key solid', () => {
-  const [menu] = /<PopoverContent[^>]*>/.exec(
-    read('src/components/chat/JudgeSetupPill.tsx'),
-  ) ?? ['']
-  expect(menu).toMatch(/\bsolid\b/)
+it('keeps the two menus that take a key solid', () => {
+  const tag = (path: string, name: string) =>
+    new RegExp(`<${name}\\b[\\s\\S]*?className=`).exec(read(path))?.[0]
+  const judge = read('src/components/chat/JudgeSetupPill.tsx')
+  expect(/<PopoverContent[^>]*>/.exec(judge)?.[0]).toMatch(/\bsolid\b/)
+  // The list of models lets the page through, a provider's page doesn't.
+  expect(
+    tag('src/components/chat/ModelPicker.tsx', 'DropdownMenuContent'),
+  ).toContain("solid={activePage !== 'models'}")
 })
 
 it("beats a worker's own menu surface, whatever the theme", () => {

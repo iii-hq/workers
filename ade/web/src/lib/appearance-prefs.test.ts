@@ -137,6 +137,9 @@ describe('what the page draws', () => {
       deviceAsks(query, false)
       expect(drawn(), query).toEqual([true, '60%'])
     }
+    vi.stubGlobal('CSS', { supports: () => false })
+    writeAppearance({ menuOpacity: 50 })
+    expect(drawn(), 'no blur').toEqual([false, ''])
     stop()
     expect(listeners.size).toBe(0)
   })

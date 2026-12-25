@@ -103,14 +103,18 @@ function drawnContrast(
   return wants(MORE_CONTRAST_QUERY) ? 'more' : null
 }
 
-/** How solid a menu is drawn: wholly where the device or the person asks for
- *  the opposite of see-through. A component passes `wants` from
+const canBlur = (): boolean =>
+  globalThis.CSS?.supports?.('backdrop-filter', 'blur(1px)') ?? true
+
+/** How solid a menu is drawn: wholly where the browser can't blur, or the
+ *  device or the person asks for the opposite of see-through. A component passes `wants` from
  *  `useMediaQuery`, so that it hears of a change. */
 export function drawnMenuOpacity(
   { contrast, menuOpacity }: Pick<AppearancePrefs, 'contrast' | 'menuOpacity'>,
   wants = deviceWants,
 ): number {
   const solid =
+    !canBlur() ||
     drawnContrast(contrast, wants) === 'more' ||
     wants(LESS_TRANSPARENCY_QUERY) ||
     wants(FORCED_COLORS_QUERY)
