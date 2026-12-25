@@ -15,7 +15,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use crate::allow::{self, ChatFolder, Named};
 use crate::between::{self, Between, Parked};
-use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
+use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption, keeps_going};
 use crate::config::{AgentEntry, AutoAllow};
 use crate::descriptors::EFFORT;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
@@ -2590,9 +2590,9 @@ fn option(values: &AgentCache, kind: OptionKind) -> Option<SelectOption> {
 /// is seen at once all the same.
 fn sleep_of(values: &AgentCache) -> Duration {
     let effort = values.effort().and_then(|effort| effort.current);
-    match effort.as_deref() {
-        Some("persistent") => Duration::from_secs(12 * 60 * 60),
-        _ => Duration::ZERO,
+    match effort.as_deref().is_some_and(keeps_going) {
+        true => Duration::from_secs(12 * 60 * 60),
+        false => Duration::ZERO,
     }
 }
 

@@ -73,6 +73,16 @@ pub struct SelectOption {
 /// which it is. Never what an agent may offer: that is its own list.
 const LEVEL_NAMES: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
+/// The efforts at which an agent goes on by itself, for hours or days, until
+/// somebody stops it. By name, because no list says so: Codex's has only a
+/// sentence for people beside `persistent`. The one place that knows it: the
+/// rows of `option_descriptors` carry it on as `keeps_going`.
+const KEEPS_GOING: [&str; 1] = ["persistent"];
+
+pub(crate) fn keeps_going(effort: &str) -> bool {
+    KEEPS_GOING.contains(&effort)
+}
+
 /// The options a turn sets on the agent's session.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum OptionKind {

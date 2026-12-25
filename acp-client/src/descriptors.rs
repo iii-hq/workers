@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use serde_json::{Value, json};
 
-use crate::cache::AgentCache;
+use crate::cache::{AgentCache, keeps_going};
 use crate::config::AgentEntry;
 use crate::options::{AgentOption, FAST_MODE, Kind, OptionValue};
 
@@ -100,6 +100,9 @@ fn descriptor(
                     if current == Some(OptionValue::Text(c.value.clone())) {
                         row["isDefault"] = json!(true);
                     }
+                    if id == EFFORT && keeps_going(&c.value) {
+                        row["keeps_going"] = json!(true);
+                    }
                     row
                 })
                 .collect();
@@ -192,6 +195,18 @@ mod tests {
             descriptors(&entry(Some("read-only")), &cache, "new"),
             [mode("read-only")]
         );
+    }
+
+    // Prevents: a chat that goes on for days though nobody asked for it, as
+    // the harness could not tell this level from the others.
+    #[test]
+    fn a_level_that_goes_on_by_itself_says_so() {
+        let mut cache = AgentCache::new("fp");
+        cache.absorb_session(&codex("big", "low", &["low", "persistent"]));
+        let rows = descriptors(&entry(None), &cache, "big");
+        let levels = &rows[0]["options"];
+        assert!(levels[0].get("keeps_going").is_none(), "{levels}");
+        assert_eq!(levels[1]["keeps_going"], true);
     }
 
     // Prevents: a fast mode the picker shows as a list of two words, or under a
