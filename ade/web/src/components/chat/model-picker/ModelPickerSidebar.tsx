@@ -228,7 +228,7 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
             <>
               <div
                 className="relative w-full"
-                data-model-picker-provider="favorites"
+                data-model-picker-provider={FAVORITES_TAB}
               >
                 <Tooltip>
                   <TooltipTrigger
