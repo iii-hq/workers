@@ -88,7 +88,7 @@
   [data-iii-ui="mesh"] .mesh-ui-functions { gap: 8px; }
   [data-iii-ui="mesh"] .mesh-ui-functions > li, [data-iii-ui="mesh"] .mesh-ui-pick .mesh-ui-functions > li { grid-template-columns: minmax(0, 1fr); gap: 0; }
   /* The host checkbox's box and gap, so a description starts under its id. */
-  [data-iii-ui="mesh"] .mesh-ui-pick .mesh-ui-functions > li > .mesh-ui-muted { margin-left: calc(1.125rem + 0.5rem); }
+  [data-iii-ui="mesh"] .mesh-ui-pick .mesh-ui-functions > li > .mesh-ui-muted { margin-left: calc(1rem + 0.5rem); }
   /* The message takes its own line, so Discard and Save stay together. */
   [data-iii-ui="mesh"] .mesh-ui-save-bar > span { flex-basis: 100%; }
 }
