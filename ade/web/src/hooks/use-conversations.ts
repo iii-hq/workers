@@ -4957,9 +4957,27 @@ export function useConversations(
           conversationsRef.current.some((c) => c.id === id)
             ? (getDraftText(id) ?? '')
             : null,
-        write: setDraftText,
+        // A message that was put back keeps its files where they stood in it.
+        places: (id) => {
+          const placed = (getDraftAttachments(id) ?? []).flatMap((file) =>
+            file.offset === undefined
+              ? []
+              : [[file.id, file.offset] as [string, number]],
+          )
+          return placed.length > 0 ? new Map(placed) : undefined
+        },
+        write: (id, text, places) => {
+          setDraftText(id, text)
+          const files = getDraftAttachments(id)
+          if (!places || !files) return
+          const moved = files.map((file) => ({
+            ...file,
+            offset: places.get(file.id) ?? file.offset,
+          }))
+          setDraftAttachments(id, moved, { reason: 'hydrate' })
+        },
       }),
-    [getDraftText, setDraftText],
+    [getDraftText, getDraftAttachments, setDraftText, setDraftAttachments],
   )
 
   /* A hidden tab may be a refresh in progress — flush the pending save so

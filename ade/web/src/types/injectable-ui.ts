@@ -874,17 +874,17 @@ export interface ComposerPlace {
   /** The draft on either side of it. A chip is U+FFFC. */
   around(): { before: string; after: string; code: boolean }
   /**
-   * Put the text there, as it is, in one undo step; once. `dictation` says
-   * that it was spoken, with what the recogniser heard. False when nothing was
-   * written, as the chat is gone. Text can also wait until a queued message
-   * leaves the box: `lost` is called if its chat is deleted before that.
-   * `placed` is called with the words once they stand in a box on screen;
-   * release them when done.
+   * Put the text there, as it is, in one undo step; once. False when nothing
+   * was written: the chat is gone, or its box didn't take it. True can also
+   * mean that it waits until a queued message leaves the box; `lost` is called
+   * if it finds no place after all. `placed` is called with the words once they
+   * stand in a box on screen; release them when done. `heard` says what the
+   * recogniser wrote, for text that a clean-up changed.
    */
   insert(
     text: string,
     dictation?: {
-      heard: string
+      heard?: string
       lost?(): void
       placed?(words: PlacedWords): void
     },

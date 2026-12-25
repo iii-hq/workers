@@ -44,6 +44,7 @@ export function describePlaces(
 ): void {
   let root: Root
   const drafts = new Map<string, string>()
+  const chipPlaces = new Map<string, ReadonlyMap<string, number>>()
   const onSubmit = vi.fn()
   let off: () => void
 
@@ -51,10 +52,15 @@ export function describePlaces(
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     onSubmit.mockReset()
     drafts.clear()
+    chipPlaces.clear()
     root = createRoot(document.body.appendChild(document.createElement('div')))
     off = connectStoredDrafts({
       text: (id) => drafts.get(id) ?? null,
-      write: (id, text) => drafts.set(id, text),
+      places: (id) => chipPlaces.get(id),
+      write: (id, text, places) => {
+        drafts.set(id, text)
+        if (places) chipPlaces.set(id, places)
+      },
     })
   })
   afterEach(async () => {
@@ -584,14 +590,41 @@ export function describePlaces(
       expect(draft()?.replace(/\s/g, '')).toBe('Xseenow')
     })
 
-    it('writes beside a file, and the file stays', async () => {
+    it('moves the files behind it along', async () => {
+      drafts.set('one', 'Check now see ')
+      await show(chat('one', { initialAttachments: [{ ...plan, offset: 14 }] }))
+      chipPlaces.set('one', new Map([['a1', 14]]))
+      await select(6)
+      const place = await hold()
+      await show(chat('two'))
+      await put(place, 'the log ')
+      expect(draft()).toBe('Check the log now see ')
+      expect(chipPlaces.get('one')?.get('a1')).toBe(22)
+    })
+
+    it('keeps a file behind the place that is right behind it', async () => {
       drafts.set('one', 'see now')
       await show(chat('one', { initialAttachments: [{ ...plan, offset: 4 }] }))
+      chipPlaces.set('one', new Map([['a1', 4]]))
       await select(4)
       const place = await hold()
       await show(chat('two'))
       await put(place, 'this ')
       expect(draft()).toBe('see this now')
+      expect(chipPlaces.get('one')?.get('a1')).toBe(9)
+    })
+
+    it('finds the place behind a file that leads the draft', async () => {
+      const files = { initialAttachments: [plan] }
+      drafts.set('one', 'see now')
+      await show(chat('one', files))
+      await select(1)
+      const place = await hold()
+      await show(chat('two'))
+      await show(chat('one', files))
+      await put(place, 'X')
+      expect(box().textContent).toMatch(/plan\.txt.*X\s*see now/)
+      expect(draft()?.replace(/\s/g, '')).toBe('Xseenow')
     })
 
     it('says so when the chat is gone', async () => {
@@ -816,6 +849,104 @@ export function describePlaces(
       await run(() => press('ArrowDown'))
       await run(() => {})
       expect([draft(), box().textContent]).toEqual(['the log', 'the log'])
+    })
+
+    const waitingIn = async (id: string, text: string, heard = text) => {
+      const place = await hold(
+        document.querySelector(`[data-chat="${id}"]`) ?? undefined,
+      )
+      return () => run(() => void place.insert(text, { heard, lost }))
+    }
+    const lost = vi.fn()
+
+    it('goes to the other box of the chat when its own is closed', async () => {
+      lost.mockReset()
+      const twice = (edits: boolean) =>
+        ['a', 'b'].map((key) => (
+          <div key={key} data-chat={key}>
+            {chat('one', {
+              composerId: key,
+              ...(key === 'a' ? editing : {}),
+              ...(key === 'a' && edits
+                ? { editQueuedRequest: { id: 'q1', nonce: 1 } }
+                : {}),
+            })}
+          </div>
+        ))
+      await show(...twice(false))
+      const say = await waitingIn('a', 'the log')
+      await show(...twice(true))
+      await run(() => {})
+      expect(box('a').textContent).toBe('queued text')
+      await say()
+      await show(twice(true)[1])
+      await run(() => {})
+      expect(box('b').textContent).toBe('the log')
+      await select(7, 7, 'b')
+      await type('!', 'b')
+      expect(draft()).toBe('the log!')
+      expect(lost).not.toHaveBeenCalled()
+    })
+
+    it('goes to the box that takes the place of its own', async () => {
+      lost.mockReset()
+      const generation = (key: number, more: Partial<Props>) => (
+        <div key={key}>{chat('one', more)}</div>
+      )
+      await show(generation(1, editing))
+      const say = await waitingIn('one', 'the log')
+      await show(
+        generation(1, {
+          ...editing,
+          editQueuedRequest: { id: 'q1', nonce: 1 },
+        }),
+      )
+      await run(() => {})
+      await say()
+      await show(generation(2, {}))
+      await run(() => {})
+      expect([draft(), box().textContent]).toEqual(['the log', 'the log'])
+      expect(lost).not.toHaveBeenCalled()
+    })
+
+    it('keeps two that waited apart', async () => {
+      await open('', editing)
+      const [first, second] = [await hold(), await hold()]
+      await show(
+        chat('one', { ...editing, editQueuedRequest: { id: 'q1', nonce: 1 } }),
+      )
+      await run(() => {})
+      await put(first, 'First one.')
+      await put(second, 'Second one.')
+      await show(chat('one', { ...editing, queuedForEdit: [] }))
+      await run(() => {})
+      expect(draft()?.split(' ').sort()).toEqual(
+        ['First', 'Second', 'one.', 'one.'].sort(),
+      )
+    })
+
+    it('swaps the second of two that waited, and the gap stays', async () => {
+      await open('', editing)
+      const places = [await hold(), await hold()]
+      await show(
+        chat('one', { ...editing, editQueuedRequest: { id: 'q1', nonce: 1 } }),
+      )
+      await run(() => {})
+      const got: PlacedWords[] = []
+      for (const [i, text] of ['First one.', 'Second one.'].entries()) {
+        await run(() => {
+          places[i].insert(text, { placed: (words) => got.push(words) })
+        })
+      }
+      await show(chat('one', { ...editing, queuedForEdit: [] }))
+      await run(() => {})
+      expect(got.map((words) => words.text())).toEqual([
+        'First one.',
+        'Second one.',
+      ])
+      await run(() => void got[1].replace('uh second one'))
+      expect(got[1].text()).toBe('uh second one')
+      expect(draft()?.split(' ')).toHaveLength(5)
     })
 
     it('goes into the message that was being edited', async () => {
@@ -1073,6 +1204,22 @@ export function describePlaces(
         is(tidied)
       },
     )
+
+    it('takes no typed "uh" for its own after a swap that was undone', async () => {
+      await open('Check now')
+      await select(6)
+      const words = await dictate('the log ')
+      await swap(words, 'uh the log ')
+      await run(() => driver.undo(box()))
+      await select(6)
+      await type('uh ')
+      await select((await lettersNow()).length)
+      await run(() => driver.type(box(), '!'))
+      await run(() => driver.undo(box()))
+      expect(words.text()).not.toBe('uh the log ')
+      await swap(words, 'the log ')
+      expect(draft()).toContain('uh the log')
+    })
 
     it('takes no "uh" for its own that the person typed', async () => {
       await open('Check now')
