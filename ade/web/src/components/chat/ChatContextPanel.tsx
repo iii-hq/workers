@@ -2658,7 +2658,7 @@ function Section({
             !open && 'py-2.5!',
           )}
         >
-          <span className="shrink-0">{label}</span>
+          <span className="min-w-0 truncate">{label}</span>
           {source ? (
             <span className="shrink-0 font-mono text-meta font-normal text-ink-ghost">
               {source}
