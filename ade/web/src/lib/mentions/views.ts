@@ -126,12 +126,15 @@ export async function requestMentionView(
     if (generation !== mentionRuntimeGeneration()) return
     const now = entries.get(key)
     if (now && now.read !== read) return
+    // The answer can be newer than the rename that came while it was read.
+    const expect =
+      changedAt(state) > (now?.renamedAt ?? 0) ? undefined : now?.expect
     // A refresh that fails keeps the view it had. Either way it goes by the
     // newest name, also when the read below for the rest fails.
     const keep =
       state.status === 'error' && shown.status !== 'loading'
-        ? withLabel(shown, now?.expect)
-        : withLabel(state, now?.expect)
+        ? withLabel(id, shown, expect)
+        : withLabel(id, state, expect)
     setEntry(key, {
       state: keep,
       at: Date.now(),
@@ -139,9 +142,9 @@ export async function requestMentionView(
       renamedAt: Math.max(now?.renamedAt ?? 0, changedAt(state)),
     })
     if (
-      now?.expect !== undefined &&
+      expect !== undefined &&
       state.status === 'ready' &&
-      state.view.label !== now.expect
+      state.view.label !== expect
     ) {
       void requestMentionView(name, id, { force: true })
     }
@@ -204,9 +207,18 @@ function changedAt(state: MentionViewState): number {
   return (at && Date.parse(at)) || 0
 }
 
-function withLabel(state: MentionViewState, label?: string): MentionViewState {
-  if (state.status !== 'ready' || label === undefined) return state
-  return { ...state, view: { ...state.view, label } }
+/** `state` under its new name, which is enough to show an item not read yet. */
+function withLabel(
+  id: string,
+  state: MentionViewState,
+  label?: string,
+): MentionViewState {
+  if (label === undefined) return state
+  if (state.status === 'ready')
+    return { ...state, view: { ...state.view, label } }
+  return state.status === 'loading' || state.status === 'error'
+    ? { status: 'ready', view: { id, label } }
+    : state
 }
 
 function labelOf(state: MentionViewState): string | undefined {
@@ -234,7 +246,7 @@ export function mentionRenamed(
   // The new name is known: the read is for the rest, and may fail.
   setEntry(mentionKey(name, id), {
     ...entry,
-    state: withLabel(entry.state, label),
+    state: withLabel(id, entry.state, label),
     expect: entry.inflight ? label : undefined,
   })
   if (!entry.inflight) void requestMentionView(name, id, { force: true })
@@ -242,15 +254,20 @@ export function mentionRenamed(
 
 /**
  * An item was deleted: whatever shows it says so at once. No read, which could
- * fail, and the answer of one already on its way no longer counts.
+ * fail, and the answer of one already on its way no longer counts. `lastLabel`:
+ * what the caller knows it was called last.
  */
-export function mentionDeleted(name: string, id: string): void {
+export function mentionDeleted(
+  name: string,
+  id: string,
+  lastLabel?: string,
+): void {
   const key = mentionKey(name, id)
   const entry = entries.get(key)
   const live = getLiveMentionView(name, id)
   if (!entry && !live) return
   if (entry?.inflight && entry.read !== undefined) outdated.add(entry.read)
-  const label = live?.label ?? (entry && labelOf(entry.state))
+  const label = lastLabel ?? live?.label ?? (entry && labelOf(entry.state))
   setEntry(key, {
     state: { status: 'missing', label },
     at: Date.now(),
