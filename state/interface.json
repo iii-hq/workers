@@ -17,7 +17,7 @@
     "cases/redis-refused-seed.aof": "sha256:9e4fd94b4e084bc6c9f429a0d2a3ff24478bad80aa433fc4a2e0ee78ea8d2167",
     "cases/redis-scopes-seed.aof": "sha256:478d4a3ebff33c6d9076584f2ad411067783e4679ed2c81c2d691bb8ad7dc80b",
     "cases/redis-seed.aof": "sha256:c8164f1359024cc68539b3e83b4b998ee6aa131c130875f5b9ac165549a4f685",
-    "cases.json": "sha256:cdb0df25f71f110c6228b19771baf2283180b06573f11641e80cf888bbb055d6",
+    "cases.json": "sha256:13a4d4cbff3e728f21f57930331df8bf6b310cd11dccfaf973b286286aa95f89",
     "iii.worker.yaml": "sha256:e55d427369b7e5fc711f5d0743b99175dd93f6d911f876f5c0a9657963911a8a",
     "native-ui/build.mjs": "sha256:e7fce09c43f53ae9bc3e88f45aaff1f631c93dfe3e1adeae9c9a42a21768fa79",
     "native-ui/package.json": "sha256:4a76f8002000d0ba22403a40672fcbbace4032553aef7c48761be78fa7c4fd02",
