@@ -11,6 +11,7 @@ import type { ChatTarget } from './inbox-model'
 import { MessageBrowser } from './messages'
 import { requestScope, STATUS_LABEL, type Session } from './model'
 import { SessionBadge, SessionDetail } from './session'
+import { useTimedRefresh } from './use-timed-refresh'
 
 type Transport = 'native' | 'cloud'
 type View = 'messages' | 'groups' | 'connection'
@@ -59,7 +60,7 @@ function WhatsAppWorkspace({ host, configurationId, paneId, tabId, panelSide, on
   const list = useWorkerLive<Session[]>({
     iii: host.iii,
     sources: [{ function_id: 'whatsapp::on-events', filters: { 'input.kind': { $in: SESSION_LIST_KINDS } } }],
-    handlerId: `iii::whatsapp-ui::sessions::${instance}`, pollMs: 5000,
+    handlerId: `iii::whatsapp-ui::sessions::${instance}`,
     fetch: () => host.iii.call<Session[]>('whatsapp::sessions::list'),
   })
   // A list request started before deletion may still return the old incarnation.
@@ -68,11 +69,7 @@ function WhatsAppWorkspace({ host, configurationId, paneId, tabId, panelSide, on
   const connected = session?.status === 'connected' && !list.error
   const accountIdentity = `${selected}:${session?.created_at_ms ?? ''}:${session?.status === 'logged_out' ? 'logged-out' : 'active'}`
 
-  useEffect(() => {
-    if (!list.live) return
-    const timer = window.setInterval(() => { if (!document.hidden) list.refresh() }, 10000)
-    return () => window.clearInterval(timer)
-  }, [list.live, list.refresh])
+  useTimedRefresh(list, list.live ? 10000 : 5000)
   useEffect(() => () => scope.current.invalidate(), [])
   useEffect(() => {
     const strip = shell.current?.querySelector<HTMLElement>('.wa-ui-tab-list')

@@ -19,7 +19,8 @@ export function CloudTunnel({ host, webhookReady }: { host: Host; webhookReady: 
   const [pending, setPending] = useState<'start' | 'stop' | null>(null)
   const [actionError, setActionError] = useState<{ action: 'start' | 'stop'; message: string } | null>(null)
   const [actionStatus, setActionStatus] = useState<CloudTunnelStatus | null>(null)
-  const live = useWorkerLive<Snapshot>({ iii: host.iii, sources: [], pollMs: 4000,
+  const live = useWorkerLive<Snapshot>({ iii: host.iii,
+    sources: [{ function_id: 'tunnel::on-changed', filters: { 'input.tunnel_id': { $eq: 'webhooks' } } }],
     handlerId: `iii::whatsapp-ui::cloud-tunnel::${instance}`,
     fetch: async () => {
       const current = revision.current
@@ -32,7 +33,7 @@ export function CloudTunnel({ host, webhookReady }: { host: Host; webhookReady: 
   })
   useEffect(() => () => scope.current.invalidate(), [])
 
-  // A poll started before or during a mutation cannot restore the previous URL.
+  // A read started before or during a mutation cannot restore the previous URL.
   const fresh = live.data?.revision === revision.current && !pending ? live.data.status : null
   const known = fresh ?? actionStatus ?? live.data?.status
   const webhookUrl = !live.error && fresh?.enabled && fresh.status === 'ready' && !fresh.error && webhookReady ? fresh.webhook_url : null

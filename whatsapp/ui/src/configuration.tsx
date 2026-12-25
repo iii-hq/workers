@@ -5,6 +5,7 @@ import { ChevronDown } from '@iii-workers/icons'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { CredentialControl } from './credential'
 import { credentialSecretName } from './secrets'
+import { useTimedRefresh } from './use-timed-refresh'
 import { checkDatabase, CLOUD_DEFAULTS, configNumber, DEFAULTS, driverLabel, isObject, isOpaqueCloudField, isOpaqueField, parseDatabaseConnections, withCloudField, withCloudValue, withConfigField, withDatabaseField, type CloudConfigKey, type ConfigKey, type ConfigStatus, type DatabaseConnections } from './model'
 
 const FIELDS: { key: ConfigKey; label: string; description: string; min?: number; max?: number }[] = [
@@ -28,8 +29,9 @@ const CLOUD_FIELDS: { key: CloudConfigKey; label: string; description: string; e
 
 export function RuntimeStatus({ host, quietWhenApplied = false }: { host: Host; quietWhenApplied?: boolean }) {
   const instance = useId()
-  const status = useWorkerLive<ConfigStatus>({ iii: host.iii, sources: [], pollMs: 10000,
+  const status = useWorkerLive<ConfigStatus>({ iii: host.iii, sources: [],
     handlerId: `iii::whatsapp-ui::configuration::${instance}`, fetch: () => host.iii.call('whatsapp::config-status') })
+  useTimedRefresh(status, 10000)
   if (status.error) return <StatusPanel variant="warn" role="alert" headline="Active configuration unavailable" detail={status.error} action={<Button variant="ghost" onClick={status.refresh}>Try again</Button>} />
   if (!status.data) return null
   const current = status.data
