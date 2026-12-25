@@ -16,12 +16,10 @@ const MOST = 180
 /** The room of words of 12 under a title, a cell's sides included, in the app's Inter: test/widths.ts measures them. */
 const roomOf = (words: string): number =>
   [...words].reduce((n, c) => n + (c >= '0' && c <= '9' ? 7.8 : c === ' ' || c === '.' ? 3.5 : c === 't' ? 4 : 7.4), 24)
-/** For a column's title with the arrow of the order, the words under it and its numbers, in the app's code face. */
-const widthOf = (title: string, words: string, numbers: readonly string[]): number =>
-  Math.ceil(
-    // The names of fields are of any length: a long one ends in “…”.
-    Math.max(Math.min(110, title.length * 7.2 + 54), roomOf(words), ...numbers.map((n) => n.length * 8.4 + 24)),
-  )
+/** For a column's title with the arrow of the order, the words under it and its longest number, in the app's code face. */
+const widthOf = (title: string, words: string, longest: number): number =>
+  // The names of fields are of any length: a long one ends in “…”.
+  Math.ceil(Math.max(Math.min(110, title.length * 7.2 + 54), roomOf(words), longest * 8.4 + 24))
 
 /** How many there are in each sixth of the time they span. */
 function spread(times: readonly number[], clock: Clock, now: number): GridSummary | undefined {
@@ -82,14 +80,15 @@ export function columnsOf(
       }
     } else if (numbers.length > 1) {
       const whole = numbers.every(Number.isInteger)
-      const ends = [Math.min(...numbers), Math.max(...numbers)].map((n) => (whole ? String(n) : n.toFixed(2)))
       const average = numbers.reduce((a, b) => a + b, 0) / numbers.length
-      const words = whole ? ends.join(' to ') : `avg ${average.toFixed(2)}`
+      const words = whole ? `${Math.min(...numbers)} to ${Math.max(...numbers)}` : `avg ${average.toFixed(2)}`
+      // As each is written: `1234567890` is longer than `1e+21`.
+      const longest = numbers.reduce((most, n) => Math.max(most, (whole ? String(n) : n.toFixed(2)).length), 0)
       column.type = 'number'
       if (!whole) column.decimals = 2
       // Ids and dates of many digits: how many there are says more than half of where they begin and end.
       const text = roomOf(words) > MOST ? `${seen.different} different` : words
-      column.width = Math.min(MOST, widthOf(name, text, ends))
+      column.width = Math.min(MOST, widthOf(name, text, longest))
       column.summary = { kind: 'text', text }
     } else {
       const n = seen.different
@@ -115,7 +114,8 @@ export function columnsOf(
     id: TRIES,
     title: 'tries',
     type: 'number',
-    width: widthOf('tries', text, []),
+    // The most there are is in its head, with a word more.
+    width: widthOf('tries', text, 0),
     value: (l) => l.attempts || null,
     summary: text ? { kind: 'text', text } : undefined,
   })
