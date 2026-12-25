@@ -76,4 +76,18 @@ describe('the places of related chats', () => {
     // One that was deleted leaves at once: its row would open nothing.
     expect(drawn(after.slice(0, 2), placesOf(before))).toEqual([[], ['b']])
   })
+
+  it('keeps them in one list too, where nothing is folded away', () => {
+    const before = [row('a', 'completed'), row('b', 'running')]
+    const after = [
+      row('c', 'completed'),
+      row('b', 'completed'),
+      row('a', 'completed'),
+    ]
+    const { current, previous } = placeRows(after, placesOf(before), {
+      flat: true,
+    })
+    expect(current.map((r) => r.threadId)).toEqual(['a', 'b'])
+    expect(previous).toEqual([])
+  })
 })

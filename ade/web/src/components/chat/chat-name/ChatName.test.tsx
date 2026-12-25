@@ -245,6 +245,32 @@ describe('ChatName', () => {
     expect(button()?.textContent).toBe('New name')
   })
 
+  it('keeps what it read when that is newer than a rename that came late', async () => {
+    const answer = heldRead()
+    await render(<ChatName sessionId="s_1" />)
+    await act(async () => mentionRenamed('session', 's_1', 'Second', 2_000))
+    get.mockRejectedValueOnce(new Error('worker restarting'))
+    const updated_at = new Date(3_000).toISOString()
+    await answer({ id: 's_1', label: 'Third', updated_at })
+    await settle()
+    expect(button()?.textContent).toBe('Third')
+    expect(get).toHaveBeenCalledTimes(1)
+  })
+
+  it('has the new name when a chat is renamed before its first read, which fails', async () => {
+    let fail: (error: Error) => void = () => {}
+    get.mockImplementationOnce(
+      () => new Promise<MentionView | null>((_, reject) => (fail = reject)),
+    )
+    await render(<ChatName sessionId="s_1" />)
+    await act(async () =>
+      mentionRenamed('session', 's_1', 'New name', Date.now()),
+    )
+    expect(button()?.textContent).toBe('New name')
+    await act(async () => fail(new Error('worker restarting')))
+    expect(button()?.textContent).toBe('New name')
+  })
+
   it('shows a new name at once, also while a read is on its way', async () => {
     await render(<ChatName sessionId="s_1" />)
     const answer = heldRead()

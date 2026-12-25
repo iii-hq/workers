@@ -99,6 +99,17 @@ function unloadedAgents(
   return unloaded
 }
 
+/** The agents in `rows` and those they started, no fork's or side chat's. */
+export function agentRows(
+  rows: readonly ThreadRelationshipTreeRow[],
+): ThreadRelationshipTreeRow[] {
+  return rows.flatMap((row) =>
+    row.edge.kind === 'subagent' && row.edge.targetThreadId === row.threadId
+      ? [row, ...agentRows(row.children)]
+      : [],
+  )
+}
+
 /** Every row, each followed by those under it. */
 export function lineageRows(
   rows: readonly ThreadRelationshipTreeRow[],

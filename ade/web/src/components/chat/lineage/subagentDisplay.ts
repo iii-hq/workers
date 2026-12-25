@@ -2,10 +2,13 @@
  * From T3 Code (packages/client-runtime/src/state/subagentDisplay.ts at
  * 72387102edd). Copyright (c) 2026 T3 Tools Inc., MIT: see ade/NOTICE.
  *
- * Changed for iii: only the preview of what a chat said last, cut with the
- * browser's own segmenter instead of T3's grapheme tables.
+ * Changed for iii: only the preview of what a chat said last, read from the
+ * start of a long text once its links are words, and cut with the browser's
+ * own segmenter instead of T3's grapheme tables.
  */
 const MAX_PREVIEW_LENGTH = 280
+/** Read for a preview, links aside: an answer can be very long. */
+const MAX_READ_LENGTH = 4_000
 
 /**
  * Markdown as the text it stands for, lines kept. Headings and bullets are
@@ -13,15 +16,9 @@ const MAX_PREVIEW_LENGTH = 280
  * `#` in a sentence looks like a heading.
  */
 function markdownText(markdown: string): string {
-  if (!/[[#*`_-]/.test(markdown)) return markdown
+  if (!/[#*`_-]/.test(markdown)) return markdown
   return (
     markdown
-      // Brackets that are no link are matched and kept whole: retrying from each `[` is quadratic.
-      .replace(
-        /!?\[([^\]]+)(?:$|\](\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\))?)/g,
-        (match, label: string, destination?: string) =>
-          destination === undefined ? match : label,
-      )
       .replace(/^[ \t]*[-*][ \t]+/gm, '')
       .replace(/^[ \t]{0,3}#{1,6}[ \t]+(?=\S)/gm, '')
       // Odd parts are code spans, where `*` and `_` are literal.
@@ -45,13 +42,28 @@ function markdownText(markdown: string): string {
   )
 }
 
+/** Links as their words. Before the text is cut: an address can be very long. */
+function withoutLinks(markdown: string): string {
+  // Brackets that are no link are matched and kept whole: retrying from each `[` is quadratic.
+  return markdown.replace(
+    /!?\[([^\]]+)(?:$|\](\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\))?)/g,
+    (match, label: string, destination?: string) =>
+      destination === undefined ? match : label,
+  )
+}
+
 /** What a chat said last, as plain text on one line, cut short. */
 export function subagentCardPreview(
   detail: string | null | undefined,
 ): string | null {
   if (!detail) return null
-  const text = markdownText(detail).replace(/\s+/gu, ' ').trim()
-  if (text.length <= MAX_PREVIEW_LENGTH) return text || null
+  const said = withoutLinks(detail).trim()
+  const text = markdownText(said.slice(0, MAX_READ_LENGTH))
+    .replace(/\s+/gu, ' ')
+    .trim()
+  if (!text) return null
+  if (text.length <= MAX_PREVIEW_LENGTH)
+    return said.length > MAX_READ_LENGTH ? `${text}…` : text
   let end = 0
   // The last whole grapheme that fits; the slice bounds the work on a long text.
   const segments = new Intl.Segmenter(undefined, {

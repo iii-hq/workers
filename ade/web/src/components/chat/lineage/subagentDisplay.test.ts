@@ -40,6 +40,29 @@ describe('subagent card text', () => {
   })
 })
 
+describe('the preview of a very long text', () => {
+  it('takes no longer the more there is', () => {
+    const began = performance.now()
+    // Openings without an end, each tried against all that follows.
+    for (const opening of ['**a ', '*a ', '[a', '[a](b '])
+      expect(subagentCardPreview(opening.repeat(50_000))).toMatch(/…$/)
+    expect(performance.now() - began).toBeLessThan(1_000)
+  })
+
+  it('shows the words of a link however long its address is', () => {
+    const image = `![chart](data:image/png;base64,${'x'.repeat(9_000)})`
+    expect(subagentCardPreview(`${image} of the week`)).toBe(
+      'chart of the week',
+    )
+  })
+
+  it('says that there is more only when there is', () => {
+    const gap = ' '.repeat(5_000)
+    expect(subagentCardPreview(`Done.${gap}`)).toBe('Done.')
+    expect(subagentCardPreview(`Done.${gap}And tested.`)).toBe('Done.…')
+  })
+})
+
 describe('the last words of a transcript', () => {
   const said = (text: string, role = 'assistant') =>
     ({
