@@ -741,7 +741,7 @@ export function describePlaces(
   })
 
   describe.runIf(driver.nest)('an item that is nested meanwhile', () => {
-    it.each([
+    const items = [
       ['its own', '- one\n- check now\n- three', 'now', 'check'],
       ['another one', '- aa\n- cc\n  second line\n- bbbb', 'bb', 'cc'],
       ['beside bold words', '- one\n- check **this** now\n- b', 'now', 'his'],
@@ -749,26 +749,30 @@ export function describePlaces(
       ['behind an empty item', '- one\n- \n- check now', 'now', 'check'],
       ['beside a sign somebody typed', '- aa\n- my_file here', 'file', 'here'],
       ['between signs somebody typed', '- aa\n- 2 * 3 is', '3', 'is'],
-    ])('keeps the place: %s', async (_name, text, word, item) => {
-      const plain = (each?: string) => each?.replace(/[*\s]/g, '')
-      const want = plain(text.replace(word, `X${word}`))
-      for (const steps of [
-        ['nest'],
-        ['nest', 'undo'],
-        ['nest', 'undo', 'redo'],
-      ]) {
-        await show()
+    ] as const
+    const moves = [
+      ['nest'],
+      ['nest', 'undo'],
+      ['nest', 'undo', 'redo'],
+    ] as const
+    it.each(
+      items.flatMap((item) => moves.map((steps) => [...item, steps] as const)),
+    )(
+      'keeps the place: %s (%s, %s, %s, %j)',
+      async (_name, text, word, item, steps) => {
+        const plain = (each?: string) => each?.replace(/[*\s]/g, '')
+        const want = plain(text.replace(word, `X${word}`))
         await open(text)
         await caretBefore(word)
         const place = await hold()
         await caretBefore(item)
         for (const step of steps) {
-          await run(() => driver[step as 'nest' | 'undo' | 'redo']?.(box()))
+          await run(() => driver[step]?.(box()))
         }
         await put(place, 'X')
         expect(plain(draft())).toBe(want)
-      }
-    })
+      },
+    )
 
     it('keeps the place in an item that begins with a file, and loses a space', async () => {
       const text = '- one\n- check now'
@@ -1278,37 +1282,39 @@ export function describePlaces(
       expect(draft()).toMatch(/^Check \*\*uh the log ?\*\* ?now$/)
     })
 
-    it('takes no typed words when bold ones show their marks between two swaps', async () => {
-      for (const [tidied, raw] of [
+    it.each(
+      [
         ['- milk\n- bread', 'uh milk '],
         ['the log ', 'uh the log '],
         [' One.\n\nTwo.', ' one two'],
-      ]) {
-        for (const at of ['then', 'end']) {
-          await show()
-          await open('Buy then **bold end** now')
-          await caretBefore(at)
-          const words = await dictate(tidied)
-          const click = () => caretBefore('old')
-          await click()
-          await swap(words, raw)
-          await run(() => driver.undo(box()))
-          await click()
-          await swap(words, raw)
-          await click()
-          await swap(words, tidied)
-          await click()
-          await swap(words, raw)
-          await select(0)
-          await type('X')
-          // Every letter the person had, in its order, and the words once.
-          const left = draft()?.replace(/[*\s]/g, '') ?? ''
-          const said = raw.replace(/\s/g, '')
-          expect(left.split(said)).toHaveLength(2)
-          expect(left.replace(said, '')).toBe('XBuythenboldendnow')
-        }
-      }
-    })
+      ].flatMap(([tidied, raw]) =>
+        ['then', 'end'].map((at) => [tidied, raw, at] as const),
+      ),
+    )(
+      'takes no typed words when bold ones show their marks between two swaps (%j, %j, before %j)',
+      async (tidied, raw, at) => {
+        await open('Buy then **bold end** now')
+        await caretBefore(at)
+        const words = await dictate(tidied)
+        const click = () => caretBefore('old')
+        await click()
+        await swap(words, raw)
+        await run(() => driver.undo(box()))
+        await click()
+        await swap(words, raw)
+        await click()
+        await swap(words, tidied)
+        await click()
+        await swap(words, raw)
+        await select(0)
+        await type('X')
+        // Every letter the person had, in its order, and the words once.
+        const left = draft()?.replace(/[*\s]/g, '') ?? ''
+        const said = raw.replace(/\s/g, '')
+        expect(left.split(said)).toHaveLength(2)
+        expect(left.replace(said, '')).toBe('XBuythenboldendnow')
+      },
+    )
 
     it('knows its words when bold ones hide their marks as they come', async () => {
       for (const text of ['**bold start** then', '**bold start** then more']) {
