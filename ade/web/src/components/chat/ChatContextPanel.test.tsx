@@ -1029,7 +1029,8 @@ describe('ChatContextPanel', () => {
         number,
         url: `https://github.com/o/r/pull/${number}`,
         title: `Change ${number}`,
-        state: 'open',
+        // Without the github worker nobody has read it.
+        state: undefined,
         entry_id: `e-${number}`,
         source: 'mentioned',
       }))
@@ -1055,8 +1056,8 @@ describe('ChatContextPanel', () => {
         ghCalls().filter((call) => call.startsWith('pr view 14 '))
 
       it('reads it when its menu opens, and merges like the others', async () => {
-        github({})
-        const { toggle } = await openFourth()
+        const hub = github({})
+        const { view, toggle } = await openFourth()
         expect(reads()).toHaveLength(0)
         const before = ghCalls().length
         await toggle()
@@ -1065,10 +1066,19 @@ describe('ChatContextPanel', () => {
         expect(ghCalls()).toHaveLength(before + 1)
         await clickMerge()
         expect(label()).toBe(ASKS)
+        expect(view.textContent).not.toContain('merge when ready')
         await clickMerge()
         expect(merges()).toEqual([
           'pr merge 14 -R o/r --auto --squash --match-head-commit c0ffee1234567890',
         ])
+        // Opened again, it is read again, and the row says how it stands.
+        hub.now = { autoMergeRequest: { enabledAt: 'x' } }
+        await toggle()
+        await settle()
+        const row = view
+          .querySelector('button[aria-label="Actions for o/r#14"]')
+          ?.closest('.iii-ui-tree-item')
+        expect(row?.textContent).toContain('merge when ready')
       })
 
       it('says that it is being read, and why it could not be', async () => {

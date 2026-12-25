@@ -53,6 +53,8 @@ export function useReadOnOpen(withGh: () => Promise<GhRunner | null>) {
       ...row,
       ...reads[pullRequestKey(row)]?.standing,
     }),
+    isRead: (pr: PullRequestRef) =>
+      reads[pullRequestKey(pr)]?.standing !== undefined,
     /** Why nobody can say how it stands; undefined while it is being read. */
     problemOf: (pr: PullRequestRef) => reads[pullRequestKey(pr)]?.problem,
   }
