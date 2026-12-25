@@ -48,6 +48,7 @@ import {
   type HarnessStatusReport,
   type HarnessThinkingLevel,
   isTurnActive,
+  predictedUserEntryId,
   sendTurn,
   stopTurn,
   toSkillOptions,
@@ -347,7 +348,7 @@ async function realQueueMessage(
   const sessionId = opts?.sessionId ?? newSessionId()
   const messageId = opts?.messageId ?? newMessageId()
   const req = await buildSendRequest(prompt, model, sessionId, messageId, opts)
-  await sendTurn(client, req)
+  await answerOf(messageId, sendTurn(client, req))
 }
 
 /**
@@ -563,7 +564,7 @@ async function* realStream(
       messageId,
       opts,
     )
-    void sendTurn(client, sendRequest)
+    void answerOf(messageId, sendTurn(client, sendRequest))
       .then((response) => push({ kind: 'send-resolved', response }))
       .catch((err) => {
         kickoffError = toHarnessSendError(err)
@@ -632,11 +633,50 @@ async function realListQueued(
   }))
 }
 
+/** Messages whose send lost its answer to a break in the connection. */
+const lostAnswers = new Set<string>()
+
+/** `sent`, and remembers `messageId` when only its answer may be lost. */
+async function answerOf<T>(messageId: string, sent: Promise<T>): Promise<T> {
+  try {
+    return await sent
+  } catch (err) {
+    if (errorCode(err) === 'TIMEOUT')
+      lostAnswers.add(predictedUserEntryId(messageId))
+    throw err
+  }
+}
+
+/** How often a message with a lost answer is looked for, and how far apart. */
+const LOST_ANSWER_TRIES = 5
+const LOST_ANSWER_AGAIN_MS = 2_000
+
+/**
+ * Whether the harness has the message. After a break it may still be at work
+ * on it (it reads the agent and the folder's rules before it writes the
+ * message down), so "nobody wrote it" counts only when it stays that way.
+ */
+async function realHasMessage(
+  sessionId: string,
+  entryId: string,
+): Promise<boolean | undefined> {
+  const tries = lostAnswers.has(entryId) ? LOST_ANSWER_TRIES : 1
+  let there: boolean | undefined
+  for (let asked = 0; asked < tries; asked += 1) {
+    if (asked > 0)
+      await new Promise((resolve) => setTimeout(resolve, LOST_ANSWER_AGAIN_MS))
+    there = await isMessageThere(sessionId, entryId)
+    if (there !== false) break
+  }
+  lostAnswers.delete(entryId)
+  return there
+}
+
 /**
  * The queue first, then the transcript: a message only ever moves that way,
  * so one that moves in between is still found.
  */
-async function realHasMessage(
+async function isMessageThere(
   sessionId: string,
   entryId: string,
 ): Promise<boolean | undefined> {
@@ -1260,13 +1300,16 @@ async function realSendCompactCommand(
 ): Promise<void> {
   const { provider, model: modelId } = resolveRunParams(model)
   const client = await getIiiClient()
-  await client.call('harness::send', {
-    session_id: sessionId,
-    message: text,
-    model: modelId,
-    provider,
-    idempotency_key: messageId,
-  })
+  await answerOf(
+    messageId,
+    client.call('harness::send', {
+      session_id: sessionId,
+      message: text,
+      model: modelId,
+      provider,
+      idempotency_key: messageId,
+    }),
+  )
 }
 
 export const realBackend: ChatBackend = {
