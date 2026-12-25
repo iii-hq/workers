@@ -364,6 +364,23 @@ fn an_unknown_field_is_refused_and_the_engines_own_is_not() {
 }
 
 #[tokio::test]
+async fn what_the_api_does_not_say_about_a_user_is_unknown_not_zero() {
+    for (count, connected) in [(None, None), (Some(json!("9")), Some(json!("yes")))] {
+        let mut answer = user_json();
+        let fields = answer.as_object_mut().unwrap();
+        fields.remove("deviceCount");
+        fields.remove("currentlyConnected");
+        fields.extend(count.map(|count| ("deviceCount".to_string(), count)));
+        fields.extend(connected.map(|on| ("currentlyConnected".to_string(), on)));
+        let w = world(hook_token(), |_| {}).await;
+        mount_get(&w.server, USER, ok(answer), 1).await;
+        let user = tailnet::users_get(&w.api, user()).await.unwrap();
+        assert_eq!(user.device_count, None);
+        assert_eq!(user.currently_connected, None);
+    }
+}
+
+#[tokio::test]
 async fn a_user_never_seen_has_no_date() {
     let mut never = user_json();
     never["lastSeen"] = json!("0001-01-01T00:00:00Z");

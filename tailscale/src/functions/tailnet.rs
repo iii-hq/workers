@@ -231,10 +231,10 @@ pub struct User {
     pub status: String,
     /// `member` or `shared`.
     pub kind: String,
-    /// Devices the user owns.
-    pub device_count: u64,
-    /// Whether any of their devices is connected now.
-    pub currently_connected: bool,
+    /// Devices the user owns; `null` when the API does not say.
+    pub device_count: Option<u64>,
+    /// Whether any of their devices is connected now; `null` when the API does not say.
+    pub currently_connected: Option<bool>,
     /// When last seen (RFC 3339).
     pub last_seen: Option<String>,
     /// When they joined (RFC 3339).
@@ -259,14 +259,9 @@ impl User {
             role: text("role"),
             status: text("status"),
             kind: text("type"),
-            device_count: value
-                .get("deviceCount")
-                .and_then(Value::as_u64)
-                .unwrap_or(0),
-            currently_connected: value
-                .get("currentlyConnected")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            // Not 0 or false: a person may decide a users::delete by them.
+            device_count: value.get("deviceCount").and_then(Value::as_u64),
+            currently_connected: value.get("currentlyConnected").and_then(Value::as_bool),
             last_seen: opt("lastSeen"),
             created: opt("created"),
         })
