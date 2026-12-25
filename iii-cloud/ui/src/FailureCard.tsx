@@ -20,6 +20,7 @@ import {
   fixingThis,
   lapse,
   type Origin,
+  promotedBy,
   sendLabel,
   sha7,
   stageRows,
@@ -430,6 +431,7 @@ export function FailureCard({
   ]
   const ended = deploy.finished_at ? ` · ended ${clock(deploy.finished_at)}` : ''
   const project = status.project?.cloud_project?.name ?? status.project?.repository ?? 'Project'
+  const takes = promotedBy(status, deploy)
   return (
     <div className="iii-cloud-failure iii-cloud-cs" data-place="" data-narrow={narrow ? '' : undefined}>
       {go ? (
@@ -453,7 +455,7 @@ export function FailureCard({
             </span>
             <span className="iii-cloud-cs-sub">
               <Mono>{sha7(deploy.commit.sha)}</Mono>
-              {` · started ${when(deploy.created_at)}${origin ? ` · ${origin.origin}` : ''}${origin ? (origin.checked ? ' · checked first' : ' · deployed without a check') : ''}`}
+              {` · started ${when(deploy.created_at)}${origin ? ` · ${takes ? `the merge of #${takes.pr}${origin.by ? ` by ${origin.by}` : ''}, which takes ${takes.from} to ${env}` : origin.origin}` : ''}${origin?.checked ? ' · checked first' : origin && !takes ? ' · deployed without a check' : ''}`}
             </span>
             <NowLine status={status} deploy={deploy} env={env} servingNumber={servingNumber} go={go} />
             {narrow || came ? null : noteLine}

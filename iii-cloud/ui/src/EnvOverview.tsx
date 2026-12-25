@@ -43,6 +43,7 @@ import {
   planHeld,
   plural,
   projectName,
+  promotedBy,
   roleOf,
   sendingTo,
   sendLabel,
@@ -300,11 +301,15 @@ export function nextAction(
     )
     if (o.from === 'push') {
       const said = running.commit.message?.split('\n')[0]
+      const takes = promotedBy(s, running)
+      const who = o.by === 'you' ? 'You' : (o.by ?? 'Someone')
       return {
         state: 'elsewhere',
         wait: true,
         primary: true,
-        title: `${o.by ?? 'Someone'} pushed to ${name}'s branch, and it's deploying without a check`,
+        title: takes
+          ? `${who} merged pull request #${takes.pr}, which takes ${takes.from} to ${name}`
+          : `${who} pushed to ${name}'s branch, and it's deploying without a check`,
         detail: `${sha7(running.commit.sha)}${said ? ` ${said}` : ''}, as deployment #${running.number}.${serves ? ` ${name} serves #${liveNumber} until it's live.` : ''}`,
         action: {
           label: `Watch deployment #${running.number}`,
@@ -782,10 +787,15 @@ export function NextCard({
 
 // ---- Live now ----
 
-/** What serves the environment: iii cloud's current deployment, else the worker's newest ready one. */
+/**
+ * What serves the environment: iii cloud's current deployment, else the worker's newest ready one. The worker follows a
+ * deployment and says it is live before the list is read again: until then that one serves, not the one it replaced.
+ */
 export function servingOf(s: Status, envId: string, cloud: CloudDeployment[] | null | undefined) {
   const c = cloud?.find((d) => d.current)
-  if (c)
+  const l = servingDeploy(s, envId)
+  const listed = cloud?.find((d) => d.id === l?.id)
+  if (c && !(l && l.number > c.number && !listed?.finished_at))
     return {
       id: c.id,
       number: c.number,
@@ -794,7 +804,6 @@ export function servingOf(s: Status, envId: string, cloud: CloudDeployment[] | n
       since: c.finished_at ?? c.created_at,
       rollbackOf: c.type === 'rollback' ? (c.rollback_of ?? null) : null,
     }
-  const l = servingDeploy(s, envId)
   return l
     ? {
         id: l.id,

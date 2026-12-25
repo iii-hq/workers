@@ -855,6 +855,26 @@ export function deployOrigin(
   return { by, from, checked, pr, origin, line: `${origin}${checked ? ' · checked' : ', not checked'}` }
 }
 
+/**
+ * The pull request whose merge brought a deployment, when it takes another environment of the project into this one
+ * (D-225). GitHub says the number in the commit ("Merge pull request #1 from ada/iii-cloud/test", "… (#1)"); which
+ * environment, its branch there or the title `iii-cloud::promote` gave it (`Promote test to production: 12 commits`).
+ */
+export function promotedBy(s: Status, d: Deploy): { pr: string; from: string } | null {
+  const envs = s.project?.environments ?? []
+  const to = envs.find((e) => e.id === d.environment_id)
+  const lines = (d.commit.message ?? '').split('\n')
+  const merge = /^Merge pull request #(\d+) from [^/\s]+\/(\S+)/.exec(lines[0])
+  const pr = merge?.[1] ?? /\(#(\d+)\)\s*$/.exec(lines[0])?.[1]
+  if (!to || !pr) return null
+  const titled = (name: string) => {
+    const title = `Promote ${name} to ${to.name}`
+    return lines.some((l) => l.startsWith(title) && /^(?:[:\s]|$)/.test(l.slice(title.length)))
+  }
+  const from = envs.find((e) => e.id !== to.id && (e.branch === merge?.[2] || titled(e.name)))
+  return from ? { pr, from: from.name } : null
+}
+
 // Colour codes (with or without their escape character), and the lines that are only drawing.
 export const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]|\\[[0-9;]*m(?![\\w.-]*\\])`, 'g')
 const DRAWING = /^[\s\-=_*#~.\u2500-\u257f]+$/
