@@ -46,9 +46,10 @@ const speedText = (ms: number) => (ms === 0 ? 'Off' : `${ms} ms`)
 const opacityText = (share: number) =>
   share === MAX_MENU_OPACITY ? 'Solid' : `${share} %`
 
-/** From here on a menu's quiet text keeps 4.5 to 1 over a page of the console,
- *  measured in light and dark. */
-const READS_FROM = 80
+/** From here on a menu's quiet text keeps 4.5 to 1 over a chat with text, code
+ *  and a table, measured in light and dark. At 80 it is 4.46 in light. Over a
+ *  picture it can be less at any value but solid. */
+const READS_FROM = 85
 
 /** Back to iii's own value; there only while something else is chosen. */
 function ResetButton({
