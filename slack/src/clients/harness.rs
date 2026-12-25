@@ -12,7 +12,8 @@ use crate::config::ModelRef;
 pub struct SendRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
-    pub message: String,
+    /// The text, or a user message with blocks.
+    pub message: Value,
     pub model: String,
     pub provider: String,
     #[serde(skip_serializing_if = "Option::is_none")]

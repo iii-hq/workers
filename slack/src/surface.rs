@@ -16,6 +16,7 @@ use crate::functions::bindings::BindingAck;
 use crate::functions::download::{DownloadReq, DownloadResponse};
 use crate::functions::files::{UploadReq, UploadResponse};
 use crate::functions::notify::{NotifyRequest, NotifyResponse};
+use crate::functions::read::{ReadReq, ReadResponse};
 use crate::response::SlackResponse;
 use crate::types::{
     MessageAddedEvent, MessageUpdatedEvent, PendingApprovalRecord, PendingResolvedEvent,
@@ -96,6 +97,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         api::<crate::functions::files::InfoReq>("slack::files::info", "Get file info."),
         api::<crate::functions::files::ListReq>("slack::files::list", "List files."),
         spec::<DownloadReq, DownloadResponse>("slack::files::download", "Download a file."),
+        spec::<ReadReq, ReadResponse>("slack::files::read", "Read a file."),
         // users
         api::<users::ListReq>("slack::users::list", "List users."),
         api::<users::ConversationsReq>(
@@ -137,6 +139,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<ConfigStatusReq, ConfigStatus>("slack::config-status", "Config + identity status."),
         raw::<crate::functions::call::CallReq>("slack::call", "Call any Slack method."),
         // bridge
+        spec::<crate::usage::UsageReq, crate::usage::UsageResponse>("slack::usage", "Usage."),
         spec::<NotifyRequest, NotifyResponse>("slack::notify", "Out-of-band session send."),
         spec::<MessageAddedEvent, BindingAck>("slack::on-message-added", "Stream binding."),
         spec::<MessageUpdatedEvent, BindingAck>("slack::on-message-updated", "Stream binding."),

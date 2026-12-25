@@ -97,6 +97,8 @@ pub struct RuntimeState {
     pub steps: DashMap<String, Step>,
     /// Held calls a click is deciding right now.
     pub deciding: DashSet<String>,
+    /// Held while the usage of a turn is added to its day.
+    pub counting: Mutex<()>,
     /// Sessions asked for the reply their last turn ended without.
     pub asked_for_reply: DashSet<String>,
     /// Seen Slack `event_id`s -> first-seen time (retry dedupe, time-windowed).
