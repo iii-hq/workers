@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useRef } from 'react'
 import { shiftOffsets } from '@/lib/attachments/placement'
 import { describeSideChatError, openSideChat } from '@/lib/backend/side-chats'
 import { sendDraftWhenReady } from '@/lib/composer-insert'
@@ -191,12 +191,25 @@ export function useChatCommands(host: ChatCommandsHost): {
       clearTimeout(slow)
     }
   }
+  const askedAbout = useRef<string | null>(null)
   const ofWorker = async (typed: Typed) => {
     const found = await findListedWorkerCommand(
       typed.text,
       host.harness,
       commands,
     )
+    if (found === 'unread') {
+      const { word } = leadingCommand(typed.text) ?? {}
+      // Sent again as it is, it is meant as text.
+      const again = askedAbout.current === typed.text.trim()
+      askedAbout.current = again ? null : typed.text.trim()
+      if (again) return false
+      await host.giveBack(typed)
+      host.warn(
+        `Could not look up whether ${word} is a command, so nothing was sent. Send it again to send it as text.`,
+      )
+      return true
+    }
     if (found) await askWorker(found, typed)
     return found !== null
   }

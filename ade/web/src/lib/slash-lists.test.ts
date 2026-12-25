@@ -89,19 +89,32 @@ describe('in a chat with another agent', () => {
       return standup
     })
     const find = await freshPage()
-    expect(await find('/standup', 'claude-code', [])).toBeNull()
+    expect(await find('/standup', 'claude-code', [])).toBe('unread')
     expect(await find('/kanban:standup', 'claude-code', [])).not.toBeNull()
+    // No worker has it, so it can only be the agent's.
+    expect(await find('/cost', 'claude-code', [])).toBeNull()
   })
 })
 
-it('sends the message on when nobody answers', async () => {
+// Prevents: "/standup Friday" goes to the agent as words, and nobody hears that
+// the command didn't run.
+it('says that the lists could not be read', async () => {
+  const find = await freshPage()
+  call.mockImplementation(async () => {
+    throw new Error('down')
+  })
+  expect(await find('/standup', undefined, [])).toBe('unread')
+  expect(await find('/compact', undefined, [])).toBeNull()
+})
+
+it('waits a moment for a list, not for ever', async () => {
   const find = await freshPage()
   vi.useFakeTimers()
   try {
     call.mockImplementation(() => new Promise(() => {}))
     const found = find('/standup', undefined, [])
     await vi.advanceTimersByTimeAsync(3_000)
-    expect(await found).toBeNull()
+    expect(await found).toBe('unread')
   } finally {
     vi.useRealTimers()
   }
