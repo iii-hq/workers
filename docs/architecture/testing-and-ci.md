@@ -6,6 +6,21 @@ How pull requests are gated for workers in this monorepo.
 [`.github/scripts/discover_changed_workers.py`](../../.github/scripts/discover_changed_workers.py),
 [`.github/scripts/validate_worker.py`](../../.github/scripts/validate_worker.py).
 
+## Draft and ready pull requests
+
+A draft pull request runs only the light checks: the script tests, terminology,
+discovery, `pr-checks`, links, the dependency audit and the kits. Everything
+that compiles, starts an engine or needs macOS or Windows waits for the pull
+request to be marked ready (`gh pr ready`), which starts a run of its own, and
+then runs on every push. In `ci.yml` the gate is `discover_changed_workers.py
+--draft`, which selects none of the heavy jobs; the other workflows skip their
+jobs on `github.event.pull_request.draft`. A new workflow with a `pull_request`
+trigger does the same, or its jobs join `LIGHT_JOBS` in
+[`test_rust_ci_workflows.py`](../../.github/scripts/tests/test_rust_ci_workflows.py).
+
+Re-running a run repeats the event that started it: one that started on a draft
+stays a draft's. How agents work with this: [`AGENTS.md`](../../AGENTS.md).
+
 ## Discovery
 
 `discover` runs `discover_changed_workers.py` comparing a PR to its base or a
@@ -199,6 +214,12 @@ Some workers have harness-level e2e beyond unit tests:
 | `storage-e2e.yml` | `storage` |
 | `rbac-proxy-e2e.yml` | `rbac-proxy` |
 | `mesh-e2e.yml` | `mesh`, with real `rbac-proxy`, `harness`, `fp`, `state`, `queue` and `session-manager` binaries from the CI cache |
+
+The suites with live models
+([`harness-e2e.yml`](../../.github/workflows/harness-e2e.yml): the harness `pr`
+suite, and the `memory` ones when memory changed) spend LLM tokens. They run
+when the label `e2e` is put on a pull request, never on a push, and gate
+nothing. Remove the label and add it back to run them on a newer commit.
 
 Add a dedicated workflow when integration with the full harness stack is
 release-blocking and too slow for the per-PR matrix.
