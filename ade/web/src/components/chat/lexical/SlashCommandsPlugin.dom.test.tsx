@@ -108,14 +108,14 @@ async function open(text: string, harness?: string, page?: SlashCommand[]) {
   return { editor, onSubmit }
 }
 
-async function press(key: 'Enter' | 'ArrowDown') {
+async function press(key: 'Enter' | 'ArrowDown' | 'ArrowUp') {
   const editable = container.querySelector('[aria-label="message composer"]')
   await act(async () => {
     editable?.dispatchEvent(
       new KeyboardEvent('keydown', {
         key,
         code: key,
-        keyCode: key === 'Enter' ? 13 : 40,
+        keyCode: { Enter: 13, ArrowUp: 38, ArrowDown: 40 }[key],
         bubbles: true,
         cancelable: true,
       }),
@@ -131,6 +131,10 @@ const rows = () =>
 const highlighted = () =>
   document.querySelector('[role="option"][aria-selected="true"]')?.children[1]
     ?.textContent
+const activeRow = () =>
+  container
+    .querySelector('[aria-label="message composer"]')
+    ?.getAttribute('aria-activedescendant')
 const calls = (fn: string) => call.mock.calls.filter(([id]) => id === fn).length
 
 // Prevents: a chat with Claude Code or Codex that can't reach the skills, or a
@@ -226,6 +230,53 @@ it('takes Enter for a close spelling only once somebody moves to it', async () =
   await press('Enter')
   expect(onSubmit).toHaveBeenCalledTimes(1)
   expect(text()).toContain('look in /skill:template-picker')
+})
+
+// Prevents: the same, because the list came after the word was typed.
+it('takes no Enter for a close spelling that lands late', async () => {
+  let land = () => {}
+  answers = {
+    [SKILLS]: () => skills(),
+    [COMMANDS]: () =>
+      new Promise((resolve) => {
+        land = () => resolve(commands('atlas', 'template-picker'))
+      }),
+  }
+  const { onSubmit } = await open('/tmp', 'acp-slow')
+  expect(rows()).toEqual([])
+  await act(async () => land())
+  await settle()
+  expect(rows()).toEqual(['template-picker'])
+  expect(highlighted()).toBeUndefined()
+  expect(activeRow()).toBeNull()
+  await press('Enter')
+  expect(onSubmit).toHaveBeenCalledTimes(1)
+  await press('ArrowUp')
+  expect(highlighted()).toBe('template-picker')
+  expect(activeRow()).toBe('typeahead-item-0')
+})
+
+// Prevents: a better match that lands late takes the row somebody moved to.
+it('keeps the row somebody moved to when a better match lands', async () => {
+  let land = () => {}
+  answers = {
+    [SKILLS]: () => skills('template-picker'),
+    [COMMANDS]: () =>
+      new Promise((resolve) => {
+        land = () => resolve(commands('tmp-clean'))
+      }),
+  }
+  const { editor } = await open('/tmp', 'acp-better')
+  await press('ArrowDown')
+  expect(highlighted()).toBe('template-picker')
+  await act(async () => land())
+  await settle()
+  expect(rows()).toEqual(['tmp-clean', 'template-picker'])
+  expect(highlighted()).toBe('template-picker')
+  await press('Enter')
+  expect(editor.getEditorState().read(() => $getRoot().getTextContent())).toBe(
+    '/skill:template-picker ',
+  )
 })
 
 // Prevents: Enter on another command than the highlighted one, because a list
