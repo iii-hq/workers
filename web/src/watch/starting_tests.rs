@@ -75,6 +75,8 @@ async fn a_request_is_checked_before_any_look() {
             "{wrong}: {answer:?}"
         );
     }
+    let past = t.watch(json!({ "expires_at": t.now })).await.unwrap_err();
+    assert!(past.to_string().ends_with("it is 2026-01-05T08:00:00Z now"));
     assert_eq!(t.requests().await, 0);
     t.shows("<p>x</p>").await;
     t.watch(json!({ "expires_at": soon, "selector": "p", "every_minutes": 5 }))

@@ -202,9 +202,13 @@ descriptions; the order is what matters:
 }
 ```
 
-2. Call `web::page::watch` with the same `watch_id`. Tell the person what
-   `snapshot.beginning` says it watches. If it fails, nothing was started:
-   remove the observer.
+   Make `expires_in_ms` a little longer than the watch. This is 30 days.
+
+2. Call `web::page::watch` with the same `watch_id` and `expires_at`, the end the
+   person named or one you tell them, at most 90 days away. Tell the person what
+   `snapshot.beginning` says it watches. If it fails, nothing was started: when
+   it refuses the end, call it once more with a right one, since it says what
+   time it is; else remove the observer.
 3. When you are notified, tell the person what is new in `items`. Unless
    `final_event` is true, observe again the same way, then call
    `web::page::watch-status`.

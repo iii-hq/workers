@@ -445,9 +445,11 @@ fn check(request: WatchRequest, now: DateTime<Utc>) -> Result<WatchSpec, Failure
         return Err(invalid("every_minutes goes from 5 to 10080"));
     }
     if request.expires_at <= now || request.expires_at > now + TimeDelta::days(MAX_DAYS) {
-        return Err(invalid(
-            "expires_at must be in the future, at most 90 days away",
-        ));
+        // An agent often doesn't know what day it is.
+        return Err(Failure::Invalid(format!(
+            "expires_at must be in the future, at most 90 days away; it is {} now",
+            now.format("%Y-%m-%dT%H:%M:%SZ")
+        )));
     }
     Ok(WatchSpec {
         watch_id: request.watch_id,
