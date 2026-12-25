@@ -3335,6 +3335,46 @@
       },
       "cases": [
         {
+          "function": "engine::queue::enqueue",
+          "name": "no queue name, first of four at the start",
+          "payload": {
+            "queue": "",
+            "function_id": "fx::absent",
+            "data": {},
+            "messageReceiptId": "fx-start-1"
+          }
+        },
+        {
+          "function": "engine::queue::enqueue",
+          "name": "no queue name, second of four at the start",
+          "payload": {
+            "queue": "",
+            "function_id": "fx::absent",
+            "data": {},
+            "messageReceiptId": "fx-start-2"
+          }
+        },
+        {
+          "function": "engine::queue::enqueue",
+          "name": "no queue name, third of four at the start",
+          "payload": {
+            "queue": "",
+            "function_id": "fx::absent",
+            "data": {},
+            "messageReceiptId": "fx-start-3"
+          }
+        },
+        {
+          "function": "engine::queue::enqueue",
+          "name": "no queue name, fourth of four at the start",
+          "payload": {
+            "queue": "",
+            "function_id": "fx::absent",
+            "data": {},
+            "messageReceiptId": "fx-start-4"
+          }
+        },
+        {
           "function": "queue::waiting",
           "name": "the job that runs and the one behind it, by their ids",
           "payload": {
