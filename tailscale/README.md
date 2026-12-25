@@ -107,7 +107,7 @@ Give the OAuth client only the scopes for what it should do: `devices:core`, `de
 **Access policy.** A wrong policy can cut you off from your own machines, so `policy::set`:
 
 - takes the etag from `policy::get` and refuses when the policy changed since;
-- validates the new policy with its own tests plus `api.policy_required_tests`, and saves nothing when one fails (warnings alone do not stop a save);
+- validates the new policy with its own tests plus `api.policy_required_tests`, and saves nothing when one fails, or when Tailscale's answer is not one the worker knows (warnings alone do not stop a save);
 - first keeps the version it replaces, and saves nothing until the [`state`](https://github.com/iii-hq/workers/tree/main/state) worker says that version is persisted.
 
 `policy::rollback` restores the kept version by the `rollback_id` that `set` returned, with the same validation, and keeps what it replaces in turn. One version is kept, whatever the tailnet: the one the last save replaced. While a save may not have gone through, the versions kept before it stay as well. It refuses when the policy was changed again since, unless `force=true`, and restores only on the tailnet that kept it, even with `force`: the one named in `api.tailnet`, or with `-` the one whose devices the credential lists (so `-` needs `devices:core:read`). A version kept under another `api.tailnet` counts as another tailnet's, also when both name the same one: set it back to restore that version.

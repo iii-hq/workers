@@ -340,7 +340,7 @@ async fn check(api: &Api, policy: &str) -> Result<ValidateOutput, String> {
     let mut request = Request::new(reqwest::Method::POST, api.tailnet_path("/acl/validate"));
     request.body = body;
     match api.send(request).await {
-        Ok(response) => Ok(read_validation(&response.body, required.len())),
+        Ok(response) => read_validation(&response.body, required.len()),
         // The validator answers a policy that does not parse with 400.
         Err(error) if error.starts_with("invalid_request:") => Ok(invalid(error, required.len())),
         Err(error) => Err(error),
@@ -356,38 +356,57 @@ fn invalid(message: String, required_tests: usize) -> ValidateOutput {
     }
 }
 
-fn read_validation(body: &Value, required_tests: usize) -> ValidateOutput {
-    let message = body
-        .get("message")
-        .and_then(Value::as_str)
-        .filter(|m| !m.is_empty())
-        .map(ToOwned::to_owned);
-    let failures: Vec<TestFailure> = body
-        .get("data")
-        .and_then(Value::as_array)
+/// What `/acl/validate` answers when it has something to say.
+#[derive(Default, Deserialize)]
+struct Verdict {
+    message: Option<String>,
+    data: Option<Vec<Finding>>,
+}
+
+#[derive(Deserialize)]
+struct Finding {
+    user: Option<String>,
+    src: Option<String>,
+    errors: Option<Vec<String>>,
+    warnings: Option<Vec<String>>,
+}
+
+/// Reads the validator's answer. Tailscale documents two that mean yes: an empty body, and an
+/// object without a `message`. One this does not know is an error, never a yes: it is what
+/// stands between a wrong policy and a save.
+fn read_validation(body: &Value, required_tests: usize) -> Result<ValidateOutput, String> {
+    let verdict = match body {
+        Value::Null => Some(Verdict::default()),
+        Value::Object(_) => serde_json::from_value::<Verdict>(body.clone()).ok(),
+        _ => None,
+    };
+    let verdict = verdict.ok_or(
+        "api_error: Tailscale's validator answered in a way this worker does not know, so whether the policy is valid is unknown; nothing was saved",
+    )?;
+    let message = verdict.message.filter(|m| !m.is_empty());
+    let failures: Vec<TestFailure> = verdict
+        .data
+        .unwrap_or_default()
         .into_iter()
-        .flatten()
-        .map(|item| TestFailure {
-            src: item
-                .get("user")
-                .or_else(|| item.get("src"))
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-            errors: super::devices::strings(item, "errors"),
-            warnings: super::devices::strings(item, "warnings"),
+        .map(|finding| TestFailure {
+            src: finding.user.or(finding.src).unwrap_or_default(),
+            errors: finding.errors.unwrap_or_default(),
+            warnings: finding.warnings.unwrap_or_default(),
         })
         .collect();
     // A message with per-source findings is a summary of them ("warning(s) found"); one
-    // without any is a failure of its own.
-    let errors = failures.iter().any(|f| !f.errors.is_empty());
+    // without any is a failure of its own. So is a finding that says neither what failed nor
+    // what it warns of.
+    let only_warnings = failures
+        .iter()
+        .all(|f| f.errors.is_empty() && !f.warnings.is_empty());
     let unexplained = message.is_some() && failures.is_empty();
-    ValidateOutput {
-        valid: !errors && !unexplained,
+    Ok(ValidateOutput {
+        valid: only_warnings && !unexplained,
         message,
         failures,
         required_tests,
-    }
+    })
 }
 
 pub async fn preview(api: &Api, input: PreviewInput) -> Result<PreviewOutput, String> {
@@ -821,12 +840,13 @@ mod tests {
 
     #[test]
     fn validation_reads_failures() {
-        let out = read_validation(&json!({}), 0);
+        let out = read_validation(&json!({}), 0).unwrap();
         assert!(out.valid);
         let out = read_validation(
             &json!({"message": "test(s) failed", "data": [{"user": "tag:tv", "errors": ["tag:hub:49134 should be denied"]}]}),
             2,
-        );
+        )
+        .unwrap();
         assert!(!out.valid);
         assert_eq!(out.failures[0].src, "tag:tv");
         assert_eq!(out.required_tests, 2);
@@ -834,11 +854,45 @@ mod tests {
         let out = read_validation(
             &json!({"message": "warning(s) found", "data": [{"user": "group:eng", "warnings": ["group not synced"]}]}),
             0,
-        );
+        )
+        .unwrap();
         assert!(out.valid);
         assert_eq!(out.failures[0].warnings, vec!["group not synced"]);
         // A message with nothing behind it is a failure.
-        assert!(!read_validation(&json!({"message": "something is wrong"}), 0).valid);
+        let out = read_validation(&json!({"message": "something is wrong"}), 0).unwrap();
+        assert!(!out.valid);
+        // So is a finding whose errors are somewhere else than expected.
+        let elsewhere = json!({"message": "test(s) failed", "data": [
+            {"user": "group:eng", "warnings": ["group not synced"]},
+            {"user": "tag:tv", "problems": ["tag:hub:49134 should be denied"]},
+        ]});
+        assert!(!read_validation(&elsewhere, 0).unwrap().valid);
+    }
+
+    #[test]
+    fn only_a_documented_answer_is_a_yes() {
+        // An empty body, and an object without a message.
+        for yes in [
+            json!(null),
+            json!({}),
+            json!({"message": ""}),
+            json!({"data": []}),
+        ] {
+            assert!(read_validation(&yes, 0).unwrap().valid, "{yes}");
+        }
+        for unknown in [
+            json!("ok"),
+            json!(true),
+            json!(200),
+            json!([]),
+            json!({"message": {"text": "test(s) failed"}}),
+            json!({"message": "test(s) failed", "data": "tag:tv"}),
+            json!({"message": "test(s) failed", "data": [{"user": "tag:tv", "errors": "denied"}]}),
+            json!({"message": "warning(s) found", "data": [{"errors": [5], "warnings": ["w"]}]}),
+        ] {
+            let error = read_validation(&unknown, 0).unwrap_err();
+            assert!(error.starts_with("api_error:"), "{unknown}: {error}");
+        }
     }
 
     #[test]

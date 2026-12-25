@@ -28,6 +28,8 @@ struct Tailnet {
     saves: u32,
     /// The body of every validate call, as sent.
     validated: Vec<String>,
+    /// What the validator answers with 200, as JSON, in place of its own reading.
+    validator_says: Option<&'static str>,
     /// Save, then answer 503 (a timeout after the change landed).
     fail_after_save: bool,
     /// Answer a save with 503 and save nothing.
@@ -96,6 +98,9 @@ impl Respond for PolicyApi {
             }
             ("POST", "/api/v2/tailnet/-/acl/validate") => {
                 tailnet.validated.push(body.clone());
+                if let Some(answer) = tailnet.validator_says {
+                    return ResponseTemplate::new(200).set_body_raw(answer, "application/json");
+                }
                 if body.contains("BROKEN") {
                     ResponseTemplate::new(400)
                         .set_body_json(json!({"message": "line 2: unexpected token"}))
@@ -1010,4 +1015,29 @@ async fn a_state_worker_that_does_not_admit_to_memory_is_refused() {
     }
     assert_eq!(tailnet.lock().unwrap().policy, CLOSED);
     assert_eq!(kept(&w), before);
+}
+
+#[tokio::test]
+async fn an_answer_of_the_validator_nobody_knows_saves_nothing() {
+    let (w, tailnet) = tailnet(vec![]).await;
+    let first = save(&w, CLOSED).await.unwrap();
+    let before = kept(&w);
+    for answer in ["\"ok\"", "[]", "true", "{\"message\": 5}", "{\"message\": "] {
+        tailnet.lock().unwrap().validator_says = Some(answer);
+        let checked = policy::validate(&w.api, input(json!({"policy": OPEN}))).await;
+        for error in [
+            checked.unwrap_err(),
+            save(&w, OPEN).await.unwrap_err(),
+            roll_back(&w, &first.rollback_id, true).await.unwrap_err(),
+        ] {
+            assert!(error.starts_with("api_error:"), "{answer}: {error}");
+        }
+    }
+    assert_eq!(tailnet.lock().unwrap().policy, CLOSED);
+    assert_eq!(kept(&w), before);
+
+    // An empty body is how Tailscale says yes.
+    tailnet.lock().unwrap().validator_says = Some("");
+    save(&w, OPEN).await.unwrap();
+    assert_eq!(tailnet.lock().unwrap().policy, OPEN);
 }
