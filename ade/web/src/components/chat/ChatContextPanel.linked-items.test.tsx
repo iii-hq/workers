@@ -141,6 +141,7 @@ afterEach(() => {
   act(() => root?.unmount())
   container?.remove()
   setChatCapabilitiesForTests(null)
+  vi.useRealTimers()
 })
 
 describe('what a chat is linked to, in the Context panel', () => {
@@ -436,11 +437,12 @@ describe('what a chat is linked to, in the Context panel', () => {
         : new Promise(() => {}),
     )
     const input = await openDialog(await render([], { githubAvailable: true }))
+    vi.useFakeTimers()
     await type(input, 'https://github.com/acme/shop/pull/7/files')
     expect(dialog()?.textContent).toContain('acme/shop #7')
     expect(dialog()?.textContent).not.toContain('Fix the till')
     // It asks once the typing settles.
-    await act(() => new Promise((resolve) => setTimeout(resolve, 500)))
+    await act(() => vi.advanceTimersByTimeAsync(500))
     expect(dialog()?.textContent).toContain('Fix the till')
     expect(dialog()?.textContent).toContain('Draft')
     // Another address: the old title must not stay beside it.
