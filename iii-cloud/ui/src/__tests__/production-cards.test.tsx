@@ -113,7 +113,9 @@ describe('an agent that may act on production', () => {
 
   it('goes by the name of its chat, with the error under it (R16)', async () => {
     await mount([given])
-    const said = [...document.querySelectorAll('.iii-cloud-alert-title, .iii-cloud-alert-name, .iii-cloud-alert-detail')]
+    const said = [
+      ...document.querySelectorAll('.iii-cloud-alert-title, .iii-cloud-alert-name, .iii-cloud-alert-detail'),
+    ]
     expect(said.slice(0, 3).map((n) => n.textContent)).toEqual([
       'An agent may act on production',
       'Fix the live app · production',

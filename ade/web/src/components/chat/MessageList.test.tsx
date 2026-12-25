@@ -131,7 +131,9 @@ describe('MessageList function-call groups', () => {
   it('counts no refusal the agent got over as a failure', () => {
     const refused = (id: string, details: object): FunctionCallMessage => ({
       ...call(id),
-      output: { error: { kind: 'function_error', message: 'Not yet', details } },
+      output: {
+        error: { kind: 'function_error', message: 'Not yet', details },
+      },
     })
     const hook = refused('c1', { error: 'hook_denied', message: 'Not yet' })
     const gate = refused('c2', { status: 'denied', denied_by: 'permissions' })
@@ -139,7 +141,9 @@ describe('MessageList function-call groups', () => {
     const said = (...calls: FunctionCallMessage[]) =>
       /data-failed-count="(\d+)"/.exec(
         renderToStaticMarkup(
-          <MessageList messages={[...calls, assistant('end', 'Done.', 'end')]} />,
+          <MessageList
+            messages={[...calls, assistant('end', 'Done.', 'end')]}
+          />,
         ),
       )?.[1] ?? null
     // The push was refused twice, then went.

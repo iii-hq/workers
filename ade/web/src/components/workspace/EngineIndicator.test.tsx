@@ -236,7 +236,12 @@ describe('EngineIndicator', () => {
   })
 
   it('lists the engines once there is another one to switch to', async () => {
-    upsertSavedEngine({ id: 'e2', name: 'Office', url: 'ws://10.0.0.2:49134', addedAt: 1 })
+    upsertSavedEngine({
+      id: 'e2',
+      name: 'Office',
+      url: 'ws://10.0.0.2:49134',
+      addedAt: 1,
+    })
     try {
       await act(async () => root.render(<EngineIndicator />))
       await act(async () => host.querySelector('button')?.click())
