@@ -479,11 +479,14 @@ interface ChatViewProps {
   onUsed?: () => void
 }
 
-/** The words of a draft: no list markers, no other Markdown marks, no spaces. */
+/**
+ * A draft without what the editor may write differently when nobody typed: the
+ * marks that begin a line, those around words, escapes and spaces.
+ */
 const withoutMarks = (markdown: string) =>
   markdown
-    .replace(/^[\s>]*(?:[-*+]|\d+[.)])\s/gm, '')
-    .replace(/[\s\\`*_~>#+-]+/g, '')
+    .replace(/^[\s>]*(?:(?:[-*+]|\d+[.)]|#+)\s)?/gm, '')
+    .replace(/[\s\\`*_~]+/g, '')
 
 /** The Judge row while no judge worker's picker is registered. */
 const JUDGE_SETUP_CONTROL: ComposerControlRegistration = {

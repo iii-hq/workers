@@ -217,24 +217,26 @@ describe('a chat says that somebody uses it', () => {
     expect(used).not.toHaveBeenCalled()
   })
 
-  it.each(['steps\n1. a\n1. b', 'see\n* one\n* two', '```\nlet a = 1'])(
-    'nor when it comes back in other marks: %j',
-    async (text) => {
-      draft = { text }
-      const used = vi.fn()
-      await open(chat, {}, used)
-      await act(async () => editor().focus())
-      await settle()
-      expect(used).not.toHaveBeenCalled()
-      await write('and more')
-      expect(used).toHaveBeenCalled()
-    },
-  )
+  it.each([
+    'steps\n1. a\n1. b',
+    'see\n* one\n* two',
+    '# A\n\n> *b* and __c__',
+    '```\nlet a = 1',
+  ])('nor when it comes back in other marks: %j', async (text) => {
+    draft = { text }
+    const used = vi.fn()
+    await open(chat, {}, used)
+    await act(async () => editor().focus())
+    await settle()
+    expect(used).not.toHaveBeenCalled()
+    await write('and more')
+    expect(used).toHaveBeenCalled()
+  })
 
-  it.each(['2', '?', '192.168.1.10'])(
+  it.each(['2', '?', '+', '-', '#', '192.168.1.10'])(
     'but when they add %s to a restored one',
     async (text) => {
-      draft = { text: '1. pears\n2. plums' }
+      draft = { text: '1. pears\n\nand plums' }
       const used = vi.fn()
       await open(chat, {}, used)
       await act(async () => insertIntoComposer(text, { inline: true }))
