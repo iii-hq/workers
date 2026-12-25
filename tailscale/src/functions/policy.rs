@@ -20,7 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use iii_sdk::IIIClient;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{FunctionSpec, register_api_fn, spec};
@@ -277,7 +277,8 @@ pub async fn get(api: &Api, _: GetInput) -> Result<GetOutput, String> {
     let response = api.send(request).await?;
     let policy = match response.body {
         Value::String(text) => text,
-        Value::Null => String::new(),
+        // A tailnet always has a policy, and this one would become the version to roll back to.
+        Value::Null => return Err("api_error: the admin API answered an empty policy".to_string()),
         other => serde_json::to_string_pretty(&other).unwrap_or_default(),
     };
     let etag = response
@@ -361,6 +362,8 @@ fn invalid(message: String, required_tests: usize) -> ValidateOutput {
 struct Verdict {
     message: Option<String>,
     data: Option<Vec<Finding>>,
+    #[serde(flatten)]
+    unknown: Map<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -369,24 +372,25 @@ struct Finding {
     src: Option<String>,
     errors: Option<Vec<String>>,
     warnings: Option<Vec<String>>,
+    #[serde(flatten)]
+    unknown: Map<String, Value>,
 }
 
 /// Reads the validator's answer. Tailscale documents two that mean yes: an empty body, and an
-/// object without a `message`. One this does not know is an error, never a yes: it is what
-/// stands between a wrong policy and a save.
+/// object without a `message`. A no may say more than this knows, but a yes with something
+/// unknown in it is an error: it is what stands between a wrong policy and a save.
 fn read_validation(body: &Value, required_tests: usize) -> Result<ValidateOutput, String> {
+    const UNKNOWN: &str = "api_error: Tailscale's validator answered in a way this worker does not know, so whether the policy is valid is unknown; nothing was saved";
     let verdict = match body {
-        Value::Null => Some(Verdict::default()),
-        Value::Object(_) => serde_json::from_value::<Verdict>(body.clone()).ok(),
-        _ => None,
+        Value::Null => Verdict::default(),
+        Value::Object(_) => serde_json::from_value(body.clone()).map_err(|_| UNKNOWN)?,
+        _ => return Err(UNKNOWN.to_string()),
     };
-    let verdict = verdict.ok_or(
-        "api_error: Tailscale's validator answered in a way this worker does not know, so whether the policy is valid is unknown; nothing was saved",
-    )?;
     let message = verdict.message.filter(|m| !m.is_empty());
-    let failures: Vec<TestFailure> = verdict
-        .data
-        .unwrap_or_default()
+    let findings = verdict.data.unwrap_or_default();
+    let understood =
+        verdict.unknown.is_empty() && findings.iter().all(|finding| finding.unknown.is_empty());
+    let failures: Vec<TestFailure> = findings
         .into_iter()
         .map(|finding| TestFailure {
             src: finding.user.or(finding.src).unwrap_or_default(),
@@ -401,12 +405,25 @@ fn read_validation(body: &Value, required_tests: usize) -> Result<ValidateOutput
         .iter()
         .all(|f| f.errors.is_empty() && !f.warnings.is_empty());
     let unexplained = message.is_some() && failures.is_empty();
+    let valid = only_warnings && !unexplained;
+    if valid && !understood {
+        return Err(UNKNOWN.to_string());
+    }
     Ok(ValidateOutput {
-        valid: only_warnings && !unexplained,
+        valid,
         message,
         failures,
         required_tests,
     })
+}
+
+/// One rule in the answer of `/acl/preview`.
+#[derive(Deserialize)]
+struct Match {
+    users: Option<Vec<String>>,
+    ports: Option<Vec<String>>,
+    #[serde(rename = "lineNumber")]
+    line: Option<i64>,
 }
 
 pub async fn preview(api: &Api, input: PreviewInput) -> Result<PreviewOutput, String> {
@@ -419,16 +436,27 @@ pub async fn preview(api: &Api, input: PreviewInput) -> Result<PreviewOutput, St
         .query("previewFor", input.preview_for);
     request.body = hujson_body(&input.policy);
     let response = api.send(request).await?;
-    let matches = response
+    // Tailscale writes no match as an empty list or `null`. Anything else is no answer, which
+    // must not read as "no rule matches".
+    let matches: Option<Vec<Match>> = response
         .body
         .get("matches")
-        .and_then(Value::as_array)
+        .and_then(|matches| serde_json::from_value(matches.clone()).ok())
+        .filter(|matches: &Option<Vec<Match>>| {
+            // A rule names somebody or something.
+            matches
+                .iter()
+                .flatten()
+                .all(|found| found.users.is_some() || found.ports.is_some())
+        })
+        .ok_or("api_error: Tailscale answered the preview in a way this worker does not know, so which rules match is unknown")?;
+    let matches = matches
+        .unwrap_or_default()
         .into_iter()
-        .flatten()
-        .map(|m| RuleMatch {
-            users: super::devices::strings(m, "users"),
-            ports: super::devices::strings(m, "ports"),
-            line: m.get("lineNumber").and_then(Value::as_u64),
+        .map(|found| RuleMatch {
+            users: found.users.unwrap_or_default(),
+            ports: found.ports.unwrap_or_default(),
+            line: found.line.and_then(|line| line.try_into().ok()),
         })
         .collect();
     Ok(PreviewOutput { matches })
@@ -867,6 +895,9 @@ mod tests {
             {"user": "tag:tv", "problems": ["tag:hub:49134 should be denied"]},
         ]});
         assert!(!read_validation(&elsewhere, 0).unwrap().valid);
+        // A no stays one, whatever else it says.
+        let more = json!({"message": "test(s) failed", "id": 7, "data": [{"user": "tag:tv", "errors": ["no"]}]});
+        assert!(!read_validation(&more, 0).unwrap().valid);
     }
 
     #[test]
@@ -889,6 +920,9 @@ mod tests {
             json!({"message": "test(s) failed", "data": "tag:tv"}),
             json!({"message": "test(s) failed", "data": [{"user": "tag:tv", "errors": "denied"}]}),
             json!({"message": "warning(s) found", "data": [{"errors": [5], "warnings": ["w"]}]}),
+            // A yes, but for something nobody here has heard of.
+            json!({"error": "the policy is wrong"}),
+            json!({"message": "warning(s) found", "data": [{"warnings": ["w"], "problems": ["p"]}]}),
         ] {
             let error = read_validation(&unknown, 0).unwrap_err();
             assert!(error.starts_with("api_error:"), "{unknown}: {error}");

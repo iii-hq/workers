@@ -1022,7 +1022,14 @@ async fn an_answer_of_the_validator_nobody_knows_saves_nothing() {
     let (w, tailnet) = tailnet(vec![]).await;
     let first = save(&w, CLOSED).await.unwrap();
     let before = kept(&w);
-    for answer in ["\"ok\"", "[]", "true", "{\"message\": 5}", "{\"message\": "] {
+    for answer in [
+        "\"ok\"",
+        "[]",
+        "true",
+        "{\"message\": 5}",
+        "{\"message\": ",
+        "{\"error\": \"no\"}",
+    ] {
         tailnet.lock().unwrap().validator_says = Some(answer);
         let checked = policy::validate(&w.api, input(json!({"policy": OPEN}))).await;
         for error in [
@@ -1040,4 +1047,53 @@ async fn an_answer_of_the_validator_nobody_knows_saves_nothing() {
     tailnet.lock().unwrap().validator_says = Some("");
     save(&w, OPEN).await.unwrap();
     assert_eq!(tailnet.lock().unwrap().policy, OPEN);
+}
+
+#[tokio::test]
+async fn a_preview_nobody_can_read_is_not_no_match() {
+    for (answer, matches) in [
+        ("{\"matches\": []}", Some(0)),
+        // How Tailscale can write an empty list.
+        ("{\"matches\": null}", Some(0)),
+        (
+            "{\"matches\": [{\"users\": [\"*\"], \"ports\": null, \"lineNumber\": -1}]}",
+            Some(1),
+        ),
+        ("", None),
+        ("{}", None),
+        ("[]", None),
+        ("{\"matches\": \"none\"}", None),
+        ("{\"matches\": [5]}", None),
+        ("{\"matches\": [{\"who\": [\"*\"]}]}", None),
+        ("{\"matches\": [{\"users\": \"*\"}]}", None),
+    ] {
+        let w = world(hook_token(), |_| {}).await;
+        Mock::given(method("POST"))
+            .and(path("/api/v2/tailnet/-/acl/preview"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(answer, "application/json"))
+            .mount(&w.server)
+            .await;
+        let given = json!({"policy": CLOSED, "type": "user", "preview_for": "a@example.com"});
+        let read = policy::preview(&w.api, input(given)).await;
+        match matches {
+            Some(count) => assert_eq!(read.unwrap().matches.len(), count, "{answer}"),
+            None => {
+                let error = read.unwrap_err();
+                assert!(error.starts_with("api_error:"), "{answer}: {error}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_empty_policy_is_not_kept_to_roll_back_to() {
+    let (w, tailnet) = tailnet(vec![]).await;
+    tailnet.lock().unwrap().policy = String::new();
+    let read = policy::get(&w.api, GetInput {}).await.unwrap_err();
+    assert!(read.starts_with("api_error:"), "{read}");
+    let given = json!({"policy": CLOSED, "etag": "\"v1\""});
+    let error = policy::set(&w.api, input(given)).await.unwrap_err();
+    assert!(error.starts_with("api_error:"), "{error}");
+    assert_eq!(tailnet.lock().unwrap().saves, 0);
+    assert!(kept(&w).is_none());
 }
