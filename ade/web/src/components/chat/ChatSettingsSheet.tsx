@@ -346,7 +346,10 @@ export function ChatSettingsSheet({
               thinkingLevel={thinkingLevel}
               onChange={(next, effort) => {
                 const result = onModelChange(next, effort)
-                if (result instanceof Promise) onOpenChange(false)
+                if (result instanceof Promise) {
+                  navigation.reset()
+                  onOpenChange(false)
+                }
                 return result
               }}
               onThinkingLevelChange={onThinkingLevelChange}

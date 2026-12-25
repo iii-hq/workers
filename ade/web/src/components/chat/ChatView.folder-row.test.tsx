@@ -405,7 +405,7 @@ describe('once the row is gone, with a Context pane', () => {
     await open(oldChat)
     expect(button()?.getAttribute('aria-label')).toContain('/work/repo')
     // It may give way in a narrow composer: the pane has the folder.
-    expect(button()?.hasAttribute('data-in-pane')).toBe(true)
+    expect(button()?.hasAttribute('data-folder-in-pane')).toBe(true)
     await act(async () => button()?.click())
     await settle()
     expect(popup()?.querySelector('[data-branch]')).not.toBeNull()
@@ -519,6 +519,18 @@ describe('once the row is gone, with a Context pane', () => {
     await settle()
     expect(drawer?.closest('[hidden]')).not.toBeNull()
     expect(mocks.gone).not.toHaveBeenCalled()
+    // A browser takes the focus from what is hidden, and gives it none.
+    // jsdom does neither.
+    await act(async () => (document.activeElement as HTMLElement).blur())
+    const focused: boolean[] = []
+    drawer
+      ?.querySelector('[data-branch]')
+      ?.addEventListener('focus', (event) =>
+        focused.push((event.target as Element).closest('[hidden]') === null),
+      )
+    await run('branch')
+    await settle()
+    expect(focused).toEqual([true])
   })
 })
 
@@ -528,7 +540,7 @@ it('a chat without a Context pane has the folder button', async () => {
   expect(row()).toBeNull()
   expect(host.querySelector('aside[aria-label="Context pane"]')).toBeNull()
   // The only way to it, so it stays at any width.
-  expect(button()?.hasAttribute('data-in-pane')).toBe(false)
+  expect(button()?.hasAttribute('data-folder-in-pane')).toBe(false)
 })
 
 describe('once the row is gone, with the Project section hidden', () => {

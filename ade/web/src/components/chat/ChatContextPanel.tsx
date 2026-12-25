@@ -1142,6 +1142,8 @@ export function ChatContextPanel({
         // A worker's control that is making a worktree still moves the chat
         // there after this is folded.
         keepMounted={Boolean(folder?.controls)}
+        // Nor does a phone's filter drop it.
+        hidden={filter !== 'all'}
       >
         {folder ? (
           <ProjectFolderPicker
@@ -2141,7 +2143,9 @@ export function ChatContextPanel({
 
         {order.map((section) =>
           hiddenSections.has(section.id) ||
-          (filter !== 'all' && section.id !== filter) ? null : (
+          (filter !== 'all' &&
+            section.id !== filter &&
+            !(section.id === 'project' && folder?.controls)) ? null : (
             <Fragment key={section.id}>{groups[section.id] ?? null}</Fragment>
           ),
         )}
@@ -2520,9 +2524,20 @@ function ProjectFolderPicker({
   onTakenRef.current = onTaken
   useEffect(() => {
     if (!ask) return
-    onTakenRef.current()
-    if (ask === 'folder') setOpenRequest((n) => n + 1)
-    else focusProjectControl(anchor.current?.closest('section') ?? null)
+    let frame = 0
+    const take = () => {
+      // A drawer that stayed mounted while closed is still hidden for a
+      // moment, and nothing hidden takes the focus.
+      if (anchor.current?.closest('[hidden]')) {
+        frame = requestAnimationFrame(take)
+        return
+      }
+      onTakenRef.current()
+      if (ask === 'folder') setOpenRequest((n) => n + 1)
+      else focusProjectControl(anchor.current?.closest('section') ?? null)
+    }
+    take()
+    return () => cancelAnimationFrame(frame)
   }, [ask, anchor])
   return (
     <DirectoryPicker

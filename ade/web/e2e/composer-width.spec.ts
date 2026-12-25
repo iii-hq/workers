@@ -55,7 +55,9 @@ for (const width of [760, 560, 430]) {
   }) => {
     const toolbar = await show(page, width)
     const model = toolbar.locator('.composer-model')
-    await expect(model).toContainText('Sonnet 5.6')
+    const name = model.getByText('Sonnet 5.6').last()
+    await expect(name).toBeVisible()
+    expect((await name.boundingBox())?.width).toBeGreaterThan(40)
     expect(
       await cutOff(page, '.composer-desktop-toolbar .composer-model'),
     ).toBe(0)

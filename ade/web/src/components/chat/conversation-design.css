@@ -941,7 +941,7 @@
    model gives its chevron for its name. The folder is in the Context pane,
    one click away. */
 @container (max-width: 30rem) {
-  .composer-folder[data-in-pane] {
+  .composer-desktop-toolbar [data-folder-in-pane] {
     display: none;
   }
 

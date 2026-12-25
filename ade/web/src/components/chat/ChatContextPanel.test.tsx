@@ -1183,6 +1183,25 @@ describe('changing the folder in the Project section', () => {
     expect(project?.textContent).toContain('switch branch')
   })
 
+  // Prevents: a worktree that is made while a phone shows only its links, and
+  // a chat that never moves there.
+  it("keeps the workers' controls behind a phone's filter", async () => {
+    const main = chat('main', {
+      workingDir: '/work/repo',
+      messages: [say('see https://example.com/a')],
+    })
+    const view = await render(main, { folder: choice(), phone: true })
+    const project = view.querySelector('[aria-label="Project"]')
+    expect(project?.closest('[hidden]')).toBeNull()
+    act(() =>
+      view.querySelector<HTMLElement>('[data-context-chip="links"]')?.click(),
+    )
+    expect(view.querySelector('section[aria-label="Links"]')).not.toBeNull()
+    expect(project?.isConnected).toBe(true)
+    expect(project?.textContent).toContain('switch branch')
+    expect(project?.closest('[hidden]')).not.toBeNull()
+  })
+
   it('offers a folder to a chat that has none', async () => {
     await render(chat('main'), { folder: choice() })
     act(() => byText('Choose folder')?.click())

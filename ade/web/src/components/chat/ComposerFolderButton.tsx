@@ -89,8 +89,8 @@ export function ComposerFolderButton({
                 <Button
                   variant="quiet"
                   size="icon"
-                  className={shown ? 'composer-folder' : 'hidden'}
-                  data-in-pane={inPane || undefined}
+                  className={shown ? undefined : 'hidden'}
+                  data-folder-in-pane={inPane || undefined}
                   aria-label={`folder and branch, current folder: ${name}`}
                 />
               }
