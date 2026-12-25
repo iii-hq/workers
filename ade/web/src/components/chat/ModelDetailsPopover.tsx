@@ -135,17 +135,17 @@ export function ModelDetails({
     <div data-model-details className="flex flex-col gap-3">
       <dl className="-mx-2.5 -mt-1 flex flex-col text-sm">
         <Row label="Model">
+          <ModelMark
+            modelId={modelId}
+            modelLabel={modelLabel}
+            providerIconSvg={provider?.icon_svg}
+            providerLabel={providerLabel ?? modelLabel}
+            providerId={providerId}
+          />
           <span className="truncate">{modelLabel}</span>
         </Row>
         {providerLabel ? (
           <Row label="Provider">
-            <ModelMark
-              modelId={modelId}
-              modelLabel={modelLabel}
-              providerIconSvg={provider?.icon_svg}
-              providerLabel={providerLabel}
-              providerId={providerId}
-            />
             <span className="truncate">{providerLabel}</span>
           </Row>
         ) : null}

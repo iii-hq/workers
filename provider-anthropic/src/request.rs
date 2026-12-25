@@ -32,7 +32,7 @@ pub struct BodyArgs {
     pub tools: Vec<AgentFunction>,
     pub thinking: Option<ThinkingConfig>,
     /// `output_config.effort` for the adaptive-thinking generation.
-    pub effort: Option<&'static str>,
+    pub effort: Option<String>,
     /// The router's `response_format`, sent as `output_config.format`
     /// (structured outputs); see `wire::format`.
     pub response_format: Option<ResponseFormat>,
@@ -125,7 +125,7 @@ pub fn build_body(args: &BodyArgs, warnings: &mut Vec<String>) -> Value {
         }
     }
     let mut output_config = serde_json::Map::new();
-    if let Some(effort) = args.effort {
+    if let Some(effort) = &args.effort {
         output_config.insert("effort".into(), json!(effort));
     }
     if let Some(format) = &args.response_format {
@@ -335,7 +335,7 @@ mod tests {
     fn adaptive_thinking_and_effort_serialize_into_body() {
         let mut a = args();
         a.thinking = Some(crate::thinking::ADAPTIVE);
-        a.effort = Some("xhigh");
+        a.effort = Some("xhigh".into());
         let body = build_body(&a, &mut Vec::new());
         assert_eq!(body["thinking"]["type"], "adaptive");
         assert_eq!(body["thinking"]["display"], "summarized");
@@ -351,7 +351,7 @@ mod tests {
             "required": ["answer"]
         });
         let mut a = args();
-        a.effort = Some("high");
+        a.effort = Some("high".into());
         a.response_format = Some(ResponseFormat {
             r#type: "json".into(),
             schema: Some(schema),
@@ -472,7 +472,7 @@ mod tests {
         // must be dropped — and thinking must survive.
         let mut a = args();
         a.thinking = Some(crate::thinking::ADAPTIVE);
-        a.effort = Some("high");
+        a.effort = Some("high".into());
         a.messages.push(assistant_msg(vec![ContentBlock::Text {
             text: "the answer is".into(),
         }]));

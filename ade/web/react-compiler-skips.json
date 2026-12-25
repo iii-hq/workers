@@ -13,7 +13,7 @@
   "components/chat/ChatAside.tsx": 23,
   "components/chat/ChatContextPanel.tsx": 3,
   "components/chat/ChatPanel.tsx": 5,
-  "components/chat/ChatView.tsx": 33,
+  "components/chat/ChatView.tsx": 34,
   "components/chat/ClaudeAccountsDialog.tsx": 1,
   "components/chat/Composer.tsx": 10,
   "components/chat/ConversationDetailsDialog.tsx": 1,

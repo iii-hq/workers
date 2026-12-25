@@ -12,6 +12,7 @@ import { fileURLToPath, URL } from 'node:url'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
+import { notice } from './notice'
 
 const src = fileURLToPath(new URL('./src', import.meta.url))
 const pierreStub = fileURLToPath(
@@ -24,7 +25,7 @@ export default defineConfig({
   // /console-demo (no trailing slash), making ./assets/* resolve to the
   // domain root. The marketing site vendors this build at /console-demo/.
   base: '/console-demo/',
-  plugins: [react({ compiler: true }), tailwindcss()],
+  plugins: [react({ compiler: true }), tailwindcss(), notice()],
   resolve: {
     alias: [
       // `@pierre/diffs` drags in every shiki grammar (~13MB of chunks) for

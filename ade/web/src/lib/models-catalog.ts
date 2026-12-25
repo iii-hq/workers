@@ -450,9 +450,9 @@ export interface ProviderListEntry {
    */
   available: boolean
   /**
-   * Inline SVG mark the provider worker declared (`icon_svg`); the picker's
-   * provider rail paints it as a `currentColor` mask. Absent on providers
-   * that ship no mark and on older routers — the rail shows an initial then.
+   * Inline SVG mark the provider worker declared (`icon_svg`), painted as a
+   * mask for a provider the console has no logo for (`lib/logos`). Absent on
+   * providers that ship no mark and on older routers.
    */
   icon_svg?: string
   /**
