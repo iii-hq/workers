@@ -3,13 +3,25 @@
 import type { GridColumn, GridSort, GridSummary } from '@iii-dev/native-ui'
 import type { Letter } from './api'
 import { fieldsOf, instantOf, type Reading, toldSent } from './letters'
-import { type Clock, whenText } from './time'
+import { type Clock, daysAway, whenText } from './time'
 
 /** When each was sent, or gave up. */
 export const WHEN = '$when'
 export const TRIES = '$tries'
 /** The title, the kind and so many more: the panel shows the rest. */
 const MORE = 5
+
+/** The most room a column of numbers takes: what one of text has. */
+const MOST = 180
+/** The room of words of 12 under a title, a cell's sides included, in the app's Inter: test/widths.ts measures them. */
+const roomOf = (words: string): number =>
+  [...words].reduce((n, c) => n + (c >= '0' && c <= '9' ? 7.8 : c === ' ' || c === '.' ? 3.5 : c === 't' ? 4 : 7.4), 24)
+/** For a column's title with the arrow of the order, the words under it and its numbers, in the app's code face. */
+const widthOf = (title: string, words: string, numbers: readonly string[]): number =>
+  Math.ceil(
+    // The names of fields are of any length: a long one ends in “…”.
+    Math.max(Math.min(110, title.length * 7.2 + 54), roomOf(words), ...numbers.map((n) => n.length * 8.4 + 24)),
+  )
 
 /** How many there are in each sixth of the time they span. */
 function spread(times: readonly number[], clock: Clock, now: number): GridSummary | undefined {
@@ -36,7 +48,9 @@ export function columnsOf(
   const columns: GridColumn<Letter>[] = []
   if (times.length || !letters.length) {
     const title = sent || !letters.length ? 'sent' : 'gave up'
-    columns.push({ id: WHEN, title, type: 'time', width: 110, value: when, summary: spread(times, clock, now) })
+    // One that is not of today has its day before the time.
+    const width = times.every((at) => daysAway(clock, at, now) === 0) ? 110 : 120
+    columns.push({ id: WHEN, title, type: 'time', width, value: when, summary: spread(times, clock, now) })
   }
   const field = (name: string): GridColumn<Letter> => {
     const seen = r.fields.get(name)
@@ -68,14 +82,15 @@ export function columnsOf(
       }
     } else if (numbers.length > 1) {
       const whole = numbers.every(Number.isInteger)
+      const ends = [Math.min(...numbers), Math.max(...numbers)].map((n) => (whole ? String(n) : n.toFixed(2)))
       const average = numbers.reduce((a, b) => a + b, 0) / numbers.length
+      const words = whole ? ends.join(' to ') : `avg ${average.toFixed(2)}`
       column.type = 'number'
       if (!whole) column.decimals = 2
-      column.width = 110
-      column.summary = {
-        kind: 'text',
-        text: whole ? `${Math.min(...numbers)} to ${Math.max(...numbers)}` : `average ${average.toFixed(2)}`,
-      }
+      // Ids and dates of many digits: how many there are says more than half of where they begin and end.
+      const text = roomOf(words) > MOST ? `${seen.different} different` : words
+      column.width = Math.min(MOST, widthOf(name, text, ends))
+      column.summary = { kind: 'text', text }
     } else {
       const n = seen.different
       column.summary = { kind: 'text', text: n === 1 && seen.count === r.count ? 'all the same' : `${n} different` }
@@ -95,15 +110,14 @@ export function columnsOf(
   }
   const tries = letters.map((l) => l.attempts)
   const [least, most] = [Math.min(...tries), Math.max(...tries)]
+  const text = letters.length ? (least === most ? `all ${most}` : `${least} to ${most}`) : ''
   columns.push({
     id: TRIES,
     title: 'tries',
     type: 'number',
-    width: 72,
+    width: widthOf('tries', text, []),
     value: (l) => l.attempts || null,
-    summary: letters.length
-      ? { kind: 'text', text: least === most ? `all ${most}` : `${least} to ${most}` }
-      : undefined,
+    summary: text ? { kind: 'text', text } : undefined,
   })
   return columns
 }

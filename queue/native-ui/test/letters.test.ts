@@ -19,6 +19,7 @@ import {
 import { columnsOf, sorted, WHEN } from '../src/model/table'
 import { changesIn, stepsOf } from '../src/model/tries'
 import { CLOCK, LETTERS, NAMED, NOW, ODD, old, STOCK, TOPIC } from './data'
+import { cellOf, headOf } from './widths'
 
 const emails = readLetters(LETTERS, NAMED)
 const stock = readLetters(STOCK, TOPIC)
@@ -273,7 +274,7 @@ describe('the fields', () => {
       ['to', '41 different'],
       ['template', undefined],
       ['order', '4776 to 4856'],
-      ['total', 'average 245.12'],
+      ['total', 'avg 245.12'],
       ['expires_at', '6, all past'],
       ['tries', 'all 5'],
     ])
@@ -281,8 +282,45 @@ describe('the fields', () => {
     const by = (id: string, dir: 'asc' | 'desc') => sorted(emails, columns, { id, dir })
     expect(by('total', 'desc')[0].id).toBe(ODD)
     // Without a value they stay last, either way.
-    expect((by('order', 'desc').at(-1)?.data as { order: unknown }).order).toBeNull()
-    expect((by('order', 'asc').at(-1)?.data as { order: unknown }).order).toBeNull()
+    expect(fieldsOf(by('order', 'desc').at(-1)?.data)?.order).toBeNull()
+    expect(fieldsOf(by('order', 'asc').at(-1)?.data)?.order).toBeNull()
+  })
+
+  it('of numbers have the room of their head and of each number, or a head that says less', () => {
+    const columnOf = (numbers: number[]) => {
+      const letters = plain(numbers.map((n) => ({ n })))
+      const column = columnsOf(letters, readTogether(letters), null, CLOCK, NOW).find((c) => c.id === 'n')
+      return column as NonNullable<typeof column>
+    }
+    for (const [numbers, head] of [
+      [[1, 2], '1 to 2'],
+      [[-40, 88], '-40 to 88'],
+      [[104776, 104856], '104776 to 104856'],
+      [[80808080, 90909090], '80808080 to 90909090'],
+      [[1004776001, 1004856002, 1004856002], '2 different'],
+      [[1766079688000, 1766079689000], '2 different'],
+      [[1240, 64.5], 'avg 652.25'],
+      [[-1240.4, -8840.88], 'avg -5040.64'],
+      [[888888.88, 888888.8], 'avg 888888.84'],
+      [[88888888.88, 88888888.8], 'avg 88888888.84'],
+      [[1e15 + 0.5, 1e15 + 1.5], '2 different'],
+    ] as [number[], string][]) {
+      const column = columnOf(numbers)
+      expect(column.summary?.text).toBe(head)
+      const width = column.width ?? 0
+      expect(width, head).toBeLessThanOrEqual(180)
+      expect(width, `the head of ${head}`).toBeGreaterThanOrEqual(headOf(column))
+      if (head.endsWith('different')) continue
+      for (const n of numbers)
+        expect(width, `${n}, ${head}`).toBeGreaterThanOrEqual(cellOf(column, n.toFixed(column.decimals ?? 0)))
+    }
+  })
+
+  it('of times have the room of a day before the time, once one is not of today', () => {
+    const sent = (letters: Letter[]) => columnsOf(letters, readTogether(letters), null, CLOCK, NOW)[0]
+    expect(sent(emails).width).toBeGreaterThanOrEqual(cellOf(sent(emails), '13:11'))
+    const before = emails.map((l, i) => (i ? l : { ...l, sentAt: NOW - 24 * 3_600_000 }))
+    expect(sent(before).width).toBeGreaterThanOrEqual(cellOf(sent(before), 'Dec 28, 20:48'))
   })
 
   it('without a time they were sent at tell when they gave up', () => {
