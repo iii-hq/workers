@@ -129,6 +129,9 @@ fn a_turn_the_worker_starts_is_denied_what_is_the_persons() {
     }));
 }
 
+/// An agent's own, which no worker may call for it: what tells whose turn it is stays behind.
+const BY_ITSELF: [&str; 1] = ["iii-cloud::publish"];
+
 /// `fp` and `code-runner` call with their own authority: what they refuse is the same list.
 #[test]
 fn the_workers_that_call_for_an_agent_refuse_the_same() {
@@ -144,7 +147,8 @@ fn the_workers_that_call_for_an_agent_refuse_the_same() {
             }
         }
         for id in AGENTS {
-            assert!(!source.contains(&format!("\"{id}\"")), "{file}: {id}");
+            let refused = source.contains(&format!("\"{id}\""));
+            assert_eq!(refused, BY_ITSELF.contains(&id), "{file}: {id}");
         }
     }
 }

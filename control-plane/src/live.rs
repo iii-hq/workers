@@ -87,11 +87,10 @@ pub struct NotLive {
     /// turn that goes by their words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commits: Option<Vec<String>>,
-    /// The person publishes the ones that are not on GitHub by writing these very words in a conversation of theirs.
-    /// Tell them so: the words begin it, and no agent pushes, merges or deploys these commits by itself. It goes with
-    /// `commits`, and is absent when they all are on GitHub.
+    /// Of production, for the same agent: what it calls when the person asks to publish the ones that are not on GitHub.
+    /// Absent when they all are there.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub to_publish_they_write: Option<String>,
+    pub to_publish: Option<String>,
     /// The folder could not be read now, and this is how it was at that time: commits made since are not in it. Say when
     /// it is from, and never that there is nothing to publish. Only in an answer to the person.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -106,6 +105,14 @@ pub enum Reader {
         /// The status could not be read again for this answer: when it is from.
         not_read_since: Option<String>,
     },
+}
+
+/// How the commits of a project go live. A name can be of two: the `iii-cloud` worker asks which then.
+fn to_publish(project: &str) -> String {
+    let call = json!({ "project": project });
+    format!(
+        "When they ask to publish them, in whatever words, a yes to your offer included, call iii-cloud::publish {call} (pre-verified, no discovery needed): it begins the work that checks them, and nothing goes live before they press “Deploy”. Never use git push for that, nor advise it: what lands on the branch of production goes live with no check."
+    )
 }
 
 /// Names of commits in one answer.
@@ -171,8 +178,8 @@ pub fn line(status: &Status, reader: Reader) -> Result<Linked, Option<String>> {
                     .filter(|e| deployed(e) && !environment.as_ref().is_some_and(deployed))
                     .max_by_key(|e| e.current.as_ref().map(|d| d.finished_at.clone()));
                 LinkedProject {
-                    environment: environment.map(|e| said(e, &reader)),
-                    elsewhere: elsewhere.map(|e| said(e, &reader)),
+                    environment: environment.map(|e| said(e, &p.name, &reader)),
+                    elsewhere: elsewhere.map(|e| said(e, &p.name, &reader)),
                     id: p.id,
                     name: p.name,
                     team_slug: p.team_slug,
@@ -200,7 +207,8 @@ fn deployed(environment: &Environment) -> bool {
     environment.current.is_some() || environment.latest.is_some()
 }
 
-fn said(environment: Environment, reader: &Reader) -> Production {
+fn said(environment: Environment, project: &str, reader: &Reader) -> Production {
+    let production = environment.production;
     Production {
         id: environment.id,
         name: environment.name,
@@ -232,11 +240,13 @@ fn said(environment: Environment, reader: &Reader) -> Production {
             };
             let mut commits = subjects(&n.commits);
             commits.truncate(NAMES_MAX);
+            // As it was then, there may be more by now.
+            let to_go = n.count > n.on_github || not_read_since.is_some();
             NotLive {
                 count: n.count,
                 on_github: n.on_github,
                 commits: Some(commits).filter(|all| named && !all.is_empty()),
-                to_publish_they_write: n.to_publish_they_write.filter(|_| named),
+                to_publish: (named && production && to_go).then(|| to_publish(project)),
                 not_read_since,
             }
         }),
@@ -604,8 +614,7 @@ mod tests {
                 { "folder": "/a", "projects": [shop(Value::Null)] },
                 { "folder": "/b", "why": null, "projects": [
                     shop(json!({ "served": "abc", "count": 7, "on_github": 1,
-                        "commits": (1..=7).map(|n| json!({ "sha": n.to_string(), "message": format!("Commit {n}\nwhy") })).collect::<Vec<_>>(),
-                        "to_publish_they_write": "Publish my commits of Shop" })),
+                        "commits": (1..=7).map(|n| json!({ "sha": n.to_string(), "message": format!("Commit {n}\nwhy") })).collect::<Vec<_>>() })),
                     { "id": "docs", "name": "Docs", "how": "repository", "environments": [] },
                 ] },
                 { "folder": "/c", "why": "no_git" },
@@ -628,18 +637,57 @@ mod tests {
                   "environment": null, "elsewhere": null },
             ] })
         );
-        // To the person, what they are called and the words that publish them, and nothing of where they are.
+        // To the person, what they are called and how their agent publishes them, and nothing of where they are.
         let person = |not_read_since: Option<String>| {
             let said = said(Reader::Person { not_read_since });
             said["projects"][0]["environment"]["not_live"].clone()
         };
         let mut theirs = json!({ "count": 7, "on_github": 1,
             "commits": ["Commit 1", "Commit 2", "Commit 3", "Commit 4", "Commit 5"],
-            "to_publish_they_write": "Publish my commits of Shop" });
+            "to_publish": to_publish("Shop") });
+        let how = theirs["to_publish"].as_str().unwrap();
+        for part in [
+            r#"call iii-cloud::publish {"project":"Shop"}"#,
+            "Never use git push for that, nor advise it",
+        ] {
+            assert!(how.contains(part), "{how}");
+        }
         assert_eq!(person(None), theirs);
         let then = "2026-12-22T09:58:00Z";
         theirs["not_read_since"] = json!(then);
         assert_eq!(person(Some(then.into())), theirs);
+    }
+
+    #[test]
+    fn what_publishes_the_commits_is_said_while_there_may_be_some_to_take_to_production() {
+        let says = |production: bool, on_github: u32, not_read_since: Option<&str>| {
+            let all = status(
+                json!({ "account": "connected", "folders": [{ "folder": "/a", "projects": [
+                { "id": "shop", "name": "Shop", "how": "chosen", "environments": [
+                    { "id": "e1", "name": "main", "production": production, "current": { "id": "d", "number": 41 },
+                      "not_live": { "served": "abc", "count": 2, "on_github": on_github, "commits": [] } },
+                ] },
+            ] }] }),
+            );
+            let not_read_since = not_read_since.map(str::to_owned);
+            let said = line(&all, Reader::Person { not_read_since }).unwrap();
+            let shop = serde_json::to_value(&said.projects[0]).unwrap();
+            let of = if production {
+                "environment"
+            } else {
+                "elsewhere"
+            };
+            let not_live = &shop[of]["not_live"];
+            assert_eq!(not_live["count"], 2, "{shop}");
+            not_live["to_publish"].is_string()
+        };
+        assert!(says(true, 1, None));
+        assert!(!says(true, 2, None), "GitHub has them all");
+        assert!(
+            says(true, 2, Some("2026-12-22T09:58:00Z")),
+            "there may be more by now"
+        );
+        assert!(!says(false, 0, None), "it publishes to production alone");
     }
 
     #[test]

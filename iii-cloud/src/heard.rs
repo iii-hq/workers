@@ -26,6 +26,7 @@ use tokio::time::{Instant, timeout_at};
 
 use crate::check::Selected;
 use crate::ctx::{Ctx, new_id};
+use crate::functions::PUBLISH_ID;
 use crate::handoff::{
     ask_text, env_values, failed_of, first_text, is_a_word, is_ours, is_sent, named, on_deployment,
 };
@@ -90,6 +91,7 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
         FIRST_FN,
         RegisterFunction::new_async(move |step: Value| {
             let ctx = first.clone();
+            let step = as_the_harness_says(step, &Caller::now());
             async move { Ok::<Value, Error>(before_first_step(&ctx, &step).await) }
         })
         .request_format(json!({ "type": "object" }))
@@ -97,7 +99,7 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
             "type": "object",
             "properties": { "decision": { "type": "string" }, "mutations": { "type": "object" } },
         }))
-        .description("Internal: the harness asks before the first step of a turn whose conversation has a message that asks for a fix, to put one live or to publish commits; the person's words that ask for the fix of a failed deployment of a project of this machine, or to publish their commits, begin it, as its button does, and the agent is told which ready fix they ask to put live.")
+        .description("Internal: the harness asks before the first step of a turn whose conversation has a message that asks for a fix, to put one live or to publish commits; the person's words that ask for the fix of a failed deployment of a project of this machine, or to publish their commits, begin it, as its button does, and the agent is told which ready fix they ask to put live, and how it publishes their commits when they speak of that.")
         .metadata(json!({ "internal": true })),
     );
 }
@@ -112,7 +114,7 @@ fn first_steps() -> Value {
         first.chain(letters).collect::<String>()
     };
     // A filter takes 64 clauses. The first letters say if it is worth to ask, and the words are read here.
-    let words = FIX.iter().chain(LIVE);
+    let words = FIX.iter().chain(LIVE).chain(WANTS);
     let words: BTreeSet<String> = words
         .map(|w| w.chars().take(4).collect::<String>())
         .flat_map(|w| [capital(&w), w])
@@ -129,6 +131,8 @@ fn first_steps() -> Value {
     })
 }
 
+/// How else a message begins that asks to publish: its agent hears of the way ([`crate::publish::HOW`]).
+const WANTS: &[&str] = &["can you", "push", "quero", "manda"];
 /// The words that say it is a deployment, and no issue of the code.
 const OF_THE_CLOUD: &[&str] = &["deploy", "implanta", "iii cloud"];
 /// The words that say it is a fix, and nothing else that goes live.
@@ -140,7 +144,7 @@ const ABOUT: &str = "<iii-context ";
 /// Listens to the chats of the fixes that there are, and to no other: a hook that names no session is
 /// asked of every one.
 async fn listen(iii: IIIClient, mut chats: tokio::sync::watch::Receiver<BTreeSet<String>>) {
-    let args = json!({ "input": [], "timeout_ms": TIMEOUT_MS, "on_error": "fail_open" });
+    let args = json!({ "input": ["by_person"], "timeout_ms": TIMEOUT_MS, "on_error": "fail_open" });
     let others = Source::function(HOOK_FN).args(args).filters(first_steps());
     let _others = iii.observe(others, FIRST_FN);
     let mut before: Option<ObserverHandle> = None;
@@ -212,11 +216,7 @@ fn answer(notes: Option<Vec<String>>) -> Value {
 /// leaves out, or another begins ([`crate::publish`]).
 async fn notes(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
     let (session, turn) = (step["session_id"].as_str()?, step["turn_id"].as_str()?);
-    let h = ctx.store.read(|s| {
-        let mut all = s.handoffs.iter().chain(&s.ready_fixes);
-        all.find(|h| h.agent.session_id.as_deref() == Some(session))
-            .cloned()
-    })?;
+    let h = work_of(ctx, session)?;
     let now = Instant::now();
     let until = now + READS;
     let (new, before) = words_and_before(ctx, session, until).await?;
@@ -393,6 +393,7 @@ async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
     let linked = !ctx.linked.here().is_empty();
     // `taken`: the messages with nothing else for the agent.
     let (mut notes, mut ready, mut taken) = (vec![], None, 0);
+    let mut not_here = false;
     for entry in new.iter().filter(|entry| is_typed(entry)) {
         let text = first_text(&entry["message"]);
         let words = iii_activity::without_context(&text);
@@ -417,6 +418,7 @@ async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
                     (None, false) => Asks::GoLive,
                 };
                 let told = where_it_is_done(ctx, &asks, &by, &text, until).await;
+                not_here |= told.is_some();
                 ready = told.or(ready);
                 continue;
             }
@@ -433,14 +435,30 @@ async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
         }
         taken += usize::from(notes.len() > told && !to_go_live);
     }
+    // No reading more: whose turn it is came with the step, and whose conversation it is the function asks. Never beside
+    // where it is done, which says to call nothing.
+    let speaks = |entry: &Value| {
+        let text = first_text(&entry["message"]);
+        crate::publish::speaks_of_it(iii_activity::without_context(&text))
+    };
+    let how = linked
+        && !not_here
+        && notes.is_empty()
+        && step["by_person"] == true
+        && new.iter().filter(|entry| is_typed(entry)).any(speaks);
+    let how = how.then(|| crate::publish::HOW.to_owned());
     if notes.is_empty() && ready.is_none() {
-        return news().await;
+        let mut told = news().await.unwrap_or_default();
+        let is_said = told.iter().any(|told| told.contains(PUBLISH_ID));
+        told.extend(how.filter(|_| !is_said));
+        return Some(told);
     }
     let only = taken == new.len();
     if !notes.is_empty() {
         notes.push(tell(only));
     }
     notes.extend(ready);
+    notes.extend(how);
     if !notes.is_empty() {
         notes.push(their_language(ctx, &new));
     }
@@ -462,6 +480,38 @@ async fn persons_chat(ctx: &Ctx, session: &str, of_a_fix: bool, until: Instant) 
         Opened::Person(chat) => Some(chat),
         Opened::Channel | Opened::Other => None,
     }
+}
+
+/// The conversation that a call comes from, when it is the person's: the chat of a work too, with its project.
+pub(crate) async fn chat_of(ctx: &Ctx, session: &str, until: Instant) -> Option<Chat> {
+    let work = work_of(ctx, session);
+    let mut chat = persons_chat(ctx, session, work.is_some(), until).await?;
+    let project = work.and_then(|h| project_of(ctx, &h));
+    let project = project.and_then(|(project, _)| project.cloud_project);
+    chat.works_on = project.map(|project| project.id);
+    Some(chat)
+}
+
+/// How far back the words that began a turn are looked for, once its agent has made calls in it.
+const OF_A_TURN: u32 = 200;
+
+/// The last message that the person typed in a conversation, as it was sent. `None`: it can't be read now.
+pub(crate) async fn last_typed(ctx: &Ctx, session: &str, until: Instant) -> Option<String> {
+    let asked = json!({ "session_id": session, "limit": OF_A_TURN });
+    let tail = ctx.plat.call("session::messages-tail", asked);
+    let tail = timeout_at(until, tail).await.ok()?.ok()?;
+    let mut all = tail["messages"].as_array()?.iter().rev();
+    let last = all.find(|entry| is_sent(entry) && is_typed(entry))?;
+    Some(first_text(&last["message"]))
+}
+
+/// The work that goes on in this conversation.
+fn work_of(ctx: &Ctx, session: &str) -> Option<Handoff> {
+    ctx.store.read(|s| {
+        let mut all = s.handoffs.iter().chain(&s.ready_fixes);
+        all.find(|h| h.agent.session_id.as_deref() == Some(session))
+            .cloned()
+    })
 }
 
 /// What the harness says of a conversation that iii cloud opened, for the person.
@@ -531,7 +581,7 @@ async fn opened_from(ctx: &Ctx, session: &str, of_a_fix: bool, until: Instant) -
     let kept = &chat["meta"]["metadata"];
     let context = &kept["activity_context"];
     let from = context["started_from"].as_str();
-    if kept["side_chat_of"].is_string() {
+    if kept["side_chat_of"].is_string() || kept["parent_session_id"].is_string() {
         return Opened::Other;
     }
     if from.is_some_and(|from| CHANNELS.contains(&from)) {
@@ -1789,6 +1839,11 @@ mod tests {
             "Publish my commits",
             "Publique os meus commits do site-loja",
             "ponha no ar o que eu commitei",
+            "Sobe o que eu fiz na loja-api",
+            "Manda pra produ\u{e7}\u{e3}o",
+            "Quero publicar a loja-api",
+            "Can you get my changes live?",
+            "push my work live",
         ] {
             assert!(asked("user", text, 0, 0), "{text}");
             assert!(

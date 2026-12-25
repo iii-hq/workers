@@ -119,6 +119,23 @@ pub const NOTHING: &str = "none";
 /// What the harness writes in the metadata of a call it makes for an agent's chat. An agent cannot write it through
 /// the harness; code that connects to the engine by itself can.
 const SESSION_STAMP: &str = "__harness_session";
+/// Beside it, whose words the turn goes by: the harness knows who typed each message.
+const TURN_STAMP: &str = "__harness_turn";
+const HARNESS: &str = "harness";
+
+/// The conversation whose agent makes this call by itself, in a turn that goes by the person's words. `None`: anybody
+/// else, as a turn that a worker, a schedule, a channel or another agent began, or what came through a queue, a pipe or
+/// code of an agent's, where a mark is whatever its sender wrote. The control plane asks the same (`authority.rs`).
+pub(crate) fn turn_of_the_person() -> Option<String> {
+    let call = iii_sdk::current_invocation()?;
+    if call.activation.is_some() || call.caller?.worker_name? != HARNESS {
+        return None;
+    }
+    let marks = call.metadata?;
+    let theirs = marks[TURN_STAMP] == "person";
+    let session = marks[SESSION_STAMP].as_str().filter(|_| theirs)?;
+    Some(session.to_owned())
+}
 
 /// The worker of the schedules.
 const CRON: &str = "cron";
@@ -339,7 +356,7 @@ pub const PERSONS: [&str; 43] = [
 ];
 
 /// What an agent may call. Each only reads, prepares, or asks `may` before it writes.
-pub const AGENTS: [&str; 35] = [
+pub const AGENTS: [&str; 36] = [
     "iii-cloud::connect",
     "iii-cloud::status",
     "iii-cloud::project::resolve",
@@ -369,6 +386,8 @@ pub const AGENTS: [&str; 35] = [
     "iii-cloud::handoff::worktree",
     // The policy files name it nowhere, so the person's OK is asked for at each call.
     "iii-cloud::handoff::push",
+    // The agent of the person's conversation, in a turn that goes by their words, and nobody else: it asks by itself.
+    "iii-cloud::publish",
     // As far as the person let its hand-off go.
     "iii-cloud::auto::deploy",
     "iii-cloud::auto::fill",

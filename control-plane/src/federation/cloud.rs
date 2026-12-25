@@ -193,8 +193,6 @@ pub struct NotLive {
     pub count: u32,
     pub on_github: u32,
     pub commits: Vec<Commit>,
-    /// The words of the person's that publish them, as the `iii-cloud` worker reads them.
-    pub to_publish_they_write: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]

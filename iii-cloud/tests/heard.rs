@@ -566,7 +566,7 @@ async fn in_doubt_of_which_project_the_person_is_asked_by_name_and_the_name_is_e
             "Nothing began: they do not say of which project.",
             "With commits that are not live: loja-api (“Explain the swaps”); site-loja (“Explain the swaps”).",
             "Not known now: courier.",
-            "as in “Publish my commits of loja-api”",
+            "Ask them which project it is, by its name, as in “loja-api”, and once they say it call iii-cloud::publish { project: <that name> }.",
             "ask for no folder, path, remote or branch",
             "Never push, merge or deploy their commits yourself",
         ],
@@ -639,7 +639,7 @@ async fn a_conversation_of_iii_cloud_hears_only_of_the_projects_that_are_shared_
         Err(iii_cloud::error::CloudError::invalid("not now"))
     });
     let told = t.hears("Publish my commits").await;
-    has(&told, &["as in “Publish my commits of <project>”"]);
+    has(&told, &["by its name, as in “<project>”, and once"]);
     assert!(hidden(&told) && !told.contains("loja-api"), "{told}");
     assert!(t.asked_for().is_empty());
     let told = t.hears("Publique os meus commits do site-loja").await;
@@ -838,7 +838,7 @@ async fn the_agent_hears_once_of_each_change_of_the_commits_that_are_not_live() 
     let one =
         "site-loja has 1 commit of theirs that is not live on production: “Explain the swaps”.";
     let told = t.asks_later("t3", 0, ASKS).await;
-    let way = "“Publish my commits of site-loja”, written by them here in these very words";
+    let way = "When they ask to publish it, in whatever words, a yes to your offer included, call iii-cloud::publish {\"project\":\"site-loja\"}";
     has(
         &told,
         &[
@@ -879,13 +879,13 @@ async fn the_agent_hears_once_of_each_change_of_the_commits_that_are_not_live() 
             "nothing to publish",
         ],
     );
-    assert!(!told.contains("Publish my commits"), "{told}");
+    assert!(!told.contains("iii-cloud::publish"), "{told}");
     assert_eq!(t.asks_later("t8", 0, ASKS).await, "");
 }
 
-/// The words it gives are heard, in the very same conversation, and what is on GitHub has another way.
+/// The call it gives publishes them, in the very same conversation, and what is on GitHub has another way.
 #[tokio::test]
-async fn the_words_that_the_note_gives_publish_the_commits() {
+async fn the_call_that_the_note_gives_publishes_the_commits() {
     let t = four("chat").await;
     let told = t.hears("Publish my commits").await;
     has(&told, &["they do not say of which project"]);
@@ -901,13 +901,16 @@ async fn the_words_that_the_note_gives_publish_the_commits() {
         !told.contains("courier") && !told.contains("docs"),
         "{told}"
     );
-    let words = "Publish my commits of loja-api";
-    has(&told, &[&format!("“{words}”")]);
     has(
-        &t.asks_later("t4", 0, words).await,
+        &told,
+        &["call iii-cloud::publish {\"project\":\"loja-api\"}"],
+    );
+    assert_eq!(t.asks_later("t4", 0, "Sim").await, "");
+    has(
+        &t.its_agent_publishes(Some("loja-api")).await,
         &["of loja-api begins now"],
     );
-    assert_eq!(t.asked_for().len(), 1);
+    assert_eq!(t.asked_for(), [("p-loja-api".into(), "Sim".into())]);
 
     let t = talk("chat", vec![]).await;
     let first = git(&t._repo.checkout, &["rev-parse", "HEAD"]);
@@ -923,7 +926,172 @@ async fn the_words_that_the_note_gives_publish_the_commits() {
             "page in iii cloud",
         ],
     );
-    assert!(!told.contains("Publish my commits"), "{told}");
+    assert!(!told.contains("iii-cloud::publish"), "{told}");
+}
+
+// --- asked for by the agent of their conversation (D-271) ------------------------------------------------------------
+
+/// The harness's call for the agent of the conversation, in a turn that the person's words began.
+fn by_its_agent() -> iii_sdk::InvocationCtx {
+    iii_sdk::InvocationCtx {
+        metadata: Some(json!({ "__harness_session": "talk", "__harness_turn": "person" })),
+        ..support::called_by("harness", true)
+    }
+}
+
+impl Talk {
+    /// Their agent asks to publish the commits of this project, or of whichever it is.
+    async fn its_agent_publishes(&self, project: Option<&str>) -> String {
+        let request = PublishRequest {
+            project: project.map(str::to_owned),
+        };
+        let publishes = iii_cloud::publish::publish(&self.h.ctx, request);
+        let answer = iii_sdk::scope(Some(by_its_agent()), publishes).await;
+        answer.unwrap().says
+    }
+
+    /// They typed it, and their agent has worked in that turn already.
+    fn typed(&self, text: &str) {
+        let said = |id: &str, role: &str, text: &str| {
+            json!({ "entry_id": id, "message": {
+                "role": role, "content": [{ "type": "text", "text": text }], "timestamp": 1,
+            } })
+        };
+        let all = json!([
+            said("a0", "assistant", "Quer que eu publique?"),
+            said("e_idem_u1", "user", text),
+            said("a1", "assistant", "Vou publicar site-loja."),
+        ]);
+        self.h.fake.on("session::messages-tail", move |_| {
+            Ok(json!({ "messages": all }))
+        });
+    }
+
+    /// The first step of a turn that goes by what they typed, as the harness says it: what the agent is told, and
+    /// what was called for it.
+    async fn first_of(&self, text: &str, by_person: bool) -> (String, Vec<String>) {
+        let entry = json!({ "entry_id": "e_idem_u1", "message": {
+            "role": "user", "content": [{ "type": "text", "text": text }], "timestamp": 1,
+        } });
+        self.h.fake.on("session::messages-tail", move |_| {
+            Ok(json!({ "messages": [entry.clone()] }))
+        });
+        self.h.fake.calls.lock().unwrap().clear();
+        let step = json!({ "session_id": "talk", "turn_id": "t1", "step": 0, "depth": 0, "by_person": by_person });
+        let answer = iii_cloud::heard::before_first_step(&self.h.ctx, &step).await;
+        let told = answer.pointer("/mutations/append_messages/0/content");
+        let told = told.and_then(Value::as_array).into_iter().flatten();
+        let told: Vec<&str> = told.filter_map(|part| part["text"].as_str()).collect();
+        let calls = self.h.fake.calls.lock().unwrap();
+        let calls = calls.iter().map(|(id, _)| id.clone()).collect();
+        (told.join("\n"), calls)
+    }
+}
+
+/// "Sim", with more than one project: the agent hears which there are, as the words do, and the name is enough. A name that
+/// no project has is no other project's.
+#[tokio::test]
+async fn in_doubt_their_agent_hears_which_projects_there_are_and_the_name_is_enough() {
+    let t = four("chat").await;
+    t.typed("Sim");
+    let told = t.its_agent_publishes(None).await;
+    has(
+        &told,
+        &[
+            "Nothing began: they do not say of which project.",
+            "With commits that are not live: loja-api (“Explain the swaps”); site-loja (“Explain the swaps”).",
+            "once they say it call iii-cloud::publish { project: <that name> }",
+            "Tell the person so in one or two short sentences, in the language they write in, and end your turn.",
+        ],
+    );
+    let told = t.its_agent_publishes(Some("loja-web")).await;
+    has(
+        &told,
+        &[
+            "Nothing began: no project that this machine has in iii cloud has that name.",
+            "loja-api",
+        ],
+    );
+    assert!(t.asked_for().is_empty());
+    // What they typed names one, and the agent another: it is the agent's, for they may have said it before.
+    t.typed("Sim, igual ao site-loja");
+    let told = t.its_agent_publishes(Some("loja-api")).await;
+    has(&told, &["of loja-api begins now"]);
+    let words = "Sim, igual ao site-loja";
+    assert_eq!(t.asked_for(), [("p-loja-api".into(), words.into())]);
+}
+
+/// In iii cloud, only of what is shared with the conversation, for the agent's call as for the words.
+#[tokio::test]
+async fn their_agent_hears_of_no_project_that_is_not_shared_with_the_conversation() {
+    let t = four("cloud").await;
+    t.shares(&["loja-api", "docs"]);
+    t.typed("Sim");
+    for project in [None, Some("site-loja")] {
+        let told = t.its_agent_publishes(project).await;
+        has(&told, &["Nothing began", "loja-api (“Explain the swaps”)"]);
+        assert!(
+            !told.contains("site-loja") && !told.contains("courier"),
+            "{told}"
+        );
+    }
+    assert!(t.asked_for().is_empty());
+}
+
+/// The agent had no way, and advised a push: at the first step of a turn that speaks of publishing it hears of the way,
+/// once. The line begins nothing, and nothing more is read for it.
+#[tokio::test]
+async fn a_turn_that_speaks_of_publishing_hears_of_the_way_and_nothing_more_is_read_for_it() {
+    let t = four("chat").await;
+    for text in [
+        "Sobe o que eu fiz na loja-api",
+        "põe isso no ar",
+        "Quero publicar a loja-api",
+        "Manda pra produção",
+        "Can you get my changes live?",
+        "ship it",
+        "push my work to production",
+        "Do I have commits to publish?",
+    ] {
+        let (told, calls) = t.first_of(text, true).await;
+        has(
+            &told,
+            &[
+                "iii-cloud::publish { project: <its name> }",
+                "Never use git push for that, nor advise it",
+                "Push only if they ask for that very push.",
+                "asks for nothing: answer it with control-plane::summary::get {}",
+            ],
+        );
+        assert_eq!(told.lines().count(), 1, "{told}");
+        // The same turn, begun by somebody else: no line, and the same calls.
+        assert_eq!(t.first_of(text, false).await, (String::new(), calls));
+    }
+    for text in ["Write the page of prices", "Fix the deploy script", "Sim"] {
+        assert_eq!(t.first_of(text, true).await.0, "", "{text}");
+    }
+    assert!(t.asked_for().is_empty());
+
+    // The words that begin it say all there is, and what the news of the commits says is not said twice.
+    let (told, _) = t.first_of("Publish my commits of docs", true).await;
+    assert!(!told.contains("<its name>"), "{told}");
+    t.commits("Round the total");
+    let said = json!({ "role": "user", "content": [{ "type": "text", "text": "Publica a docs" }], "timestamp": 1 });
+    let entry = json!({ "entry_id": "e_idem_u2", "message": said });
+    t.h.fake.on("session::messages-tail", move |_| {
+        Ok(json!({ "messages": [entry.clone()] }))
+    });
+    let step =
+        json!({ "session_id": "talk", "turn_id": "t2", "step": 0, "depth": 0, "by_person": true });
+    let told = iii_cloud::heard::before_step(&t.h.ctx, &step)
+        .await
+        .to_string();
+    has(&told, &["docs has 1 commit", "iii-cloud::publish"]);
+    assert_eq!(told.matches("iii-cloud::publish").count(), 1, "{told}");
+
+    // With no project of iii cloud here there is nothing it is about.
+    let t = talk("chat", vec![]).await;
+    assert_eq!(t.first_of("ship it", true).await.0, "");
 }
 
 /// It is only of what was spoken of there, and only for the person.

@@ -379,10 +379,6 @@ pub struct NotLive {
     pub on_github: u32,
     /// Newest first, at most 50.
     pub commits: Vec<CommitLine>,
-    /// Of production: what the person writes, in any conversation of theirs, to take there the ones that GitHub does not
-    /// have yet. Absent: it has them all, or no words say which project it is.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub to_publish_they_write: Option<String>,
 }
 
 /// A commit made on this machine.
@@ -4172,6 +4168,23 @@ pub struct Proposal {
     pub serving: Option<ProposalDeployment>,
     /// A rollback's preview; null for cancel and retry.
     pub preview: Option<ProposalPreview>,
+}
+
+/// `iii-cloud::publish` input: what the agent of the person's conversation asks for in their name.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PublishRequest {
+    /// The project, by its name in iii cloud or on this machine. Leave it out when they named none and you don't know
+    /// which: the answer says which there are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+/// What came of `iii-cloud::publish`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Published {
+    /// What began and with which commits, or why nothing did, and what to do now.
+    pub says: String,
 }
 
 /// `iii-cloud::promote` input: the page's own.
