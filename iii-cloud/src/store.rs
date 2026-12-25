@@ -95,7 +95,8 @@ pub struct State {
     /// Where the agent of each work knows it to stand, by hand-off id.
     #[serde(default)]
     pub stands: std::collections::BTreeMap<String, crate::stand::Known>,
-    /// What the agent of each conversation knows of the person's commits that are not live, by session.
+    /// What the agent of each conversation knows of the person's commits that are not live, and of the works that they
+    /// asked for there, by session.
     #[serde(default)]
     pub talks: std::collections::BTreeMap<String, crate::stand::Talk>,
     /// This machine's part of the names of its fix branches (`branch_part`).

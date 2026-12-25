@@ -532,6 +532,14 @@ the agent's last words, and nobody else says so to it. One line for each work of
 shows: ready, on its way (in which deployment), waiting for an OK, live in which deployment, failed and where, or live
 already by another way. It is said once for each change (`stands` in the state keeps what the agent knows; the answer to its
 own sending counts), and only when they write. Of the works that are over in that chat, only the ones that are live are said.
+Two that take the person's commits are told apart by the names of the commits.
+
+The agent of the conversation where the person asked for the work hears the same, once for each change ("Publish my commits",
+"Fix #N", "Deploy the fix" and the works that it was told of there; `works` of `talks` in the state): it had only the
+beginning, and said "not live yet" long after it was. It hears also what the work's own agent knows by itself: that it waits
+for the person's answer, in its own chat, that it ended with nothing ready, that it could not begin, or that it is over. In
+iii cloud, only of what is shared with the conversation. That, and the commits that are not live, come as one text, and the
+commits that such a work takes are not said a second time.
 An agent in another program has no such step: `iii-cloud::status` has the deployments, and its brief does not say it.
 
 Whatever this worker tells an agent of the person's words says in which language to answer them: the one the harness

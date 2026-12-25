@@ -23,7 +23,7 @@ use crate::heard::{
     says, without,
 };
 use crate::minichat::{LIVE, begins_with, numbers};
-use crate::stand::Commits;
+use crate::stand::{At, Commits};
 use crate::types::*;
 
 /// What a conversation may read of this machine's projects, with what each is in iii cloud.
@@ -565,6 +565,12 @@ async fn of_one(
         };
         let work = in_hand(ctx, folder, fix, to_go.unwrap_or_default()).await;
         if let Some(work) = work {
+            let at = match fix.state {
+                FixState::Ready => At::Ready,
+                FixState::Asking => At::Question,
+                _ => At::AtWork,
+            };
+            crate::stand::asked(ctx, chat.session(), &fix.handoff_id, &work.name, at);
             return Some(is_there(ctx, project, fix, work, words));
         }
     }
@@ -596,7 +602,7 @@ async fn of_one(
             .and_then(|h| h.agent.session_id.as_deref());
         its == Some(chat.session())
     });
-    let place = in_line(ctx, &request, None, &what, here);
+    let place = in_line(ctx, (chat.session(), here), &request, None, &what);
     let together = if to_go.len() > 1 {
         ", all together"
     } else {
@@ -817,6 +823,11 @@ async fn of_which(
 /// How many commits a note names.
 const NOTED: usize = 3;
 
+/// These commits by what they say, as a note names them.
+pub(crate) fn noted(ctx: &Ctx, commits: &[CommitLine]) -> String {
+    first_of(ctx, commits, NOTED)
+}
+
 impl News {
     fn commits(&self) -> Commits {
         let shas = |all: &[CommitLine]| all.iter().map(|c| c.sha.clone()).collect();
@@ -898,10 +909,19 @@ async fn away_of(ctx: &Ctx, seen: &Seen, link: &LinkedHere, session: &str) -> Op
     Some(away)
 }
 
-/// The person's commits that the works of a conversation take, or took.
+/// The person's commits that the works of a conversation take, or took, and the ones they asked for in it: it hears
+/// where those stand ([`crate::stand`]).
 fn taken_in(ctx: &Ctx, session: &str, fixes: &[FixStatus]) -> Vec<CommitLine> {
+    let asked = ctx.store.read(|s| {
+        let talk = s.talks.get(session).into_iter();
+        talk.flat_map(|t| t.works.keys().cloned())
+            .collect::<BTreeSet<_>>()
+    });
     let over = |f: &&FixStatus| matches!(f.state, FixState::Failed | FixState::Stopped);
-    let its = fixes.iter().filter(|f| f.session_id == session && !over(f));
+    let its = fixes
+        .iter()
+        .filter(|f| f.session_id == session || asked.contains(&f.handoff_id))
+        .filter(|f| !over(f));
     let its: Vec<&FixStatus> = its.collect();
     let mut all: Vec<CommitLine> = its.iter().flat_map(|f| f.commits.clone()).collect();
     ctx.store.read(|s| {
@@ -929,7 +949,7 @@ fn says_away(
     if !to_go.is_empty() {
         let names = match is_own {
             true => by_sha(ctx, to_go),
-            false => first_of(ctx, to_go, NOTED),
+            false => noted(ctx, to_go),
         };
         says.push(format!(
             "{project} has {} not live on {}: {names}.",
@@ -948,7 +968,7 @@ fn says_away(
                 }
                 _ => format!(
                     "takes the others there already, and leaves out {}",
-                    first_of(ctx, left, NOTED)
+                    noted(ctx, left)
                 ),
             };
             says.push(format!("A work of this machine, “{}”, {takes}.", work.name));
@@ -976,7 +996,7 @@ fn says_away(
             "{project} has {} on GitHub already and not live on {}: {}. {}",
             count(up),
             env.name,
-            first_of(ctx, up, NOTED),
+            noted(ctx, up),
             from_github(project, env)
         ));
     }

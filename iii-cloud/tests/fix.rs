@@ -40,6 +40,8 @@ struct Agent {
     result: Value,
     asks: Vec<Value>,
     said: Option<String>,
+    /// What they said in a conversation that is no fix's ("talk"), which the fix's own does not have.
+    elsewhere: Option<String>,
     /// The entry it is, when it is not what a person's client sent.
     by: Option<String>,
     /// The newest entry of the chat, after what the person said.
@@ -343,7 +345,8 @@ fn script(fake: &Fake) -> Arc<Mutex<Agent>> {
         for result in &a.results {
             messages.push(json!({"entry_id": "r1", "message": result}));
         }
-        if let Some(said) = &a.said {
+        let elsewhere = a.elsewhere.as_ref().filter(|_| asked["session_id"] == "talk");
+        if let Some(said) = elsewhere.or(a.said.as_ref()) {
             messages.push(json!({"entry_id": a.by.clone().unwrap_or("e_idem_u1".into()), "message": {
                 "role": "user", "content": [{"type": "text", "text": said}], "timestamp": now_ms() + 1,
             }}));
@@ -4671,7 +4674,7 @@ impl World {
 
     /// The person writes in a conversation that is no fix's: what its agent is told, or nothing.
     async fn writes_elsewhere(&self, text: &str) -> String {
-        self.agent.lock().unwrap().said = Some(text.into());
+        self.agent.lock().unwrap().elsewhere = Some(text.into());
         self.first_step(json!({})).await
     }
 
@@ -9997,19 +10000,24 @@ impl World {
         });
         let mut chat = opened_by(from, reference);
         chat["meta"]["metadata"]["project_id"] = json!(project);
+        let agent = self.agent.clone();
         self.h.fake.on("session::get", move |asked| {
+            let status = match agent.lock().unwrap().status == "running" {
+                true => "working",
+                false => "idle",
+            };
             Ok(match asked["session_id"] == "talk" {
                 true => chat.clone(),
-                false => json!({ "meta": { "status": "working", "updated_at": now_ms(), "metadata": {} } }),
+                false => {
+                    json!({ "meta": { "status": status, "updated_at": now_ms(), "metadata": {} } })
+                }
             })
         });
     }
 
     /// They write it there: what the agent of that conversation is told.
     async fn asks(&self, text: &str) -> String {
-        let told = self.writes_elsewhere(text).await;
-        self.agent.lock().unwrap().said = None;
-        told
+        self.writes_elsewhere(text).await
     }
 
     fn nothing_began(&self) -> bool {
@@ -10421,7 +10429,7 @@ async fn the_agent_of_their_commits_knows_that_they_are_live_by_another_way() {
     has(
         &told,
         &[
-            "“Publish commits · production” of Shop has nothing left to put live",
+            "“Publish commits · production” of Shop (“Explain the swaps”) has nothing left to put live",
             "live already by another way, with deployment #40",
         ],
     );
@@ -10442,12 +10450,15 @@ async fn the_chat_of_a_work_hears_of_the_commits_that_it_leaves_out() {
     w.ends(Value::Null);
     w.until("ready", |f| f.state == FixState::Ready).await;
     assert_eq!(w.talks_of_it("a").await, "", "its own is no news");
-    assert_eq!(w.asks("Do I have commits to publish?").await, "");
+    w.rests().await;
+    let told = w.asks("Do I have commits to publish?").await;
+    has(&told, &["(“Explain the swaps”) is ready, and not live"]);
+    assert!(!told.contains("not live on production"), "{told}");
 
     w.commits_in_their_folder("more", "Explain the swaps");
     w.h.ctx.linked.forget();
     let asks = async |turn: &str| {
-        w.agent.lock().unwrap().said = Some("Do I have commits to publish?".into());
+        w.agent.lock().unwrap().elsewhere = Some("Do I have commits to publish?".into());
         w.first_step(json!({ "turn_id": turn })).await
     };
     let told = w.talks_of_it("b").await;
@@ -10476,8 +10487,8 @@ async fn the_chat_of_a_work_hears_of_the_commits_that_it_leaves_out() {
     has(
         &told,
         &[
-            "Shop has 2 commits of theirs that are not live on production",
-            "“Publish commits · production”, takes the others there already, and leaves out “Explain the swaps”",
+            "Shop has 1 commit of theirs that is not live on production",
+            "“Publish commits · production”, is there already, and does not take it",
             "Once it is live, what takes it there is “Publish my commits of Shop”, written by them here",
         ],
     );
@@ -10806,6 +10817,174 @@ async fn the_words_that_a_ready_work_is_said_to_go_live_by_do_put_it_live() {
     has(&told, &[button]);
     assert!(!told.contains(or), "{told}");
     w.no_more_than(1).await;
+
+    // A conversation where they asked for that alone hears what became of it.
+    w.h.ctx.store.update(|s| s.talks.clear());
+    *open.lock().unwrap() = vec![mine];
+    w.asks("Deploy it").await;
+    assert_eq!(w.wonders("a").await, "");
+    w.puts_up(&ready.handoff_id).await.unwrap();
+    let told = w.wonders("b").await;
+    has(&told, &["(“Explain the swaps”) is live, in deployment #"]);
+}
+
+// --- where a work stands, for the conversation that asked for it (D-260) ---------------------------------------------
+
+impl World {
+    /// They ask of it in the conversation they asked for it in: what its agent is told.
+    async fn wonders(&self, turn: &str) -> String {
+        self.agent.lock().unwrap().elsewhere = Some("Já está no ar?".into());
+        self.first_step(json!({ "turn_id": turn })).await
+    }
+
+    /// Where the newest deployment is, as iii cloud says.
+    fn its_deployment_is(&self, id: &str, outcome: Outcome) {
+        self.h.ctx.store.update(|s| {
+            let deploy = s.deploys.iter_mut().find(|d| d.id == id);
+            deploy.expect("it went up").outcome = outcome;
+        });
+    }
+}
+
+/// "Not live yet" was said 11 and 29 minutes after it was, in the conversation where they asked for it. Two works that
+/// take their commits have one name, and it could not say which of them is live.
+#[tokio::test]
+async fn the_conversation_that_asked_for_a_work_hears_once_of_each_change_of_where_it_stands() {
+    let w = world(&[]).await;
+    hub(&w).await;
+    w.made(&["Explain the swaps"]);
+    w.talks(Some("cloud"), Some("m1"), None).await;
+    w.asks("Publish my commits of Shop").await;
+    w.sends(1).await;
+    assert_eq!(w.wonders("a").await, "", "it was told that its agent began");
+
+    w.sends_as("Explain the swaps").await;
+    w.ends(Value::Null);
+    let one = w.until("ready", |f| f.state == FixState::Ready).await;
+    let told = w.wonders("b").await;
+    has(
+        &told,
+        &[
+            "says where the work spoken of here, which goes on in a conversation of its own, stands now.",
+            "“Publish commits · production” of Shop (“Explain the swaps”) is ready, and not live: it waits for the person to press its button.",
+            "It is newer than what was said of it here",
+            "It asks for nothing: say it only where it answers them.",
+        ],
+    );
+    assert_eq!(w.wonders("c").await, "", "once");
+
+    let up = w.puts_up(&one.handoff_id).await.unwrap();
+    w.its_deployment_is(&up.id, Outcome::Running);
+    let going = format!(
+        "(“Explain the swaps”) is on its way live, in deployment #{}.",
+        up.number
+    );
+    has(&w.wonders("d").await, &[&going]);
+
+    // A second one, and what became of the first: one note, and each by its commits.
+    w.server.reset().await;
+    w.says_it_serves(&up.commit.sha, Value::Null).await;
+    w.commits_in_their_folder("phone", "Show the phone");
+    w.h.ctx.linked.forget();
+    w.rests().await;
+    has(&w.asks("Publish my commits of Shop").await, &["begins now"]);
+    // iii cloud had no answer when its turn came.
+    let left = |w: &World| w.waiting().iter().any(|q| q.left_at_ms.is_some());
+    for _ in 0..200 {
+        if left(&w) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let told = w.wonders("not begun").await;
+    has(
+        &told,
+        &["“Publish commits · production” of Shop did not begin: their screens say why."],
+    );
+    cloud(&w.server, "degraded", "ada/hello-iii").await;
+    let deployments = format!("/teams/{ACME}/environments/{PROD}/deployments");
+    get(&w.server, &deployments, json!({ "deployments": [] })).await;
+    w.h.ctx.linked.forget();
+    has(&w.asks("Publish my commits of Shop").await, &["begins now"]);
+    w.sends(2).await;
+    w.sends_as("Show the phone").await;
+    w.rests().await;
+    let is_next = |f: &FixStatus| f.handoff_id != one.handoff_id && f.state == FixState::Ready;
+    w.until("the next ready", is_next).await;
+    w.its_deployment_is(&up.id, Outcome::Ready);
+
+    // What is not shared with that conversation is not told there.
+    let shared = |projects: Value| {
+        w.h.fake.on("control-plane::summary::get", move |_| {
+            let shop = json!({ "project_id": PROJECT, "cloud": { "projects": projects } });
+            Ok(json!({ "projects": [shop] }))
+        });
+    };
+    shared(json!([]));
+    assert_eq!(w.wonders("unshared").await, "");
+    shared(json!([{ "id": SHOP }]));
+    let told = w.wonders("e").await;
+    let live = format!(
+        "(“Explain the swaps”) is live, in deployment #{}.",
+        up.number
+    );
+    has(&told, &[&live, "(“Show the phone”) is ready, and not live"]);
+    for once in [
+        "It is newer than what",
+        "It asks for nothing",
+        "The worker iii-cloud says",
+    ] {
+        assert_eq!(told.matches(once).count(), 1, "{once}: {told}");
+    }
+    assert_eq!(w.wonders("f").await, "", "once");
+}
+
+/// The fix of a deployment that failed, asked for in words: its question, its end, and what took its place.
+#[tokio::test]
+async fn the_conversation_that_asked_for_a_fix_hears_that_it_asks_and_that_it_ended() {
+    let w = world(&["boom"]).await;
+    hub(&w).await;
+    w.links().await;
+    has(&w.asks("Fix #41 of Shop").await, &["begins now"]);
+    w.sends(1).await;
+    assert_eq!(w.wonders("a").await, "");
+    let name = "“Fix #41 · production” of Shop";
+    let says = async |turn: &str, says: &str| {
+        has(&w.wonders(turn).await, &[&format!("{name} {says}")]);
+        assert_eq!(w.wonders(&format!("{turn} again")).await, "", "once");
+    };
+    w.ends(hostile());
+    w.until("a question", |f| f.state == FixState::Asking).await;
+    says(
+        "b",
+        "is not ready: it waits for the person's answer, in its own chat.",
+    )
+    .await;
+    let id = w.handoff().id;
+    let stop = HandoffStopRequest {
+        id: id.clone(),
+        waiting: None,
+    };
+    iii_cloud::handoff::stop(&w.h.ctx, stop).await.unwrap();
+    w.until("stopped", |f| f.state == FixState::Stopped).await;
+    says("c", "ended with nothing ready to go live").await;
+
+    // By its button: that one was not asked for here.
+    w.ask(w.deploy_fix(OTHER_FAILED)).await;
+    let is_past = |s: &iii_cloud::store::State| s.past_handoffs.iter().any(|row| row.id == id);
+    assert!(w.h.ctx.store.read(is_past), "it is over");
+    let told = w.wonders("d").await;
+    has(
+        &told,
+        &[&format!(
+            "{name} is over, and nothing of it waits to go live."
+        )],
+    );
+    assert!(!told.contains("#42"), "{told}");
+    assert_eq!(w.wonders("e").await, "", "once");
+    // Where its own work is, short of ready, is what an agent knows by itself.
+    let told = w.talks_of_it("its own").await;
+    assert!(!told.contains("“Fix #42"), "{told}");
 }
 
 /// "The agent stopped answering" was said of one that had answered with the reason and a question (D-256). What it is

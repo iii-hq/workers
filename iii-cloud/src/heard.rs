@@ -32,6 +32,7 @@ use crate::minichat::{FIX, LIVE, asks_to_fix, asks_to_go_live, numbers};
 use crate::power::Caller;
 use crate::publish::Told;
 use crate::queue::{self, now_ms};
+use crate::stand::At;
 use crate::store::State;
 use crate::types::*;
 
@@ -264,18 +265,14 @@ async fn notes(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
         return Some(vec![told, their_language(ctx, &new)]);
     }
     if notes.is_empty() {
-        let (stands, commits) = match new.iter().any(|entry| is_a_word(ctx, entry)) {
+        let news = match new.iter().any(|entry| is_a_word(ctx, entry)) {
             true => {
                 let chat = persons_chat(ctx, session, true, until);
-                tokio::join!(
-                    timeout_at(until, crate::stand::news(ctx, session, step, until)),
-                    crate::stand::commits(ctx, session, step, true, chat, until)
-                )
+                crate::stand::news(ctx, session, step, true, chat, until).await
             }
-            false => (Ok(None), None),
+            false => None,
         };
-        let stands = stands.ok().flatten().into_iter();
-        let mut notes: Vec<String> = stands.chain(commits).collect();
+        let mut notes: Vec<String> = news.into_iter().collect();
         let theirs = begins && new.iter().any(|entry| !is_ours(entry));
         if theirs
             && let answer = crate::fix::after_the_answer(ctx, &h, session)
@@ -363,8 +360,8 @@ async fn words_and_before(
 
 /// What the agent of a conversation that is no fix's is told of the words that ask for one, to put one live or to
 /// publish the person's commits: it would look for the code in the person's folder (D-215), push it (D-243), or say
-/// that nobody may. Of a project that this worker spoke of there, it hears which of their commits are not live too: it
-/// answered that from memory (D-258).
+/// that nobody may. Of a project that this worker spoke of there, it hears which of their commits are not live too, and
+/// of a work that they asked for there, where it stands: it answered both from memory (D-258, D-260).
 async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
     let session = step["session_id"].as_str()?;
     let first = step["step"].as_u64() == Some(0);
@@ -375,14 +372,14 @@ async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
     let until = Instant::now() + READS;
     let (new, before) = words_and_before(ctx, session, until).await?;
     let is_theirs = new.iter().any(is_typed);
-    let commits = async || {
+    let news = async || {
         let chat = persons_chat(ctx, session, false, until);
-        let told = crate::stand::commits(ctx, session, step, false, chat, until);
+        let told = crate::stand::news(ctx, session, step, false, chat, until);
         let told = if is_theirs { told.await } else { None };
         Some(told.into_iter().collect::<Vec<String>>())
     };
     if !first {
-        return commits().await;
+        return news().await;
     }
     let before = before.map(|entry| first_text(&entry["message"]));
     let before = before.as_deref().map(iii_activity::without_context);
@@ -429,7 +426,7 @@ async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
         taken += usize::from(notes.len() > told && !to_go_live);
     }
     if notes.is_empty() && ready.is_none() {
-        return commits().await;
+        return news().await;
     }
     let only = taken == new.len();
     if !notes.is_empty() {
@@ -634,6 +631,17 @@ impl Waits {
         Some(items.filter_map(|i| Self::read(i, &places)).collect())
     }
 
+    /// The work that is ready with the commit that goes.
+    fn handoff(&self, s: &State) -> Option<String> {
+        let (environment, commit) = self.goes.as_ref()?;
+        let mut all = s.ready_fixes.iter().chain(&s.handoffs);
+        let is_it = |h: &&Handoff| {
+            let check = crate::kept::check(s, h).or_else(|| crate::fix::ready_by(s, h));
+            h.environment_id == *environment && check.is_some_and(|c| c.commit == *commit)
+        };
+        all.find(is_it).map(|h| h.id.clone())
+    }
+
     /// The ready ones that these words may mean.
     fn meant<'a>(ctx: &Ctx, all: &'a [Self], words: &str) -> Vec<&'a Self> {
         let (lower, numbered) = (words.to_lowercase(), numbers(words));
@@ -682,6 +690,11 @@ async fn to_put_live(ctx: &Arc<Ctx>, words: &str, chat: &Chat, until: Instant) -
             && these.iter().any(is_its)
         {
             crate::stand::spoke_of(ctx, chat.session(), project, None);
+        }
+    }
+    for one in &these {
+        if let Some(id) = ctx.store.read(|s| one.handoff(s)) {
+            crate::stand::asked(ctx, chat.session(), &id, &one.says(), At::Ready);
         }
     }
     let (lower, numbered) = (words.to_lowercase(), numbers(words));
@@ -1009,7 +1022,7 @@ async fn of_a_project(
         "The fix of #{number} of {} · {}",
         place.project, place.environment
     );
-    let place = in_line(ctx, &request, Some(number), &what, false);
+    let place = in_line(ctx, (session, false), &request, Some(number), &what);
     let then = "When it is ready it waits for them: it goes live only when they say so.";
     Some(format!("{took} {place} {then}"))
 }
@@ -1568,18 +1581,19 @@ async fn other_fix(ctx: &Arc<Ctx>, h: &Handoff, text: &str, until: Instant) -> O
         context: Some(place),
         ..request
     };
-    let place = in_line(ctx, &request, number, &what, true);
+    let place = in_line(ctx, (session, true), &request, number, &what);
     Some(format!("{took} {place}"))
 }
 
-/// Puts the fix a request asks for in its line, unless it is there already. What to say of it. `here`: in
-/// the chat of a fix of the same environment, whose turn goes before it.
+/// Puts the fix a request asks for in its line, unless it is there already. What to say of it, in the conversation
+/// `session`, which hears where it stands from then on. `here`: it is the chat of a fix of the same environment, whose
+/// turn goes before it.
 pub(crate) fn in_line(
     ctx: &Arc<Ctx>,
+    (session, here): (&str, bool),
     request: &HandoffRequest,
     number: Option<u64>,
     what: &str,
-    here: bool,
 ) -> String {
     let env = request.target.as_ref().map_or("", |t| &t.environment_id);
     let there = ctx.store.read(|s| {
@@ -1590,27 +1604,33 @@ pub(crate) fn in_line(
                 && (request.deployment_id.is_some() || x.kind == request.kind)
         };
         let up = |x: &Handoff| x.fix.as_ref().is_some_and(|fix| fix.up.is_some());
-        let ready = s.ready_fixes.iter().filter(of).any(|x| !up(x));
-        let works = s.in_line(env).filter(of).is_some_and(crate::fix::at_work);
-        (ready, works)
+        let ready = s.ready_fixes.iter().filter(of).find(|x| !up(x));
+        let works = s.in_line(env).filter(of).filter(|x| crate::fix::at_work(x));
+        (ready.map(|x| x.id.clone()), works.map(|x| x.id.clone()))
     });
+    let asked = |id: &str, at| crate::stand::asked(ctx, session, id, what, at);
     match there {
-        (true, _) => {
+        (Some(id), _) => {
+            asked(&id, At::Ready);
             return format!("{what} is ready already, and waits for them to deploy it.");
         }
-        (_, true) => return format!("{what} has an agent on it already."),
+        (_, Some(id)) => {
+            asked(&id, At::AtWork);
+            return format!("{what} has an agent on it already.");
+        }
         _ => {}
     }
     let press = Leave {
         at_ms: now_ms(),
         ..Leave::default()
     };
-    let ahead = ctx.store.update(|s| {
+    let (id, ahead) = ctx.store.update(|s| {
         let id = queue::put(s, env, &new_id(), (request, number), &press);
         let place = queue::waiting(s, env).position(|q| q.id == id);
         let busy = !here && queue::ahead(s, env).is_some();
-        place.unwrap_or_default() + usize::from(busy)
+        (id, place.unwrap_or_default() + usize::from(busy))
     });
+    asked(&id, At::AtWork);
     queue::follow(ctx, env);
     let place = match ahead {
         1.. => format!("waits in line, after {ahead} other"),
