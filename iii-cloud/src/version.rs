@@ -37,6 +37,10 @@ pub struct VersionChangesRequest {
     pub from: String,
     /// The deployment to compare to.
     pub to: String,
+    /// Nobody asked for this, a page of the person's reads it by itself: an env file that is a pipe (1Password's, which
+    /// may ask the person first) is not opened for it, and `unhidden` names it. From anybody else it changes nothing.
+    #[serde(default)]
+    pub unasked: Option<bool>,
 }
 
 /// What `to` has that `from` has not, and the other way round.
@@ -522,7 +526,13 @@ pub fn holds_secrets(path: &str) -> bool {
 
 /// `iii-cloud::version::changes`.
 pub async fn changes(ctx: &Ctx, request: VersionChangesRequest) -> Res<VersionChanges> {
-    changes_of(pair(ctx, &request.environment_id, &request.from, &request.to).await?).await
+    let pair = Box::pin(pair(
+        ctx,
+        &request.environment_id,
+        &request.from,
+        &request.to,
+    ));
+    changes_of(crate::pipe::for_page(ctx, request.unasked, pair).await?).await
 }
 
 pub(crate) async fn changes_of(pair: Pair) -> Res<VersionChanges> {
