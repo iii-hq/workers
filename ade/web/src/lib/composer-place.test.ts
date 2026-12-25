@@ -147,6 +147,25 @@ it('keeps words that waited apart from a message put back meanwhile', async () =
   expect(written.mock.calls[0][1]).toBe('first The log.')
 })
 
+it.each([
+  ['```\nnpm test\n```', '```\nnpm test\n```\nThe log.'],
+  ['look:\n```\nnpm test', 'look:\n```\nnpm test The log.'],
+])('writes below a code block that ends the draft (%j)', (text, want) => {
+  const written = vi.fn()
+  undo.push(
+    connectStoredDrafts({
+      text: () => text,
+      places: () => undefined,
+      write: written,
+    }),
+  )
+  const { leave } = box('b', 'one', 'Check now')
+  const place = holdComposerPlace()
+  leave()
+  expect(place?.insert(' The log.')).toBe(true)
+  expect(written.mock.calls[0][1]).toBe(want)
+})
+
 it('leaves a file in front that a message put back moved there', () => {
   const written = vi.fn()
   const saved = { before: 'Check ', after: 'now see it ' }

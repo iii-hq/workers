@@ -82,7 +82,11 @@ export function writeInto(
   files: ReadonlyMap<string, number> | undefined,
   behindIt: ReadonlySet<string> | undefined,
 ): { text: string; files?: ReadonlyMap<string, number> } {
-  const { lines, after } = inLines(before, words, rest)
+  // On the line that closes a code block they would open it again.
+  const last = before.slice(before.lastIndexOf('\n') + 1)
+  const closes = /^[ \t]*(?:```|~~~)[ \t]*$/.test(last) && !isInCode(before)
+  const said = closes ? `\n${words.trimStart()}` : words
+  const { lines, after } = inLines(before, said, rest)
   const written = (before + lines).length
   const behind = text.length - rest.length
   const move = (id: string, offset: number) => {
