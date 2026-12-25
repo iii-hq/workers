@@ -51,8 +51,12 @@ export function parseWorkerCommands(response: unknown): WorkerCommand[] {
       const { function_id, worker_name, metadata } = record(row)
       const { name, description, hint } = record(record(metadata).command)
       if (typeof function_id !== 'string' || typeof name !== 'string') return []
-      const worker = worker_name || function_id.split('::')[0]
-      if (typeof worker !== 'string' || !WORKER.test(worker)) return []
+      // A worker that gave itself no name is called after its computer
+      // (`host:123`), which nobody can type.
+      const worker = [worker_name, function_id.split('::')[0]].find(
+        (name): name is string => typeof name === 'string' && WORKER.test(name),
+      )
+      if (!worker) return []
       // `/skill:name` is a skill.
       if (worker.toLowerCase() === 'skill') return []
       if (!NAME.test(name)) return []

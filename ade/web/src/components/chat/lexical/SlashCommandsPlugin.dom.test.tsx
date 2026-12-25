@@ -196,6 +196,38 @@ it('says that nothing matches, and Enter still sends', async () => {
   expect(onSubmit).toHaveBeenCalledTimes(1)
 })
 
+// Prevents: "look in /tmp" turns into "look in template-picker" on Enter, and
+// Claude Code's `/cost`, which it doesn't list, into a skill.
+it('takes Enter for a close spelling only once somebody moves to it', async () => {
+  answers = { [SKILLS]: () => skills('template-picker') }
+  const { editor, onSubmit } = await open('look in /t')
+  const text = () =>
+    editor.getEditorState().read(() => $getRoot().getTextContent())
+  expect(highlighted()).toBe('template-picker')
+  await act(async () => {
+    editor.update(
+      () => {
+        const [node] = $getRoot().getAllTextNodes()
+        node.setTextContent('look in /tmp').select()
+      },
+      { discrete: true },
+    )
+  })
+  await settle()
+  expect(rows()).toEqual(['template-picker'])
+  expect(highlighted()).toBeUndefined()
+  expect(document.body.textContent).toContain('No command of this name')
+  await press('Enter')
+  expect(onSubmit).toHaveBeenCalledTimes(1)
+  expect(text()).toBe('look in /tmp')
+
+  await press('ArrowDown')
+  expect(highlighted()).toBe('template-picker')
+  await press('Enter')
+  expect(onSubmit).toHaveBeenCalledTimes(1)
+  expect(text()).toContain('look in /skill:template-picker')
+})
+
 // Prevents: Enter on another command than the highlighted one, because a list
 // landed in between.
 it('keeps the highlight on its row when a list lands late', async () => {

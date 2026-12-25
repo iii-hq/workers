@@ -43,6 +43,14 @@ describe('parseWorkerCommands', () => {
     }
     expect(parseWorkerCommands(null)).toEqual([])
   })
+
+  // Prevents: a command that never shows, because its worker kept the SDK's
+  // own name for it, the computer's and a number.
+  it('goes by the function when the worker has no name to type', () => {
+    const command = { name: 'standup', description: 'x' }
+    const [found] = parse(row('mac.local:4711', command, 'kanban::standup'))
+    expect(found.worker).toBe('kanban')
+  })
 })
 
 describe('names that meet', () => {

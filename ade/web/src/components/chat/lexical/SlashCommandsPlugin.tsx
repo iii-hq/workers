@@ -30,6 +30,7 @@ import {
   slashCommandLabel,
 } from '@/lib/slash-commands'
 import { useSlashEntries } from '@/lib/slash-lists'
+import { namesIt } from '@/lib/slash-search'
 import { FlipMenu } from './FlipMenu'
 import { SlashRow } from './MentionRow'
 import { $createSlashCommandNode } from './SlashCommandNode'
@@ -43,8 +44,8 @@ class SlashCommandOption extends MenuOption {
 }
 
 interface SlashCommandsPluginProps {
-  /** True while the menu shows options, so the composer's Enter and arrow
- handlers yield those keys to the typeahead. */
+  /** True while the menu shows what was typed, so the composer's Enter yields
+ to the typeahead. The arrows are the menu's own as long as it is open. */
   menuOpenRef?: React.RefObject<boolean>
   /** The composer card the menu aligns to. */
   frameRef?: RefObject<HTMLElement | null>
@@ -105,12 +106,17 @@ function $slashLeads(): boolean {
   }
 }
 
+/** Lexical's own word for no row: Enter passes, Down goes to the first. */
+const NO_ROW = -1
+
 /**
  * Keeps the highlight on its row when a list that lands late moves it, so
- * Enter picks what the person was looking at.
+ * Enter picks what the person was looking at. `sure`: the first row is what
+ * was typed; else none is highlighted until somebody moves to it.
  */
 function useSteadyHighlight(
   options: SlashCommandOption[],
+  sure: boolean,
   query: string | null,
   selected: number | null,
   highlight: (index: number) => void,
@@ -122,18 +128,20 @@ function useSteadyHighlight(
   } | null>(null)
   useLayoutEffect(() => {
     const before = last.current
+    const typed = before?.query !== query
     const moved =
-      before && before.query === query && before.options !== options
-        ? options.findIndex((o) => o.entry.command === before.command)
-        : -1
-    const at = moved >= 0 ? moved : selected
+      typed || before.options === options
+        ? NO_ROW
+        : options.findIndex((o) => o.entry.command === before.command)
+    const none = typed && !sure
+    const at = none ? NO_ROW : moved >= 0 ? moved : selected
     last.current = {
       options,
       query,
       command: at === null ? undefined : options[at]?.entry.command,
     }
-    if (moved >= 0 && moved !== selected) highlight(moved)
-  }, [options, query, selected, highlight])
+    if (none || (moved >= 0 && moved !== selected)) highlight(at ?? NO_ROW)
+  }, [options, sure, query, selected, highlight])
 }
 
 export function SlashCommandsPlugin({
@@ -161,24 +169,27 @@ export function SlashCommandsPlugin({
       ),
     [query, entries],
   )
+  const sure = options.length === 0 || namesIt(query ?? '', options[0].entry)
 
   /* The trigger fires on any `/slug`, so the typeahead counts as open on
  text that matches nothing ("hello /foo"). Only a menu that actually
- shows options may claim Enter — otherwise the message could never be
- sent — so the flag follows the option count, not the trigger. A list
+ shows what was typed may claim Enter — otherwise the message could never
+ be sent, or a word in it would turn into another — so the flag follows the
+ options, not the trigger. A row somebody moved to takes Enter by itself. A list
  that fills in after the fetch lands flips it on without a keystroke.
  Written only while this menu is open, so a fetch landing late never
  clears another menu's claim. */
   const openRef = useRef(false)
+  const takesEnter = sure && options.length > 0
   // The chat moved to another harness under the open menu.
   useEffect(() => {
     if (openRef.current) refresh()
   }, [refresh])
   useEffect(() => {
     if (menuOpenRef && openRef.current) {
-      menuOpenRef.current = options.length > 0
+      menuOpenRef.current = takesEnter
     }
-  }, [options, menuOpenRef])
+  }, [takesEnter, menuOpenRef])
 
   /* The typeahead plugin wraps this callback in editor.update() and passes us
  the TextNode currently holding "/<query>". We replace it with the command
@@ -223,7 +234,7 @@ export function SlashCommandsPlugin({
       onSelectOption={onSelectOption}
       onOpen={() => {
         openRef.current = true
-        if (menuOpenRef) menuOpenRef.current = options.length > 0
+        if (menuOpenRef) menuOpenRef.current = takesEnter
         refresh()
       }}
       onClose={() => {
@@ -234,6 +245,7 @@ export function SlashCommandsPlugin({
       // NORMAL so the typeahead consumes Enter before the composer's send,
       // which listens at the front of LOW.
       commandPriority={COMMAND_PRIORITY_NORMAL}
+      preselectFirstItem={sure}
       menuRenderFn={(anchorElementRef, props) => {
         if (!anchorElementRef.current) return null
         return createPortal(
@@ -245,9 +257,12 @@ export function SlashCommandsPlugin({
               note ??
               (options.length === 0
                 ? 'No matching command. It goes out as text.'
-                : null)
+                : sure
+                  ? null
+                  : 'No command of this name. It goes out as text unless you pick one.')
             }
             options={options}
+            sure={sure}
             selectedIndex={props.selectedIndex}
             selectOptionAndCleanUp={props.selectOptionAndCleanUp}
             setHighlightedIndex={props.setHighlightedIndex}
@@ -263,6 +278,7 @@ function SlashMenu({
   query,
   note,
   options,
+  sure,
   selectedIndex,
   setHighlightedIndex,
   ...menu
@@ -272,11 +288,12 @@ function SlashMenu({
   query: string | null
   note: string | null
   options: SlashCommandOption[]
+  sure: boolean
   selectedIndex: number | null
   selectOptionAndCleanUp: (option: SlashCommandOption) => void
   setHighlightedIndex: (index: number) => void
 }) {
-  useSteadyHighlight(options, query, selectedIndex, setHighlightedIndex)
+  useSteadyHighlight(options, sure, query, selectedIndex, setHighlightedIndex)
   const listed = options.length > 0
   return (
     <FlipMenu

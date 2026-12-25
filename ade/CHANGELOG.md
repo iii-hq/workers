@@ -8,8 +8,9 @@
   another agent it has the agent's own commands and your skills; before, it had only the first. The
   exact name comes first, then names that start with what you typed, a word inside a name, a part of
   one, a close spelling, and descriptions last; accents don't matter, and what can't run now is at
-  the end. Behind other words it offers
-  only skills, the one thing that works there. It opens with what it already knows, says when nothing
+  the end. Enter takes a command whose name has what you typed; a close spelling only once you move
+  to it, so a path such as `/tmp` stays a path. Behind other words it offers what works there, your
+  skills and `/model`. It opens with what it already knows, says when nothing
   matches or a list could not be loaded, and a list that lands late no longer moves the highlighted
   row. A skill in a draft from before a reload is attached again instead of going out as bare words.
   Each skill says where it comes from: this project, you, a worker or a kit (needs an
