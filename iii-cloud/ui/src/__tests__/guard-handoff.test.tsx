@@ -3,7 +3,7 @@ import { act } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { agent, base } from '../fixtures/base'
 import { chatOf, handOff } from '../handoff'
-import { HANDOFF_POINTER } from '../model'
+import { HANDOFF_POINTER, workName } from '../model'
 import { WorkersTable } from '../OverviewPanels'
 import { Guard } from '../parts'
 import type { Health, Status } from '../types'
@@ -132,6 +132,23 @@ describe('the hand-off chat', () => {
         { show: true },
       )
     }
+  })
+
+  it('its name says what goes: none of the person’s commits, no "Publish commits" (R12)', () => {
+    const at = (production: boolean, not_served: string[] | null, unsent: string[]) => {
+      const line = (sha: string) => ({ sha, message: sha })
+      const p = base.project!
+      const checkout = { ...p.checkout, not_served: not_served?.map(line) ?? null, unsent: unsent.map(line) }
+      const environment = { ...p.environment!, name: 'live', production }
+      return workName({ ...base, project: { ...p, checkout, environment } } as Status)
+    }
+    // Production takes what GitHub has: the commit that only the folder has stays there.
+    expect(at(true, ['a'], ['a'])).toBe('Prepare the deploy · live')
+    expect(at(true, ['b', 'a'], ['b'])).toBe('Publish commits · live')
+    expect(at(true, [], [])).toBe('Prepare the deploy · live')
+    expect(at(false, ['a'], ['a'])).toBe('Publish commits · live')
+    // Nothing is live there: all of it goes.
+    expect(at(true, null, [])).toBe('Publish commits · live')
   })
 
   it('automatic: a draft whose composer is not mounted yet gets the message once it is (retried, not dropped)', async () => {

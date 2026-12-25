@@ -402,6 +402,7 @@ async fn named_by(ctx: &Ctx, session: &str, title: &str) {
         "Fix the live app · ",
         "Fix errors · ",
         "Publish commits · ",
+        "Prepare the deploy · ",
         "iii cloud",
     ];
     if now != title && ours.iter().any(|begins| now.starts_with(begins)) {

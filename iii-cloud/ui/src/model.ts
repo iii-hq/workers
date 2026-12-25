@@ -1509,10 +1509,18 @@ export function autoMessage(s: Status, mode: AutoMode): string {
     : `Take ${what} to iii cloud the whole way, ready for production.`
 }
 
-/** What the chat of a check or of "Do it for me" is called, short, as the worker names its own ("Fix #8 · production"). */
+/**
+ * What the chat of a check or of "Do it for me" is called, short, as the worker names its own ("Fix #8 · production"):
+ * by the person's commits when one of them goes, else by the agent's work alone. In production, the commits only their
+ * folder has stay in it.
+ */
 export function workName(s: Status): string {
-  const env = s.project?.environment?.name
-  return env ? `Publish commits · ${env}` : 'iii cloud'
+  const { environment: env, checkout } = s.project ?? {}
+  if (!env) return 'iii cloud'
+  const stay = env.production ? (checkout?.unsent ?? []) : []
+  // With nothing live, all there is goes.
+  const goes = checkout?.not_served?.some((c) => !stay.some((x) => x.sha === c.sha)) ?? true
+  return `${goes ? 'Publish commits' : 'Prepare the deploy'} · ${env.name}`
 }
 
 /** The mode to recommend: a test while the environment is not production (or not imported yet). */
