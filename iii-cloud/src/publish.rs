@@ -990,16 +990,19 @@ async fn away_of(ctx: &Ctx, seen: &Seen, link: &LinkedHere, session: &str) -> Op
     let mut news = news(ctx, folder, env).await?;
     let own = its_own(ctx, session, &link.cloud_project_id);
     let own = own.filter(|h| h.environment_id == env.id);
-    let nothing = news.to_go.is_empty();
+    let nothing = news.to_go.is_empty() && news.on_github.is_empty();
     let work = takes_them(env, &seen.fixes).filter(|fix| fix.session_id != session);
     let work = match work {
         Some(fix) => in_hand(ctx, folder, fix, &news.to_go).await,
         None => None,
     };
-    let of_this = taken_in(ctx, session, &seen.fixes);
-    for all in [&mut news.to_go, &mut news.on_github] {
-        leave_out(folder, all, &of_this).await;
-    }
+    let of_this = taken_in(ctx, session, seen.fixes.iter());
+    leave_out(folder, &mut news.to_go, &of_this).await;
+    // What the newest deployment failed with waits still, and what comes next is said with it.
+    let failed = env.latest.as_ref().filter(|d| d.status == "failed");
+    let goes = |f: &&FixStatus| failed.is_none_or(|d| f.deployed.as_ref() != Some(&d.id));
+    let of_this = taken_in(ctx, session, seen.fixes.iter().filter(goes));
+    leave_out(folder, &mut news.on_github, &of_this).await;
     if let Some(h) = &own {
         let left = std::mem::take(&mut news.to_go);
         news.to_go = crate::check::not_in_copy(Path::new(&h.workspace_path), "HEAD", left).await;
@@ -1021,7 +1024,11 @@ async fn away_of(ctx: &Ctx, seen: &Seen, link: &LinkedHere, session: &str) -> Op
 
 /// The person's commits that the works of a conversation take, or took, and the ones they asked for in it: it hears
 /// where those stand ([`crate::stand`]).
-fn taken_in(ctx: &Ctx, session: &str, fixes: &[FixStatus]) -> Vec<CommitLine> {
+fn taken_in<'a>(
+    ctx: &Ctx,
+    session: &str,
+    fixes: impl Iterator<Item = &'a FixStatus>,
+) -> Vec<CommitLine> {
     let asked = ctx.store.read(|s| {
         let talk = s.talks.get(session).into_iter();
         talk.flat_map(|t| t.works.keys().cloned())
@@ -1029,7 +1036,6 @@ fn taken_in(ctx: &Ctx, session: &str, fixes: &[FixStatus]) -> Vec<CommitLine> {
     });
     let over = |f: &&FixStatus| matches!(f.state, FixState::Failed | FixState::Stopped);
     let its = fixes
-        .iter()
         .filter(|f| f.session_id == session || asked.contains(&f.handoff_id))
         .filter(|f| !over(f));
     let its: Vec<&FixStatus> = its.collect();

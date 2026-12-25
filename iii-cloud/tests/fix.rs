@@ -11474,6 +11474,51 @@ async fn a_work_is_in_its_deployment_whichever_check_of_its_commit_is_the_newest
     assert_eq!(deployed().await.as_ref(), Some(&up.id));
 }
 
+/// "There is nothing to publish" came right after "the deployment that had it failed" (D-282).
+#[tokio::test]
+async fn the_commits_that_a_deployment_failed_with_are_said_to_wait_still_and_what_comes_next() {
+    let w = world(&[]).await;
+    hub(&w).await;
+    let serves = git(&w.repo.checkout, &["rev-parse", "HEAD"]);
+    w.made(&["Explain the swaps"]);
+    w.says_it_serves(&serves, Value::Null).await;
+    w.talks(Some("chat"), None, None).await;
+    has(&w.asks("Publish my commits of Shop").await, &["begins now"]);
+    w.sends(1).await;
+    w.sends_as("Explain the swaps").await;
+    w.ends(Value::Null);
+    let one = w.until("ready", |f| f.state == FixState::Ready).await;
+    let up = w.puts_up(&one.handoff_id).await.unwrap();
+    let nothing = "nothing to publish";
+    let is_now = async |status: &str, outcome: Outcome, turn: &str| {
+        w.its_deployment_is(&up.id, outcome);
+        let number = up.number.try_into().unwrap();
+        let latest = deployment(&up.id, number, &up.commit.sha, status);
+        w.server.reset().await;
+        cloud(&w.server, "degraded", "ada/hello-iii").await;
+        w.says_it_serves(&serves, latest).await;
+        w.h.ctx.linked.forget();
+        w.wonders(turn).await
+    };
+    let told = is_now("in_progress", Outcome::Running, "a").await;
+    has(&told, &["is on its way live, in deployment #"]);
+    assert!(!told.contains(nothing), "{told}");
+
+    let told = is_now("failed", Outcome::Failed, "b").await;
+    let n = up.number;
+    has(
+        &told,
+        &[
+            &format!("is not live: deployment #{n}, which had it, failed"),
+            "Shop has 1 commit of theirs that is on GitHub already and not live on production: “Explain the swaps”",
+            &format!("Deployment #{n} failed, and nothing is fixing it"),
+            &format!("by writing “fix #{n} of Shop” here"),
+        ],
+    );
+    assert!(!told.contains(nothing), "{told}");
+    assert_eq!(w.wonders("c").await, "", "once");
+}
+
 /// The fix of a deployment that failed, asked for in words: its question, its end, and what took its place.
 #[tokio::test]
 async fn the_conversation_that_asked_for_a_fix_hears_that_it_asks_and_that_it_ended() {
