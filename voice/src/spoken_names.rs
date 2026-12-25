@@ -58,6 +58,35 @@ const FOLDERS_FROM_THREE: [&str; 19] = [
     "workflows",
 ];
 
+/// Ordinary words that go with those. What ends in one of either, as
+/// "public/private/protected", is a list and not a path.
+const WORDS: [&str; 24] = [
+    "private",
+    "protected",
+    "external",
+    "exclude",
+    "source",
+    "actual",
+    "expected",
+    "let",
+    "const",
+    "static",
+    "final",
+    "shared",
+    "global",
+    "local",
+    "remote",
+    "server",
+    "client",
+    "code",
+    "test",
+    "lint",
+    "build",
+    "deploy",
+    "read",
+    "write",
+];
+
 /// How the name of a file ends.
 const ENDINGS: [&str; 91] = [
     "rs",
@@ -384,11 +413,10 @@ fn said_of_word(word: &[char], code: bool) -> Option<Span> {
         return Some(site(word, 0..end));
     }
     let (last, before) = parts.split_last()?;
-    let folder = |part: &&str| {
-        let part = part.to_ascii_lowercase();
-        let from_three = parts.len() > 2 && FOLDERS_FROM_THREE.contains(&part.as_str());
-        from_three || FOLDERS.contains(&part.as_str())
-    };
+    let one_of = |names: &[&str], part: &str| names.iter().any(|it| it.eq_ignore_ascii_case(part));
+    let from_three = parts.len() > 2 && !one_of(&FOLDERS_FROM_THREE, last) && !one_of(&WORDS, last);
+    let folder =
+        |part: &&str| one_of(&FOLDERS, part) || (from_three && one_of(&FOLDERS_FROM_THREE, part));
     let of_a_file = |part: &&str| is_file(part);
     let path = before.iter().any(folder)
         || (is_file(last) && !parts.iter().all(of_a_file) && !are_names(&parts))
@@ -441,6 +469,7 @@ mod tests {
     struct Examples {
         folders: Vec<String>,
         folders_from_three: Vec<String>,
+        words: Vec<String>,
         endings: Vec<String>,
         examples: Vec<(String, String)>,
         code: Vec<(String, String)>,
@@ -466,6 +495,7 @@ mod tests {
             from_three, FOLDERS_FROM_THREE,
             "the app reads the same list"
         );
+        assert_eq!(fixture.words, WORDS, "the app reads the same list");
         assert_eq!(fixture.endings, ENDINGS, "the app reads the same list");
         let mut wrong = Vec::new();
         for (code, examples) in [(false, fixture.examples), (true, fixture.code)] {
