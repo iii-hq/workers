@@ -39,7 +39,7 @@ env:
   # Interface collection boots the built worker and needs atomic configuration initialization.
   # iii fx, feat/effects only: the alpha whose engine takes the effects of each
   # registration. Back to the stable release before this branch goes to main.
-  III_RELEASE_TAG: 'iii-alpha/v0.28.1-alpha.2'
+  III_RELEASE_TAG: 'iii-alpha/v0.28.1-alpha.3'
   WORKER: ${{ inputs.worker }}
   SOURCE_SHA: ${{ inputs.source_sha }}
   DESCRIPTOR_RUN_ID: ${{ inputs.descriptor_run_id }}

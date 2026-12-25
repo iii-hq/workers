@@ -19,7 +19,9 @@ then `manifest_version.py sync-tags`), deploy that commit with the exact
 version `X.Y.Z`, and discard a failed deployment before deploying a fixed
 commit at the same version: a new bump while it is live claims the next one.
 `sync-tags` writes the version into every `Cargo.lock` and `uv.lock` that
-records the worker, including those of workers that depend on it by path, and
+records the worker, including those of workers that depend on it by path,
+replaces the sha256 of each file that it rewrites in every `interface.json`
+(`bump` and `sync-lock` do the same), and
 also moves any other manifest still behind its published tag. `sync-lock` only
 updates the worker's own `Cargo.lock`, which leaves `cargo --locked` failing in
 its dependents.

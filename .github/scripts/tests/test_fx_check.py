@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import difflib
 import json
+import os
 import stat
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -223,7 +226,7 @@ args = sys.argv[1:]
 with open(os.environ["FAKE_ARGS"], "a") as f:
     f.write(json.dumps(args) + "\\n")
 if args[:1] == ["-c"]:  # the engine: listen on the port of its config
-    port = int(open(args[1]).read().split("port: ")[1])
+    port = int(open(args[1]).read().split("port: ")[1].split()[0])
     server = socket.create_server(("127.0.0.1", port))
     while True:
         server.accept()[0].close()
@@ -270,7 +273,7 @@ def repo(tmp_path: Path) -> Path:
     return root
 
 
-COMMON = ["call", "fx::check", "--print-result", "--timeout-ms", "3600000"]
+COMMON = ["call", "fx::check", "--print-result", "--timeout-ms", "18000000"]
 
 
 def test_run_checks_each_worker_and_writes_the_summary(
@@ -347,6 +350,7 @@ def test_run_starts_an_engine_and_a_daemon_and_stops_them(
     assert started[-1][:4] == ["call", "fx::check", "--engine", url]
     assert (tmp_path / "args.jsonl.daemon").read_text() == str(work / "tmp")
     assert f"port: {url.rsplit(':', 1)[1]}" in (work / "engine" / "config.yaml").read_text()
+    assert "idle_timeout_ms: 600000" in (work / "engine" / "config.yaml").read_text()
     # Both process groups are gone: no process holds the engine's port any more.
     assert not fx_check.Stack._listens(int(url.rsplit(":", 1)[1]))
 
@@ -419,7 +423,7 @@ def test_an_engine_whose_daemon_fails_is_stopped(
     assert code == 1
     assert "fx::check is not up" in summary.read_text()
     assert "the daemon stops" in summary.read_text()
-    port = int((work / "engine" / "config.yaml").read_text().split("port: ")[1])
+    port = int((work / "engine" / "config.yaml").read_text().split("port: ")[1].split()[0])
     assert not fx_check.Stack._listens(port)
 
 
@@ -455,7 +459,7 @@ def test_the_assets_of_another_frontend_get_stand_ins_that_are_not_empty(tmp_pat
     ]
     assert (tmp_path / "ui" / "dist" / "page.js").read_text() == ""
     assert (native / "native.js").read_text().strip()
-    assert (native / "native.widgets.json").read_text() == "[]\n"
+    assert [w["id"] for w in json.loads((native / "native.widgets.json").read_text())] == ["stand-in"]
     assert fx_check.stub_console_ui(tmp_path) == []  # all there now
 
 
@@ -532,20 +536,84 @@ def test_ci_runs_the_fx_check_only_when_fx_targets_names_a_worker() -> None:
 
 def test_the_fx_check_runs_vm_on_x86_and_jail_on_arm64_with_the_alpha() -> None:
     fx = workflow("_fx-check.yml")
-    assert fx["env"]["III_RELEASE_TAG"] == "iii-alpha/v0.28.1-alpha.2"
+    assert fx["env"]["III_RELEASE_TAG"] == "iii-alpha/v0.28.1-alpha.3"
     vm, jail = fx["jobs"]["fx-check"], fx["jobs"]["fx-check-jail"]
     assert vm["runs-on"] == "ubuntu-24.04" and jail["runs-on"] == "ubuntu-24.04-arm"
-    assert vm["if"] == "inputs.targets != '[]' || inputs.relink != '[]' || inputs.publish != ''"
+    adapter, worker = fx["jobs"]["fx-adapter"], fx["jobs"]["fx-worker"]
+    assert vm["name"] == "fx-check (x86, vm)" and vm["needs"] == ["fx-adapter", "fx-worker"]
+    assert vm["if"].startswith("always()")
+    assert worker["strategy"]["fail-fast"] == "false" and worker["needs"] == "fx-adapter"
+    gate = vm["steps"][-1]
+    assert gate["if"] == "inputs.publish == ''"
+    assert 'test "$ADAPTER" = success && test "$WORKERS" = success' in gate["run"]
     assert jail["if"] == "inputs.jail != '[]'"
-    vm_steps, jail_steps = str(vm["steps"]), str(jail["steps"])
+    vm_steps, jail_steps = str(adapter["steps"] + worker["steps"]), str(jail["steps"])
     assert "/dev/kvm" in vm_steps and "--sandbox vm" in vm_steps
     assert "embed-init,embed-libkrunfw" in vm_steps
     assert "door_ci.sh install target/aarch64-unknown-linux-musl/release" in jail_steps
     assert "--sandbox jail" in jail_steps
+    assert "III_FX_SANDBOX_ADAPTER=$RUNNER_TEMP/adapter/sandbox-libkrun" in vm_steps
+    assert "III_FX_SANDBOX_ADAPTER=$PWD/target/release/sandbox-libkrun" in jail_steps
     for steps in (vm_steps, jail_steps):
-        assert "III_FX_SANDBOX_ADAPTER=$PWD/target/release/sandbox-libkrun" in steps
         assert "cargo build --locked --release" in steps
         assert "https://install.iii.dev/iii/main/install.sh" in steps
     # The inputs reach the shell through the env, never as source.
-    commands = [step.get("run", "") for step in vm["steps"] + jail["steps"]]
+    commands = [step.get("run", "") for job in fx["jobs"].values() for step in job["steps"]]
     assert all("${{ inputs." not in command for command in commands)
+
+
+def test_each_check_call_ends_before_its_step_and_its_job() -> None:
+    fx = workflow("_fx-check.yml")
+    calls = []
+    for job in fx["jobs"].values():
+        for step in job["steps"]:
+            run = step.get("run", "")
+            if "fx_check.py" in run or "fx_publish.py check" in run:
+                calls.append((int(step["timeout-minutes"]) * 60_000, int(job["timeout-minutes"]) * 60_000))
+    assert calls
+    for step_ms, job_ms in calls:
+        assert int(fx_check.TIMEOUT_MS) < step_ms < job_ms <= 360 * 60_000
+
+
+def test_the_matrix_checks_each_target_and_relink_and_the_gate_holds_it() -> None:
+    fx = workflow("_fx-check.yml")
+    adapter, worker, gate = (fx["jobs"][name] for name in ("fx-adapter", "fx-worker", "fx-check"))
+    listing = next(s for s in adapter["steps"] if s.get("id") == "list")["run"]
+    with tempfile.NamedTemporaryFile("r") as output:
+        env = {**os.environ, "TARGETS": '["state","a/b"]', "RELINK": '["web"]', "GITHUB_OUTPUT": output.name}
+        subprocess.run(["bash", "-c", listing], env=env, check=True)
+        entries = json.loads(output.read().split("=", 1)[1])
+    assert [e["worker"] for e in entries] == ["state", "a/b", "web"]
+    assert [w for e in entries for w in json.loads(e["full"])] == ["state", "a/b"]
+    assert [w for e in entries for w in json.loads(e["relink"])] == ["web"]
+    for job in (adapter, worker):
+        assert "continue-on-error" not in job
+        assert all("continue-on-error" not in s for s in job["steps"])
+    assert any("chmod +x" in s.get("run", "") for s in worker["steps"])
+    assert worker["env"] == {"TARGETS": "${{ matrix.full }}", "RELINK": "${{ matrix.relink }}"}
+    check = next(s for s in worker["steps"] if s.get("name") == "fx::check")
+    assert "if" not in check
+    assert '--full "$TARGETS" --relink "$RELINK"' in check["run"]
+    assert " ".join(gate["if"].split()) == (
+        "always() && (inputs.publish == '' && (inputs.targets != '[]' || inputs.relink != '[]')"
+        " || inputs.publish != '' && !cancelled())"
+    )
+
+
+def test_one_last_job_is_green_only_when_each_check_is() -> None:
+    last = workflow("_fx-check.yml")["jobs"]["fx-check-all"]
+    assert last["name"] == "fx-check (all)"
+    assert last["needs"] == ["fx-check", "fx-check-jail"]
+    assert last["if"] == "always() && inputs.publish == ''"
+    (step,) = last["steps"]
+    for vm, jail, green in (
+        ("success", "success", True),
+        ("success", "skipped", True),
+        ("skipped", "success", True),
+        ("failure", "success", False),
+        ("success", "failure", False),
+        ("cancelled", "skipped", False),
+    ):
+        # The shell of a workflow step stops at the first command that fails.
+        run = subprocess.run(["bash", "-e", "-c", step["run"]], env={**os.environ, "VM": vm, "JAIL": jail})
+        assert (run.returncode == 0) is green, (vm, jail)
