@@ -5485,7 +5485,7 @@ async fn a_refusal_the_agent_can_solve_goes_back_to_its_chat() {
     let sent = linked.deploy.lock().unwrap().asked.pop().unwrap();
     assert_eq!(sent["handoff_id"], "h2", "{sent}");
     assert_eq!(w.fix_waits("the other").await["id"], next["id"]);
-    // It is among what the person decided, by its own name.
+    // It is among what the person decided, by its own name: no commit of theirs went in it (R12).
     let decided = w.open_set(&w.a, &w.names(json!([])).await).unwrap()["decided"].clone();
     let one = &decided[commits["id"].as_str().unwrap()];
     assert_eq!(
@@ -5499,7 +5499,7 @@ async fn a_refusal_the_agent_can_solve_goes_back_to_its_chat() {
             &json!("fix"),
             &json!("deploy_fix"),
             &json!({ "place": "console" }),
-            &json!("Publish commits · production")
+            &json!("Prepare the deploy · production")
         )
     );
     // Pressed again, what went up does not go twice, nor does the other in its place.
