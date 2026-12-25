@@ -1,6 +1,7 @@
 //! Many made-up sequences: devices come, go silent and come back, notices settle,
-//! the harness restarts, also between writing something down and doing it, and the
-//! clock is set back. The seed is fixed, so a failure is the same one the next time.
+//! the phone says each of its answers, goes away and comes back, the harness
+//! restarts, also between writing something down and doing it, and the clock is
+//! set back. The seed is fixed, so a failure is the same one the next time.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -53,10 +54,15 @@ struct Story {
     seen: usize,
     /// What a console that hears every change has.
     known: BTreeMap<String, Notice>,
+    pending: Vec<phone::Call>,
     /// What rang on a console that said so.
     rang: BTreeSet<Told>,
-    /// The turns that are done and rang on a console that said so.
+    /// What the phone was sent, or may have been.
+    sent: BTreeSet<Told>,
+    /// The turns that are done and rang on a console that said so, or on the
+    /// phone; and those the phone is being asked to ring for.
     heard: Turns,
+    asking: BTreeMap<Told, Turns>,
 }
 
 /// A notice, and a revision of it.
@@ -75,8 +81,11 @@ impl Story {
             latest: 0,
             seen: 0,
             known: BTreeMap::new(),
+            pending: Vec::new(),
             rang: BTreeSet::new(),
+            sent: BTreeSet::new(),
             heard: Turns::new(),
+            asking: BTreeMap::new(),
         }
     }
 
@@ -87,12 +96,17 @@ impl Story {
         ends.map(|(chat, end)| (chat.clone(), *end)).collect()
     }
 
+    /// One sound for what is done: on a console or on the phone.
     fn is_news(&self, turns: &Turns) -> bool {
-        turns.is_empty() || !turns.is_subset(&self.heard)
+        let told = |turn: &(String, i64)| {
+            self.heard.contains(turn) || self.asking.values().any(|t| t.contains(turn))
+        };
+        turns.is_empty() || !turns.iter().all(told)
     }
 
-    /// What rang does not again for the same news, whatever happened since.
-    /// And who heard every change knows what the harness would answer.
+    /// What rang does not again for the same news, nor is it sent again for the
+    /// same revision, whatever happened since. And who heard every change knows
+    /// what the harness would answer.
     fn look(&mut self) {
         for (at, action) in self.w.log[self.seen..].iter().cloned() {
             match &action {
@@ -104,25 +118,37 @@ impl Story {
                     self.is_in_order(notice, true);
                     self.known.remove(&notice.id);
                 }
+                Action::Phone(_) => {}
             }
-            let Action::Show {
-                notice,
-                ring: Some(device),
-                ..
-            } = action
-            else {
-                continue;
-            };
-            let turns = self.turns(&notice.id);
-            let told = (notice.id.clone(), notice.news);
-            assert!(
-                !self.rang.contains(&told),
-                "rang twice, at {at}: {notice:?}"
-            );
-            assert!(self.is_news(&turns), "told already, at {at}: {notice:?}");
-            if self.w.awake.contains(&device.as_str()) {
-                self.rang.insert(told);
-                self.heard.extend(turns);
+            match action {
+                Action::Show {
+                    notice,
+                    ring: Some(device),
+                    ..
+                } => {
+                    let turns = self.turns(&notice.id);
+                    let told = (notice.id.clone(), notice.news);
+                    assert!(
+                        !self.rang.contains(&told),
+                        "rang twice, at {at}: {notice:?}"
+                    );
+                    assert!(self.is_news(&turns), "told already, at {at}: {notice:?}");
+                    if self.w.awake.contains(&device.as_str()) {
+                        self.rang.insert(told);
+                        self.heard.extend(turns);
+                    }
+                }
+                Action::Phone(call) => {
+                    let told = (call.id.clone(), call.revision);
+                    if call.op == Op::Send {
+                        let turns = self.turns(&call.id);
+                        assert!(!self.sent.contains(&told), "sent twice, at {at}: {call:?}");
+                        assert!(self.is_news(&turns), "told already, at {at}: {call:?}");
+                        self.asking.insert(told, turns);
+                    }
+                    self.pending.push(call);
+                }
+                _ => {}
             }
         }
         self.seen = self.w.log.len();
@@ -190,13 +216,37 @@ impl Story {
         items.insert(id, Waiting { kind, raised_at });
     }
 
+    /// The phone answers the oldest call.
+    fn answer(&mut self, answer: Answer) {
+        let call = self.pending.remove(0);
+        if call.op == Op::Send {
+            let told = (call.id.clone(), call.revision);
+            let turns = self.asking.remove(&told).unwrap_or_default();
+            if answer == Answer::Sent {
+                self.heard.extend(turns);
+            }
+            if answer != Answer::Refused {
+                self.sent.insert(told);
+            }
+        }
+        self.say(Event::Phone {
+            id: call.id,
+            call: (call.op, call.revision),
+            answer,
+        });
+    }
+
     fn present(&mut self, device: &str, ago: i64, chats: &[&str]) {
         self.w.present(device, ago, chats);
         self.look();
     }
 
-    /// Now and then the state is lost with the process.
+    /// The answers that were on their way never come. Now and then the state is
+    /// lost with the process.
     fn restart(&mut self) {
+        self.pending.clear();
+        self.sent
+            .extend(std::mem::take(&mut self.asking).into_keys());
         let waits = self.waiting();
         if self.dice.below(8) == 0 {
             self.latest = self.latest.max(self.w.now) + SECOND;
@@ -215,21 +265,31 @@ impl Story {
         }
     }
 
-    /// `chat` is done and that is told.
+    /// `chat` is done and that is told, and the phone may answer.
     fn done(&mut self, chat: &str) {
         self.w.ended(chat, Kind::Done);
         self.look();
         self.time_passes(4_100);
+        let answer = match self.dice.below(4) {
+            0 => Answer::Sent,
+            1 => Answer::Refused,
+            2 => Answer::Unknown,
+            _ => return,
+        };
+        if !self.pending.is_empty() {
+            self.answer(answer);
+        }
     }
 
     /// The harness writes down what it is about to do, and is gone.
     fn lost(&mut self, event: Event) {
-        let state = std::mem::take(&mut self.w.state);
+        let mut state = std::mem::take(&mut self.w.state);
+        state.rules = self.w.rules;
         self.w.state = decide(state, event, T0 + self.w.now).0;
     }
 
     fn step(&mut self) {
-        let what = self.dice.below(18);
+        let what = self.dice.below(20);
         let chat = self.dice.pick(&CHATS);
         let device = self.dice.pick(&DEVICES);
         match what {
@@ -285,6 +345,21 @@ impl Story {
                 self.say(event);
             }
             12 => {
+                if !self.pending.is_empty() {
+                    let answers = [Answer::Sent, Answer::Refused, Answer::Unknown];
+                    let answer = self.dice.pick(&answers);
+                    self.answer(answer);
+                }
+            }
+            13 => {
+                let choices = [PhoneChoice::Off, PhoneChoice::NeedsYou, PhoneChoice::All];
+                self.w.rules = PhoneRules {
+                    wants: self.dice.pick(&choices),
+                    there: self.dice.below(2) == 0,
+                    quiet: self.dice.below(3) == 0,
+                };
+            }
+            14 => {
                 if self.dice.below(2) == 0 {
                     self.one_more(chat, ItemKind::Approval);
                     let items = self.waits[chat].clone();
@@ -295,17 +370,20 @@ impl Story {
                 }
                 self.restart();
             }
-            13 => {
+            15 => {
                 let by = self.dice.pick(&[SECOND, 5 * MINUTE, 2 * HOUR]);
                 self.latest = self.latest.max(self.w.now);
                 self.w.set_back(by);
-                self.heard = std::mem::take(&mut self.heard)
-                    .into_iter()
-                    .map(|(chat, end)| (chat, end - by))
-                    .collect();
+                let asking = self.asking.values_mut();
+                for turns in asking.chain([&mut self.heard]) {
+                    *turns = std::mem::take(turns)
+                        .into_iter()
+                        .map(|(chat, end)| (chat, end - by))
+                        .collect();
+                }
                 self.look();
             }
-            14 | 15 => {
+            16 | 17 => {
                 // Two things wait, and one of them is settled.
                 self.one_more(chat, ItemKind::Approval);
                 let approval = format!("q{}", self.asked);
@@ -341,6 +419,9 @@ impl Story {
     fn somebody_is_there(&mut self) {
         self.w.awake = vec!["d0"];
         for _ in 0..6 {
+            while !self.pending.is_empty() {
+                self.answer(Answer::Unknown);
+            }
             self.present("d0", 0, &[]);
             let pause = self.dice.pick(&[25 * SECOND, 45 * SECOND, 125 * SECOND]);
             self.time_passes(pause);
@@ -366,11 +447,15 @@ impl Story {
         self.waits.clear();
         self.tell_waits();
         for _ in 0..12 {
+            while !self.pending.is_empty() {
+                self.answer(Answer::Sent);
+            }
             self.time_passes(6 * HOUR);
         }
         self.say(Event::Tick);
         let state = &self.w.state;
         let nothing = state.open.is_empty()
+            && state.phone.is_empty()
             && state.waits.is_empty()
             && state.told.is_empty()
             && state.patience.is_empty()
@@ -407,6 +492,13 @@ fn told(log: &[(i64, Action)]) -> Vec<(i64, Action)> {
                 all_news.push(news);
                 notice.revision = 0;
                 notice.asks = None;
+            }
+            Action::Phone(call) => {
+                call.id.clear();
+                call.revision = 0;
+                for item in call.items.iter_mut().flatten() {
+                    item.kind = as_question(item.kind);
+                }
             }
         }
     }

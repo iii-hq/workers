@@ -194,7 +194,8 @@ async fn main() -> Result<()> {
     ));
 
     // LAST: observe configuration changes.
-    let _config_observer = configuration::observe_config_changes(&iii, cell, handles);
+    let _config_observer =
+        configuration::observe_config_changes(&iii, cell, handles, functions_cell);
 
     // Claim the private state namespace before its first read (recover), so
     // that read never misses the not-yet-registered `harness::state::*`.

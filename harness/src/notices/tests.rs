@@ -1,13 +1,17 @@
 //! The cases of the notices, by their numbers, with invented times: what
-//! [`decide`] does with devices and what happens. Times are
+//! [`decide`] does with devices, a phone and what happens. Times are
 //! milliseconds since [`T0`].
 
 use super::decide::{Action, Event, Items, Presence, Run, State, Waiting, decide};
+use super::phone::{Answer, Op, PhoneRules};
 use super::*;
 use crate::needs_you::ItemKind;
 
 mod asks;
 mod news;
+mod phone_cases;
+mod phone_done;
+mod phone_ways;
 mod restarts;
 mod sequences;
 mod silences;
@@ -23,6 +27,7 @@ const HOUR: i64 = 60 * MINUTE;
 struct World {
     state: State,
     now: i64,
+    rules: PhoneRules,
     /// Which devices are awake: they say `shown` at once when they are asked
     /// to ring, and to whatever every console has to show.
     awake: Vec<&'static str>,
@@ -33,8 +38,21 @@ fn world() -> World {
     World {
         state: State::default(),
         now: 0,
+        rules: PhoneRules::default(),
         awake: Vec::new(),
         log: Vec::new(),
+    }
+}
+
+/// With a phone that takes `wants`.
+fn with_phone(wants: PhoneChoice) -> World {
+    World {
+        rules: PhoneRules {
+            wants,
+            there: true,
+            quiet: false,
+        },
+        ..world()
     }
 }
 
@@ -45,7 +63,8 @@ impl World {
         while let Some(event) = events.get(heard).cloned() {
             heard += 1;
             assert!(heard < 200, "answers without end: {:?}", self.log.last());
-            let state = std::mem::take(&mut self.state);
+            let mut state = std::mem::take(&mut self.state);
+            state.rules = self.rules;
             let (state, actions) = decide(state, event, T0 + self.now);
             self.state = state;
             for action in actions {
@@ -162,6 +181,16 @@ impl World {
         }))
     }
 
+    /// The phone function answers the last call.
+    fn phone_says(&mut self, answer: Answer) -> &mut Self {
+        let call = self.calls().last().expect("a call to the phone").1.clone();
+        self.hear(Event::Phone {
+            id: call.id,
+            call: (call.op, call.revision),
+            answer,
+        })
+    }
+
     /// The process ends and another one begins: what is on disk is left.
     /// The same waits as before.
     fn restart(&mut self) -> &mut Self {
@@ -186,6 +215,24 @@ impl World {
                 } => Some((*at, device.as_str(), notice.kind)),
                 _ => None,
             })
+            .collect()
+    }
+
+    fn calls(&self) -> Vec<(i64, &phone::Call)> {
+        self.log
+            .iter()
+            .filter_map(|(at, action)| match action {
+                Action::Phone(call) => Some((*at, call)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// When the phone was called, and for what.
+    fn phoned(&self) -> Vec<(i64, Op)> {
+        self.calls()
+            .iter()
+            .map(|(at, call)| (*at, call.op))
             .collect()
     }
 

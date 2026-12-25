@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::open::Open;
+use super::phone::{self, Line, PhoneRules};
 use super::{Kind, Notice, Shows};
 use crate::needs_you::ItemKind;
 
@@ -89,6 +90,12 @@ pub(crate) enum Event {
         id: String,
         revision: u64,
     },
+    /// The phone function answered, or did not.
+    Phone {
+        id: String,
+        call: (phone::Op, u64),
+        answer: phone::Answer,
+    },
     /// The state was just read from disk: `waits` is what waits now, in every
     /// conversation the state or the index knows of. One event, so that nothing
     /// settled meanwhile is told of first.
@@ -129,6 +136,7 @@ pub(crate) enum Action {
     TakeBack {
         notice: Notice,
     },
+    Phone(phone::Call),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -179,6 +187,10 @@ pub(crate) struct State {
     pub(super) patience: BTreeMap<String, i64>,
     pub(super) ended: BTreeMap<String, Ended>,
     pub(super) open: Vec<Open>,
+    /// The phone's side, by notice id. Outlives the notice until taken back.
+    pub(super) phone: BTreeMap<String, Line>,
+    #[serde(skip)]
+    pub rules: PhoneRules,
     #[serde(skip)]
     pub(super) devices: BTreeMap<String, Device>,
     /// The last word on each schedule, and when it came.
@@ -253,6 +265,7 @@ impl State {
         let of_open = self.open.iter().flat_map(|open| {
             [
                 open.asked.as_ref().map(|asked| asked.until),
+                open.phone_at,
                 open.look_at,
                 open.old_at(),
             ]
@@ -267,6 +280,7 @@ impl State {
                     .map(|(_, ended)| ended.due),
             )
             .chain(of_open.flatten())
+            .chain(self.phone.values().filter_map(Line::due_at))
             .min()
     }
 
@@ -303,6 +317,9 @@ impl State {
         }
         for open in &mut self.open {
             open.set_back(by);
+        }
+        for line in self.phone.values_mut() {
+            line.set_back(by);
         }
     }
 
@@ -350,11 +367,12 @@ impl State {
                 id,
                 revision,
             } => self.shown(device, &id, revision, now, actions),
+            Event::Phone { id, call, answer } => self.phone_said(&id, call, answer, now, actions),
             Event::Restarted { waits } => {
                 for (chat, items) in waits {
                     self.waits_now(chat, items, now, actions);
                 }
-                self.restarted(now);
+                self.restarted(now, actions);
             }
             Event::Tick => {}
         }
@@ -478,5 +496,6 @@ impl State {
         self.runs.retain(|_, (_, at)| fresh(at));
         self.started.retain(|_, at| fresh(at));
         self.devices.retain(|_, device| fresh(&device.heard_at));
+        self.phone.retain(|_, line| !line.is_over());
     }
 }

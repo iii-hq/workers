@@ -92,3 +92,19 @@ fn the_next_device() {
     assert_eq!(rang[0].0, rang[1].0);
     assert!(rang[0].1 < rang[1].1);
 }
+
+/// The phone is asked first, and no console is told to do anything. When it
+/// refuses, the console rings for the same news.
+#[test]
+fn the_phone_first() {
+    let mut w = with_phone(PhoneChoice::NeedsYou);
+    w.present("mac", HOUR, &[]).waits("a", &["q1"]);
+    w.at(2 * SECOND);
+    let (notice, ring, all) = w.last_shown();
+    assert_eq!((ring, all), (None, false));
+    assert_eq!(notice.news, notice.revision);
+    let news = notice.news;
+    w.phone_says(Answer::Refused);
+    let (notice, ring, _) = w.last_shown();
+    assert_eq!((ring, notice.news), (Some("mac"), news));
+}

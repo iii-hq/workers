@@ -164,3 +164,25 @@ fn a_state_without_it_is_read() {
         (Kind::NeedsYou, Some(Asks::Input))
     );
 }
+
+/// Nobody reacts for two minutes: they go on when only this changes, and the
+/// phone is not told again when it does afterwards.
+#[test]
+fn the_phone_keeps_its_time() {
+    for (given, left) in [(60 * SECOND, 1), (130 * SECOND, 2)] {
+        let mut w = with_phone(PhoneChoice::NeedsYou);
+        w.awake = vec!["mac"];
+        w.present("mac", 0, &[]);
+        waits(
+            &mut w,
+            &[("q1", ItemKind::Approval), ("q2", ItemKind::Question)],
+        );
+        w.at(given);
+        waits(&mut w, &[("q2", ItemKind::Question)]);
+        w.at(HOUR).phone_says(Answer::Sent).at(5 * HOUR);
+        assert_eq!(w.phoned(), [(122 * SECOND, Op::Send)]);
+        assert_eq!(w.calls()[0].1.items.as_ref().map(Vec::len), Some(left));
+        assert_eq!(w.rings().len(), 1);
+        assert_eq!(asks(&w), Some(Asks::Input));
+    }
+}

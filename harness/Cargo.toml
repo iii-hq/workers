@@ -61,6 +61,9 @@ shell-words = "1"
 # mentions, quotes and URLs before detection.
 whatlang = "0.18"
 regex = "1"
+# The quiet hours of notices are in the person's own time zone.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono-tz = "0.10"
 
 [dev-dependencies]
 # A whole owner, for the tests of harness::accounts::*.

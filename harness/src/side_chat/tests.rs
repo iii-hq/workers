@@ -2486,3 +2486,37 @@ impl Fake {
         written
     }
 }
+
+/// The same to the phone (`notices.phone_function`): the call is written down as
+/// on its way before it is made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_waits_reaches_the_phone_without_a_word_of_the_conversation() {
+    const PHONE: &str = "my-phone::notice";
+    let fake = Fake::with_conversation().await;
+    let side_chat = fake.open().await.session_id;
+    let mut cfg = (*fake.deps.cfg().await).clone();
+    cfg.notices.phone_function = Some(PHONE.into());
+    cfg.notices.phone = crate::notices::PhoneChoice::NeedsYou;
+    *fake.deps.config.write().await = Arc::new(cfg);
+    crate::notices::start(fake.deps.clone()).await;
+    gate(&fake, crate::needs_you::approvals::CREATED_FN, &side_chat).await;
+    let call = fake.after_the_patience(PHONE).await;
+    let item = fake
+        .deps
+        .needs_you
+        .list(&Default::default())
+        .items
+        .remove(0);
+    assert_eq!(item.session_id, side_chat);
+    assert_eq!(
+        call,
+        json!({
+            "op": "send", "id": call["id"], "revision": call["revision"],
+            "kind": "needs-you", "session_id": MAIN,
+            "items": [{ "id": item.id, "kind": "approval", "raised_at": item.since_ms }],
+        })
+    );
+    let written = fake.written_before(PHONE);
+    let line = &written["phone"][call["id"].as_str().unwrap()];
+    assert!(line["busy"].is_array(), "{written}");
+}

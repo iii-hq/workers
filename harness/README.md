@@ -280,6 +280,10 @@ folder_preload:                  # contracts a conversation in a folder starts w
 handoff_budget_bytes: 64000       # bytes of earlier conversation an agent session that starts on a chat with history gets as text (harness::handoff::render); absent: 64000
 claude_code:                     # the Chat's settings for the claude-code harness (harness::chat-settings::set changes them)
   skip_permissions: true         # its Claude Code runs with --dangerously-skip-permissions where a project does not say otherwise; absent: false
+notices:                         # what the person is told when they aren't looking (see Notices)
+  phone_function: my-phone::notice  # the function that brings a notice to a phone; absent: there is no phone
+  phone: needs-you               # off, needs-you or all (harness::chat-settings::set changes it); absent: off
+  quiet_hours: { from: "22:00", to: "07:00", time_zone: Europe/Lisbon }  # only what needs the person goes to the phone (as phone); absent: none
 ```
 
 ## Anonymous usage reporting
@@ -1546,15 +1550,23 @@ wrote since is never replaced.
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
-claude_code: { skip_permissions } }`
+claude_code: { skip_permissions },
+notices: { phone, quiet_hours, phone_available } }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations after their first turn);
 `harness::chat-settings::set { patch }` merges the patch into the stored
 configuration on the server, `descriptions` and `autocompact` into the
-`harness` entry and `default_model` and `claude_code` into `harness-chat` (an `autocompact` field set to `null`
+`harness` entry and `default_model`, `claude_code` and `notices` into `harness-chat` (an `autocompact` field set to `null`
 is removed; `tokens` and `instructions` stay while the mode is `off`; the
 default, off with neither, is not stored). A harness older than 1.13 refuses
 a configuration that holds `autocompact`.
+
+`notices` is what of the [notices](#notices) goes to the person's phone, the
+same on every device: `phone` is `off`, `needs-you` or `all`, `quiet_hours` is
+`{ from, to, time_zone }` (`HH:MM`, and an IANA time zone) or `null`.
+`phone_available` says whether `notices.phone_function` is configured and its
+worker is there; it cannot be set, and neither can the function. Anything else
+is `bad_setting`, with `field`.
 
 `claude_code.skip_permissions` (claude-code-skip-permissions) is the global
 default of whether the `claude-code` harness's Claude Code skips its
@@ -2874,7 +2886,8 @@ consumers re-read `harness::needs-you::list`.
 
 What the person is told of their conversations when they aren't looking. The
 harness decides it once for all their devices: one thing that happened makes one
-sound, on one device. A console shows it and plays the sound.
+sound, on one device. A console shows it and plays the sound; the phone is a
+function somebody else offers.
 
 A notice is `{ id, session_id, kind, asks?, revision, news, at_ms, chats? }`. `kind` is
 `needs-you` (something waits on the person), `done`, `failed` or `limit` (it
@@ -2914,12 +2927,15 @@ schedule's own conversation (`metadata.cron_schedule`) waits up to a minute for
 
 **Who gets it.** On screen on a device in use (used within the last minute), it
 makes none; if it needs the person and nobody touches that device, it counts as
-not seen. Else the device in use rings, else the one used last. Every open
-console shows what needs the person, and one of them rings. A device that was
-asked to ring and doesn't say within 10 seconds that it showed the notice is
-passed over and counts as gone until it says something again. It is asked three
-times at most for one revision. What nobody could be told rings on the first
-device that is there again.
+not seen. Else the device in use rings, else the phone, else the device used
+last. Without a phone, every open console shows what needs the person, and one
+of them rings. What needs the person goes to the phone too when nobody reacts for
+2 minutes; if the phone may not have it, every open console shows it. A device
+that was asked to ring and doesn't say within 10 seconds that it showed the notice
+is passed over and counts as gone until it says something again. It is asked three
+times at most for one revision. What nobody could be told rings on the first device
+that is there again. So does what was done in quiet hours with nobody there: that
+makes no sound anywhere, neither on the phone nor on a console.
 
 **When it goes.** `needs-you` when nothing waits any more; the others when the
 conversation was opened, written in or deleted, or a day after its turn ended:
@@ -2945,6 +2961,33 @@ again for the same `news`, when the first was not confirmed in time: a console t
 made the sound for that already only calls `shown`. With neither, a
 notice that is shown somewhere changed, and nobody is told. On `take-back` it
 goes.
+
+**The phone.** `notices.phone_function` is called with `{ op: 'send' |
+'take-back', id, revision, kind, session_id, count?, items? }` and nothing else; it
+writes the words and the link. `count` is the number of conversations in a bundle.
+`items`, on a `send` of `needs-you`, is what waits now: `[{ id, kind, raised_at }]`
+with the id, kind and `since_ms` of the Needs-you index. The ids are only for
+comparing: a provider's own call id is part of one, and that may name a function,
+so whoever gets them neither shows nor logs them. It answers within 15
+seconds with `{ result }`:
+
+- `sent`.
+- `refused`: surely not done. The harness tries again with the same `id` and
+  `revision`, every 20 seconds for 2 minutes, then after 40 and 80 seconds,
+  doubling up to 10 minutes: for a day, or, if it is `done`, for 10 minutes from
+  when it could first be told. Never once it is settled, or once a console rang for
+  what is `done`. A function that isn't there counts as this.
+- `unknown`: nobody can say. A `send` may have rung, so never again for that
+  revision; a `take-back` rings nothing, and is tried again as if refused. A
+  timeout, a lost connection and any other answer count as this, and so does a
+  call that a restart cut off.
+
+After a `send` that was `refused` or `unknown`, what needs the person is shown on
+the consoles. What is `done` rings on a console in use, or on the next one that is
+there. After `unknown` that may be its second sound: the phone may have made the
+first, and twice is better than never. Only the harness tries again; the function never does. It calls
+whatever function is named there, with a conversation's id: name only one that was
+made for it.
 
 The open notices, and what was shown where, are in the harness's private state
 (`harness_notices`), written before anything is sent. After a restart they are

@@ -103,6 +103,86 @@
         ],
         "type": "object"
       },
+      "NoticesSettings": {
+        "description": "The notices' part of the Chat settings.",
+        "properties": {
+          "phone": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/PhoneChoice"
+              }
+            ],
+            "default": "off",
+            "description": "What goes to the phone: `off` (the default), `needs-you` or `all`."
+          },
+          "phone_available": {
+            "default": false,
+            "description": "A way to a phone is configured and there. False: the choice does nothing, and a client offers none.",
+            "type": "boolean"
+          },
+          "quiet_hours": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/QuietHours"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The hours in which only what needs the person goes to the phone."
+          }
+        },
+        "type": "object"
+      },
+      "PhoneChoice": {
+        "description": "What goes to the phone.",
+        "oneOf": [
+          {
+            "enum": [
+              "off"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "What waits on the person, a turn that failed, a limit reached.",
+            "enum": [
+              "needs-you"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "That, and turns that are done.",
+            "enum": [
+              "all"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "QuietHours": {
+        "description": "From one time of day to another, over midnight when `to` is the earlier.",
+        "properties": {
+          "from": {
+            "description": "`HH:MM`, 24 hours.",
+            "type": "string"
+          },
+          "time_zone": {
+            "description": "The time zone both are in, by its IANA name, e.g. `Europe/Lisbon`.",
+            "type": "string"
+          },
+          "to": {
+            "description": "`HH:MM`, 24 hours; not quiet any more at this minute.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "time_zone",
+          "to"
+        ],
+        "type": "object"
+      },
       "Titles": {
         "description": "[`ChatSettings::titles`].",
         "oneOf": [
@@ -152,6 +232,19 @@
       },
       "descriptions": {
         "$ref": "#/definitions/DescriptionsSettings"
+      },
+      "notices": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/NoticesSettings"
+          }
+        ],
+        "default": {
+          "phone": "off",
+          "phone_available": false,
+          "quiet_hours": null
+        },
+        "description": "What of the notices goes to the person's phone, for all their devices. Always in the answer; an older harness has no notices."
       },
       "titles": {
         "allOf": [

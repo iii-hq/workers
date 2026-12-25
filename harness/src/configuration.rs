@@ -542,6 +542,7 @@ pub fn observe_config_changes(
     iii: &Arc<IIIClient>,
     cell: ConfigCell,
     handles: Arc<LifecycleObservers>,
+    functions: crate::discovery::FunctionsCell,
 ) -> Kept {
     let cell_for_fn = cell.clone();
     let handles_for_fn = handles.clone();
@@ -552,8 +553,9 @@ pub fn observe_config_changes(
             let cell = cell_for_fn.clone();
             let handles = handles_for_fn.clone();
             let engine = engine.clone();
+            let functions = functions.clone();
             async move {
-                on_config_change(&engine, &cell, &handles).await;
+                on_config_change(&engine, &cell, &handles, &functions).await;
                 Ok::<OnConfigChangeResponse, Error>(OnConfigChangeResponse { ok: true })
             }
         })
@@ -587,7 +589,12 @@ fn config_change_filters(id: &str, chat_id: &str) -> Value {
 
 /// Reload from the AUTHORITATIVE configuration. The delivered event is
 /// intentionally ignored: a direct call can never inject config.
-async fn on_config_change(iii: &IIIClient, cell: &ConfigCell, handles: &LifecycleObservers) {
+async fn on_config_change(
+    iii: &IIIClient,
+    cell: &ConfigCell,
+    handles: &LifecycleObservers,
+    functions: &crate::discovery::FunctionsCell,
+) {
     let cfg = match fetch_config(iii).await {
         Ok(cfg) => cfg,
         Err(e) => {
@@ -602,7 +609,13 @@ async fn on_config_change(iii: &IIIClient, cell: &ConfigCell, handles: &Lifecycl
         tracing::info!("harness pending-sweep observer replaced (sweep_expression changed)");
     }
 
-    let chat_settings_changed = crate::functions::chat_settings::ChatSettings::changed(&old, &cfg);
+    let mut chat_settings_changed =
+        crate::functions::chat_settings::ChatSettings::changed(&old, &cfg);
+    if let Some(event) = &mut chat_settings_changed {
+        let functions = functions.read().await.clone();
+        event["settings"]["notices"]["phone_available"] =
+            json!(crate::notices::phone_available(&cfg, &functions));
+    }
     apply_config(cell, cfg).await;
     tracing::info!("harness configuration reloaded");
     if let Some(event) = chat_settings_changed {
