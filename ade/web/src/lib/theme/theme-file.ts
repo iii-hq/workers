@@ -15,6 +15,7 @@ import type { Theme, ThemeSide } from './themes'
  * T3 Code's (`packages/shared/src/vscodeThemeImport.ts`, see `ade/NOTICE`).
  */
 export const THEME_FORMAT = 'iii-theme'
+export const THEME_VERSION = 1
 
 /** VS Code's largest themes have about 200 KB. */
 export const MAX_THEME_BYTES = 1_000_000
@@ -24,7 +25,8 @@ export class ThemeFileError extends Error {}
 
 export interface ReadTheme {
   theme: Theme
-  /** What the file has beside colours, which was left out. */
+  /** What the file has and the theme doesn't: other things than colours, and
+   *  colours that couldn't be read. */
   left: string[]
 }
 
@@ -67,6 +69,24 @@ export function readThemeFile(text: string, fileName: string): ReadTheme {
 
 const NO_THEME = 'There are no theme colours in this file.'
 
+const count = (number: number, one: string, more: string) =>
+  number === 0 ? [] : [`${number} ${number === 1 ? one : more}`]
+
+const NOTHING: readonly unknown[] = [undefined, null, '']
+const isGiven = (value: unknown): boolean => !NOTHING.includes(value)
+
+/** Colours a file gives under a name that counts here, and that can't be read.
+ *  `null` and an empty text are no colour, and no mistake. */
+const unreadable = (
+  entries: Iterable<[string, unknown]>,
+  counts: (name: string) => boolean,
+): number =>
+  [...entries].filter(
+    ([name, value]) => counts(name) && isGiven(value) && !plain(value),
+  ).length
+const saysUnreadable = (number: number) =>
+  count(number, 'colour that can’t be read', 'colours that can’t be read')
+
 type Sides = Pick<Theme, Mode> & { left: string[] }
 
 /** The colours of one side that have a known name and are plain colours. */
@@ -78,6 +98,9 @@ function side(entries: Iterable<[string, unknown]>): ThemeSide | undefined {
   }
   return Object.keys(colors).length > 0 ? { colors } : undefined
 }
+
+const isTone = (name: string): boolean =>
+  CODE_TONE_NAMES.some((tone) => tone === name)
 
 function withCode(
   found: ThemeSide | undefined,
@@ -98,20 +121,50 @@ const entriesOf = (value: unknown): [string, unknown][] =>
 
 /* ── iii's own ─────────────────────────────────────────────────────────── */
 
+/** The format is written down in `ade/docs/iii-theme.md`. */
 function readOwn(data: Data): Sides {
+  if (own(data, 'version') !== THEME_VERSION) {
+    throw new ThemeFileError(
+      'This theme file has a version this iii can’t read.',
+    )
+  }
+  let unknown = 0
+  let broken = 0
+  const lost: string[] = []
   const one = (mode: Mode) => {
     const value = own(data, mode)
     if (!isData(value)) return undefined
-    return withCode(
-      side(entriesOf(own(value, 'colors'))),
-      entriesOf(own(value, 'code')),
-    )
+    const colors = entriesOf(own(value, 'colors'))
+    const code = entriesOf(own(value, 'code'))
+    for (const [entries, known] of [
+      [colors, isRole],
+      [code, isTone],
+    ] as const) {
+      unknown += entries.filter(
+        ([name, value]) => isGiven(value) && !known(name),
+      ).length
+      broken += unreadable(entries, known)
+    }
+    const found = side(colors)
+    // Code needs a page to lie on.
+    if (!found && code.some(([name, value]) => isTone(name) && plain(value))) {
+      lost.push(
+        `its code colours for ${mode} (it has no other ${mode} colours)`,
+      )
+    }
+    return withCode(found, code)
   }
-  return { light: one('light'), dark: one('dark'), left: [] }
+  const [light, dark] = [one('light'), one('dark')]
+  const left = [
+    ...lost,
+    ...count(unknown, 'name iii doesn’t know', 'names iii doesn’t know'),
+    ...saysUnreadable(broken),
+  ]
+  return { light, dark, left }
 }
 
 export function writeThemeFile({ name, light, dark }: Theme): string {
-  return `${JSON.stringify({ format: THEME_FORMAT, version: 1, name, light, dark }, null, 2)}\n`
+  return `${JSON.stringify({ format: THEME_FORMAT, version: THEME_VERSION, name, light, dark }, null, 2)}\n`
 }
 
 /* ── T3 Code's ─────────────────────────────────────────────────────────── */
@@ -158,6 +211,7 @@ function readT3(data: Data): Sides {
     throw new ThemeFileError('This theme doesn’t say if it is light or dark.')
   }
   const syntax = own(data, 'syntax')
+  let broken = 0
   const one = (mode: Mode, colors: unknown) => {
     const seeds = mode === base ? data : {}
     const given: Data = {
@@ -165,28 +219,31 @@ function readT3(data: Data): Sides {
       accent: own(seeds, 'accent'),
       ...(isData(colors) ? colors : {}),
     }
+    broken += unreadable(entriesOf(given), (name) =>
+      Object.hasOwn(FROM_T3, name),
+    )
     const found = side(
       Object.entries(FROM_T3).flatMap(([name, roles]) =>
         roles.map((role): [string, unknown] => [role, own(given, name)]),
       ),
     )
     const code = entriesOf(isData(syntax) ? own(syntax, mode) : undefined)
-    return withCode(
-      found,
-      code.flatMap(([token, style]): [string, unknown][] =>
-        Object.hasOwn(T3_CODE, token) && isData(style)
-          ? [[T3_CODE[token], own(style, 'color')]]
-          : [],
-      ),
+    const tones = code.flatMap(([token, style]): [string, unknown][] =>
+      Object.hasOwn(T3_CODE, token) && isData(style)
+        ? [[T3_CODE[token], own(style, 'color')]]
+        : [],
     )
+    broken += unreadable(tones, isTone)
+    return withCode(found, tones)
   }
   const other: Mode = base === 'light' ? 'dark' : 'light'
   const variants = own(data, 'variants')
-  return {
+  const sides = {
     [base]: one(base, own(data, 'colors')),
     [other]: isData(variants) ? one(other, own(variants, other)) : undefined,
-    left: own(data, 'css') ? ['its own CSS'] : [],
   }
+  const css = own(data, 'css') ? ['its own CSS'] : []
+  return { ...sides, left: [...css, ...saysUnreadable(broken)] }
 }
 
 /* ── VS Code's ─────────────────────────────────────────────────────────── */
@@ -227,6 +284,10 @@ const FROM_VS_CODE: Partial<Record<Role, readonly string[]>> = {
   'sidebar-border': ['sideBar.border'],
 }
 
+const VS_CODE_NAMES: ReadonlySet<string> = new Set(
+  Object.values(FROM_VS_CODE).flat(),
+)
+
 const FROM_SCOPES: Record<CodeTone, readonly string[]> = {
   keyword: ['keyword.control', 'keyword', 'storage.type', 'storage'],
   function: ['entity.name.function', 'support.function'],
@@ -255,7 +316,10 @@ function readVsCode(data: Data): Sides {
       'editor.background': own(editor, 'background'),
       'editor.foreground': own(editor, 'foreground'),
     }),
-    ...(isData(own(data, 'colors')) && (own(data, 'colors') as Data)),
+    // "default" is VS Code's word for its own colour.
+    ...Object.fromEntries(
+      entriesOf(own(data, 'colors')).filter(([, value]) => value !== 'default'),
+    ),
   }
   const found = side(
     Object.entries(FROM_VS_CODE).map(([role, names]): [string, unknown] => [
@@ -282,13 +346,20 @@ function readVsCode(data: Data): Sides {
   ])
   return {
     [dark ? 'dark' : 'light']: withCode(found, code),
-    left: typeof include === 'string' ? ['the file it builds on'] : [],
+    left: [
+      ...(typeof include === 'string' ? ['the file it builds on'] : []),
+      ...saysUnreadable(
+        unreadable(entriesOf(colors), (name) => VS_CODE_NAMES.has(name)) +
+          read.filter(({ color }) => !color).length,
+      ),
+    ],
   }
 }
 
 interface ScopeRule {
   selectors: string[]
-  color: string
+  /** `null` is one that can't be read. */
+  color: string | null
 }
 
 /** The rules that give one of our scopes a colour, each read once. */
@@ -306,8 +377,10 @@ function scopeRules(rules: unknown): ScopeRule[] {
       .filter((one) =>
         SCOPES.some((ours) => ours === one || ours.startsWith(`${one}.`)),
       )
-    const color = selectors.length > 0 && plain(own(settings, 'foreground'))
-    return color ? [{ selectors, color }] : []
+    const value = own(settings, 'foreground')
+    return selectors.length > 0 && isGiven(value)
+      ? [{ selectors, color: plain(value) }]
+      : []
   })
 }
 
@@ -315,6 +388,7 @@ function scopeRules(rules: unknown): ScopeRule[] {
 function scopeColor(rules: ScopeRule[], scope: string): string | null {
   let best: { length: number; color: string } | null = null
   for (const { selectors, color } of rules) {
+    if (!color) continue
     for (const selector of selectors) {
       if (scope !== selector && !scope.startsWith(`${selector}.`)) continue
       if (best && selector.length < best.length) continue

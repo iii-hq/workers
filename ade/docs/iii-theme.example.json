@@ -1,0 +1,22 @@
+{
+  "format": "iii-theme",
+  "version": 1,
+  "name": "Deep Forest",
+  "light": {
+    "colors": {
+      "background": "#f1f8f3",
+      "primary": "#1f7a4d"
+    }
+  },
+  "dark": {
+    "colors": {
+      "background": "oklch(0.24 0.033 160)",
+      "primary": "hsl(147 50% 62%)",
+      "border": "rgb(255 255 255 / 12%)"
+    },
+    "code": {
+      "keyword": "#ff7b72",
+      "string": "#a5d6ff"
+    }
+  }
+}

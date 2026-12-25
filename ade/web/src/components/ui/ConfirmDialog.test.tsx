@@ -2,7 +2,7 @@
 
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ConfirmDialog, type ConfirmOptions, useConfirm } from './ConfirmDialog'
 
 ;(
@@ -190,13 +190,16 @@ describe('where the focus goes after a yes', () => {
       confirmLabel: 'Delete',
       returnFocus,
     })
+    await vi.waitFor(() =>
+      expect(dialog()?.contains(document.activeElement)).toBe(true),
+    )
+    await act(async () => button('Delete')?.click())
+    // The dialog gives the focus back as it leaves the page.
+    await vi.waitFor(() => expect(dialog()).toBeNull())
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 50))
-    })
-    expect(document.activeElement).not.toBe(opener)
-    await act(async () => {
-      button('Delete')?.click()
-      await new Promise((resolve) => setTimeout(resolve, 300))
+      await new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      )
     })
     expect(await answer).toBe(true)
     return document.activeElement === opener

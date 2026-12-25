@@ -163,10 +163,12 @@ it('shows a theme the mouse points at, and only as long as it does', () => {
   expect(page.hasAttribute('data-theme-id')).toBe(false)
 })
 
-/** Longer than a picture: what waits for the next one has happened. */
+/** What waits for the next picture has happened when the one after comes. */
 const nextFrame = () =>
   act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 40))
+    await new Promise((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(resolve)),
+    )
   })
 
 it('follows the switch between light and dark in the header', async () => {

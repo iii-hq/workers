@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { CODE_TONE_NAMES } from './code'
 import { CANONICAL_COLOR } from './color'
 import { parseJsonc } from './jsonc'
+import { ROLES } from './palette'
 import { MAX_THEME_BYTES, readThemeFile, writeThemeFile } from './theme-file'
 import { BUILT_IN_THEMES } from './themes'
 
@@ -148,7 +151,12 @@ describe("iii's own files", () => {
           ?.colors.background,
       ]),
     )
-    const file = { format: 'iii-theme', name: 'x', dark: { colors } }
+    const file = {
+      format: 'iii-theme',
+      version: 1,
+      name: 'x',
+      dark: { colors },
+    }
     expect(read(file).theme.dark?.colors).toEqual(colors)
   })
 
@@ -175,7 +183,10 @@ describe('a file from somebody else', () => {
       ['[1]', 'There are no theme colours in this file.'],
       ['{}', 'There are no theme colours in this file.'],
       ['{"colors":{"editor.background":"red"}}', 'no theme colours'],
-      ['{"format":"iii-theme","dark":{"colors":7}}', 'no theme colours'],
+      [
+        '{"format":"iii-theme","version":1,"dark":{"colors":7}}',
+        'no theme colours',
+      ],
       ['{"version":1,"name":"x","colors":{}}', 'light or dark'],
       ['x'.repeat(MAX_THEME_BYTES + 1), 'This file is too big for a theme.'],
     ]) {
@@ -196,6 +207,7 @@ describe('a file from somebody else', () => {
     }
     const text = JSON.stringify({
       format: 'iii-theme',
+      version: 1,
       name: 'x',
       dark: { colors: nasty, code: { keyword: 'expression(1)', evil: '#fff' } },
       css: '@import "https://a.test"',
@@ -269,5 +281,108 @@ describe('a file from somebody else', () => {
       }
     }
     expect(performance.now() - start).toBeLessThan(2000)
+  })
+})
+
+describe("iii's own format, as it is written down", () => {
+  const docs = '../docs'
+  const page = readFileSync(`${docs}/iii-theme.md`, 'utf8')
+  const example = readFileSync(`${docs}/iii-theme.example.json`, 'utf8')
+
+  it('has an example that is read whole, and comes back the same', () => {
+    const { theme, left } = readThemeFile(example, 'example.json')
+    const given = JSON.parse(example)
+    expect(left).toEqual([])
+    expect(theme.name).toBe(given.name)
+    for (const mode of ['light', 'dark'] as const) {
+      const names = (of: object = {}) => Object.keys(of).sort()
+      expect(names(theme[mode]?.colors)).toEqual(names(given[mode].colors))
+      expect(names(theme[mode]?.code)).toEqual(names(given[mode].code))
+    }
+    expect(readThemeFile(writeThemeFile(theme), 'again.json').theme).toEqual(
+      theme,
+    )
+  })
+
+  it('names every colour there is, and no other', () => {
+    const table = page.slice(
+      page.indexOf('## Names'),
+      page.indexOf("## What isn't"),
+    )
+    const names = [...table.matchAll(/`([a-z0-9-]+)`/g)].map(([, name]) => name)
+    expect(names.sort()).toEqual([...ROLES].sort())
+    for (const tone of CODE_TONE_NAMES) expect(page).toContain(`\`${tone}\``)
+  })
+
+  it('refuses a version it does not know', () => {
+    for (const version of [2, 0, '1', null, undefined]) {
+      const file = JSON.stringify({ ...JSON.parse(example), version })
+      expect(() => readThemeFile(file, 'x.json'), `${version}`).toThrow(
+        'a version this iii can’t read',
+      )
+    }
+  })
+})
+
+describe('what a theme had to leave out', () => {
+  const left = (file: object) =>
+    readThemeFile(JSON.stringify(file), 'x.json').left
+
+  it("is said for iii's own", () => {
+    const dark = {
+      colors: {
+        background: '#102018',
+        card: 'var(--x)',
+        border: 7,
+        glow: '#fff',
+        input: null,
+        glimmer: null,
+      },
+      code: { keyword: 'red', comment: '#fff' },
+    }
+    expect(left({ format: 'iii-theme', version: 1, dark })).toEqual([
+      '2 names iii doesn’t know',
+      '3 colours that can’t be read',
+    ])
+    const light = { code: { keyword: '#ff0000' } }
+    expect(
+      left({ format: 'iii-theme', version: 1, light, dark: dark }).at(0),
+    ).toBe('its code colours for light (it has no other light colours)')
+  })
+
+  it("is said for VS Code's, where null is no mistake", () => {
+    const colors = {
+      'editor.background': '#102018',
+      'button.background': 'green',
+      'panel.border': null,
+      'input.border': 'default',
+      'some.other.name': 'nonsense',
+    }
+    expect(left({ colors })).toEqual(['1 colour that can’t be read'])
+    const rule = (scope: string, foreground: unknown) => ({
+      scope,
+      settings: { foreground },
+    })
+    const tokenColors = [
+      rule('string', 'red'),
+      rule('markup.bold', 'red'),
+      rule('keyword', ''),
+      rule('comment, string.quoted', '#a5d6ff'),
+    ]
+    expect(left({ colors, tokenColors })).toEqual([
+      '2 colours that can’t be read',
+    ])
+  })
+
+  it("is said for T3 Code's", () => {
+    const file = {
+      version: 1,
+      appearance: 'dark',
+      canvas: '#102018',
+      accent: '#6fcf97',
+      colors: { text: 'white-ish' },
+      css: 'body {}',
+    }
+    expect(left(file)).toEqual(['its own CSS', '1 colour that can’t be read'])
   })
 })

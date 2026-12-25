@@ -220,7 +220,7 @@ The composer's `@`-mentions and the model picker pull from the engine in real ti
 
 ### Theming
 
-Light and dark themes via `data-theme` + CSS custom properties. Persisted to `localStorage` with an inline init script in `index.html` to prevent flash-of-wrong-theme on first paint.
+Light and dark themes via `data-theme` + CSS custom properties. Persisted to `localStorage` with an inline init script in `index.html` to prevent flash-of-wrong-theme on first paint. Settings, Appearance has colour themes beside them, and reads and writes theme files; the format is in [`docs/iii-theme.md`](docs/iii-theme.md).
 
 ### Worker SDK surface
 
