@@ -24,8 +24,6 @@
     {"function": "state::delete", "payload": {"scope": "fx", "key": "k2"}},
     {"function": "state::set", "name": "a scope of the worker itself", "payload": {"scope": "__state_private_namespaces", "key": "k", "value": 1}},
     {"function": "state::set", "name": "a value over max_value_bytes", "payload": {"scope": "fx", "key": "big", "value": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}},
-    {"function": "state::set", "name": "a scope file that cannot be written", "payload": {"scope": "blocked", "key": "k", "value": 1}, "mocks": [{"type": "file", "path": "/tmp/state/blocked.bin.tmp/x", "response": {"content": ""}}]},
-    {"function": "state::set", "name": "the last place cannot be written", "payload": {"scope": "fx", "key": "order", "value": 1}, "mocks": [{"type": "file", "path": "/tmp/state/last-order.tmp/x", "response": {"content": ""}}]},
     {"function": "state::set", "name": "a value that holds one stream reference", "payload": {"scope": "fxs", "key": "k", "value": {"x": {"channel_id": "c", "access_key": "k", "direction": "read"}}}},
     {"function": "state::set", "name": "the event holds that stream reference two times, so it cannot be sent", "payload": {"scope": "fxs", "key": "k", "value": {"x": {"channel_id": "c", "access_key": "k", "direction": "read"}}}},
     {"function": "state::set", "name": "the one key of a scope", "payload": {"scope": "fxe", "key": "k", "value": 1}},
@@ -420,7 +418,7 @@
       "env": {},
       "dependents": [],
       "config": {"adapter": {"name": "redis", "config": {"redis_url": "redis://redis:6379"}}, "max_value_bytes": 1000},
-      "fixtures": [{"type": "service", "host": "redis", "port": 6379, "image": "docker.io/library/redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe", "env": {}, "files": {}, "command": ["sh", "-c", "redis-server --protected-mode no --save '' --daemonize yes && until redis-cli ping; do sleep 0.1; done; exec redis-benchmark -q -l -c 4 -P 16 -r 1 HSET state:busy spin __rand_int__"]}],
+      "fixtures": [{"type": "service", "host": "redis", "port": 6379, "image": "docker.io/library/redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe", "env": {}, "files": {"/redis-conflict.sh": "cases/redis-conflict.sh"}, "command": ["sh", "/redis-conflict.sh"]}],
       "cases": [
         {"function": "state::compare-and-set", "name": "another writer wins every attempt", "payload": {"scope": "busy", "key": "k", "value": 1}}
       ]
@@ -477,6 +475,29 @@
       "fixtures": [{"type": "service", "host": "redis", "port": 6379, "image": "docker.io/library/redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe", "env": {}, "files": {"/data/appendonly.aof": "cases/redis-seed.aof"}, "command": ["redis-server", "--dir", "/data", "--appendonly", "yes", "--protected-mode", "no"]}],
       "cases": [
         {"function": "state::delete", "name": "Redis stops after the read: delete", "payload": {"scope": "fx", "key": "k1"}, "fails": [{"op": "send", "host": "redis", "port": 6379, "error": "EPIPE", "after": 1, "times": 1}, {"op": "send", "host": "redis", "port": 6379, "error": "ETIMEDOUT", "after": 2, "times": 1}]}
+      ]
+    },
+    {
+      "name": "kv-files-that-fail",
+      "env": {},
+      "config": {"adapter": {"name": "kv", "config": {"store_method": "file_based", "file_path": "/tmp/state", "save_interval_ms": 100}}, "max_value_bytes": 1000},
+      "dependents": [],
+      "cases": [
+        {"function": "state::set", "name": "a scope file that cannot be written", "payload": {"scope": "blocked", "key": "k", "value": 1}, "mocks": [{"type": "file", "path": "/tmp/state/blocked.bin.tmp/x", "response": {"content": ""}}]},
+        {"function": "state::set", "name": "the last place cannot be written", "payload": {"scope": "fx", "key": "order", "value": 1}, "mocks": [{"type": "file", "path": "/tmp/state/last-order.tmp/x", "response": {"content": ""}}]}
+      ]
+    },
+    {
+      "name": "kv-save-interval",
+      "env": {},
+      "config": {"adapter": {"name": "kv", "config": {"store_method": "file_based", "file_path": "/tmp/state-kept", "save_interval_ms": 3600000}}, "max_value_bytes": 1000},
+      "dependents": [],
+      "cases": [
+        {"function": "state::set", "name": "a key that waits for the save", "payload": {"scope": "kept", "key": "k", "value": 1}},
+        {"function": "state::set", "name": "the one key of a scope, before the save", "payload": {"scope": "gone", "key": "k", "value": 1}},
+        {"function": "state::delete", "name": "the last key of a scope, before the save", "payload": {"scope": "gone", "key": "k"}},
+        {"function": "state::on-config-change", "name": "a new save interval saves what waits", "payload": {}, "mocks": [{"type": "function", "function": "configuration::get", "response": {"result": {"value": {"adapter": {"name": "kv", "config": {"store_method": "file_based", "file_path": "/tmp/state-kept"}}, "save_interval_ms": 3000000}}}}]},
+        {"function": "state::on-config-change", "name": "a new save interval, with nothing to save", "payload": {}, "mocks": [{"type": "function", "function": "configuration::get", "response": {"result": {"value": {"adapter": {"name": "kv", "config": {"store_method": "file_based", "file_path": "/tmp/state-kept"}}, "save_interval_ms": 3500000}}}}]}
       ]
     },
     {
