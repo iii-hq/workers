@@ -21,6 +21,7 @@ import type * as ConsoleUi from '@iii-dev/console-ui'
 import componentNames from '@iii-dev/console-ui/component-names'
 import tokenNames from '@iii-dev/console-ui/token-names'
 import uiClasses, { uiClassNames } from '@iii-dev/console-ui/ui-classes'
+import { compile } from 'tailwindcss'
 import { describe, expect, expectTypeOf, it } from 'vitest'
 import { DirectoryPicker } from '@/components/chat/DirectoryPicker'
 import { ModelPicker } from '@/components/chat/ModelPicker'
@@ -693,14 +694,27 @@ describe('@iii-dev/console-ui surface', () => {
     expect(workerUseConfirm).toBe(useConfirm)
   })
 
-  it('publishes only tokens declared by the Console theme', () => {
-    const themeCss = readFileSync(
-      new URL('../index.css', import.meta.url),
-      'utf8',
+  it('publishes only tokens that are on the page', async () => {
+    // Tailwind says it itself, with not one class in use: a variable of the
+    // inline theme is on the page only while the console happens to use it.
+    const own = new URL('../../node_modules/tailwindcss/', import.meta.url)
+    const { build } = await compile(
+      readFileSync(new URL('../index.css', import.meta.url), 'utf8'),
+      {
+        base: '',
+        loadStylesheet: async (id) => ({
+          path: id,
+          base: '',
+          content:
+            id === 'tailwindcss'
+              ? readFileSync(new URL('index.css', own), 'utf8')
+              : '',
+        }),
+      },
     )
-    for (const token of tokenNames) {
-      expect(themeCss, token).toContain(`${token}:`)
-    }
+    const page = build([])
+    const missing = tokenNames.filter((token) => !page.includes(`${token}:`))
+    expect(missing).toEqual([])
   })
 
   it('publishes stable class names backed by shared CSS recipes', () => {
