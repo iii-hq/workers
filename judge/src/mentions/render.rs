@@ -156,24 +156,22 @@ fn clip(text: &str, max: usize) -> String {
     format!("{}…", cut.trim_end())
 }
 
-/// The `<mention_providers>` index: which names the agent may write.
+/// The `<mention_providers>` index: which names the agent may write. Kept
+/// terse and byte-stable (providers sorted by name, nothing per session):
+/// the harness prompt already explains mentions, so each line carries the
+/// name and the provider's description, or its label when it has none.
 pub fn providers_block(providers: &[Provider]) -> String {
     let mut block = String::from(PROVIDERS_TAG);
-    let example = providers
-        .first()
-        .map(|provider| format!(", e.g. @{}(id=\"…\")", provider.descriptor.name))
-        .unwrap_or_default();
-    block.push_str(&format!(
-        "\nItems you can reference in a reply as @<name>(id=\"<id>\") — both quotes included{example} — with an id a function returned (never a guessed one); the console shows each as a rich link.\n"
-    ));
+    block.push_str(
+        "\nWrite @<name>(id=\"<id>\"), both quotes, with an id a function returned, never a guessed one; the console shows a rich link.\n",
+    );
     for provider in providers {
         let descriptor = &provider.descriptor;
-        block.push_str(&format!("- @{} — {}", descriptor.name, descriptor.label));
-        if let Some(description) = descriptor.description.as_deref().filter(|d| !d.is_empty()) {
-            block.push_str(": ");
-            block.push_str(&clip(description, 160));
-        }
-        block.push('\n');
+        let about = match descriptor.description.as_deref().filter(|d| !d.is_empty()) {
+            Some(description) => clip(description, 160),
+            None => descriptor.label.clone(),
+        };
+        block.push_str(&format!("- @{} — {about}\n", descriptor.name));
     }
     block.push_str("</mention_providers>");
     block
