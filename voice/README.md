@@ -24,9 +24,12 @@ Three surfaces, one worker:
    in the chat: tap to start and tap to stop, or hold the chord while you
    talk and let go (the palette lists it as `Chat: Dictate`). While you
    speak the mic turns blue and glows with your voice; the cleaned-up text
-   lands in the composer when you stop, ready to edit before sending. `As I said
-   it`, right above the composer, puts the words you said in its place, and
-   another click puts it back.
+   lands in the composer when you stop, ready to edit before sending. It goes in
+   where the caret was when you began, or over what was selected, with spaces, a
+   capital and a full stop that fit the sentence around it, also when you typed
+   on or opened another chat meanwhile. On a console that can't keep the place
+   it goes to the end. `As I said it`, right above the composer, puts the words
+   you said in its place, and another click puts it back.
 2. **Clean-up.** When you stop, the whole transcript goes once through a
    chat model via llm-router (`stt.cleanup`, on by default) that rewrites it
    into what you meant: grammar, punctuation and casing fixed, misheard words

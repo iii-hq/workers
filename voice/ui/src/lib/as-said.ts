@@ -7,6 +7,7 @@
 
 import { useSyncExternalStore } from 'react'
 import { hasEditContext } from './focus-target'
+import type { PlacedWords } from './held-place'
 
 export interface Said {
   /** What the clean-up made of it. */
@@ -21,6 +22,8 @@ export interface Offer extends Said {
   /** Where it was typed; null where text cannot be found again (a code editor, a terminal). */
   element: HTMLElement | null
   composer: boolean
+  /** The words in the chat's box, where the console follows them. */
+  words?: PlacedWords
 }
 
 const LOOK_AGAIN_MS = 400
@@ -29,13 +32,13 @@ const FIRST_LOOKS = 5
 /** An offer with no field to watch cannot know when it is over. */
 const UNWATCHED_MS = 15_000
 
-/** The last `text` in what `root` shows, as a range. */
+/** That `text` in what `root` shows, as a range. */
 function rangeOf(root: HTMLElement, text: string): Range | null {
   const nodes: Text[] = []
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   while (walker.nextNode()) nodes.push(walker.currentNode as Text)
-  const from = text ? nodes.map((node) => node.data).join('').lastIndexOf(text) : -1
-  if (from < 0) return null
+  const from = nodes.map((node) => node.data).join('').lastIndexOf(text)
+  if (!text || from < 0) return null
   const to = from + text.length
   const range = document.createRange()
   let before = 0
@@ -61,7 +64,7 @@ export function holds(element: HTMLElement, text: string): boolean {
 export function replace(element: HTMLElement, text: string, next: string): boolean {
   if (isField(element)) {
     const at = element.value.lastIndexOf(text)
-    if (at < 0) return false
+    if (!text || at < 0) return false
     element.focus({ preventScroll: true })
     element.setSelectionRange(at, at + text.length)
     // biome-ignore lint/suspicious/noExplicitAny: deprecated in the types, and the one API that types like a person
@@ -108,10 +111,20 @@ export class AsSaid {
   end = (): void => {
     if (this.timer !== null) window.clearTimeout(this.timer)
     this.timer = null
+    this.offer?.words?.release()
     this.set(null)
   }
 
-  /** The text of `said` was handed over: to `field`, or to the chat's composer. */
+  /** The text of `said` stands in a chat's box as `words`. */
+  beginPlaced(said: Said, words: PlacedWords): void {
+    this.end()
+    // The clean-up may have changed only what the sentence around it does.
+    if (said.text === said.raw) return words.release()
+    this.set({ ...said, shown: 'text', element: words.element() as HTMLElement | null, composer: true, words })
+    this.timer = window.setTimeout(this.watch, LOOK_AGAIN_MS)
+  }
+
+  /** The text of `said` was handed over: to `field`, or to the composer of a console that says no more of it. */
   begin(said: Said, where: 'field' | 'composer', field: HTMLElement | null): void {
     this.end()
     if (where === 'composer') return this.look({ ...said, shown: 'text', element: null, composer: true }, FIRST_LOOKS)
@@ -126,7 +139,10 @@ export class AsSaid {
   private look(offer: Offer, left: number): void {
     this.timer = window.setTimeout(() => {
       const editors = [...document.querySelectorAll<HTMLElement>('[data-lexical-editor]')]
-      const element = editors.find((editor) => holds(editor, offer.text))
+      const holding = editors.filter((editor) => holds(editor, offer.text))
+      // The same words in two chats: which one got them is not known.
+      if (holding.length > 1) return this.end()
+      const [element] = holding
       if (!element) return left > 1 ? this.look(offer, left - 1) : this.end()
       this.set({ ...offer, element })
       this.timer = window.setTimeout(this.watch, LOOK_AGAIN_MS)
@@ -137,7 +153,13 @@ export class AsSaid {
     const { offer } = this
     const element = offer?.element
     if (!offer || !element) return this.end()
-    if (!holds(element, offer[offer.shown])) {
+    if (offer.words) {
+      const stands = offer.words.text()
+      if (stands !== offer.text && stands !== offer.raw) return this.end()
+      // An undo brings the other one back.
+      const shown = stands === offer.text ? 'text' : 'raw'
+      if (shown !== offer.shown) this.set({ ...offer, shown })
+    } else if (!holds(element, offer[offer.shown])) {
       // An undo brings the other one back.
       const shown = offer.shown === 'text' ? 'raw' : 'text'
       if (!holds(element, offer[shown])) return this.end()
@@ -150,8 +172,13 @@ export class AsSaid {
   swap = (): void => {
     const { offer } = this
     if (!offer?.element) return
-    const shown = offer.shown === 'text' ? 'raw' : 'text'
-    if (!replace(offer.element, offer[offer.shown], offer[shown])) return this.end()
+    // Undone a moment ago, it may not say so yet.
+    const stands = offer.words ? (offer.words.text() === offer.raw ? 'raw' : 'text') : offer.shown
+    const shown = stands === 'text' ? 'raw' : 'text'
+    const swapped = offer.words
+      ? offer.words.replace(offer[shown])
+      : replace(offer.element, offer[stands], offer[shown])
+    if (!swapped) return this.end()
     this.set({ ...offer, shown })
   }
 }

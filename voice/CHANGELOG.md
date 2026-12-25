@@ -4,6 +4,13 @@
 
 ### Added
 
+- **Dictation goes in where the caret is**, or over what is selected, and no
+  longer at the end of the draft. Spaces, the first letter and the last full stop
+  are fitted to the sentence around it. The words stay with the chat they were
+  meant for, also when another one is open by the time they come. `As I said it`
+  swaps them in the box that took them, and an undo takes the swap back. It
+  needs a console with `host.chat.holdPlace`; on an older one the text goes to
+  the end as before.
 - **`voice::call::stop` takes `discard`**, as `voice::dictation::stop` does, for a
   person who takes back their yes to who listens. What they were saying goes to
   nobody and is not in `turns`. Without it the last words are written as before,
