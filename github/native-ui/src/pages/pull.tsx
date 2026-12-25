@@ -644,7 +644,7 @@ export function PullFooter(props: { item: Item; seen: Seen; stacked?: boolean; b
   const stops = () => isOpen() && props.item.can.merge && auto()
   // What the answers take beside each other, their words whole; with less, two rows.
   const rows = () => {
-    const needs = !reviews() ? 0 : merges() ? 392 : stops() ? 488 : 0
+    const needs = !reviews() ? 0 : merges() ? 392 : stops() ? 492 : 0
     return !!props.stacked || under(needs + (props.bind ? LIST : 0))
   }
   const Ask = (p: { weight: number }) => (

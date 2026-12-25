@@ -56,7 +56,7 @@ describe('the answers', () => {
     const got = drawn(wide)
     for (const [tag, w] of Object.entries(got)) {
       const need = takes[tag === 'approve' && approved ? 'approved' : (tag as keyof typeof takes)]
-      expect(Math.ceil(w), `${tag}, ${at}, ${wide}`).toBeGreaterThanOrEqual(need)
+      expect(w, `${tag}, ${at}, ${wide}`).toBeGreaterThanOrEqual(need)
     }
     return Object.keys(got).sort()
   }
@@ -69,12 +69,12 @@ describe('the answers', () => {
         if (approved) pull.my_review = { id: 71, approved: true, older: false }
         if (auto) pull.auto_method = 'squash'
         const at = `${approved ? 'approved' : 'open'}${auto ? ', goes in by itself' : ''}`
-        for (const width of [360, 375, 390, 393, 402, 412, 440, 480, 500]) {
+        for (const width of [360, 375, 391, 392, 402, 412, 440, 480, 488, 491, 492, 500]) {
           await item('acme/shop', 482, w, { env: { width, height: 800 } })
           expect(whole(at, width, approved), at).toEqual(['approve', 'ask', auto ? 'stop-auto' : 'merge'])
           host.dispose()
         }
-        for (const width of [720, 745, 753, 800, 860, 1000]) {
+        for (const width of [720, 745, 752, 753, 800, 852, 853, 1000]) {
           host = await app(w, { env: { windowClass: 'wide', width, height: 800 } })
           await host.mount('root', {})
           await host.settle()
