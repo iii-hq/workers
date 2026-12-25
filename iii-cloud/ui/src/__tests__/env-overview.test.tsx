@@ -241,6 +241,11 @@ describe('the next-action card: one state for each combination of Env2', () => {
     expect(next(at).detail).toContain(`${left} It waits for you.`)
     const fix = { title: 'Fix #8 ready', detail: 'Checked here.', commit: passed.commit } as FixWaits
     expect(nextAction(at, DEV.id, { fix }).detail).toBe(`Checked here. ${left}`)
+    // The item of Needs you says it already: once, in its words, also when the folder has moved since (D-261).
+    for (const own of [left, 'Leaves out your 2 commits, not on GitHub yet: Prepara as ofertas, Muda o rodapé.'])
+      expect(nextAction(at, DEV.id, { fix: { ...fix, detail: `Checked here. ${own}` } }).detail).toBe(
+        `Checked here. ${own}`,
+      )
     // The check on the page is of another commit: what that fix has isn't known here.
     expect(nextAction(at, DEV.id, { fix: { ...fix, commit: 'c'.repeat(40) } }).detail).toBe('Checked here.')
     expect(next(s).detail).not.toContain('Leaves out')

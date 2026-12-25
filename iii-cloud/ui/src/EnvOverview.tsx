@@ -355,8 +355,10 @@ export function nextAction(
   const c = s.check?.environment_id === envId ? s.check : null
   const left = leavesOut(s, c)
   if (opts.fix) {
-    // What stays behind is known of the check on this page, and only when the fix is that one.
-    const its = left && c && sameCommit(c.commit, opts.fix.commit) ? ` ${left}.` : ''
+    // The item says what stays behind by itself (D-261). When it doesn't, as in a refusal, the check on this page
+    // knows it, and only when the fix is that one.
+    const said = opts.fix.detail.includes('Leaves out')
+    const its = left && !said && c && sameCommit(c.commit, opts.fix.commit) ? ` ${left}.` : ''
     return { state: 'fix', wait: true, primary: true, title: opts.fix.title, detail: `${opts.fix.detail}${its}` }
   }
 
