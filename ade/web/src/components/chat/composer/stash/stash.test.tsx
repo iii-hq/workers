@@ -383,3 +383,18 @@ it('does not stash a message of the queue', async () => {
     'queue',
   )
 })
+
+it('empties no draft once its composer is gone', async () => {
+  await render()
+  await type('one')
+  await act(async () => {
+    field().dispatchEvent(
+      new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true }),
+    )
+    root.unmount()
+  })
+  await settle()
+  expect(await storedCount()).toBe(1)
+  expect(onTextChange).not.toHaveBeenCalledWith('')
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+})
