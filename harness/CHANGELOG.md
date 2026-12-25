@@ -18,10 +18,10 @@
   next message, so the agent went on. An agent that somebody stops in its own
   terminal counts when its worker says so (`harness::turn::report` →
   `stopped_by: "person"`); with a worker that does not say it the queue goes on, as
-  before. A client without a Resume needs no change: the person's next typed
-  message sends what is held. A parent that stopped its sub-agent sends a task
-  again that is still wanted; what a caller wants to run after a stop, it sends
-  after the stop.
+  before. A client without a Resume needs no change if it sends the person's
+  messages with an `idempotency_key`: the next one sends what is held. A parent that
+  stopped its sub-agent sends a task again that is still wanted; what a caller wants
+  to run after a stop, it sends after the stop.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

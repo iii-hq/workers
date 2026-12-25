@@ -2468,7 +2468,7 @@ also `harness::stop` and a parent's, and whether or not the sender set
 `hold_on_restart`: a stop that starts the next message has not stopped the agent. So
 does an agent that somebody stops in its own terminal, when its worker reports
 `stopped_by: "person"`; with `switch`, `agent` or nothing the queue goes on. The
-person's next typed message takes it along, from any client, and so does
+person's next typed message (with an `idempotency_key`) takes it along, and so does
 `harness::resume_queued`. A message from an agent does not: a parent that stopped its
 sub-agent sends a task again that is still wanted. The contract is in
 the spec, [sections 6 to 9](../tech-specs/2026-12-chat-harnesses/README.md#part-2-running-a-turn-in-another-harness-harness-1150):
