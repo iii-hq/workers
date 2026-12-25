@@ -193,7 +193,9 @@ export function useSweep() {
     pick(m.key)
   }
   const step = (by: number) => {
-    const next = at() < 0 ? beside(picked(), by) : rows()[at() + by]?.key
+    // Rows that came late, by a search, have none that was there with it: the next one is the first of them.
+    const late = by > 0 && !rows().some((m) => order.includes(m.key))
+    const next = at() >= 0 ? rows()[at() + by]?.key : late ? rows()[0]?.key : beside(picked(), by)
     if (!next) return
     opened.leave()
     pick(next)
