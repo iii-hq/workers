@@ -369,6 +369,10 @@ describe('pull requests', () => {
             additions: 447,
             deletions: 50,
             autoMergeRequest: { enabledAt: 'x' },
+            mergeable: 'MERGEABLE',
+            mergeStateStatus: 'BLOCKED',
+            baseRefName: 'main',
+            headRefOid: 'c0ffee',
           },
         ]
       if (verb === 'view')
@@ -396,6 +400,16 @@ describe('pull requests', () => {
     ).toEqual([
       [9, 'open', 'fail', 2, 447, true, false],
       [4, 'merged', null, 0, null, false, true],
+    ])
+    expect(rows.map((r) => r.merge)).toEqual([
+      {
+        mergeable: 'MERGEABLE',
+        status: 'BLOCKED',
+        review: '',
+        base: 'main',
+        head: 'c0ffee',
+      },
+      undefined,
     ])
     expect(calls).toEqual(['list feat/x', 'view 4', 'checks 9'])
   })
@@ -703,7 +717,7 @@ describe('pull requests through gh in the folder', () => {
       '--limit',
       '5',
       '--json',
-      'number,title,url,state,isDraft,headRefName,additions,deletions,autoMergeRequest',
+      'number,title,url,state,isDraft,headRefName,additions,deletions,autoMergeRequest,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefOid',
     ])
   })
 

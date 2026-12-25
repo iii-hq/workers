@@ -66,6 +66,11 @@ function respond(fn: string, payload: Record<string, unknown> = {}) {
           additions: 447,
           deletions: 50,
           autoMergeRequest: null,
+          mergeable: 'MERGEABLE',
+          mergeStateStatus: 'BLOCKED',
+          reviewDecision: 'REVIEW_REQUIRED',
+          baseRefName: 'main',
+          headRefOid: 'c0ffee1234567890',
         },
       ])
     }
@@ -727,131 +732,225 @@ describe('ChatContextPanel', () => {
       }
     })
 
-    /** GitHub's answer when "Merge when ready" is clicked. */
-    const mergeAnswers = (now: object) =>
-      mocks.call.mockImplementation((fn: string, payload) =>
-        fn === 'github::exec' && payload.args?.at(-1)?.includes('headRefOid')
-          ? Promise.resolve({
-              value: { exit_code: 0, stdout: JSON.stringify(now) },
-            })
-          : respond(fn, payload),
-      )
-    const subject = {
-      number: 9,
-      title: 'Retry deliveries',
-      url: 'https://github.com/o/r/pull/9',
-      state: 'OPEN',
-      isDraft: false,
-      headRefName: 'feature',
-      headRefOid: 'c0ffee1234567890',
-      baseRefName: 'main',
-    }
+    const ghSays = (stdout: string, stderr = '') =>
+      Promise.resolve({
+        value: { exit_code: stderr ? 1 : 0, stdout, stderr },
+      })
+    /** The row as it is listed, how it is when it is looked at again, and
+     * what GitHub has against the merge. */
+    const github = ({
+      listed = {},
+      now = {},
+      refuses = '',
+    }: {
+      listed?: object
+      now?: object
+      refuses?: string
+    }) =>
+      mocks.call.mockImplementation(async (fn: string, payload) => {
+        const verb = fn === 'github::exec' ? payload.args?.[1] : ''
+        if (verb === 'merge') return ghSays('', refuses)
+        if (verb === 'list') {
+          const { value } = (await respond(fn, payload)) as {
+            value: { stdout: string }
+          }
+          const [row] = JSON.parse(value.stdout)
+          return ghSays(JSON.stringify([{ ...row, ...listed }]))
+        }
+        if (verb === 'view' && payload.args.at(-1).includes('headRefOid'))
+          return ghSays(
+            JSON.stringify({
+              state: 'OPEN',
+              isDraft: false,
+              headRefOid: 'c0ffee1234567890',
+              baseRefName: 'main',
+              ...now,
+            }),
+          )
+        return respond(fn, payload)
+      })
     const settle = () =>
       act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 0))
       })
     const merges = () => ghCalls().filter((c) => c.startsWith('pr merge'))
-    const question = () =>
-      document.querySelector<HTMLElement>('[role="alertdialog"]')
-    const answer = (name: string) =>
-      act(async () => {
-        const button = [...(question()?.querySelectorAll('button') ?? [])].find(
-          (el) => el.textContent === name,
+    const lists = () => ghCalls().filter((c) => c.startsWith('pr list'))
+    const mergeItem = () =>
+      [
+        ...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]'),
+      ].find((el) => !el.textContent?.startsWith('Auto-fix'))
+    const label = () => mergeItem()?.getAttribute('aria-label')
+    /** One click of a person; `detail` 2 is the second half of a double one. */
+    const clickMerge = async (detail = 1) => {
+      await act(async () => {
+        mergeItem()?.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true, detail }),
         )
-        expect(button, name).toBeDefined()
-        button?.click()
       })
+      await settle()
+    }
+    const press = (key: string, repeat = false) =>
+      act(async () => {
+        mergeItem()?.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key,
+            repeat,
+            bubbles: true,
+            cancelable: true,
+          }),
+        )
+      })
+    const ASKS = 'Auto-merge into main, later pushes too?'
 
-    it('asks before it merges, and merges the commit it named', async () => {
-      mergeAnswers(subject)
-      await open()
-      await act(async () => item('Merge when ready')?.click())
-      await settle()
+    it('asks in the menu, and the second click hands over the commit the row shows', async () => {
+      github({})
+      const view = await open()
+      expect(mergeItem()?.getAttribute('aria-description')).toContain(
+        'o/r#9, commit c0ffee1 into main.',
+      )
+      await clickMerge()
       expect(merges()).toEqual([])
-      for (const part of [
-        'o/r#9',
-        'Retry deliveries',
-        'c0ffee1',
-        'from feature into main',
-        'squashed',
-        '1 failed',
-      ]) {
-        expect(question()?.textContent).toContain(part)
-      }
-      await answer('Merge when ready')
-      await settle()
+      expect(label()).toBe(ASKS)
+      expect(mergeItem()?.textContent).toContain(ASKS)
+      expect(mergeItem()?.textContent).toContain('Now at c0ffee1, squashed.')
+      expect(view.querySelector('[role="status"]')?.textContent).toBe(
+        `${ASKS} Now at c0ffee1, squashed. Press again to confirm.`,
+      )
+      await clickMerge()
       expect(merges()).toEqual([
         'pr merge 9 -R o/r --auto --squash --match-head-commit c0ffee1234567890',
       ])
-      expect(ghCalls().filter((c) => c.startsWith('pr list'))).toHaveLength(2)
+      // The menu is closed, and the keyboard is back where it was opened.
+      const trigger = view.querySelector(
+        'button[aria-label="Actions for o/r#9"]',
+      )
+      expect(trigger?.getAttribute('aria-expanded')).toBe('false')
+      expect(document.activeElement).toBe(trigger)
+      expect(lists()).toHaveLength(2)
     })
 
-    it('stops when a newer commit came while the question was open', async () => {
-      const heads = ['1111111aaa', '2222222bbb']
-      const waiting: (() => void)[] = []
-      mocks.call.mockImplementation((fn: string, payload) =>
-        fn === 'github::exec' && payload.args?.at(-1)?.includes('headRefOid')
-          ? new Promise((resolve) => {
-              const headRefOid = heads.shift()
-              const stdout = JSON.stringify({ ...subject, headRefOid })
-              waiting.push(() => resolve({ value: { exit_code: 0, stdout } }))
-            })
-          : respond(fn, payload),
-      )
+    it('says that it merges now when nothing is missing, and does only that', async () => {
+      github({ listed: { mergeStateStatus: 'CLEAN' } })
       await open()
-      await act(async () => item('Merge when ready')?.click())
-      await settle()
-      // The question takes the menu's place.
-      expect(item('Merge when ready')).toBeUndefined()
-      await act(async () => waiting[0]())
-      await settle()
-      expect(question()?.textContent).toContain('1111111')
-      await answer('Merge when ready')
-      // It looks once more, and the push isn't what was asked about.
-      await act(async () => waiting[1]())
-      await settle()
+      await clickMerge()
+      expect(label()).toBe('Merge c0ffee1 into main?')
+      expect(mergeItem()?.textContent).toContain('merged now')
+      await clickMerge()
+      expect(merges()).toEqual([
+        'pr merge 9 -R o/r --squash --match-head-commit c0ffee1234567890',
+      ])
+    })
+
+    it('takes a double click and a held key for one', async () => {
+      github({})
+      await open()
+      await clickMerge()
+      await clickMerge(2)
+      expect(label()).toBe(ASKS)
+      await press('Escape')
+      expect(label()).toBe('Merge when ready')
+      await press('Enter')
+      await press('Enter', true)
+      await press('Enter', true)
+      expect(label()).toBe(ASKS)
       expect(merges()).toEqual([])
-      expect(question()?.textContent).toContain('1111111')
-      expect(question()?.textContent).toContain('A newer commit, 2222222')
+      await press('Enter')
+      await settle()
+      expect(merges()).toHaveLength(1)
     })
 
-    it('keeps the question open with the reason when GitHub refuses', async () => {
-      mergeAnswers(subject)
-      const answers = mocks.call.getMockImplementation()
-      mocks.call.mockImplementation((fn: string, payload) =>
-        payload?.args?.[1] === 'merge'
-          ? Promise.resolve({
-              value: { exit_code: 1, stdout: '', stderr: 'Head moved.' },
-            })
-          : answers?.(fn, payload),
-      )
-      await open()
-      await act(async () => item('Merge when ready')?.click())
-      await settle()
-      await answer('Merge when ready')
-      await settle()
-      expect(question()?.querySelector('[role="alert"]')?.textContent).toBe(
-        'Head moved.',
-      )
-    })
-
-    it('merges nothing on Cancel, or when GitHub does not say what', async () => {
-      mergeAnswers(subject)
-      await open()
-      await act(async () => item('Merge when ready')?.click())
-      await settle()
-      await answer('Cancel')
-      await settle()
-      expect(merges()).toEqual([])
-      act(() => root?.unmount())
-      container?.remove()
-      mergeAnswers({})
+    it('takes the first click back after three seconds, a press elsewhere, or with the menu', async () => {
+      github({})
       const view = await open()
-      await act(async () => item('Merge when ready')?.click())
-      await settle()
-      expect(question()).toBeNull()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        await act(async () => mergeItem()?.click())
+        expect(label()).toBe(ASKS)
+        await act(async () => vi.advanceTimersByTime(3_000))
+        expect(label()).toBe('Merge when ready')
+      } finally {
+        vi.useRealTimers()
+      }
+      const trigger = view.querySelector<HTMLElement>(
+        'button[aria-label="Actions for o/r#9"]',
+      )
+      const toggle = async () => {
+        await act(async () => trigger?.click())
+        await settle()
+      }
+      // A press elsewhere closes the menu too.
+      const closes = [
+        toggle,
+        () =>
+          act(async () => {
+            view.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+          }),
+      ]
+      for (const close of closes) {
+        await clickMerge()
+        expect(label()).toBe(ASKS)
+        await close()
+        await settle()
+        expect(mergeItem()).toBeUndefined()
+        await toggle()
+        expect(label()).toBe('Merge when ready')
+      }
       expect(merges()).toEqual([])
-      expect(view.textContent).toContain('Nothing was merged.')
+    })
+
+    it.each([
+      [
+        'a newer commit',
+        { headRefOid: '2222222bbb' },
+        'A newer commit, 2222222',
+      ],
+      ['another target branch', { baseRefName: 'next' }, 'It goes into next'],
+      ['no answer', { headRefOid: '' }, 'did not say how it stands'],
+    ])(
+      'merges nothing after %s, says so and reads the list again',
+      async (_, now, words) => {
+        github({ now })
+        const view = await open()
+        await clickMerge()
+        await clickMerge()
+        expect(merges()).toEqual([])
+        const alert = [...view.querySelectorAll('[role="alert"]')].map(
+          (el) => el.textContent,
+        )
+        expect(alert.join()).toContain('#9')
+        expect(alert.join()).toContain(words)
+        expect(alert.join()).toContain('Nothing was merged.')
+        expect(lists()).toHaveLength(2)
+      },
+    )
+
+    it("shows GitHub's refusal, and reads the list again", async () => {
+      github({ refuses: 'Auto merge is not allowed for this repository' })
+      const view = await open()
+      await clickMerge()
+      await clickMerge()
+      expect(view.textContent).toContain(
+        '#9: Auto merge is not allowed for this repository',
+      )
+      expect(lists()).toHaveLength(2)
+    })
+
+    it('turns it off with one click', async () => {
+      github({ listed: { autoMergeRequest: { enabledAt: 'x' } } })
+      await open()
+      expect(mergeItem()?.getAttribute('aria-checked')).toBe('true')
+      await clickMerge()
+      expect(merges()).toEqual(['pr merge 9 -R o/r --disable-auto'])
+    })
+
+    it('cannot ask about a row nobody has read', async () => {
+      github({ listed: { headRefOid: undefined } })
+      await open()
+      expect(mergeItem()?.getAttribute('aria-disabled')).toBe('true')
+      expect(mergeItem()?.textContent).toContain('not read yet')
+      await clickMerge()
+      await clickMerge()
+      expect(merges()).toEqual([])
     })
 
     it('dismisses a PR', async () => {

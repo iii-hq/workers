@@ -3,6 +3,7 @@ import { createContext, type RefObject, useEffect } from 'react'
 import { CHECKOUT_FLAGS, parseCheckout } from '@/lib/git-worktree'
 import type { IiiClient } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
+import type { MergeFacts } from '@/lib/pull-request-button'
 import { belongsToEntry } from '@/lib/sessions/entry-mapper'
 import type {
   Attachment,
@@ -1070,6 +1071,8 @@ export interface PullRequestRow extends PullRequestRef {
   /** GitHub merges it once its checks pass. */
   autoMerge: boolean
   headRefName: string | null
+  /** How it stands for a merge; absent when nobody read it. */
+  merge?: MergeFacts
   /** Named in the conversation rather than found by the branch. */
   mentioned: boolean
 }
@@ -1084,6 +1087,11 @@ export interface GhPullRequest {
   additions?: number
   deletions?: number
   autoMergeRequest?: unknown
+  mergeable?: string
+  mergeStateStatus?: string
+  reviewDecision?: string
+  baseRefName?: string
+  headRefOid?: string
 }
 
 /**
@@ -1178,7 +1186,7 @@ export interface PullRequestSource {
 }
 
 const PR_FIELDS =
-  'number,title,url,state,isDraft,headRefName,additions,deletions,autoMergeRequest'
+  'number,title,url,state,isDraft,headRefName,additions,deletions,autoMergeRequest,mergeable,mergeStateStatus,reviewDecision,baseRefName,headRefOid'
 
 /**
  * Pull requests read with `gh`, through either runner. A failure (no `gh`,
@@ -1330,6 +1338,17 @@ export async function readPullRequests(
       deletions: typeof pr.deletions === 'number' ? pr.deletions : null,
       autoMerge: Boolean(pr.autoMergeRequest),
       headRefName: pr.headRefName ?? null,
+      ...(pr.mergeable && pr.headRefOid
+        ? {
+            merge: {
+              mergeable: pr.mergeable,
+              status: pr.mergeStateStatus ?? '',
+              review: pr.reviewDecision ?? '',
+              base: pr.baseRefName ?? '',
+              head: pr.headRefOid,
+            },
+          }
+        : {}),
       mentioned,
     })
   }
