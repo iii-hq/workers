@@ -20,7 +20,7 @@ import { useCopyFlash } from '@iii-dev/console-ui/hooks'
 import { Bot, ChevronDown, Copy, ExternalLink, RefreshCw, Rocket } from '@iii-workers/icons'
 import { type ReactNode, useContext, useEffect, useRef, useState } from 'react'
 import { AgentBar } from './AgentRow'
-import { AutoButton, PublishButton } from './AutoButton'
+import { AutoButton, PUBLISH, PublishButton } from './AutoButton'
 import { agentNudge, checkBar, isFloating } from './agentView'
 import { useDeployments } from './api'
 import {
@@ -56,7 +56,7 @@ import {
 } from './findings'
 import { FixLineCard } from './fixLine'
 import { type FixWaits, isFixOf } from './fixWaits'
-import { askAgent, canOpenChat, chatOf, handOff, openAgentChat } from './handoff'
+import { askAgent, canOpenChat, chatOf, handOff, openAgentChat, publish } from './handoff'
 import { hubOf, useActions, useCheckError, useChecking, useLocked } from './hub'
 import { canOpenIde, inWorkspace, OpenInIde, workspaceDir } from './ide'
 import { type Mark, MarkIcon } from './marks'
@@ -1811,19 +1811,18 @@ export function CheckStage(props: CheckStageProps) {
         variant: 'info',
         headline: `${source} moved after the check`,
         detail: `${sha7(c.commit)} ${c.ready ? 'passed' : 'was checked'}, but ${source} now ends at ${sha7(tipHere)}. Only a checked commit can be deployed.`,
-        acts: [
-          { label: `Check ${sha7(tipHere)}`, onClick: () => void useCheckout(), disabled: running },
-          ...(deployableCheck(c)
-            ? [
-                {
-                  label: `Deploy the checked commit ${sha7(c.commit)}, leaving out the newer commits on ${source}`,
-                  onClick: startDeploy,
-                  deploys: true,
-                },
-              ]
-            : []),
-        ],
-        lock: `Check ${sha7(tipHere)} first.`,
+        ...(production
+          ? // A check of production takes nothing from the folder: the newer commits go by a pull request of their own.
+            { acts: [{ label: PUBLISH, onClick: () => void publish(host, s), disabled: running || !canAsk }] }
+          : {
+              acts: [
+                { label: `Check ${sha7(tipHere)}`, onClick: () => void useCheckout(), disabled: running },
+                ...(deployableCheck(c)
+                  ? [{ label: `Deploy ${sha7(c.commit)}`, onClick: startDeploy, deploys: true }]
+                  : []),
+              ],
+              lock: `Check ${sha7(tipHere)} first.`,
+            }),
       })
     }
     if (err && err.code in DOCKER_HEAD) {

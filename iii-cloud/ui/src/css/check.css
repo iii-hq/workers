@@ -198,6 +198,12 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-acts > * {
   flex: 0 1 auto;
 }
+/* Whole in a narrow column: the words go on in a second line, never under the card's edge. */
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-acts > button {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-acts-row {
   display: flex;
   flex-wrap: wrap;
