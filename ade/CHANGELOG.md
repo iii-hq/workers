@@ -79,6 +79,9 @@
 
 ### Fixed
 
+- **The message field takes the cursor when something asks for it, also on a phone.** In a chat nobody
+  had written in yet it stayed out with touch. New chat itself leaves a phone's keyboard down, as
+  opening a chat does.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
