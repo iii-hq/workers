@@ -682,8 +682,8 @@ async fn a_call_that_does_more_than_it_was_judged_for_is_asked_with_all_it_is_gi
     turn.turn_id.push('x');
     let two = json!({ "src": "b", "dst": "c" });
     judged(&fake, &turn, "shell::fs::mv", two).await;
-    let card = cards(&fake).await.into_iter();
-    let card = card.filter(|c| c.turn_id == turn.turn_id).next().unwrap();
+    let mut cards = cards(&fake).await.into_iter();
+    let card = cards.find(|c| c.turn_id == turn.turn_id).unwrap();
     assert_eq!(card.card.permission.unwrap()["kind"], "function");
     // A line for a shell is refused, and says how it is done.
     let line = json!({ "command": "git status | sh" });

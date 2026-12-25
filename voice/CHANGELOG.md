@@ -8,7 +8,8 @@
   Code conversation a model that hears and speaks at once (OpenAI's GPT-Live, over
   `router::talk`) talks with the person, and the side chat's own agent looks up what
   it asks for. `voice::talk::options` says for free whether it can start, and what to
-  ask the person; `start` refuses `not_agreed` before anything leaves. New
+  ask the person; `start` refuses `not_agreed` before anything leaves. A new talk
+  ends the one that is open on the engine: only one is paid at a time. New
   settings: `talk.provider`, `talk.model`, `talk.voice`, `talk.pause_after_secs`
   and `talk.limit_minutes`. It needs llm-router, provider-openai and harness of
   the same release.

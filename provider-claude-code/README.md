@@ -663,19 +663,28 @@ tool that asks every time) stays a card, as before.
 The side chat of a conversation is an iii session (chat-harnesses H34): Claude
 Code never sees its calls. The harness puts each one to
 `claude-code::permissions::check { session_id, tool, input, allow? }` first,
-with `tool` one of `Bash`, `Read`, `Edit` and `WebFetch` and `allow` the rules
-the person gave that side chat. The answer is `{ decision: allow | deny | ask,
-reads, reason?, card?, rule? }`.
+with `tool` one of `Bash`, `Read`, `Grep`, `Edit` and `WebFetch` and `allow` the
+rules the person gave that side chat. A command comes as the words that will run
+(`argv`), never as a line. The answer is `{ decision: allow | deny | ask, reads,
+reason?, card?, rule?, leaves_out? }`.
 
 It reads the rules of the conversation, the folder (`.claude/settings.json`,
 and `settings.local.json` at the root of the repository), the account's folder
 and the organization's managed settings, and the mode: what the rules screen
 shows or the mode of the transcript's last prompt, whichever is stricter. Then:
 
-- a deny rule refuses, an ask rule asks, also for a command nested in the line;
-- a line runs when each of its commands is allowed by a rule or only reads, in
-  the conversation's folders. A line with a variable, a substitution or a
-  subshell is not taken apart and asks, unless `Bash` as a whole is allowed;
+- a deny rule refuses, an ask rule asks, also for a command that another one runs
+  (`env`, `xargs`, `sh -c`, `find -exec`);
+- a deny rule on a file holds for every way to read or change it: a command that
+  names it, has it in an option, goes through its folder, or asks git for it. A
+  `Grep` over its folder gets it in `leaves_out`. When a program this does not
+  know could reach one, it asks, also in `bypassPermissions`;
+- a command runs when a rule allows it, and what it runs, or when it only reads, in
+  the conversation's folders. What only reads is a short list, with the options
+  of each that are known (`src/cli/check/reads.rs`), and git only in a repository
+  whose settings run no program. What cannot be told from the words asks;
+- an edit of a whole folder asks, or is refused when something in it may not be
+  changed;
 - `acceptEdits` and `auto` allow edits in the folders. `auto`'s classifier
   cannot be asked from outside: what it would judge asks;
 - `plan` refuses edits, `dontAsk` refuses what would ask, and

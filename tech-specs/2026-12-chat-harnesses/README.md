@@ -774,10 +774,12 @@ cards, steers or stops it, starts sub-agents, or changes a Claude Code rule.
 
 ### A talk
 
-1. **Start.** Voice asks the harness for a digest (what the conversation is
-   about, its last exchanges, what it is doing now: cut from the outline without a
-   model, at most 6 thousand tokens, framed as data and not as instructions) and
-   opens the link with it, in `input`.
+1. **Start.** Voice asks the harness for a digest (how the conversation began,
+   its last messages word for word with their command lines, what it is doing
+   now: cut from the outline without a model, at most 18 KB, framed as data and
+   not as instructions) and opens the link with it, in `input`. One talk at a
+   time on an engine: a new one ends the one that is open, in whatever side chat
+   and app (`replaced`), before it opens its own link.
 2. **Small things** (what was just said, the digest) GPT-Live answers itself.
 3. **Look-ups.** `session.delegation.created` carries no text, only an id. Voice
    sends the words not yet delivered to the side chat (`harness::send`, marked
@@ -832,14 +834,23 @@ for GPT-Live, so the text sent to it is in the minute. The look-ups are billed
 ### Consent, key, data
 
 First time on a device, before the microphone opens: **"Talk through OpenAI?"**
-"Your voice goes to OpenAI while you talk, at about US$ 0.05 a minute on your
-OpenAI key." Then what goes, which depends on who consults. Buttons: "Start
-talking", "Not now". Price and names come from the worker, not from the app.
+The text is the worker's (`question` of `voice::talk::options`), so that it
+changes with what is sent and every app shows the same: who talks (GPT-Live, by
+OpenAI), that it gets the conversation *without being asked for it* (how it began
+and its last messages word for word with their commands, up to 18 KB; then what is
+new, about every 20 seconds) and every looked-up answer; who looks things up, and
+what that one reads; the price. Buttons: "Start talking", "Not now".
 
 | Who consults | To OpenAI | To the consulting provider |
 |---|---|---|
-| An OpenAI model | "your voice, and what it reads of this conversation, of files and of commands to answer you" (digest, outline, passages, results of functions) | the same company |
-| Claude, or another provider | "your voice, a summary of this conversation, and every answer it looks up, to be spoken" (digest, notes of point 7, the answers' text) | the outline, the passages and the results of functions; for Claude that company has the conversation already, for any other the question names it too |
+| An OpenAI model | the voice, the digest, the notes of point 7, the answers; and what is on the right | the outline, the passages and the results of functions: the same company, said apart all the same |
+| Claude, or another provider | the voice, the digest, the notes of point 7, the answers | the outline, the passages and the results of functions; Claude's company has the conversation already, any other is named in the question |
+
+**Secrets of a known shape** (a private key, `sk-…`, `password=…`, a URL with a
+password) are masked in all of it, `[masked]`, and in the results of the side
+chat's own calls. That is a help and not a promise: one in another shape passes,
+and what the person types or says to the side chat is not touched. No text on a
+screen counts on it.
 
 A typed side chat asks the `consult` question alone, and only when the model's
 provider is not the conversation's own.
@@ -870,14 +881,39 @@ in question.
 
 New and read-only: `claude-code::permissions::check { session_id, tool, input }`
 → `allow | deny | ask`. The harness translates `shell::exec*` to `Bash`, the
-reading `coder::*` and `shell::fs::*` to `Read`, the writing ones to `Edit`,
-`web::fetch` to `WebFetch`. The order is [Claude Code's
+reading `coder::*` and `shell::fs::*` to `Read`, a search to `Grep`, the writing
+ones to `Edit`, `web::fetch` to `WebFetch`. The order is [Claude Code's
 own](https://code.claude.com/docs/en/permission-modes): deny, ask, allow, mode.
+
+**What is judged is what runs, and what is not wholly understood is a card.**
+
+- *Commands.* `shell::exec` has no shell. The harness splits the line once, the
+  check gets the words (`argv`), and the function runs those same words
+  (`command` and `args`). An operator outside quotes is refused, with how to do it.
+- *Reads.* The commands that run as a read are a short list, each with the options
+  that are known to only read (`echo`, `pwd`, `ls`, `cat`, `head`, `tail`, `wc`,
+  `grep`, `find`, and nine subcommands of `git`). Any other program or option asks.
+  Git only in a repository whose own settings run no program.
+- *A denied file* is denied to every reader: a command that names it, has it as
+  the value of an option, or goes through the folder it is in; what git keeps of
+  it. A search runs without it (`leaves_out`, put in the search's own exclusions). A
+  program nobody knows asks when such a file is within its reach, also in
+  `bypassPermissions`.
+- *A whole folder* (`shell::fs::sed` with `path`, a removal, a move, a mode)
+  asks, or is refused when something in it may not be touched.
+- *The web.* Only GET and HEAD with nothing sent are judged by the address; a
+  body, a header or another method is a card. Redirects are off: the next address is a
+  call of its own.
+- *Arguments* the translation does not know (`env`, `stdin`, another folder's
+  worktree) are a card that shows all the function is given.
+- *A yes on a card* is judged again at that moment: a deny written since wins.
+- *A side chat without its record* runs nothing (`side_chat_no_record`). The record
+  is deleted last, after the turn that it judges.
 
 | In the conversation | In the side chat |
 |---|---|
 | deny, ask rule | refused; card |
-| allow rule, any scope | runs if every command of the line is allowed or only reads; a protected path (`.git`, `.claude`) is a card |
+| allow rule, any scope | runs if the command, and each one that it runs, is allowed or only reads; a protected path (`.git`, `.claude`) is a card |
 | `default` | reads in its folders and commands that only read run; the rest is a card |
 | `acceptEdits` | also edits in its folders |
 | `auto` | as `acceptEdits`: its classifier cannot be asked from outside, so what it would judge is a card |
@@ -906,9 +942,10 @@ from today's main, on top of the rules of the decision bar already there.
 
 | What | Where |
 |---|---|
-| The side chat's record, model, yes, outline, search, permissions | `harness/src/side_chat/consult/` |
+| The side chat's record, model, yes, outline, search, permissions | `harness/src/side_chat/consult/` (`translate.rs`: a call in Claude Code's words; `judge.rs`; `mask.rs`) |
 | `harness::side-chat::{consult, digest, said, settle, take-back}`, for the apps and voice | the same |
-| `claude-code::permissions::check` | `provider-claude-code/src/cli/check.rs` |
+| `claude-code::permissions::check` | `provider-claude-code/src/cli/check.rs` (`check/argv.rs`: the words; `check/reads.rs`: what only reads) |
+| The calls that harness, provider-claude-code, ide and web are all tested on | `harness/tests/side-chat-corpus/` |
 | `router::talk`, `router::talk::options`: any provider that answers `provider::<id>::talk` | `llm-router/src/talk.rs` |
 | GPT-Live's link | `provider-openai/src/talk.rs` |
 | `voice::talk::{options, start, push, hush, stop}`; the decisions apart from the wires | `voice/src/talk/machine.rs`, `driver.rs` |
@@ -927,6 +964,36 @@ prompt 130 thousand tokens, 5 of 5 right; outline and search 34 thousand (22
 with short ids), 5 of 5; the last 24 KB and search 13 thousand, 4 of 5. Haiku's
 first word 0.95 s (0.59–1.66, 56 calls), iii's loop 0.2 s. Claude's own voice
 answered in 1.6 s.
+
+### What an independent review found
+
+Read before a merge, by someone who had not written it, with proofs that ran.
+All nine are mended, each with a test that fails without the mend:
+
+| | Found | Now |
+|---|---|---|
+| 1 | The check read the command as a shell does and `shell::exec` runs no shell: `find . \| echo -maxdepth 0 -exec sh -c '…' ';'` was "a read", in `plan` too, and ran `sh`. | The words are split once, judged, and run. |
+| 2 | `web::fetch` was judged by its address alone: a POST with a body was a read, and a redirect led to another, even a denied, site. | GET and HEAD with nothing sent; no redirects. |
+| 3 | `shell::fs::sed` with a folder was judged by the folder and rewrote `.claude/settings.json` and git's hooks. The same for removals, moves and modes. | A card always, or every file is judged. |
+| 4 | `deny Read` was passed by searches, `cut`, `git show`, `git blame`, `diff --from-file`, `grep -f`. | Denied to every reader; searches leave it out. |
+| 5 | The question said "a summary"; the last messages go as they are, and news every 20 seconds. | It says so. Known secrets are masked. |
+| 6 | A card allowed after a new deny rule still ran. | Judged again. |
+| 7 | While a side chat was deleted, its last call was judged as an ordinary session's. | Refused without the record, which goes last. |
+| 8 | An agent could call `consult`, `digest`, `said`, `settle` and `take-back`. | Denied in `iii-permissions.yaml`. |
+| 9 | Two talks could be open, and paid, at once. | A new one ends the other. |
+
+Then the check was attacked by its own tests: 336 written calls, 165 of them
+harmful, are translated by the harness, judged by the provider and run by `ide`'s and
+`web`'s own functions in a temporary folder; and commands made at random are
+judged and run. Nothing allowed as a read changed a file, showed a denied one or
+left the folder.
+
+**Known limits.** A listing shows the *name* of a denied file, never what is in
+it. An interpreter that the person allowed by a rule, or that `bypassPermissions`
+runs, does what its code says and nobody reads that code; the check sees the files
+it names. A `harness::hook::pre-trigger` hook of the person's own may still change
+a call after it was judged. Between the check and the call a file can change
+under both.
 
 ### Not chosen
 

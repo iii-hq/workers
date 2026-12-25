@@ -1794,11 +1794,18 @@ conversation's next message would, resolved for each reply.
 
 **What it may do** is what the conversation may do at that moment. Every call
 is put to `<harness>::permissions::check` in that harness's words
-(`shell::exec` is `Bash`, `coder::read-file` is `Read`, `coder::update-file` is
-`Edit`, `web::fetch` is `WebFetch`): `allow` runs, `deny` is refused, `ask` is a
+(`shell::exec` is `Bash`, `coder::read-file` is `Read`, `coder::search` is
+`Grep`, `coder::update-file` is `Edit`, `web::fetch` is `WebFetch`): `allow` runs,
+`deny` is refused, `ask` is a
 permission card in the side chat with Allow once, Always allow in this side
-chat and Deny. A function with no name there, one on another machine, and any
-answer that does not come are a card. A yes for the side chat stays in it and is
+chat and Deny. A function with no name there, one on another machine, an argument
+the translation does not know, and any answer that does not come are a card.
+A command line is split into its words once: they are judged, and they run. An
+operator of a shell (`|`, `>`, `$`) outside quotes is refused, since
+`shell::exec` has no shell. A search runs without the files the conversation
+may not read, and `web::fetch` follows no redirect. A yes is judged again when
+it comes: a deny written since wins. A turn of such a side chat whose record is
+gone runs nothing (`side_chat_no_record`); the record is deleted after the turn. A yes for the side chat stays in it and is
 no rule of the conversation; it is offered for a rule the harness names, or for a
 function by its name, never for one that does what it is given (a command, code,
 other functions). The hooks of `harness::hook::pre-trigger`, and with
@@ -1810,8 +1817,13 @@ yet (they need an `idempotency_key`): until `settle { key }` the turn may read,
 but nothing that acts runs and no card opens. `take-back { key }` stops the turn
 and takes the words and what was answered to them off the conversation's path.
 `said` writes what a live voice heard and said itself, never while a turn runs.
-`digest` is a short account of the conversation for a voice that cannot hold it
-whole; with `after`, what is new since.
+`digest` is the conversation for a voice that cannot hold it whole: how it began
+and its last messages, word for word with their command lines, at most 18 KB;
+with `after`, what is new since.
+
+**Secrets of a known shape** are masked (`[masked]`) in all that a model gets of
+the conversation and in the results of the side chat's calls. It is a help, not a
+promise, and it does not touch what the person says to the side chat.
 
 ## Claude Code accounts
 

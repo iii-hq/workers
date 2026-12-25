@@ -823,9 +823,9 @@ the same events without it.
 The side chat of a Claude Code conversation is a session of iii that
 [consults it](../harness/README.md#side-chats). A talk speaks in it through a
 model that hears and speaks at the same time, OpenAI's GPT-Live, over
-[`router::talk`](../llm-router/README.md). It knows a summary of the
-conversation. What it cannot answer it hands over, and the side chat's own agent
-looks it up, under the conversation's permissions:
+[`router::talk`](../llm-router/README.md). It knows how the conversation began and
+its last messages. What it cannot answer it hands over, and the side chat's own
+agent looks it up, under the conversation's permissions:
 
 ```text
 push audio ──▶ router::talk ──▶ its voice, as it comes ──▶ the app
@@ -849,10 +849,13 @@ iii call voice::talk::stop talk_id=k_… talk_token=…
   (`talk_no_provider`, `talk_no_key`, `talk_key_refused`, `talk_no_model`,
   `talk_unknown`, `side_chat_no_model`) with the `ways_out`. Nobody takes the
   place of a service or a model that cannot.
+- **One talk at a time on an engine.** A new one ends the one that is open, in
+  whatever side chat and app (`replaced`): each is paid by the minute.
 - **Nothing leaves without a yes.** `agreed.talk` names who may hear the person
-  and get the summary; `agreed.consult` whose model may read the conversation, when
-  it is not the one that has it. `question` in `options` is what to ask, with
-  who gets what and the price, and what a yes puts in `agreed`. `start` refuses
+  and get the conversation's beginning, last messages and news; `agreed.consult`
+  whose model may read the conversation, when it is not the one that has it.
+  `question` in `options` is what to ask, with who gets what, word for word and
+  unasked, and the price, and what a yes puts in `agreed`. Show it as it is. `start` refuses
   `not_agreed` before a link opens or the conversation is read. The yeses of a
   dictation or a call do not count here.
 - Every step goes to `output_function_id`, and to nobody else: `state`
@@ -899,9 +902,11 @@ What it sends is below, and what the engine's traces keep of it is in
   model on the engine's own machine only, whatever the step says.
 - **A call's words go to the agent**, as messages of the side chat, on the model
   its conversation runs on.
-- **A talk sends more**: the person's voice, silence included, a summary of the
-  conversation, notes of what it does meanwhile and the text of the answers, all
-  to the service that talks. What the side chat's agent reads to answer goes to the
+- **A talk sends more**: the person's voice, silence included, how the
+  conversation began and its last messages word for word with their commands (up to
+  18 KB), what is new in it about every 20 seconds, and the text of the answers,
+  all to the service that talks. The harness masks secrets of a known shape in
+  what it gives, which is a help and not a promise. What the side chat's agent reads to answer goes to the
   model that looks things up. `voice::talk::start` needs
   [a yes to each](#talks-a-side-chat-in-real-time).
 - **A service or an address you chose gets what it is for**: the sound of a
