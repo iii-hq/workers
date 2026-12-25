@@ -120,7 +120,7 @@ fn first_steps() -> Value {
         .flat_map(|w| [capital(&w), w])
         .collect();
     let words = words.iter().map(|w| begins(w));
-    let words: Vec<Value> = words.chain([begins(ABOUT)]).collect();
+    let words: Vec<Value> = words.chain([begins(ABOUT), begins(SIGNED)]).collect();
     json!({
         "input.step": { "$eq": 0 },
         "input.depth": { "$eq": 0 },
@@ -131,6 +131,8 @@ fn first_steps() -> Value {
     })
 }
 
+/// How a message of Slack's begins, with who wrote it: what it asks for is after that ([`said`]).
+const SIGNED: &str = "<@";
 /// How else a message begins that asks to publish: its agent hears of the way ([`crate::publish::HOW`]).
 const WANTS: &[&str] = &["can you", "push", "quero", "manda"];
 /// The words that say it is a deployment, and no issue of the code.
@@ -236,7 +238,7 @@ async fn notes(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
     }
     let (mut notes, mut takes) = (vec![], vec![]);
     for entry in new.iter().filter(theirs) {
-        let text = first_text(&entry["message"]);
+        let text = said(entry);
         if let Some(asked) = to_publish(entry) {
             let mut chat = match opened_from(ctx, session, true, until).await {
                 Opened::Person(chat) => chat,
@@ -319,7 +321,7 @@ fn their_language(ctx: &Ctx, new: &[Value]) -> String {
     let secrets = env_values(ctx);
     let typed = new.iter().rev().filter(|entry| is_typed(entry));
     let mut words = typed.map(|entry| {
-        let text = first_text(&entry["message"]);
+        let text = said(entry);
         let text = iii_activity::without_context(&text).trim();
         crate::moment::clean(text, &secrets, WORDS_MAX)
     });
@@ -388,14 +390,14 @@ async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
     if !first {
         return news().await;
     }
-    let before = before.map(|entry| first_text(&entry["message"]));
+    let before = before.as_ref().map(said);
     let before = before.as_deref().map(iii_activity::without_context);
     let linked = !ctx.linked.here().is_empty();
     // `taken`: the messages with nothing else for the agent.
     let (mut notes, mut ready, mut taken) = (vec![], None, 0);
     let mut not_here = false;
     for entry in new.iter().filter(|entry| is_typed(entry)) {
-        let text = first_text(&entry["message"]);
+        let text = said(entry);
         let words = iii_activity::without_context(&text);
         let to_publish = crate::publish::asked(ctx, words, before);
         let to_fix = asks_to_fix(words) && linked;
@@ -438,7 +440,7 @@ async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
     // No reading more: whose turn it is came with the step, and whose conversation it is the function asks. Never beside
     // where it is done, which says to call nothing.
     let speaks = |entry: &Value| {
-        let text = first_text(&entry["message"]);
+        let text = said(entry);
         crate::publish::speaks_of_it(iii_activity::without_context(&text))
     };
     let how = linked
@@ -502,7 +504,7 @@ pub(crate) async fn last_typed(ctx: &Ctx, session: &str, until: Instant) -> Opti
     let tail = timeout_at(until, tail).await.ok()?.ok()?;
     let mut all = tail["messages"].as_array()?.iter().rev();
     let last = all.find(|entry| is_sent(entry) && is_typed(entry))?;
-    Some(first_text(&last["message"]))
+    Some(said(last))
 }
 
 /// The work that goes on in this conversation.
@@ -1284,10 +1286,23 @@ pub(crate) async fn on_the_page(ctx: &Ctx, h: &Handoff, text: &str) -> Option<In
 
 /// What somebody wrote, without what a screen or this worker puts around it.
 fn words_of(entry: &Value) -> String {
-    let text = first_text(&entry["message"]);
+    let text = said(entry);
     match is_ours(entry) {
         true => crate::minichat::person_text(&text),
         false => iii_activity::without_context(&text).to_owned(),
+    }
+}
+
+/// A message, with the card that a screen puts on top of it. A channel signs one with who wrote it, before the words,
+/// and puts what others said in the thread after them: the words are what the harness keeps as the person's.
+fn said(entry: &Value) -> String {
+    let text = first_text(&entry["message"]);
+    match iii_activity::words_of_the_person(entry.get("origin")) {
+        Some(words) if !is_ours(entry) => {
+            let card = text.len() - iii_activity::without_context(&text).len();
+            format!("{}{words}", &text[..card])
+        }
+        _ => text,
     }
 }
 
@@ -1844,6 +1859,7 @@ mod tests {
             "Quero publicar a loja-api",
             "Can you get my changes live?",
             "push my work live",
+            "<@U1>: Publish my commits",
         ] {
             assert!(asked("user", text, 0, 0), "{text}");
             assert!(

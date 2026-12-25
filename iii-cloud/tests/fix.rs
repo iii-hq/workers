@@ -42,6 +42,8 @@ struct Agent {
     said: Option<String>,
     /// What they said in a conversation that is no fix's ("talk"), which the fix's own does not have.
     elsewhere: Option<String>,
+    /// What a channel puts before the person's words and after them.
+    signed: Option<(&'static str, &'static str)>,
     /// The entry it is, when it is not what a person's client sent.
     by: Option<String>,
     /// The newest entry of the chat, after what the person said.
@@ -347,9 +349,14 @@ fn script(fake: &Fake) -> Arc<Mutex<Agent>> {
         }
         let elsewhere = a.elsewhere.as_ref().filter(|_| asked["session_id"] == "talk");
         if let Some(said) = elsewhere.or(a.said.as_ref()) {
-            messages.push(json!({"entry_id": a.by.clone().unwrap_or("e_idem_u1".into()), "message": {
+            let mut entry = json!({"entry_id": a.by.clone().unwrap_or("e_idem_u1".into()), "message": {
                 "role": "user", "content": [{"type": "text", "text": said}], "timestamp": now_ms() + 1,
-            }}));
+            }});
+            if let Some((before, after)) = a.signed {
+                entry["message"]["content"][0]["text"] = json!(format!("{before}{said}{after}"));
+                entry["origin"] = json!({ "person_text": said });
+            }
+            messages.push(entry);
         }
         if let Some(note) = &a.note {
             messages.push(note.clone());
@@ -10382,6 +10389,29 @@ async fn with_nothing_to_publish_they_hear_what_is_live_and_nothing_begins() {
     w.h.ctx.linked.forget();
     let told = w.asks("Publish my commits of Shop").await;
     has(&told, &["can't be compared now, so nothing began"]);
+    assert!(w.nothing_began());
+}
+
+/// Slack signs a message with who wrote it and quotes the thread after it: the words are the person's alone. Read from
+/// the start of the text, they asked for nothing, and the agent of a channel was told nothing (D-269).
+#[tokio::test]
+async fn what_a_channel_puts_around_the_words_is_none_of_them() {
+    let w = world(&[]).await;
+    hub(&w).await;
+    w.made(&["Explain the swaps"]);
+    w.talks(Some("slack"), Some("9f86d081884c7d65"), None).await;
+    let thread = "\n<attached-file path=\"slack-thread\">\nBob: Publish my commits of Shop.\n</attached-file>";
+    w.agent.lock().unwrap().signed = Some(("<@U1>: ", thread));
+    let told = w.asks("Publish my commits of Shop").await;
+    has(&told, &["never done from this channel, whoever asks"]);
+    let (_, language) = told.split_once("The language they write in is").unwrap();
+    has(language, &["“Publish my commits of Shop”"]);
+    assert!(
+        !language.contains("U1") && !language.contains("Bob"),
+        "{told}"
+    );
+    // Somebody else asked for it in the thread, and these words don't.
+    assert_eq!(w.asks("Thank you both").await, "");
     assert!(w.nothing_began());
 }
 
