@@ -48,11 +48,15 @@ async fn an_answer_reaches_the_stream_and_closes_it() {
             thread_ts: "1.2".into(),
             is_dm: true,
             ts: Some("3.4".into()),
+            entry_id: "e1".into(),
             ..Default::default()
         },
     );
 
-    slack::stream::on_assistant_text(&deps, "s1", "76 passed", 1)
+    let message = serde_json::from_value(json!({ "role": "assistant", "timestamp": 1,
+        "content": [{ "type": "text", "text": "76 passed" }] }))
+    .unwrap();
+    slack::stream::on_assistant_message(&deps, "s1", "e1", &message, 1)
         .await
         .expect("Slack takes the text");
     slack::stream::finalize(&deps, "s1").await.unwrap();

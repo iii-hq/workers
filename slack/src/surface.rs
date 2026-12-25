@@ -19,7 +19,7 @@ use crate::functions::notify::{NotifyRequest, NotifyResponse};
 use crate::response::SlackResponse;
 use crate::types::{
     MessageAddedEvent, MessageUpdatedEvent, PendingApprovalRecord, PendingResolvedEvent,
-    TurnCompletedEvent,
+    TurnCompletedEvent, TurnStartedEvent,
 };
 
 pub struct FunctionSpec {
@@ -140,6 +140,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<NotifyRequest, NotifyResponse>("slack::notify", "Out-of-band session send."),
         spec::<MessageAddedEvent, BindingAck>("slack::on-message-added", "Stream binding."),
         spec::<MessageUpdatedEvent, BindingAck>("slack::on-message-updated", "Stream binding."),
+        spec::<TurnStartedEvent, BindingAck>("slack::on-turn-started", "Turn binding."),
         spec::<TurnCompletedEvent, BindingAck>("slack::on-turn-completed", "Finalize binding."),
         spec::<PendingApprovalRecord, BindingAck>("slack::on-pending-created", "Approval binding."),
         spec::<PendingResolvedEvent, BindingAck>("slack::on-pending-resolved", "Approval binding."),
