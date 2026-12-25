@@ -7,15 +7,17 @@ import {
 } from '@/components/shadcn/tooltip'
 import { ComposerPill } from '@/components/ui/ComposerPill'
 import type { PermissionNote } from '@/lib/chat-permissions'
+import { GENERAL_ANCHOR } from '@/pages/Configuration/lib/general-settings-index'
 import { openGeneralSettingsRow } from '@/pages/Configuration/lib/reveal-general-row'
 
 /** Where a note leads (`PermissionNote.opens`). */
 export function openPermissionNote(note: PermissionNote) {
   const { opens } = note
-  if ('settings' in opens) openGeneralSettingsRow(opens.settings)
-  else if ('project' in opens)
-    requestProjectDialog({ mode: 'edit', projectId: opens.project })
-  else window.location.hash = '#/workers'
+  if ('workers' in opens) window.location.hash = '#/workers'
+  else if ('settings' in opens) openGeneralSettingsRow(opens.settings)
+  // No chat page is open that could show the project's dialog.
+  else if (!requestProjectDialog({ mode: 'edit', projectId: opens.project }))
+    openGeneralSettingsRow([GENERAL_ANCHOR.skipPermissions])
 }
 
 /** A crossed-out shield where nothing is asked: it has to say so alone. */

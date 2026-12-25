@@ -98,10 +98,18 @@ const chat: Conversation = {
 }
 
 let root: Root | null = null
+let answered = () => {}
+const backend = {
+  id: 'real',
+  stream: async function* () {},
+  onAskChanged: (_id: string, onEvent: () => void) => {
+    answered = onEvent
+    return () => {}
+  },
+}
 async function open(conversation: Conversation) {
   const noop = vi.fn()
-  const backend = { id: 'real', stream: async function* () {} }
-  root = createRoot(document.createElement('div'))
+  root ??= createRoot(document.createElement('div'))
   await act(async () => {
     root?.render(
       <TooltipProvider>
@@ -215,4 +223,23 @@ it("follows its conversation's project of today in a side chat", async () => {
   }
   ctx.conversations = [{ ...chat, id: 's_main', projectId: 'p_skip' }]
   expect(await open(side)).toBe('Skips prompts')
+})
+
+it('says at once what an answered card or a new message changed', async () => {
+  const settled = () =>
+    act(async () => {
+      await new Promise((done) => setTimeout(done, 350))
+    })
+  engine.mode = 'default'
+  expect(await open(chat)).toBe('Claude Code asks')
+  await settled()
+  engine.mode = 'acceptEdits'
+  await act(async () => answered())
+  await settled()
+  expect(composer.props?.permissionNote?.label).toBe('Accepts edits')
+  engine.mode = 'plan'
+  const next = { id: 'm2', role: 'assistant', content: 'Ok', createdAt: 2 }
+  await open({ ...chat, messages: [...chat.messages, next] } as Conversation)
+  await settled()
+  expect(composer.props?.permissionNote?.label).toBe('Plans first')
 })
