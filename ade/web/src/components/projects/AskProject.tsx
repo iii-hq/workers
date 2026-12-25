@@ -59,6 +59,9 @@ export interface AskProjectHandle {
    * nothing to ask, or it is not known yet: the dialog has its own picker.
    */
   askForDialog: () => boolean
+  /** A chat started in this folder without a question: when it is gone, the
+      chat gets the next one of its project, or says so. */
+  check: (chatId: string, dir: string) => void
 }
 
 interface Asked {
@@ -180,6 +183,13 @@ export function AskProject({
     setOpen(true)
     return true
   }
+  const picked = usePickedProject({
+    chats: conversations,
+    projects,
+    projectsKnown: available && loaded && !error,
+    onWorkingDir,
+    onMoveToProject: move,
+  })
   const request = useAskRequest({
     settled,
     chats: conversations,
@@ -199,15 +209,11 @@ export function AskProject({
       saved.retry()
       return settled && show(null)
     },
+    check: (chatId, dir) => {
+      const to = currentPlace({ workingDir: dir }, projects, [])
+      if (to) picked.pick(chatId, to)
+    },
   }))
-
-  const picked = usePickedProject({
-    chats: conversations,
-    projects,
-    projectsKnown: available && loaded && !error,
-    onWorkingDir,
-    onMoveToProject: move,
-  })
 
   /** Put the chat there. Its own place is where it is already. */
   const place = (chat: Conversation, to: NewChatPlace) => {

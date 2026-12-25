@@ -2484,14 +2484,12 @@ export function useConversations(
   }, [])
   /** The place of the chat whose text is saved changed. */
   const saveNewChatPlace = useCallback((id: string, noProject: boolean) => {
-    if (newChatDraftOwnerRef.current === id)
-      // Its own text: another window may have saved one since.
-      saveNewChatDraft(
-        draftTextsRef.current.get(id) ??
-          conversationsRef.current.find((c) => c.id === id)?.draftText ??
-          loadNewChatDraft(),
-        noProject,
-      )
+    if (newChatDraftOwnerRef.current !== id) return
+    const own =
+      draftTextsRef.current.get(id) ??
+      conversationsRef.current.find((c) => c.id === id)?.draftText
+    // Another window saved its text since: that one keeps its own place.
+    if (own === loadNewChatDraft()) saveNewChatDraft(own, noProject)
   }, [])
   const [activeId, setActiveId] = useState<string | null>(() => loadActiveId())
   const interimModelRef = useRef<ModelId | null>(null)
@@ -4673,7 +4671,8 @@ export function useConversations(
 
   const ensureSession = useCallback(
     async (id: string, titleHint?: string) => {
-      const conv = conversations.find((c) => c.id === id)
+      // As it is now: its folder may have changed since the send began.
+      const conv = conversationsRef.current.find((c) => c.id === id)
       if (!serverEnabled || !conv) return
       const metaUpdate = preSendMetaUpdate(conv)
       if (metaUpdate) {
@@ -4755,7 +4754,6 @@ export function useConversations(
     },
     [
       serverEnabled,
-      conversations,
       patchConversation, // Sent: the session holds its draft now, not the new chat's slot.
       forgetNewChatDraft,
     ],

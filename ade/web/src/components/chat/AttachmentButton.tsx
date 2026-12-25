@@ -17,7 +17,9 @@ import type { Attachment } from '@/types/chat'
 // square to 32px where a pointer aims (see composer-chrome.ts).
 
 interface AttachmentButtonProps {
-  onAttach: (attachments: Attachment[]) => void
+  onAttach?: (attachments: Attachment[]) => void
+  /** Takes the files at once and reads them itself, instead of `onAttach`. */
+  onFiles?: (files: File[]) => void
   disabled?: boolean
 }
 
@@ -26,6 +28,7 @@ interface AttachmentButtonProps {
  *  and tightened at `sm`. */
 export function AttachmentButton({
   onAttach,
+  onFiles,
   disabled,
 }: AttachmentButtonProps) {
   const inputRef = useRef<HTMLInputElement>(null)
@@ -33,7 +36,8 @@ export function AttachmentButton({
   const handlePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? [])
     if (files.length === 0) return
-    onAttach(await attachmentsFromFiles(files))
+    if (onFiles) onFiles(files)
+    else onAttach?.(await attachmentsFromFiles(files))
     /* allow re-picking the same file */
     e.target.value = ''
   }

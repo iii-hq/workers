@@ -172,14 +172,28 @@ describe('the new chat across a browser restart', () => {
     expect(newChat().noProject).toBeUndefined()
   })
 
-  it('saves its place with its own text, not with another window’s', async () => {
+  it('leaves what another window saved since, text and place', async () => {
     await boot()
     await act(async () => api.setDraftText(newChat().id, 'mine'))
     await boot()
     localStorage.setItem('iii-chat-new-draft', 'from another window')
     await act(async () => api.chooseNoProject(newChat().id))
     await boot()
-    expect(newChat()).toMatchObject({ draftText: 'mine', noProject: true })
+    expect(newChat().draftText).toBe('from another window')
+    expect(newChat().noProject).toBeUndefined()
+  })
+
+  it('has its session in the folder it was given while the send began', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setWorkingDir(id, '/w/link'))
+    const { ensureSession: begun } = api
+    await act(async () => api.setWorkingDir(id, '/w/real'))
+    vi.mocked(ensureSession).mockRejectedValue(new Error('stop here'))
+    await act(async () => begun(id, 'hi').catch(() => {}))
+    const sent = JSON.stringify(vi.mocked(ensureSession).mock.calls[0]?.[0])
+    expect(sent).toContain('/w/real')
+    expect(sent).not.toContain('/w/link')
   })
 
   it('is made without a project when the draft says so', async () => {

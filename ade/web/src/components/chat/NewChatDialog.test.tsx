@@ -126,19 +126,31 @@ describe('NewChatDialog', () => {
     )
   })
 
+  /** A file that is read only once the test says so. */
+  const slowFile = () => {
+    const file = new File(['x'], 'notes.txt', { type: 'text/plain' })
+    let reader: FileReader | undefined
+    const slow = vi
+      .spyOn(FileReader.prototype, 'readAsDataURL')
+      .mockImplementation(function (this: FileReader) {
+        reader = this
+      })
+    return {
+      file,
+      arrive: () => {
+        slow.mockRestore()
+        reader?.readAsDataURL(file)
+      },
+    }
+  }
+
   it.each([
     ['Create', 'onCreate'],
     ['Open as a full chat', 'onOpenFull'],
   ] as const)(
     'waits with %s for a pasted file that is still read',
     async (label, left) => {
-      const file = new File(['x'], 'notes.txt', { type: 'text/plain' })
-      let reader: FileReader | undefined
-      const slow = vi
-        .spyOn(FileReader.prototype, 'readAsDataURL')
-        .mockImplementation(function (this: FileReader) {
-          reader = this
-        })
+      const { file, arrive } = slowFile()
       const calls = await mount({
         workingDir: '/w/web',
         noProject: false,
@@ -152,8 +164,7 @@ describe('NewChatDialog', () => {
         )
       await act(async () => button()?.click())
       expect(calls[left]).not.toHaveBeenCalled()
-      slow.mockRestore()
-      reader?.readAsDataURL(file)
+      arrive()
       await vi.waitFor(async () => {
         await act(async () => new Promise((done) => setTimeout(done, 5)))
         expect(calls[left]).toHaveBeenCalledOnce()
@@ -166,6 +177,53 @@ describe('NewChatDialog', () => {
       )
     },
   )
+
+  it('sends once when Enter comes just as the file has arrived', async () => {
+    const { file, arrive } = slowFile()
+    const { onCreate } = await mount({
+      workingDir: null,
+      noProject: false,
+      text: 'look at this',
+      files: [file],
+    })
+    const enter = () =>
+      document.body
+        .querySelector('textarea')
+        ?.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        )
+    await act(async () => enter())
+    // Outside `act`, as a browser does it: drawn first, effects after that.
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', false)
+    const drawn = new MutationObserver(() => {
+      if (byLabel('Attachments')) enter()
+    })
+    drawn.observe(document.body, { childList: true, subtree: true })
+    arrive()
+    await vi.waitFor(() => expect(onCreate).toHaveBeenCalled())
+    await new Promise((done) => setTimeout(done, 30))
+    drawn.disconnect()
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    expect(onCreate).toHaveBeenCalledOnce()
+  })
+
+  it('waits for a file of the attach button too', async () => {
+    const { file, arrive } = slowFile()
+    const { onOpenFull } = await mount()
+    const input = document.body.querySelector('input[type="file"]')
+    Object.defineProperty(input, 'files', { value: [file] })
+    await act(async () =>
+      input?.dispatchEvent(new Event('change', { bubbles: true })),
+    )
+    await act(async () => byLabel('Open as a full chat')?.click())
+    expect(onOpenFull).not.toHaveBeenCalled()
+    arrive()
+    await vi.waitFor(async () => {
+      await act(async () => new Promise((done) => setTimeout(done, 5)))
+      expect(onOpenFull).toHaveBeenCalledOnce()
+    })
+    expect(onOpenFull.mock.calls[0]?.[0].attachments).toHaveLength(1)
+  })
 
   it('keeps what is written when the model list is read again', async () => {
     await mount()

@@ -2796,8 +2796,8 @@ export function ChatView({
         return
       }
 
-      // A folder somebody picked for a new chat is gone: its first message
-      // does not run in another one behind their back.
+      // The folder picked for a new chat is gone, or not ours to open: its
+      // first message does not run in another one behind the person's back.
       const pickedDir =
         workingDirEnabled &&
         conversation.draft &&
@@ -2809,7 +2809,7 @@ export function ChatView({
         onAppendMessage(
           conversationId,
           makeSystemNotice(
-            `the folder of this chat no longer exists (${pickedDir}). Pick a folder in the composer and send again.`,
+            `the folder of this chat can't be opened (${pickedDir}). Pick a folder in the composer and send again.`,
             'warn',
           ),
         )

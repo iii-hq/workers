@@ -95,7 +95,7 @@ describe('the places a new chat can start in', () => {
     expect(placeGroups(places, null, 'zzz').matched).toBe(false)
   })
 
-  it('finds a folder by its whole path, as it is copied', () => {
+  it('finds a folder by its whole path, with a slash at its end too', () => {
     const places = newChatPlaces(
       [project('Shop', '/home/alex/code/shop'), web],
       [saved('/home/alex/notes', 1)],
@@ -104,7 +104,7 @@ describe('the places a new chat can start in', () => {
       'projects',
       ['Shop'],
     ])
-    expect(drawn(places, ' /home/alex/notes ')[0][0]).toBe('folders')
+    expect(drawn(places, ' /home/alex/notes/ ')[0][0]).toBe('folders')
     expect(drawn(places, '/w/web')[0]).toEqual(['projects', ['web']])
   })
 

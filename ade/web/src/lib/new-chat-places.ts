@@ -197,8 +197,8 @@ export function placeGroups(
         { value: 'projects', label: 'Projects', items: of('project', places) },
         { value: 'folders', label: 'Folders', items: of('folder', places) },
       ],
-      // Paths are listed from "~": a whole one is looked up the same way.
-      tildePath(query.trim()),
+      // Paths are listed from "~" and end without a slash: so is a typed one.
+      tildePath(query.trim()).replace(/(?<=.)\/+$/, ''),
     )
     return {
       groups: [...found, { value: 'none', items: [NO_PROJECT_PLACE] }],

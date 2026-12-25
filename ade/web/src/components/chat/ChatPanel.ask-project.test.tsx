@@ -5,7 +5,10 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { Conversation } from '@/types/chat'
 
-const mocks = vi.hoisted(() => ({ useConversationsCtx: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  useConversationsCtx: vi.fn(),
+  validateWorkspaceDir: vi.fn(),
+}))
 
 vi.mock('@/lib/conversations-context', () => ({
   useConversationsCtx: mocks.useConversationsCtx,
@@ -40,6 +43,10 @@ vi.mock('./ChatView', () => ({ ChatView: () => <div data-chat /> }))
 vi.mock('@/lib/backend/folders', async (original) => ({
   ...(await original<typeof import('@/lib/backend/folders')>()),
   listSavedFolders: async () => [],
+}))
+vi.mock('@/lib/working-dir', async (original) => ({
+  ...(await original<typeof import('@/lib/working-dir')>()),
+  validateWorkspaceDir: mocks.validateWorkspaceDir,
 }))
 vi.mock('@/lib/iii-client', () => ({
   // Never answers, so what a test puts in place stands.
@@ -123,6 +130,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.clearAllMocks()
   localStorage.clear()
+  mocks.validateWorkspaceDir.mockReturnValue(new Promise(() => {}))
   setChatCapabilitiesForTests({ projects: true })
   seedTwo()
 })
@@ -180,6 +188,38 @@ it('does not ask from the plus on a project', async () => {
   expect(setWorkingDir).toHaveBeenCalledWith('draft', '/w/web')
   expect(list()).toBeNull()
   expect(loadNewChatNoProject()).toBe(false)
+})
+
+it("starts in the project's next folder when the one of the plus is gone", async () => {
+  await mount()
+  await act(async () =>
+    seedChatProjectsForTests(
+      [
+        {
+          id: 'web',
+          name: 'web',
+          color: 'blue',
+          folders: ['/w/web', '/w/web-docs'],
+          created_at_ms: 1,
+          updated_at_ms: 1,
+        },
+      ],
+      2,
+    ),
+  )
+  let looked = (_result: object) => {}
+  mocks.validateWorkspaceDir
+    .mockReturnValueOnce(new Promise((done) => (looked = done)))
+    .mockResolvedValue({ ok: true, path: '/w/web-docs' })
+  await click('[data-plus]')
+  const ctx = mocks.useConversationsCtx()
+  mocks.useConversationsCtx.mockReturnValue({
+    ...ctx,
+    conversations: [{ ...ctx.conversations[0], workingDir: '/w/web' }],
+  })
+  await rerender()
+  await act(async () => looked({ ok: false, error: 'gone', code: 'S211' }))
+  expect(setWorkingDir).toHaveBeenLastCalledWith('draft', '/w/web-docs')
 })
 
 it('asks before the quick dialog, which then has the project', async () => {

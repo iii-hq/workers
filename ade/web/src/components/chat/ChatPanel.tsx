@@ -539,6 +539,7 @@ export function ChatPanel({
       const id = createNew()
       showInPane(id)
       setWorkingDir(id, path)
+      askProjectRef.current?.check(id, path)
       saveNewChatNoProject(false)
       setNarrowView('chat')
     },
