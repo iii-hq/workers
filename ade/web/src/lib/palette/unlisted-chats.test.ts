@@ -38,13 +38,13 @@ async function shownIds(
   hits: SessionSearchHit[],
   read: ReturnType<typeof reader>,
 ) {
-  return [...(await withUnlistedChats(hits, held, read)).keys()]
+  return [...(await withUnlistedChats(hits, held, read)).chats.keys()]
 }
 
 describe('withUnlistedChats', () => {
   it('adds an old conversation without reading it', async () => {
     const read = reader({})
-    const chats = await withUnlistedChats(
+    const { chats } = await withUnlistedChats(
       [hit('new'), hit('old', { root_session_id: 'old' })],
       held,
       read,
@@ -108,36 +108,48 @@ describe('withUnlistedChats', () => {
     ])
   })
 
-  it('leaves out a hit that is gone or cannot be read, and keeps the rest', async () => {
+  it('leaves out a hit that is gone, and counts one that cannot be read', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const read = vi.fn(async (id: string) => {
       if (id === 'broken') throw new Error('offline')
       return null
     })
-    expect(
-      await shownIds(
-        [
-          child('broken', 'subagent'),
-          child('gone', 'subagent'),
-          hit('old', { root_session_id: 'old' }),
-        ],
-        read,
-      ),
-    ).toEqual(['new', 'old'])
+    const { chats, unread } = await withUnlistedChats(
+      [
+        child('broken', 'subagent'),
+        child('gone', 'subagent'),
+        hit('old', { root_session_id: 'old' }),
+      ],
+      held,
+      read,
+    )
+    expect([...chats.keys()]).toEqual(['new', 'old'])
+    expect(unread).toBe(1)
+    expect(warn.mock.calls.map(([text]) => text)).toEqual([
+      '[palette] could not read broken',
+    ])
+    warn.mockRestore()
   })
 
   it('does not hold the other rows back for a read that hangs', async () => {
     vi.useFakeTimers()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       const read = vi.fn(
         (_: string) => new Promise<SessionMeta | null>(() => {}),
       )
-      const shown = shownIds(
+      const found = withUnlistedChats(
         [child('slow', 'subagent'), hit('old', { root_session_id: 'old' })],
+        held,
         read,
       )
       await vi.advanceTimersByTimeAsync(2_000)
-      expect(await shown).toEqual(['new', 'old'])
+      const { chats, unread } = await found
+      expect([...chats.keys()]).toEqual(['new', 'old'])
+      expect(unread).toBe(1)
+      expect(warn).toHaveBeenCalledTimes(1)
     } finally {
+      warn.mockRestore()
       vi.useRealTimers()
     }
   })

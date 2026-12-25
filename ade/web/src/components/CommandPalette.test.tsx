@@ -136,7 +136,7 @@ describe('CommandPalette row tags', () => {
     const asked: string[] = []
     const liveSearch = async ({ text }: { text: string }) => {
       asked.push(text)
-      return [
+      const entries = [
         {
           id: 'chat:s_1',
           kind: 'chat',
@@ -148,6 +148,7 @@ describe('CommandPalette row tags', () => {
           run: () => {},
         } satisfies PaletteEntry,
       ]
+      return { entries, unread: 0 }
     }
     const chats: PaletteEntry[] = [
       ...entries,
@@ -182,7 +183,7 @@ describe('CommandPalette row tags', () => {
     const asked: string[] = []
     const liveSearch = async ({ text }: { text: string }) => {
       asked.push(text)
-      return []
+      return { entries: [], unread: 0 }
     }
     await act(async () => {
       root.render(
@@ -204,20 +205,77 @@ describe('CommandPalette row tags', () => {
     expect(asked).toEqual([])
   })
 
+  // "No results" for a chat that exists, with nothing that says why.
+  it('says that a matching chat could not be loaded, where chats are searched', async () => {
+    const show = async (initialQuery: string) => {
+      await act(async () => {
+        root.render(
+          <CommandPalette
+            key={initialQuery}
+            open
+            onClose={() => {}}
+            localEntries={[]}
+            onOpenWorker={() => {}}
+            onOpenFunction={() => {}}
+            readInventory={readInventory}
+            liveSearch={async ({ text }) => ({
+              entries: [],
+              unread: text === 'one' ? 1 : 2,
+            })}
+            initialQuery={initialQuery}
+          />,
+        )
+      })
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 200))
+      })
+      return document.querySelector('[data-unread-chats]')?.textContent
+    }
+    const heard = () => document.querySelector('[role=status]')?.textContent
+    expect(await show('@one')).toBe('Couldn’t load a matching chat.')
+    expect(await show('other')).toBe('Couldn’t load 2 matching chats.')
+    // A screen reader hears it once nobody types any more.
+    expect(heard()).toBe('')
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1_000))
+    })
+    expect(heard()).toBe('Couldn’t load 2 matching chats.')
+    // The next query is news of its own, also with the same words.
+    const input = document.querySelector('input') as HTMLInputElement
+    const setValue = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set
+    await act(async () => {
+      setValue?.call(input, 'another')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(heard()).toBe('')
+    for (const wait of [200, 1_000])
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, wait))
+      })
+    expect(heard()).toBe('Couldn’t load 2 matching chats.')
+    expect(await show('>other')).toBeUndefined()
+  })
+
   // CodeRabbit on #1892: rows answered for one query must not stand once the
   // query changes, while the next answer is still in flight.
   it('drops live rows that answered an earlier query', async () => {
     const liveSearch = ({ text }: { text: string }) =>
       text === 'alpha'
-        ? Promise.resolve([
-            {
-              id: 'chat:s_alpha',
-              kind: 'chat',
-              title: 'Alpha chat',
-              run: () => {},
-            } satisfies PaletteEntry,
-          ])
-        : new Promise<PaletteEntry[]>(() => {})
+        ? Promise.resolve({
+            entries: [
+              {
+                id: 'chat:s_alpha',
+                kind: 'chat',
+                title: 'Alpha chat',
+                run: () => {},
+              } satisfies PaletteEntry,
+            ],
+            unread: 0,
+          })
+        : new Promise<never>(() => {})
     await act(async () => {
       root.render(
         <CommandPalette
@@ -276,7 +334,7 @@ describe('CommandPalette row tags', () => {
           onOpenFunction={() => {}}
           readInventory={readInventory}
           sources={sources}
-          liveSearch={() => new Promise<PaletteEntry[]>(() => {})}
+          liveSearch={() => new Promise<never>(() => {})}
           initialQuery="#report"
         />,
       )
