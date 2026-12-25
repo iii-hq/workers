@@ -52,12 +52,14 @@ Event: the `PendingApprovalRecord` plus `status: "pending"` — ids
 caller's own, so a surface can show where the call runs), denormalized
 `session_title` / `session_description` / `session_metadata` (omitted when
 session-manager was unreachable at hold time), sub-agent `depth`, `kind`
-and, for a `filesystem_access` hold, `access_request`. The optional
+and, for a `filesystem_access` hold, `access_request`; for a hold the policy
+asked for, its `policy_reason`. The optional
 `approved` field is `true` only while `approval::resolve` resumes an allowed
 `function` call, so a later gate binding of the same call in the same turn
 continues; it is absent (false) on a new hold.
 Self-sufficient for notification copy — no follow-up reads needed, and safe
-to forward to push/Slack payloads (arguments are redacted and clipped).
+to forward to push/Slack payloads (arguments are redacted and clipped;
+`policy_reason` is clipped only, so it is as safe as what your policy writes).
 
 ### `approval::on-pending-resolved`
 
@@ -152,17 +154,18 @@ the gate hold/deny.
 - **Policy function (optional)**: set `policy.function_id` to have the gate
   ask a function of your own about a call no inline rule matched. It is
   called in the gate's namespace with
-  `{ function_id, namespace?, session_id, args, args_withheld? }` (args
+  `{ function_id, namespace?, session_id, args, args_withheld?, judged? }` (args
   whole, credentials replaced: values under credential-named keys, values
   the called function's registered request schema marks `writeOnly`, and
   every value when that schema cannot be read or walked through, in which
   case `args_withheld: true` says so and an `allow` holds the call instead
   of letting it run) and must answer
   `{ decision: "allow" | "deny" | "needs_approval", reason?, rule_id?, matched_constraint? }`
-  within `policy.timeout_ms` (default 2000, below 4000 so a hold still fits in
-  the hook's 5000 ms). An answer without a valid `decision` holds the call; no
-  answer denies it (`gate_unavailable`). `approval::evaluate` asks it too, so
-  the policy must not change anything when asked; an `approval::*` function
+  within `policy.timeout_ms` (for all questions about one call; default 2000,
+  below 4000 so a hold still fits in the hook's 5000 ms). An answer without a valid `decision` holds the call; no
+  answer denies it (`gate_unavailable`), or holds it when the question was the
+  judged one (`always_judge`). `approval::evaluate` asks it too, so the policy
+  must not change anything when asked; an `approval::*` function
   is refused as the policy.
 - **Floor (optional)**: `never` lists function patterns agents may not call
   in any mode (denied even under `full`, whatever the grants); `always_ask`
@@ -170,7 +173,9 @@ the gate hold/deny.
   `auto`; only an `approved_always` grant for the exact function lets a call
   through, and a call whose first matching inline rule is a `deny`, or that
   no inline rule matches and the policy denies or cannot answer for, stays
-  denied). A held call a person allowed is the exception: on its resume, a
+  denied); `always_judge` lists patterns whose arguments the policy judges
+  first, in every mode, with `judged: true`: its deny denies, its allow goes
+  on as if unlisted, anything else holds, and no grant lifts either. A held call a person allowed is the exception: on its resume, a
   later binding of the gate does not ask the policy again, so a policy that
   would now deny it does not stop it; `never`, the configuration-write
   guard and a matching inline deny still do. Patterns use
@@ -178,7 +183,7 @@ the gate hold/deny.
   boot fails on a stored value with one (a `--config` seed with one fails to
   load, which stops a first boot), a reload keeps the last good
   configuration (a `null` entry included), and the schema refuses the common mistakes at the form.
-  While either list is non-empty, the gate denies `configuration::set`,
+  While one of the lists is non-empty, the gate denies `configuration::set`,
   `ensure`, `register` and `migrate` to agents in every mode, so no agent
   rewrites the entry that holds the floor through them. Anything else that
   can change the stored entry (its files, through a shell) is the
@@ -188,8 +193,8 @@ the gate hold/deny.
   Grants come from `approval::approve-always`: the console's "approve always"
   on a prompt, or any other caller outside an agent's turn that can reach it
   (and anything that can write the `approval_settings` state scope). A pending
-  record does not say why a call was held, so a console cannot single out an
-  `always_ask` prompt. `approval::clear-settings` drops a session's grants.
+  record says why a call was held only through `policy_reason`, the policy's
+  own words, so a console cannot single out an `always_ask` prompt. `approval::clear-settings` drops a session's grants.
 
 ## What not to do
 
@@ -198,10 +203,11 @@ the gate hold/deny.
   self-escalates to `full`; with `configuration::set` it rewrites the gate's
   entry. The gate's backstop is partial: `human_only_function` denies
   `approval::*` in every mode, and the floor guard denies the
-  `configuration::*` writes only while `never` or `always_ask` lists
+  `configuration::*` writes only while `never`, `always_ask` or `always_judge` lists
   anything. Keep both off agent allow-lists.
 - **Don't give agents `list_pending` / `get_pending` either**: read-only and
-  redacted, but they enumerate held calls **across sessions** (same
+  their arguments redacted (a `policy_reason` is not), but they enumerate held
+  calls **across sessions** (same
   multi-tenant leak caveat as `session::list`).
 - **Don't execute a held function yourself** after an allow — always go
   through `approval::resolve` so the harness runs the call through its

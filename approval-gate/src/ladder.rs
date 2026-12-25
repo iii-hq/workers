@@ -5,7 +5,7 @@
 //!   1. human-only target → deny (the handlers check this first, before the
 //!      snapshot; repeated here so the policy is never asked about one)
 //!   2. `never` match → deny, in every mode; no grant lifts it. While
-//!      `never` or `always_ask` lists anything, a configuration write
+//!      `never`, `always_ask` or `always_judge` lists anything, a configuration write
 //!      ([`CONFIGURATION_WRITES`]) → deny too, in every mode: the floor
 //!      protects itself from an agent that would rewrite the gate's entry.
 //!      Then a sub-agent in another harness ([`decision::is_foreign_spawn`])
@@ -22,6 +22,12 @@
 //!      was made) while the `rules` list is valid as a whole; a probe of such
 //!      a call holds while a policy applies;
 //!      `always_allow`, allow rules and the policy do not lift it
+//!      An `always_judge` match comes before both holds: the policy function is
+//!      asked in every mode. deny → deny, needs_approval → hold, and so do no
+//!      policy, no answer and an unreadable one. allow → the ladder goes on
+//!      as if the call were not listed: the list never lets a call run that
+//!      would not have run anyway. No grant lifts its hold: the arguments
+//!      decided
 //!   4. mode full → allow
 //!   5. approved_always hit → allow
 //!   6. mode auto AND always_allow hit → allow
@@ -34,8 +40,10 @@
 //!      arguments are not the call's, which the policy may judge
 //!
 //! Inline rules are the operator's explicit lines; the policy decides the
-//! rest. `never` and `always_ask` are the deployment's floor under both, and
-//! under every mode. No writes happen here: holding is the gate's job.
+//! rest. `never`, `always_ask` and `always_judge` are the deployment's floor
+//! under both, and under every mode. No writes happen here: holding is the gate's job.
+
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -100,7 +108,11 @@ pub enum Asker {
     /// the person's allow stands over it; where the ladder would ask, the
     /// call holds, and the hold path lets it through.
     Approved,
+    /// `approval::evaluate` with arguments that need not be the call's.
     Probe,
+    /// `approval::evaluate` whose caller vouches that these are the arguments
+    /// it will run the call with: decided as the hook would.
+    ExactProbe,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -122,6 +134,20 @@ pub enum HoldCause {
     PersonAllowed,
     /// A sub-agent in another harness: the person approves each one.
     ForeignSpawn,
+    /// An `always_judge` pattern covers the call and the policy gave no
+    /// verdict: none is configured, or it failed or timed out.
+    Unjudged { pattern: String },
+}
+
+impl HoldCause {
+    /// Why the policy wants a person, in its own words: one line, clipped
+    /// ([`policy::parse_reply`]). `None` for every other cause.
+    pub fn policy_reason(&self) -> Option<&str> {
+        match self {
+            Self::Policy { reason } => reason.as_deref(),
+            _ => None,
+        }
+    }
 }
 
 pub async fn decide(
@@ -134,7 +160,18 @@ pub async fn decide(
     if decision::is_human_only(call.function_id) {
         return Outcome::Deny(Denial::HumanOnly);
     }
-    if let Some(floor) = floor(cfg, settings, call, policy_client, asker).await {
+    if let Some(denial) = floor_denial(cfg, call) {
+        return Outcome::Deny(denial);
+    }
+    let spent = match judged(cfg, settings, call, policy_client, asker).await {
+        Judged::Stops(outcome) => return outcome,
+        Judged::Passes { spent } => spent,
+    };
+    // From here on a judged call is any other call: where the policy is asked
+    // about those, it is asked about this one too, in what is left of its time.
+    let policy = cfg.policy_for_the_rest().map(|policy| policy.after(spent));
+    let policy = policy.as_ref();
+    if let Some(floor) = floor(cfg, settings, call, policy_client, asker, policy).await {
         return floor;
     }
     if decision::pre_policy_allow(
@@ -168,10 +205,10 @@ pub async fn decide(
             rule_id,
             matched_constraint,
         }),
-        Decision::NeedsApproval => match &cfg.policy {
+        Decision::NeedsApproval => match policy {
             None => Outcome::Hold(HoldCause::NoRule),
             Some(_) if !rules_valid => Outcome::Hold(HoldCause::NoRule),
-            Some(policy_cfg) => ask_policy(policy_cfg, call, policy_client, asker).await,
+            Some(policy_cfg) => ask_policy(policy_cfg, call, policy_client, asker, false).await,
         },
     }
 }
@@ -182,6 +219,7 @@ async fn ask_policy(
     call: &CallView<'_>,
     policy_client: &dyn PolicyClient,
     asker: Asker,
+    judged: bool,
 ) -> Outcome {
     if asker == Asker::Approved {
         return Outcome::Hold(HoldCause::PersonAllowed);
@@ -192,11 +230,12 @@ async fn ask_policy(
         implicit_namespace: call.implicit_namespace,
         session_id: call.session_id,
         args: call.arguments,
+        judged,
     };
     let policy_id = policy_cfg.function_id.clone();
     match policy::consult(policy_client, policy_cfg, &subject).await {
         PolicyVerdict::Allow => match asker {
-            Asker::Gate => Outcome::Allow,
+            Asker::Gate | Asker::ExactProbe => Outcome::Allow,
             Asker::Probe => Outcome::Hold(HoldCause::PolicyAllowedProbe),
             Asker::Approved => Outcome::Hold(HoldCause::PersonAllowed),
         },
@@ -220,15 +259,15 @@ async fn ask_policy(
         PolicyVerdict::Unavailable { error } => {
             // `error` is a kind, never a remote message: the client reports
             // it that way (`policy::error_kind`).
-            tracing::warn!(policy = %policy_id, error = %error, "policy call failed; denying the call");
+            tracing::warn!(policy = %policy_id, error = %error, "the policy gave no answer; a judged call holds, any other is denied");
             Outcome::Deny(Denial::PolicyUnavailable { policy: policy_id })
         }
     }
 }
 
 /// The `configuration` worker's writes. Any of them could replace the gate's
-/// own entry and drop `never` / `always_ask`, so while either lists anything
-/// they are denied in every mode, whatever the grants, rules or policy. The
+/// own entry and drop `never`, `always_ask` or `always_judge`, so while one
+/// lists anything they are denied in every mode, whatever the grants, rules or policy. The
 /// human-only check covers only `approval::*`.
 pub const CONFIGURATION_WRITES: [&str; 4] = [
     "configuration::set",
@@ -241,11 +280,17 @@ pub const CONFIGURATION_WRITES: [&str; 4] = [
 /// nor its pending record: a `never` match, the configuration-write guard,
 /// or lists that do not compile. `approval::gate` runs this before it holds
 /// a redelivered step again, so a call added to `never` after it was held is
-/// denied, not held. `None` with both lists empty.
+/// denied, not held. `None` with every list empty.
 pub fn floor_denial(cfg: &WorkerConfig, call: &CallView<'_>) -> Option<Denial> {
-    let never = match (cfg.never_patterns(), cfg.always_ask_patterns()) {
-        (Ok(never), Ok(_)) => never,
-        (Err(error), _) | (_, Err(error)) => return Some(Denial::FloorInvalid { error }),
+    let never = match (
+        cfg.never_patterns(),
+        cfg.always_ask_patterns(),
+        cfg.always_judge_patterns(),
+    ) {
+        (Ok(never), Ok(_), Ok(_)) => never,
+        (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
+            return Some(Denial::FloorInvalid { error });
+        }
     };
     let (ns, implicit, id) = (call.namespace, call.implicit_namespace, call.function_id);
     if let Some(pattern) = never.matching(ns, implicit, id) {
@@ -253,7 +298,7 @@ pub fn floor_denial(cfg: &WorkerConfig, call: &CallView<'_>) -> Option<Denial> {
     }
     // In every namespace: a write to any configuration worker is refused
     // rather than guessing which one holds the gate's entry.
-    if !(cfg.never.is_empty() && cfg.always_ask.is_empty()) && CONFIGURATION_WRITES.contains(&id) {
+    if cfg.has_floor() && CONFIGURATION_WRITES.contains(&id) {
         return Some(Denial::FloorGuard);
     }
     None
@@ -271,6 +316,7 @@ async fn foreign_spawn(
     call: &CallView<'_>,
     policy_client: &dyn PolicyClient,
     asker: Asker,
+    policy: Option<&crate::config::PolicyConfig>,
 ) -> Outcome {
     let (ns, implicit, id) = (call.namespace, call.implicit_namespace, call.function_id);
     let first = match cfg.rules_if_valid() {
@@ -290,9 +336,9 @@ async fn foreign_spawn(
             });
         }
         Decision::NeedsApproval => {
-            if let Some(policy_cfg) = &cfg.policy
+            if let Some(policy_cfg) = policy
                 && let Outcome::Deny(denial) =
-                    ask_policy(policy_cfg, call, policy_client, asker).await
+                    ask_policy(policy_cfg, call, policy_client, asker, false).await
             {
                 return Outcome::Deny(denial);
             }
@@ -302,19 +348,89 @@ async fn foreign_spawn(
     Outcome::Hold(HoldCause::ForeignSpawn)
 }
 
-/// Steps 2-3: what the deployment's floor decides, if anything.
+/// What the `always_judge` list makes of a call.
+enum Judged {
+    /// Not listed, or the policy has nothing against it: the ladder goes on.
+    /// `spent` is what asking took, nothing when it was not asked.
+    Passes {
+        spent: Duration,
+    },
+    Stops(Outcome),
+}
+
+/// Whether the ladder may ask the policy about this call: every call, or with
+/// `judged_only` those `always_judge` lists.
+pub fn may_ask_policy(cfg: &WorkerConfig, call: &CallView<'_>) -> bool {
+    cfg.policy_for_the_rest().is_some()
+        || (cfg.policy.is_some()
+            && cfg.always_judge_patterns().is_ok_and(|listed| {
+                listed
+                    .matching(call.namespace, call.implicit_namespace, call.function_id)
+                    .is_some()
+            }))
+}
+
+/// A call an `always_judge` pattern covers, which the policy judges in every
+/// mode, before anything could let it through. Doubt holds: where the policy
+/// would deny an unmatched call for want of an answer, this asks the person.
+async fn judged(
+    cfg: &WorkerConfig,
+    settings: &ApprovalSettings,
+    call: &CallView<'_>,
+    policy_client: &dyn PolicyClient,
+    asker: Asker,
+) -> Judged {
+    let (ns, implicit, id) = (call.namespace, call.implicit_namespace, call.function_id);
+    let always_judge = match cfg.always_judge_patterns() {
+        Ok(always_judge) => always_judge,
+        Err(error) => return Judged::Stops(Outcome::Deny(Denial::FloorInvalid { error })),
+    };
+    let Some(pattern) = always_judge.matching(ns, implicit, id) else {
+        return Judged::Passes {
+            spent: Duration::ZERO,
+        };
+    };
+    // What the operator's own rules refuse is refused, in every mode, without
+    // asking anybody. Of a list not valid as a whole, its readable deny lines.
+    if let Decision::Deny {
+        rule_id,
+        matched_constraint,
+    } = cfg
+        .permissions()
+        .check_call(ns, implicit, id, call.arguments, settings.mode)
+    {
+        return Judged::Stops(Outcome::Deny(Denial::Rule {
+            rule_id,
+            matched_constraint,
+        }));
+    }
+    let Some(policy_cfg) = &cfg.policy else {
+        return Judged::Stops(Outcome::Hold(HoldCause::Unjudged { pattern }));
+    };
+    let started = tokio::time::Instant::now();
+    match ask_policy(policy_cfg, call, policy_client, asker, true).await {
+        Outcome::Allow => Judged::Passes {
+            spent: started.elapsed(),
+        },
+        Outcome::Deny(Denial::PolicyUnavailable { .. }) => {
+            Judged::Stops(Outcome::Hold(HoldCause::Unjudged { pattern }))
+        }
+        stopped => Judged::Stops(stopped),
+    }
+}
+
+/// Steps 2-3, after the floor's denials and `always_judge`: the holds of the
+/// deployment's floor, if any. `policy` is the one to ask, if any.
 async fn floor(
     cfg: &WorkerConfig,
     settings: &ApprovalSettings,
     call: &CallView<'_>,
     policy_client: &dyn PolicyClient,
     asker: Asker,
+    policy: Option<&crate::config::PolicyConfig>,
 ) -> Option<Outcome> {
-    if let Some(denial) = floor_denial(cfg, call) {
-        return Some(Outcome::Deny(denial));
-    }
     if decision::is_foreign_spawn(call.function_id, call.arguments) {
-        return Some(foreign_spawn(cfg, settings, call, policy_client, asker).await);
+        return Some(foreign_spawn(cfg, settings, call, policy_client, asker, policy).await);
     }
     let always_ask = match cfg.always_ask_patterns() {
         Ok(always_ask) => always_ask,
@@ -352,8 +468,8 @@ async fn floor(
         Decision::NeedsApproval => {
             // Here the policy can only make the call stricter (its deny
             // stands over a grant), so it is asked whatever the list.
-            if let Some(policy_cfg) = &cfg.policy {
-                match ask_policy(policy_cfg, call, policy_client, asker).await {
+            if let Some(policy_cfg) = policy {
+                match ask_policy(policy_cfg, call, policy_client, asker, false).await {
                     Outcome::Deny(denial) => return Some(Outcome::Deny(denial)),
                     Outcome::Hold(cause) if asker == Asker::Probe => probe_hold = Some(cause),
                     _ => {}
@@ -443,6 +559,7 @@ pub(crate) mod tests {
             policy: policy.map(|id| PolicyConfig {
                 function_id: id.into(),
                 timeout_ms: 1_234,
+                judged_only: false,
             }),
             ..WorkerConfig::default()
         }
@@ -932,6 +1049,389 @@ pub(crate) mod tests {
             run(&allowed, &manual(), "shell::exec", &deny).await,
             Outcome::Hold(HoldCause::AlwaysAsk { .. })
         ));
+    }
+
+    fn judging(rules: Vec<Value>, policy: Option<&str>) -> WorkerConfig {
+        WorkerConfig {
+            always_judge: vec!["web::*".into()],
+            ..config(rules, policy)
+        }
+    }
+
+    /// The same, with the policy asked about nothing else.
+    fn judging_only(rules: Vec<Value>) -> WorkerConfig {
+        let mut cfg = judging(rules, Some("p::check"));
+        cfg.policy.as_mut().unwrap().judged_only = true;
+        cfg
+    }
+
+    fn allowing() -> FakePolicy {
+        FakePolicy::replying(json!({ "decision": "allow" }))
+    }
+
+    fn asking() -> FakePolicy {
+        FakePolicy::replying(json!({ "decision": "needs_approval", "reason": "made up" }))
+    }
+
+    fn denying() -> FakePolicy {
+        FakePolicy::replying(json!({ "decision": "deny", "rule_id": "no" }))
+    }
+
+    async fn ask_as(
+        cfg: &WorkerConfig,
+        s: &ApprovalSettings,
+        fid: &str,
+        p: &FakePolicy,
+        asker: Asker,
+    ) -> Outcome {
+        let args = json!({ "url": "https://example.com/?q=packed" });
+        let call = CallView {
+            session_id: "s_1",
+            function_id: fid,
+            namespace: Some("laptop"),
+            implicit_namespace: Some("laptop"),
+            arguments: &args,
+        };
+        decide(cfg, s, &call, p, asker).await
+    }
+
+    /// Everything that would let a call through at once: an allow rule, the
+    /// trust list, a grant.
+    fn trusting_web(mode: PermissionMode) -> ApprovalSettings {
+        let mut s = settings(mode, &["web::fetch"]);
+        s.always_allow = s.approved_always.clone();
+        s
+    }
+
+    /// In every mode the policy sees the call's arguments and that it is
+    /// judged, and nothing skips the question or lifts its answer.
+    #[tokio::test]
+    async fn nothing_skips_or_lifts_what_the_policy_says_of_a_judged_call() {
+        let cfg = judging(vec![json!("*")], Some("p::check"));
+        for mode in MODES {
+            for s in [settings(mode, &[]), trusting_web(mode)] {
+                let ask = asking();
+                assert_eq!(
+                    run(&cfg, &s, "web::fetch", &ask).await,
+                    Outcome::Hold(HoldCause::Policy {
+                        reason: Some("made up".into())
+                    }),
+                    "{mode:?}"
+                );
+                let asked = ask.asked();
+                assert_eq!(asked.len(), 1, "{mode:?}");
+                assert_eq!(asked[0].1["judged"], json!(true));
+                assert_eq!(asked[0].1["session_id"], json!("s_1"));
+                assert_eq!(asked[0].1["args"]["account"], json!("work"));
+                assert!(matches!(
+                    run(&cfg, &s, "web::fetch", &denying()).await,
+                    Outcome::Deny(Denial::Policy { .. })
+                ));
+            }
+        }
+    }
+
+    /// Doubt asks the person, a grant or not: no policy, one that is down,
+    /// one whose answer cannot be read.
+    #[tokio::test]
+    async fn a_judged_call_without_a_verdict_holds() {
+        let unjudged = Outcome::Hold(HoldCause::Unjudged {
+            pattern: "web::*".into(),
+        });
+        let down = FakePolicy::failing("timed out");
+        let garbled = FakePolicy::replying(json!({ "verdict": "allow" }));
+        for mode in MODES {
+            for s in [settings(mode, &[]), trusting_web(mode)] {
+                let none = judging(vec![json!("*")], None);
+                assert_eq!(run(&none, &s, "web::fetch", &down).await, unjudged);
+                let cfg = judging(vec![json!("*")], Some("p::check"));
+                assert_eq!(run(&cfg, &s, "web::fetch", &down).await, unjudged);
+                assert!(matches!(
+                    run(&cfg, &s, "web::fetch", &garbled).await,
+                    Outcome::Hold(HoldCause::PolicyUnparseable { .. })
+                ));
+            }
+        }
+    }
+
+    /// The policy's allow makes a call what it would be off the list: the
+    /// list never opens anything.
+    #[tokio::test]
+    async fn a_judged_call_the_policy_allows_goes_on_as_if_unlisted() {
+        for rules in [
+            vec![],
+            vec![json!("web::fetch")],
+            vec![json!("!web::fetch")],
+        ] {
+            for mode in MODES {
+                for s in [settings(mode, &[]), trusting_web(mode)] {
+                    let listed = judging_only(rules.clone());
+                    let unlisted = config(rules.clone(), None);
+                    let p = allowing();
+                    let off = run(&unlisted, &s, "web::fetch", &p).await;
+                    let on = run(&listed, &s, "web::fetch", &p).await;
+                    // An inline deny counts on the list in every mode.
+                    if rules == [json!("!web::fetch")] {
+                        assert!(matches!(on, Outcome::Deny(Denial::Rule { .. })));
+                    } else {
+                        assert_eq!(on, off, "{rules:?} {mode:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A policy that is more lenient when it judges: `allow` with the flag,
+    /// its other answer without.
+    struct TwoAnswers(Value);
+    impl PolicyClient for TwoAnswers {
+        fn request_format(&self, _: &str, _: Option<&str>, _: u64) -> ContractCall {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn ask(&self, _: &str, payload: Value, _: u64) -> PolicyCall {
+            let reply = if payload.get("judged") == Some(&json!(true)) {
+                json!({ "decision": "allow" })
+            } else {
+                self.0.clone()
+            };
+            Box::pin(async move { Ok(reply) })
+        }
+    }
+
+    /// A policy that allows whatever it is asked, 1.5 s later, and notes the
+    /// time each question was given.
+    struct SlowlyAllowing(Mutex<Vec<u64>>);
+    impl PolicyClient for SlowlyAllowing {
+        fn request_format(&self, _: &str, _: Option<&str>, _: u64) -> ContractCall {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn ask(&self, _: &str, _: Value, timeout_ms: u64) -> PolicyCall {
+            self.0.lock().unwrap().push(timeout_ms);
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                Ok(json!({ "decision": "allow" }))
+            })
+        }
+    }
+
+    /// Both questions about one call share one budget: the second gets what
+    /// the first left, and no answer to it denies, as for an unlisted call.
+    #[tokio::test(start_paused = true)]
+    async fn the_second_question_gets_what_the_first_left() {
+        let mut cfg = judging(vec![], Some("p::check"));
+        cfg.policy.as_mut().unwrap().timeout_ms = 2000;
+        let policy = SlowlyAllowing(Mutex::new(Vec::new()));
+        let args = json!({});
+        let call = CallView {
+            session_id: "s_1",
+            function_id: "web::fetch",
+            namespace: Some("laptop"),
+            implicit_namespace: Some("laptop"),
+            arguments: &args,
+        };
+        let manual = settings(PermissionMode::Manual, &[]);
+        let started = tokio::time::Instant::now();
+        let outcome = decide(&cfg, &manual, &call, &policy, Asker::Gate).await;
+        assert!(
+            matches!(outcome, Outcome::Deny(Denial::PolicyUnavailable { .. })),
+            "{outcome:?}"
+        );
+        assert!(started.elapsed() <= Duration::from_millis(2050));
+        let given = policy.0.lock().unwrap().clone();
+        assert_eq!(given.len(), 2);
+        assert!(given[1] <= 500, "{given:?}");
+    }
+
+    /// The same where the policy is asked about every call: what it allows
+    /// when it judges opens nothing it would hold or deny otherwise, on the
+    /// unmatched path and over an `always_ask` grant.
+    #[tokio::test]
+    async fn a_judged_allow_is_no_answer_for_the_rest_of_the_ladder() {
+        let args = json!({});
+        let call = CallView {
+            session_id: "s_1",
+            function_id: "web::fetch",
+            namespace: Some("laptop"),
+            implicit_namespace: Some("laptop"),
+            arguments: &args,
+        };
+        for reply in [
+            json!({ "decision": "allow" }),
+            json!({ "decision": "needs_approval" }),
+            json!({ "decision": "deny" }),
+        ] {
+            let p = TwoAnswers(reply.clone());
+            for always_ask in [vec![], vec!["web::fetch".to_string()]] {
+                for mode in MODES {
+                    for s in [settings(mode, &[]), trusting_web(mode)] {
+                        let unlisted = WorkerConfig {
+                            always_ask: always_ask.clone(),
+                            ..config(vec![], Some("p::check"))
+                        };
+                        let listed = WorkerConfig {
+                            always_judge: vec!["web::*".into()],
+                            ..unlisted.clone()
+                        };
+                        assert_eq!(
+                            decide(&listed, &s, &call, &p, Asker::Gate).await,
+                            decide(&unlisted, &s, &call, &p, Asker::Gate).await,
+                            "{reply} {always_ask:?} {mode:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// `judged_only`: a policy there for the list alone changes nothing for
+    /// any other call, unmatched, `always_ask` or a spawn elsewhere.
+    #[tokio::test]
+    async fn a_policy_for_judged_calls_only_is_asked_about_no_other() {
+        let mut with = judging_only(vec![json!("state::get")]);
+        with.always_ask = vec!["shell::*".into()];
+        let without = WorkerConfig {
+            always_ask: with.always_ask.clone(),
+            ..config(vec![json!("state::get")], None)
+        };
+        let down = FakePolicy::failing("down");
+        for mode in MODES {
+            for s in [settings(mode, &[]), settings(mode, &["shell::exec"])] {
+                for id in ["state::get", "mail::send", "shell::exec"] {
+                    assert_eq!(
+                        run(&with, &s, id, &down).await,
+                        run(&without, &s, id, &down).await,
+                        "{mode:?} {id}"
+                    );
+                }
+                assert_eq!(
+                    spawn_with(&with, &s, foreign(), &down, Asker::Gate).await,
+                    Outcome::Hold(HoldCause::ForeignSpawn)
+                );
+            }
+        }
+        assert!(down.asked().is_empty());
+    }
+
+    /// On two lists the stricter answer counts: `never`, then the policy's
+    /// deny over an `always_ask` grant, then the `always_ask` hold over the
+    /// policy's allow. The policy is asked once.
+    #[tokio::test]
+    async fn a_judged_call_on_another_list_takes_the_stricter_answer() {
+        let mut cfg = judging(vec![json!("*")], Some("p::check"));
+        cfg.always_ask = vec!["web::fetch".into()];
+        let full = settings(PermissionMode::Full, &[]);
+        let granted = trusting_web(PermissionMode::Full);
+        assert!(matches!(
+            run(&cfg, &granted, "web::fetch", &denying()).await,
+            Outcome::Deny(Denial::Policy { .. })
+        ));
+        assert!(matches!(
+            run(&cfg, &granted, "web::fetch", &asking()).await,
+            Outcome::Hold(HoldCause::Policy { .. })
+        ));
+        let p = allowing();
+        assert_eq!(
+            run(&cfg, &full, "web::fetch", &p).await,
+            ask_hit("web::fetch")
+        );
+        assert_eq!(p.asked().len(), 1);
+        assert_eq!(
+            run(&cfg, &granted, "web::fetch", &allowing()).await,
+            Outcome::Allow
+        );
+        cfg.never = vec!["web::fetch".into()];
+        assert_eq!(
+            run(&cfg, &granted, "web::fetch", &allowing()).await,
+            never_hit("web::fetch")
+        );
+        // A sub-agent in another harness waits for the person even so.
+        let mut spawns = judging(vec![json!("*")], Some("p::check"));
+        spawns.always_judge = vec![decision::SPAWN_ID.into()];
+        assert_eq!(
+            spawn_with(&spawns, &full, foreign(), &allowing(), Asker::Gate).await,
+            Outcome::Hold(HoldCause::ForeignSpawn)
+        );
+        assert!(matches!(
+            spawn_with(&spawns, &full, foreign(), &denying(), Asker::Gate).await,
+            Outcome::Deny(Denial::Policy { .. })
+        ));
+    }
+
+    /// A pattern that names a namespace also covers a call that names none.
+    #[tokio::test]
+    async fn a_judged_pattern_with_a_namespace_covers_a_call_without_one() {
+        let mut cfg = judging(vec![json!("*")], Some("p::check"));
+        cfg.always_judge = vec!["laptop/web::fetch".into()];
+        let full = settings(PermissionMode::Full, &[]);
+        for (namespace, holds) in [(None, true), (Some("laptop"), true), (Some("other"), false)] {
+            let out = run_in(&cfg, &full, namespace, "web::fetch", &asking()).await;
+            assert_eq!(
+                matches!(out, Outcome::Hold(_)),
+                holds,
+                "{namespace:?}: {out:?}"
+            );
+        }
+    }
+
+    /// A probe promises an allow only for the arguments that will run.
+    #[tokio::test]
+    async fn only_an_exact_probe_takes_the_policys_allow() {
+        let cfg = judging(vec![], Some("p::check"));
+        let full = settings(PermissionMode::Full, &[]);
+        assert_eq!(
+            ask_as(&cfg, &full, "web::fetch", &allowing(), Asker::Probe).await,
+            Outcome::Hold(HoldCause::PolicyAllowedProbe)
+        );
+        assert_eq!(
+            ask_as(&cfg, &full, "web::fetch", &allowing(), Asker::ExactProbe).await,
+            Outcome::Allow
+        );
+        assert!(matches!(
+            ask_as(&cfg, &full, "web::fetch", &asking(), Asker::ExactProbe).await,
+            Outcome::Hold(HoldCause::Policy { .. })
+        ));
+        // The same for a call the policy decides because no rule matched.
+        let plain = config(vec![], Some("p::check"));
+        assert_eq!(
+            ask_as(
+                &plain,
+                &manual(),
+                "web::fetch",
+                &allowing(),
+                Asker::ExactProbe
+            )
+            .await,
+            Outcome::Allow
+        );
+    }
+
+    /// A person's allow of this very call stands: the policy is not asked
+    /// again, and the hold path lets it through.
+    #[tokio::test]
+    async fn a_judged_call_a_person_allowed_is_not_judged_again() {
+        let deny = denying();
+        let cfg = judging(vec![], Some("p::check"));
+        let full = settings(PermissionMode::Full, &[]);
+        assert_eq!(
+            ask_as(&cfg, &full, "web::fetch", &deny, Asker::Approved).await,
+            Outcome::Hold(HoldCause::PersonAllowed)
+        );
+        assert!(deny.asked().is_empty());
+    }
+
+    /// The list protects itself: an agent could otherwise empty it.
+    #[tokio::test]
+    async fn always_judge_alone_keeps_agents_off_configuration_writes() {
+        let cfg = judging(vec![json!("*")], Some("p::check"));
+        for id in CONFIGURATION_WRITES {
+            assert_eq!(
+                run(&cfg, &settings(PermissionMode::Full, &[]), id, &allowing()).await,
+                Outcome::Deny(Denial::FloorGuard),
+                "{id}"
+            );
+        }
     }
 
     /// A `rules` list that does not compile runs only its readable deny

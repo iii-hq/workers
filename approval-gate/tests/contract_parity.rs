@@ -48,6 +48,7 @@ fn policy_request_is_the_documented_shape() {
         implicit_namespace: None,
         session_id: "s_1",
         args: &args,
+        judged: false,
     };
     let (request, _) = PolicyRequest::new(&subject, &Contract::Read(None));
     assert_eq!(
