@@ -6,6 +6,7 @@ import react from '@vitejs/plugin-react'
 import type { Plugin } from 'vite'
 import { configDefaults, defineConfig } from 'vitest/config'
 import { directPageOrNoOrigin } from './dev-origin'
+import { notice } from './notice'
 
 // Engine WebSocket URL, same knob as the `ade` binary's `--url`
 // (DEFAULT_ENGINE_URL in src/config.rs).
@@ -66,7 +67,7 @@ export default defineConfig({
   // Relative asset paths so the embedded SPA works behind a reverse
   // proxy that mounts the console at an arbitrary subpath.
   base: './',
-  plugins: [react(), tailwindcss(), workerUiOverrides()],
+  plugins: [react(), tailwindcss(), workerUiOverrides(), notice()],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
