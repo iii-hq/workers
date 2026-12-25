@@ -2574,7 +2574,7 @@ pub(crate) async fn next_turn_options(
     inherit_prior_system_prompt(&mut options, &prev.options);
     inherit_prior_reasoning(&mut options, &prev.options);
     // Together, as a send's: an effort left from before would beat the new level.
-    if picked.thinking_level.is_some() || picked.provider_options.is_some() {
+    if picked.names_effort() {
         options.thinking_level = picked.thinking_level;
         options.provider_options = picked.provider_options.clone();
     }

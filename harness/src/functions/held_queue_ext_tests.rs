@@ -429,6 +429,28 @@ async fn a_message_the_agent_never_got_is_handed_over() {
     }
 }
 
+// Prevents: an effort the newly picked model may not have, kept from the last turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_goes_on_without_the_effort_when_the_default_was_picked() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let high = json!({ "session_id": "s1", "message": "running", "idempotency_key": "k0",
+        "options": { "thinking_level": "high" } });
+    let sent = crate::functions::send::handle_call(&stack.deps, request(high));
+    sent.await.unwrap();
+    ended(&stack, json!({ "status": "cancelled" })).await;
+    let turn_id = stack.record("s1").await.turn_id;
+    let req = json!({ "session_id": "s1", "turn_id": turn_id, "provider_options": {} });
+    let req = serde_json::from_value(req).unwrap();
+    crate::functions::resume::resume(&stack.deps, req)
+        .await
+        .unwrap();
+
+    let turns = stack.calls(TURN);
+    assert_eq!(turns[0]["thinking_level"], "high");
+    assert!(turns[1]["thinking_level"].is_null(), "{}", turns[1]);
+}
+
 // Prevents: a harness that goes on by itself being told by a message, and a Resume on a
 // turn that ended well.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
