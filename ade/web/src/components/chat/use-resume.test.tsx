@@ -142,12 +142,16 @@ it('comes when a limit has ended', async () => {
   expect(shown.resume).toBeDefined()
 })
 
-it('does not ask for ever where nobody answers', async () => {
-  resumeState.mockRejectedValue(new Error('no such chat'))
+it('asks seldom where nobody answers, and comes once somebody does', async () => {
+  resumeState.mockRejectedValue(new Error('no harness'))
   await show()
-  for (let step = 0; step < 20; step++) await pass(5_000)
+  for (let step = 0; step < 10; step++) await pass(5_000)
   expect(resumeState).toHaveBeenCalledTimes(5)
   expect(shown.resume).toBeUndefined()
+  resumeState.mockImplementation(async () => state)
+  await pass(60_000)
+  expect(shown.resume).toBeDefined()
+  expect(resumeState).toHaveBeenCalledTimes(6)
 })
 
 it('asks a server whose clock is behind once a second, not without a pause', async () => {

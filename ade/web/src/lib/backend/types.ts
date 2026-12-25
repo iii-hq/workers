@@ -355,7 +355,7 @@ export interface ResumeState {
 
 export interface ResumeOptions {
   turnId: string | null
-  /** What the composer shows now; absent leaves the last turn's. */
+  /** What was picked in the composer; absent leaves the last turn's. */
   model?: ModelId
   thinkingLevel?: ChatStreamOptions['thinkingLevel']
   speed?: ChatStreamOptions['speed']

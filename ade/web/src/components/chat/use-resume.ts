@@ -5,10 +5,11 @@ import type {
   ResumeState,
 } from '@/lib/backend/types'
 
-/** How long a reading that failed waits for the next one, and how often it is
- *  tried before the chat has to change first. */
+/** How long a reading that failed waits for the next one. After a few in a row
+ *  the harness is likely gone for longer, and it is asked less often. */
 const TRY_AGAIN_MS = 5_000
 const TRIES = 5
+const SELDOM_MS = 60_000
 /** The longest a timer can wait. */
 const LONGEST_MS = 2 ** 31 - 1
 
@@ -16,8 +17,8 @@ export interface ResumeInput {
   conversationId: string
   /** Nothing runs, and somebody who may resume it looks at the chat. */
   idle: boolean
-  /** Held messages, and when the chat last changed: a card that comes or goes
-   *  changes it. Another value asks the harness again. */
+  /** Held messages, and when the chat last changed. Another value asks the
+   *  harness again. */
   held: number
   revision: number
   resumeState: ChatBackend['resumeState']
@@ -92,7 +93,7 @@ export function useResume({
         setKnown(null)
         setUnread(true)
         failures.current += 1
-        if (failures.current < TRIES) readAgainIn(TRY_AGAIN_MS)
+        readAgainIn(failures.current < TRIES ? TRY_AGAIN_MS : SELDOM_MS)
       },
     )
     return () => {
