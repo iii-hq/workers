@@ -6,7 +6,8 @@ import { describe, expect, it } from 'vitest'
 import { readConfig } from '../src/model/config'
 import { isHidden, says, WORDS } from '../src/model/secret'
 
-const veil = readFileSync(fileURLToPath(new URL('../../src/veil.rs', import.meta.url)), 'utf8')
+const read = (path: string) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8')
+const veil = read('../../src/veil.rs')
 /** The words of a list of the worker's, by what stands before it. */
 function listOf(before: string): string[] {
   const at = veil.indexOf(before)
@@ -23,11 +24,17 @@ describe('the words that say a secret', () => {
     ['PERHAPS', 'const PERHAPS: &[&str] ='],
     ['ENDS', 'let ends = |w: &str| {'],
     ['COMMON', 'const WORDS: &[&str] ='],
-    ['KINDS', 'const KINDS: &[&str] ='],
   ] as const)('are the worker’s own: %s', (mine, theirs) => {
     const all = listOf(theirs)
     expect(all.length).toBeGreaterThan(4)
     expect(WORDS[mine].split(' ')).toEqual(all)
+  })
+  it('begin a token as they do in the one list of its shapes', () => {
+    const shapes = read('../../../crates/secret-shapes/src/lib.rs')
+    const begins = [...shapes.matchAll(/\bkey\(\s*"\w+",\s*&\[([^\]]*)\]/g)]
+    const all = new Set(begins.flatMap(([, of]) => [...of.matchAll(/"([^"]+)"/g)].map((m) => m[1])))
+    expect(all.size).toBeGreaterThan(20)
+    expect(WORDS.KINDS.split(' ')).toEqual([...all].sort())
   })
   it('and a few that the worker hides elsewhere, none of them twice', () => {
     const theirs = new Set([...listOf('const SECRET: &[&str] ='), ...listOf('const PERHAPS: &[&str] =')])
