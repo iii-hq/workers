@@ -439,6 +439,31 @@ wait_for_model() {
   die "$provider_id/$model_id did not appear in the router catalog"
 }
 
+# The router reports a provider configured once its key is present, and
+# provider-anthropic answers a key /v1/models refuses (401/403) by emptying its
+# catalog, so a revoked CI key surfaced three minutes later as "did not appear
+# in the router catalog". Ask each provider's models endpoint once, before
+# installing anything, and name the secret to replace. Only a refusal fails:
+# an outage or a timeout is the provider's, and the steps below report it.
+# The headers go to curl on stdin, so the key is never in a process argument,
+# and neither a .curlrc (`-q`: a trace file, say) nor SSLKEYLOGFILE records
+# them. A long Retry-After cannot hold the run past --retry-max-time.
+check_provider_key() {
+  local provider=$1 secret=$2 url=$3 status
+  shift 3
+  log "Preflight: $provider accepts the CI's $secret"
+  status=$(printf '%s\n' "$@" | env -u SSLKEYLOGFILE curl -q -sS -o /dev/null -w '%{http_code}' \
+    --max-time 20 --retry 2 --retry-connrefused --retry-delay 2 --retry-max-time 60 \
+    -H @- "$url" 2>>"$log_dir/provider-key-preflight.log") || status=000
+  case "$status" in
+    2??) ok "$provider accepted $secret (HTTP $status)" ;;
+    401 | 403)
+      die "$provider refused the CI's $secret (HTTP $status): replace the repository secret"
+      ;;
+    *) log "Warning: $provider answered HTTP $status to $secret; the steps below will tell" ;;
+  esac
+}
+
 record_browser_video() {
   local playwright_status video_source
   local output_dir="$artifact_dir/slack-evidence"
@@ -737,6 +762,11 @@ wait_for_compose() {
 }
 
 cd "$project_dir"
+
+check_provider_key Anthropic ANTHROPIC_API_KEY 'https://api.anthropic.com/v1/models?limit=1' \
+  "x-api-key: $anthropic_api_key" 'anthropic-version: 2023-06-01'
+check_provider_key OpenAI OPENAI_API_KEY 'https://api.openai.com/v1/models' \
+  "Authorization: Bearer $openai_api_key"
 
 log "Step 1/9: Install iii from $install_url (channel=$cli_channel)"
 log_command "curl -fsSL $install_url -o install.sh"

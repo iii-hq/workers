@@ -72,9 +72,15 @@ After Registry resolution, the validator declares literal
 and restarts the compose project. The provider values remain in the process
 environment of the compose daemon and the `llm-router` it starts; the installer,
 engine, CLI calls, other workers, and Playwright do not inherit them. They are
-never written to the compose file or artifacts. A `router::provider::list`
-preflight proves both providers received usable configuration before model
-discovery and browser validation begin.
+never written to the compose file or artifacts. Before installing anything,
+the validator asks each provider's models endpoint once whether it accepts its
+key (the headers reach `curl` on stdin, never as an argument): a refusal (HTTP
+401 or 403) stops the run and names the repository secret to replace, while an
+outage or a timeout only warns. `router::provider` only says a key is present,
+and `provider-anthropic` answers a refused key with an empty catalog, so
+without this check a revoked key looked like a missing model three minutes
+later. A `router::provider::list` check then proves both providers received
+their configuration before model discovery and browser validation begin.
 Set `HARNESS_QUICKSTART_TRACE=1` to print only the important external commands
 (`iii call compose::add` and the other `iii call` reads, installer, engine, and compose
 daemon) and save the list as `commands.log`. Polling attempts, assignments,
