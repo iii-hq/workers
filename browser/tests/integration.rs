@@ -1165,6 +1165,21 @@ async fn obscura_engine_drives_the_dom_and_paints() {
     )
     .await;
 
+    // Obscura would return the whole profile. Neither call may proceed.
+    for function_id in ["browser::cookies::list", "browser::cookies::clear"] {
+        let error = client
+            .call(CallRequest {
+                function_id: function_id.into(),
+                payload: json!({ "session_id": session_id, "urls": [url] }),
+                action: None,
+                timeout_ms: Some(10_000),
+            })
+            .await
+            .expect_err("Obscura cannot filter cookies by URL");
+        let error = format!("{error:?}");
+        assert!(error.contains("urls needs the chromium engine"), "{error}");
+    }
+
     // and the live view gets a real screencast
     let screencast = call(
         "browser::screencast::start",
@@ -3911,6 +3926,509 @@ async fn a_handoff_waits_where_a_later_viewer_finds_it() {
     let (handoff, _) = tokio::join!(handoff, close);
     assert_eq!(handoff["via"], "cancelled", "{handoff}");
     assert_eq!(waiting(sid.clone()).await, None);
+
+    client.shutdown_async().await;
+}
+
+/// Loopback is trustworthy in Chromium, so the page can set a Secure
+/// partitioned cookie alongside a regular cookie and an /auth refresh cookie.
+/// Opened as `localhost` it is another host and sets a cookie of its own.
+fn serve_path_scoped_cookies() -> String {
+    const PAGE: &str = "<!doctype html><title>signed in</title><p>home</p>";
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for stream in listener.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                // Only the page sets cookies: a late favicon request must not
+                // set them again after the test clears them.
+                let request = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                let response = if request.starts_with("get / ") {
+                    let cookies = if request.contains("\r\nhost: localhost:") {
+                        "Set-Cookie: other=1; Path=/\r\n"
+                    } else {
+                        "Set-Cookie: site=1; Path=/\r\n\
+                         Set-Cookie: chip=1; Path=/; Secure; SameSite=None; Partitioned\r\n\
+                         Set-Cookie: refresh=r1; Path=/auth; HttpOnly\r\n"
+                    };
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n\
+                         {cookies}\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{PAGE}",
+                        PAGE.len()
+                    )
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string()
+                };
+                let _ = stream.write_all(response.as_bytes());
+            });
+        }
+    });
+    format!("http://{addr}/")
+}
+
+fn cookie_names(listed: &serde_json::Value) -> Vec<String> {
+    let mut names: Vec<String> = listed["cookies"]
+        .as_array()
+        .expect("cookies")
+        .iter()
+        .map(|c| c["name"].as_str().expect("name").to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+/// `browser::cookies::list` without `urls` sees only what the current page
+/// would send, so a cookie scoped to another path is missing; naming a URL
+/// under that path reaches it. `clear` takes the same `urls`. Saving and
+/// restoring a tab's sign-in depends on this, in regular and private tabs.
+#[tokio::test]
+async fn cookies_list_and_clear_reach_other_paths_and_hosts_through_urls() {
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let call = |function_id: &'static str, payload: serde_json::Value| {
+        let client = &client;
+        async move {
+            timeout(
+                Duration::from_secs(60),
+                client.call(CallRequest {
+                    function_id: function_id.into(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(50_000),
+                }),
+            )
+            .await
+            .expect("call timed out")
+        }
+    };
+    let site = serve_path_scoped_cookies();
+    let auth_url = format!("{site}auth/x");
+    let other_host = site.replace("127.0.0.1", "localhost");
+
+    for incognito in [false, true] {
+        let opened = call(
+            "browser::sessions::start",
+            json!({ "url": other_host, "incognito": incognito }),
+        )
+        .await
+        .expect("start");
+        let id = opened["session_id"].as_str().expect("id").to_string();
+        call(
+            "browser::navigate",
+            json!({ "session_id": id, "url": site }),
+        )
+        .await
+        .expect("open the page on the first host");
+
+        let page = call("browser::cookies::list", json!({ "session_id": id }))
+            .await
+            .expect("list the page's cookies");
+        assert_eq!(
+            cookie_names(&page),
+            ["chip", "site"],
+            "incognito={incognito}: {page}"
+        );
+
+        let auth = call(
+            "browser::cookies::list",
+            json!({ "session_id": id, "urls": [auth_url] }),
+        )
+        .await
+        .expect("list the cookies sent to /auth");
+        assert_eq!(
+            cookie_names(&auth),
+            ["chip", "refresh", "site"],
+            "incognito={incognito}: {auth}"
+        );
+        let refresh = auth["cookies"]
+            .as_array()
+            .expect("cookies")
+            .iter()
+            .find(|c| c["name"] == "refresh")
+            .expect("refresh");
+        assert_eq!(refresh["path"], "/auth", "{refresh}");
+        assert_eq!(refresh["value"], "r1", "{refresh}");
+        assert_eq!(refresh["http_only"], true, "{refresh}");
+
+        let other = call(
+            "browser::cookies::list",
+            json!({ "session_id": id, "urls": [other_host] }),
+        )
+        .await
+        .expect("list the other host's cookies");
+        assert_eq!(
+            cookie_names(&other),
+            ["other"],
+            "incognito={incognito}: {other}"
+        );
+
+        // A refused URL is named by index, never repeated.
+        let refused = call(
+            "browser::cookies::list",
+            json!({ "session_id": id, "urls": ["https://user:hunter2@example.com/"] }),
+        )
+        .await
+        .expect_err("credentials in a url are refused");
+        let refused = format!("{refused:?}");
+        assert!(refused.contains("urls[0]"), "{refused}");
+        assert!(!refused.contains("hunter2"), "{refused}");
+
+        // Clearing the page removes the partitioned cookie but leaves /auth
+        // and the other host ...
+        call("browser::cookies::clear", json!({ "session_id": id }))
+            .await
+            .expect("clear the page's cookies");
+        let left = call(
+            "browser::cookies::list",
+            json!({ "session_id": id, "urls": [auth_url, other_host] }),
+        )
+        .await
+        .expect("list after clearing the page");
+        assert_eq!(
+            cookie_names(&left),
+            ["other", "refresh"],
+            "incognito={incognito}: {left}"
+        );
+
+        // ... and so does browser::clear-data, once the page set them again.
+        call(
+            "browser::navigate",
+            json!({ "session_id": id, "url": site }),
+        )
+        .await
+        .expect("load the page again");
+        let again = call("browser::cookies::list", json!({ "session_id": id }))
+            .await
+            .expect("list the page's new cookies");
+        assert_eq!(
+            cookie_names(&again),
+            ["chip", "site"],
+            "incognito={incognito}: {again}"
+        );
+        call(
+            "browser::clear-data",
+            json!({ "session_id": id, "cache": false, "storage": false }),
+        )
+        .await
+        .expect("clear the site's cookies");
+        let left = call(
+            "browser::cookies::list",
+            json!({ "session_id": id, "urls": [auth_url, other_host] }),
+        )
+        .await
+        .expect("list after clear-data");
+        assert_eq!(
+            cookie_names(&left),
+            ["other", "refresh"],
+            "incognito={incognito}: {left}"
+        );
+
+        // Clearing with urls deletes what each URL names and nothing else.
+        for (cleared, remaining) in [
+            (&auth_url, vec!["other".to_string()]),
+            (&other_host, Vec::new()),
+        ] {
+            call(
+                "browser::cookies::clear",
+                json!({ "session_id": id, "urls": [cleared] }),
+            )
+            .await
+            .expect("clear the cookies sent to one URL");
+            let left = call(
+                "browser::cookies::list",
+                json!({ "session_id": id, "urls": [auth_url, other_host] }),
+            )
+            .await
+            .expect("list after clearing one URL");
+            assert_eq!(
+                cookie_names(&left),
+                remaining,
+                "incognito={incognito}, cleared {cleared}: {left}"
+            );
+        }
+
+        call("browser::sessions::stop", json!({ "session_id": id }))
+            .await
+            .expect("stop");
+    }
+    client.shutdown_async().await;
+}
+
+/// A running browser to attach to: a headless Chromium of this test's own, on
+/// a scratch profile. Both go when this drops.
+struct RunningChromium {
+    process: Child,
+    profile: PathBuf,
+    ws: String,
+}
+
+impl RunningChromium {
+    async fn launch() -> Self {
+        use std::os::unix::process::CommandExt;
+
+        let resolved =
+            browser::chromium::resolve_executable(&browser::config::WorkerConfig::default())
+                .expect("a Chromium");
+        let profile = std::env::temp_dir().join(format!(
+            "browser-integration-attach-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&profile).expect("create the scratch profile");
+        let mut command = Command::new(&resolved.path);
+        command
+            .args([
+                "--headless=new",
+                "--remote-debugging-port=0",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-background-networking",
+                "--disable-component-update",
+                "--disable-sync",
+                "--password-store=basic",
+                "--use-mock-keychain",
+            ])
+            .arg(format!("--user-data-dir={}", profile.display()))
+            // A group of its own, so its helpers end with it.
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if browser::chromium::needs_no_sandbox(&resolved) {
+            command.arg("--no-sandbox");
+        }
+        let process = command.arg("about:blank").spawn().expect("start Chromium");
+        let mut chromium = Self {
+            process,
+            profile,
+            ws: String::new(),
+        };
+
+        // Chromium writes the port it took and a secret path here.
+        let port_file = chromium.profile.join("DevToolsActivePort");
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while chromium.ws.is_empty() {
+            if let Ok(text) = std::fs::read_to_string(&port_file)
+                && let Some((port, path)) = text.trim().split_once('\n')
+            {
+                chromium.ws = format!("ws://127.0.0.1:{port}{path}");
+                break;
+            }
+            if let Ok(Some(status)) = chromium.process.try_wait() {
+                panic!("Chromium ended before it listened: {status}");
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Chromium did not listen in time"
+            );
+            sleep(Duration::from_millis(25)).await;
+        }
+        chromium
+    }
+}
+
+impl Drop for RunningChromium {
+    fn drop(&mut self) {
+        // SAFETY: plain libc call on the process group we started.
+        unsafe {
+            libc::kill(-(self.process.id() as i32), libc::SIGKILL);
+        }
+        let _ = self.process.wait();
+        // A helper may still be writing while it ends.
+        for _ in 0..50 {
+            if std::fs::remove_dir_all(&self.profile).is_ok() || !self.profile.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+/// A CDP endpoint in front of `browser_ws`, and the methods it passed on.
+/// With `ignores_urls` it asks for every cookie whenever the worker asks for
+/// those of some URLs: a browser that does not know `urls`, as Obscura is.
+async fn cdp_proxy(
+    browser_ws: &str,
+    ignores_urls: bool,
+) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    let passed_on = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (browser_ws, log) = (browser_ws.to_string(), passed_on.clone());
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(relay_cdp(
+                stream,
+                browser_ws.clone(),
+                ignores_urls,
+                log.clone(),
+            ));
+        }
+    });
+    (format!("ws://{addr}/"), passed_on)
+}
+
+async fn relay_cdp(
+    stream: tokio::net::TcpStream,
+    browser_ws: String,
+    ignores_urls: bool,
+    log: Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+
+    let worker = tokio_tungstenite::accept_async(stream)
+        .await
+        .expect("accept the worker");
+    let (browser, _) = tokio_tungstenite::connect_async(browser_ws.as_str())
+        .await
+        .expect("connect to Chromium");
+    let (to_worker, mut from_worker) = worker.split();
+    let (mut to_browser, from_browser) = browser.split();
+    let commands = async {
+        while let Some(Ok(message)) = from_worker.next().await {
+            let message = match message {
+                Message::Text(text) => {
+                    let mut command: serde_json::Value =
+                        serde_json::from_str(&text).expect("a CDP command");
+                    if ignores_urls && command["method"] == "Network.getCookies" {
+                        command["method"] = json!("Network.getAllCookies");
+                    }
+                    let method = command["method"].as_str().expect("method").to_string();
+                    log.lock().unwrap().push(method);
+                    Message::text(command.to_string())
+                }
+                other => other,
+            };
+            if to_browser.send(message).await.is_err() {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        () = commands => {}
+        _ = from_browser.forward(to_worker) => {}
+    }
+}
+
+/// Every cookie in the profile, asked of the browser itself.
+async fn profile_cookie_names(browser: &browser::scrapling::cdp::CdpClient) -> Vec<String> {
+    let all = browser
+        .send("Storage.getCookies", json!({}))
+        .expect("ask the browser for its cookies")
+        .await
+        .expect("the browser's cookies");
+    cookie_names(&all)
+}
+
+/// An attached browser counts as Chromium without proof. One that ignores
+/// `urls` answers with its whole profile: `list` must not hand that out and
+/// `clear` must not delete it. The same Chromium, asked as it is, takes `urls`.
+#[tokio::test]
+async fn an_attached_browser_that_ignores_urls_loses_no_cookie() {
+    let Some(h) = boot_seeded("browser:\n  allow_attach: true\n").await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let chromium = RunningChromium::launch().await;
+    let direct = browser::scrapling::cdp::CdpClient::connect_websocket_url(&chromium.ws)
+        .await
+        .expect("connect to Chromium");
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let call = |function_id: &'static str, payload: serde_json::Value| {
+        let client = &client;
+        async move {
+            timeout(
+                Duration::from_secs(60),
+                client.call(CallRequest {
+                    function_id: function_id.into(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(50_000),
+                }),
+            )
+            .await
+            .expect("call timed out")
+        }
+    };
+    let site = serve_path_scoped_cookies();
+    let auth_url = format!("{site}auth/x");
+    let other_host = site.replace("127.0.0.1", "localhost");
+    // Attaches through `cdp_url` and opens both hosts, the first one last.
+    let attach = |cdp_url: String| {
+        let (call, site, other_host) = (&call, &site, &other_host);
+        async move {
+            let attached = call("browser::sessions::attach", json!({ "cdp_url": cdp_url }))
+                .await
+                .expect("attach");
+            let id = attached["session_id"].as_str().expect("id").to_string();
+            for url in [other_host, site] {
+                call("browser::navigate", json!({ "session_id": id, "url": url }))
+                    .await
+                    .expect("open the page");
+            }
+            id
+        }
+    };
+    let everything = ["chip", "other", "refresh", "site"];
+
+    let (cdp_url, passed_on) = cdp_proxy(&chromium.ws, true).await;
+    let id = attach(cdp_url).await;
+    assert_eq!(profile_cookie_names(&direct).await, everything);
+    for function_id in ["browser::cookies::list", "browser::cookies::clear"] {
+        let answer = call(
+            function_id,
+            json!({ "session_id": id, "urls": [other_host] }),
+        )
+        .await;
+        let Err(error) = answer else {
+            panic!("{function_id} took the whole profile for the cookies of one URL: {answer:?}");
+        };
+        let error = format!("{error:?}");
+        assert!(
+            error.contains("does not support urls; nothing was listed or deleted"),
+            "{function_id}: {error}"
+        );
+    }
+    let methods = passed_on.lock().unwrap().clone();
+    let count = |method: &str| methods.iter().filter(|m| *m == method).count();
+    assert_eq!(count("Network.getAllCookies"), 2, "{methods:?}");
+    assert_eq!(count("Network.deleteCookies"), 0, "{methods:?}");
+    assert_eq!(profile_cookie_names(&direct).await, everything);
+
+    // Through a proxy that changes nothing, `urls` lists and clears.
+    let (cdp_url, passed_on) = cdp_proxy(&chromium.ws, false).await;
+    let id = attach(cdp_url).await;
+    let auth = call(
+        "browser::cookies::list",
+        json!({ "session_id": id, "urls": [auth_url] }),
+    )
+    .await
+    .expect("list the cookies sent to /auth");
+    assert_eq!(cookie_names(&auth), ["chip", "refresh", "site"], "{auth}");
+    call(
+        "browser::cookies::clear",
+        json!({ "session_id": id, "urls": [auth_url] }),
+    )
+    .await
+    .expect("clear the cookies sent to /auth");
+    assert_eq!(profile_cookie_names(&direct).await, ["other"]);
+    let methods = passed_on.lock().unwrap().clone();
+    let count = |method: &str| methods.iter().filter(|m| *m == method).count();
+    assert_eq!(count("Network.getCookies"), 2, "{methods:?}");
+    assert_eq!(count("Network.deleteCookies"), 3, "{methods:?}");
 
     client.shutdown_async().await;
 }

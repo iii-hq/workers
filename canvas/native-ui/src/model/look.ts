@@ -187,20 +187,28 @@ export const isLineOf = (view: CanvasView): boolean => 'h' in view && view.h ===
 
 /** Over the screens that are gone to, and under them: at the most what a host keeps free for titles and the bar. */
 const ITS_OWN = 60
-/** Whether the surface came to rest where `view` asks: then nobody moved it since. */
+/** No host draws anything larger, and none leaves less than this for what it shows: then it keeps nothing free. */
+const [LARGEST, ROOM] = [4, 48]
+/**
+ * Whether the surface came to rest where `view` asks: then nobody moved it since. That all of it is in sight says
+ * nothing: a person who made it smaller by hand sees all of it too.
+ */
 export function restsAt(view: CanvasView, region: Region, boards: readonly Rect[]): boolean {
-  if ('all' in view) return boards.every((b) => inside(b, region))
   const { x, y, w, h, zoom } = region
-  if ('boards' in view) {
-    // Titles and the bar have room of their own over them and under: how much of it only the host knows.
-    const on = around(boards.filter((b) => view.boards.includes((b as { id?: string }).id ?? '')))
+  if ('all' in view || 'boards' in view) {
+    const on = around(
+      'all' in view ? boards : boards.filter((b) => view.boards.includes((b as { id?: string }).id ?? '')),
+    )
     const pad = 2 * (view.pad ?? 24)
-    // A host leaves nothing free around them where too little would be left for them.
-    const free = (side: number, less: number) => (side - less < 64 ? side : side - less)
-    const [most, least] = [free(w * zoom, pad) / on.w, (h * zoom - pad - 2 * ITS_OWN) / on.h]
+    const free = (side: number, less: number) => (side - less < ROOM ? side : side - less)
+    // Titles and the bar have room of their own over them and under: how much of it only the host knows.
+    const [wide, high] = [w * zoom, h * zoom]
+    const across = Math.min(LARGEST, free(wide, pad) / on.w)
+    const most = (high - pad - 2 * ITS_OWN < ROOM ? high : high - pad) / on.h
+    const least = Math.max(ROOM, high - pad - 2 * ITS_OWN) / on.h
     const isThere =
       Math.abs(x + w / 2 - on.x - on.w / 2) * zoom < 3 && Math.abs(y + h / 2 - on.y - on.h / 2) * zoom < ITS_OWN
-    return isThere && zoom < most * 1.02 && zoom > Math.min(most, least) * 0.98
+    return isThere && zoom < Math.min(across, most) * 1.02 && zoom > Math.min(across, least) * 0.98
   }
   if (!('w' in view)) return false
   const asked = Math.min((w * zoom) / view.w, (h * zoom) / view.h)
@@ -232,7 +240,8 @@ export interface Region extends Rect {
   zoom: number
 }
 
-const inside = (a: Rect, b: Rect): boolean =>
+/** Whether all of `a` is in `b`. */
+export const inside = (a: Rect, b: Rect): boolean =>
   a.x >= b.x && a.y >= b.y && a.x + a.w <= b.x + b.w && a.y + a.h <= b.y + b.h
 
 const meet = (a: Rect, b: Rect): boolean => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
