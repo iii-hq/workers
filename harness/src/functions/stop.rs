@@ -224,7 +224,13 @@ pub async fn flag_cut_at_boot(deps: &Deps) -> Vec<Asked> {
     };
     let notes: Vec<Asked> = notes
         .into_iter()
-        .filter_map(|note| serde_json::from_value(note).ok())
+        .filter_map(|note| {
+            let read = serde_json::from_value(note);
+            read.inspect_err(|error| {
+                tracing::error!(%error, "a stop from before the restart cannot be read and is lost");
+            })
+            .ok()
+        })
         .collect();
     for note in &notes {
         if let Err(error) = flag_cut(deps, note, timeout).await {

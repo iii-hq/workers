@@ -5001,16 +5001,36 @@ mod after_a_stop {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stop_that_failed_after_its_answer_keeps_its_note() {
         let stack = running().await;
+        stack.reset("c", TurnStatus::Running).await;
+        let child = vec!["c".to_string()];
+        stack
+            .data
+            .lock()
+            .unwrap()
+            .children
+            .insert("s".into(), child);
         let step = stack.deps.locks.guard("s").await;
         assert!(stop(&stack).await);
 
         stack.data.lock().unwrap().fail_turn_gets.insert("s".into());
         drop(step);
-        // Longer than it goes on trying.
-        tokio::time::sleep(std::time::Duration::from_millis(2_500)).await;
 
-        stack.data.lock().unwrap().fail_turn_gets.clear();
-        assert_eq!(stop::flag_cut_at_boot(&stack.deps).await.len(), 1);
+        // The sub-agent's stop is through. Its note goes when the whole stop has ended,
+        // after the one of its parent would have.
+        let notes = || async {
+            let read = crate::state::list_values::<Value>(&stack.deps.iii, stop::SCOPE, 1_000);
+            let notes = read.await.unwrap();
+            let id = |note: &Value| note["session_id"].as_str().unwrap().to_string();
+            notes.iter().map(id).collect::<Vec<_>>()
+        };
+        let ended = async {
+            while notes().await.contains(&"c".to_string()) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        };
+        let ended = tokio::time::timeout(std::time::Duration::from_secs(20), ended);
+        ended.await.expect("the stop ends");
+        assert_eq!(notes().await, ["s"]);
     }
 
     // Prevents: a note that was left over stopping a later turn, or ending its jobs. As
