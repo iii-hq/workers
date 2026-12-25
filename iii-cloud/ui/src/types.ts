@@ -523,6 +523,8 @@ export type InProduction = {
   handoff_id: string
   /** Part of it may be a log line: shown as text. */
   title: string
+  /** What its chat is called, where `title` is only the error it is about. */
+  name?: string
   environment_id: string
   environment?: string | null
   cloud_project_id?: string | null

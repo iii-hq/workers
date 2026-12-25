@@ -143,6 +143,7 @@ function Card({ host, p, phone, onSeen, onOpened }: CardProps) {
         <strong className="iii-cloud-alert-title">
           {p.now ? 'An agent may act on production' : 'An agent could act on production'}
         </strong>
+        {p.name ? <span className="iii-cloud-alert-name">{p.name}</span> : null}
         {p.title ? <span className="iii-cloud-alert-detail">{p.title}</span> : null}
         <span className="iii-cloud-alert-detail">
           {allowedFrom(p)} {p.now ? "If that wasn't you, stop it." : 'The agent no longer can.'}

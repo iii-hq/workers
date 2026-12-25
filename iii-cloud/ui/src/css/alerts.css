@@ -144,6 +144,10 @@
   line-height: 17px;
   color: var(--color-ink-faint);
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-alert-name {
+  font-size: 13px;
+  line-height: 20.15px;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-alert-detail {
   font-size: 13px;
   line-height: 20.15px;

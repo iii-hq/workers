@@ -23,6 +23,7 @@ beforeEach(() => {
 const given: InProduction = {
   handoff_id: 'h-1',
   title: 'no connection in the pool after 31 s',
+  name: 'Fix the live app · production',
   environment_id: 'e-1',
   environment: 'production',
   cloud_project_id: 'p-1',
@@ -108,6 +109,16 @@ describe('an agent that may act on production', () => {
     // Given again: another card.
     push(h, [{ ...given, given: { ...given.given, at: '2099-01-01T00:00:00.000Z' } }])
     expect(text()).toContain('An agent may act on production')
+  })
+
+  it('goes by the name of its chat, with the error under it (R16)', async () => {
+    await mount([given])
+    const said = [...document.querySelectorAll('.iii-cloud-alert-title, .iii-cloud-alert-name, .iii-cloud-alert-detail')]
+    expect(said.slice(0, 3).map((n) => n.textContent)).toEqual([
+      'An agent may act on production',
+      'Fix the live app · production',
+      'no connection in the pool after 31 s',
+    ])
   })
 
   it('says when it did not stop, and keeps Stop', async () => {

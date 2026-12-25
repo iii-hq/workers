@@ -904,6 +904,8 @@ async fn its_chat_says_what_it_is_and_a_turn_the_person_stops_stays_stopped() {
         s.sent()[0]["session"]["title"],
         "Fix the live app · production"
     );
+    // The name is the worker's, and the harness lets no agent change it (R16).
+    assert_eq!(s.sent()[0]["session"]["metadata"]["title_by"], "iii-cloud");
     let until = async |state: AgentPhase| {
         for _ in 0..400 {
             if s.handoff(&made.id).agent.state == state {

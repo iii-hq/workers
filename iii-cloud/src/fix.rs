@@ -356,7 +356,7 @@ async fn send_first(
     }
     let fix = h.fix.as_ref()?;
     let scope = json!({ "root": h.workspace_path });
-    let mut metadata = json!({ "model": model, "fs_scope": scope });
+    let mut metadata = json!({ "model": model, "fs_scope": scope, "title_by": NAMED });
     if let Some(project) = &fix.project_id {
         metadata["project_id"] = json!(project);
     }
@@ -388,6 +388,9 @@ async fn send_first(
     let_read(ctx, &session).await;
     Some((session, text("turn_id")))
 }
+
+/// `title_by` of a chat this worker named: the harness then lets no agent give it another name, and the person still can.
+pub(crate) const NAMED: &str = "iii-cloud";
 
 /// A chat goes by the fix that is at work in it: its title is what each OK it asks for is read by. One
 /// that this worker or its page did not give is the person's.
@@ -922,7 +925,7 @@ async fn evidence_of(
         }
         HandoffKind::LiveFix => {
             let title = match request.incident_id {
-                Some(_) => format!("Fix the live app · {env}"),
+                Some(_) => crate::live::name(Some(env)),
                 None => format!("Fix errors · {env}"),
             };
             (of_live(ctx, sel, request).await?, title)

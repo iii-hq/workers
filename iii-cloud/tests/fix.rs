@@ -574,6 +574,7 @@ async fn a_fix_with_a_target_starts_by_only_reading_and_leaves_the_page_alone() 
     );
     assert_eq!(first["session"]["title"], "Fix #41 · production");
     assert_eq!(first["session"]["metadata"]["project_id"], "proj_1");
+    assert_eq!(first["session"]["metadata"]["title_by"], "iii-cloud");
     assert_eq!(first["session"]["metadata"]["fs_scope"]["root"], json!(ws));
     assert_eq!(
         (&first["provider"], &first["model"]),
