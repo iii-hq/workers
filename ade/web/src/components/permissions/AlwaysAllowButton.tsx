@@ -51,7 +51,7 @@ export function AlwaysAllowButton({
       <Button
         variant="secondary"
         // Its words are long: in a narrow chat they take a second line.
-        className="h-auto min-h-control-md max-w-full shrink py-1 whitespace-normal"
+        className="h-auto min-h-control-md max-w-full shrink whitespace-normal"
         data-message-action="always-allow"
         onClick={handleClick}
         disabled={disabled || submitting}
@@ -61,11 +61,13 @@ export function AlwaysAllowButton({
             : `approve and stop asking for this function${scope} this session`
         }
       >
-        {submitting
-          ? 'saving…'
-          : destructive
-            ? 'approve always (potentially destructive)'
-            : 'approve always'}
+        <span className="py-1">
+          {submitting
+            ? 'saving…'
+            : destructive
+              ? 'approve always (potentially destructive)'
+              : 'approve always'}
+        </span>
       </Button>
       <ConfirmDialog
         open={confirmOpen}
