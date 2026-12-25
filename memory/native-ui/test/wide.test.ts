@@ -1,9 +1,11 @@
 /** A wide window: all it knows (M17), what it learnt (M18), what it is told (M19). */
 import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
-import { HOUR, MINUTE } from '../src/model/time'
-import { SHOP, SITE, YOU } from './data'
+import { type Clock, DAY, HOUR, MINUTE } from '../src/model/time'
+import { day, ends } from '../src/model/words'
+import { at, clockOf, NOW, SHOP, SITE, YOU } from './data'
 import { app, called, find, gate, read, shown, type World, world } from './fake'
+import { cellOf, type Drawn, drawn, headOf } from './widths'
 
 let host: TestHost
 afterEach(() => {
@@ -34,21 +36,56 @@ describe('all it knows', () => {
     ])
   })
 
-  it('has room for all of its columns beside the pane, however narrow a wide window is', async () => {
-    for (const [width, all] of [
-      [900, 4],
-      [1014, 4],
-      [1100, 5],
-      [1368, 5],
-    ]) {
-      await wide(0, world(), width)
-      const columns = host.prop('table', 'columns') as { id: string; width: number }[]
-      expect(columns).toHaveLength(all)
-      const side = shown(host, 'chips') ? 0 : 208
-      const room = width - side - Number(host.prop('pane', 'width'))
-      expect(columns.reduce((n, c) => n + c.width, 0)).toBeLessThan(room)
-      expect(columns[0].width).toBeGreaterThan(200)
+  it('has room for the words of each column beside the pane, however wide the window is', async () => {
+    /** The longest a column says on any day of the year: `until 1 Jan 2027`, and in January `28 Dec 2026`. */
+    const longest: Record<string, string[]> = { last: [], told: [] }
+    for (let now = NOW; now < NOW + 366 * DAY; now += DAY) {
+      const moment = { clock: clockOf(now) as unknown as Clock, now }
+      for (let days = 1; days < 8; days++) longest.told.push(ends(now + days * DAY, moment) ?? '')
+      for (let days = 1; days < 40; days += 3) longest.last.push(day(moment, now - days * DAY))
     }
+    const ids = ['text', 'where', 'said', 'last', 'told']
+    for (const [width, gone] of [
+      [900, ['said', 'last']],
+      [948, ['said', 'last']],
+      [980, ['said']],
+      [1014, ['said']],
+      [1110, []],
+      [1179, []],
+      [1194, ['said']],
+      [1280, []],
+      [1292, []],
+      [1368, []],
+      [1440, []],
+      [1700, []],
+    ] as [number, string[]][])
+      for (const view of ['all', 'gone']) {
+        const w = world()
+        // Said last in another year.
+        find(w, YOU, 'y10').stated_at = at(5, 28) - 365 * DAY
+        await wide(0, w, width)
+        if (view === 'gone') await host.press('show:gone')
+        const columns = host.prop('table', 'columns') as Drawn[]
+        const which = `${view}, ${width}`
+        expect(
+          columns.map((c) => c.id),
+          which,
+        ).toEqual(ids.filter((id) => !gone.includes(id)))
+        const side = shown(host, 'chips') ? 0 : Number(host.prop('side', 'width')) + 1
+        const { widths, past } = drawn(columns, width - side - 1 - Number(host.prop('pane', 'width')))
+        expect(past, which).toBe(0)
+        expect(widths.text, which).toBeGreaterThan(200)
+        columns.forEach((c, i) => {
+          expect(widths[c.id], `the head of ${c.id}, ${which}`).toBeGreaterThanOrEqual(headOf(c))
+          // A memory's own words end in “…”: the pane has all of them.
+          if (c.id === 'text') return
+          for (const text of [...new Set([...rows().map((r) => r.cells[i]), ...(longest[c.id] ?? [])])])
+            expect(widths[c.id], `“${text}” in ${c.id}, ${which}`).toBeGreaterThanOrEqual(cellOf(c, text))
+        })
+        if (view === 'all') expect(rows().map((r) => r.cells.at(-1))).toContain('not told any more')
+        host.dispose()
+      }
+    await wide()
   })
 
   it('one that ended does not run out: the title of the column counts as the side does', async () => {
@@ -78,6 +115,17 @@ describe('all it knows', () => {
     expect(rows()).toHaveLength(46)
     await host.filter('table', 'said', 6)
     expect(texts()).toEqual(['Ana wants small pull requests, one idea each.'])
+  })
+
+  it('how often each was said chooses among them only while its column is there', async () => {
+    await wide()
+    await host.filter('table', 'said', 6)
+    expect(rows()).toHaveLength(1)
+    // A tablet is turned, and turned back.
+    await host.env({ width: 948 })
+    expect(rows()).toHaveLength(46)
+    await host.env({ width: 1368 })
+    expect(rows()).toHaveLength(1)
   })
 
   it('an answer takes you to the next one', async () => {

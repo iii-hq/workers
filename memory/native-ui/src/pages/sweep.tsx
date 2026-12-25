@@ -64,8 +64,9 @@ import { Goings } from './where'
 const [show, setShow] = createSignal('all')
 const [query, setQuery] = createSignal('')
 const [sort, setSort] = createSignal<Sort>({ id: 'last', dir: 'desc' })
-/** Only the ones said this many times. */
-const [times, setTimes] = createSignal<number | null>(null)
+/** Only the ones said this many times, while the column that says so is there. */
+const [often, setTimes] = createSignal<number | null>(null)
+const times = (): number | null => (often() !== null && laid().ids.includes('said') ? often() : null)
 /** The one beside the table; '': the first one there is, once there is one. */
 const [picked, setPicked] = createSignal('')
 /** Changes with each pick of the person's, an answer that goes on to the next one included. */
@@ -96,17 +97,32 @@ export function reveal(m: Memory): void {
 /** Rows the table gets at once. */
 const ROWS = 100
 const roomy = (): boolean => iii.env.width === 0 || iii.env.width >= 1180
+const SIDE = 216
 const PANE = 372
-/** Of the columns, by their id. */
-const WIDTHS = { text: 300, where: 128, said: 88, last: 92, told: 116 }
+/**
+ * Of the columns, by their id: each has room for its longest words (`not told any more`, `28 Nov 2025`) and for its
+ * title with the arrow of the order. test/widths.ts measures them.
+ */
+const WIDTHS = { text: 300, where: 128, said: 88, last: 114, told: 142 }
+type Id = keyof typeof WIDTHS
+/** What a row's words are left with before another column goes: the head of theirs, whole. */
+const LEAST = 212
 // Outside the component: a new function makes the grid go over every row again.
 const quiet = () => 'muted' as const
 const endsSoon = (row: SweepRow) => (row.ends ? 'attention' : 'muted')
-/** What the table has for a row's words in a window that has no room for all of its columns; null: it has. */
-const cramped = (): number | null => {
-  const { text, where, said, last, told } = WIDTHS
-  const room = iii.env.width - PANE - where - said - last - 1
-  return roomy() || room > text + told ? null : Math.min(text, room - 1)
+/**
+ * The columns the table has room for beside the pane, and what is left for a row's words, which end in “…” anyway. How
+ * often it was said goes first, then when: the pane says both in a sentence, and the rows are in the order of the last.
+ */
+const laid = (): { ids: Id[]; text: number } => {
+  const { width } = iii.env
+  let ids = Object.keys(WIDTHS) as Id[]
+  if (!width) return { ids, text: WIDTHS.text }
+  // One less: the width is told without its fraction, and a column past the edge makes the table scroll sideways.
+  const room = width - PANE - 1 - (roomy() ? SIDE + 1 : 0) - 1
+  const left = () => ids.reduce((n, id) => (id === 'text' ? n : n - WIDTHS[id]), room)
+  for (const id of ['said', 'last']) if (left() < LEAST) ids = ids.filter((other) => other !== id)
+  return { ids, text: Math.min(WIDTHS.text, left()) }
 }
 
 /** The rows, the one picked among them, and the way to the next one. */
@@ -295,7 +311,7 @@ function Side() {
   )
   const rules = () => places().flatMap((p) => (show() === p.bank || show() === 'all' ? [...rulesOf(p.bank)] : []))
   return (
-    <Scroll width={216} padding={[16, 0]} testTag="side">
+    <Scroll width={SIDE} padding={[16, 0]} testTag="side">
       <Column padding={[0, 16, 6, 16]}>
         <Heading text="Where it is told" />
       </Column>
@@ -384,7 +400,7 @@ function Table(props: { sweep: Sweeping }) {
   const columns = createMemo((): GridColumn<SweepRow>[] => {
     const { per, said, ending, learnt, last } = sums()
     const here = places().map((p) => ({ p, n: per.get(p.bank) ?? 0 }))
-    const less = cramped()
+    const { ids, text } = laid()
     const n = sweep.rows().length
     const all: GridColumn<SweepRow>[] = [
       {
@@ -394,7 +410,7 @@ function Table(props: { sweep: Sweeping }) {
           : gone()
             ? `${count(n, 'one', 'ones')} not told`
             : count(n, 'memory', 'memories'),
-        width: less ?? WIDTHS.text,
+        width: text,
         sortable: false,
         summary: {
           kind: 'text',
@@ -449,8 +465,7 @@ function Table(props: { sweep: Sweeping }) {
         ...(gone() ? {} : { summary: { kind: 'text' as const, text: `${ending} run${ending === 1 ? 's' : ''} out` } }),
       },
     ]
-    // How it is told is in the pane too, in a sentence.
-    return less === null ? all : all.slice(0, -1)
+    return all.filter((c) => ids.includes(c.id as Id))
   })
   const onFilter = (id: string, value: JsonValue) => {
     if (id === 'where') {
