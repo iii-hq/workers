@@ -26,8 +26,8 @@ export interface WorkspacesSdk {
   calls: Record<string, number>
   /** Observers held right now, by the function they observe. */
   observers: () => Record<string, number>
-  /** Grow the chat's last reply, as a streaming model does. */
-  stream: (text: string) => Promise<void>
+  /** Rename the chat, which changes the context every chat reads. */
+  rename: (title: string) => Promise<void>
 }
 
 function transcript(messages: number): TranscriptItem[] {
@@ -80,7 +80,6 @@ export function createWorkspacesSdk(
   )
   let stored: Record<string, unknown> = { ...layout, revision: 1 }
   let observerId = 0
-  let revision = 0
 
   function answer(id: string, payload: Record<string, unknown>): unknown {
     switch (id) {
@@ -185,18 +184,12 @@ export function createWorkspacesSdk(
         held[source] = (held[source] ?? 0) + 1
       return held
     },
-    async stream(text) {
-      const last = items[items.length - 1]
-      if (last.message?.role !== 'assistant') return
-      last.message = {
-        ...last.message,
-        content: [{ type: 'text', text }],
-      }
-      await emit('session::on-message-updated', {
+    async rename(title) {
+      session.title = title
+      await emit('session::on-meta-updated', {
         session_id: STRESS_SESSION_ID,
-        entry_id: last.entry_id,
-        message: last.message,
-        revision: ++revision,
+        title,
+        description: '',
         timestamp: Date.now(),
       })
     },

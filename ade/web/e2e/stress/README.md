@@ -89,14 +89,15 @@ records without failing.
 ## Workspace switching
 
 `pnpm test:workspaces` drives `/workspaces-stress.html`: the real `App` with six
-workspaces (a chat, Traces, Workers and three copies of a worker's page) over a
+workspaces (a chat, Traces, Workers and three of a worker's page) over a
 made-up engine. It needs no engine, and CI runs it in the `ade-web` job.
 
 | test | what happens | what fails it |
 | --- | --- | --- |
-| coming back to … | use a page, look at another workspace, come back five times | more calls than `LIMITS`, more visits that started the page over, or something in `kept` that is gone |
-| out of sight | open every page, then an empty workspace | a timer, frame, call, observer, key or animation that goes on |
-| for a long time | 30 rounds through five workspaces | heap, DOM nodes or listeners that grew by more than `GROWTH` since round 10, each read after a garbage collection |
+| coming back to … | use a page, look at another workspace, come back five times | more calls than `LIMITS`, a page that started over (or, not being `resumable`, didn't), or something in `kept` that is gone |
+| … do nothing out of sight | open two pages, then an empty workspace | a timer, frame, call, observer, key or animation that goes on |
+| a chat out of sight | rename the chat with an empty workspace on screen | the hidden chat being drawn, or the new name missing on return |
+| for a long time | 30 rounds through six workspaces, more than stay mounted, and twice through three that do | heap, DOM nodes or listeners that grew by more than `GROWTH` since round 10, each read after a garbage collection |
 
 The times until a page is drawn are printed and written to
 `target/console-stress/workspaces-*.json`, but never fail a run: compare them

@@ -232,4 +232,18 @@ describe('going to another workspace and back', () => {
     await edit('My own')
     expect(onTextChange).toHaveBeenLastCalledWith('My own')
   })
+
+  it('cannot wait with a queued message in the editor', async () => {
+    const onSubmit = vi.fn()
+    const queuedForEdit = [{ id: 'q1', text: 'Queued', attachments: [] }]
+    const cantWait = () => document.querySelector('[data-unmount-when-left]')
+    await render(onSubmit, { more: { queuedForEdit } })
+    await edit('')
+    expect(cantWait()).toBeNull()
+    await render(onSubmit, {
+      more: { queuedForEdit, editQueuedRequest: { id: 'q1', nonce: 1 } },
+    })
+    expect(document.body.textContent).toContain('Queued')
+    expect(cantWait()).not.toBeNull()
+  })
 })

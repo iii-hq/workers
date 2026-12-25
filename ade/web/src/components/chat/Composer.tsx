@@ -34,6 +34,7 @@ import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { LockedModelLabel } from '@/components/ui/LockedModelLabel'
 import { Pressable } from '@/components/ui/Pressable'
+import { UNMOUNT_WHEN_LEFT } from '@/components/workspace/kept-workspaces'
 import { uid } from '@/hooks/use-conversations'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import {
@@ -1511,6 +1512,8 @@ export function Composer({
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
       className="learn-iii-composer composer-shell relative"
       data-composer-welcome={showSuggestions || undefined}
+      // Leaving gives a queued message that is being edited back to the host.
+      {...(browseId === null ? null : UNMOUNT_WHEN_LEFT)}
     >
       {/* The tray above the card: where the message runs — the folder and
  a worker's project controls (the branch). */}

@@ -13,6 +13,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { PageHeader, PageSidebar } from '@/components/ui/PageChrome'
 import { StatusPanel } from '@/components/ui/StatusPanel'
+import { UNMOUNT_WHEN_LEFT } from '@/components/workspace/kept-workspaces'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
@@ -243,7 +244,17 @@ export function ChatPanel({
   const ownIdRef = useRef(ownId)
   ownIdRef.current = ownId
   const handedBackRef = useRef(false)
-  useEffect(() => (ownKey ? mountChatPane(ownKey) : undefined), [ownKey])
+  // Also when a workspace kept behind another comes back to the screen.
+  useEffect(() => {
+    if (!ownKey) return
+    const asked = pendingShownChat()
+    if (asked) {
+      ownIdRef.current = asked
+      setOwnId(asked)
+    }
+    handedBackRef.current = false
+    return mountChatPane(ownKey)
+  }, [ownKey])
   useEffect(() => {
     if (ownKey === undefined || !isChatPaneLead(ownKey)) return
     const own = ownIdRef.current
@@ -660,6 +671,8 @@ export function ChatPanel({
         surfaceRef.current = node
         rootRef(node)
       }}
+      // Leaving ends the wait for a delete, not the delete.
+      {...(checkingRemoval || removalPending ? UNMOUNT_WHEN_LEFT : null)}
       className={cn(
         'chat-surface flex min-h-0 min-w-0 flex-1 flex-col font-inter',
         NEUTRAL_SURFACE,

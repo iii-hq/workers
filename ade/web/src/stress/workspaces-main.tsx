@@ -5,8 +5,9 @@
  * the workspaces out of sight go on doing.
  *
  * The chat, Traces and Workers workspaces are the console's own pages. The
- * three Notes workspaces stand for a worker's page: other people's React, with
- * the timer, animation, observer, key, field and open panel such pages have.
+ * Notes workspaces stand for a worker's page: other people's React, with the
+ * timer, animation, observer, key, field and open panel such pages have. The
+ * one called `fresh` is the same page, not registered as resumable.
  *
  * No StrictMode here, unlike `main.tsx`: it mounts everything twice in
  * development, and this page counts mounts.
@@ -14,10 +15,12 @@
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { __setIiiClientDepsForTests, getIiiClient } from '@/lib/iii-client'
 import { getPageCommands } from '@/lib/page-commands'
+import { ScopedExtension } from '@/lib/ui-loader'
 import { registerExtPage } from '@/lib/ui-slots'
 import { chatSessionScreen } from '@/lib/workspace-tabs'
 import type { PageRenderProps } from '@/types/injectable-ui'
@@ -36,7 +39,7 @@ declare global {
     __workspaces?: {
       calls: Record<string, number>
       observers: () => Record<string, number>
-      stream: (text: string) => Promise<void>
+      rename: (title: string) => Promise<void>
       pages: Record<string, PageWork>
       commands: () => string[]
     }
@@ -115,17 +118,32 @@ function Notes({ paneId = '', commands }: PageRenderProps) {
         <summary>Details</summary>
         <p>An open panel</p>
       </details>
+      {open && createPortal(<p data-stress="popup">A popup</p>, document.body)}
     </section>
   )
 }
 
-registerExtPage({
-  id: 'notes',
-  title: 'notes',
-  scope: 'stress',
-  path: 'stress/page.js',
-  render: Notes,
-})
+for (const [id, resumable] of [
+  ['notes', true],
+  ['fresh', false],
+] as const)
+  registerExtPage({
+    id,
+    title: id,
+    resumable,
+    scope: 'stress',
+    path: 'stress/page.js',
+    // As the loader registers a worker's page.
+    render: (props) => (
+      <ScopedExtension
+        scope="stress"
+        path="stress/page.js"
+        resumable={resumable}
+      >
+        <Notes {...props} />
+      </ScopedExtension>
+    ),
+  })
 
 const workspace = (id: string, screen: string) => ({
   id,
@@ -141,7 +159,7 @@ const engine = createWorkspacesSdk({
     workspace('traces', 'traces'),
     workspace('workers', 'workers'),
     workspace('notes-2', 'ext:notes'),
-    workspace('notes-3', 'ext:notes'),
+    workspace('fresh', 'ext:fresh'),
   ],
   activeTabId: 'notes-1',
 })
@@ -155,7 +173,7 @@ __setIiiClientDepsForTests({
 window.__workspaces = {
   calls: engine.calls,
   observers: engine.observers,
-  stream: engine.stream,
+  rename: engine.rename,
   pages,
   commands: () =>
     getPageCommands()

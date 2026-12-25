@@ -307,6 +307,13 @@ export interface PageRegistration {
    * configuration button.
    */
   configurationId?: string
+  /**
+   * The page can wait out of sight: its effects work a second time after
+   * their cleanup, with the state kept. The console then keeps it as it was
+   * left while another workspace is on screen. Without it the page starts
+   * over each time its workspace is shown.
+   */
+  resumable?: boolean
   /** The page body (right pane). Receives `PageRenderProps` — a plain
       `() => <Page />` render stays valid and simply ignores them. */
   render: React.ComponentType<PageRenderProps>

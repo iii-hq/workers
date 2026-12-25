@@ -262,3 +262,39 @@ describe('the dropdown search', () => {
     }
   })
 })
+
+it('can wait out of sight on its models, not on a page that signs in', async () => {
+  const container = document.body.appendChild(document.createElement('div'))
+  const root = createRoot(container)
+  const press = async (selector: string) => {
+    const button = document.querySelector<HTMLButtonElement>(selector)
+    if (!button) throw new Error(`no ${selector}`)
+    await act(async () => button.click())
+  }
+  const cantWait = () => document.querySelector('[data-unmount-when-left]')
+  try {
+    await act(async () =>
+      root.render(
+        <TooltipProvider>
+          <ModelPicker
+            value="openai::gpt-5"
+            options={[{ id: 'openai::gpt-5', label: 'gpt-5' }]}
+            providers={[]}
+            thinkingLevel="default"
+            onChange={() => {}}
+            onThinkingLevelChange={() => {}}
+            showRefresh={false}
+          />
+        </TooltipProvider>,
+      ),
+    )
+    await press('button')
+    expect(document.querySelector('[role="menu"]')).not.toBeNull()
+    expect(cantWait()).toBeNull()
+    await press('[aria-label="Add a provider"]')
+    expect(cantWait()).not.toBeNull()
+  } finally {
+    await act(async () => root.unmount())
+    container.remove()
+  }
+})

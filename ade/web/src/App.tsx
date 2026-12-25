@@ -34,6 +34,11 @@ import {
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Sheet } from '@/components/ui/Sheet'
 import { EmptyPane } from '@/components/workspace/EmptyPane'
+import {
+  answerForPopups,
+  KeptWorkspace,
+  useKeptWorkspaces,
+} from '@/components/workspace/kept-workspaces'
 import { PaneTabStrip } from '@/components/workspace/PaneTabStrip'
 import {
   EdgeAddZone,
@@ -96,12 +101,14 @@ import { onShortcutsDialogRequest } from '@/lib/shortcuts-request'
 import { loadEdgeAddDiscovered, saveEdgeAddDiscovered } from '@/lib/storage'
 import { createTabOrNotice } from '@/lib/tab-limit'
 import { trackScreens } from '@/lib/telemetry'
+import { useExtPages } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
 import {
   clearTabDirty,
   dirtyReasonsForPane,
   dirtyReasonsForTab,
   pruneDirty,
+  reportPaneDirty,
   setPaneDirty,
   useDirtyEntries,
 } from '@/lib/workspace-guards'
@@ -780,6 +787,11 @@ export function WorkspacePanes({
   const { activeTab } = workspace
   const columns = tabColumns(activeTab)
   const containerRef = useRef<HTMLElement>(null)
+  const openTabIds = useMemo(
+    () => workspace.tabs.map((tab) => tab.id),
+    [workspace.tabs],
+  )
+  const kept = useKeptWorkspaces(activeTab.id, openTabIds, containerRef)
   useEffect(() => {
     const frame = window.requestAnimationFrame(() =>
       focusRequestedPane(activeTab),
@@ -1196,16 +1208,9 @@ export function WorkspacePanes({
         return
       }
 
-      const panel = containerRef.current?.querySelector<HTMLElement>(
-        `[data-workspace-panel="${column}"]`,
-      )
-      if (panel?.contains(document.activeElement)) {
+      if (paneRoot(paneId)?.contains(document.activeElement)) {
         const neighborColumn = column < columns - 1 ? column + 1 : column - 1
-        containerRef.current
-          ?.querySelector<HTMLElement>(
-            `[data-workspace-panel="${neighborColumn}"]`,
-          )
-          ?.focus({ preventScroll: true })
+        paneRoot(paneIds[neighborColumn])?.focus({ preventScroll: true })
       }
 
       if (reducedMotion) {
@@ -1645,6 +1650,8 @@ export function WorkspacePanes({
         )}
         data-workspace-panel={column}
         data-workspace-pane-id={paneId}
+        data-workspace-id={activeTab.id}
+        {...answerForPopups}
         onPointerDownCapture={() => onPaneInteraction(paneId)}
         onFocusCapture={() => onPaneInteraction(paneId)}
         data-panel-drag-state={
@@ -1815,7 +1822,11 @@ export function WorkspacePanes({
         className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden pb-0 sm:overflow-x-auto sm:overflow-y-hidden sm:px-1 sm:pb-1.5"
         aria-label="workspace panels"
       >
-        {panes}
+        {kept.map((id) => (
+          <KeptWorkspace key={id} shown={id === activeTab.id}>
+            {id === activeTab.id ? panes : null}
+          </KeptWorkspace>
+        ))}
       </section>
 
       {columns < MAX_COLUMNS ? (
@@ -1873,16 +1884,23 @@ function ScreenBody({
     (conversationRecords ?? conversations).find(
       (row) => row.id === conversationId,
     )?.sessionMetadata?.side_chat_question
+  const extId = extPageIdForScreen(screen)
+  const extPages = useExtPages()
+  // A page that starts over is unmounted: what it says then is final.
+  const startsOver =
+    extId !== null &&
+    ![...extPages].reverse().find((page) => page.id === extId)?.resumable
   const setDirty = useCallback(
-    (dirty: boolean | string) =>
-      setPaneDirty(
+    (dirty: boolean | string) => {
+      const report = startsOver ? setPaneDirty : reportPaneDirty
+      report(
         tabId,
         paneId,
         dirty === false ? false : dirty === true ? 'Unsaved changes' : dirty,
-      ),
-    [tabId, paneId],
+      )
+    },
+    [tabId, paneId, startsOver],
   )
-  const extId = extPageIdForScreen(screen)
   const commands = usePaneCommandsApi(
     extId ?? screen,
     extId === null ? firstPartyPageTitle(screen) : undefined,

@@ -25,7 +25,7 @@ declare global {
     __workspaces?: {
       calls: Record<string, number>
       observers: () => Record<string, number>
-      stream: (text: string) => Promise<void>
+      rename: (title: string) => Promise<void>
       pages: Record<string, { frames: number; polls: number }>
       commands: () => string[]
     }
@@ -41,8 +41,21 @@ const ROUNDS = 20
 /** Rounds before memory is compared: caches fill and code compiles first. */
 const WARM_ROUNDS = 10
 const LATE_ROUNDS = 15
-const WORKSPACES = ['notes-1', 'chat', 'traces', 'workers', 'notes-2'] as const
+const WORKSPACES = [
+  'notes-1',
+  'chat',
+  'traces',
+  'workers',
+  'notes-2',
+  'fresh',
+] as const
 type Workspace = (typeof WORKSPACES)[number]
+/** All of them, more than stay mounted, then three that do, each come back to. */
+const ROUND: readonly Workspace[] = [
+  ...WORKSPACES,
+  ...(['chat', 'traces', 'workers'] as const),
+  ...(['chat', 'traces', 'workers'] as const),
+]
 
 /** A page's own content: there once the page is drawn, loading states aside. */
 const DRAWN: Record<Workspace, string> = {
@@ -51,6 +64,7 @@ const DRAWN: Record<Workspace, string> = {
   traces: '[data-trace-row-id]',
   workers: '[aria-label="Project and workers"] section [data-list-item]',
   'notes-2': '[aria-label="notes"] li',
+  fresh: '[aria-label="notes"] li',
 }
 
 const pane = (page: Page, id: Workspace) =>
@@ -123,30 +137,31 @@ const scrollTop = (page: Page, id: Workspace, selector: string) =>
       return Math.round(box?.scrollTop ?? 0)
     })
 
+const notesTrace = (id: Workspace): Trace => ({
+  async leave(page) {
+    const notes = pane(page, id)
+    await notes.getByLabel('note', { exact: true }).fill('half a thought')
+    await notes.locator('summary').click()
+    await notes
+      .locator('[data-stress="scroll"]')
+      .evaluate((node) => node.scrollTo(0, 1_000))
+  },
+  async kept(page) {
+    const notes = pane(page, id)
+    return {
+      text:
+        (await notes.getByLabel('note', { exact: true }).inputValue()) ===
+        'half a thought',
+      panel: await notes.getByText('An open panel').isVisible(),
+      scroll: (await scrollTop(page, id, '[data-stress="scroll"]')) === 1_000,
+    }
+  },
+})
+
 let chatScroll = 0
 const USED: Record<Exclude<Workspace, 'notes-2'>, Trace> = {
-  'notes-1': {
-    async leave(page) {
-      const notes = pane(page, 'notes-1')
-      await notes.getByLabel('note', { exact: true }).fill('half a thought')
-      await notes.locator('summary').click()
-      await notes
-        .locator('[data-stress="scroll"]')
-        .evaluate((node) => node.scrollTo(0, 1_000))
-    },
-    async kept(page) {
-      const notes = pane(page, 'notes-1')
-      return {
-        text:
-          (await notes.getByLabel('note', { exact: true }).inputValue()) ===
-          'half a thought',
-        panel: await notes.getByText('An open panel').isVisible(),
-        scroll:
-          (await scrollTop(page, 'notes-1', '[data-stress="scroll"]')) ===
-          1_000,
-      }
-    },
-  },
+  'notes-1': notesTrace('notes-1'),
+  fresh: notesTrace('fresh'),
   chat: {
     async leave(page) {
       const chat = pane(page, 'chat')
@@ -208,10 +223,12 @@ const LIMITS: Record<
   keyof typeof USED,
   { calls: number; startedOver: number; kept: string[] }
 > = {
-  'notes-1': { calls: 1, startedOver: VISITS, kept: [] },
-  chat: { calls: 8, startedOver: VISITS, kept: ['text'] },
-  traces: { calls: 6, startedOver: VISITS, kept: [] },
-  workers: { calls: 5, startedOver: VISITS, kept: [] },
+  'notes-1': { calls: 1, startedOver: 0, kept: ['text', 'panel', 'scroll'] },
+  chat: { calls: 8, startedOver: 0, kept: ['text', 'scroll'] },
+  // The open trace is still open, and reads its spans again.
+  traces: { calls: 7, startedOver: 0, kept: ['panel'] },
+  workers: { calls: 5, startedOver: 0, kept: ['text'] },
+  fresh: { calls: 1, startedOver: VISITS, kept: [] },
 }
 /**
  * Growth over the rounds after the warm ones, in the quietest of the late
@@ -222,10 +239,15 @@ const GROWTH = { heapMb: 8, nodes: 200, listeners: 20 }
 const median = (values: number[]) =>
   [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]
 
-/** Marks the page's root element, so a page that started over has no mark. */
+/**
+ * Marks the page's own root element, so a page that started over has no mark.
+ * A worker's page is one deeper: the console's frame around it always stays.
+ */
 const mark = (page: Page, id: Workspace) =>
   pane(page, id)
-    .locator('[data-pane-tab-id] > *')
+    .locator(
+      '[data-pane-tab-id] :is([aria-label="notes"], .chat-surface, [aria-label="traces"], [aria-label="workers"])',
+    )
     .first()
     .evaluate((root) => {
       const marked = root.hasAttribute('data-stress-mark')
@@ -267,7 +289,7 @@ for (const id of Object.keys(USED) as (keyof typeof USED)[]) {
     report(`workspaces-${id}`, result)
     expect(problems).toEqual([])
     expect(calls, 'calls on coming back').toBeLessThanOrEqual(LIMITS[id].calls)
-    expect(startedOver, 'visits the page started over').toBeLessThanOrEqual(
+    expect(startedOver, 'visits the page started over').toBe(
       LIMITS[id].startedOver,
     )
     for (const thing of LIMITS[id].kept)
@@ -292,31 +314,72 @@ const doing = (page: Page) =>
     }
   })
 
-test('a workspace out of sight does nothing', async ({ page }) => {
-  const problems = await open(page)
-  // An empty workspace shows what the console does by itself.
+/** Opens an empty workspace, which shows what the console does by itself. */
+async function openEmpty(page: Page) {
   await page.getByRole('button', { name: 'New workspace' }).click()
   const empty = page.locator('[role="tab"][aria-selected="true"]')
   await expect(empty).not.toHaveAttribute('data-tab-id', 'notes-1')
   await page.waitForTimeout(500)
-  const alone = await doing(page)
+}
 
-  await show(page, 'traces', 'workers', 'chat', 'notes-1')
-  await page.waitForTimeout(500)
-  await page.getByRole('tab').last().click()
-  await page.waitForTimeout(500)
-  const hidden = await doing(page)
-  await page.waitForTimeout(2_000)
-  const later = await doing(page)
+// Two at a time: with the empty one, as many as stay mounted.
+for (const pair of [
+  ['chat', 'notes-1'],
+  ['traces', 'workers'],
+] as const) {
+  test(`${pair.join(' and ')} do nothing out of sight`, async ({ page }) => {
+    const problems = await open(page)
+    await openEmpty(page)
+    const alone = await doing(page)
 
-  report('workspaces-out-of-sight', { alone, hidden, later })
+    await show(page, ...pair)
+    const popup = page.locator('[data-stress="popup"]')
+    const hasPopup = pair[1] === 'notes-1'
+    if (hasPopup) {
+      await pane(page, 'notes-1').locator('summary').click()
+      await expect(popup).toBeVisible()
+    }
+    await page.waitForTimeout(500)
+    await page.locator('[data-tab-id]').last().click()
+    await page.waitForTimeout(500)
+    for (const id of pair)
+      await expect(pane(page, id), `${id} is still mounted`).toHaveCount(1)
+    const hidden = await doing(page)
+    await page.waitForTimeout(2_000)
+    const later = await doing(page)
+
+    report(`workspaces-out-of-sight-${pair[0]}`, { alone, hidden, later })
+    expect(problems).toEqual([])
+    expect(later.work, 'timers and frames').toEqual(hidden.work)
+    expect(later.calls, 'calls').toEqual(hidden.calls)
+    expect(later.observers, 'observers').toEqual(alone.observers)
+    expect(later.commands, 'commands and keys').toEqual(alone.commands)
+    expect(later.animations, 'animations').toBe(0)
+    await expect(page.getByRole('region', { name: /^panel/ })).toHaveCount(1)
+    if (!hasPopup) return
+    await expect(popup).toBeHidden()
+    await show(page, 'notes-1')
+    await expect(popup).toBeVisible()
+  })
+}
+
+// Every chat reads the list of chats, which changes with each streamed token.
+test('a chat out of sight is not drawn again until it is back', async ({
+  page,
+}) => {
+  const problems = await open(page)
+  await openEmpty(page)
+  await show(page, 'chat')
+  await page.waitForTimeout(500)
+  const chat = pane(page, 'chat')
+  await expect(chat).toContainText('A chat to come back to')
+  await page.locator('[data-tab-id]').last().click()
+  await page.evaluate(() => window.__workspaces?.rename('A new name'))
+  await page.waitForTimeout(500)
+  await expect(chat).toContainText('A chat to come back to')
+  await show(page, 'chat')
+  await expect(chat).toContainText('A new name')
   expect(problems).toEqual([])
-  expect(later.work, 'timers and frames').toEqual(hidden.work)
-  expect(later.calls, 'calls').toEqual(hidden.calls)
-  expect(later.observers, 'observers').toEqual(alone.observers)
-  expect(later.commands, 'commands and keys').toEqual(alone.commands)
-  expect(later.animations, 'animations').toBe(0)
-  await expect(page.getByRole('region', { name: /^panel/ })).toHaveCount(1)
 })
 
 const metrics = async (cdp: CDPSession) => {
@@ -337,9 +400,10 @@ test('switching for a long time', async ({ page }) => {
   const problems = await open(page)
   const cdp = await page.context().newCDPSession(page)
   await cdp.send('Performance.enable')
+  const alone = await metrics(cdp)
   const samples = []
   for (let round = 1; round <= ROUNDS; round++) {
-    await show(page, ...WORKSPACES)
+    await show(page, ...ROUND)
     if (round % 5 === 0) samples.push({ round, ...(await metrics(cdp)) })
   }
   console.table(samples)
@@ -352,4 +416,18 @@ test('switching for a long time', async ({ page }) => {
       Math.min(...late.map((sample) => sample[name])) - (warm?.[name] ?? 0),
       `${name} grew`,
     ).toBeLessThanOrEqual(GROWTH[name])
+  const mounted = page.locator('[data-workspace-pane-id]')
+  await expect(mounted, 'workspaces mounted').toHaveCount(3)
+
+  // Closed for good: what they held comes back.
+  await show(page, 'notes-1')
+  for (const id of WORKSPACES.slice(1))
+    await page.locator(`[data-tab-id="${id}"]`).click({ button: 'middle' })
+  await expect(mounted).toHaveCount(1)
+  // Asked more than once: a popup on its way out goes a moment later.
+  await expect
+    .poll(async () => (await metrics(cdp)).nodes - alone.nodes, {
+      message: 'nodes left',
+    })
+    .toBeLessThanOrEqual(GROWTH.nodes)
 })
