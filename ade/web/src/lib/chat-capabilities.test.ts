@@ -59,6 +59,7 @@ describe('chat capabilities (spec §0.2)', () => {
       chatSettings: true,
       sideChats: true,
       harnessRetry: false,
+      accounts: false,
       tmuxAccounts: false,
       tmuxCredential: false,
       claudeAccounts: false,
@@ -94,6 +95,7 @@ describe('chat capabilities (spec §0.2)', () => {
       chatSettings: false,
       sideChats: true,
       harnessRetry: false,
+      accounts: false,
       tmuxAccounts: false,
       tmuxCredential: false,
       claudeAccounts: false,
@@ -244,7 +246,7 @@ describe('chat capabilities (spec §0.2)', () => {
     expect(getChatCapabilities().claudeAccounts).toBe(true)
   })
 
-  it('turns the harness chip and the harness model list on with their functions (chat harnesses M2)', () => {
+  it('turns the harnesses and their model lists on with their functions (chat harnesses M2)', () => {
     expect(CAPABILITY_FUNCTIONS.harnesses).toBe('harness::harnesses::list')
     expect(CAPABILITY_FUNCTIONS.harnessModels).toBe(
       'harness::harnesses::models',

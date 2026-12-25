@@ -31,6 +31,10 @@
 
 ### Added
 
+- **`/usage-limits` shows how much of the plan is used.** A panel above the composer has, per
+  window, how much is used, whether that is faster than the time passes, and when it is back. This
+  chat's account comes first, the others show where there is room. Nothing is sent and no agent
+  starts. It works for every agent whose accounts the harness knows (`harness::accounts`).
 - **Workers bring commands of their own.** A function with a `command` in its metadata is in the
   `/` menu while its worker runs, with the worker's name beside it. It gets what you write after
   the command and answers with words for the composer, which you send yourself, or a line in the

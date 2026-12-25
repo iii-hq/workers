@@ -32,6 +32,8 @@ export interface SlashCommand {
   anywhere?: boolean
   /** Why it can't run in this chat now: listed, but not to be picked. */
   disabled?: string
+  /** With words behind it, it is a sentence and no command. */
+  alone?: boolean
   /** Picked, it acts at once and only its own letters go. */
   run?: () => void
 }
@@ -106,7 +108,8 @@ export function parseOwnCommand(
 ): OwnCommand | null {
   const [, name, rest] = /^\s*(\/[\w-]+)(?:\s+([\s\S]*))?$/.exec(text) ?? []
   const entry = commands.find((c) => c.command === name?.toLowerCase())
-  return entry ? { entry, rest: rest ?? '' } : null
+  if (!entry || (entry.alone && rest?.trim())) return null
+  return { entry, rest: rest ?? '' }
 }
 
 /**

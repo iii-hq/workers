@@ -1,0 +1,137 @@
+/**
+ * `/usage-limits`: which accounts exist is read when a chat needs to know
+ * whether the command makes sense for it, and again with the figures each time
+ * somebody opens them. Reading costs nothing and starts no agent.
+ */
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import {
+  type AccountFamily,
+  familyOf,
+  mergeFamilies,
+  readFamilies,
+  readUsageNow,
+} from '@/lib/account-limits'
+import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { getIiiClient } from '@/lib/iii-client'
+
+/** After a list that didn't come, while a chat still needs it. */
+const AGAIN_MS = 20_000
+
+/** Null until the harness has said which accounts there are. */
+let families: readonly AccountFamily[] | null = null
+let reading: Promise<void> | null = null
+let again: ReturnType<typeof setTimeout> | undefined
+let openings = 0
+const listeners = new Set<() => void>()
+
+function set(next: readonly AccountFamily[] | null): void {
+  families = next
+  for (const listener of listeners) listener()
+}
+
+function readList(): Promise<void> {
+  clearTimeout(again)
+  reading ??= getIiiClient()
+    .then(readFamilies)
+    .then(
+      (next) => set(mergeFamilies(families ?? [], next)),
+      () => {
+        if (!families && listeners.size > 0)
+          again = setTimeout(readList, AGAIN_MS)
+      },
+    )
+    .finally(() => {
+      reading = null
+    })
+  return reading
+}
+
+/** The accounts of `id` and their figures, read now. */
+async function readFigures(id: string): Promise<void> {
+  const client = await getIiiClient()
+  await readList()
+  const family = families?.find((known) => known.id === id)
+  if (!family) return
+  const fresh = await readUsageNow(client, family)
+  const next = (families ?? []).map((old) => (old.id === id ? fresh : old))
+  set(mergeFamilies(families ?? [], next))
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+    if (listeners.size === 0) clearTimeout(again)
+  }
+}
+const getFamilies = () => families
+
+export interface OpenUsageLimits {
+  family: AccountFamily
+  reading: boolean
+  /** The reading it was opened with didn't come. */
+  failed: boolean
+}
+
+/** `runsOn`: the harness of a chat, or the provider in iii's own loop. */
+export function useUsageLimits(
+  runsOn: string | null | undefined,
+  enabled = true,
+): {
+  /** What is on screen; null while it is closed. */
+  shown: OpenUsageLimits | null
+  /** Null where nobody knows any limits: the command isn't offered there. */
+  open: (() => void) | null
+  /** Nobody can say yet whether there are any. */
+  pending: boolean
+  close: () => void
+} {
+  const caps = useChatCapabilities(enabled)
+  const asks = enabled && caps.accounts
+  const all = useSyncExternalStore(subscribe, getFamilies, getFamilies)
+  const family = asks && all ? familyOf(all, runsOn) : null
+  const id = family?.id ?? null
+  // An owner that was away when the list was read may be back.
+  const missing = asks && Boolean(runsOn) && id === null
+  useEffect(() => {
+    if (missing) void readList()
+  }, [missing])
+  const [state, setState] = useState<{
+    id: string
+    opening: number
+    reading: boolean
+    failed: boolean
+  } | null>(null)
+  // Another model or harness was picked: those limits are not this chat's.
+  if (state && state.id !== id) setState(null)
+
+  const open = useMemo(() => {
+    if (id === null) return null
+    return () => {
+      const opening = ++openings
+      setState({ id, opening, reading: true, failed: false })
+      const ended = (failed: boolean) =>
+        setState((now) =>
+          now?.opening === opening ? { ...now, reading: false, failed } : now,
+        )
+      void readFigures(id).then(
+        () => ended(false),
+        () => ended(true),
+      )
+    }
+  }, [id])
+  const shown = state && family?.id === state.id ? { ...state, family } : null
+  return {
+    shown,
+    open,
+    pending: asks && all === null,
+    close: () => setState(null),
+  }
+}
+
+/** Tests: forget everything. */
+export function resetUsageLimitsForTests(): void {
+  clearTimeout(again)
+  reading = null
+  set(null)
+}

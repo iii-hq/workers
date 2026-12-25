@@ -40,6 +40,10 @@ interface ChatCommandsHost {
   /** Why the model can't be changed now. */
   modelFixed: string | null
   openModelPicker: () => void
+  /** Shows how much of this chat's plan is used; null where nobody knows. */
+  openUsageLimits: (() => void) | null
+  /** Nobody can say yet whether somebody does. */
+  usageLimitsPending: boolean
   /** False when this chat is not on screen any more. */
   showSideChat: (id: string) => boolean
   /** Puts a message into the draft of a chat, and answers its text there. */
@@ -52,9 +56,10 @@ interface ChatCommandsHost {
 }
 
 /**
- * The `/` commands this page carries out itself: `/model` opens the picker, and
- * `/side` (or `/btw`) asks in a new side chat while this one goes on. A command
- * that a worker brings runs there, for the person, and only fills the composer.
+ * The `/` commands this page carries out itself: `/model` opens the picker,
+ * `/side` (or `/btw`) asks in a new side chat while this one goes on, and
+ * `/usage-limits` shows how much of the plan is used. A command that a worker
+ * brings runs there, for the person, and only fills the composer.
  */
 export function useChatCommands(host: ChatCommandsHost): {
   commands: SlashCommand[]
@@ -62,12 +67,17 @@ export function useChatCommands(host: ChatCommandsHost): {
   run: (typed: Typed) => Promise<boolean> | null
 } {
   const { enabled, loading, inSideChat, sideChats, hasReply, modelFixed } = host
-  const { openModelPicker } = host
+  const { openModelPicker, openUsageLimits, usageLimitsPending } = host
   const commands = useMemo((): SlashCommand[] => {
     if (!enabled) return []
     const notYet = loading
       ? 'This page is still loading. Try again in a moment.'
       : undefined
+    const limitsNotYet =
+      notYet ??
+      (usageLimitsPending
+        ? 'Still asking which accounts there are. Try again in a moment.'
+        : undefined)
     const sideFixed = inSideChat
       ? 'This is already a side chat. Ask in it directly.'
       : !sideChats
@@ -96,6 +106,18 @@ export function useChatCommands(host: ChatCommandsHost): {
         disabled: notYet ?? sideFixed,
         text: true,
       },
+      ...(openUsageLimits || limitsNotYet
+        ? [
+            {
+              command: '/usage-limits',
+              description:
+                'Show how much of the plan is used, and when it is back',
+              disabled: limitsNotYet,
+              alone: true,
+              run: openUsageLimits ?? undefined,
+            },
+          ]
+        : []),
     ]
   }, [
     enabled,
@@ -105,6 +127,8 @@ export function useChatCommands(host: ChatCommandsHost): {
     hasReply,
     modelFixed,
     openModelPicker,
+    openUsageLimits,
+    usageLimitsPending,
   ])
 
   const carryOut = async (own: OwnCommand, typed: Typed) => {
