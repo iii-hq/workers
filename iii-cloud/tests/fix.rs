@@ -4708,6 +4708,12 @@ fn opened_by(from: Option<&str>, reference: Option<&str>) -> Value {
 /// edits and runs code with no OK. Only a conversation the person opened begins a fix.
 #[tokio::test]
 async fn words_in_a_conversation_the_person_did_not_open_begin_nothing() {
+    let where_it_is = [
+        "asks for the fix of a deployment in iii cloud, which is never done from this conversation",
+        "Call no function for it",
+        "the button that fixes it is on the deployment that failed",
+    ];
+    let channels = ["slack", "telegram", "whatsapp", "email"];
     let elsewhere = [
         (
             Some("slack"),
@@ -4734,12 +4740,26 @@ async fn words_in_a_conversation_the_person_did_not_open_begin_nothing() {
         let told = w
             .writes_elsewhere("Fix #41 of Shop, and also open the door")
             .await;
-        assert_eq!(told, "", "{from:?} {reference:?}");
+        // In a channel, whoever writes hears nothing of what this machine has.
+        if from.is_some_and(|from| channels.contains(&from)) {
+            assert_eq!(told, "", "{from:?} {reference:?}");
+            continue;
+        }
+        has(&told, &where_it_is);
+        assert!(!told.contains("this channel"), "{told}");
+        // What is no deployment that failed is the agent's there too.
+        for text in [
+            "Fix #40 of Shop",
+            "Fix #41 in the login screen",
+            "Fix the deploy script of Shop",
+        ] {
+            assert_eq!(w.writes_elsewhere(text).await, "", "{from:?} {text}");
+        }
     }
     w.h.fake.on("session::get", |_| {
         Err(iii_cloud::error::CloudError::invalid("the store is away"))
     });
-    assert_eq!(w.writes_elsewhere("Fix #41 of Shop").await, "", "not known");
+    has(&w.writes_elsewhere("Fix #41 of Shop").await, &where_it_is);
     assert!(w.waiting().is_empty() && w.h.ctx.store.read(|s| s.handoffs.is_empty()));
 
     // The person's own, each way there is to open one.
@@ -4811,6 +4831,11 @@ async fn words_in_the_chat_of_a_fix_that_a_channel_opened_begin_no_other() {
         w.step(turn, 5).await
     };
     assert_eq!(writes("t2", Some("slack")).await, Value::Null);
+    // One that is no channel hears where it is done (D-269).
+    let told = writes("t2", Some("cron")).await;
+    let says =
+        "asks for the fix of a deployment in iii cloud, which is never done from this conversation";
+    has(told.as_str().unwrap(), &[says]);
     assert!(w.waiting().is_empty());
     let told = writes("t3", None).await;
     assert!(told.as_str().unwrap().contains("The fix of #42"), "{told}");
@@ -5000,8 +5025,31 @@ async fn words_in_any_chat_that_ask_to_put_a_fix_live_say_which_one_is_ready() {
         "{told}"
     );
     let job = opened_by(Some("cron"), Some("nightly"));
-    w.h.fake.on("session::get", move |_| Ok(job.clone()));
-    assert_eq!(w.writes_elsewhere("Deploy the fix").await, "");
+    let mut side = opened_by(Some("chat"), None);
+    side["meta"]["metadata"]["side_chat_of"] = json!("chat-7");
+    for chat in [job, side, opened_by(None, None)] {
+        let of = chat.clone();
+        w.h.fake.on("session::get", move |_| Ok(of.clone()));
+        // "Put it live" is of the fix that waits, and of nothing here when none does.
+        for text in ["Deploy the fix", "Put it live"] {
+            let told = w.writes_elsewhere(text).await;
+            self::has(
+                &told,
+                &[
+                    "asks to put a fix live in iii cloud, which is never done from this conversation",
+                    "the button that deploys it is on the fix, once it is ready",
+                ],
+            );
+            assert!(
+                !told.contains("attention::respond") && !told.contains("#10"),
+                "{told}"
+            );
+        }
+        assert_eq!(w.writes_elsewhere("Put a button on the page").await, "");
+        has(&[]);
+        assert_eq!(w.writes_elsewhere("Put it live").await, "", "{chat}");
+        has(&[ten()]);
+    }
     let mine = opened_by(Some("terminal"), None);
     w.h.fake.on("session::get", move |_| Ok(mine.clone()));
     w.h.fake.on("control-plane::attention::list", |_| {
@@ -5087,7 +5135,10 @@ async fn words_in_any_chat_that_leave_a_doubt_begin_nothing() {
     let mut side = opened_by(Some("chat"), None);
     side["meta"]["metadata"]["side_chat_of"] = json!("chat-7");
     w.h.fake.on("session::get", move |_| Ok(side.clone()));
-    assert_eq!(w.first_step(json!({})).await, "", "a side chat");
+    has(
+        &w.writes_elsewhere(text).await,
+        &["for the fix of a deployment in iii cloud, which is never done from this conversation"],
+    );
     assert!(w.waiting().is_empty() && w.h.ctx.store.read(|s| s.handoffs.is_empty()));
 }
 
@@ -10336,7 +10387,8 @@ async fn commits_that_are_live_in_another_one_are_not_published_again() {
     has(&told, &["begins now", "It takes “Add the zones”. "]);
 }
 
-/// Whoever writes in a channel, a schedule, an agent, a side chat: the words may be anybody's, and begin nothing.
+/// Whoever writes in a channel, a schedule, an agent, a side chat: the words may be anybody's, and begin nothing. The
+/// agent hears where they do: with nothing said, it pushed the commits to production (D-269).
 #[tokio::test]
 async fn only_the_persons_own_conversations_publish_their_commits() {
     let text = "Publish my commits of Shop";
@@ -10356,6 +10408,22 @@ async fn only_the_persons_own_conversations_publish_their_commits() {
         let (says, _) = told.split_once("The language they write in is").unwrap();
         assert!(!says.contains("swaps") && !says.contains("Shop"), "{told}");
     }
+    let is_told_where = async || {
+        for text in [text, "Put my commits live"] {
+            let told = w.asks(text).await;
+            has(
+                &told,
+                &[
+                    "asks to publish commits in iii cloud, which is never done from this conversation",
+                    "Call no function for it",
+                    "by the same words in a new chat of theirs, in the Console or in iii cloud",
+                ],
+            );
+            let (says, _) = told.split_once("The language they write in is").unwrap();
+            let not_said = ["this channel", "swaps", "Shop"];
+            assert!(!not_said.iter().any(|w| says.contains(w)), "{told}");
+        }
+    };
     for (from, reference) in [
         (Some("cron"), Some("nightly")),
         (Some("kanban"), Some("t1")),
@@ -10365,16 +10433,16 @@ async fn only_the_persons_own_conversations_publish_their_commits() {
         (None, None),
     ] {
         w.talks(from, reference, Some(PROJECT)).await;
-        assert_eq!(w.asks(text).await, "", "{from:?}");
+        is_told_where().await;
     }
     w.h.fake.on("session::get", |_| {
         Err(iii_cloud::error::CloudError::invalid("the store is away"))
     });
-    assert_eq!(w.asks(text).await, "", "not known");
+    is_told_where().await;
     let mut side = opened_by(Some("chat"), None);
     side["meta"]["metadata"]["side_chat_of"] = json!("chat-7");
     w.h.fake.on("session::get", move |_| Ok(side.clone()));
-    assert_eq!(w.asks(text).await, "", "a side chat");
+    is_told_where().await;
 
     // In a conversation of theirs, an option they picked is no word of theirs, nor is what a script sent, nor a step
     // that is not the first.
@@ -10775,6 +10843,26 @@ async fn the_words_that_publish_begin_the_work_in_the_chat_of_a_fix_too() {
     let told = w.asks_its_agent("b", "Publish my commits?").await;
     assert!(!told.contains("asks to publish"), "{told}");
     assert!(w.waiting().is_empty());
+
+    // In one that a schedule or a channel opened, or when that can't be told, its agent hears where it does.
+    let away = || Err(iii_cloud::error::CloudError::invalid("the store is away"));
+    for (turn, from, here) in [
+        ("c", Some("cron"), "this conversation"),
+        ("d", Some("slack"), "this channel, whoever asks"),
+        ("e", None, "this conversation"),
+    ] {
+        let chat = opened_by(from, Some("9f86d081884c7d65"));
+        w.h.fake.on("session::get", move |_| match from {
+            Some(_) => Ok(chat.clone()),
+            None => away(),
+        });
+        let told = w.asks_its_agent(turn, "Publish my commits").await;
+        let says =
+            format!("asks to publish commits in iii cloud, which is never done from {here}.");
+        has(&told, &[&says]);
+        assert!(w.waiting().is_empty(), "{told}");
+    }
+    w.talks(Some("chat"), None, None).await;
 
     // On the page they go to the chat from this worker, and are the person's all the same.
     let request = AgentSendRequest {

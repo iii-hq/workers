@@ -466,7 +466,8 @@ cloud first. In doubt nothing begins, and the agent asks which one it is; it nev
 The harness asks this worker (`iii-cloud::on-first-step`) only before the first step of a turn, and only in a conversation
 with a message that begins by asking for a fix, to put one live or to publish commits, or with the note of what of the
 person's work it is about. A conversation in which this worker spoke of a project is asked about at every step from then
-on, as the chat of a fix is. No other one is read, or waits for this worker. A side chat is not one of them.
+on, as the chat of a fix is. No other one is read, or waits for this worker. A side chat is not one of the
+person's here: see "Only in a conversation the person opened", below.
 
 **"Publish my commits"**, or "Publique os meus commits do site-loja", in any conversation of the person's, begins the
 same work as "Publish with your agent": their commits that are not live, in a copy of their own, to a pull request of
@@ -554,11 +555,13 @@ on one short line.
 
 **Only in a conversation the person opened**, all of the above: in the Console, the iii app, a terminal or iii cloud. In
 one that a channel (Slack, Telegram, e-mail), a schedule, a webhook, another worker or an agent opened, the words may be
-anybody's, and the agent of a fix edits and runs code with no OK. There nothing begins, whoever writes, and the
-conversation goes on as any other. In a channel, the agent of one that asks for the fix of a deployment, to put one
-live or to publish commits, is told to answer with where that is done (iii cloud, or the machine that has the project), and
-nothing of what this machine has. It goes by where the harness keeps that the conversation came from
-(`iii.started_from`), never by what it says; one with no origin, or that can't be read, begins nothing.
+anybody's, and the agent of a fix edits and runs code with no OK. There nothing begins, whoever writes, nor in a side chat,
+and the conversation goes on as any other. The agent of one that asks for the fix of a deployment, to put one live or to
+publish commits is told to answer with where that is done (iii cloud, the machine that has the project or a new chat of the
+person's), and not to do it: with nothing said, one pushed the commits to production by itself. It hears nothing of what this
+machine has. In a channel the words have to say that they are of a deployment or of a fix; elsewhere the number of a
+deployment that failed here, or a fix that waits, says it too. It goes by where the harness keeps that the conversation
+came from (`iii.started_from`), never by what it says; one with no origin, or that can't be read, begins nothing.
 
 The agent works on `iii-cloud/ready-<environment>-<part>`. The part is five characters that this machine drew once and
 keeps: two people who fix the same environment get two branches and two pull requests, and the name says nothing of who
