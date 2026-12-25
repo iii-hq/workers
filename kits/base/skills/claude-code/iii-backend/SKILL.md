@@ -79,7 +79,7 @@ How to use it:
 2. Read the worker's page: its functions, its configuration, what it observes and what it emits.
 3. Add it with `iii call compose::add worker=<name>`. The call writes the version and the dependencies into
    `worker-compose.yaml`.
-4. When the registry lacks what you need, write an adapter worker (section 7). That library lives only inside it,
+4. When the registry lacks an infrastructure worker you need, write an adapter worker (section 7). That library lives only inside it,
    never in a worker of the project.
 
 What may stay in the project's code:
@@ -167,17 +167,17 @@ containers:
 
 One worker per domain, each in the language whose ecosystem has a ready library for that domain's work.
 
-- **A domain is a part of the product with its own data and its own work:** orders, billing, authentication,
-  search, reports. Its function ids share a prefix (`orders::create`, `billing::invoice`, `auth::session`), it
-  writes only its own tables, and the other domains reach it by calling its functions. Such a call is outside the
-  caller's transaction: a step that must not be lost goes through `queue` (section 5). A table or an entity is
-  not a domain.
+- **A domain is a part of the product that its description names, with its own kind of work:** orders, billing,
+  authentication, search, reports. A product whose function ids all share one prefix still has its domains; a
+  table or an entity is not one. A domain writes only its own tables, and the others reach it by calling its
+  functions. Such a call is outside the caller's transaction: a step that must not be lost goes through `queue`
+  (section 5).
 - **Each worker registers its own domain's functions and no other's,** so a worker that stops takes only its own
   domain with it.
 - **The language follows the library.** When a ready library does the domain's work, the worker is written in
   that library's language: a library that exists only in Python makes that domain a Python worker. Do not rewrite
-  the library by hand to keep one language, and do not run one language's program from inside another language's
-  worker. When no library decides, see section 8.
+  the library by hand to keep one language, and do not start a helper program from a worker to use a library of
+  another SDK language. When no library decides, see section 8.
 - **Callers address function ids, not workers.** Calls between domains go through the engine, so a domain changes
   language or machine without changing a caller or an `rbac-proxy` allowlist.
 
@@ -518,8 +518,8 @@ Memory care, in any language:
 - A driver, an ORM or a cloud SDK imported into a worker of the project.
 - Two domains in one worker, a worker that registers another domain's functions, or a worker per table or per
   entity.
-- A library rewritten by hand, or one language's program run from inside another language's worker, to avoid a
-  second language.
+- A library rewritten by hand, or a helper program started from a worker to use a library of another SDK
+  language, to avoid a second language.
 - A business rule of the project inside a reusable worker.
 - Your own WebSocket or SSE server for live updates.
 - `iii-stream`, `pubsub` or `stream::*` in a new project.
@@ -535,7 +535,7 @@ Memory care, in any language:
 
 ## 11. Checklist for a new backend
 
-- [ ] List the domains. Each becomes a worker and a function prefix, owning its tables.
+- [ ] List the domains. Each becomes a worker, owning its tables.
 - [ ] For each infrastructure need, find the registry worker and add it with `compose::add`. When none exists, write
       a generic worker that other projects can reuse (section 7).
 - [ ] Define each domain's functions: reads, commands and the `x::on-changed` event, with closed schemas.

@@ -203,8 +203,11 @@ class ProfileTests(unittest.TestCase):
     def test_a_product_is_one_worker_per_domain_in_the_librarys_language(self):
         # The split and the languages are decided whether or not a skill is read, so the profile says the rule itself.
         workers = section(self.body, "Workers you write", "#")
-        for needed in ("one worker per domain of the product (not per function, table or technical layer)",
-                       "never one worker for all of it", "Do not split existing code unasked",
+        for needed in ("one worker per domain, never two domains in one worker",
+                       "the parts its description names that each do their own kind of work",
+                       "even under one function id prefix", "a function, a table or a technical layer is not a domain",
+                       "no worker starts a helper program to use a library of another SDK language",
+                       "Do not split existing code unasked",
                        "put this rule in the `task` of a child that builds for you",
                        "the language whose ecosystem has a ready library for that domain's work",
                        "registers its own domain's functions and no other's"):
@@ -258,11 +261,13 @@ class SkillTests(unittest.TestCase):
         for needed in ("One worker per domain, each in the language whose ecosystem has a ready library",
                        "Each worker registers its own domain's functions and no other's",
                        "Such a call is outside the caller's transaction",
+                       "A product whose function ids all share one prefix still has its domains",
                        "a library that exists only in Python makes that domain a Python worker",
                        "When no library decides, see section 8"):
             self.assertIn(needed, rule)
         # What it said before 0.1.3: all of the project's code in one worker, in Rust by default.
-        for gone in ("Split by reuse", "business context", "Rust by default", "the project's one worker"):
+        for gone in ("Split by reuse", "business context", "Rust by default", "the project's one worker",
+                     "a worker and a function prefix"):
             self.assertNotIn(gone, text)
         self.assertIn("the project's code as one worker per domain", (KIT / "README.md").read_text())
 

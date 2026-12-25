@@ -8,6 +8,8 @@
   language whose ecosystem has a ready library for the domain's work (a library that exists only in Python makes
   it a Python worker), and Rust where no library decides. `agents/default.md` states the same rule in a new
   section, `Workers you write`, because an agent that never opens the skill built one worker for a whole product.
+  A domain is a part the product's description names, even when every function id shares one prefix, and no
+  worker starts a helper program to use a library of another SDK language.
 
 ## 0.1.2
 
