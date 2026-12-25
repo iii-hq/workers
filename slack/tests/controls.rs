@@ -37,6 +37,8 @@ struct Faults {
     busy: &'static str,
     /// The gate takes an approval, and answers this error once the card says so.
     fails_late: &'static str,
+    /// By then the call is held again, with a card of its own.
+    held_again: bool,
     /// The gate no longer holds the call.
     gone: bool,
 }
@@ -57,6 +59,7 @@ async fn world_where(faults: Faults) -> World {
         busy,
         fails_late,
         gone,
+        held_again,
     } = faults;
     let slack = standin::start(|r| {
         Response::json(match r.path.as_str() {
@@ -118,6 +121,11 @@ async fn world_where(faults: Faults) -> World {
         if function == "state::delete"
             && let Some(id) = taken.take()
         {
+            if held_again {
+                let later = json!({ "session_id": "s1", "function_call_id": "c1",
+                    "function_id": "shell::exec", "channel": "D1", "message_ts": "10.0" });
+                state.insert("cb:c1".into(), later);
+            }
             answers.push(json!({ "type": "invocationresult", "invocation_id": id,
                 "function_id": "approval::resolve",
                 "error": { "code": "E", "message": fails_late } }));
@@ -326,6 +334,25 @@ async fn an_approval_that_fails_later_gives_the_buttons_back() {
     assert_eq!(told, "chat.postEphemeral");
     world.click("slack_reject").await;
     assert_eq!(world.times("approval::resolve"), 2, "the buttons work");
+}
+
+#[tokio::test]
+async fn an_approval_that_fails_later_leaves_the_card_of_a_later_hold() {
+    let world = world_where(Faults {
+        fails_late: "the harness is away",
+        held_again: true,
+        ..Faults::default()
+    })
+    .await;
+    world.hold("s1").await;
+    world.click("slack_approve").await;
+    assert_eq!(
+        world.said().len(),
+        2,
+        "the old card stays as it was settled"
+    );
+    world.click_on("10.0", "slack_reject").await;
+    assert_eq!(world.times("approval::resolve"), 2, "the new one decides");
 }
 
 /// The gate gives up waiting before a long call is over.

@@ -184,6 +184,10 @@ async fn still_waits(
         _ => {}
     }
     if shown {
+        // What waits is a later hold of the same call, with a card of its own.
+        if kv::load_approval_cb(deps, token).await.is_some() {
+            return;
+        }
         // Kept again first: the buttons need it.
         if let Err(error) = kv::store_approval_cb(deps, token, cb).await {
             tracing::warn!(%error, "the approval was not kept");

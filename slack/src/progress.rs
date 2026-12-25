@@ -138,7 +138,7 @@ pub async fn resume(deps: &Deps, session_id: &str, words: &str) {
     let guard = lock.lock().await;
     let step = deps.runtime.steps.get(session_id).map(|s| s.clone());
     let none = step.is_none();
-    if let Some(step) = step.filter(|step| step.paused) {
+    if let Some(step) = step.filter(|step| step.paused && runs(deps, session_id, step.at)) {
         let step = Step {
             since: Instant::now(),
             paused: false,
