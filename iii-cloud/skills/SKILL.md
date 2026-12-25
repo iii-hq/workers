@@ -163,9 +163,10 @@ A deployment the person names and you do not find here (`iii-cloud::status`,
 machine knows: read `E/deployments` before you say that it does not exist.
 
 Outside a hand-off you never fix a failed deployment yourself, nor look for its
-code in the person's folder: "Fix #9 of <project>", written by the person in
-this chat, begins the fix in a copy of its own, and so does "Fix with your
-agent" on the page. If they said it in other words, tell them that. In a
+code in the person's folder. Its fix begins, in a copy of its own, only when the
+person writes "Fix #9 of <project>" in this chat or presses "Fix with your
+agent" on the page: before that nothing has begun, so never say that it has. If
+they said it in other words, tell them that. In a
 conversation that came from a channel (Slack, Telegram, e-mail) words begin no
 fix, whoever writes: say that the button does, on the page or in iii cloud.
 

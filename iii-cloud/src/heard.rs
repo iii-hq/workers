@@ -842,7 +842,7 @@ fn being_made(ctx: &Ctx, cloud: bool) -> Option<String> {
 }
 
 /// How a fix begins, for a conversation that is not told which deployments failed ([`being_made`]).
-const ASK_FOR_ONE: &str = "Of a deployment that failed, the person begins the fix by writing its number and its project here, as in “fix #<number> of <project>”.";
+const ASK_FOR_ONE: &str = "No fix of a failed deployment begins by itself: the person begins one by writing its number and its project here, as in “fix #<number> of <project>”.";
 /// How many of them the person is told of.
 const FAILED_MAX: usize = 3;
 

@@ -577,7 +577,12 @@ async fn of_one(
     let to_go = match &news {
         None => return Some(LATER.to_owned()),
         Some(news) if news.to_go.is_empty() => {
-            return Some(nothing_to_go(ctx, project, env, &news.on_github));
+            return Some(nothing_to_go(
+                ctx,
+                project,
+                (env, &seen.fixes),
+                &news.on_github,
+            ));
         }
         Some(news) => &news.to_go,
     };
@@ -720,7 +725,7 @@ fn is_there(
 fn nothing_to_go(
     ctx: &Ctx,
     project: &str,
-    env: &LinkedEnvironment,
+    (env, fixes): (&LinkedEnvironment, &[FixStatus]),
     on_github: &[CommitLine],
 ) -> String {
     let serves = match &env.current {
@@ -746,21 +751,37 @@ fn nothing_to_go(
     format!(
         "Nothing began, for there is nothing to take to GitHub: {serves}, and {} has {has} on GitHub, not live yet. {}",
         env.branch.as_deref().unwrap_or("its branch"),
-        from_github(project, env)
+        from_github(project, env, fixes)
     )
 }
 
-/// How what its branch has on GitHub goes live.
-fn from_github(project: &str, env: &LinkedEnvironment) -> String {
-    match env.latest.as_ref().map(|d| (d.status.as_str(), d.number)) {
-        Some(("queued" | "in_progress", number)) => {
-            format!("Deployment #{number} is on its way there.")
+/// How what its branch has on GitHub goes live. Of a failed deployment, first how its fix stands: "“fix #7”, written
+/// here, begins its fix" was told as a fix that had begun (D-270).
+fn from_github(project: &str, env: &LinkedEnvironment, fixes: &[FixStatus]) -> String {
+    let (latest, number) = match &env.latest {
+        Some(d) if d.status == "failed" => (&d.id, d.number),
+        Some(d) if matches!(d.status.as_str(), "queued" | "in_progress") => {
+            return format!("Deployment #{} is on its way there.", d.number);
         }
-        Some(("failed", number)) => format!(
-            "Deployment #{number} failed: “fix #{number} of {project}”, written here, begins its fix."
-        ),
-        _ => "The way to put them live is on that environment's page in iii cloud.".to_owned(),
-    }
+        _ => {
+            return "The way to put them live is on that environment's page in iii cloud."
+                .to_owned();
+        }
+    };
+    let mut its = fixes
+        .iter()
+        .filter(|f| f.deployment_id.as_ref() == Some(latest));
+    let fix = match its.next_back().map(|fix| fix.state) {
+        Some(FixState::Ready) => "its fix is ready, and waits for them to press its button",
+        Some(FixState::Asking) => "its fix waits for their answer, in its own chat",
+        Some(FixState::Starting | FixState::Working) => "an agent is at its fix",
+        None | Some(FixState::Failed | FixState::Stopped) => {
+            return format!(
+                "Deployment #{number} failed, and nothing is fixing it: a fix begins only when they ask for it, by writing “fix #{number} of {project}” here."
+            );
+        }
+    };
+    format!("Deployment #{number} failed, and {fix}.")
 }
 
 /// It is in doubt of which project they are: the ones that have commits to go, for the person to say.
@@ -904,7 +925,7 @@ async fn away_of(ctx: &Ctx, seen: &Seen, link: &LinkedHere, session: &str) -> Op
     away.once_they_ask = (is_own && left).then(|| once_they_ask(&news.to_go));
     // That its own work takes them all is no news to who took them.
     if nothing || left || !news.on_github.is_empty() {
-        away.says = says_away(ctx, link, env, &news, work, is_own);
+        away.says = says_away(ctx, link, (env, &seen.fixes), &news, work, is_own);
     }
     Some(away)
 }
@@ -935,7 +956,7 @@ fn taken_in(ctx: &Ctx, session: &str, fixes: &[FixStatus]) -> Vec<CommitLine> {
 fn says_away(
     ctx: &Ctx,
     link: &LinkedHere,
-    env: &LinkedEnvironment,
+    (env, fixes): (&LinkedEnvironment, &[FixStatus]),
     news: &News,
     work: Option<InHand>,
     is_own: bool,
@@ -997,7 +1018,7 @@ fn says_away(
             count(up),
             env.name,
             noted(ctx, up),
-            from_github(project, env)
+            from_github(project, env, fixes)
         ));
     }
     if says.is_empty() {

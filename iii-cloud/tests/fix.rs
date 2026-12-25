@@ -10249,7 +10249,7 @@ async fn once_it_is_ready_one_press_is_left_and_the_same_words_say_so() {
         ("in_progress", "Deployment #43 is on its way there."),
         (
             "failed",
-            "Deployment #43 failed: “fix #43 of Shop”, written here, begins its fix.",
+            "Deployment #43 failed, and nothing is fixing it: a fix begins only when they ask for it, by writing “fix #43 of Shop” here.",
         ),
     ] {
         w.server.reset().await;
@@ -10263,6 +10263,38 @@ async fn once_it_is_ready_one_press_is_left_and_the_same_words_say_so() {
         );
     }
     assert!(w.waiting().is_empty());
+}
+
+/// D-270: "the fix has begun" was said of a fix that nobody had asked for. What is said is how it stands.
+#[tokio::test]
+async fn the_fix_of_what_failed_is_said_to_have_begun_only_when_it_has() {
+    let w = world(&["boom"]).await;
+    let live = git(&w.repo.checkout, &["rev-parse", "origin/main"]);
+    w.commits_in_their_folder("later", "Round the total");
+    let (sent, says) = push(&w.repo.checkout, &["push", "origin", "main"]);
+    assert!(sent, "{says}");
+    let failed = git(&w.repo.checkout, &["rev-parse", "HEAD"]);
+    // The first one said is the one that answers.
+    w.says_it_serves(&live, deployment(FAILED, 41, &failed, "failed"))
+        .await;
+    w.talks(Some("cloud"), Some("m1"), None).await;
+    let nothing = "Deployment #41 failed, and nothing is fixing it: a fix begins only when they ask for it, by writing “fix #41 of Shop” here.";
+    let told = w.asks("Publish my commits of Shop").await;
+    has(&told, &["on GitHub, not live yet", nothing]);
+    let fix = w.ask(w.deploy_fix(FAILED)).await;
+    w.sends(1).await;
+    let told = w.asks("Publish my commits of Shop").await;
+    has(
+        &told,
+        &["Deployment #41 failed, and an agent is at its fix."],
+    );
+    assert!(!told.contains("only when they ask"), "{told}");
+    let stop = HandoffStopRequest {
+        id: fix.id,
+        waiting: None,
+    };
+    iii_cloud::handoff::stop(&w.h.ctx, stop).await.unwrap();
+    has(&w.asks("Publish my commits of Shop").await, &[nothing]);
 }
 
 #[tokio::test]
