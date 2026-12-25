@@ -160,7 +160,7 @@ async fn serve_queries(
 
         tokio::spawn(async move {
             let _permit = permit;
-            if let Some(response_data) = resolve_query(&query.data, &resolver).await {
+            if let Some(response_data) = resolve_query(&query.data, &resolver, &shared).await {
                 let response = DnsResponse {
                     data: response_data,
                     dest: query.source,
@@ -176,9 +176,13 @@ async fn serve_queries(
 async fn resolve_query(
     raw_query: &[u8],
     resolver: &hickory_resolver::TokioResolver,
+    shared: &SharedState,
 ) -> Option<Bytes> {
+    use crate::observe::Mode;
     use hickory_proto::op::{Message, ResponseCode};
-    use hickory_proto::serialize::binary::BinDecodable;
+    use hickory_proto::rr::rdata::A;
+    use hickory_proto::rr::{RData, Record, RecordType};
+    use hickory_proto::serialize::binary::{BinDecodable, BinEncodable};
     use hickory_resolver::net::{DnsError, NetError};
 
     let query_msg = Message::from_bytes(raw_query).ok()?;
@@ -192,16 +196,49 @@ async fn resolve_query(
     response_msg.metadata.recursion_available = true;
     response_msg.add_query(question.clone());
 
+    let observer = shared.observer();
+    let name = question.name().to_string();
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    if let Some(observer) = observer.filter(|o| o.policy().mode == Mode::Observe) {
+        // Every name resolves, to an address that no real host has, so the
+        // guest goes on to connect and the stack sees the port. No query
+        // leaves the host.
+        let mut answers = Vec::new();
+        if record_type == RecordType::A {
+            let addr = observer.synthetic_addr(&name);
+            let record = Record::from_rdata(question.name().clone(), 1, RData::A(A(addr)));
+            response_msg.add_answer(record);
+            answers.push(addr);
+        }
+        response_msg.metadata.response_code = ResponseCode::NoError;
+        observer.record_dns(&name, &record_type.to_string(), &answers, Mode::Observe);
+        return response_msg.to_bytes().ok().map(Bytes::from);
+    }
+
     // Every outcome gets an answer: a dropped query leaves the guest's stub
     // resolver waiting out its full timeout before it moves on.
     response_msg.metadata.response_code =
         match resolver.lookup(question.name().clone(), record_type).await {
             Ok(lookup) => {
+                if let Some(observer) = observer {
+                    let answers: Vec<_> = lookup
+                        .answers()
+                        .iter()
+                        .filter_map(|record| match &record.data {
+                            RData::A(a) => Some(a.0),
+                            _ => None,
+                        })
+                        .collect();
+                    observer.record_dns(&name, &record_type.to_string(), &answers, Mode::Allow);
+                }
                 response_msg.insert_answers(lookup.answers().to_vec());
                 ResponseCode::NoError
             }
             // NXDOMAIN, or NODATA (NoError, empty answer section).
             Err(NetError::Dns(DnsError::NoRecordsFound(no_records))) => {
+                if let Some(observer) = observer {
+                    observer.record_dns(&name, &record_type.to_string(), &[], Mode::Allow);
+                }
                 if let Some(soa) = no_records.soa {
                     response_msg.add_authority(soa.into_record_of_rdata());
                 }
@@ -209,11 +246,13 @@ async fn resolve_query(
             }
             Err(e) => {
                 tracing::debug!(name = %question.name(), error = %e, "DNS lookup failed");
+                if let Some(observer) = observer {
+                    observer.record_dns(&name, &record_type.to_string(), &[], Mode::Allow);
+                }
                 ResponseCode::ServFail
             }
         };
 
-    use hickory_proto::serialize::binary::BinEncodable;
     let response_bytes = response_msg.to_bytes().ok()?;
 
     Some(Bytes::from(response_bytes))
@@ -322,9 +361,13 @@ mod tests {
         resolver: &hickory_resolver::TokioResolver,
     ) -> hickory_proto::op::Message {
         use hickory_proto::serialize::binary::BinDecodable;
-        let response = resolve_query(&query_bytes(name, record_type), resolver)
-            .await
-            .expect("every well-formed query must get an answer");
+        let response = resolve_query(
+            &query_bytes(name, record_type),
+            resolver,
+            &SharedState::new(4),
+        )
+        .await
+        .expect("every well-formed query must get an answer");
         let msg = hickory_proto::op::Message::from_bytes(&response).unwrap();
         assert_eq!(msg.id, 0x4242);
         assert_eq!(msg.queries.len(), 1, "the question must be echoed");
@@ -374,7 +417,8 @@ mod tests {
             let resolver = hickory_resolver::Resolver::builder_tokio()
                 .and_then(|b| b.build())
                 .unwrap();
-            let result = resolve_query(b"not a valid dns message", &resolver).await;
+            let result =
+                resolve_query(b"not a valid dns message", &resolver, &SharedState::new(4)).await;
             assert!(result.is_none());
         });
     }
@@ -386,7 +430,7 @@ mod tests {
             let resolver = hickory_resolver::Resolver::builder_tokio()
                 .and_then(|b| b.build())
                 .unwrap();
-            let result = resolve_query(b"", &resolver).await;
+            let result = resolve_query(b"", &resolver, &SharedState::new(4)).await;
             assert!(result.is_none());
         });
     }
