@@ -322,7 +322,11 @@ export function DraftEditor(props: DraftEditorProps) {
           caretToEnd(editor, !inline)
           const before = editor.state.selection.$from.nodeBefore
           const joins = inline && before && !/\s$/.test(before.text ?? '')
-          insertDraftText(editor, inline ? `${joins ? ' ' : ''}${text} ` : text)
+          insertDraftText(
+            editor,
+            inline ? `${joins ? ' ' : ''}${text} ` : text,
+            { sameLine: inline && Boolean(before) && !text.includes('\n') },
+          )
         }
         if (keepCaret && !inline && !isBlank(editor.state.doc)) {
           keepingSelection(editor, write)

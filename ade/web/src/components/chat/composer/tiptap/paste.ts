@@ -41,12 +41,17 @@ function listJsonAtCaret(
  * Into code it goes as it is. With `newLineAt` it gets a line of its own at
  * that place between two blocks. Files' `chips` go to their offsets in `text`
  * once all of it is read: in pieces, a quote or list would take in the lines
- * after it.
+ * after it. With `sameLine` a sign at its start is no list: it goes on behind
+ * words.
  */
 export function insertDraftText(
   editor: Editor,
   text: string,
-  { newLineAt, chips = [] }: { newLineAt?: number; chips?: DraftChip[] } = {},
+  {
+    newLineAt,
+    chips = [],
+    sameLine = false,
+  }: { newLineAt?: number; chips?: DraftChip[]; sameLine?: boolean } = {},
 ): void {
   if (!text) {
     insertChips(
@@ -94,8 +99,8 @@ export function insertDraftText(
     const whole = schema.nodeFromJSON({ type: 'doc', content })
     return withChips(whole, text, chips).toJSON().content
   }
-  const list = ownLine ? undefined : listJsonAtCaret(editor, read())
-  const blocks = read({ blocks: !nested })
+  const list = ownLine || sameLine ? undefined : listJsonAtCaret(editor, read())
+  const blocks = read({ blocks: !nested && !sameLine })
   editor
     .chain()
     .command(({ tr }) => {
