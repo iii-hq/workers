@@ -19,6 +19,7 @@ pub mod stream;
 pub mod surface;
 pub mod turn;
 pub mod types;
+pub mod usage;
 pub mod workspaces;
 
 pub use config::WorkerConfig;

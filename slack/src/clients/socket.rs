@@ -3,6 +3,7 @@
 //! is acknowledged within Slack's 3-second window, then routed through the same
 //! `dispatch` handlers as the HTTP ingress.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,6 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use iii_sdk::errors::Error;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::task::JoinHandle;
 use tokio::time::sleep;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_util::sync::CancellationToken;
@@ -17,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use crate::deps::Deps;
 use crate::dispatch;
 use crate::ingress::SocketIdentity;
-use crate::types::{EventCallback, InteractionPayload};
+use crate::types::{EventCallback, InteractionPayload, SlackEvent};
 
 #[derive(Debug, Deserialize)]
 struct SocketFrame {
@@ -33,6 +35,8 @@ struct SocketFrame {
 /// backoff while the configuration still asks for that connection.
 pub async fn run(deps: Arc<Deps>, cancel: CancellationToken, identity: SocketIdentity) {
     let mut backoff = 1u64;
+    // Of every connection: an event can outlast the one it came by.
+    let mut threads = Threads::default();
     loop {
         if cancel.is_cancelled() {
             return;
@@ -48,7 +52,7 @@ pub async fn run(deps: Arc<Deps>, cancel: CancellationToken, identity: SocketIde
             }
             continue;
         }
-        match connect_once(&deps, &cancel, &identity).await {
+        match connect_once(&deps, &cancel, &identity, &mut threads).await {
             Ok(()) => backoff = 1, // clean disconnect — reconnect promptly
             Err(e) => {
                 tracing::warn!(error = %e, backoff, "socket mode connection failed");
@@ -71,6 +75,7 @@ async fn connect_once(
     deps: &Arc<Deps>,
     cancel: &CancellationToken,
     identity: &SocketIdentity,
+    threads: &mut Threads,
 ) -> Result<(), Error> {
     let connect = async {
         let url = open_connection(deps, identity).await?;
@@ -138,20 +143,47 @@ async fn connect_once(
                         return Ok(());
                     }
                     // Acknowledged: Slack will not send it again, so it is handled.
-                    dispatch_frame(deps, &frame).await;
+                    dispatch_frame(deps, threads, &frame);
                 }
             }
         }
     }
 }
 
-async fn dispatch_frame(deps: &Arc<Deps>, frame: &SocketFrame) {
+/// Channel and thread -> the last event of it that is being handled.
+type Threads = HashMap<(String, String), JoinHandle<()>>;
+
+/// Handle an event after those before it in its thread. Not in the loop that
+/// reads the socket: a file sent with a message can take a while to read, and
+/// every other thread, a click and Slack's pings would wait for it.
+fn in_turn(
+    threads: &mut Threads,
+    thread: (String, String),
+    work: impl Future<Output = ()> + Send + 'static,
+) {
+    threads.retain(|_, last| !last.is_finished());
+    let before = threads.remove(&thread);
+    let handled = tokio::spawn(async move {
+        if let Some(before) = before {
+            let _ = before.await;
+        }
+        work.await;
+    });
+    threads.insert(thread, handled);
+}
+
+fn dispatch_frame(deps: &Arc<Deps>, threads: &mut Threads, frame: &SocketFrame) {
     let Some(payload) = frame.payload.clone() else {
         return;
     };
     match frame.kind.as_deref() {
         Some("events_api") => match serde_json::from_value::<EventCallback>(payload) {
-            Ok(cb) => dispatch::process_event(deps, cb).await,
+            Ok(cb) => {
+                let deps = deps.clone();
+                in_turn(threads, thread_of(&cb.event), async move {
+                    dispatch::process_event(&deps, cb).await
+                });
+            }
             Err(e) => tracing::warn!(error = %e, "socket events_api payload"),
         },
         Some("interactive") => match serde_json::from_value::<InteractionPayload>(payload) {
@@ -163,6 +195,19 @@ async fn dispatch_frame(deps: &Arc<Deps>, frame: &SocketFrame) {
             Err(e) => tracing::warn!(error = %e, "socket interactive payload"),
         },
         _ => {}
+    }
+}
+
+fn thread_of(event: &SlackEvent) -> (String, String) {
+    match event {
+        SlackEvent::AppMention(m) | SlackEvent::Message(m) => (
+            m.channel.clone().unwrap_or_default(),
+            m.thread_ts
+                .clone()
+                .or_else(|| m.ts.clone())
+                .unwrap_or_default(),
+        ),
+        _ => Default::default(),
     }
 }
 
@@ -219,4 +264,33 @@ async fn open_connection(deps: &Arc<Deps>, identity: &SocketIdentity) -> Result<
         .and_then(Value::as_str)
         .map(str::to_string)
         .ok_or_else(|| Error::Handler("apps.connections.open: missing url".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::mpsc;
+
+    #[tokio::test]
+    async fn a_slow_message_holds_only_its_own_thread() {
+        let (tell, mut told) = mpsc::unbounded_channel();
+        let (go, wait) = tokio::sync::oneshot::channel::<()>();
+        let mut threads = Threads::default();
+        let thread = |ts: &str| ("C1".to_string(), ts.to_string());
+        let say = |what: &'static str| {
+            let tell = tell.clone();
+            async move { tell.send(what).unwrap() }
+        };
+        let slow = say("slow");
+        in_turn(&mut threads, thread("1"), async move {
+            wait.await.unwrap();
+            slow.await;
+        });
+        in_turn(&mut threads, thread("1"), say("after it"));
+        in_turn(&mut threads, thread("2"), say("elsewhere"));
+        assert_eq!(told.recv().await, Some("elsewhere"));
+        go.send(()).unwrap();
+        assert_eq!(told.recv().await, Some("slow"));
+        assert_eq!(told.recv().await, Some("after it"));
+    }
 }
