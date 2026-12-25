@@ -1404,10 +1404,15 @@ export function Composer({
   }, [])
 
   const reduceMotion = useReducedMotion()
-  const { stopClicked, isForStop } = useStopLanded(!!isStreaming)
   const nothingWritten =
     !hasText && attachments.length === 0 && browseId === null
-  const showResume = !!onResume && nothingWritten && !isStreaming && !blocked
+  const resumable = !!onResume && !isStreaming && !blocked
+  const showResume = resumable && nothingWritten
+  const { stopClicked, isForStop } = useStopLanded({
+    running: !!isStreaming,
+    resumable,
+    hasText: hasText || attachments.length > 0,
+  })
   const renderActionButton = () =>
     isStreaming &&
     !(queueWhileStreaming && (hasText || attachments.length > 0)) ? (
@@ -1453,7 +1458,7 @@ export function Composer({
               variants={actionPressVariants}
               transition={actionPressSpring}
               onClick={() => {
-                if (isForStop()) return
+                if (isForStop(showResume)) return
                 if (showResume) onResume?.()
                 else handleSubmit()
               }}
