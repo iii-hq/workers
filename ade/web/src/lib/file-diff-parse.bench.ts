@@ -5,10 +5,10 @@ import { FILE_DIFF_THEME } from './file-diff-theme'
 
 /**
  * The files that stood still before the limits in `file-diff-parse.ts`. A case
- * over its budget fails. By hand, with `pnpm bench` in `ade/web`: budgets are
- * in processor time, so that a busy machine doesn't count, and leave a slow
- * one room. Without the limits these take many times as long, or minutes. No
- * warmup: what it throws is lost.
+ * over its budget fails, in CI too (`pnpm bench` in `ade/web`): budgets are in
+ * processor time, so that a busy machine doesn't count, and some eight times
+ * what a laptop takes. Without the limits it is minutes. No warmup: what it
+ * throws is lost.
  */
 const lines = (count: number, line: (index: number) => string) =>
   Array.from({ length: count }, (_, index) => line(index)).join('')
@@ -59,7 +59,7 @@ describe('comparing 20,000 lines', () => {
       lines(20_000, (index) => `  let other${index} = '${index}'\n`),
     ),
   )
-  within(3_000, 'in another order', () =>
+  within(5_000, 'in another order', () =>
     compare(
       plain,
       lines(20_000, (index) => code(19_999 - index)),
@@ -71,8 +71,8 @@ describe('comparing and drawing', () => {
   const short = lines(3_000, code)
   const wide = (mark: string) =>
     lines(400, (index) => `const row${index} = [${`${mark},`.repeat(485)}]\n`)
-  within(3_000, '3,000 lines indented anew', () =>
+  within(10_000, '3,000 lines indented anew', () =>
     draw(short, lines(3_000, indented)),
   )
-  within(3_000, '400 lines of 990 characters', () => draw(wide('1'), wide('2')))
+  within(1_000, '400 lines of 990 characters', () => draw(wide('1'), wide('2')))
 })
