@@ -160,10 +160,11 @@ export function useSweep() {
     if (!picked() || (!begun && untrack(at) < 0)) setPicked(rows()[0].key)
     begun = true
   })
-  // Other rows, as the person asked for: one that is not among them is not what they look at.
+  // Other rows, as the person asked for: one that is not among them is not what they look at, unless its words are being
+  // changed: a page that is turned brings a filter back, and what was written stays with its memory.
   createEffect((before: readonly unknown[] | undefined) => {
     const asked = [show(), q(), times()]
-    if (before?.some((x, i) => x !== asked[i]) && untrack(at) < 0) pick('')
+    if (before?.some((x, i) => x !== asked[i]) && untrack(at) < 0 && !untrack(opened.editing)) pick('')
     return asked
   }, undefined)
   /** The order there was when it was picked: an answer moves the row, not the reader. */

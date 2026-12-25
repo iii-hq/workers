@@ -128,6 +128,31 @@ describe('all it knows', () => {
     expect(rows()).toHaveLength(1)
   })
 
+  it('a page that is turned back in the middle of an edit leaves it with its memory', async () => {
+    const w = world()
+    await wide(0, w)
+    await host.filter('table', 'said', 6)
+    await host.env({ width: 948 })
+    // One that the filter would hide.
+    await host.select('table', `${SHOP}/s5`)
+    await host.press(`change:${SHOP}/s5`)
+    await host.type('draft', 'Leo owns billing and refunds.')
+    await host.env({ width: 1368 })
+    expect(texts()).toEqual(['Ana wants small pull requests, one idea each.'])
+    expect(read(host, 'pane-text')).toEqual(['Leo owns billing. Ask him about invoices.'])
+    expect(host.prop('draft', 'value')).toBe('Leo owns billing and refunds.')
+    expect(shown(host, 'meanwhile')).toBe(false)
+    await host.press('save')
+    expect(called(host, 'memory::correct')).toMatchObject([
+      { bank: SHOP, id: 's5', text: 'Leo owns billing and refunds.' },
+    ])
+    // It is what the person looks at until they go to another.
+    expect(shown(host, 'draft')).toBe(false)
+    expect(read(host, 'pane-text')).toEqual(['Leo owns billing and refunds.'])
+    await host.select('table', `${YOU}/y1`)
+    expect(read(host, 'pane-at')).toEqual(['1 of 1'])
+  })
+
   it('an answer takes you to the next one', async () => {
     await wide()
     await host.select('table', `${SHOP}/s10`)
