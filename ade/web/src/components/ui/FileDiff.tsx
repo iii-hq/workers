@@ -514,26 +514,36 @@ export function FileDiff({
         editsAbove,
       })
 
+  const said = notes.length > 0 && (
+    <div className="flex flex-wrap items-center gap-x-2 px-3 py-2 text-meta text-ink-faint">
+      <span>{notes.join(' ')}</span>
+      {/* Not while it is edited: another diff would drop what was typed. */}
+      {parsed.hidden !== null &&
+        ownIgnoreWhitespace === undefined &&
+        !editing && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setWhitespaceOf(file)}
+          >
+            Show whitespace
+          </Button>
+        )}
+    </div>
+  )
+
   if (editing) {
-    return <EditProvider createEditor={createEditor}>{diff}</EditProvider>
+    return (
+      <>
+        {said}
+        <EditProvider createEditor={createEditor}>{diff}</EditProvider>
+      </>
+    )
   }
 
   return (
     <>
-      {notes.length > 0 && (
-        <div className="flex flex-wrap items-center gap-x-2 px-3 py-2 text-meta text-ink-faint">
-          <span>{notes.join(' ')}</span>
-          {parsed.hidden !== null && ownIgnoreWhitespace === undefined && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setWhitespaceOf(file)}
-            >
-              Show whitespace
-            </Button>
-          )}
-        </div>
-      )}
+      {said}
       {editsAbove && !collapsed && (
         <EditAbove key={newFile.name} file={newFile} onChange={onChange} />
       )}

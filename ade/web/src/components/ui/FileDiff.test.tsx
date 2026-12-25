@@ -479,6 +479,35 @@ describe('FileDiff', () => {
     expect(editing).not.toContain('Loading inline editor')
   })
 
+  it('says nothing of line ends where a coarse diff has the same line twice', () => {
+    const reversed = Array.from({ length: 1503 }, (_, i) => `${i}\n`)
+    const html = renderToStaticMarkup(
+      <FileDiff
+        oldFile={{ name: 'a.txt', contents: reversed.join('') }}
+        newFile={{ name: 'a.txt', contents: [...reversed].reverse().join('') }}
+      />,
+    )
+    expect(html).toContain('Too different to compare line by line.')
+    expect(html).not.toContain('only the line end changed')
+  })
+
+  it('still says what it leaves out while it is edited', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const host = document.createElement('div')
+    const root = createRoot(host)
+    const windows = { ...oldFile, contents: 'const value = 1\r\n' }
+    await act(async () =>
+      root.render(<FileDiff oldFile={oldFile} newFile={windows} edit />),
+    )
+    await act(async () => {
+      await import('@pierre/diffs/edit')
+    })
+    expect(renderedProps.at(-1)?.edit).toBe(true)
+    expect(host.textContent).toContain('from LF to CRLF')
+    await act(async () => root.unmount())
+    vi.unstubAllGlobals()
+  })
+
   it('leaves the shown diff alone when the editor writes into its own', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const root = createRoot(document.createElement('div'))

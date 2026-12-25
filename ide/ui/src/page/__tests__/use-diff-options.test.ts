@@ -26,10 +26,15 @@ describe('a pane’s diff options', () => {
     })
   })
 
-  it('follows the setting, and keeps what this pane chose about whitespace', () => {
+  it('follows the setting, and what this pane chose about whitespace until that changes', () => {
     const prefs = { ...DEFAULT_DIFF_PREFS, diffLayout: 'split' as const, diffIgnoreWhitespace: true }
     expect(mergeDiffOptions({}, prefs)).toMatchObject({ diffStyle: 'split', hideWhitespace: true })
-    expect(mergeDiffOptions({ hideWhitespace: false }, prefs)).toMatchObject({ hideWhitespace: false })
+    const own = { hide: false, setting: true }
+    expect(mergeDiffOptions({}, prefs, own)).toMatchObject({ hideWhitespace: false })
+    // Hidden here once, and turned off in Settings since: nothing is hidden.
+    const hidden = { hide: true, setting: true }
+    const off = { ...prefs, diffIgnoreWhitespace: false }
+    expect(mergeDiffOptions({}, off, hidden)).toMatchObject({ hideWhitespace: false })
   })
 
   it('makes an old pane’s split view the setting, once', () => {
@@ -48,8 +53,8 @@ describe('a pane’s diff options', () => {
     expect(readDiffPrefs()).toMatchObject({ diffLayout: 'split', diffColorScheme: 'blue-orange' })
   })
 
-  it('keeps "whitespace shown" where a pane chose it', () => {
-    expect(restoredDiffOptions({ hideWhitespace: false })).toEqual({ hideWhitespace: false })
+  it('hides nothing out of what an old pane stored', () => {
+    expect(restoredDiffOptions({ hideWhitespace: true, wordDiffs: false })).toEqual({ wordDiffs: false })
   })
 })
 

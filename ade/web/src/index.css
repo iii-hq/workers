@@ -1529,6 +1529,17 @@
 :root[data-diff-color-scheme="blue-orange"] {
   --diff-addition: oklch(54.6% 0.245 262.881);
   --diff-deletion: oklch(55.3% 0.195 38.402);
+  /* Behind a word, in place of `--color-ok-muted` and `--color-alert-muted`. */
+  --diff-addition-muted: color-mix(
+    in oklab,
+    var(--diff-addition) 12%,
+    transparent
+  );
+  --diff-deletion-muted: color-mix(
+    in oklab,
+    var(--diff-deletion) 12%,
+    transparent
+  );
 }
 
 /* Not `light-dark()`: inside a diff's own tree that took the dark ones. */
