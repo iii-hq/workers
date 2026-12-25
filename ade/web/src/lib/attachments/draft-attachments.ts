@@ -46,6 +46,7 @@ export interface DraftAttachmentChange {
 
 /** One conversation's live chips, keyed by conversation id. */
 export interface DraftAttachmentStore {
+  has(id: string): boolean
   get(id: string): Attachment[] | undefined
   /**
    * Record the composer's list. Fields the store already learned for a chip
@@ -72,6 +73,7 @@ export interface DraftAttachmentStore {
 export function createDraftAttachmentStore(): DraftAttachmentStore {
   const lists = new Map<string, Attachment[]>()
   return {
+    has: (id) => lists.has(id),
     get: (id) => lists.get(id),
     set: (id, attachments) => {
       const merged = mergeSyncedAttachments(attachments, lists.get(id) ?? [])

@@ -22,6 +22,7 @@ describe('what waits for the main window this one becomes', () => {
       'null',
       '{"kind":"chat"}',
       '{"kind":"dialog","dialog":"rm"}',
+      '{"kind":"screen","screen":"nowhere"}',
     ]) {
       sessionStorage.setItem('iii-chat-window-next', stored)
       expect(takeTargetAfterReload()).toBeNull()

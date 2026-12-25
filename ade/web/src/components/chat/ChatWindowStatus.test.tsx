@@ -5,17 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CHAT_LIST_ARRANGEMENT_KEY } from '@/lib/chat-list-arrangement'
 import { beginChatSend } from '@/lib/chat-sends'
 import { leaveWindow } from '@/lib/chat-window-leaving'
+import { ChatWindows } from '@/lib/chat-windows'
 import type { Conversation } from '@/types/chat'
 import { ChatWindowStatus } from './ChatWindowStatus'
 
-const mocks = vi.hoisted(() => ({
-  store: {} as Record<string, unknown>,
-  become: vi.fn(),
-}))
-vi.mock('@/lib/chat-window-target', async (original) => ({
-  ...(await original<object>()),
-  becomeWindow: mocks.become,
-}))
+const mocks = vi.hoisted(() => ({ store: {} as Record<string, unknown> }))
 vi.mock('@/lib/conversations-context', () => ({
   useConversationsCtx: () => mocks.store,
 }))
@@ -30,6 +24,14 @@ const chat = (over: Partial<Conversation> = {}): Conversation => ({
   updatedAt: 1,
   ...over,
 })
+const ownWindow = () =>
+  new ChatWindows({
+    own: 's_1',
+    window,
+    openChannel: () => null,
+    become: vi.fn(),
+  })
+
 let host: HTMLElement
 let root: Root
 
@@ -59,17 +61,20 @@ describe("in a chat's own window", () => {
       ...over,
     }
   }
-  const status = async () => {
-    await act(async () => root.render(<ChatWindowStatus sessionId="s_1" />))
+  const status = async (windows = ownWindow()) => {
+    await act(async () =>
+      root.render(<ChatWindowStatus sessionId="s_1" windows={windows} />),
+    )
     return host.querySelector('[data-chat-window-gone]')?.textContent
   }
 
   it("has the chat's name as its title, also after a rename", async () => {
     store()
-    expect(await status()).toBeUndefined()
+    const windows = ownWindow()
+    expect(await status(windows)).toBeUndefined()
     expect(document.title).toBe('Fix the login page')
     store({ conversationRecords: [chat({ title: 'Login, done' })] })
-    await status()
+    await status(windows)
     expect(document.title).toBe('Login, done')
   })
 
@@ -91,18 +96,22 @@ describe("in a chat's own window", () => {
     expect(await status()).toContain('This chat was archived.')
   })
 
-  it('says that the chat was deleted, and leads to the main window', async () => {
+  it('says that the chat was deleted, and closes', async () => {
     store()
-    await status()
+    const windows = ownWindow()
+    await status(windows)
     store({
       conversations: [],
       conversationRecords: [],
       missingConversationIds: new Set(['s_1']),
     })
-    expect(await status()).toContain('This chat was deleted.')
+    expect(await status(windows)).toContain('This chat was deleted.')
 
+    const close = vi.spyOn(window, 'close').mockImplementation(() => {})
     await act(async () => host.querySelector('button')?.click())
-    expect(mocks.become).toHaveBeenCalledWith('#/')
+    expect(close).toHaveBeenCalledOnce()
+    // Still open: a tab the browser won't let a page close.
+    expect(host.textContent).toContain('This window is done.')
   })
 
   it('says that there is no chat at an address that never had one', async () => {
@@ -124,8 +133,9 @@ describe("in a chat's own window", () => {
     // No sessions on this engine: nobody will ever say the chat is missing.
     store({ ...nothing, sessionsAvailable: false })
     expect(await status()).toContain('This chat has not loaded.')
+    vi.spyOn(window, 'close').mockImplementation(() => {})
     await act(async () => host.querySelector('button')?.click())
-    expect(mocks.become).toHaveBeenCalledWith('#/')
+    expect(host.textContent).toContain('Use it as the main window')
   })
 
   it('says what it waits for, and why it stayed until that is read', async () => {

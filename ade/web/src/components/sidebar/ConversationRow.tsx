@@ -1,5 +1,6 @@
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import {
+  AppWindow,
   ChevronRight,
   Ellipsis,
   FolderInput,
@@ -41,6 +42,7 @@ import {
   rowActivity,
   rowActivityLabel,
 } from '@/lib/chat-row-activity'
+import { useChatWindowEntry } from '@/lib/chat-windows-context'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import { CONVERSATION_KIND_TAGS } from '@/lib/conversation-view'
 import {
@@ -145,6 +147,23 @@ function useHarnessMark(
     if ((parent?.harness ?? DEFAULT_HARNESS_ID) === id) return null
   }
   return harnessEntry(catalog, id)
+}
+
+/** "Open in its own window", where this browser can. */
+function ChatWindowItem({ conversation }: { conversation: Conversation }) {
+  const entry = useChatWindowEntry(conversation)
+  if (!entry) return null
+  return (
+    <ChatMenuItem disabled={entry.disabled} onClick={entry.run}>
+      <AppWindow aria-hidden />
+      <span className="flex min-w-0 flex-col">
+        {entry.label}
+        {entry.hint ? (
+          <span className="text-xs text-ink-faint">{entry.hint}</span>
+        ) : null}
+      </span>
+    </ChatMenuItem>
+  )
 }
 
 /** Conversation tree row: title, quiet metadata, and a row menu on hover. */
@@ -423,6 +442,7 @@ export function ConversationRow({
                   <PinIcon aria-hidden />
                   {pinned ? 'Unpin' : 'Pin'}
                 </ChatMenuItem>
+                <ChatWindowItem conversation={conversation} />
                 <ArrangeMenuItems
                   move={reorder}
                   archived={archived}

@@ -21,7 +21,7 @@ export function bootShell(hash: string): string {
 
 export function leavesShell(shell: string, hash: string): boolean {
   // A deep link in a chat's window is a command, not a new address: App opens
-  // the screen beside the chat.
+  // the screen, in the main window if there is one.
   if (shell.startsWith('chat:') && deepLinkScreen(hash) !== null) return false
   const now = shellForHash(hash)
   return now !== null && now !== shell

@@ -717,12 +717,15 @@ export function Composer({
   // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only initializer, matching LexicalShell's one-shot initialConfig semantics.
   const resolvedInitialContent = useMemo(() => {
     const chips = initialAttachments ?? []
+    // Each chip ahead of the words brings its own space: those of the last
+    // time would be there twice.
+    const words = initialText?.replace(new RegExp(`^ {0,${chips.length}}`), '')
     const seedText = initialContent
       ? initialContent
-      : initialText
+      : words
         ? // The draft was saved as composer markdown, so its lists and code
           // blocks come back as the blocks they were.
-          () => $fillComposerMarkdown(initialText)
+          () => $fillComposerMarkdown(words)
         : undefined
     if (chips.length === 0) return seedText
     // A message that could not be sent knows where its chips sat.
@@ -736,6 +739,23 @@ export function Composer({
       $insertAttachmentNodes(chips, 'start')
     }
   }, [])
+
+  // The draft as the host has it, in the editor's own spelling. A caret that
+  // moves is no change of it, nor is what filling the editor makes of it (the
+  // space after a chip, a fence that becomes a block).
+  const reportedRef = useRef<string | null>(null)
+  useEffect(() => {
+    reportedRef.current ??=
+      lexicalEditorRef.current?.read(() => $exportComposerMarkdown()) ?? null
+  }, [])
+  const reportText = useCallback(
+    (text: string) => {
+      if (text === reportedRef.current) return
+      reportedRef.current = text
+      onTextChange?.(text)
+    },
+    [onTextChange],
+  )
 
   // The places were for this mount only: the text can change from here on.
   // biome-ignore lint/correctness/useExhaustiveDependencies: mount-only, like the initializer above.
@@ -949,7 +969,7 @@ export function Composer({
     setHasText(false)
     // The submitted text is no longer a draft; report the clear even if the
     // editor-clear update below is tag-filtered by the change plugin.
-    onTextChange?.('')
+    reportText('')
     // Same for the chips — and say WHY they went, so the draft store does not
     // mistake a send for the user throwing them away. `setBrowse(null)` above
     // means this always reports (the browse gate below is open).
@@ -963,7 +983,7 @@ export function Composer({
     browseId,
     onEditQueued,
     setBrowse,
-    onTextChange,
+    reportText,
     updateAttachments,
   ])
 
@@ -1461,7 +1481,7 @@ export function Composer({
         onChange={(text) => {
           textRef.current = text
           setHasText(text.trim().length > 0)
-          if (browseIdRef.current === null) onTextChange?.(text)
+          if (browseIdRef.current === null) reportText(text)
           if (pendingSubmitRef.current !== text) pendingSubmitRef.current = null
         }}
         onSubmit={handleSubmit}

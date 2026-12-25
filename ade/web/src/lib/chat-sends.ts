@@ -34,10 +34,11 @@ export function chatsSending(): string[] {
   return [...underWay.keys()]
 }
 
-/** Why waiting is no use, in words for the person, or `null`. */
-export function heldMessage(): string | null {
-  for (const sends of underWay.values())
-    for (const held of sends.values()) if (held) return held
+/** Why waiting is no use (for `chatId`, if given), in words for the person, or `null`. */
+export function heldMessage(chatId?: string): string | null {
+  for (const [id, sends] of underWay)
+    if (chatId === undefined || id === chatId)
+      for (const held of sends.values()) if (held) return held
   return null
 }
 

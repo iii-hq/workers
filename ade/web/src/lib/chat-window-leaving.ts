@@ -24,7 +24,7 @@ export interface LeavingState {
 
 let state: LeavingState = { waiting: false, stayed: null }
 const listeners = new Set<() => void>()
-let saveDrafts: (() => Promise<void>) | null = null
+let saveDrafts: ((chat?: string) => Promise<void>) | null = null
 /** Asked for last, and what the window does once nothing is under way. */
 let next: (() => void) | null = null
 let leaving: Promise<boolean> = Promise.resolve(false)
@@ -34,8 +34,10 @@ function set(change: LeavingState): void {
   for (const listener of listeners) listener()
 }
 
-/** `save` resolves once every draft on this page is with its session. */
-export function saveDraftsWith(save: () => Promise<void>): () => void {
+/** `save` resolves once every draft on this page (or `chat`'s) is with its session. */
+export function saveDraftsWith(
+  save: (chat?: string) => Promise<void>,
+): () => void {
   saveDrafts = save
   return () => {
     if (saveDrafts === save) saveDrafts = null
@@ -43,30 +45,36 @@ export function saveDraftsWith(save: () => Promise<void>): () => void {
 }
 
 /** Whether the browser would ask before a reload: a "Cancel" there comes too late for the address. */
-function hasUnsavedWork(): boolean {
+export function hasUnsavedWork(): boolean {
   return !window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
 }
 
-async function nothingUnderWay(): Promise<void> {
+/**
+ * Resolves once every message and draft on this page (or only `chat`'s) has
+ * arrived; rejects with why not.
+ */
+export async function nothingUnderWay(chat?: string): Promise<void> {
+  const sending = () =>
+    chatsSending().filter((id) => chat === undefined || id === chat)
   let doing = STILL_SENDING
   const settled = async () => {
     for (;;) {
-      const held = heldMessage()
+      const held = heldMessage(chat)
       if (held) throw new Error(held)
       doing = STILL_SENDING
-      for (const chat of chatsSending())
-        if (!(await chatSendsSettled(chat, LEAVING_WAIT_MS)))
+      for (const id of sending())
+        if (!(await chatSendsSettled(id, LEAVING_WAIT_MS)))
           throw new Error(STILL_SENDING)
       // After the messages: one that fails goes back into the draft.
       doing = STILL_SAVING
-      await saveDrafts?.()
-      if (chatsSending().length === 0) return
+      await saveDrafts?.(chat)
+      if (sending().length === 0) return
     }
   }
   let timer: ReturnType<typeof setTimeout> | undefined
   const late = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(
-      () => reject(new Error(heldMessage() ?? doing)),
+      () => reject(new Error(heldMessage(chat) ?? doing)),
       LEAVING_WAIT_MS,
     )
   })

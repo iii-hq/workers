@@ -36,6 +36,8 @@ describe('listSessions', () => {
 
 describe('setSessionDraft', () => {
   const call = vi.fn()
+  // It is made again when it fails, so it says so before minutes went by.
+  const soon = { timeoutMs: 15_000 }
 
   beforeEach(() => {
     call.mockReset()
@@ -47,29 +49,41 @@ describe('setSessionDraft', () => {
      treats an OMITTED list as "unchanged" and an empty one as "clear". */
   it('omits attachment_ids on a text-only save', async () => {
     await setSessionDraft('s-1', 'half a thought')
-    expect(call).toHaveBeenCalledWith('session::set-draft', {
-      session_id: 's-1',
-      draft: 'half a thought',
-    })
+    expect(call).toHaveBeenCalledWith(
+      'session::set-draft',
+      {
+        session_id: 's-1',
+        draft: 'half a thought',
+      },
+      soon,
+    )
   })
 
   it('sends the parked list in chip order when given', async () => {
     await setSessionDraft('s-1', 'see attached', ['a_2', 'a_1'])
-    expect(call).toHaveBeenCalledWith('session::set-draft', {
-      session_id: 's-1',
-      draft: 'see attached',
-      attachment_ids: ['a_2', 'a_1'],
-    })
+    expect(call).toHaveBeenCalledWith(
+      'session::set-draft',
+      {
+        session_id: 's-1',
+        draft: 'see attached',
+        attachment_ids: ['a_2', 'a_1'],
+      },
+      soon,
+    )
   })
 
   /* The post-send clear: no text AND an explicit empty list, so the server
      draft is fully emptied in one write. */
   it('sends an explicit empty list when clearing', async () => {
     await setSessionDraft('s-1', null, [])
-    expect(call).toHaveBeenCalledWith('session::set-draft', {
-      session_id: 's-1',
-      attachment_ids: [],
-    })
+    expect(call).toHaveBeenCalledWith(
+      'session::set-draft',
+      {
+        session_id: 's-1',
+        attachment_ids: [],
+      },
+      soon,
+    )
   })
 
   it('returns what the server now holds', async () => {

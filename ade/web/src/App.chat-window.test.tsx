@@ -5,12 +5,12 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from '@/App'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
-import { onChatDialogRequest } from '@/lib/chat-requests'
 import {
   chatWindowSession,
   setChatWindowSessionForTests,
 } from '@/lib/chat-window-identity'
 import { leaveWindow } from '@/lib/chat-window-leaving'
+import { ChatWindows } from '@/lib/chat-windows'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { getIiiClient } from '@/lib/iii-client'
 import { usePaneActions } from '@/lib/pane-actions'
@@ -25,12 +25,6 @@ const mocks = vi.hoisted(() => ({
   traces: 0,
   /** How the chat's composer reports what is written. */
   setDraftText: (_id: string, _text: string): void => {},
-  /** The window turns into another one. */
-  become: vi.fn(),
-}))
-vi.mock('@/lib/chat-window-target', async (original) => ({
-  ...(await original<object>()),
-  becomeWindow: mocks.become,
 }))
 
 /** The pane's own controls: what can't open beside, and "Close others". */
@@ -172,7 +166,6 @@ beforeEach(() => {
   localStorage.clear()
   sessionStorage.clear()
   mocks.traces = 0
-  mocks.become.mockReset()
   call.mockReset().mockImplementation(async (fn: string) =>
     fn === 'ade::workspace::get'
       ? {
@@ -278,6 +271,7 @@ describe("the app in a chat's own window", () => {
   })
 
   it('puts a chat started from it beside it', async () => {
+    const goTo = vi.spyOn(ChatWindows.prototype, 'goTo').mockResolvedValue()
     await boot('#/chat/s_1')
     let id: string | undefined
     await act(async () => {
@@ -285,23 +279,40 @@ describe("the app in a chat's own window", () => {
       await new Promise((resolve) => setTimeout(resolve, 20))
     })
     expect(chats()).toEqual(['s_1', id])
-    // Also when it is asked for by its id: it has no address yet.
+    // Also when it is asked for by its id: no other window has it yet.
     await act(async () => mocks.adapter?.selectConversation(id ?? ''))
-    expect(mocks.become).not.toHaveBeenCalled()
+    expect(goTo).not.toHaveBeenCalled()
     expect(chats()).toEqual(['s_1', id])
   })
 
-  it('goes to another chat at its address, and shows a page beside', async () => {
+  it('remembers its size for the next one', async () => {
+    vi.stubGlobal('menubar', { visible: false })
+    await boot('#/chat/s_1')
+    vi.stubGlobal('innerWidth', 900)
+    vi.stubGlobal('innerHeight', 700)
+    window.dispatchEvent(new Event('resize'))
+    await vi.waitFor(() =>
+      expect(localStorage.getItem('iii-chat-window-size')).toBe(
+        '{"width":900,"height":700}',
+      ),
+    )
+  })
+
+  it('sends a link to another chat, a deep link and a page to the main window', async () => {
+    const goTo = vi.spyOn(ChatWindows.prototype, 'goTo').mockResolvedValue()
     await boot('#/chat/s_1')
     await press('link')
-    expect(mocks.become).toHaveBeenLastCalledWith('#/chat/other')
+    expect(goTo).toHaveBeenLastCalledWith({ kind: 'chat', id: 'other' })
     expect(chats()).toEqual(['s_1'])
     await act(async () => {
       window.location.hash = '#/workers'
       await new Promise((resolve) => setTimeout(resolve, 20))
     })
-    expect(host.querySelector('[data-workers]')).not.toBeNull()
-    expect(chats()).toEqual(['s_1'])
+    expect(goTo).toHaveBeenLastCalledWith({
+      kind: 'screen',
+      screen: 'workers',
+      search: undefined,
+    })
     expect(window.location.hash).toBe('#/chat/s_1')
   })
 
@@ -343,25 +354,6 @@ describe("the app in a chat's own window", () => {
     expect(before).toBe(1)
     expect(drafts()[0][1]).toEqual({ session_id: 's_1', draft: 'half a sent' })
   })
-
-  it('goes on as the main window for a new chat', async () => {
-    await boot('#/chat/s_1')
-    await act(async () => {
-      window.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'O',
-          code: 'KeyO',
-          ctrlKey: true,
-          shiftKey: true,
-          bubbles: true,
-        }),
-      )
-    })
-    expect(mocks.become).toHaveBeenLastCalledWith('#/', {
-      kind: 'dialog',
-      dialog: 'new-chat',
-    })
-  })
 })
 
 it('a main window has its header and the shared layout, as before', async () => {
@@ -371,16 +363,4 @@ it('a main window has its header and the shared layout, as before', async () => 
   expect(host.querySelector('header')).not.toBeNull()
   expect(host.querySelector('[data-onboarding]')).not.toBeNull()
   expect(layoutCalls().map(([fn]) => fn)).toContain('ade::workspace::get')
-})
-
-it("a main window that was a chat's a moment ago opens what it left for it", async () => {
-  const shown = vi.fn()
-  const stop = onChatDialogRequest(shown)
-  sessionStorage.setItem(
-    'iii-chat-window-next',
-    JSON.stringify({ kind: 'dialog', dialog: 'add-project' }),
-  )
-  await boot('')
-  expect(shown).toHaveBeenCalledExactlyOnceWith('add-project')
-  stop()
 })
