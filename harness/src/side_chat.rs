@@ -851,11 +851,19 @@ pub(crate) async fn prepare_send(
     req: &mut SendRequest,
     caller_holds_session_lock: bool,
 ) -> Result<Option<SideChatSend>, HarnessError> {
+    let says_it_consults = metadata.contains_key(consult::SIDE_CHAT_CONSULTS);
     let Some(parent) = side_chat_parent(metadata) else {
-        return Ok(None);
+        return match says_it_consults {
+            true => Err(consult::no_record(session_id)),
+            false => Ok(None),
+        };
     };
     let timeout = deps.cfg().await.session_timeout_ms;
     let consults = consult::record(deps, session_id).await?;
+    if consults.is_none() && says_it_consults {
+        // Never an ordinary side chat, which nothing would judge.
+        return Err(consult::no_record(session_id));
+    }
     let is_consult = consults.is_some();
     if let Some(record) = consults {
         // No fork and no lock: its model is a setting.

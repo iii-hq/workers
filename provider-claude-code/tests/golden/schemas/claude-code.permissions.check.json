@@ -14,14 +14,14 @@
         "type": "array"
       },
       "input": {
-        "description": "The tool's input: `{ command, cwd? }`, `{ file_path }` or `{ url }`."
+        "description": "The tool's input: `{ argv, cwd? }` (the words the program gets, with no shell between), `{ file_path }` or `{ url }` (a plain GET that follows no redirect)."
       },
       "session_id": {
         "description": "The conversation's iii session.",
         "type": "string"
       },
       "tool": {
-        "description": "Bash | Read | Edit | WebFetch",
+        "description": "Bash | Read | Grep | Edit | WebFetch",
         "type": "string"
       }
     },
@@ -42,6 +42,16 @@
       "decision": {
         "description": "allow | deny | ask",
         "type": "string"
+      },
+      "leaves_out": {
+        "description": "Grep: files under the folder that the conversation may not read. The search runs only without them.",
+        "items": {
+          "type": "string"
+        },
+        "type": [
+          "array",
+          "null"
+        ]
       },
       "reads": {
         "description": "It changes nothing.",

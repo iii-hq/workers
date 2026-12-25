@@ -1109,7 +1109,7 @@ async fn generate_step(
     );
     // A side chat of another harness's conversation: the conversation as it
     // is now. A step that cannot read it must not answer from memory.
-    let consult = crate::side_chat::consult::record(deps, &record.session_id).await?;
+    let consult = crate::side_chat::consult::of_turn(deps, &record).await?;
     let (source_outline, source_added) = match &consult {
         Some(consult) => {
             let source = crate::side_chat::consult::read(deps, consult).await?;

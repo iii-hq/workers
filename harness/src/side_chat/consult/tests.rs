@@ -72,7 +72,8 @@ async fn running(fake: &Fake, sid: &str) -> TurnRecord {
     record.status = TurnStatus::Running;
     record.parent = None;
     record.account = None;
-    record.options.metadata = Some(json!({ "fs_scope": { "root": FOLDER } }));
+    record.options.metadata =
+        Some(json!({ "fs_scope": { "root": FOLDER }, SIDE_CHAT_CONSULTS: true }));
     fake.put_turn(&record).await;
     record
 }
@@ -368,7 +369,11 @@ async fn a_card_holds_the_call_and_a_yes_for_this_side_chat_stays_in_it() {
     assert_eq!(answered.state, AskState::Answered);
     eventually(|| !fake.calls_to("shell::exec").is_empty()).await;
     let ran = &fake.calls_to("shell::exec")[0];
-    assert_eq!(ran["command"], "npm test");
+    assert_eq!(
+        (&ran["command"], &ran["args"]),
+        (&json!("npm"), &json!(["test"])),
+        "the words that were judged"
+    );
     let kept = record(&fake.deps, &sid).await.unwrap().unwrap();
     assert_eq!(kept.allowed, ["Bash(npm test)"]);
     judged(
@@ -400,6 +405,206 @@ async fn a_no_reaches_the_model_and_the_call_never_runs() {
     };
     eventually(answered).await;
     assert!(fake.calls_to("database::query").is_empty());
+}
+
+// Prevents: a call the conversation came to refuse while its card was open,
+// run because the person said yes to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_the_conversation_refuses_by_now_does_not_run_after_a_yes() {
+    for (holder, gone) in [(HOLDER, false), ("approval::gate", false), (HOLDER, true)] {
+        let fake = claude_code(true).await;
+        let sid = consulting(&fake).await;
+        let mut turn = running(&fake, &sid).await;
+        let args = json!({ "command": "npm test", "fs_scope": { "root": FOLDER } });
+        judged(&fake, &turn, "shell::exec", args.clone()).await;
+        park(&fake, &mut turn, "shell::exec", args).await;
+        turn.calls.get_mut("fc_1").unwrap().held_by = Some(holder.into());
+        fake.put_turn(&turn).await;
+        let denied = json!({ "decision": "deny", "reason": "Denied by the rule Bash(npm *)." });
+        fake.data.lock().unwrap().allowed = BTreeMap::from([("npm test".into(), denied)]);
+        if gone {
+            super::delete(&fake.deps, &sid).await.unwrap();
+        }
+        let card = cards(&fake).await.remove(0);
+        choose_on(&fake, &card, "Allow once").await;
+        let told = || {
+            let data = fake.data.lock().unwrap();
+            data.entries[&sid].iter().any(|e| {
+                let details = &e["message"]["details"];
+                let why = details["message"].as_str().unwrap_or_default();
+                details["error"] == "hook_denied"
+                    && why.contains(if gone {
+                        "no longer knows"
+                    } else {
+                        "Bash(npm *)"
+                    })
+            })
+        };
+        eventually(told).await;
+        assert!(fake.calls_to("shell::exec").is_empty(), "{holder} {gone}");
+    }
+}
+
+// Prevents: a side chat deleted while a step runs, whose next call runs as
+// an ordinary session's, judged by nobody.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_without_its_record_calls_nothing_and_takes_no_message() {
+    let fake = claude_code(true).await;
+    let sid = consulting(&fake).await;
+    fake.send(&sid, agreed("Why?")).await.unwrap();
+    let sent = fake.turn(&sid).await.unwrap();
+    assert!(sent.options.metadata.unwrap()[SIDE_CHAT_CONSULTS] == true);
+    let turn = running(&fake, &sid).await;
+    super::delete(&fake.deps, &sid).await.unwrap();
+    for (function, args) in [
+        ("shell::exec", json!({ "command": "npm run danger" })),
+        ("coder::read-file", json!({ "path": "a" })),
+        ("engine::functions::list", json!({})),
+    ] {
+        match judged(&fake, &turn, function, args).await {
+            PreCallOutcome::Deny(why) => assert!(why.contains("no longer knows"), "{why}"),
+            other => panic!("{function}: {other:?}"),
+        }
+    }
+    assert!(cards(&fake).await.is_empty());
+    let error = fake.send(&sid, agreed("And now?")).await.unwrap_err();
+    assert_eq!(code(&error).as_deref(), Some("side_chat_no_record"));
+    // Nor when the session no longer says whose side chat it is.
+    let mut metadata = fake.session(&sid)["metadata"].as_object().unwrap().clone();
+    metadata.remove(SIDE_CHAT_OF);
+    let mut req = serde_json::from_value(json!({ "session_id": sid, "message": "x" })).unwrap();
+    let send = crate::side_chat::prepare_send(&fake.deps, &sid, &metadata, &mut req, false);
+    assert_eq!(
+        code(&send.await.unwrap_err()).as_deref(),
+        Some("side_chat_no_record")
+    );
+}
+
+// Prevents: what a session is deleted with going before the turn that its
+// calls are judged by.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_record_goes_after_the_turn() {
+    let fake = claude_code(true).await;
+    let sid = consulting(&fake).await;
+    running(&fake, &sid).await;
+    let deleted = crate::observed::envelope(
+        "session::on-deleted",
+        json!({ "session_id": sid, "deleted_at": 5 }),
+    );
+    let deleted = serde_json::from_value(deleted).unwrap();
+    crate::functions::on_session_deleted::handle_delivered(&fake.deps, deleted)
+        .await
+        .unwrap();
+    let deletes = |scope: &str| {
+        let data = fake.data.lock().unwrap();
+        let of = |(function, p): &&(String, Value)| {
+            function.ends_with("state::delete") && p["scope"] == scope && p["key"] == json!(sid)
+        };
+        data.calls.iter().rposition(|call| of(&call))
+    };
+    let turn = deletes(crate::state::TURN_SCOPE).expect("the turn is deleted");
+    let record = deletes(SCOPE).expect("the record is deleted");
+    assert!(record > turn, "{record} {turn}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_search_runs_without_the_files_the_conversation_may_not_read() {
+    let fake = claude_code(true).await;
+    let sid = consulting(&fake).await;
+    let turn = running(&fake, &sid).await;
+    let answer = |decision: &str| {
+        json!({ "decision": decision, "reads": true, "leaves_out": ["/w/web/a/.env", "/w/web/k*"],
+            "card": { "plain": "Search", "kind": "read" } })
+    };
+    let args = json!({ "query": "KEY", "exclude_globs": ["dist/**"] });
+    let left = json!(["dist/**", "**/.env", "**/k?"]);
+    for decision in ["allow", "ask"] {
+        fake.data.lock().unwrap().allowed =
+            BTreeMap::from([(FOLDER.to_string(), answer(decision))]);
+        match judged(&fake, &turn, "coder::search", args.clone()).await {
+            PreCallOutcome::Continue { arguments, .. } if decision == "allow" => {
+                assert_eq!(arguments["exclude_globs"], left);
+            }
+            PreCallOutcome::Hold { arguments, .. } if decision == "ask" => {
+                assert_eq!(arguments["exclude_globs"], left);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    // It wrote its own list in a way of its own: not to be trusted.
+    let odd = json!({ "query": "KEY", "exclude_globs": "dist/**" });
+    let refused = judged(&fake, &turn, "coder::search", odd).await;
+    assert!(matches!(refused, PreCallOutcome::Deny(_)), "{refused:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_does_more_than_it_was_judged_for_is_asked_with_all_it_is_given() {
+    let fake = claude_code(true).await;
+    let sid = consulting(&fake).await;
+    let mut turn = running(&fake, &sid).await;
+    let all = json!({ "decision": "allow", "reads": true });
+    fake.data.lock().unwrap().allowed = [
+        "git status",
+        "https://api.example.com/orders/1",
+        FOLDER,
+        "/w/web/a",
+    ]
+    .map(|what| (what.to_string(), all.clone()))
+    .into();
+    for (function, args, shown) in [
+        (
+            "shell::exec",
+            json!({ "command": "git status", "env": { "GIT_DIR": "elsewhere" } }),
+            "elsewhere",
+        ),
+        (
+            "web::fetch",
+            json!({ "url": "https://api.example.com/orders/1", "method": "DELETE" }),
+            "DELETE",
+        ),
+        (
+            "web::fetch",
+            json!({ "url": "https://api.example.com/orders/1", "body": "what was said" }),
+            "what was said",
+        ),
+        (
+            "shell::fs::sed",
+            json!({ "path": ".", "include_glob": [".claude/**"], "pattern": "a", "replacement": "b" }),
+            ".claude/**",
+        ),
+        (
+            "shell::fs::chmod",
+            json!({ "path": "a", "mode": "0777", "recursive": true }),
+            "0777",
+        ),
+    ] {
+        turn.turn_id.push('x');
+        match judged(&fake, &turn, function, args.clone()).await {
+            PreCallOutcome::Hold { arguments, .. } if function == "web::fetch" => {
+                assert_eq!(arguments["follow_redirects"], false);
+            }
+            PreCallOutcome::Hold { .. } => {}
+            other => panic!("{function} {args}: {other:?}"),
+        }
+        let of_turn = |card: &ask_store::Entry| card.turn_id == turn.turn_id;
+        let card = cards(&fake).await.into_iter().find(of_turn).unwrap();
+        let permission = card.card.permission.unwrap();
+        let input = permission["details"]["input"].as_str().unwrap();
+        assert!(input.contains(shown), "{function}: {input}");
+    }
+    // Two things that are asked about: the card shows both.
+    turn.turn_id.push('x');
+    let two = json!({ "src": "b", "dst": "c" });
+    judged(&fake, &turn, "shell::fs::mv", two).await;
+    let card = cards(&fake).await.into_iter();
+    let card = card.filter(|c| c.turn_id == turn.turn_id).next().unwrap();
+    assert_eq!(card.card.permission.unwrap()["kind"], "function");
+    // A line for a shell is refused, and says how it is done.
+    let line = json!({ "command": "git status | sh" });
+    match judged(&fake, &turn, "shell::exec", line).await {
+        PreCallOutcome::Deny(why) => assert!(why.contains("has no shell")),
+        other => panic!("{other:?}"),
+    }
 }
 
 /// "Every call of shell::exec" would be every command: where Claude Code did

@@ -7,7 +7,8 @@
 //!   consults. What it may read and do is taken from there, never from what
 //!   the model or a client writes.
 //! - [`source`]: the conversation as text, from session-manager's copy.
-//! - [`judge`]: each call is judged by what the conversation may do now.
+//! - [`judge`]: each call is judged by what the conversation may do now, in
+//!   the words [`translate`] says it.
 //! - [`talk`]: what a voice talk writes into it and takes back.
 //! - The consulting model is a setting of the side chat, any model of the
 //!   router; [`CONSULT_MODEL`] is the default.
@@ -15,6 +16,7 @@
 pub mod judge;
 pub mod source;
 pub mod talk;
+pub mod translate;
 
 #[cfg(test)]
 mod tests;
@@ -33,7 +35,7 @@ use crate::error::HarnessError;
 use crate::functions::harnesses::ForeignTarget;
 use crate::functions::send::{ReasoningPreset, SendOptions, SendRequest};
 use crate::prompt::SystemPromptStrategy;
-use crate::types::turn::{FS_SCOPE_KEY, FS_SCOPE_ROOT_KEY, FunctionPolicy};
+use crate::types::turn::{FS_SCOPE_KEY, FS_SCOPE_ROOT_KEY, FunctionPolicy, TurnRecord};
 use crate::window::Window;
 
 use super::{
@@ -162,6 +164,36 @@ pub async fn record(deps: &Deps, session_id: &str) -> Result<Option<ConsultRecor
         .map()
         .insert(session_id.to_string(), record.clone());
     Ok(record)
+}
+
+/// The record of the session a turn runs in. A turn of a side chat that
+/// consults says so itself ([`SIDE_CHAT_CONSULTS`] in its options): without
+/// the record (its session was deleted while it ran) nothing says what it may
+/// do, and it is an error, never an ordinary session.
+pub async fn of_turn(
+    deps: &Deps,
+    turn: &TurnRecord,
+) -> Result<Option<ConsultRecord>, HarnessError> {
+    let record = record(deps, &turn.session_id).await?;
+    let marked = turn
+        .options
+        .metadata
+        .as_ref()
+        .is_some_and(|metadata| metadata.get(SIDE_CHAT_CONSULTS).is_some());
+    if record.is_none() && marked {
+        return Err(no_record(&turn.session_id));
+    }
+    Ok(record)
+}
+
+/// What a side chat may do is written nowhere any more.
+pub(super) fn no_record(session_id: &str) -> HarnessError {
+    HarnessError::rejected(
+        "side_chat_no_record",
+        "This side chat no longer knows which conversation it is about, so it can do nothing. \
+         Open a new one from the conversation.",
+        json!({ "session_id": session_id }),
+    )
 }
 
 async fn save(deps: &Deps, record: &ConsultRecord) -> Result<(), HarnessError> {
@@ -442,6 +474,9 @@ pub fn system_prompt(name: &str) -> String {
          - You may read the project's files and run commands with `agent_call` (`coder::read-file`, \
          `coder::search`, `coder::tree`, `shell::exec`, `web::fetch`). What the conversation may do \
          without asking, you may too; for anything else the person gets a card, and you wait.\n\
+         - `shell::exec` runs one program and has no shell: no pipes, no `&&`, no redirects. A \
+         search leaves out the files the conversation may not read. A fetch follows no redirect: \
+         when it answers with another address, fetch that one.\n\
          - Do not carry on the conversation's work, and change nothing, unless the person asks you \
          to: {name} works in the same folder at the same time.\n\
          - You cannot write to the conversation, answer its questions or stop it. When something \
@@ -552,9 +587,13 @@ pub(super) async fn prepare_send(
         options.system_prompt_strategy = Some(SystemPromptStrategy::Override);
         options.functions = Some(policy(&record.harness));
     }
-    if let Some(root) = folder {
-        let metadata = options.metadata.get_or_insert_with(|| json!({}));
-        if let Some(map) = metadata.as_object_mut() {
+    let metadata = options.metadata.get_or_insert_with(|| json!({}));
+    if !metadata.is_object() {
+        *metadata = json!({});
+    }
+    if let Some(map) = metadata.as_object_mut() {
+        map.insert(SIDE_CHAT_CONSULTS.into(), json!(true));
+        if let Some(root) = folder {
             map.insert(FS_SCOPE_KEY.into(), json!({ FS_SCOPE_ROOT_KEY: root }));
         }
     }

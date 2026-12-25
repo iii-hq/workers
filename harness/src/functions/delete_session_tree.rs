@@ -686,6 +686,8 @@ async fn erase(deps: &Deps, op: &mut Operation) -> Result<(), HarnessError> {
             )));
         }
         state::delete_turn(&deps.iii, &id, timeout).await?;
+        // After the turn: while one can run, what judges its calls is there.
+        crate::side_chat::consult::delete(deps, &id).await?;
         op.snapshot.deleted_session_ids.push(id);
         save(deps, op).await?;
     }
@@ -737,7 +739,6 @@ async fn cleanup(deps: &Deps, id: &str) -> Result<(), HarnessError> {
     crate::ask_settlement::purge(deps, id, timeout).await?;
     crate::ask_store::purge(deps, id).await?;
     crate::side_chat::delete_lock(deps, id).await?;
-    crate::side_chat::consult::delete(deps, id).await?;
     crate::file_ledger::forget(deps, id, timeout).await?;
     deps.context_items.forget(id);
     // Approval owns its data. Its existing purge is best effort; explicitly

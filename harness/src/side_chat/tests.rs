@@ -18,7 +18,7 @@ pub(super) struct Data {
     state: BTreeMap<(String, String), Value>,
     pub(super) sessions: BTreeMap<String, Value>,
     pub(super) entries: BTreeMap<String, Vec<Value>>,
-    calls: Vec<(String, Value)>,
+    pub(super) calls: Vec<(String, Value)>,
     clock: i64,
     forks: u64,
     /// What `router::models::get` lists, as `provider/id`.
@@ -239,11 +239,16 @@ impl Data {
             }
             "claude-code::permissions::check" => {
                 let input = &p["input"];
-                let what = ["command", "file_path", "url"]
+                let argv = input["argv"].as_array().map(|words| {
+                    let words: Vec<&str> = words.iter().filter_map(Value::as_str).collect();
+                    words.join(" ")
+                });
+                let what = ["file_path", "url"]
                     .iter()
-                    .find_map(|key| input[*key].as_str())
+                    .find_map(|key| input[*key].as_str().map(str::to_string))
+                    .or(argv)
                     .unwrap_or_default();
-                match self.allowed.get(what) {
+                match self.allowed.get(&what) {
                     Some(answer) => answer.clone(),
                     None => {
                         json!({ "decision": "ask", "reads": false, "rule": format!("Bash({what})"),
