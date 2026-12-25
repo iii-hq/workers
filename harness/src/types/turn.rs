@@ -745,9 +745,11 @@ pub struct TurnRecord {
     /// is retried that way at most once.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub native_json_refused: bool,
-    /// The step whose `harness::ask` was accepted (its card is shown). Read
-    /// back to end the turn on the question, also when the step is
-    /// redelivered after a crash.
+    /// The step whose `harness::ask` was accepted (its card is shown) and ends
+    /// the turn. Read back to end the turn on the question, also when the step
+    /// is redelivered after a crash. An ask with `keep_working` does not set
+    /// it; a turn that completes with a question still open sets it to its
+    /// last step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask_step: Option<u64>,
     /// The step in which a `harness::ask` was last decided, accepted OR
@@ -849,13 +851,19 @@ impl TurnRecord {
 
     /// Drop what only a running turn reads, before the terminal write: done
     /// calls without a child, the per-turn failure counts, the steering
-    /// watermark and the stream id. Open calls stay (deletion refuses a
-    /// `Dispatched` one; verbose status lists pending ids) and so do calls with
+    /// watermark and the stream id. A question cut off while it was asked goes
+    /// too: nothing outside the harness ran. Other open calls stay (deletion
+    /// refuses a `Dispatched` one; verbose status lists pending ids) and so do calls with
     /// a child (status children, stop cascade). `seed_new` resets all of these
     /// for the next turn.
     pub(crate) fn slim_finished(&mut self) {
         self.calls.retain(|_, c| {
-            c.state != CallState::Done || c.child_session_id.is_some() || c.child_turn_id.is_some()
+            let asking = c.state == CallState::Dispatched
+                && c.function_id
+                    .as_deref()
+                    .is_some_and(|id| crate::ask::is_own_ask(id, c.namespace.as_deref()));
+            let done = c.state == CallState::Done;
+            !asking && !done || c.child_session_id.is_some() || c.child_turn_id.is_some()
         });
         self.failed_calls.clear();
         self.watermark_entry_id = None;
@@ -1286,6 +1294,10 @@ pub(crate) mod tests {
         r.stream_request_id = Some("req_1".into());
         let children = r.spawned_children();
         let pending = r.pending_call_ids();
+        // A question cut off while it was asked is no open call.
+        let mut asking = cp(CallState::Dispatched, None, false);
+        asking.function_id = Some(crate::functions::ASK_ID.into());
+        r.calls.insert("asking".into(), asking);
 
         r.slim_finished();
 

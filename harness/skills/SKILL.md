@@ -121,7 +121,8 @@ Consumer-facing:
   through `agent_call`) and answered by the turn loop itself: the turn ends
   on the question and the answer arrives as the user's next message, one
   `Header: answer` line per question (`(skipped)` for a question the user
-  passed on; a dismissed card sends a notice instead). Refused in
+  passed on; a dismissed card sends a notice instead). With `keep_working:
+  true` the turn goes on, and the answer joins it or starts a new one. Refused in
   sub-agents, structured-output turns, and for a second ask in one step.
 - `harness::set-description` — keep the conversation's one-line description
   (and, once, its name) up to date. Offered as a function of its own in every turn

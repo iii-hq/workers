@@ -9,17 +9,12 @@ import {
   structuredAnswers,
   type AskQuestionView,
   type AskView,
-  dismissText,
   formatAnswer,
-  movedOn,
   parseAsk,
-  sendLanded,
   settlementsOf,
   SKIPPED_ANSWER,
   splitQuestion,
   detailLines,
-  type TurnPosition,
-  turnPositionOf,
   watchAskSession,
 } from './ask'
 
@@ -392,29 +387,6 @@ describe('splitQuestion', () => {
   })
 })
 
-describe('dismissText', () => {
-  // The same cases as ask_store/tests.rs `a_dismissal_names_the_cards_questions`:
-  // the harness and the card must build the same text.
-  it('names each question of the card, by header and its lead', () => {
-    const q = (header: string, question: string) => ({ header, question, multiSelect: false, options: [] })
-    expect(
-      dismissText({
-        questions: [
-          q('Colour', 'Which colour?  It sets the theme.\nPick one.'),
-          q(' Days ', 'Pick days'),
-          q('Long', 'x'.repeat(130)),
-        ],
-      }),
-    ).toBe(
-      'I dismissed your question card without answering it:\n' +
-        '- Colour: "Which colour?"\n' +
-        '- Days: "Pick days"\n' +
-        `- Long: "${'x'.repeat(119)}…"\n` +
-        'Go on with your best judgement on these; ask again later only if you really must.',
-    )
-  })
-})
-
 describe('settlementsOf', () => {
   it('maps each settled question to its outcome', () => {
     const reply = {
@@ -456,136 +428,23 @@ describe('settlementsOf', () => {
   })
 })
 
-describe('turnPositionOf', () => {
-  it('reads the turn, step and queued texts of a verbose harness::status report', () => {
-    const report = {
-      session_id: 'sess_1',
-      turn_id: 'turn_7',
-      status: 'running',
-      step: 3,
-      turn_count: 1,
-      queued: [
-        {
-          id: 'q_1',
-          entry_id: 'e_q_1',
-          message: {
-            role: 'user',
-            content: [
-              { type: 'text', text: 'Approach: End the turn' },
-              { type: 'image', data: '...' },
-            ],
-          },
-          queued_at: 1,
-        },
-        { id: 'q_2', entry_id: 'e_q_2', message: { role: 'user', content: [] }, queued_at: 2 },
-      ],
-    }
-    expect(turnPositionOf(report)).toStrictEqual({
-      turnId: 'turn_7',
-      step: 3,
-      queuedTexts: ['Approach: End the turn', ''],
-    })
-  })
-
-  it('a lean report without a queue reads as an empty queue', () => {
-    const report = { session_id: 'sess_1', turn_id: 'turn_7', status: 'completed', step: 2, turn_count: 1 }
-    expect(turnPositionOf(report)).toStrictEqual({ turnId: 'turn_7', step: 2, queuedTexts: [] })
-  })
-
-  it('a null report means the session has no turn record', () => {
-    // status.rs `handle`: `Ok(None)` when `get_turn` finds no record.
-    expect(turnPositionOf(null)).toBeNull()
-  })
-
-  it('a report without a usable turn_id is unknown, not "no record"', () => {
-    expect(turnPositionOf({ session_id: 'sess_1' })).toBeUndefined()
-    expect(turnPositionOf({ session_id: 'sess_1', turn_id: null })).toBeUndefined()
-    expect(turnPositionOf({ session_id: 'sess_1', turn_id: '  ' })).toBeUndefined()
-  })
-
-  it('any other value is unknown', () => {
-    expect(turnPositionOf(undefined)).toBeUndefined()
-    expect(turnPositionOf('turn_7')).toBeUndefined()
-    expect(turnPositionOf(['turn_7'])).toBeUndefined()
-    expect(turnPositionOf(42)).toBeUndefined()
-  })
-})
-
-describe('movedOn', () => {
-  // viewOf() asks in turn_7.
-  const view = viewOf(APPROACH)
-  const at = (turnId: string): TurnPosition => ({ turnId, step: 1, queuedTexts: [] })
-
-  it('is false while the asking turn is current or the read is unknown', () => {
-    expect(movedOn(view, at('turn_7'))).toBe(false)
-    expect(movedOn(view, undefined)).toBe(false)
-  })
-
-  it('is true once the session is on another turn or has no record', () => {
-    expect(movedOn(view, at('turn_8'))).toBe(true)
-    expect(movedOn(view, null)).toBe(true)
-  })
-})
-
-describe('sendLanded', () => {
-  const TEXT = 'Approach: End the turn'
-  const at = (turnId: string, step: number, queuedTexts: string[] = []): TurnPosition => ({
-    turnId,
-    step,
-    queuedTexts,
-  })
-
-  it('landed when the text is parked in the queue (sent mid-stream)', () => {
-    expect(sendLanded(at('turn_7', 2), at('turn_7', 2, ['other', TEXT]), TEXT)).toBe(true)
-    // Even without a position before the send.
-    expect(sendLanded(undefined, at('turn_7', 2, [TEXT]), TEXT)).toBe(true)
-  })
-
-  it('landed when the session moved to another turn', () => {
-    expect(sendLanded(at('turn_7', 2), at('turn_8', 0), TEXT)).toBe(true)
-  })
-
-  it('landed when the same turn stepped on (the queue drained into it)', () => {
-    expect(sendLanded(at('turn_7', 2), at('turn_7', 3), TEXT)).toBe(true)
-  })
-
-  it('landed when a session without a record now has one', () => {
-    expect(sendLanded(null, at('turn_1', 0), TEXT)).toBe(true)
-  })
-
-  it('did not land while nothing changed', () => {
-    expect(sendLanded(at('turn_7', 2), at('turn_7', 2), TEXT)).toBe(false)
-    expect(sendLanded(at('turn_7', 2), at('turn_7', 2, ['something else']), TEXT)).toBe(false)
-  })
-
-  it('proves nothing on an unknown read after, or no position before and no queue match', () => {
-    expect(sendLanded(at('turn_7', 2), undefined, TEXT)).toBe(false)
-    expect(sendLanded(at('turn_7', 2), null, TEXT)).toBe(false)
-    expect(sendLanded(undefined, at('turn_8', 0), TEXT)).toBe(false)
-  })
-})
-
 describe('askCardState', () => {
   it('is open before any send while nothing is settled', () => {
     expect(askCardState(undefined, 'idle')).toBe('open')
   })
 
-  it('is sending after Send until the send lands', () => {
+  it('is sending after Send until the harness answers', () => {
     expect(askCardState(undefined, 'sending')).toBe('sending')
   })
 
   it('is answered or dismissed once settled, whatever the send phase', () => {
-    for (const phase of ['idle', 'sending', 'unconfirmed', 'failed'] as const) {
+    for (const phase of ['idle', 'sending', 'failed'] as const) {
       expect(askCardState('answered', phase)).toBe('answered')
       expect(askCardState('dismissed', phase)).toBe('dismissed')
     }
   })
 
-  it('is not sent when the reads ran out with nothing landed', () => {
-    expect(askCardState(undefined, 'unconfirmed')).toBe('not-sent')
-  })
-
-  it('is failed when compose threw', () => {
+  it('is failed when the call failed', () => {
     expect(askCardState(undefined, 'failed')).toBe('failed')
   })
 })
@@ -734,7 +593,7 @@ describe('durable asks', () => {
     expect(call.mock.calls[1][1]).toEqual({ session_id: 'sess_1', limit: 200, cursor: 'next' })
   })
 
-  it('allows the legacy path only after a successful complete empty read', async () => {
+  it('says there is no entry only after a successful complete empty read', async () => {
     expect(await readAskEntry({ call: vi.fn().mockResolvedValue({ entries: [] }) }, 's', 'q')).toBeNull()
     await expect(readAskEntry({ call: vi.fn().mockRejectedValue(new Error('offline')) }, 's', 'q')).rejects.toThrow(
       'offline',
