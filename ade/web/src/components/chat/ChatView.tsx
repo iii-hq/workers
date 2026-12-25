@@ -53,6 +53,7 @@ import {
   WIDE_HEADER_QUERY,
 } from '@/hooks/use-media-query'
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
+import { useNewChatStart } from '@/hooks/use-new-chat-start'
 import { useProviderAccountsValue } from '@/hooks/use-provider-accounts-value'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
 import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
@@ -504,6 +505,7 @@ const JUDGE_SETUP_CONTROL: ComposerControlRegistration = {
 /** The picker's list while another harness's list is being read. */
 const NO_MODELS: ModelOption[] = []
 const NO_PROVIDERS: ProviderListEntry[] = []
+const NO_SEAT = () => {}
 
 /**
  * The Stops of each chat so far: a send compares the count before and after
@@ -1198,12 +1200,23 @@ export function ChatView({
   // not say whose they are: then all of them stay in the pill.
   const pickerAgent =
     agentModel && agentOptions?.view.model === agentModel ? agentOptions : null
+  // Options that came with the model for new chats, or were chosen in the New
+  // chat dialog, stay with the chat; its first message brings them, also when
+  // that one has to be sent again.
+  const optionsWithAgent =
+    agentKeepsOptions &&
+    !(conversation.draft && conversation.seatedBy === 'default') &&
+    !(
+      conversation.modelOptions &&
+      conversation.hydrated !== false &&
+      !turnEstablishedFrom(conversation.messages)
+    )
   const pickerOptions = useMemo(
     () =>
-      agentKeepsOptions
+      optionsWithAgent
         ? withAgentValues(modelOptions, effectiveModel, pickerAgent)
         : modelOptions,
-    [agentKeepsOptions, modelOptions, effectiveModel, pickerAgent],
+    [optionsWithAgent, modelOptions, effectiveModel, pickerAgent],
   )
 
   // Stop requested but not yet finalized server-side. Disables the stop button
@@ -2025,7 +2038,7 @@ export function ChatView({
     | undefined
     | Promise<ProviderOptionSelection[] | undefined> => {
     // An agent that keeps its options has them already (pill-options.ts).
-    const chosen = agentKeepsOptions ? undefined : conversation.modelOptions
+    const chosen = optionsWithAgent ? undefined : conversation.modelOptions
     if (!chosen || !effectiveModel) return undefined
     const of = (match: ModelOption | undefined) => {
       if (!match) return undefined
@@ -2053,7 +2066,7 @@ export function ChatView({
   }, [
     modelOptions,
     effectiveModel,
-    agentKeepsOptions,
+    optionsWithAgent,
     conversation.modelOptions,
     conversation.agentProfile,
     thinkingLevel,
@@ -2338,6 +2351,32 @@ export function ChatView({
         conversationsCtx.approvalGateAvailable
       : false)
   const approvalSettings = useApprovalSettings(sessionId, approvalEnabled)
+  // An unsent chat nobody touched starts on the model set for new chats. A
+  // message sent meanwhile waits for it.
+  const askingStart = useNewChatStart({
+    chat:
+      realBackend &&
+      conversationsCtx &&
+      conversation.draft &&
+      !side &&
+      conversation.messages.length === 0 &&
+      conversation.seatedBy !== 'picked' &&
+      !conversation.agentProfile?.model
+        ? {
+            id: conversation.id,
+            projectId: conversation.noProject
+              ? NO_PROJECT
+              : (conversation.projectId ?? undefined),
+            root: conversation.workingDir ?? undefined,
+            profile: conversation.agentProfile?.id,
+            seated: conversation.seatedBy === 'default',
+          }
+        : null,
+    settings: chatSettings,
+    projects: chatProjects,
+    catalog: harnessCatalog,
+    seat: conversationsCtx?.seatNewChat ?? NO_SEAT,
+  })
 
   const handleApprovalEvent = useCallback(
     (event: ApprovalStreamEvent) => {
@@ -4787,6 +4826,7 @@ export function ChatView({
                 (entry.id === DEFAULT_HARNESS_ID
                   ? conversationsCtx.newChatModel()
                   : null),
+              true,
             )
             applyHarnessPick({ model, effort })
             return { asks: false }
@@ -4932,10 +4972,10 @@ export function ChatView({
       speed,
       onSpeedChange: side ? undefined : handleSpeedChange,
       // Kept by the agent: what comes back is the one option clicked.
-      modelOptions: agentKeepsOptions ? undefined : conversation.modelOptions,
+      modelOptions: optionsWithAgent ? undefined : conversation.modelOptions,
       onModelOptionsChange: side
         ? undefined
-        : agentKeepsOptions
+        : optionsWithAgent
           ? pickerAgent
             ? (picks) => pickForAgent(pickerAgent, picks)
             : undefined
@@ -4971,10 +5011,13 @@ export function ChatView({
       stopping,
       queueWhileStreaming: !!backend.queueMessage,
       submitBlocked:
-        submitBlocked || modelSwitch.pending || harnessSwitch.pending,
+        submitBlocked ||
+        modelSwitch.pending ||
+        harnessSwitch.pending ||
+        askingStart,
       // An Enter while the transcript still loads (a side chat just
       // opened) waits for it instead of doing nothing.
-      holdSubmit: sessionHydrating,
+      holdSubmit: sessionHydrating || askingStart,
       heldSends: heldSendsRef,
       claimDraftSend: claimComposerSend,
     },

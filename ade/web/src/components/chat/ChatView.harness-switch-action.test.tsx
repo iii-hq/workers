@@ -244,6 +244,8 @@ it('lets a draft pick its harness and model in place', async () => {
     'new',
     'claude-code',
     PICK.model,
+    // Chosen by hand: the default for new chats leaves it alone.
+    true,
   )
   expect(onUpdateModel).toHaveBeenCalledWith('new', PICK.model)
   expect(onUpdateThinkingLevel).toHaveBeenCalledWith('new', 'high')

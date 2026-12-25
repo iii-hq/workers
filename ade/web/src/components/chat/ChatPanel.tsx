@@ -136,6 +136,7 @@ export function ChatPanel({
     moveToProject,
     remove,
     setModel,
+    seatNewChat,
     setThinkingLevel,
     setSpeed,
     setWorkingDir,
@@ -468,8 +469,12 @@ export function ChatPanel({
       // The profile first: it sets its own model and effort, and the
       // dialog's pickers (which may have overridden them) apply after.
       if (draft.agentProfile) setAgentProfile(id, draft.agentProfile)
-      if (draft.model) setModel(id, draft.model)
-      setThinkingLevel(id, draft.thinkingLevel)
+      if (draft.start) {
+        seatNewChat(id, draft.start.from, draft.start.picked)
+      } else {
+        if (draft.model) setModel(id, draft.model)
+        setThinkingLevel(id, draft.thinkingLevel)
+      }
       // The dialog's folder choice is the default for the next new chat.
       if (draft.workingDir) {
         setWorkingDir(id, draft.workingDir)
@@ -492,6 +497,7 @@ export function ChatPanel({
       setSystemPrompt,
       setAgentProfile,
       setModel,
+      seatNewChat,
       setThinkingLevel,
       setWorkingDir,
       chooseNoProject,

@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { seedChatSettingsForTests } from '@/hooks/use-chat-settings'
 import type { ChatBackend } from '@/lib/backend'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import {
@@ -46,6 +47,8 @@ const composer = vi.hoisted(() => ({
     agentOptions?: AgentOptionsHandle | null
     modelOptions: ModelOption[]
     modelOptionChoices?: unknown
+    holdSubmit?: boolean
+    submitBlocked?: boolean
     onModelOptionsChange?: (
       picks: Array<{ id: string; value: string | boolean }>,
     ) => void
@@ -89,6 +92,13 @@ const chat: Conversation = {
   messages: [{ id: 'm1', role: 'user', content: 'Hi', createdAt: 1 }],
   createdAt: 1,
   updatedAt: 2,
+}
+
+const ANSWER: Conversation['messages'][number] = {
+  id: 'm2',
+  role: 'assistant',
+  content: 'Hello',
+  createdAt: 2,
 }
 
 let models: ModelOption[]
@@ -400,6 +410,7 @@ describe("a send and the agent's options", () => {
       render(
         {
           ...chat,
+          messages: [...chat.messages, ANSWER],
           thinkingLevel: 'max',
           modelOptions: [{ id: 'web', value: false }],
         },
@@ -429,6 +440,103 @@ describe("a send and the agent's options", () => {
         thinkingLevel: 'default',
       }),
     )
+  })
+
+  describe('of an agent that keeps them, before its first turn', () => {
+    const web = [{ id: 'web', value: true }]
+    const draft: Conversation = { ...chat, draft: true, messages: [] }
+    beforeEach(() => {
+      setChatCapabilitiesForTests({
+        harnesses: true,
+        optionHarnesses: ['acp-codex'],
+      })
+      setHarnessCatalogForTests({
+        default: 'iii',
+        harnesses: [
+          BUILT_IN_HARNESS,
+          {
+            ...BUILT_IN_HARNESS,
+            id: 'acp-codex',
+            name: 'Codex',
+            capabilities: ALL_HARNESS_CAPABILITIES,
+          },
+        ],
+      })
+      models = [
+        {
+          id: 'acp-codex/gpt',
+          label: 'GPT',
+          optionDescriptors: [{ id: 'web', label: 'Web', type: 'boolean' }],
+        },
+      ]
+      withPending(null)
+      if (hook.handle)
+        hook.handle.view = {
+          ...hook.handle.view,
+          model: 'acp-codex/gpt',
+          options: [{ id: 'web', name: 'Web', type: 'boolean', value: false }],
+        } as never
+    })
+
+    it.each<[string, Conversation]>([
+      ['the default’s', { ...draft, seatedBy: 'default', modelOptions: web }],
+      ['picked ones', { ...draft, seatedBy: 'picked', modelOptions: web }],
+      // The session was made, the message didn't get through: it is sent again.
+      ['a second try’s', { ...chat, modelOptions: web }],
+    ])('sends %s with the message', async (_, conversation) => {
+      const props = render(conversation, { backendId: 'real' })
+      expect(props.modelOptionChoices).toEqual(web)
+      await props.onSubmit({ text: 'Go', attachments: [] })
+      // Never written to the agent as well, however often the chat is opened.
+      expect(hook.handle?.pick).not.toHaveBeenCalled()
+      expect(stream).toHaveBeenCalledWith(
+        'Go',
+        'acp-codex/gpt',
+        expect.objectContaining({ modelOptions: web }),
+      )
+    })
+
+    it('leaves them to the agent after it', async () => {
+      const answered: Conversation = {
+        ...chat,
+        modelOptions: web,
+        messages: [...chat.messages, ANSWER],
+      }
+      const props = render(answered, { backendId: 'real' })
+      expect(props.modelOptionChoices).toBeUndefined()
+      await props.onSubmit({ text: 'Go', attachments: [] })
+      expect(
+        (stream.mock.lastCall as unknown[] | undefined)?.[2],
+      ).not.toHaveProperty('modelOptions', web)
+    })
+
+    it('holds a send until the model it starts on is known, only with a default', () => {
+      const held = () => {
+        const props = render(draft, { backendId: 'real' })
+        return [props.holdSubmit, props.submitBlocked]
+      }
+      const none = { descriptions: { agent_writes: true } }
+      seedChatSettingsForTests({ ...none, new_chats: { default: null } })
+      expect(held()).toEqual([false, false])
+      seedChatSettingsForTests({
+        ...none,
+        new_chats: { default: { harness: 'iii', model: 'p::m' } },
+      })
+      expect(held()).toEqual([true, true])
+      seedChatSettingsForTests(null)
+    })
+
+    it('keeps a click in the chat while it sits on a default without options', () => {
+      const setModelOptions = vi.fn()
+      ctx.value = { ...(ctx.value as object | null), setModelOptions } as never
+      const props = render(
+        { ...draft, seatedBy: 'default' },
+        { backendId: 'real' },
+      )
+      props.onModelOptionsChange?.(web)
+      expect(setModelOptions).toHaveBeenCalledWith('s_1', web)
+      expect(hook.handle?.pick).not.toHaveBeenCalled()
+    })
   })
 
   it('hands the options to the composer', () => {

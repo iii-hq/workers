@@ -39,6 +39,12 @@ import {
   updateProject,
 } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
+import { useHarnessCatalog } from '@/lib/harnesses'
+import {
+  type ModelSelection,
+  type ProjectNewChats,
+  parseProjectNewChats,
+} from '@/lib/new-chats'
 import {
   type ProjectSkipPermissions,
   parseProjectSkipPermissions,
@@ -52,6 +58,10 @@ import {
   ProjectAutocompactSection,
 } from './ProjectAutocompactSection'
 import { ProjectDot } from './ProjectDot'
+import {
+  type ProjectNewChatsMode,
+  ProjectNewChatsSection,
+} from './ProjectNewChatsSection'
 import { ProjectSkipPermissionsSection } from './ProjectSkipPermissionsSection'
 
 /**
@@ -100,6 +110,8 @@ export async function saveProject(input: {
    * section doesn't show (D8).
    */
   skipPermissions?: ProjectSkipPermissions
+  /** What its new chats start on; left out where the harness keeps none. */
+  newChats?: ProjectNewChats
   /** Edit: what changed, so the update stays a patch. */
   changed?: {
     name: boolean
@@ -108,6 +120,7 @@ export async function saveProject(input: {
     account?: boolean
     autocompact?: boolean
     skipPermissions?: boolean
+    newChats?: boolean
   }
 }): Promise<{ project: ChatProject; moved: number }> {
   const result = input.id
@@ -127,6 +140,9 @@ export async function saveProject(input: {
         ...(input.skipPermissions && input.changed?.skipPermissions !== false
           ? { skip_permissions: input.skipPermissions }
           : {}),
+        ...(input.newChats && input.changed?.newChats !== false
+          ? { new_chats: input.newChats }
+          : {}),
       })
     : await createProject({
         name: input.name,
@@ -140,6 +156,9 @@ export async function saveProject(input: {
           : {}),
         ...(input.skipPermissions
           ? { skip_permissions: input.skipPermissions }
+          : {}),
+        ...(input.newChats && input.newChats.mode !== 'inherit'
+          ? { new_chats: input.newChats }
           : {}),
       })
   void refreshChatProjects()
@@ -160,6 +179,7 @@ interface Errors {
   account?: string
   autocompact?: string
   skipPermissions?: string
+  newChats?: string
   form?: string
 }
 
@@ -207,6 +227,14 @@ export function ProjectDialog({
   const skip = useSkipPermissions(realBackend && open)
   const withSkipPermissions = skip.visible
   const [skipMode, setSkipMode] = useState<SkipPermissionsMode>('inherit')
+  // The model its new chats start on, where the harness keeps one.
+  const catalog = useHarnessCatalog(caps.harnesses)
+  const withNewChats = chatSettings.newChats !== null
+  const [newChatsMode, setNewChatsMode] =
+    useState<ProjectNewChatsMode>('inherit')
+  const [newChatsModel, setNewChatsModel] = useState<ModelSelection | null>(
+    null,
+  )
   const [name, setName] = useState('')
   const [color, setColor] = useState<ProjectColor>('blue')
   const [folders, setFolders] = useState<string[]>([])
@@ -234,6 +262,9 @@ export function ProjectDialog({
     setAutocompactSeed(seed)
     setAutocompactText(formatTokens(seed))
     setSkipMode(parseProjectSkipPermissions(project?.skip_permissions).mode)
+    const newChats = parseProjectNewChats(project?.new_chats)
+    setNewChatsMode(newChats.mode)
+    setNewChatsModel(newChats.mode === 'set' ? newChats.default : null)
     setErrors({})
     setSaving(false)
   }, [open])
@@ -337,6 +368,15 @@ export function ProjectDialog({
         autocompact = { mode: autocompactMode }
       }
     }
+    let newChats: ProjectNewChats | undefined
+    if (withNewChats) {
+      if (newChatsMode === 'inherit') newChats = { mode: 'inherit' }
+      else if (newChatsModel) newChats = { mode: 'set', default: newChatsModel }
+      else {
+        setErrors({ newChats: 'Choose a model' })
+        return
+      }
+    }
     setSaving(true)
     try {
       const trimmed = name.trim()
@@ -349,6 +389,7 @@ export function ProjectDialog({
         ...(withAccounts ? { account } : {}),
         ...(autocompact ? { autocompact } : {}),
         ...(withSkipPermissions ? { skipPermissions: { mode: skipMode } } : {}),
+        ...(newChats ? { newChats } : {}),
         changed: project
           ? {
               name: trimmed !== project.name,
@@ -377,6 +418,13 @@ export function ProjectDialog({
                       skipMode !==
                       parseProjectSkipPermissions(project.skip_permissions)
                         .mode,
+                  }
+                : {}),
+              ...(newChats
+                ? {
+                    newChats:
+                      JSON.stringify(newChats) !==
+                      JSON.stringify(parseProjectNewChats(project.new_chats)),
                   }
                 : {}),
             }
@@ -588,6 +636,26 @@ export function ProjectDialog({
                 firstRef={accountRef}
               />
             </div>
+          ) : null}
+
+          {withNewChats ? (
+            <ProjectNewChatsSection
+              mode={newChatsMode}
+              onModeChange={(next) => {
+                setNewChatsMode(next)
+                // It starts from what applies now.
+                if (next === 'set' && !newChatsModel)
+                  setNewChatsModel(chatSettings.newChats?.default ?? null)
+                setErrors((c) => ({ ...c, newChats: undefined }))
+              }}
+              selection={newChatsModel}
+              onSelectionChange={(next) => {
+                setNewChatsModel(next)
+                setErrors((c) => ({ ...c, newChats: undefined }))
+              }}
+              catalog={catalog}
+              error={errors.newChats}
+            />
           ) : null}
 
           {withSkipPermissions ? (

@@ -357,6 +357,11 @@ function subscribe(listener: () => void): () => void {
   }
 }
 
+/** Whether agent profiles hold on it (D2); one nobody knows is taken at its word. */
+export const takesProfiles = (catalog: HarnessCatalog, id: string): boolean =>
+  catalog.harnesses.find((entry) => entry.id === id)?.capabilities.profiles !==
+  false
+
 /**
  * The catalogue. `enabled` is the engine's `harnesses` capability: without
  * it nothing is read and the answer is iii alone.

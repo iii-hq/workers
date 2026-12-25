@@ -244,6 +244,40 @@ export function saveDraftText(id: string, text: string): void {
   }
 }
 
+const DRAFT_PICKS_KEY = 'iii-draft-picks'
+
+/** The model, effort and options picked by hand for unsent drafts, by id. */
+function loadDraftPicks(): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(
+      localStorage.getItem(DRAFT_PICKS_KEY) ?? '{}',
+    )
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {}
+  } catch {
+    return {}
+  }
+}
+
+export const loadDraftPick = (id: string): unknown => loadDraftPicks()[id]
+
+/** Remember a draft's pick beside its text, or forget it with null. */
+export function saveDraftPick(id: string, pick: object | null): void {
+  try {
+    const { [id]: _previous, ...rest } = loadDraftPicks()
+    const kept = Object.entries(pick ? { ...rest, [id]: pick } : rest)
+    if (kept.length)
+      localStorage.setItem(
+        DRAFT_PICKS_KEY,
+        JSON.stringify(Object.fromEntries(kept.slice(-MAX_DRAFT_TEXTS))),
+      )
+    else localStorage.removeItem(DRAFT_PICKS_KEY)
+  } catch {
+    /* best-effort */
+  }
+}
+
 const EDGE_ADD_DISCOVERED_KEY = 'iii-edge-add-discovered'
 
 /**
