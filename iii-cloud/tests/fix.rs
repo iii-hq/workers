@@ -8225,6 +8225,178 @@ async fn nobody_approves_a_sending_that_its_check_would_stop() {
     assert!(w.told_of(&request).await.1.title.contains("your commit"));
 }
 
+impl World {
+    async fn its_plan_runs_with_python(&self, workers: &[&str], wait: Duration) {
+        self.its_plan_runs_with("python@3.12", workers, wait).await;
+    }
+
+    /// The plan of production in iii cloud has these workers of `runtime`, and takes `wait` to come.
+    async fn its_plan_runs_with(&self, runtime: &str, workers: &[&str], wait: Duration) {
+        let each = workers.iter();
+        let each = each.map(|name| json!({"name": name, "kind": "path", "runtime": runtime}));
+        let plan = json!({"settings": {}, "resources": [], "issues": [], "deploy_issues": [],
+            "workers": each.collect::<Vec<_>>()});
+        let answer = json!({"can_deploy": true, "fingerprint": "fp", "plan": plan});
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/api/v1/teams/{ACME}/environments/{PROD}/plan"
+            )))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(answer)
+                    .set_delay(wait),
+            )
+            .with_priority(1)
+            .mount(&self.server)
+            .await;
+    }
+
+    /// Why the person is not asked to approve a sending of what the worktree has now.
+    async fn why_nobody_is_asked(&self) -> Option<String> {
+        let arguments = serde_json::to_value(self.request().await).unwrap();
+        self.said_of_sending("chat-1", &arguments).await.unreadable
+    }
+}
+
+/// How a worker of the scene says how it starts, and of what language it is, nothing.
+const NO_LANGUAGE: &str = "scripts:\n  start: python3 app.py\n";
+
+/// Work that publishes the person's commit, whose app has these workers and a healthcheck or none.
+async fn publishing_an_app_of(workers: &[&str], healthcheck: bool) -> World {
+    let w = world(&[]).await;
+    w.made(&["Say when we open"]);
+    w.publishes(AskedFrom::Cloud).await;
+    let mut app = "containers:\n".to_owned();
+    for name in workers {
+        app += &format!("  {name}:\n    worker: path://./{name}\n");
+        std::fs::create_dir(w.worktree().join(name)).unwrap();
+        w.write(&format!("{name}/iii.worker.yaml"), NO_LANGUAGE);
+    }
+    if healthcheck {
+        app += "cloud:\n  healthcheck: {path: /health, timeout: 5s}\n";
+    }
+    w.write("worker-compose.yaml", &app);
+    w
+}
+
+/// D-257: the healthcheck was refused before the OK and the missing dependencies only by the check after it, which
+/// cost a second OK. The files do not say that the worker runs with python, and iii cloud has said it.
+#[tokio::test]
+async fn both_things_a_check_would_stop_at_are_said_before_the_ok() {
+    let w = publishing_an_app_of(&["site"], false).await;
+    w.its_plan_runs_with_python(&["site"], Duration::ZERO).await;
+    let why = w.why_nobody_is_asked().await.unwrap();
+    for part in [
+        "Nothing was committed or sent",
+        "Nobody was asked.",
+        "No healthcheck",
+        "Runs with python, but site has no lock",
+        "from requirements.txt or uv.lock",
+    ] {
+        assert!(why.contains(part), "no {part:?} in {why}");
+    }
+
+    w.write("site/requirements.txt", "# only the standard library\n");
+    let why = w.why_nobody_is_asked().await.unwrap();
+    assert!(
+        why.contains("No healthcheck") && !why.contains("no lock"),
+        "{why}"
+    );
+    w.write(
+        "worker-compose.yaml",
+        "containers:\n  site:\n    worker: path://./site\ncloud:\n  healthcheck: {path: /health, timeout: 5s}\n",
+    );
+    assert_eq!(w.why_nobody_is_asked().await, None);
+}
+
+/// Two workers without theirs are one problem, which names no folder.
+#[tokio::test]
+async fn the_missing_locks_of_two_workers_are_said_before_the_ok_too() {
+    let w = publishing_an_app_of(&["site", "jobs"], true).await;
+    w.its_plan_runs_with_python(&["site", "jobs"], Duration::ZERO)
+        .await;
+    let why = w.why_nobody_is_asked().await.unwrap();
+    assert!(why.contains("have no lock"), "{why}");
+    assert!(why.contains("site") && why.contains("jobs"), "{why}");
+
+    // What one of them has may be what iii cloud installs from: the check with its plan says it.
+    w.write("jobs/package-lock.json", "{}\n");
+    assert_eq!(w.why_nobody_is_asked().await, None);
+}
+
+/// Nothing is said of a worker whose runtime no plan told, nor against what its files say now.
+#[tokio::test]
+async fn a_runtime_that_nobody_said_is_not_guessed_before_the_ok() {
+    let w = publishing_an_app_of(&["site"], true).await;
+    assert_eq!(w.why_nobody_is_asked().await, None, "no plan has workers");
+    w.its_plan_runs_with_python(&["another"], Duration::ZERO)
+        .await;
+    assert_eq!(w.why_nobody_is_asked().await, None, "nor this one");
+
+    // The plan is of the code before the agent wrote this.
+    let w = publishing_an_app_of(&["site"], true).await;
+    w.its_plan_runs_with_python(&["site"], Duration::ZERO).await;
+    w.write("site/iii.worker.yaml", "runtime: node@24\n");
+    let why = w.why_nobody_is_asked().await.unwrap();
+    assert!(
+        why.contains("Runs with node, but site has no lock"),
+        "{why}"
+    );
+
+    // Nor is the runtime that it had held against the command it runs now.
+    let w = publishing_an_app_of(&["site"], true).await;
+    w.its_plan_runs_with("node@24", &["site"], Duration::ZERO)
+        .await;
+    w.write("site/bun.lock", "{}\n");
+    w.write(
+        "worker-compose.yaml",
+        "containers:\n  site:\n    worker: path://./site\n    scripts: {run: bun index.ts}\ncloud:\n  healthcheck: {path: /health, timeout: 5s}\n",
+    );
+    assert_eq!(w.why_nobody_is_asked().await, None);
+}
+
+/// The wait for the OK is no longer for it, and what is known without the plan is still said.
+#[tokio::test]
+async fn a_plan_that_is_late_holds_neither_the_ok_nor_what_is_known_without_it() {
+    let w = publishing_an_app_of(&["site"], false).await;
+    w.its_plan_runs_with_python(&["site"], Duration::from_secs(20))
+        .await;
+    let began = std::time::Instant::now();
+    let why = w.why_nobody_is_asked().await.unwrap();
+    assert!(
+        began.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        began.elapsed()
+    );
+    assert!(
+        why.contains("No healthcheck") && !why.contains("no lock"),
+        "{why}"
+    );
+}
+
+/// The plan of the last check stays here: iii cloud is not asked again what it said.
+#[tokio::test]
+async fn the_plan_of_the_last_check_tells_the_runtime_before_the_next_ok() {
+    let w = publishing_an_app_of(&["site"], true).await;
+    w.its_plan_runs_with_python(&["site"], Duration::ZERO).await;
+    w.write("site/requirements.txt", "# only the standard library\n");
+    w.push(w.request().await).await.unwrap();
+    w.the_run_passed().await;
+    let asked = async || {
+        let all = w.server.received_requests().await.unwrap();
+        let plans = all.iter().filter(|r| r.url.path().ends_with("/plan"));
+        plans.count()
+    };
+    let before = asked().await;
+    std::fs::remove_file(w.worktree().join("site/requirements.txt")).unwrap();
+    let why = w.why_nobody_is_asked().await.unwrap();
+    assert!(
+        why.contains("Runs with python, but site has no lock"),
+        "{why}"
+    );
+    assert_eq!(asked().await, before);
+}
+
 /// D-244: with two commits ready, the person asks in the chat for a third of theirs. The agent brings it to the
 /// worktree, where it is another commit: the OK said that it was the agent's change, and the ready line that it
 /// stayed behind.

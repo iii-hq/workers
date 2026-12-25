@@ -679,6 +679,13 @@ the worktree and with GitHub before the first commit, whether a person was asked
 
 A secret can still pass in a form nobody recognizes: a short password only the code has, one split in two or encoded.
 
+**What its check would stop at is said before you are asked**, all at once, so that no OK goes on a sending that ends
+there: a missing or invalid healthcheck, and a worker with no file that its dependencies are installed from
+(`requirements.txt`, a lock). Which file that is depends on the worker's runtime. When its own files do not name one, it is
+the runtime that iii cloud said, in the newest plan of that environment that this machine kept, or in the one of its
+branch, read within the same two seconds. This worker guesses none: with no plan that has the worker, or one that comes
+late, the check says it after the sending. A branch that is sent alone, with no pull request, is not held for any of it.
+
 ### What the fix changed, and what was tested
 
 The call may say what each change is and how it was tested: `changes: [{what, files, tested}]`. Nothing in it refuses the

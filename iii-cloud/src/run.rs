@@ -1524,22 +1524,10 @@ impl Exec {
         }
         // The plan's runtime of each worker (what the cloud will install), else
         // `cloud.runtimes`, else the worker's own iii.worker.yaml.
-        let planned: Option<Vec<(String, Option<String>)>> =
-            std::fs::read_to_string(crate::deploy::plan_file(&self.ctx, &self.check_id))
-                .ok()
-                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-                .and_then(|plan| {
-                    plan.get("workers").and_then(Value::as_array).map(|ws| {
-                        ws.iter()
-                            .filter_map(|w| {
-                                Some((
-                                    w.get("name")?.as_str()?.to_string(),
-                                    w.get("runtime").and_then(Value::as_str).map(str::to_owned),
-                                ))
-                            })
-                            .collect()
-                    })
-                });
+        let planned = std::fs::read_to_string(crate::deploy::plan_file(&self.ctx, &self.check_id))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|plan| crate::check::plan_workers(&plan));
         let (manifest_dir_workers, unknown, root) = {
             let p = self.prep.as_ref().unwrap();
             // Each path:// worker with its runtime and folder.
