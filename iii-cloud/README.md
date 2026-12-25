@@ -465,7 +465,10 @@ sending asks for one OK, by the name of the commit.
   or branch. iii cloud's conversation is told only of the projects that are shared with it.
 - What is not live is what the screens say (`iii-cloud::project::status`: `not_live`, `fixes`), so what went live in a
   squash is not published again. With nothing to publish, or with a work that has the commits already, nothing
-  begins and the person hears what is live, or what waits for their press and what it leaves out.
+  begins and the person hears what is live, or what waits for their press and what it leaves out. A work that is ready goes
+  by its button or by words written there, and they hear which: "Deploy it", or with the project's name when more than
+  one work is ready ("Deploy Shop"). They are read first as the person's would be, and said only when they put that very
+  work live.
 - The agent is told that this work takes the commits, so that it pushes nothing by itself. It is guidance, and no lock.
 - A question ("Do I have commits to publish?") begins nothing, "Deploy the fix" is still the press of a fix's button, and the
   commits of a project that iii cloud does not have are its agent's to send.

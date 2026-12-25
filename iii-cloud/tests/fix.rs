@@ -10221,3 +10221,71 @@ async fn the_agent_of_their_commits_knows_that_they_are_live_by_another_way() {
     );
     assert_eq!(w.talks_of_it("c").await, "");
 }
+
+/// "What is left is to press Deploy" was half of it: writing it there is the press too. The words that the person hears
+/// are written back as they are quoted, in the same conversation, and they are the press of that work and of no other.
+#[tokio::test]
+async fn the_words_that_a_ready_work_is_said_to_go_live_by_do_put_it_live() {
+    let w = world(&[]).await;
+    hub(&w).await;
+    w.made(&["Explain the swaps"]);
+    w.talks(Some("cloud"), Some("m1"), None).await;
+    w.asks("Publish my commits of Shop").await;
+    w.sends(1).await;
+    w.sends_as("Explain the swaps").await;
+    w.ends(Value::Null);
+    let ready = w.until("ready", |f| f.state == FixState::Ready).await;
+
+    let item = |id: &str, name: &str, project: &str, of: Value| {
+        json!({
+            "id": format!("control-plane:fix:{id}"), "kind": "action_required", "state": "open",
+            "name": name, "project": project, "subject": { "type": "fix", "value": of.to_string() },
+            "actions": [{ "id": "deploy", "label": "Deploy" }],
+        })
+    };
+    let mine = json!({ "environment": PROD, "about": "unpublished", "commit": ready.commit });
+    let mine = item("mine", "Publish commits · production", "Ada's store", mine);
+    let other = json!({ "environment": "e-x", "about": "d10", "commit": "x" });
+    let other = item("other", "Fix #10 · production", "pipeline-dados", other);
+    let staging = json!({ "environment": STAGING, "about": "errors", "commit": "y" });
+    let staging = item("staging", "Fix errors · staging", "Shop", staging);
+    let open = Arc::new(Mutex::new(vec![]));
+    let all = open.clone();
+    w.h.fake.on("control-plane::attention::list", move |_| {
+        // As the conversation of iii cloud that asks: it hears of what is shared with it alone.
+        let reader = iii_activity::ExecutionContext::current().session_id;
+        assert_eq!(reader.as_deref(), Some("talk"));
+        Ok(json!({ "items": *all.lock().unwrap() }))
+    });
+    let press = |id: &str| format!(r#""item_id":"control-plane:fix:{id}""#);
+    let button = "waits for them to press “Deploy”, in Activity on this machine or in iii cloud";
+    let or = "Or they write “";
+    for (others, words) in [
+        (vec![], "Deploy it"),
+        (vec![other.clone()], "Deploy Shop"),
+        (vec![other.clone(), staging], "Deploy Shop in production"),
+    ] {
+        *open.lock().unwrap() = [others, vec![mine.clone()]].concat();
+        let told = w.asks("Publish my commits of Shop").await;
+        has(&told, &[button, &format!("{or}{words}” here")]);
+        let quoted = told.split(or).nth(1).unwrap().split('”').next().unwrap();
+        let told = w.asks(quoted).await;
+        has(
+            &told,
+            &[
+                "One fix is ready to go live: “Publish commits · production” of Ada's store (Shop in iii cloud).",
+                "put it live now with control-plane::attention::respond",
+                &press("mine"),
+            ],
+        );
+        for id in ["other", "staging"] {
+            assert!(!told.contains(&press(id)), "{words}: {told}");
+        }
+    }
+    // Where no words are its press, the button is all they hear of.
+    *open.lock().unwrap() = vec![other];
+    let told = w.asks("Publish my commits of Shop").await;
+    has(&told, &[button]);
+    assert!(!told.contains(or), "{told}");
+    w.no_more_than(1).await;
+}

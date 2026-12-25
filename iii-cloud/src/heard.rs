@@ -497,6 +497,8 @@ struct Waits {
     ready: bool,
     /// The deployment it is the fix of.
     about: Option<String>,
+    /// The environment and the commit that go.
+    goes: Option<(String, String)>,
 }
 
 impl Waits {
@@ -527,7 +529,49 @@ impl Waits {
             about: of
                 .as_ref()
                 .and_then(|of| of["about"].as_str().map(str::to_owned)),
+            goes: environment
+                .zip(of.as_ref().and_then(|of| of["commit"].as_str()))
+                .map(|(environment, commit)| (environment.to_owned(), commit.to_owned())),
         })
+    }
+
+    /// Everything that waits, or, for a conversation of iii `cloud`, what is shared with it: the control plane reads it
+    /// as that conversation. `None`: it does not say.
+    async fn all(ctx: &Ctx, cloud: Option<&str>, until: Instant) -> Option<Vec<Self>> {
+        let reader = ExecutionContext {
+            session_id: cloud.map(str::to_owned),
+            ..ExecutionContext::default()
+        };
+        let asked = json!({ "state": "open", "limit": WAITS_MAX });
+        let asked = with_context(&reader, ctx.plat.call(WAITS_FN, asked));
+        let open = timeout_at(until, asked).await.ok()?.ok()?;
+        let places = ctx.linked.environments();
+        let items = open["items"].as_array()?.iter();
+        Some(items.filter_map(|i| Self::read(i, &places)).collect())
+    }
+
+    /// The ready ones that these words may mean.
+    fn meant<'a>(ctx: &Ctx, all: &'a [Self], words: &str) -> Vec<&'a Self> {
+        let (lower, numbered) = (words.to_lowercase(), numbers(words));
+        let is_said = |name: &String| says(&lower, &name.to_lowercase());
+        let mut known: Vec<String> = all.iter().flat_map(|w| w.projects.clone()).collect();
+        known.extend(ctx.linked.here().into_iter().map(|l| l.cloud_project_name));
+        let of_a_project = known.iter().any(is_said);
+        let is_meant = |w: &&Self| {
+            let number = numbers(&w.name);
+            (numbered.is_empty() || number.iter().any(|n| numbered.contains(n)))
+                && (!of_a_project || w.projects.iter().any(is_said))
+        };
+        let mut these: Vec<&Self> = all.iter().filter(|w| w.ready).filter(is_meant).collect();
+        // "in production" says which only when more than one is left.
+        let place = |w: &&Self| {
+            let place = w.name.rsplit(" · ").next().unwrap_or_default();
+            says(&lower, &place.to_lowercase())
+        };
+        if these.len() > 1 && these.iter().any(place) {
+            these.retain(place);
+        }
+        these
     }
 
     fn says(&self) -> String {
@@ -550,38 +594,9 @@ async fn to_put_live(
     cloud: Option<&str>,
     until: Instant,
 ) -> Option<String> {
-    let reader = ExecutionContext {
-        session_id: cloud.map(str::to_owned),
-        ..ExecutionContext::default()
-    };
-    let asked = json!({ "state": "open", "limit": WAITS_MAX });
-    let asked = with_context(&reader, ctx.plat.call(WAITS_FN, asked));
-    let open = timeout_at(until, asked).await.ok()?.ok()?;
-    let places = ctx.linked.environments();
-    let items = open["items"].as_array()?.iter();
-    let waits: Vec<Waits> = items.filter_map(|i| Waits::read(i, &places)).collect();
-
+    let waits = Waits::all(ctx, cloud, until).await?;
+    let these = Waits::meant(ctx, &waits, words);
     let (lower, numbered) = (words.to_lowercase(), numbers(words));
-    let is_said = |name: &String| says(&lower, &name.to_lowercase());
-    let mut known: Vec<String> = waits.iter().flat_map(|w| w.projects.clone()).collect();
-    known.extend(ctx.linked.here().into_iter().map(|l| l.cloud_project_name));
-    let of_a_project = known.iter().any(is_said);
-    let meant = |w: &&Waits| {
-        let number = numbers(&w.name);
-        (numbered.is_empty() || number.iter().any(|n| numbered.contains(n)))
-            && (!of_a_project || w.projects.iter().any(is_said))
-    };
-    let ready = || waits.iter().filter(|w| w.ready);
-    let mut these: Vec<&Waits> = ready().filter(meant).collect();
-    // "in production" says which only when more than one is left.
-    let place = |w: &&Waits| {
-        let place = w.name.rsplit(" · ").next().unwrap_or_default();
-        says(&lower, &place.to_lowercase())
-    };
-    if these.len() > 1 && these.iter().any(place) {
-        these.retain(place);
-    }
-
     let list = |all: &[&Waits]| all.iter().map(|w| w.says()).collect::<Vec<_>>().join("; ");
     let took = "The worker iii-cloud read the person's message above, and what waits for them.";
     let press = |id: &str| {
@@ -621,7 +636,7 @@ async fn to_put_live(
             if !of_a_fix && numbered.is_empty() {
                 return None;
             }
-            let others: Vec<&Waits> = ready().collect();
+            let others: Vec<&Waits> = waits.iter().filter(|w| w.ready).collect();
             let first: Vec<&Waits> = waits.iter().filter(|w| !w.ready).collect();
             let mut there = vec![];
             if !others.is_empty() {
@@ -660,6 +675,32 @@ async fn to_put_live(
             )
         }
     })
+}
+
+/// The words that put this ready work live, written in a conversation of theirs that is no fix's: the fewest that this
+/// worker reads as the press of its button and of no other (`to_put_live`). `None`: the button is the only way.
+pub(crate) async fn words_to_put_live(
+    ctx: &Ctx,
+    fix: &FixStatus,
+    (project, environment): (&str, &str),
+    cloud: Option<&str>,
+    until: Instant,
+) -> Option<String> {
+    let waits = Waits::all(ctx, cloud, until).await?;
+    let goes = Some((fix.environment_id.clone(), fix.commit.clone()?));
+    let puts_it_live = |words: &String| {
+        let of_a_press = crate::publish::asked(ctx, words, None).is_none()
+            && !asks_to_fix(words)
+            && asks_to_go_live(words);
+        of_a_press
+            && matches!(Waits::meant(ctx, &waits, words).as_slice(), [one] if one.goes == goes)
+    };
+    let all = [
+        "Deploy it".to_owned(),
+        format!("Deploy {project}"),
+        format!("Deploy {project} in {environment}"),
+    ];
+    all.into_iter().find(puts_it_live)
 }
 
 /// What the agent says of a press that was taken: the answer to it comes when the deploy has only begun (D-234).
