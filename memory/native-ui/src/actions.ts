@@ -7,6 +7,7 @@
 import { iii, type JsonObject } from '@iii-dev/native-ui'
 import { type Memory, readMemory, WEEK_TAG } from './model/api'
 import { FN, follow, load, place, put, toast, why } from './store'
+import { dropOf } from './writing'
 
 /** One record a change wrote, and the revision it had before: null when the change made it. */
 export interface Written {
@@ -115,6 +116,7 @@ export async function forget(m: Memory, say: Saying = {}): Promise<Written[] | n
   const answer = await act('forget it', FN.remove, at(m))
   const after = answer && readMemory(answer.memory, m.bank)
   if (!after) return null
+  dropOf(m)
   put(after)
   return done(say.said ?? 'Forgotten. No chat is told it.', [wrote(after)], say.undone)
 }

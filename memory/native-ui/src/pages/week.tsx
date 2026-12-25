@@ -59,6 +59,7 @@ import {
   useRising,
   Waiting,
 } from '../ui'
+import { NOT_SAVED, unsaved } from '../writing'
 import { actions } from './book'
 
 /** What came in the place of another within this long is that one's new words, not something learnt (the worker's rule). */
@@ -319,6 +320,7 @@ function Learnt(props: { line: Line; opened: Opened; right: boolean; dated?: boo
     const now = m()
     const name = place(now?.bank ?? props.line.bank).name
     if (!now) return `${name} · not told any more`
+    if (unsaved().has(now.key)) return `${name} · ${NOT_SAVED}`
     return `${name} · ${now.note ? 'an agent’s note' : now.title ? `“${now.title}”` : 'from what you said'}`
   }
   return (

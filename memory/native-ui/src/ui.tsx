@@ -3,7 +3,6 @@
 import {
   type Accessor,
   Button,
-  batch,
   Card,
   Chip,
   Column,
@@ -18,6 +17,7 @@ import {
   iii,
   type JSX,
   type JsonObject,
+  type NodeRef,
   onCleanup,
   Row,
   Scroll,
@@ -51,6 +51,7 @@ import {
   useWhere,
   whereabouts,
 } from './store'
+import { askedOf, begin, drop, go, saved, take, useWriting, write, writingId } from './writing'
 
 export const isWide = (): boolean => iii.env.windowClass === 'wide' && !(iii.env.width > 0 && iii.env.width < WIDE)
 /** Under it, a wide window takes the phone's screens, in a column. */
@@ -184,39 +185,28 @@ export function Notice() {
   )
 }
 
-/** Which memory of a page is open under the finger, and whether its words are being changed. */
+/** Which memory of a page is open under the finger. */
 export interface Opened {
   /** Its key; '': none is. */
   at: () => string
   /** The person said it is right, or forgot it: this one is done. */
   settled: (m: Memory, right: boolean) => void
   is: (m: Memory | null) => boolean
-  editing: () => boolean
   toggle: (m: Memory) => void
   show: (m: Memory) => void
-  edit: (m: Memory) => void
-  leave: () => void
   close: () => void
 }
 
 export function useOpened(first = '', settled?: (m: Memory, right: boolean) => void): Opened {
-  const [key, setKey] = createSignal(first)
-  const [editing, setEditing] = createSignal(false)
+  const [key, set] = createSignal(first)
   const is = (m: Memory | null) => m !== null && key() !== '' && (key() === m.key || memory(key())?.key === m.key)
-  const set = (to: string, edit = false) => {
-    setKey(to)
-    setEditing(edit)
-  }
   return {
     at: () => (key() ? whereabouts(key()) : ''),
     settled: (m, right) => (settled ? settled(m, right) : set('')),
     is,
-    editing,
-    toggle: (m) => set(is(m) ? '' : m.key),
-    show: (m) => set(m.key),
-    edit: (m) => set(m.key, true),
-    leave: () => setEditing(false),
-    close: () => set(''),
+    toggle: (m) => void set(is(m) ? '' : m.key),
+    show: (m) => void set(m.key),
+    close: () => void set(''),
   }
 }
 
@@ -284,12 +274,7 @@ export function Decide(props: { memory: Memory; opened: Opened; all?: () => void
       <Busy testTag={`right:${key()}`} kind="primary" about={mark(props.memory)} act={() => decide(right, true)}>
         That’s right
       </Busy>
-      <Busy
-        testTag={`change:${key()}`}
-        kind="outline"
-        about={mark(props.memory)}
-        act={() => props.opened.edit(props.memory)}
-      >
+      <Busy testTag={`change:${key()}`} kind="outline" about={mark(props.memory)} act={() => begin(props.memory)}>
         Change
       </Busy>
       <Busy testTag={`forget:${key()}`} kind="outline" about={mark(props.memory)} act={() => decide(forget, false)}>
@@ -394,7 +379,7 @@ export interface Draft {
   text: () => string
   setText: (text: string) => void
   /** Begins again, from the words it has now. */
-  begin: () => void
+  theirs: () => void
   /** Nothing to save: the same words, or hardly any. */
   clean: () => boolean
   /** Why these can't be a memory. */
@@ -405,21 +390,20 @@ export interface Draft {
   mine: () => void
   able: () => boolean
   save: () => Promise<void>
+  leave: () => void
+  /** The person asked for it, and didn't only come back to it: the keyboard is for it. Another each time they do. */
+  asked: () => object | null
 }
 
-export function useDraft(of: () => Memory | null, done: () => void): Draft {
-  const [from, setFrom] = createSignal<Memory | null>(null)
-  const [text, setText] = createSignal('')
-  const mine = () => void setFrom(of())
-  const begin = () =>
-    batch(() => {
-      mine()
-      setText(of()?.text ?? '')
-    })
-  // A page can open on the draft before the memory is read.
-  createEffect(() => {
-    if (of() && !untrack(from)) untrack(begin)
-  })
+export function useDraft(of: Accessor<Memory | null>): Draft {
+  const writing = useWriting(of)
+  const id = () => writing()?.id ?? ''
+  const from = () => writing()?.from ?? null
+  const text = () => writing()?.text ?? ''
+  const over = (put: (id: string, m: Memory) => void) => () => {
+    const m = of()
+    if (m) put(id(), m)
+  }
   const clean = () => text().trim() === (from()?.text ?? '') || tooShort(text())
   const error = () => (tooLong(text()) ? TOO_LONG : null)
   const meanwhile = () => {
@@ -428,10 +412,22 @@ export function useDraft(of: () => Memory | null, done: () => void): Draft {
   }
   const able = () => !clean() && !error() && !meanwhile()
   const save = async () => {
-    const m = of()
-    if (m && able() && (await reword(m, text().trim()))) done()
+    const [m, at, words] = [of(), id(), text().trim()]
+    if (m && able() && (await reword(m, words))) saved(at, words)
   }
-  return { text, setText, begin, clean, error, meanwhile, mine, able, save }
+  return {
+    text,
+    setText: (text) => write(id(), text),
+    theirs: over(take),
+    clean,
+    error,
+    meanwhile,
+    mine: over(go),
+    able,
+    save,
+    leave: () => drop(id()),
+    asked: () => askedOf(writing()),
+  }
 }
 
 /** Somebody else changed the memory while the person wrote: whose words stay is theirs to say. */
@@ -448,7 +444,7 @@ export function Meanwhile(props: { draft: Draft }) {
             <Busy testTag="mine" kind="outline" offline about={mark(now())} act={props.draft.mine}>
               Keep mine
             </Busy>
-            <Busy testTag="theirs" kind="outline" offline about={mark(now())} act={props.draft.begin}>
+            <Busy testTag="theirs" kind="outline" offline about={mark(now())} act={props.draft.theirs}>
               Take these
             </Busy>
           </Row>
@@ -458,18 +454,35 @@ export function Meanwhile(props: { draft: Draft }) {
   )
 }
 
-/** Changing the words in place: the field, what changes, and Save. */
-export function Rewording(props: { memory: Memory; opened: Opened }) {
-  const draft = useDraft(
-    () => props.memory,
-    () => props.opened.leave(),
+/** Changing the words in place, while they are being changed; else what is inside. */
+export function Rewording(props: { memory: Memory; children?: JSX.Element }) {
+  // One for each: what the field still tells as another memory comes is of the one it was for.
+  return (
+    <Show keyed when={writingId(props.memory)} fallback={props.children}>
+      <Editor memory={props.memory} />
+    </Show>
   )
+}
+
+/** The field, what changes, and Save. */
+function Editor(props: { memory: Memory }) {
+  const draft = useDraft(() => props.memory)
+  let field: NodeRef | undefined
+  // Asked for again with the field there already: the keyboard goes to it.
+  createEffect((had: object | null | undefined) => {
+    const asked = draft.asked()
+    if (had !== undefined && asked && asked !== had && field) iii.ui.focus(field)
+    return asked
+  }, undefined)
   return (
     <Column gap={10}>
       <TextField
         testTag="draft"
         lines={2}
-        autofocus
+        ref={(node: NodeRef) => {
+          field = node
+        }}
+        autofocus={draft.asked() !== null}
         value={draft.text()}
         onChange={draft.setText}
         placeholder="The new words"
@@ -487,7 +500,7 @@ export function Rewording(props: { memory: Memory; opened: Opened }) {
         <Busy testTag="save" kind="primary" enabled={draft.able()} act={draft.save}>
           Save
         </Busy>
-        <Busy testTag="leave" kind="outline" offline act={props.opened.leave}>
+        <Busy testTag="leave" kind="outline" offline act={draft.leave}>
           Leave it
         </Busy>
       </Row>
@@ -512,18 +525,13 @@ export function Open(props: {
   return (
     <Column gap={12} padding={[4, 0, 0, 0]} testTag={`open:${props.memory.key}`}>
       <Heard memory={props.memory} />
-      <Show
-        when={props.opened.editing()}
-        fallback={
-          <Answers news={shown.news()} about={mark(props.memory)} got={got}>
-            <Decide memory={props.memory} opened={props.opened} all={props.all}>
-              {props.children}
-            </Decide>
-          </Answers>
-        }
-      >
-        <Rewording memory={props.memory} opened={props.opened} />
-      </Show>
+      <Rewording memory={props.memory}>
+        <Answers news={shown.news()} about={mark(props.memory)} got={got}>
+          <Decide memory={props.memory} opened={props.opened} all={props.all}>
+            {props.children}
+          </Decide>
+        </Answers>
+      </Rewording>
     </Column>
   )
 }

@@ -52,6 +52,7 @@ import {
   useRising,
   Waiting,
 } from '../ui'
+import { NOT_SAVED, unsaved } from '../writing'
 import { newMemory } from './book'
 
 /** Parts of the bar that says where they are told. */
@@ -309,7 +310,11 @@ function Found(props: { id: string; query: string; opened: Opened }) {
       {(m) => {
         const toggle = () => props.opened.toggle(m())
         const meta = () =>
-          [place(m().bank).name, heard(m(), moment()), m().pinned ? 'in every chat' : ends(m().until, moment())]
+          [
+            place(m().bank).name,
+            unsaved().has(m().key) ? NOT_SAVED : heard(m(), moment()),
+            m().pinned ? 'in every chat' : ends(m().until, moment()),
+          ]
             .filter(Boolean)
             .join(' · ')
         return (

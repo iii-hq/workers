@@ -57,7 +57,8 @@ import {
   whereabouts,
 } from '../store'
 import { useQuestions } from '../tidying'
-import { Busy, Heading, Open, once, openPage, Unread, useOpened } from '../ui'
+import { Busy, Heading, Open, once, openPage, Rewording, Unread, useOpened } from '../ui'
+import { begin, isWriting, NOT_SAVED, unsaved } from '../writing'
 import { AlsoAbout, How, UsedToSay } from './memory'
 import { Goings } from './where'
 
@@ -99,8 +100,12 @@ type Id = keyof typeof WIDTHS
 /** What a row's words are left with before another column goes: the head of theirs, whole. */
 const LEAST = 212
 // Outside the component: a new function makes the grid go over every row again.
-const quiet = () => 'muted' as const
+const quiet = (row: SweepRow) => (row.unsaved ? null : 'muted')
 const endsSoon = (row: SweepRow) => (row.ends ? 'attention' : 'muted')
+/** That words of it are not saved is said in the place of when, or, in a table with no room for that, of how it is told. */
+const whenCell = (row: SweepRow) => (row.unsaved ? NOT_SAVED : row.last)
+const howCell = (row: SweepRow) => (row.unsaved ? NOT_SAVED : row.told)
+const howTone = (row: SweepRow) => (row.unsaved ? null : endsSoon(row))
 /**
  * The columns the table has room for beside the pane, and what is left for a row's words, which end in “…” anyway. How
  * often it was said goes first, then when: the pane says both in a sentence, and the rows are in the order of the last.
@@ -143,6 +148,7 @@ export function useSweep() {
   })
   const kept = useKept(picked)
   const one = createMemo(() => rows()[at()] ?? kept())
+  const writing = () => isWriting(one())
   const shown = useShown(() => (one() ? [one() as Memory] : []))
   const steady = useHand(() => one() && mark(one() as Memory), picks)
   let begun = false
@@ -155,7 +161,7 @@ export function useSweep() {
   // changed: what was written stays with its memory, whatever the table shows. A page that is turned brings a filter back.
   createEffect((before: readonly unknown[] | undefined) => {
     const asked = [show(), q(), times()]
-    if (before?.some((x, i) => x !== asked[i]) && untrack(at) < 0 && !untrack(opened.editing)) pick('')
+    if (before?.some((x, i) => x !== asked[i]) && untrack(at) < 0 && !untrack(writing)) pick('')
     return asked
   }, undefined)
   /** The order there was when it was picked: an answer moves the row, not the reader. */
@@ -175,17 +181,15 @@ export function useSweep() {
     return way.find((key) => rows().some((m) => m.key === key))
   }
   const opened = useOpened('', (m) => {
-    opened.leave()
     pick(beside(m.key, 1) ?? beside(m.key, -1) ?? '')
   })
   /** A place or a kind: the first there is, or, with its words being changed, the one there was. */
   const look = (to: string) => {
     turn(to)
-    if (!opened.editing()) pick('')
+    if (!writing()) pick('')
   }
-  /** Shows one memory here, wherever it is asked from: the words of another don't come with it. */
+  /** Shows one memory here, wherever it is asked from. */
   const reveal = (m: Memory) => {
-    opened.leave()
     if (!fitting(show(), moment())(m, learntOn(m))) turn('all')
     setQuery('')
     setTimes(null)
@@ -193,9 +197,7 @@ export function useSweep() {
   }
   const step = (by: number) => {
     const next = at() < 0 ? beside(picked(), by) : rows()[at() + by]?.key
-    if (!next) return
-    opened.leave()
-    pick(next)
+    if (next) pick(next)
   }
   /** What the table says with no rows. */
   const none = () => {
@@ -223,8 +225,8 @@ export async function shortcut(id: string, sweep: Sweeping): Promise<void> {
   if (id === 'before') return sweep.step(-1)
   const m = sweep.one()
   if (!m || m.gone !== null || !iii.env.online || sweep.shown.news() || !sweep.steady()) return
-  if (id === 'change') return sweep.opened.edit(m)
-  if (sweep.opened.editing()) return
+  if (id === 'change') return begin(m)
+  if (isWriting(m)) return
   const answer = async () => {
     if (await (id === 'right' ? right(m) : forget(m))) sweep.opened.settled(m, id === 'right')
   }
@@ -354,16 +356,16 @@ const MORE = 300
  * The rows of memories, each made once while its words stay what they are: a
  * day passes, and one that ends says so in other words.
  */
-function rowsOf(): (some: readonly Memory[], at: Moment) => SweepRow[] {
+function rowsOf(): (some: readonly Memory[], at: Moment, unsaved: ReadonlySet<string>) => SweepRow[] {
   let [day, made] = [0, new WeakMap<Memory, SweepRow>()]
-  return (some, at) => {
+  return (some, at, unsaved) => {
     const today = midnight(at.clock, at.now)
     if (today !== day) [day, made] = [today, new WeakMap()]
     const time = (ms: number) => clockTime(at.clock, ms)
     return some.map((m) => {
       const had = m.until === null || m.gone !== null ? made.get(m) : undefined
-      if (had) return had
-      const row = rowOf(m, at, time)
+      if (had && had.unsaved === unsaved.has(m.key)) return had
+      const row = rowOf(m, at, time, unsaved.has(m.key))
       made.set(m, row)
       return row
     })
@@ -385,15 +387,16 @@ function Table(props: { sweep: Sweeping }) {
   const [held, setHeld] = createSignal(0)
   let which = ''
   createEffect(() => {
-    const [rows, at, asked] = [sweep.rows(), moment(), JSON.stringify([show(), sweep.q(), sort(), times()])]
+    const [rows, at, words] = [sweep.rows(), moment(), unsaved()]
+    const asked = JSON.stringify([show(), sweep.q(), sort(), times()])
     const all = Math.min(rows.length, wanted())
     let some = Math.min(all, which === asked ? Math.max(untrack(held), ROWS) : ROWS)
     which = asked
-    source.set(made(rows.slice(0, some), at))
+    source.set(made(rows.slice(0, some), at, words))
     setHeld(some)
     if (some === all) return
     const more = (): boolean => {
-      source.splice(some, 0, ...made(rows.slice(some, some + MORE), at))
+      source.splice(some, 0, ...made(rows.slice(some, some + MORE), at, words))
       some = Math.min(all, some + MORE)
       setHeld(some)
       return some < all
@@ -459,6 +462,7 @@ function Table(props: { sweep: Sweeping }) {
         id: 'last',
         title: gone() ? 'Gone' : 'Last',
         width: WIDTHS.last,
+        value: whenCell,
         tone: quiet,
         summary: { kind: 'text', text: `${last} today` },
       },
@@ -467,7 +471,7 @@ function Table(props: { sweep: Sweeping }) {
         title: 'Told',
         width: WIDTHS.told,
         sortable: !gone(),
-        tone: endsSoon,
+        ...(ids.includes('last') ? { tone: endsSoon } : { value: howCell, tone: howTone }),
         ...(gone() ? {} : { summary: { kind: 'text' as const, text: `${ending} run${ending === 1 ? 's' : ''} out` } }),
       },
     ]
@@ -488,10 +492,7 @@ function Table(props: { sweep: Sweeping }) {
       onSort={(id: string) => setSort((now) => turned(now, id))}
       onFilter={onFilter}
       onEndReached={() => setMost((n) => (n < sweep.rows().length ? n + ROWS : n))}
-      onSelect={(key: string | number) => {
-        sweep.opened.leave()
-        pick(String(key))
-      }}
+      onSelect={(key: string | number) => pick(String(key))}
       footer={<Unread count={sweep.beyond()} />}
       empty={
         <Text testTag="table-none" tone="muted" align="center" padding={24}>
@@ -530,7 +531,14 @@ function Pane(props: { sweep: Sweeping }) {
                 </Text>
               </Show>
             </Column>
-            <Show when={m().gone === null}>
+            <Show
+              when={m().gone === null}
+              fallback={
+                <Column padding={[14, 16, 0, 16]} visible={isWriting(m())}>
+                  <Rewording memory={m()} />
+                </Column>
+              }
+            >
               <Here memory={m()} sweep={sweep} />
             </Show>
             <Column height={20} />

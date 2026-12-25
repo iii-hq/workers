@@ -69,6 +69,7 @@ import {
   useRising,
   Waiting,
 } from '../ui'
+import { NOT_SAVED, unsaved } from '../writing'
 import { Amiss, Goings, WhereItGoes } from './where'
 
 /** Said more, set bigger. */
@@ -318,7 +319,7 @@ function BookRow(props: { id: string; opened: ReturnType<typeof useOpened> }) {
               </Text>
               <Row gap={8} align="center">
                 <Text role="small" tone="muted" maxLines={1} onPress={toggle}>
-                  {heard(m(), moment())}
+                  {unsaved().has(m().key) ? NOT_SAVED : heard(m(), moment())}
                 </Text>
                 <Badge visible={m().pinned}>in every chat</Badge>
                 <Badge variant="ok" visible={isNew()}>
