@@ -30,7 +30,10 @@ beforeEach(() => {
   vi.clearAllMocks()
   // jsdom has no layout, so no place is under the mouse.
   Object.assign(document, { elementFromPoint: () => null })
-  Object.assign(Range.prototype, { getClientRects: () => [] })
+  Object.assign(Range.prototype, {
+    getClientRects: () => [],
+    getBoundingClientRect: () => new DOMRect(),
+  })
 })
 afterEach(async () => {
   await act(async () => root.unmount())
@@ -674,3 +677,112 @@ it.each([
     expect(saved()).toBe(`- one\n  - see ${end}`)
   },
 )
+
+it('keeps a line that goes on in a list item, with its chip', async () => {
+  const text = '1. first\n   more **bold** x\n2. second'
+  const offset = text.indexOf('x')
+  const handle = await open(text, [{ ...file('a'), offset }])
+  expect(handle.read()).toEqual({ text, chips: [{ id: 'a', offset }] })
+  await act(async () => handle.editor()!.commands.setTextSelection(3))
+  await type('!')
+  expect(saved()).toBe(text.replace('first', '!first'))
+  await act(async () => handle.editor()!.commands.focus('end'))
+  await type('s')
+  expect(saved()).toBe(`${text.replace('first', '!first')}s`)
+  await press('Tab')
+  await press('Tab', { shiftKey: true })
+  expect(saved()).toBe(`${text.replace('first', '!first')}s`)
+  expect(onChange.mock.lastCall?.[1]).toEqual(['a'])
+})
+
+it.each([
+  ['make **bold** now', 'ld', 'make **bo ld** now'],
+  ['run `npm test` x', 'm te', 'run `np m test` x'],
+  ['make **bold** now', 'w', 'make **bold** no w'],
+])(
+  'puts a file into %j without breaking its styled words',
+  async (text, at, end) => {
+    const handle = await open(text)
+    const editor = handle.editor()!
+    let pos = 0
+    editor.state.doc.descendants((node, start) => {
+      if (node.text?.includes(at)) pos = start + node.text.lastIndexOf(at)
+    })
+    // The caret first shows the Markdown around it, as it does for a person.
+    await act(async () => editor.commands.setTextSelection(pos))
+    await act(async () => handle.insertChips(['a'], 'caret'))
+    await act(async () => editor.commands.setTextSelection(1))
+    expect(saved()).toBe(end)
+    expect(handle.read().chips).toEqual([
+      { id: 'a', offset: end.indexOf(` ${at}`) },
+    ])
+    expect(host.querySelector('.composer-rich')!.textContent).not.toMatch(
+      /[*`]/,
+    )
+    await act(async () => editor.commands.undo())
+    expect(saved()).toBe(text)
+  },
+)
+
+it('puts a file where a selected rule was, and leaves the code after it', async () => {
+  const text = 'a\n\n---\n```\ncode\n```'
+  const handle = await open(text)
+  const editor = handle.editor()!
+  let rule = 0
+  editor.state.doc.descendants((node, pos) => {
+    if (node.type.name === 'horizontalRule') rule = pos
+  })
+  await act(async () => editor.commands.setNodeSelection(rule))
+  await act(async () => handle.insertChips(['a'], 'caret'))
+  const { lastChild } = editor.state.doc
+  expect(lastChild!.type.name).toBe('codeBlock')
+  expect(lastChild!.textContent).toBe('code')
+  expect(saved()).toBe('a\n\n \n```\ncode\n```')
+  await act(async () => editor.commands.undo())
+  expect(handle.read().text).toBe(text)
+})
+
+it('comes up when TipTap took the first editor away before it was on the page', async () => {
+  // TipTap ends an editor that isn't mounted within a millisecond. A slow start
+  // is a render that takes longer than that.
+  vi.useFakeTimers()
+  let slow = true
+  function SlowStart() {
+    if (slow) vi.advanceTimersByTime(5)
+    slow = false
+    return null
+  }
+  const seen = vi.fn()
+  await act(async () => {
+    root.render(
+      <TooltipProvider>
+        <DraftEditor
+          ref={ref}
+          onEditor={seen}
+          initialText="kept"
+          initialChips={[]}
+          placeholder=""
+          ariaLabel="message"
+          disabled={false}
+          autoFocus
+          chips={{ attachments: [] }}
+          keys={{ sendKey: 'enter', submit, menu, history }}
+          onChange={onChange}
+          onPaste={() => false}
+          onCopy={onCopy}
+        />
+        <SlowStart />
+      </TooltipProvider>,
+    )
+  })
+  await act(async () => {
+    vi.advanceTimersByTime(5)
+  })
+  vi.useRealTimers()
+  expect(seen.mock.calls[0]).toEqual([null])
+  expect(ref.current?.editor()?.isDestroyed).toBe(false)
+  expect(seen).toHaveBeenLastCalledWith(ref.current?.editor())
+  expect(host.textContent).toContain('kept')
+  await type('!')
+  expect(saved()).toBe('kept!')
+})

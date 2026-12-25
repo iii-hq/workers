@@ -14,6 +14,7 @@ import {
 } from '@tiptap/pm/state'
 import type { RichDocMap } from '@/lib/composer-editor/doc-runs'
 import type { ComposerListEdit } from '@/lib/composer-editor/list-continuation'
+import { collapseShownMarkdownSource } from '@/lib/composer-editor/markdown-source-edits'
 import {
   flatToMarkdown,
   flatToPm,
@@ -87,12 +88,18 @@ function chipContent(
   )
 }
 
-/** The style of the words around a place; at their edge that is none. */
-function marksAround({ nodeBefore, nodeAfter }: ResolvedPos): readonly Mark[] {
-  return (nodeBefore?.marks ?? []).filter((mark) =>
-    mark.isInSet(nodeAfter?.marks ?? []),
+/** The style two neighbours share; at the edge of styled words that is none. */
+function sharedMarks(
+  before: ProseMirrorNode | null,
+  after: ProseMirrorNode | null,
+): readonly Mark[] {
+  return (before?.marks ?? []).filter((mark) =>
+    mark.isInSet(after?.marks ?? []),
   )
 }
+
+const marksAround = ({ nodeBefore, nodeAfter }: ResolvedPos) =>
+  sharedMarks(nodeBefore, nodeAfter)
 
 /**
  * The style typing goes on in. `**bold|**` and `**bold**|` are one place in
@@ -128,25 +135,42 @@ export function insertChips(
   spaced = true,
 ): void {
   if (ids.length === 0) return
-  const { state } = editor
-  const nodes = chipContent(state.schema, ids, spaced)
-  const { $from } = state.selection
-  const tr = closeHistory(state.tr)
+  const { schema, doc, selection } = editor.state
   // In a code block a chip would read as code.
-  if (placement === 'caret' && !$from.parent.type.spec.code) {
-    tr.replaceSelectionWith(nodes[0], false)
-    tr.insert(tr.selection.to, nodes.slice(1))
-  } else {
-    const atStart = placement === 'start'
-    const edge = atStart ? state.doc.firstChild : state.doc.lastChild
-    const outer = atStart ? 0 : state.doc.content.size
-    if (edge?.type.name === 'paragraph') {
-      tr.insert(atStart ? 1 : outer - 1, nodes)
-    } else {
-      tr.insert(outer, state.schema.nodes.paragraph.create(null, nodes))
-    }
-    if (!atStart) tr.setSelection(Selection.atEnd(tr.doc))
+  if (placement === 'caret' && !selection.$from.parent.type.spec.code) {
+    editor
+      .chain()
+      .command(({ tr }) => {
+        closeHistory(tr)
+        return true
+      })
+      // A chip would split shown Markdown, so it is read first.
+      .command(collapseShownMarkdownSource)
+      .command(({ tr }) => {
+        const { $from, $to } = tr.selection
+        const marks = sharedMarks($from.nodeBefore, $to.nodeAfter)
+        const [chip, ...rest] = chipContent(schema, ids, spaced).map((node) =>
+          node.mark(marks),
+        )
+        tr.replaceSelectionWith(chip, false)
+        tr.insert(tr.selection.to, rest)
+        return true
+      })
+      .scrollIntoView()
+      .run()
+    return
   }
+  const nodes = chipContent(schema, ids, spaced)
+  const tr = closeHistory(editor.state.tr)
+  const atStart = placement === 'start'
+  const edge = atStart ? doc.firstChild : doc.lastChild
+  const outer = atStart ? 0 : doc.content.size
+  if (edge?.type.name === 'paragraph') {
+    tr.insert(atStart ? 1 : outer - 1, nodes)
+  } else {
+    tr.insert(outer, schema.nodes.paragraph.create(null, nodes))
+  }
+  if (!atStart) tr.setSelection(Selection.atEnd(tr.doc))
   editor.view.dispatch(tr.scrollIntoView())
 }
 
@@ -157,17 +181,26 @@ export interface DraftChip {
   offset?: number
 }
 
-/**
- * `text` with its chips, as what an unchanged draft is compared with. A chip
- * whose place is inside a code block would read as code, so it leads too.
- */
+/** `text` with its chips, as what an unchanged draft is compared with. */
 export function openWithChips(
   schema: Schema,
   text: string,
   chips: readonly DraftChip[],
 ): OpenedDraft {
-  const { doc } = openDraft(schema, text)
-  if (chips.length === 0) return { text, doc }
+  return { text, doc: withChips(openDraft(schema, text).doc, text, chips) }
+}
+
+/**
+ * `doc`, read from `text`, with the chips at their places in it. One whose
+ * place is inside a code block would read as code, so it leads.
+ */
+export function withChips(
+  doc: ProseMirrorNode,
+  text: string,
+  chips: readonly DraftChip[],
+): ProseMirrorNode {
+  if (chips.length === 0) return doc
+  const { schema } = doc.type
   const map = serializeEditorDoc(doc)
   const leading: string[] = []
   const placed: Array<{ id: string; at: number }> = []
@@ -189,7 +222,7 @@ export function openWithChips(
     if (tr.doc.firstChild?.type.name === 'paragraph') tr.insert(1, nodes)
     else tr.insert(0, schema.nodes.paragraph.create(null, nodes))
   }
-  return { text, doc: tr.doc }
+  return tr.doc
 }
 
 /**

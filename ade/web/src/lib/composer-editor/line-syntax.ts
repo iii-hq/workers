@@ -1,4 +1,4 @@
-// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/THIRD_PARTY_NOTICES.md.
+// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 // Changed for ADE.
 
 interface TaskLinePrefix {
@@ -136,6 +136,11 @@ export function parseListPrefix(
     }
   }
   return null
+}
+
+/** Whether `line` can go on in the list item above it: indented, and no item itself. */
+export function continuesListItem(line: string): boolean {
+  return /^[ \t]+\S/.test(line) && parseListPrefix(line) === null
 }
 
 export function listKey(prefix: ListLinePrefix): string {

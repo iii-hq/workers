@@ -1,4 +1,4 @@
-// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/THIRD_PARTY_NOTICES.md.
+// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 // Changed for ADE.
 
 import { Fragment, type Node as ProseMirrorNode } from '@tiptap/pm/model'
@@ -52,9 +52,16 @@ function walkList(
     firstItem = false
     const itemContentStart = itemPos + 1
     const first = item.firstChild
+    // A line that goes on in the item stands under its text, as in the classic
+    // composer. A task's `[ ]` belongs to its text.
+    let indent = ''
     // A copied slice that starts in a nested list keeps the parent item without its paragraph.
     if (first?.type.name === 'paragraph') {
       const prefix = listItemPrefix(item, first.content.childCount === 0)
+      const marker = /^([ \t]*)([-*+]|\d+[.)])([ \t]*)/.exec(prefix)
+      if (marker) {
+        indent = marker[1]! + ' '.repeat(marker[2]!.length + marker[3]!.length)
+      }
       acc.runs.push({
         kind: 'prefix',
         flatStart: acc.flat,
@@ -76,7 +83,7 @@ function walkList(
       if (LIST_NODE_NAMES.has(child.type.name)) {
         walkList(child, childPos, acc)
       } else if (child.type.name === 'paragraph') {
-        appendInlineRuns(child, childPos + 1, acc)
+        appendInlineRuns(child, childPos + 1, acc, indent)
       }
       childPos += child.nodeSize
     })

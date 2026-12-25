@@ -35,7 +35,7 @@ import { foundLine, useFind } from '../find'
 import { askIn, grows } from '../fit'
 import { type BoardView, type Canvas, type Listing, readDrawing } from '../model/api'
 import { BYS, type By, groupsOf, thumb } from '../model/library'
-import { type Region, restsAt, type Size, ZOOM_ROOM } from '../model/look'
+import { inside as isIn, type Region, restsAt, type Size, ZOOM_ROOM } from '../model/look'
 import { boardId, canvasOf, FEW, type Plan, planOf, softIn, tableOf } from '../model/table'
 import { blocksLabel, canvasLine, openBlocks, openLine, screens } from '../model/words'
 import { canvas, clock, FN, hues, keep, kept, load, loadError, now, read, useNews } from '../store'
@@ -112,7 +112,7 @@ export function TablePage(props: { listing: Listing }) {
     if (restsAt({ ...whole }, inside, [])) return false
     // All of it, as the surface itself shows it after two taps beside the canvases.
     const isFar = Math.min(inside.w / whole.w, inside.h / whole.h) > 1.2
-    return isFar || !restsAt({ all: true }, at, [...untrack(table).places.values()])
+    return isFar || ![...untrack(table).places.values()].every((place) => isIn(place, at))
   }
   // What it is laid for. In steps: a window being resized doesn't lay the table again at each pixel.
   const box = createMemo((was: Size | null): Size => {

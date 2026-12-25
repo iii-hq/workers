@@ -1,6 +1,7 @@
-// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/THIRD_PARTY_NOTICES.md.
+// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 // Changed for ADE.
 
+import { continuesListItem } from './line-syntax'
 import {
   type ComposerListEdit,
   currentLine,
@@ -78,7 +79,8 @@ function editSelectedLines(
       if (parsed && (parsed.marker.indent || parsed.marker.kind === 'ordered'))
         flatBullets = false
       if (!parsed || isInsideInlineToken(tokens, lineStart)) {
-        open.length = 0
+        const line = value.slice(lineStart, lineEnd)
+        if (parsed || !continuesListItem(line)) open.length = 0
       } else {
         const width = indentWidth(parsed.marker.indent)
         while (open.length > 0 && open[open.length - 1]!.width >= width)
@@ -165,7 +167,8 @@ function editSelectedLines(
     let indent = lines[first.index]!.match(/^[ \t]*/)![0]
     for (let root = 1; root < roots.length; root += 1) {
       const { index } = roots[root]!
-      if (index !== roots[root - 1]!.index + 1) indent = '  '
+      const between = lines.slice(roots[root - 1]!.index + 1, index)
+      if (!between.every(continuesListItem)) indent = '  '
       lines[index] = indent + lines[index]
     }
     next = lines.join('\n')
@@ -212,7 +215,7 @@ export function listIndentForTab(
 ): ComposerListEdit | null {
   if (!isValidRange(value, start, end)) return null
   if (start !== end) return editSelectedLines(value, start, end, indentListLine)
-  return indentListLine(value, start)
+  return editItemAt(value, start, indentListLine)
 }
 
 export function listOutdentForTab(
@@ -223,7 +226,29 @@ export function listOutdentForTab(
   if (!isValidRange(value, start, end)) return null
   if (start !== end)
     return editSelectedLines(value, start, end, outdentListLine)
-  return outdentListLine(value, start)
+  return editItemAt(value, start, outdentListLine)
+}
+
+/** From a line that goes on in an item, Tab moves the item, and the caret stays. */
+function editItemAt(
+  value: string,
+  cursor: number,
+  editLine: (value: string, cursor: number) => ComposerListEdit | null,
+): ComposerListEdit | null {
+  const line = currentLine(value, cursor)
+  let item = line
+  let below = 0
+  while (item.start > 0 && continuesListItem(item.text)) {
+    item = currentLine(value, item.start - 1)
+    below += 1
+  }
+  if (below === 0) return editLine(value, cursor)
+  const edit = editLine(value, item.start)
+  if (!edit) return null
+  const next =
+    value.slice(0, edit.start) + edit.replacement + value.slice(edit.end)
+  const { end } = currentLine(next, lineStartFrom(next, item.start, below))
+  return { ...edit, cursorAfter: end - (line.end - cursor) }
 }
 
 function indentListLine(

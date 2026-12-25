@@ -1,4 +1,4 @@
-/* Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/THIRD_PARTY_NOTICES.md.
+/* Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
    Changed for ADE. What TipTap draws inside `.composer-editor`. */
 
 .composer-rich {
@@ -26,7 +26,7 @@
 
 .composer-rich :is(h1, h2, h3, h4, h5, h6) {
   margin: 0.75rem 0 0.25rem;
-  font-weight: 600;
+  font-weight: var(--font-weight-semibold);
   line-height: 1.3;
 }
 
@@ -130,7 +130,7 @@
 .composer-rich-marker {
   color: var(--color-ink-faint);
   font-style: normal;
-  font-weight: 400;
+  font-weight: var(--font-weight-normal);
   text-decoration: none;
 }
 

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/THIRD_PARTY_NOTICES.md.
+// Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
 // Changed for ADE.
 
 import type { Fragment, Node as ProseMirrorNode } from '@tiptap/pm/model'
@@ -97,22 +97,27 @@ export interface RichAccumulator {
   md: number
 }
 
-export function pushBreakRun(acc: RichAccumulator, position?: number): void {
+/** A line break; `indent` leads the next line and has no place in the document. */
+export function pushBreakRun(
+  acc: RichAccumulator,
+  position?: number,
+  indent = '',
+): void {
   const previous = acc.runs[acc.runs.length - 1]
   const pmPos = position ?? (previous ? previous.pmPos + previous.docLen : 1)
   acc.runs.push({
     kind: 'break',
     flatStart: acc.flat,
     docLen: 1,
-    mdLen: 1,
+    mdLen: 1 + indent.length,
     openLen: 0,
     closeLen: 0,
     pmPos,
     mdStart: acc.md,
   })
-  acc.value += '\n'
+  acc.value += `\n${indent}`
   acc.flat += 1
-  acc.md += 1
+  acc.md += 1 + indent.length
 }
 
 export function horizontalRuleSource(block: ProseMirrorNode): string {
@@ -243,6 +248,8 @@ function normalizeInlineContent(content: Fragment) {
     }
     orderedMarks[index] = marks.sort(
       (a, b) =>
+        // Stars inside a code span are text, so code is always the innermost.
+        Number(a === 'code') - Number(b === 'code') ||
         markEnds.get(b)! - markEnds.get(a)! ||
         MARK_NESTING_ORDER.indexOf(a) - MARK_NESTING_ORDER.indexOf(b),
     )
@@ -251,7 +258,7 @@ function normalizeInlineContent(content: Fragment) {
     const marks = orderedMarks[index]!
     const retained: RichTextMark[] = []
     for (const mark of orderedMarks[index - 1]!) {
-      if (!marks.includes(mark)) break
+      if (mark === 'code' || !marks.includes(mark)) break
       retained.push(mark)
     }
     orderedMarks[index] = [
@@ -262,10 +269,38 @@ function normalizeInlineContent(content: Fragment) {
   return { children, orderedMarks }
 }
 
+function isBlankLineAt(
+  children: readonly ProseMirrorNode[],
+  from: number,
+): boolean {
+  for (const child of children.slice(from)) {
+    if (child.type.name === 'hardBreak') return true
+    if (!child.isText || child.text!.trim() !== '') return false
+  }
+  return true
+}
+
+/** A place in the document that the text has nothing for. */
+function pushEmptyRun(acc: RichAccumulator, pmPos: number): void {
+  acc.runs.push({
+    kind: 'break',
+    flatStart: acc.flat,
+    docLen: 1,
+    mdLen: 0,
+    openLen: 0,
+    closeLen: 0,
+    pmPos,
+    mdStart: acc.md,
+  })
+  acc.flat += 1
+}
+
 export function appendInlineRuns(
   container: ProseMirrorNode,
   contentStart: number,
   acc: RichAccumulator,
+  /** What a line after a break in the container starts with. */
+  indent = '',
 ): void {
   const content = container.content
   const cacheable =
@@ -284,7 +319,10 @@ export function appendInlineRuns(
     const pmPos = contentStart + inlineOffset
     inlineOffset += child.nodeSize
     if (child.type.name === 'hardBreak') {
-      pushBreakRun(acc, pmPos)
+      // An emptied line would end the list, so it is not written.
+      if (indent && isBlankLineAt(children, index + 1)) {
+        pushEmptyRun(acc, pmPos)
+      } else pushBreakRun(acc, pmPos, indent)
       return
     }
     const marks = orderedMarks[index]!
