@@ -9,11 +9,23 @@ import { NewChatDialog } from './NewChatDialog'
 
 const picker = vi.hoisted(() => ({
   pick: undefined as undefined | ((id: string) => void),
+  profile: undefined as undefined | ((profile: object) => void),
 }))
 // Its menu needs a browser; here a test picks through its own handler.
 vi.mock('./ModelPicker', () => ({
   ModelPicker: ({ onChange }: { onChange: (id: string) => void }) => {
     picker.pick = onChange
+    return null
+  },
+}))
+
+vi.mock('./AgentProfilePicker', () => ({
+  AgentProfilePicker: ({
+    onAgentProfileChange,
+  }: {
+    onAgentProfileChange: (profile: object) => void
+  }) => {
+    picker.profile = onAgentProfileChange
     return null
   },
 }))
@@ -171,6 +183,12 @@ describe('NewChatDialog', () => {
         model: last,
         text: 'half a thought',
       })
+    })
+
+    it("is the profile's, also when that names it without the provider", async () => {
+      const result = await mountWith(other, last)
+      await act(async () => picker.profile?.({ id: 'p', model: 'other' }))
+      expect((await result()).model).toBe(other)
     })
 
     it('stays the picked one, unless that is gone', async () => {

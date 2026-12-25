@@ -6,6 +6,7 @@ import { Dialog, DialogContent, DialogTitle } from '@/components/shadcn/dialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { attachmentsFromFiles } from '@/lib/attachments/from-files'
 import { recentFolderPaths } from '@/lib/backend/folders'
+import { effectiveModel } from '@/lib/conversation-provider'
 import { formatBinding } from '@/lib/keybindings/bindings'
 import { isSendEvent, sendBinding, useSendKey } from '@/lib/send-key'
 import { loadLastModel, loadLastThinkingLevel } from '@/lib/storage'
@@ -98,11 +99,13 @@ export function NewChatDialog({
   const [attachments, setAttachments] = useState<Attachment[]>([])
   // Only what the person or a profile picked. Without a pick, or while the
   // picked one is not offered, it is the starting model of the list as it is.
-  const [pickedModel, setModel] = useState<ModelId | null>(null)
+  // A profile may name its model without the provider.
+  const [named, setModel] = useState<ModelId | null>(null)
+  const pickedModel = named && effectiveModel({ model: named }, modelOptions)
   // biome-ignore lint/correctness/useExhaustiveDependencies: each opening reads the last model again.
   const model = useMemo(
     () =>
-      pickedModel !== null &&
+      pickedModel &&
       (modelOptions.length === 0 ||
         modelOptions.some((option) => option.id === pickedModel))
         ? pickedModel

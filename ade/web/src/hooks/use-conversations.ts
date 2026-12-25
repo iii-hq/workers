@@ -2479,7 +2479,11 @@ export function useConversations(
   /** The place of the chat whose text is saved changed. */
   const saveNewChatPlace = useCallback((id: string, noProject: boolean) => {
     if (newChatDraftOwnerRef.current === id)
-      saveNewChatDraft(loadNewChatDraft(), noProject)
+      // Its own text: another window may have saved one since.
+      saveNewChatDraft(
+        draftTextsRef.current.get(id) ?? loadNewChatDraft(),
+        noProject,
+      )
   }, [])
   const [activeId, setActiveId] = useState<string | null>(() => loadActiveId())
   const interimModelRef = useRef<ModelId | null>(null)

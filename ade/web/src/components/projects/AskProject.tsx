@@ -128,7 +128,7 @@ export function AskProject({
   const move = (chatId: string, projectId: string) =>
     void onMoveToProject(chatId, projectId).catch(() => undefined)
 
-  // The folders are read once the abilities are known, so this waits for both.
+  // The folders are read once the capabilities are known, so this waits for both.
   const settled =
     ready &&
     (!available || loaded) &&

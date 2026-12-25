@@ -27,7 +27,8 @@
   "No project" is always in the list and no longer decides the chats after it. With one project or
   none nothing is asked, nor from the "+" on a project. Without a project the page offers "Add
   project" and "Start without one". Settings › Workspace › "Ask which project" turns it off for
-  every browser. New chat in the command palette now opens what the New chat button does.
+  every browser. New chat in the command palette now opens what the New chat button does. The quick
+  dialog keeps what you wrote when New chat is pressed again or the list of models changes.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
