@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { engineReturned } from '@/lib/engine-return'
+import { connectionLostError, engineReturned } from '@/lib/engine-return'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
 import {
   DELETE_TREE_WAIT_MS,
@@ -303,5 +303,12 @@ it('finds a deletion that ended while the connection was gone', async () => {
   await vi.advanceTimersByTimeAsync(0)
   vi.mocked(client.call).mockResolvedValue(snapshot('completed'))
   engineReturned()
+  await expect(result).resolves.toMatchObject({ status: 'completed' })
+})
+
+it('goes on with a deletion whose start was answered to the lost connection', async () => {
+  const { result } = await start()
+  vi.mocked(client.call).mockResolvedValue(snapshot('completed'))
+  accepted.reject(connectionLostError())
   await expect(result).resolves.toMatchObject({ status: 'completed' })
 })

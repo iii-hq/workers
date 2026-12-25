@@ -24,7 +24,11 @@ import {
 } from '@/lib/attachments/placement'
 import { parseSnapshotAutocompact } from '@/lib/autocompact'
 import { parseCatalogModelKey } from '@/lib/catalog-model-key'
-import { onEngineReturned } from '@/lib/engine-return'
+import {
+  CONNECTION_LOST,
+  isConnectionLost,
+  onEngineReturned,
+} from '@/lib/engine-return'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
@@ -596,7 +600,7 @@ async function* realStream(
       })
       .catch((err) => {
         kickoffError = toHarnessSendError(err)
-        kickoffCode = errorCode(err)
+        kickoffCode = isConnectionLost(err) ? CONNECTION_LOST : errorCode(err)
         if (import.meta.env.DEV) {
           console.warn('[real-backend] harness::send failed', err)
         }

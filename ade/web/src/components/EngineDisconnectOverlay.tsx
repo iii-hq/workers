@@ -37,6 +37,9 @@ export const ENGINE_BACK_RELOAD_MS = 700
 export const ENGINE_PROBE_TIMEOUT_MS = 5_000
 /** Wait between probes while the socket is open but the engine is silent. */
 export const ENGINE_PROBE_RETRY_MS = 2_000
+/** The page looks at the clock this often, and slept when it skipped so much. */
+export const ENGINE_TICK_MS = 5_000
+export const ENGINE_SLEPT_MS = 90_000
 /** Wait before asking for the client again after a failed bootstrap. */
 export const ENGINE_CLIENT_RETRY_MS = 2_000
 
@@ -110,17 +113,45 @@ export function EngineDisconnectOverlay({
     const canStay = (now: ReadonlySet<string>) =>
       client?.connection.saved === undefined && nothingRestarted(known, now)
 
-    // A drop shorter than the grace. After a night asleep it looks the same:
-    // the browser hears of the lost socket only when it wakes.
+    // After a night asleep a drop looks as short as any: the browser hears of
+    // the lost socket only when it wakes. But the clock went on without this
+    // page. A hidden tab's timers run once a minute, so that is not sleep.
+    let tick = Date.now()
+    let sleptUntil = 0
+    const look = () => {
+      const now = Date.now()
+      if (now - tick > ENGINE_SLEPT_MS) sleptUntil = now
+      tick = now
+    }
+    const ticking = window.setInterval(look, ENGINE_TICK_MS)
+    const justSlept = () => {
+      look()
+      const slept = Date.now() - sleptUntil < ENGINE_SLEPT_MS
+      // Told once: the next blink is one.
+      sleptUntil = 0
+      return slept
+    }
+
+    // A drop shorter than the grace: nothing is covered and nobody asked.
+    // The page only reads again, as soon as the engine answers.
     const readAgain = () => {
-      if (known.size === 0) return
+      if (justSlept()) {
+        lost = true
+        recovered = false
+        probe()
+        return
+      }
       void client
         ?.call(PROBE_FUNCTION, {}, { timeoutMs: ENGINE_PROBE_TIMEOUT_MS })
         .then(
           (answer) => {
             if (cancelled || lost || state !== 'connected') return
             const now = adeWorkerIds(answer)
-            if (!canStay(now)) {
+            const restarted =
+              client?.connection.saved === undefined &&
+              known.size > 0 &&
+              ![...known].some((id) => now.has(id))
+            if (restarted) {
               lost = true
               recovered = true
               setPhase('back')
@@ -128,10 +159,13 @@ export function EngineDisconnectOverlay({
               return
             }
             known = now
-            // Unsaved work stays untouched, and what is shown with it.
-            if (!hasUnsavedWork()) engineReturned()
+            engineReturned(true)
           },
-          () => undefined,
+          () => {
+            if (cancelled || lost || state !== 'connected') return
+            window.clearTimeout(probeTimer)
+            probeTimer = window.setTimeout(readAgain, ENGINE_PROBE_RETRY_MS)
+          },
         )
     }
 
@@ -163,6 +197,8 @@ export function EngineDisconnectOverlay({
             if (cancelled || !lost || recovered || state !== 'connected') {
               return
             }
+            // Not covered yet when the page has only just woken.
+            setPhase('lost')
             window.clearTimeout(probeTimer)
             probeTimer = window.setTimeout(probe, ENGINE_PROBE_RETRY_MS)
           },
@@ -246,6 +282,7 @@ export function EngineDisconnectOverlay({
       cancelled = true
       off?.()
       offSwitch()
+      window.clearInterval(ticking)
       window.clearTimeout(clientTimer)
       window.clearTimeout(graceTimer)
       window.clearTimeout(probeTimer)

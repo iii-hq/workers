@@ -903,7 +903,10 @@ export function startUiLoader(
   // What the workers' pages, chips and overlays know may be old after a
   // break. Set up anew they read it again, as they do after a reload, and none
   // of them has to notice the break itself.
-  const offReturned = onEngineReturned(() => {
+  const offReturned = onEngineReturned((briefly) => {
+    // Set up anew a page loses what was typed into it and not saved, and a
+    // dictation ends: too much for a blink of the connection.
+    if (briefly) return
     forgetPanelContexts()
     enqueue(async () => {
       for (const entry of [...loaded.values()]) {

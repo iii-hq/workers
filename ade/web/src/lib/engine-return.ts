@@ -8,10 +8,16 @@
  * in `onEngineReturned`.
  */
 
-const listeners = new Set<() => void>()
+type Listener = (briefly: boolean) => void
 
-/** Run `listener` each time the page stays after a break. Returns its removal. */
-export function onEngineReturned(listener: () => void): () => void {
+const listeners = new Set<Listener>()
+
+/**
+ * Run `listener` each time the page stays after a break. `briefly`: the
+ * connection was gone for less than a second and the page awake, so little
+ * can be missing. Returns the listener's removal.
+ */
+export function onEngineReturned(listener: Listener): () => void {
   listeners.add(listener)
   return () => {
     listeners.delete(listener)
@@ -19,16 +25,19 @@ export function onEngineReturned(listener: () => void): () => void {
 }
 
 /** The same engine answers again and the page stays (`EngineDisconnectOverlay`). */
-export function engineReturned(): void {
+export function engineReturned(briefly = false): void {
   for (const listener of [...listeners]) {
     try {
-      listener()
+      listener(briefly)
     } catch (error) {
       // One reader's failure must not leave the others with old data.
       console.error('[engine] reading again after a break failed', error)
     }
   }
 }
+
+/** The `code` of a stream's end when only the answer to the send was lost. */
+export const CONNECTION_LOST = 'connection_lost'
 
 /** What a call rejects with whose answer went to the lost connection. */
 export function connectionLostError(): Error {
@@ -45,6 +54,19 @@ export function isConnectionLost(error: unknown): boolean {
 }
 
 /**
+ * `ask`, and once more when its answer went to the lost connection. For
+ * reads, and for what may happen twice without harm.
+ */
+export async function askTwice<T>(ask: () => Promise<T>): Promise<T> {
+  try {
+    return await ask()
+  } catch (error) {
+    if (!isConnectionLost(error)) throw error
+    return ask()
+  }
+}
+
+/**
  * Whether the browser would ask before it leaves this page: a pane, a
  * settings form or a worker's page has unsaved work. Reading again could
  * overwrite it, and a worker's page that opens anew would lose it. The same
@@ -53,6 +75,14 @@ export function isConnectionLost(error: unknown): boolean {
 export function hasUnsavedWork(): boolean {
   const leaving = new Event('beforeunload', { cancelable: true })
   return !window.dispatchEvent(leaving)
+}
+
+const SAVED_AGAIN_MS = 5_000
+
+/** Run `read` now, or as soon as nothing is unsaved that it could overwrite. */
+export function onceSaved(read: () => void): void {
+  if (hasUnsavedWork()) setTimeout(() => onceSaved(read), SAVED_AGAIN_MS)
+  else read()
 }
 
 /** The ids of the ADE's own workers in an `engine::workers::list` answer. */

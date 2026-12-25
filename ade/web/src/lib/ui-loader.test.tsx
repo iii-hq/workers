@@ -835,6 +835,11 @@ describe('injectable UI script updates', () => {
     })
     await vi.waitFor(() => expect(renderCurrentForm()).toContain('visit 1'))
 
+    // A blink leaves the page and what was typed into it alone.
+    engineReturned(true)
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(renderCurrentForm()).toContain('visit 1')
+
     // What a page was opened with it has done: "start dictation", "new tab".
     requestPanelOpen({ pageId: 'voice', context: { dictate: true } })
     engineReturned()

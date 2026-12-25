@@ -89,8 +89,8 @@ describe('engine disconnect overlay', () => {
     await change('connected')
     await advance(ENGINE_LOST_GRACE_MS * 2)
     expect(overlay()).toBeNull()
-    // Only the first-answer check: a drop that heals needs no probe.
-    expect(call).toHaveBeenCalledOnce()
+    // The first-answer check, and whether it is still the same engine.
+    expect(call).toHaveBeenCalledTimes(2)
     expect(reload).not.toHaveBeenCalled()
   })
 
@@ -187,11 +187,11 @@ describe('engine disconnect overlay', () => {
         expect(returned).not.toHaveBeenCalled()
       })
 
-      it('leaves everything as it is after a blink', async () => {
+      it('reads again after a blink all the same', async () => {
         await mount()
         await change('connected')
         await blink()
-        expect(returned).not.toHaveBeenCalled()
+        expect(returned).toHaveBeenCalledExactlyOnceWith(true)
         await advance(ENGINE_BACK_RELOAD_MS)
         expect(reload).not.toHaveBeenCalled()
       })
@@ -209,8 +209,63 @@ describe('engine disconnect overlay', () => {
       await mount()
       await change('connected')
       await blink()
-      expect(returned).toHaveBeenCalledOnce()
+      expect(returned).toHaveBeenCalledExactlyOnceWith(true)
       expect(overlay()).toBeNull()
+      await advance(ENGINE_BACK_RELOAD_MS)
+      expect(reload).not.toHaveBeenCalled()
+    })
+
+    it('asks until the engine answers after a blink', async () => {
+      await mount()
+      await change('connected')
+      call.mockRejectedValueOnce(new Error('timed out'))
+      await blink()
+      expect(returned).not.toHaveBeenCalled()
+      await advance(ENGINE_PROBE_RETRY_MS)
+      expect(returned).toHaveBeenCalledExactlyOnceWith(true)
+      expect(overlay()).toBeNull()
+    })
+
+    it('takes a blink on waking for the night it was, once', async () => {
+      await mount()
+      await change('connected')
+      // The computer sleeps: the clock goes on, this page's timers don't.
+      vi.setSystemTime(Date.now() + 8 * 60 * 60 * 1_000)
+      await blink()
+      expect(returned).toHaveBeenCalledExactlyOnceWith(false)
+      expect(overlay()).toBeNull()
+      await blink()
+      expect(returned).toHaveBeenLastCalledWith(true)
+      await advance(ENGINE_BACK_RELOAD_MS)
+      expect(reload).not.toHaveBeenCalled()
+    })
+
+    it('does not take a hidden tab, whose timers run once a minute, for sleep', async () => {
+      await mount()
+      await change('connected')
+      vi.setSystemTime(Date.now() + 60_000)
+      await blink()
+      expect(returned).toHaveBeenCalledExactlyOnceWith(true)
+    })
+
+    it.each([
+      [
+        'another ADE left long ago',
+        { workers: [...ade('a1').workers, ...ade('b1').workers] },
+        {},
+      ],
+      [
+        'the engine is a saved one',
+        ade('a2'),
+        { saved: { id: 'e', name: 'Far' } },
+      ],
+    ])('does not reload after a blink when %s', async (_, first, where) => {
+      connection = { wsUrl: 'ws://far/ws', ...where }
+      call.mockResolvedValueOnce(first)
+      await mount()
+      await change('connected')
+      await blink()
+      expect(returned).toHaveBeenCalledExactlyOnceWith(true)
       await advance(ENGINE_BACK_RELOAD_MS)
       expect(reload).not.toHaveBeenCalled()
     })

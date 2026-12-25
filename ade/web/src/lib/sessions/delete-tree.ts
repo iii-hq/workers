@@ -1,4 +1,8 @@
-import { onEngineReturned } from '@/lib/engine-return'
+import {
+  askTwice,
+  isConnectionLost,
+  onEngineReturned,
+} from '@/lib/engine-return'
 import { getIiiClient } from '@/lib/iii-client'
 
 export interface SessionTreeDeletionSnapshot {
@@ -135,9 +139,12 @@ export function deleteSessionTree(
         },
         `${handlerId}::${client.browserId}`,
       )
-      const accepted = await client.call<SessionTreeDeletionSnapshot>(
-        'harness::delete-session-tree',
-        { session_id: sessionId },
+      // Asked twice, the harness goes on with the deletion it has begun.
+      const accepted = await askTwice(() =>
+        client.call<SessionTreeDeletionSnapshot>(
+          'harness::delete-session-tree',
+          { session_id: sessionId },
+        ),
       )
       if (settled) return
       if (!isSnapshot(accepted) || accepted.session_id !== sessionId) {
@@ -168,7 +175,8 @@ export function deleteSessionTree(
       try {
         accept(await recovery)
       } catch (error) {
-        finish(undefined, error)
+        // It is read again once the page is back.
+        if (!isConnectionLost(error)) finish(undefined, error)
       }
     }
     void start().catch((error: unknown) => finish(undefined, error))

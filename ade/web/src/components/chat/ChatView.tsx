@@ -141,7 +141,11 @@ import {
 } from '@/lib/conversation-provider'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { syncEditorWorkspace } from '@/lib/editor-sync'
-import { onEngineReturned } from '@/lib/engine-return'
+import {
+  CONNECTION_LOST,
+  isConnectionLost,
+  onEngineReturned,
+} from '@/lib/engine-return'
 import { errText } from '@/lib/errors'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import { expandFileMentions, parseFileMentions } from '@/lib/file-mentions'
@@ -3249,13 +3253,16 @@ export function ChatView({
             )
           } else {
             markQuoteSent()
-            onAppendMessage(
-              conversationId,
-              makeSystemNotice(
-                `your message arrived, but the harness reported an error — ${errText(err)}`,
-                'warn',
-              ),
-            )
+            // Only its answer was lost: nothing has gone wrong.
+            if (!isConnectionLost(err)) {
+              onAppendMessage(
+                conversationId,
+                makeSystemNotice(
+                  `your message arrived, but the harness reported an error — ${errText(err)}`,
+                  'warn',
+                ),
+              )
+            }
           }
         } finally {
           setPendingQueueIds((ids) => {
@@ -3532,7 +3539,7 @@ export function ChatView({
                 )
                 // It arrived, and only the answer to the send was lost: the
                 // turn runs, and nothing has failed.
-                if (unsent || event.code === 'TIMEOUT') break
+                if (unsent || event.code === CONNECTION_LOST) break
               }
               let noticeContent = formatStopReason(event.reason, event.message)
               if (event.partialResultAvailable) {

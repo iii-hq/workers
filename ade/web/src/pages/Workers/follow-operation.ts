@@ -1,4 +1,8 @@
-import { isConnectionLost, onEngineReturned } from '@/lib/engine-return'
+import {
+  askTwice,
+  isConnectionLost,
+  onEngineReturned,
+} from '@/lib/engine-return'
 import type { ExtensionIii } from '@/types/injectable-ui'
 import type { Accepted, OperationSnapshot } from './compose-api'
 
@@ -118,7 +122,7 @@ export function followOperation({
     const finish = () => {
       if (ending || settled) return
       ending = true
-      read(id).then(
+      askTwice(() => read(id)).then(
         (snapshot) =>
           settle(
             snapshot.status === 'running'

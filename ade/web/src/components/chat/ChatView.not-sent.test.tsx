@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend, ChatStreamOptions } from '@/lib/backend'
 import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
+import { CONNECTION_LOST } from '@/lib/engine-return'
 import type { Attachment, Conversation, Message } from '@/types/chat'
 
 /**
@@ -451,7 +452,7 @@ it('a message whose answer was lost with the connection has not failed', async (
   draft.text = 'Third thought'
   await open(chat, {
     stream: streamOf(
-      { ...refusal, code: 'TIMEOUT' },
+      { ...refusal, code: CONNECTION_LOST },
       { kind: 'assistant-end' },
     ),
     hasMessage: async () => true,

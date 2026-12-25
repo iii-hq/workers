@@ -1,8 +1,12 @@
+// @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
 import {
   adeWorkerIds,
+  askTwice,
+  connectionLostError,
   engineReturned,
   nothingRestarted,
+  onceSaved,
   onEngineReturned,
 } from './engine-return'
 
@@ -56,4 +60,32 @@ describe('onEngineReturned', () => {
     expect(last).toHaveBeenCalledOnce()
     errors.mockRestore()
   })
+})
+
+describe('askTwice', () => {
+  it('asks again only when the answer was lost with the connection', async () => {
+    const lost = vi.fn().mockRejectedValueOnce(connectionLostError())
+    await expect(askTwice(lost.mockResolvedValue('there'))).resolves.toBe(
+      'there',
+    )
+    expect(lost).toHaveBeenCalledTimes(2)
+
+    const refused = vi.fn().mockRejectedValue(new Error('refused'))
+    await expect(askTwice(refused)).rejects.toThrow('refused')
+    expect(refused).toHaveBeenCalledOnce()
+  })
+})
+
+it('onceSaved waits while the browser would ask', () => {
+  vi.useFakeTimers()
+  const ask = (event: Event) => event.preventDefault()
+  window.addEventListener('beforeunload', ask)
+  const read = vi.fn()
+  onceSaved(read)
+  vi.advanceTimersByTime(60_000)
+  expect(read).not.toHaveBeenCalled()
+  window.removeEventListener('beforeunload', ask)
+  vi.advanceTimersByTime(5_000)
+  expect(read).toHaveBeenCalledOnce()
+  vi.useRealTimers()
 })
