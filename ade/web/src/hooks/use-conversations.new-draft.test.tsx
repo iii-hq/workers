@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { uploadAttachments } from '@/lib/attachments/store'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { getIiiClient } from '@/lib/iii-client'
 import {
@@ -17,6 +18,10 @@ import { subscribeSessionDirectory } from '@/lib/sessions/events'
 import type { SessionMeta } from '@/lib/sessions/types'
 import { type ConversationsApi, useConversations } from './use-conversations'
 
+vi.mock('@/lib/attachments/store', async (original) => ({
+  ...(await original<typeof import('@/lib/attachments/store')>()),
+  uploadAttachments: vi.fn(),
+}))
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 vi.mock('@/lib/sessions/api', async (original) => ({
   ...(await original<typeof import('@/lib/sessions/api')>()),
@@ -133,7 +138,8 @@ describe('the new chat across a browser restart', () => {
     expect(api.getDraftText(newChat().id)).toBeUndefined()
   })
 
-  it('saves what is typed while the first message still starts the chat', async () => {
+  /** Send the first message, write `meanwhile` before the session is there. */
+  async function writeWhileItStarts(meanwhile: (id: string) => void) {
     await boot()
     const { id } = newChat()
     const meta: SessionMeta = {
@@ -153,23 +159,57 @@ describe('the new chat across a browser restart', () => {
       }) as never,
     )
     vi.mocked(getSession).mockResolvedValue(meta)
-    await act(async () => api.setDraftText(id, 'send me'))
+    const sent = { id: 'sent', name: 'sent.txt', size: 1, type: 'text/plain' }
+    await act(async () => {
+      api.setDraftText(id, 'send me')
+      api.setDraftAttachments(id, [{ ...sent, file: new File(['x'], 'sent') }])
+    })
     let sending: Promise<unknown> = Promise.resolve()
     await act(async () => {
       sending = api.ensureSession(id, 'send me')
       api.setDraftText(id, '')
+      api.setDraftAttachments(id, [], { reason: 'submit' })
     })
-    // The next message, and not a letter more once the chat is there.
-    await act(async () => api.setDraftText(id, 'and one more thing'))
+    await act(async () => meanwhile(id))
     await act(async () => {
       started({ meta })
       await sending
     })
     await act(() => new Promise((resolve) => setTimeout(resolve, 600)))
+    return id
+  }
+
+  it('saves what is typed while the first message still starts the chat', async () => {
+    // The next message, and not a letter more once the chat is there.
+    const id = await writeWhileItStarts((id) =>
+      api.setDraftText(id, 'and one more thing'),
+    )
     expect(vi.mocked(setSessionDraft).mock.calls.at(-1)?.slice(0, 2)).toEqual([
       id,
       'and one more thing',
     ])
+    expect(uploadAttachments).not.toHaveBeenCalled()
+  })
+
+  it('stores a file that is attached meanwhile, and only that one', async () => {
+    const next = { id: 'next', name: 'next.txt', size: 1, type: 'text/plain' }
+    vi.mocked(uploadAttachments).mockResolvedValue({
+      uploaded: [{ attachmentId: 'a_next' }],
+      failures: [],
+    } as never)
+    const id = await writeWhileItStarts((id) =>
+      api.setDraftAttachments(id, [{ ...next, file: new File(['y'], 'next') }]),
+    )
+    expect(
+      vi.mocked(uploadAttachments).mock.calls.map(([, files]) => files[0].id),
+    ).toEqual(['next'])
+    expect(setSessionDraft).toHaveBeenLastCalledWith(id, null, ['a_next'])
+  })
+
+  it('saves nothing when nothing was written meanwhile', async () => {
+    await writeWhileItStarts(() => {})
+    expect(setSessionDraft).not.toHaveBeenCalled()
+    expect(uploadAttachments).not.toHaveBeenCalled()
   })
 
   it('records the harness the person picked when it creates the session (D14)', async () => {
