@@ -182,6 +182,16 @@ struct Asked {
 }
 
 impl Asked {
+    /// `provider::model`, however it came.
+    fn name(&self) -> String {
+        match &self.provider {
+            Some(id) if !self.model.starts_with(&format!("{id}::")) => {
+                format!("{id}::{}", self.model)
+            }
+            _ => self.model.clone(),
+        }
+    }
+
     fn put_in(&self, payload: &mut Value) {
         if let Some(provider) = &self.provider {
             payload["provider"] = json!(provider);
@@ -288,11 +298,7 @@ async fn answer(
 ) -> Result<(String, String), String> {
     let started = std::time::Instant::now();
     let must_think = || MUST_THINK.lock().unwrap_or_else(PoisonError::into_inner);
-    let name = format!(
-        "{}::{}",
-        asked.provider.as_deref().unwrap_or(""),
-        asked.model
-    );
+    let name = asked.name();
     if must_think().contains(&name) {
         let answered = answer_with(iii, asked, &question, remaining, true).await;
         return answered.map_err(|refused| refused.why);

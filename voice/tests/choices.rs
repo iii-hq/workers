@@ -17,6 +17,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{RwLock, mpsc, oneshot};
 use voice::agreed::Agreed;
 use voice::call::driver::Calls;
+use voice::cleanup::{Leave, polish};
 use voice::compose::{Daemon, Project};
 use voice::config::WorkerConfig;
 use voice::engine::Engine;
@@ -2541,6 +2542,71 @@ async fn a_sample_is_of_the_country_it_was_asked_for() {
     );
 }
 
+#[tokio::test]
+async fn the_voices_from_the_country_come_first_and_say_so() {
+    let world = reads_with_accents().await;
+    let voice = |name: &str, own: bool, languages: Value| {
+        json!({ "provider": "elevenlabs", "id": format!("Demo0Voice0Id{name}"), "name": name,
+                "languages": languages, "own": own })
+    };
+    // As the provider sends them, where a voice is from first.
+    let voices = json!({ "voices": [
+        voice("Milo", false, json!(["en-US", "pt-BR"])),
+        voice("Lia", false, json!(["pt-PT"])),
+        voice("Bento", false, json!(["pt-BR", "en-US"])),
+        voice("Mira", true, json!(["pt"])),
+    ] });
+    world.bus.answer("router::voices::list", voices);
+    let listed = async |language: &str| {
+        let request = json!({ "option": ELEVEN, "language": language });
+        let request = serde_json::from_value(request).unwrap();
+        let listed = voices::list(&world.state, request).await.unwrap().voices;
+        json!(
+            listed
+                .iter()
+                .map(|it| (&it.name, &it.from))
+                .collect::<Vec<_>>()
+        )
+    };
+    let (bento, mira) = (json!(["Bento", "pt-BR"]), json!(["Mira", null]));
+    let (milo, lia) = (json!(["Milo", "en-US"]), json!(["Lia", "pt-PT"]));
+    assert_eq!(listed("pt-BR").await, json!([bento, mira, milo, lia]));
+    assert_eq!(listed("pt-PT").await, json!([lia, mira, milo, bento]));
+    assert_eq!(listed("pt").await, json!([mira, milo, lia, bento]));
+
+    // An older provider lists the languages in no order: two countries say
+    // nothing of where the voice is from.
+    world.bus.fail(ACCENTS, "nobody");
+    let (bento, milo) = (json!(["Bento", null]), json!(["Milo", null]));
+    assert_eq!(listed("pt-PT").await, json!([lia, mira, milo, bento]));
+}
+
+/// It was on its way when the provider gave its place to an older one.
+#[tokio::test]
+async fn what_a_provider_said_before_it_left_is_not_kept() {
+    let world = reads_with_accents().await;
+    let choice = json!({ "for": "reading", "accents": ["pt-BR"] });
+    world.set(choice).await.unwrap();
+    world.takes_them_up().await;
+    let (steps, desk) = (world.state.steps.clone(), world.state.desk.clone());
+    functions::follow_who_comes_and_leaves(&world.state.iii, steps, desk);
+    let bus = &world.bus;
+    soon("the watch", || bus.observers_of(WORKERS) == 2).await;
+
+    let before = bus.asked(ACCENTS).len();
+    bus.slows(ACCENTS, Duration::from_millis(800));
+    let replaced = async {
+        soon("the question", || bus.asked(ACCENTS).len() > before).await;
+        bus.fail(ACCENTS, "nobody");
+        let left = json!({ "event": "worker_disconnected", "worker_id": "c-elevenlabs" });
+        bus.happened(WORKERS, left).await;
+    };
+    tokio::join!(world.reads(Some("pt")), replaced);
+    bus.slows(ACCENTS, Duration::ZERO);
+    let read = world.reads(Some("pt")).await;
+    assert_eq!(read, (json!("pt-BR"), Value::Null));
+}
+
 const REPORT: &str = "I changed `src/sync/retry.ts`: six tries became **five**, and the order waits \
     for a person after that. All the tests of the shop passed, in https://ci.example.com/runs/998877. \
     The notes are in ~/notes/retry.md, with the numbers of both weeks beside each other. Shall I \
@@ -2670,21 +2736,23 @@ async fn the_one_who_was_chosen_summarizes_and_nobody_in_its_place() {
 
 #[tokio::test]
 async fn a_model_that_takes_long_does_not_hold_the_message() {
-    let world =
-        summarizes(json!({ "enabled": true, "model": "demoai::small-1", "timeout_ms": 1_000 }))
-            .await;
-    world.bus.slows("router::complete", Duration::from_secs(20));
-    let began = std::time::Instant::now();
-    let answer = world.summary(None, REPORT, Value::Null).await;
-    assert_eq!(
-        (&answer["text"], &answer["why"]),
-        (&json!(REPORT), &json!("timed_out"))
-    );
-    let took = began.elapsed();
-    assert!(
-        took >= Duration::from_secs(1) && took < Duration::from_secs(4),
-        "{took:?}"
-    );
+    let settings = json!({ "enabled": true, "model": "demoai::small-1", "timeout_ms": 1_000 });
+    // The model itself, and a router that does not even say who there is.
+    for slow in ["router::complete", "router::provider::list"] {
+        let world = summarizes(settings.clone()).await;
+        world.bus.slows(slow, Duration::from_secs(20));
+        let began = std::time::Instant::now();
+        let answer = world.summary(None, REPORT, Value::Null).await;
+        assert_eq!(
+            (&answer["text"], &answer["why"]),
+            (&json!(REPORT), &json!("timed_out"))
+        );
+        let took = began.elapsed();
+        assert!(
+            took >= Duration::from_secs(1) && took < Duration::from_secs(4),
+            "{slow}: {took:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -2775,8 +2843,25 @@ async fn a_model_that_must_think_is_asked_again_and_then_at_once() {
         );
         assert_eq!(levels()[before..], wanted, "{message}");
     }
-    // The tidying of a dictation asks the same way, and knows it too.
     let asked = world.bus.asked("router::complete");
     let room = |at: usize| asked[at]["max_output_tokens"].as_u64().unwrap();
     assert!(room(asked.len() - 1) > room(0), "thinking counts in it");
+
+    // The tidying of a dictation knows it too.
+    let tidies = async |model: &str| {
+        let cleanup = json!({ "model": model, "timeout_ms": 1_000 });
+        let cfg = WorkerConfig::from_json(&json!({ "stt": { "cleanup": cleanup } })).unwrap();
+        let (said, leave) = ("six tries became five", Leave::default());
+        polish(&world.state.iii, &cfg, said, &[], &leave).await
+    };
+    let before = levels().len();
+    assert_eq!(tidies("demoai::thinker-1").await.unwrap().text, text);
+    assert_eq!(levels()[before..], ["low"]);
+    // Both questions have the time of one.
+    world
+        .bus
+        .slows("router::complete", Duration::from_millis(700));
+    let late = tidies("demoai::thinker-2").await;
+    assert!(late.is_err(), "{:?}", late.map(|it| it.text));
+    assert_eq!(levels()[before + 1..], ["off", "low"]);
 }

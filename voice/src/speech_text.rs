@@ -376,6 +376,11 @@ mod tests {
             "Olá. Texto pronto. Depois"
         );
         assert_eq!(streaming_text("Veja [o link](https://exam", false), "Veja ");
+        assert_eq!(streaming_text("Veja https://github.com/ac", false), "Veja ");
+        assert_eq!(
+            streaming_text("Abri src/sync/retry.ts ", false),
+            "Abri retry.ts "
+        );
         assert_eq!(
             streaming_text("Veja [o link](https://example.test). Fim", false),
             "Veja o link. Fim"
@@ -430,6 +435,11 @@ mod tests {
             ("Use `cargo te", "Use "),
             ("A &amp", "A "),
             ("Um <b", "Um "),
+            // Half an address: what is said of it is not known yet.
+            ("Veja https://github.com/ac", "Veja "),
+            ("Abri src/sync/re", "Abri "),
+            ("O PR está em https:", "O PR está em "),
+            ("Veja https://github.com/acme/shop e", "Veja github.com e"),
             ("| Modelo | Voz |", ""),
             ("| Modelo | Voz |\n| --", ""),
             // The sentence ended: a mark closes later or never, without a sound.
