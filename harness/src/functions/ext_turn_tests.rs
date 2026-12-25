@@ -607,7 +607,8 @@ async fn a_new_foreign_session_is_created_with_its_harness() {
 // request claims instead of what the engine knows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_foreign_session_says_which_worker_started_it() {
-    let started_by = async |worker: Option<&str>| {
+    let says = json!({ "worker": "cron", "name": "Weekly" });
+    let started_by = async |worker: Option<&str>, says: Value| {
         let stack = Stack::new().await.with_fake_worker().await;
         let ctx = iii_sdk::InvocationCtx {
             function_id: crate::functions::SEND_ID.into(),
@@ -624,7 +625,7 @@ async fn a_new_foreign_session_says_which_worker_started_it() {
         };
         let send = request(json!({
             "message": "hello", "harness": "acp-fake",
-            "session": { "metadata": { "keep": 1, "started_by": { "worker": "cron", "name": "Weekly" } } }
+            "session": { "metadata": { "keep": 1, "started_by": says } }
         }));
         iii_sdk::scope(ctx, Box::pin(handle(&stack.deps, send)))
             .await
@@ -634,10 +635,11 @@ async fn a_new_foreign_session_says_which_worker_started_it() {
         created["started_by"].clone()
     };
     assert_eq!(
-        started_by(Some("reports")).await,
+        started_by(Some("reports"), says.clone()).await,
         json!({ "kind": "worker", "worker": "reports", "name": "Weekly" })
     );
-    assert_eq!(started_by(None).await, Value::Null);
+    assert_eq!(started_by(Some("reports"), Value::Null).await, Value::Null);
+    assert_eq!(started_by(None, says).await, Value::Null);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

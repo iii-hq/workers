@@ -160,9 +160,9 @@ pub struct SendOptions {
 pub struct SessionInit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// Stored with the session. `started_by: { name?, id? }` says what in the
-    /// calling worker started the conversation (a schedule, a report); the
-    /// harness adds who that is.
+    /// Stored with the session. A worker that starts a conversation by itself
+    /// sends `started_by: { name?, id? }`, what in it did (a schedule, a
+    /// report); the harness adds who that is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Value>,
     /// Session kind stored on creation: `user` (default), `automation` or
@@ -559,7 +559,8 @@ async fn handle_with_delivery_lock(
         ));
     }
     let mut req = req;
-    req.session = crate::started_by::stamp(req.session, crate::started_by::current(deps).await);
+    let starter = crate::started_by::current(deps, req.session.as_ref()).await;
+    req.session = crate::started_by::stamp(req.session, starter);
     let (route, stored) =
         super::harnesses::resolve_route(deps, req.harness.as_deref(), req.session_id.as_deref())
             .await?;

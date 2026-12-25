@@ -1,23 +1,26 @@
 //! Who started a conversation, when it was no person: `metadata.started_by`
-//! of a session a `harness::send` creates.
+//! of a session a worker's `harness::send` creates, `{ kind, worker, name?,
+//! id? }`.
 //!
-//! `{ kind, worker, name?, id? }`. `worker` is the calling connection's name
-//! as the engine stamps it, never what the request says. `kind` is `schedule`
-//! or `workflow` for a call of the cron or the workflow worker, proven by the
-//! connection that registered its functions, and `worker` for any other: a
-//! worker picks its own name, so the name alone proves neither. `name` and
-//! `id` are the worker's own words for what made it send (a schedule's name
-//! and id), from the request's `session.metadata.started_by`.
+//! The worker asks for it: its request carries `session.metadata.started_by`,
+//! with its own words for what made it send (`name` and `id`, a schedule's
+//! say) or empty. One that doesn't is not named, since only the worker knows
+//! whether it sends by itself or passes on what a person wrote.
 //!
-//! Only a direct call of `harness::send` writes it. An agent's send, an
-//! observer's delivery and what a person writes leave none, and one they pass
-//! is dropped. It is a label for people to read and grants nothing: any client
-//! can change a session's metadata later.
+//! Who it is comes from the engine, never from the request: `worker` is the
+//! calling connection's name, and `kind` is `schedule` or `workflow` when that
+//! connection registered the cron or the workflow worker's functions, whatever
+//! it is called, and `worker` for any other: a worker's name is its own choice
+//! or its container's, and proves neither.
+//!
+//! An agent's send and an observer's delivery leave none, and one they pass is
+//! dropped. It is a label for people to read and grants nothing: any client can
+//! change a session's metadata later.
 
 use iii_sdk::InvocationCtx;
 use serde_json::{Map, Value, json};
 
-use crate::ask_store::{RelayCaller, is_registrant};
+use crate::ask_store::{RelayCaller, registered_by};
 use crate::deps::Deps;
 use crate::functions::SEND_ID;
 use crate::functions::send::SessionInit;
@@ -27,47 +30,17 @@ pub const METADATA_KEY: &str = "started_by";
 const MAX_NAME_CHARS: usize = 120;
 const MAX_ID_CHARS: usize = 128;
 
-/// The workers whose chats have a kind of their own, each with a function
-/// only it registers.
-const KINDS: [(&str, &str, &str); 2] = [
-    ("cron", "schedule", "cron::schedules::create"),
-    ("workflow", "workflow", "workflow::start"),
+/// The chats that have a kind of their own, by a function only the worker that
+/// starts them registers.
+const KINDS: [(&str, &str); 2] = [
+    ("schedule", "cron::schedules::create"),
+    ("workflow", "workflow::start"),
 ];
 
-/// The iii apps, by how the names of their connections begin.
-const APPS: [&str; 3] = ["ide-android-", "ide-apple-", "iii-desktop-"];
-
-/// Callers that say nothing of who started a conversation. A name with a
-/// colon is one no worker chose: a browser's (`browser:<id>`), the CLI's
-/// (`iii-cli:call`, a person's or an agent's shell, nobody can tell) and that
-/// of any client that gave none (`<hostname>:<pid>`, which is not to be kept).
-/// The apps and the others pass on what a person writes or says, or what an
-/// agent asked for: its guest code, its tools, a task it hands on, a call that
-/// was queued or came from another engine.
-fn is_nobodys_name(worker: &str) -> bool {
-    worker.contains(':')
-        || APPS.iter().any(|app| worker.starts_with(app))
-        || matches!(
-            worker,
-            "acp-client"
-                | "bridge"
-                | "code-runner"
-                | "harness"
-                | "harness-tui"
-                | "mcp-server"
-                | "mesh"
-                | "provider-claude-code"
-                | "queue"
-                | "sandbox-code-runner"
-                | "slack"
-                | "telegram-bot"
-                | "voice"
-                | "whatsapp"
-        )
-}
-
-/// The worker that made this `harness::send`, `None` when it was a person, an
-/// agent or an observer, or when the call is not a send.
+/// The worker that made this `harness::send`, `None` when it was an agent or an
+/// observer, or when the call is not a send. A name with a colon is one no
+/// worker chose: a browser's (`browser:<id>`), the CLI's (`iii-cli:call`) and
+/// that of any client that gave none (`<hostname>:<pid>`, not to be kept).
 fn sending_worker(ctx: &InvocationCtx) -> Option<&str> {
     if ctx.function_id != SEND_ID || ctx.activation.is_some() {
         return None;
@@ -78,22 +51,34 @@ fn sending_worker(ctx: &InvocationCtx) -> Option<&str> {
             .is_some()
     });
     let worker = ctx.caller.as_ref()?.worker_name.as_deref()?.trim();
-    (!by_agent && !worker.is_empty() && !is_nobodys_name(worker)).then_some(worker)
+    (!by_agent && !worker.is_empty() && !worker.contains(':')).then_some(worker)
 }
 
-/// Who a session made by the current call was started by: `{ kind, worker }`.
-/// A lookup that fails proves nothing, and the send goes on.
-pub(crate) async fn current(deps: &Deps) -> Option<Value> {
+/// Whether the request asks to be named: it carries a `started_by` object.
+fn asks(init: Option<&SessionInit>) -> bool {
+    init.and_then(|init| init.metadata.as_ref())
+        .and_then(|metadata| metadata.get(METADATA_KEY))
+        .is_some_and(Value::is_object)
+}
+
+/// Who a session made by the current call was started by, `{ kind, worker }`,
+/// when `init` asks for it. A lookup that fails proves nothing, and the send
+/// goes on.
+pub(crate) async fn current(deps: &Deps, init: Option<&SessionInit>) -> Option<Value> {
+    if !asks(init) {
+        return None;
+    }
     let ctx = iii_sdk::current_invocation()?;
     let worker = sending_worker(&ctx)?;
-    let mut kind = "worker";
-    if let Some((_, own, registers)) = KINDS.iter().find(|(name, ..)| *name == worker) {
-        match is_registrant(deps, &RelayCaller::of(&ctx), registers).await {
-            Ok(true) => kind = own,
-            Ok(false) => {}
-            Err(error) => tracing::warn!(%error, worker, "could not tell who starts a chat"),
-        }
-    }
+    let functions = registered_by(deps, &RelayCaller::of(&ctx)).await;
+    let functions = functions.unwrap_or_else(|error| {
+        tracing::warn!(%error, worker, "could not tell who starts a chat");
+        Vec::new()
+    });
+    let kind = KINDS
+        .iter()
+        .find(|(_, registers)| functions.iter().any(|f| f == registers))
+        .map_or("worker", |&(kind, _)| kind);
     Some(json!({ "kind": kind, "worker": worker }))
 }
 
@@ -163,36 +148,14 @@ mod tests {
         init.metadata.unwrap_or(Value::Null)
     }
 
-    // Prevents: an agent, or what a person wrote in a chat app, leaving a
-    // conversation that says a worker started it.
+    // Prevents: an agent leaving a conversation that says a worker started it,
+    // and a computer's name being kept.
     #[test]
-    fn a_person_an_agent_and_an_observer_are_no_worker() {
-        for worker in ["reports", "cron", "workflow", "ide", "github"] {
+    fn an_agent_an_observer_and_a_client_without_a_name_are_no_worker() {
+        for worker in ["reports", "cron", "workflow"] {
             assert_eq!(sending_worker(&ctx(worker)), Some(worker));
         }
-        for client in [
-            "browser:854e5a72",
-            "iii-cli:call",
-            "<hostname>:<pid>",
-            "ide-android-4f2a9c1e7b30-0a1b2c3d",
-            "ide-apple-4F2A9C1E7B30-0a1b2c3d",
-            "iii-desktop-0a1b2c3d",
-            "acp-client",
-            "bridge",
-            "code-runner",
-            "harness",
-            "harness-tui",
-            "mcp-server",
-            "mesh",
-            "provider-claude-code",
-            "queue",
-            "sandbox-code-runner",
-            "slack",
-            "telegram-bot",
-            "voice",
-            "whatsapp",
-            " ",
-        ] {
+        for client in ["browser:854e5a72", "iii-cli:call", "<hostname>:<pid>", " "] {
             assert_eq!(sending_worker(&ctx(client)), None, "{client}");
         }
         let agent = InvocationCtx {
@@ -217,6 +180,26 @@ mod tests {
         for ctx in [agent, observer, another_function, nobody] {
             assert_eq!(sending_worker(&ctx), None);
         }
+    }
+
+    // Prevents: what a person wrote in a chat app saying that the app's worker
+    // started the conversation.
+    #[test]
+    fn only_a_request_that_asks_is_named() {
+        let init = |metadata: Value| SessionInit {
+            metadata: Some(metadata),
+            ..SessionInit::default()
+        };
+        assert!(asks(Some(&init(json!({ "started_by": {} })))));
+        for silent in [
+            json!({ "keep": 1 }),
+            json!({ "started_by": null }),
+            json!("text"),
+        ] {
+            assert!(!asks(Some(&init(silent.clone()))), "{silent}");
+        }
+        assert!(!asks(Some(&SessionInit::default())));
+        assert!(!asks(None));
     }
 
     // Prevents: a worker passing itself off as another one, or as a schedule.

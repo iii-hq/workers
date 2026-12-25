@@ -2871,32 +2871,31 @@ fn invocation(
 }
 
 // Prevents: a worker that merely calls itself `cron` starting chats that say a
-// schedule did, and the schedule's own chats not saying so.
+// schedule did, and a cron worker in a container of another name not saying so.
 #[tokio::test]
 async fn only_the_worker_that_registered_schedules_starts_a_chat_as_one() {
     let (deps, db, server) = fixture().await;
     db.lock()
         .unwrap()
         .registrants
-        .insert("cron::schedules::create".into(), "cron".into());
+        .insert("cron::schedules::create".into(), "timers".into());
     let started_by = async |worker: &str, connection: &str| {
         let mut ctx = invocation(None, false, Some(worker));
         ctx.caller.as_mut().unwrap().worker_id = Some(connection.into());
-        iii_sdk::scope(ctx, crate::started_by::current(&deps)).await
+        let init = serde_json::from_value(json!({ "metadata": { "started_by": {} } })).unwrap();
+        iii_sdk::scope(ctx, crate::started_by::current(&deps, Some(&init))).await
     };
     assert_eq!(
-        started_by("cron", "conn-cron").await,
-        Some(json!({ "kind": "schedule", "worker": "cron" }))
+        started_by("timers", "conn-timers").await,
+        Some(json!({ "kind": "schedule", "worker": "timers" }))
     );
-    assert_eq!(
-        started_by("cron", "conn-other").await,
-        Some(json!({ "kind": "worker", "worker": "cron" }))
-    );
-    // Nobody registered `workflow::start`: nothing proves this one.
-    assert_eq!(
-        started_by("workflow", "conn-workflow").await,
-        Some(json!({ "kind": "worker", "worker": "workflow" }))
-    );
+    // Another connection of that name, and one that only has the name.
+    for (worker, connection) in [("timers", "conn-other"), ("cron", "conn-cron")] {
+        assert_eq!(
+            started_by(worker, connection).await,
+            Some(json!({ "kind": "worker", "worker": worker }))
+        );
+    }
     server.abort();
 }
 

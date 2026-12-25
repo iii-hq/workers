@@ -4,12 +4,12 @@
 
 ### Added
 
-- **A conversation says who started it, when no person did.** A session a
-  worker's `harness::send` creates, in any harness, records
+- **A conversation says who started it, when no person did.** A worker that
+  sends `session.metadata.started_by: { name?, id? }` with the `harness::send`
+  that creates a session, in any harness, is recorded as
   `metadata.started_by { kind, worker, name?, id? }`: `kind` is `schedule`,
   `workflow` or `worker`, `worker` the engine's name for the caller, `name` and
-  `id` the worker's own words for what started it, sent as
-  `session.metadata.started_by`. A person's, an agent's or an observer's
+  `id` its own words for what started it. An agent's or an observer's send
   leaves none, and one such a request carries is dropped.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
