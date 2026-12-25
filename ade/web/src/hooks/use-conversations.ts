@@ -108,6 +108,7 @@ import {
 import {
   applyEntryUpsert,
   belongsToEntry,
+  carryLiveCall,
   clearTransientFlags,
   entryIdOfMessage,
   inChainOrder,
@@ -153,6 +154,7 @@ import {
   type ConversationMetadataEdits,
   DEFAULT_SPEED,
   DEFAULT_THINKING_LEVEL,
+  type FunctionCallMessage,
   isConversationKind,
   type Message,
   type MessagePatch,
@@ -1784,11 +1786,46 @@ function hasNoAsk(c: Conversation): boolean {
   )
 }
 
+/**
+ * A held call whose own row came in just before: the view that asks for the
+ * new row hasn't drawn it yet. The row gets the request, the chat no second one.
+ */
+function requestOnRow(
+  messages: Message[],
+  request: FunctionCallMessage,
+): Message[] | undefined {
+  const at = messages
+    .map((m) => (m.role === 'function-call' ? m.functionCallId : undefined))
+    .lastIndexOf(request.functionCallId)
+  const row = messages[at]
+  if (row?.role !== 'function-call') return undefined
+  // Over already: the request came late.
+  if (isCallSettled(row)) return messages
+  const held: FunctionCallMessage = {
+    ...row,
+    pendingApproval: true,
+    running: false,
+    sessionId: request.sessionId ?? row.sessionId,
+    namespace: request.namespace,
+    calledNamespace: row.calledNamespace ?? request.calledNamespace,
+    filesystemAccess: request.filesystemAccess,
+  }
+  return messages.map((m, index) => (index === at ? held : m))
+}
+
 export function appendMessageToConversation(
   c: Conversation,
   message: Message,
   now = Date.now(),
 ): Conversation {
+  if (
+    message.role === 'function-call' &&
+    message.functionCallId &&
+    message.pendingApproval
+  ) {
+    const messages = requestOnRow(c.messages, message)
+    if (messages) return { ...c, messages, updatedAt: now }
+  }
   const existingIndex = c.messages.findIndex((item) => item.id === message.id)
   const existing = existingIndex === -1 ? undefined : c.messages[existingIndex]
   const preservesDurableNotice =
@@ -2087,8 +2124,42 @@ export function mergeHydratedTranscript(
       parents,
     )
   }
+  // A call can wait for approval here before its entry arrives; its row then
+  // has an id of this window's own. The page's row takes it over, so that the
+  // call doesn't stand there twice. No page says that a call still waits: an
+  // open request stays open on every read after that.
+  const paged = new Set(messages.map((m) => entryIdOfMessage(m.id)))
+  const takenOver = new Set<string>()
+  messages = messages.map((m) => {
+    if (m.role !== 'function-call' || !m.functionCallId) return m
+    const entryId = entryIdOfMessage(m.id)
+    const same = live.filter(
+      (l): l is FunctionCallMessage =>
+        l.role === 'function-call' && l.functionCallId === m.functionCallId,
+    )
+    // A row of an entry is `<entry>:<n>`; another entry's is another call.
+    const own = same.find(
+      (l) => entryIdOfMessage(l.id) === l.id && !paged.has(l.id),
+    )
+    if (own) takenOver.add(own.id)
+    if (isCallSettled(m) && own?.output === undefined) return m
+    if (own) return carryLiveCall(m, own)
+    const held = same.find(
+      (l) => belongsToEntry(l.id, entryId) && l.pendingApproval,
+    )
+    if (!held || m.unloaded || isCallSettled(held)) return m
+    return {
+      ...m,
+      pendingApproval: true,
+      running: false,
+      sessionId: held.sessionId ?? m.sessionId,
+      namespace: held.namespace,
+      filesystemAccess: held.filesystemAccess,
+    }
+  })
   const liveByEntry = new Map<string, Message[]>()
   for (const m of live) {
+    if (takenOver.has(m.id)) continue
     const entryId = entryIdOfMessage(m.id)
     const rows = liveByEntry.get(entryId)
     if (rows) rows.push(m)
