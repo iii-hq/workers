@@ -20,6 +20,8 @@ export interface EditorDriver {
   undo(dom: HTMLElement): void
   redo(dom: HTMLElement): void
   selectAll(dom: HTMLElement): void
+  /** Make what is selected bold, where the box has that. */
+  bold?(dom: HTMLElement): void
   /** The caret on the page moves, and the editor doesn't hear of it. */
   moveUnheard?(dom: HTMLElement, to: number): void
 }
@@ -989,6 +991,18 @@ export function describePlaces(
       expect(draft()?.replaceAll('*', '')).toBe(
         'Please read one two this file today',
       )
+    })
+
+    it.runIf(driver.bold)('keeps the style they were given since', async () => {
+      await open('Check now')
+      await select(6)
+      const words = await dictate('the log ')
+      await select(6, 13)
+      await run(() => driver.bold?.(box()))
+      await select(0)
+      expect(words.text()).toBe('the log ')
+      await swap(words, 'uh the log ')
+      expect(draft()).toMatch(/^Check \*\*uh the log ?\*\* ?now$/)
     })
 
     it('another chat with the same words keeps its own', async () => {

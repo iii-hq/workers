@@ -25,6 +25,7 @@ import {
 import { type OpenedDraft, openDraft } from '@/lib/composer-editor/opened-draft'
 import { serializeEditorDoc } from '@/lib/composer-editor/to-markdown'
 import { COMPOSER_ATTACHMENT_NODE } from './nodes'
+import { placesOf, setPlaces } from './place'
 
 export type ChipPlacement = 'caret' | 'start' | 'end'
 
@@ -230,6 +231,7 @@ export function withChips(
  * Listeners hear of it as of any other change, so none keeps old positions.
  */
 export function loadDraft(editor: Editor, { doc }: OpenedDraft): void {
+  const places = placesOf(editor.state)
   editor.view.updateState(
     EditorState.create({
       doc,
@@ -244,6 +246,15 @@ export function loadDraft(editor: Editor, { doc }: OpenedDraft): void {
     transaction: editor.state.tr,
     appendedTransactions: [],
   })
+  if (places.size === 0) return
+  // The words a place was in are gone: it goes behind the new ones.
+  const { from } = Selection.atEnd(doc)
+  editor.view.dispatch(
+    setPlaces(
+      editor.state.tr,
+      new Map([...places.keys()].map((id) => [id, { from, to: from }])),
+    ),
+  )
 }
 
 /** Take chips out whose files are gone. It is no undo step of its own. */
@@ -305,13 +316,35 @@ export function applyMarkdownEdit(
     putChip(tr, positionAt(map, moved(offset)), id)
   }
   // The text has one place for both sides of a chip: the caret stays on its own.
-  let before = 0
-  state.doc.nodesBetween(0, state.selection.to, (node) => {
-    if (node.type.name === COMPOSER_ATTACHMENT_NODE) before += 1
-  })
+  const chipsBefore = (pos: number) => {
+    let before = 0
+    state.doc.nodesBetween(0, pos, (node) => {
+      if (node.type.name === COMPOSER_ATTACHMENT_NODE) before += 1
+    })
+    return before
+  }
   tr.setSelection(
-    TextSelection.create(tr.doc, positionAt(map, edit.cursorAfter) + before),
+    TextSelection.create(
+      tr.doc,
+      positionAt(map, edit.cursorAfter) + chipsBefore(state.selection.to),
+    ),
   )
+  const places = placesOf(state)
+  if (places.size > 0) {
+    const old = serializeEditorDoc(state.doc)
+    const carried = (pos: number) =>
+      positionAt(map, moved(flatToMarkdown(old, pmToFlat(old, pos)))) +
+      chipsBefore(pos)
+    setPlaces(
+      tr,
+      new Map(
+        [...places].map(([id, { from, to }]) => [
+          id,
+          { from: carried(from), to: carried(to) },
+        ]),
+      ),
+    )
+  }
   tr.setStoredMarks(marksAtOffset(map, edit.cursorAfter, tr.selection.$head))
   editor.view.dispatch(tr.scrollIntoView())
 }
