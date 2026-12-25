@@ -656,7 +656,8 @@ export function usePages(): Paged {
   )
   const value = () => whole().value
   const more = () => !!value()?.next
-  const failed = () => (end() && !end()?.value() ? (end()?.error() ?? null) : null)
+  // One that failed and is asked for again is on its way, though its slot keeps the error until it is here.
+  const failed = () => (end() && !end()?.value() && !end()?.busy() ? (end()?.error() ?? null) : null)
   const loading = () => !!end() && !end()?.value() && !failed()
   const many = () => value()?.repos.reduce((n, r) => n + r.items.length, 0) ?? 0
   // What one press still looks for: something that was not there.
