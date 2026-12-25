@@ -207,9 +207,9 @@ Two subpaths DO bundle (React-free helpers and hooks the Console itself
 uses): `@iii-dev/console-ui/format` — `formatRelative`, `formatDuration`,
 `formatBytes`, `errorMessage`/`errorCode`, `copyText`, `unwrapEnvelope` —
 and `@iii-dev/console-ui/hooks` — `useContainerNarrow`, `usePaneState`,
-`useCopyFlash`, `useWorkerLive` (fetch, then re-fetch on every call of the
-observed sources; re-read on tab focus while the observers are missing; no
-polling), `useDebounce`, `useSplitDrag` (pointer + arrow keys for a
+`useCopyFlash`, `useWorkerLive` (fetch, then re-fetch after calls of the
+observed sources, one read at a time; re-read on tab focus while the observers
+are missing; no polling), `useDebounce`, `useSplitDrag` (pointer + arrow keys for a
 `role="separator"`). A third, `@iii-dev/console-ui/agent-symbol`, bundles
 the agent marks: `AgentSymbol` (one mark per harness `icon` token with a
 Lucide-shaped `size`/`strokeWidth`/`className` API), `AGENT_SYMBOL_OPTIONS`
@@ -279,8 +279,7 @@ const dispose = host.iii.observe(
 ```
 
 `useWorkerLive` from `@iii-dev/console-ui/hooks` wraps that pattern: one
-handler, an observer per source, a fetch on mount and on every observed
-call.
+handler, an observer per source, a fetch on mount and after observed calls.
 
 ```tsx
 const live = useWorkerLive({
@@ -290,6 +289,64 @@ const live = useWorkerLive({
   fetch: () => host.iii.call('state::list', { scope: 'orders' }),
 })
 ```
+
+How often it reads:
+
+- Calls during a read are remembered, and one read follows. What a read answers
+  is shown even when calls keep coming; it is never older than what was shown.
+- After two seconds a read no longer holds back the next one. There are never
+  more than two at a time.
+- In a background tab, calls wait until the person is back, then it reads once.
+  Until that read has answered, `fresh` is false.
+- After a lost connection it reads once.
+- When a call has to be read and the read reaches nobody, it is tried again
+  after 1, 2, 4, 8 and 16 seconds. Then the next call asks, at most every 32
+  seconds. The data stays, with its `readAt`.
+- `refresh()` reads at once, always. Call it after the page changed something.
+
+When an event carries the changed row, `onEvent` puts it into the data and
+nothing is read. It is asked again about the answer of a read that was on its
+way, which may be from before the event:
+
+```tsx
+onEvent: (orders, event) => {
+  const { order } = event as { order?: Order }
+  const shown = orders.find((o) => o.id === order?.id)
+  // Not on this page of the list, or an older worker: read again.
+  if (!order || !shown) return undefined
+  if (order.updated_at < shown.updated_at) return orders
+  return orders.map((o) => (o === shown ? order : o))
+}
+```
+
+Every visit starts empty unless the read has a key. `remember` names the read
+and everything its answer depends on; the last answer then stays in the tab's
+memory (never on disk, at most 200 per page script, gone an hour after its
+last page closed) and the next visit shows it at once while it reads again:
+
+```tsx
+const live = useWorkerLive({
+  iii: host.iii,
+  handlerId: 'iii::orders-ui::events',
+  sources: ['orders::on-changed'],
+  fetch: () => host.iii.call('orders::list', { shop, status }),
+  remember: ['orders::list', { shop, status }],
+})
+```
+
+- `fresh` is false while `data` comes from the tab's memory, and `readAt` says
+  when it was read. Say so on the page, and disable what acts on the data
+  until `fresh`.
+- A changed key reads again by itself and never shows another key's data.
+- A read that reached nobody (a timeout, a worker that is away) changes
+  nothing: old data stays old, and what the page has read itself stays
+  `fresh` beside the `error`. Any other failure clears the data, for this
+  visit and the next. A `fetch` that wraps a failure in an error of its own
+  must carry the `code` over, or it counts as a refusal.
+- A page hears only its own reads. One that is open in another pane keeps what
+  it shows, also after a refusal there, until its own next read.
+- Leave `remember` out for secrets, sign-in links and codes, and the state of
+  a running sign-in: nothing is kept then.
 
 Full authoring guide: `workers/docs/sops/injectable-console-ui.md`.
 

@@ -17,7 +17,7 @@
  *
  * The host only mounts this page when the worktree worker is connected, so
  * there is no presence gate here; a failed `worktree::list` surfaces as the
- * "failed to load worktrees" alert.
+ * "failed to load worktrees" alert, or above the last list where there is one.
  */
 
 import {
@@ -32,7 +32,12 @@ import {
   StatusPanel,
   uiClasses,
 } from '@iii-dev/console-ui'
-import { useContainerNarrow, useWorkerLive } from '@iii-dev/console-ui/hooks'
+import { formatDateTime } from '@iii-dev/console-ui/format'
+import {
+  useContainerNarrow,
+  useDateTimeFormat,
+  useWorkerLive,
+} from '@iii-dev/console-ui/hooks'
 import { CircleAlert, GitBranch, RefreshCw } from '@iii-workers/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { WorktreeDetailPanel } from './WorktreeDetailPanel'
@@ -40,6 +45,7 @@ import { WorktreeGraph } from './WorktreeGraph'
 import {
   cn,
   listWorktrees,
+  WORKTREE_LIST_FUNCTION_ID,
   WORKTREE_LIFECYCLE_FUNCTIONS,
   type WorktreeInfo,
 } from './worktree-data'
@@ -60,11 +66,12 @@ export function WorktreesPage({
 }: { host: Host } & Partial<PageRenderProps>) {
   // Per-tab handler id (host.iii namespaces it `::<browserId>`); the `iii::`
   // prefix keeps the per-event invocations out of the trace feed.
-  const { data, loading, error, live, refresh } = useWorkerLive({
+  const { data, loading, error, live, refresh, fresh, readAt } = useWorkerLive({
     iii: host.iii,
     sources: WORKTREE_LIFECYCLE_FUNCTIONS,
     fetch: () => listWorktrees(host),
     handlerId: 'iii::worktree-ui::events',
+    remember: [WORKTREE_LIST_FUNCTION_ID],
   })
   const worktrees = data ?? NO_WORKTREES
 
@@ -113,7 +120,17 @@ export function WorktreesPage({
 
   const { ref: bodyRef, narrow } = useContainerNarrow({ below: NARROW_BELOW })
 
-  const countLabel = loading ? '...' : String(worktrees.length)
+  const countLabel = loading && !data ? '...' : String(worktrees.length)
+  // From the tab's memory, until this page has read the list itself.
+  const old = data !== null && !fresh
+  const dateTimeFormat = useDateTimeFormat()
+  const asOf = readAt
+    ? `as of ${formatDateTime(
+        readAt,
+        { date: { dateStyle: 'medium' }, time: { timeStyle: 'short' } },
+        dateTimeFormat,
+      )}`
+    : ''
 
   // Narrow: one pane at a time — selecting a worktree drills into its
   // detail, back deselects. A worktree removed out from under the
@@ -130,11 +147,16 @@ export function WorktreesPage({
         actions={
           <>
             <LiveBadge
-              live={live}
+              live={live && !old}
+              label={
+                old ? (loading ? 'Updating' : 'Not updated') : undefined
+              }
               title={
-                live
-                  ? 'updates arrive through the worktree lifecycle observers'
-                  : 'observers unavailable; refreshing when the tab regains focus'
+                old
+                  ? `from an earlier read, ${asOf}`
+                  : live
+                    ? 'updates arrive through the worktree lifecycle observers'
+                    : 'observers unavailable; refreshing when the tab regains focus'
               }
             />
             <Button
@@ -167,12 +189,17 @@ export function WorktreesPage({
           <div className="wt-ui-canvas" tabIndex={-1} data-autofocus="">
             {error ? (
               <StatusPanel
-                variant="alert"
+                variant={data ? 'warn' : 'alert'}
                 icon={<CircleAlert size={18} aria-hidden />}
-                headline="failed to load worktrees"
+                headline={
+                  data
+                    ? `could not update; shown ${asOf}`
+                    : 'failed to load worktrees'
+                }
                 detail={error}
               />
-            ) : loading && worktrees.length === 0 ? (
+            ) : null}
+            {error && !data ? null : loading && worktrees.length === 0 ? (
               <div className="wt-ui-skel" aria-hidden>
                 <Skeleton className="bar w40" />
                 <Skeleton className="bar w75" />
