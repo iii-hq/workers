@@ -4,11 +4,12 @@
 
 ### Added
 
-- **Nothing queued starts by itself after a worker's restart.** When the worker
-  of another harness restarts or stays away in the middle of a turn, what the
-  person queued is held, as when the harness itself starts again, and goes out
-  with Resume or their next message. Before, the next message started at once,
-  or was written into the chat as failed while the worker was away.
+- **What a person queued doesn't start by itself after a worker's restart.** When
+  the worker of another harness restarts or stays away in the middle of a turn,
+  messages sent with `options.hold_on_restart` are held, as when the harness
+  itself starts again, and go out with Resume or the person's next message.
+  Before, the next one started at once, or was written into the chat as failed
+  while the worker was away. Other queued messages still do.
 - **A stopped or failed chat can go on, in every harness.** `harness::resume
   { session_id, turn_id? }`, internal, starts a turn that goes on where the last
   one stopped, after a Stop, any error or the step limit, and then releases the

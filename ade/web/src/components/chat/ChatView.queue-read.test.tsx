@@ -321,6 +321,29 @@ it('a reload waits until the draft is saved, however often that takes', async ()
   expect(saved).toEqual([])
 })
 
+it.each([
+  ['a message waits', () => [PLUMS]],
+  ['nothing waits', () => []],
+])('a reload waits until the harness has the Stop: %s', async (_what, rows) => {
+  let stopped = () => {}
+  abortRun.mockReturnValue(
+    new Promise<void>((resolve) => {
+      stopped = resolve
+    }),
+  )
+  await open()
+  await read(rows())
+  await pressStop()
+  await pass()
+  expect(abortRun).toHaveBeenCalledOnce()
+  const reload = vi.fn()
+  await act(async () => void reloadReady().then(reload))
+  await pass(1_000)
+  expect(reload).not.toHaveBeenCalled()
+  await act(async () => stopped())
+  expect(reload).toHaveBeenCalledOnce()
+})
+
 it('Stop does not read a queue it knows', async () => {
   await open()
   await read([PLUMS])
@@ -452,6 +475,46 @@ it('it still waited after all: the next Stop takes it out, and it is in the box 
   expect(mocks.draft).toBe(PLUMS.text)
   expect(spoken().at(-1)).toContain('It is back in the composer')
 })
+
+it.each([
+  ['the same view, which knows the queue', ['a'], 'a', false],
+  ['the same view, which has to read the queue', ['a'], 'a', true],
+  ['another view of the chat', ['a', 'b'], 'b', false],
+])(
+  'Remove, then Stop before it has answered, in %s',
+  async (_where, views, view, isUnread) => {
+    let removed = (_removed: boolean) => {}
+    removeQueued.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          removed = resolve
+        }),
+    )
+    await open('', views)
+    for (const _ of views) await read([PLUMS])
+    await act(async () =>
+      host
+        .querySelector<HTMLElement>('[aria-label="Remove from queue"]')
+        ?.click(),
+    )
+    if (isUnread) {
+      await act(async () => ring())
+      await read('fail')
+    }
+    await open('', [view])
+    await pressStop()
+    await pass()
+    if (isUnread) await read([PLUMS])
+    // Before that the harness would write the message into the chat.
+    expect(abortRun).not.toHaveBeenCalled()
+    await act(async () => removed(true))
+    await pass()
+    expect(abortRun).toHaveBeenCalledOnce()
+    expect(removeQueued).toHaveBeenCalledOnce()
+    expect(mocks.draft).toBe('')
+    expect(spoken()).toEqual([])
+  },
+)
 
 it('a Stop that could not read the queue says so', async () => {
   await open()

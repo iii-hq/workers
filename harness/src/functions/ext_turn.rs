@@ -1185,7 +1185,7 @@ async fn launch(
     {
         tracing::warn!(session_id, %error, "could not mark the foreign session working");
     }
-    let preview = message.and_then(|(message, _)| super::send::message_preview(message));
+    let preview = message.and_then(|(message, entry_id)| preview(message, entry_id));
     deps.events
         .emit_started(
             session_id,
@@ -2597,6 +2597,14 @@ impl ExtTurnRecord {
         let entry = self.undelivered_entry_id.as_ref();
         entry.is_some_and(|id| !id.ends_with(GO_ON_SUFFIX))
     }
+}
+
+/// What names a turn in a client's list of turns: the start of the person's message, and
+/// nothing for a turn that goes on ([`go_on`]), whose sentence nobody wrote.
+fn preview(message: &AgentMessage, entry_id: &str) -> Option<String> {
+    (!entry_id.ends_with(GO_ON_SUFFIX))
+        .then(|| super::send::message_preview(message))
+        .flatten()
 }
 
 /// `harness::resume` of a turn another harness ran: as [`retry`], also after a stop,
