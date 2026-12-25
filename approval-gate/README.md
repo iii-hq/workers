@@ -356,7 +356,7 @@ are counted per function and reason) and unordered. Reconcile with one
 | Function | Args | Called when | Event (`input` and `output`) |
 |---|---|---|---|
 | `approval::on-pending-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a call was held and its inbox record written (async, off the hook's hot path) | `PendingApprovalRecord & { status: "pending" }` — redacted args, session context: self-sufficient for notification copy |
-| `approval::on-pending-resolved` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a pending call left the inbox (exactly once per record) | `PendingResolvedEvent { session_id, turn_id, function_call_id, function_id, outcome: "allow" \| "deny" \| "aborted", reason?, session_metadata?, resolved_at }` — `reason` is the operator's, on deny |
+| `approval::on-pending-resolved` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a pending call left the inbox (exactly once per record) | `PendingResolvedEvent { session_id, turn_id, function_call_id, function_id, outcome: "allow" \| "deny" \| "aborted", reason?, decided_by?, session_metadata?, resolved_at }` — `reason` is the operator's, on deny; `decided_by` the name of the connection the decision came in by |
 
 A multi-tenant notification worker observes only its own sessions by
 filtering on the record's denormalized `session_metadata`, and reads the

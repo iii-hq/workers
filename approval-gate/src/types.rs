@@ -273,6 +273,11 @@ pub struct PendingResolvedEvent {
     /// Operator-supplied on deny.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The name of the connection the decision came in by (`iii-cli:call`,
+    /// `browser:…`). Absent when nobody decided (the floor refused the call, or
+    /// it was cleaned up) or another answer had settled the call first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by: Option<String>,
     /// Tenancy routing, from the record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_metadata: Option<JsonMap>,

@@ -17,11 +17,28 @@ pub struct ResolveFsScope {
     pub grants: Vec<String>,
 }
 
+/// How a held call was decided.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ApprovalNote {
+    /// `allow` or `deny`.
+    pub decision: String,
+    /// The name of the connection the decision came in by (`iii-cli:call`,
+    /// `browser:…`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
 pub struct FunctionResolveRequest {
     pub session_id: String,
     pub turn_id: String,
     pub function_call_id: String,
+    /// How the held call was decided, for the reader of the transcript: kept
+    /// as `approval` in the `origin` of the call's result entry. The model
+    /// does not see it. Left out when this settles something else about the
+    /// call, such as its access to a folder: the call's own decision stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<ApprovalNote>,
     /// `deliver` (default) supplies the result; `execute` releases a
     /// hook-held call through the remaining call pipeline.
     #[serde(default, skip_serializing_if = "Option::is_none")]

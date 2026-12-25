@@ -260,6 +260,12 @@ export interface ThoughtMessage extends BaseMessage {
   startedAt?: number
 }
 
+/** How a held call was decided (`origin.approval` of its result entry). */
+export interface ApprovalNote {
+  decision: 'allow' | 'deny'
+  by?: string
+}
+
 export interface FunctionCallMessage extends BaseMessage {
   role: 'function-call'
   functionId: string
@@ -294,6 +300,9 @@ export interface FunctionCallMessage extends BaseMessage {
   sessionId?: string
   /** Engine namespace of a held call — shown in the prompt and echoed on approval::resolve. */
   namespace?: string
+  /** How a held call was decided, from its result entry: `by` is the name of
+   * the connection the decision came in by. */
+  approval?: ApprovalNote
   /**
    * Present when this pending call is a filesystem-access grant request rather
    * than a plain function-call approval — renders `FilesystemAccessPrompt`

@@ -530,6 +530,7 @@ type PendingResolvedEvent = {
   function_id: string;
   outcome: "allow" | "deny" | "timeout" | "aborted";
   reason?: string;              // operator-supplied on deny
+  decided_by?: string;          // the name of the connection the decision came in by
   session_metadata?: Record<string, unknown>;  // tenancy routing, from the record
   resolved_at: number;
 };

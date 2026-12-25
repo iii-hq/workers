@@ -447,6 +447,8 @@ impl BootOpts {
 
 pub struct TestStack {
     pub iii: Arc<IIIClient>,
+    /// For a test that connects a worker of its own.
+    pub engine_url: String,
     pub deps: Arc<Deps>,
     /// The live config snapshot the handlers read (same cell as
     /// `deps.config`); write to it to drive per-call tuning knobs and
@@ -725,6 +727,7 @@ pub async fn boot(engine: &Engine, opts: BootOpts) -> TestStack {
     guard.0 = None;
     TestStack {
         iii,
+        engine_url: engine.url.clone(),
         deps,
         config,
         harness_calls,

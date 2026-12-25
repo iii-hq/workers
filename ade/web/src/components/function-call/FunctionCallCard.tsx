@@ -58,9 +58,13 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { approvalText } from '@/lib/sessions/approval-note'
 import { JsonHighlight } from '@/lib/syntax'
 import { cn } from '@/lib/utils'
-import type { FunctionCallMessage as FunctionCallMessageType } from '@/types/chat'
+import type {
+  ApprovalNote,
+  FunctionCallMessage as FunctionCallMessageType,
+} from '@/types/chat'
 import {
   OBSERVE_FUNCTION_ID,
   type ObserveRowTitle,
@@ -550,9 +554,11 @@ function FunctionCallRowMeta({
  */
 function FunctionCallRowFooter({
   functionId,
+  approval,
   raw,
 }: {
   functionId: string
+  approval?: ApprovalNote
   raw?: { input: unknown; output: unknown }
 }) {
   const [showRaw, setShowRaw] = useState(false)
@@ -569,6 +575,14 @@ function FunctionCallRowFooter({
           label="copy function id"
           className="chat-tool-row__fn-copy shrink-0"
         />
+        {approval ? (
+          <span
+            className="min-w-0 truncate font-inter text-meta text-ink-faint"
+            data-approval-note=""
+          >
+            {approvalText(approval)}
+          </span>
+        ) : null}
         {raw ? (
           <Pressable
             aria-expanded={showRaw}
@@ -903,6 +917,7 @@ export function FunctionCallCard({
               </div>
               <FunctionCallRowFooter
                 functionId={message.functionId}
+                approval={message.approval}
                 raw={{ input: rawInput, output: rawOutput }}
               />
             </div>
@@ -987,7 +1002,10 @@ export function FunctionCallCard({
             </div>
           )}
           {description || observeTitle !== undefined ? (
-            <FunctionCallRowFooter functionId={message.functionId} />
+            <FunctionCallRowFooter
+              functionId={message.functionId}
+              approval={message.approval}
+            />
           ) : null}
         </div>
       ) : open && !displayCustomTerminal ? (
@@ -1025,6 +1043,7 @@ export function FunctionCallCard({
           {showFooter ? (
             <FunctionCallRowFooter
               functionId={message.functionId}
+              approval={message.approval}
               raw={
                 !running && hasCustomTerminal
                   ? { input: rawInput, output: rawOutput }
@@ -1055,6 +1074,7 @@ export function FunctionCallCard({
         <div className="chat-tool-row__body">
           <FunctionCallRowFooter
             functionId={message.functionId}
+            approval={message.approval}
             raw={{ input: rawInput, output: rawOutput }}
           />
         </div>

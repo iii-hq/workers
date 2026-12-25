@@ -2072,6 +2072,25 @@ describe('applyEntryUpsert', () => {
     })
   })
 
+  it('keeps how a call was decided, also when its entry is read again', () => {
+    const call = assistantItem('e-a', [
+      {
+        type: 'function_call',
+        id: 'fc-1',
+        function_id: 'shell::run',
+        arguments: {},
+      },
+    ])
+    const approval = { decision: 'allow', by: 'iii-cli:call' }
+    const result = {
+      ...resultItem('e-r', 'fc-1', 'ok'),
+      origin: { turn_id: 't', approval },
+    }
+    const settled = applyEntryUpsert(applyEntryUpsert([], call), result)
+    expect(settled[0]).toMatchObject({ output: expect.anything(), approval })
+    expect(applyEntryUpsert(settled, call)[0]).toMatchObject({ approval })
+  })
+
   it('carries filesystemAccess through a snapshot re-derivation while pending', () => {
     const local: Message = {
       id: 'local-1',
