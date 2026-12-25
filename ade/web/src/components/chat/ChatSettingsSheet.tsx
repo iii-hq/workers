@@ -5,7 +5,7 @@ import {
   SlidersHorizontal,
   Sparkles,
 } from '@iii-workers/icons'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useRef, useState } from 'react'
 import { FullModeConfirmContent } from '@/components/permissions/FullModeConfirmDialog'
 import { PermissionModePickerPanel } from '@/components/permissions/PermissionModePicker'
 import { FolderGlyph } from '@/components/projects/ProjectDot'
@@ -199,17 +199,28 @@ export function ChatSettingsSheet({
     })
   }
 
+  // Once a worker's control was here it stays, whatever page is shown and also
+  // after this closes: one that is making a worktree still moves the chat.
+  const hadControls = useRef(false)
+  if (open && projectControls) hadControls.current = true
+  const keeps = hadControls.current && Boolean(projectControls)
+  const atSettings = navigation.page === 'settings'
+
   return (
     <BottomSheet open={open} onOpenChange={handleOpenChange}>
       <BottomSheetContent
+        keepMounted={keeps}
         className={
           navigation.page === 'directory'
             ? 'mx-auto h-[min(36rem,calc(100dvh-1.5rem))] max-w-115'
             : 'mx-auto max-w-115'
         }
       >
-        {navigation.page === 'settings' ? (
+        {atSettings || keeps ? (
           <SheetPage
+            className={atSettings ? undefined : 'hidden'}
+            // The page in sight names the sheet.
+            dialogSemantics={atSettings}
             title="Chat settings"
             description="Applies to your next message."
             contentClassName="space-y-5 px-4 pb-1"

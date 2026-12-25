@@ -1376,6 +1376,7 @@ export function ChatAside({
       <>
         <PhonePanel
           open={sheetOpen}
+          keeps={Boolean(folder?.controls)}
           onOpenChange={onSheetOpenChange}
           onClosed={landPendingShow}
           title={conversation.title}
@@ -1904,6 +1905,7 @@ export function SelectionToolbar({
  */
 function PhonePanel({
   open,
+  keeps,
   onOpenChange,
   onClosed,
   title,
@@ -1912,6 +1914,9 @@ function PhonePanel({
   children,
 }: {
   open: boolean
+  /** Holds a worker's control: once it was open it stays mounted, so one that
+   *  is making a worktree still moves the chat there after this closes. */
+  keeps: boolean
   onOpenChange: (open: boolean) => void
   /** The close has finished: its slide out is over, the drawer is gone. */
   onClosed?: () => void
@@ -1920,6 +1925,8 @@ function PhonePanel({
   options: ReactNode
   children: ReactNode
 }) {
+  const wasOpen = useRef(false)
+  if (open) wasOpen.current = true
   return (
     <Sheet
       open={open}
@@ -1928,7 +1935,7 @@ function PhonePanel({
         if (!next) onClosed?.()
       }}
     >
-      <SheetPortal>
+      <SheetPortal keepMounted={keeps && wasOpen.current}>
         <PortalScope>
           <SheetScrim />
           <PhonePanelContent
@@ -1979,7 +1986,7 @@ function PhonePanelContent({
   onClose: () => void
   children: ReactNode
 }) {
-  // Mounted only while open, so the fit starts with the panel on screen.
+  // Not mounted before it was open, so the fit starts with the panel on screen.
   const ref = useRef<HTMLDivElement>(null)
   useVisualViewportFit(ref)
   const swipe = useRef<{ x: number; y: number; id: number } | null>(null)

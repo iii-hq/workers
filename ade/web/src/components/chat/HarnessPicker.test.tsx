@@ -1,7 +1,4 @@
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -85,26 +82,12 @@ describe('the Harness chip (chat harnesses M2)', () => {
     )
   })
 
-  // Prevents: the harness's name keeping its width in a narrow composer
-  // row while the model's name, the last to give way, is squeezed out.
-  it('is only its mark in the composer’s own line', async () => {
+  // The composer's own line shows only its mark (e2e/composer-width.spec.ts).
+  it('keeps its name to hover and to hear, whatever the composer folds away', async () => {
     const { trigger } = await mount()
     expect(trigger?.querySelector('.composer-fold-label')?.textContent).toBe(
       'iii',
     )
-    const css = readFileSync(
-      join(dirname(fileURLToPath(import.meta.url)), 'conversation-design.css'),
-      'utf8',
-    )
-    // In the composer's own line, on a desktop and a phone, and at any
-    // width: outside every container query. Not in the tray above it.
-    const rule =
-      /:is\(\.composer-desktop-toolbar, \.composer-mobile-toolbar\)\s+\[data-harness-trigger\]\s+:is\(\.composer-fold-label, \[data-iii-icon="chevron-down"\]\)\s*\{\s*display: none;/
-    const at = css.search(rule)
-    expect(at).toBeGreaterThan(-1)
-    const before = css.slice(0, at)
-    expect(before.split('{').length).toBe(before.split('}').length)
-    // The name is still there to hover and to hear.
     expect(trigger?.title).toBe('iii')
     expect(trigger?.getAttribute('aria-label')).toBe('Harness: iii')
   })

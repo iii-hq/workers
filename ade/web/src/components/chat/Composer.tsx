@@ -1569,9 +1569,10 @@ export function Composer({
                   {...folderPicker}
                   color={projectColor}
                   locked={workingDirLocked}
-                  disabled={optionsDisabled || workingDirPending}
+                  // Out of sight it takes no request, now or once it is back.
+                  disabled={optionsDisabled || workingDirPending || !showTray}
                   openRequest={
-                    showTray && folderRequest?.part === 'folder'
+                    folderRequest?.part === 'folder'
                       ? folderRequest.seq
                       : undefined
                   }

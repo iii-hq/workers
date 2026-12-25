@@ -147,9 +147,10 @@ function Host({
   )
 }
 
-const settle = () =>
+/** All that was due within `ms`, by the test's clock and not the machine's. */
+const settle = (ms = 400) =>
   act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    await vi.advanceTimersByTimeAsync(ms)
   })
 
 async function open(chat: Conversation, backend: Partial<ChatBackend> = {}) {
@@ -181,6 +182,7 @@ async function run(id: string) {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers()
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('matchMedia', (query: string) => ({
     matches: query.includes('reduced-motion')
@@ -237,6 +239,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -304,6 +307,33 @@ describe('the folder row', () => {
     await open({ ...newChat, draft: false, hydrated: false })
     expect(row()).toBeNull()
     expect(button()).toBeNull()
+  })
+
+  // Prevents: a list of folders that opens on its own and takes the caret.
+  it('opens no picker by itself when it comes back', async () => {
+    await open(newChat, {
+      queueMessage: async () => {},
+      stream: async function* () {},
+    })
+    await run('folder')
+    expect(folderNamed('other')).not.toBeNull()
+    await act(async () =>
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    )
+    await settle()
+    expect(folderNamed('other')).toBeNull()
+    await send('On you go')
+    expect(row()).toBeNull()
+    await act(async () => saveKeepFolderRow(true))
+    await settle()
+    expect(row()).not.toBeNull()
+    expect(folderNamed('other')).toBeNull()
   })
 
   it('stays with the setting', async () => {
@@ -480,6 +510,15 @@ describe('once the row is gone, with a Context pane', () => {
     const drawer = document.querySelector('[data-side-panel-phone]')
     expect(drawer?.contains(document.activeElement)).toBe(true)
     expect(document.activeElement?.hasAttribute('data-branch')).toBe(true)
+    // Closed, it keeps a control that is making a worktree.
+    await act(async () =>
+      drawer
+        ?.querySelector<HTMLElement>('[aria-label="Close the context pane"]')
+        ?.click(),
+    )
+    await settle()
+    expect(drawer?.closest('[hidden]')).not.toBeNull()
+    expect(mocks.gone).not.toHaveBeenCalled()
   })
 })
 
@@ -541,5 +580,21 @@ describe('once the row is gone, with the Project section hidden', () => {
     const sheet = document.querySelector('[role="dialog"]')
     expect(sheet?.textContent).toContain('Working directory')
     expect(sheet?.querySelector('[data-branch]')).not.toBeNull()
+    // Another page of it, or closed: a control that is making a worktree stays.
+    const press = async (what: string) => {
+      await act(async () =>
+        [...(sheet?.querySelectorAll('button') ?? [])]
+          .find((each) => each.textContent?.includes(what))
+          ?.click(),
+      )
+      await settle()
+    }
+    await press('Working directory')
+    expect(
+      sheet?.querySelector('[aria-label="Back to chat settings"]'),
+    ).not.toBeNull()
+    await press('Close')
+    expect(sheet?.closest('[hidden]')).not.toBeNull()
+    expect(mocks.gone).not.toHaveBeenCalled()
   })
 })
