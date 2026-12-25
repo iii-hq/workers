@@ -20,6 +20,10 @@
 
 ### Added
 
+- **Type or paste from anywhere, and it lands in the chat.** A letter or a paste that no field takes
+  goes to the end of the draft of the chat used last. A worker's page keeps keys of its own with
+  `data-page-keys` or `aria-keyshortcuts` and marks a card for a secret with `data-private-entry`
+  (`ade/injectable-ui`).
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
