@@ -452,5 +452,16 @@ export function useUnsentChats({
     sentHere.current.add(id)
   }, [])
 
-  return { isWritten, keepText, takeAway, letGo, beginSend }
+  /** It didn't go out: an empty composer is the person's own doing again. */
+  const endSend = useCallback(
+    (id: string) => {
+      sending.current.delete(id)
+      const chat = conversationsRef.current.find((c) => c.id === id)
+      // Without a session of this tab's making, another tab may send it next.
+      if (chat && isUnsent(chat)) sentHere.current.delete(id)
+    },
+    [conversationsRef],
+  )
+
+  return { isWritten, keepText, takeAway, letGo, beginSend, endSend }
 }

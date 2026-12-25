@@ -333,9 +333,6 @@ export interface NewDraft {
   placed?: boolean
 }
 
-/** A blank draft for a kept one to fill: no words, no model picked. */
-const blankConversation = () => emptyConversation(null, DEFAULT_THINKING_LEVEL)
-
 export function emptyConversation(
   defaultModel: ModelId | null,
   defaultThinkingLevel: ThinkingLevel,
@@ -1514,6 +1511,7 @@ export function applyConversationStatusEvent(
   return {
     ...conversation,
     status: event.status,
+    awaitedTurn: undefined,
     statusReason: event.status_reason,
     serverMetaUpdatedAt: Math.max(
       conversation.serverMetaUpdatedAt ?? -Infinity,
@@ -1729,6 +1727,7 @@ export function mergeConversationMeta(
   if (statusIsStale) {
     merged.status = existing.status
     merged.statusReason = existing.statusReason
+    merged.awaitedTurn = existing.awaitedTurn
     merged.serverStatusUpdatedAt = existing.serverStatusUpdatedAt
   }
   return reconcileLegacySkillMigration(existing, merged)
@@ -1842,11 +1841,36 @@ export function appendMessageToConversation(
   if (startsTurn) {
     next.status = 'working'
     next.statusReason = undefined
+    const { status, statusReason } = c.awaitedTurn ?? c
+    next.awaitedTurn = { messageId: message.id, status, statusReason }
   }
   if (!c.titleManual && startsTurn && hasNoAsk(c)) {
     next.title = deriveTitle(message.content)
   }
   return next
+}
+
+/** See `ConversationsApi.settleUnsentMessage`. A turn the server has reported
+ *  since, or that a later message waits for, stays as it is. */
+export function withoutUnsentMessage(
+  c: Conversation,
+  messageId: string,
+  { keepRow }: { keepRow: boolean },
+): Conversation {
+  const awaited = c.awaitedTurn?.messageId === messageId ? c.awaitedTurn : null
+  return {
+    ...c,
+    messages: keepRow
+      ? c.messages
+      : c.messages.filter((m) => m.id !== messageId),
+    ...(awaited
+      ? {
+          status: awaited.status,
+          statusReason: awaited.statusReason,
+          awaitedTurn: undefined,
+        }
+      : {}),
+  }
 }
 
 export interface ConversationsApi {
@@ -1881,6 +1905,8 @@ export interface ConversationsApi {
   } | null
   /** A chat's first message is on its way: its words stay kept until then. */
   beginFirstSend?: (id: string) => void
+  /** It didn't go out. Call it once the composer is empty, before it is filled again. */
+  endFirstSend?: (id: string) => void
   /**
    * Bring back an unsent draft under its own id (a column of the shared layout shows it, but this browser never
    * had it, or lost it in a reload): local only, materialised on its first send like any draft. Not selected.
@@ -1956,6 +1982,15 @@ export interface ConversationsApi {
   chooseNoProject: (id: string) => void
   appendMessage: (id: string, message: Message) => void
   updateMessage: (id: string, messageId: string, patch: MessagePatch) => void
+  /**
+   * This message's send failed: the chat stops waiting for its turn, and its
+   * row leaves the thread unless the message may have arrived (`keepRow`).
+   */
+  settleUnsentMessage: (
+    id: string,
+    messageId: string,
+    options: { keepRow: boolean },
+  ) => void
   compactConversation: (id: string, marker: Message) => void
   /**
    * Fetch the page of history above the loaded window and put it in front.
@@ -3881,6 +3916,21 @@ export function useConversations(
     [missingSessionIds],
   )
 
+  /** A new chat as this browser starts one: its last model, effort and speed. */
+  const startChat = (draft?: NewDraft): Conversation =>
+    emptyConversation(
+      startingModel(
+        loadLastModel(),
+        catalogSig ? new Set(catalogSig.split('\u0001')) : null,
+        preferredModel,
+        firstCatalogKey,
+      ),
+      loadLastThinkingLevel() ?? DEFAULT_THINKING_LEVEL,
+      draft,
+      loadLastSpeed() ?? DEFAULT_SPEED,
+    )
+  const startChatRef = useRef(startChat)
+  startChatRef.current = startChat
   const handToSessionRef = useRef(
     async (_id: string, _text: string, _files: Attachment[]) => {},
   )
@@ -3890,13 +3940,14 @@ export function useConversations(
     takeAway: takeUnsentAway,
     letGo: letUnsentGo,
     beginSend: beginFirstSend,
+    endSend: endFirstSend,
   } = useUnsentChats({
     conversations,
     conversationsRef,
     setConversations,
     draftTextsRef,
     draftAttachmentsRef,
-    blank: blankConversation,
+    blank: useCallback(() => startChatRef.current(), []),
     handToSession: useCallback(
       (id: string, text: string, files: Attachment[]) =>
         handToSessionRef.current(id, text, files),
@@ -3941,30 +3992,13 @@ export function useConversations(
         requestComposerFocus()
         return pending.id
       }
-      const next = emptyConversation(
-        startingModel(
-          loadLastModel(),
-          catalogSig ? new Set(catalogSig.split('\u0001')) : null,
-          preferredModel,
-          firstCatalogKey,
-        ),
-        loadLastThinkingLevel() ?? DEFAULT_THINKING_LEVEL,
-        draft,
-        loadLastSpeed() ?? DEFAULT_SPEED,
-      )
+      const next = startChatRef.current(draft)
       if (!loadLastModel() && !preferredModel) seatedRef.current.add(next.id)
       setConversations((list) => [next, ...list])
       setActiveId(next.id)
       return next.id
     },
-    [
-      conversations,
-      activeId,
-      preferredModel,
-      catalogSig,
-      firstCatalogKey,
-      isWritten,
-    ],
+    [conversations, activeId, preferredModel, isWritten],
   )
 
   const discardDraft = useCallback(
@@ -4647,6 +4681,12 @@ export function useConversations(
     [patchConversation],
   )
 
+  const settleUnsentMessage = useCallback(
+    (id: string, messageId: string, options: { keepRow: boolean }) =>
+      patchConversation(id, (c) => withoutUnsentMessage(c, messageId, options)),
+    [patchConversation],
+  )
+
   const compactConversation = useCallback(
     (id: string, marker: Message) =>
       patchConversation(id, (c) =>
@@ -5142,6 +5182,7 @@ export function useConversations(
     createNew,
     discardDraft,
     beginFirstSend,
+    endFirstSend,
     restoreDraft,
     select,
     watchConversation,
@@ -5164,6 +5205,7 @@ export function useConversations(
     chooseNoProject,
     appendMessage,
     updateMessage,
+    settleUnsentMessage,
     compactConversation,
     loadOlderMessages,
     loadActivityEntries,

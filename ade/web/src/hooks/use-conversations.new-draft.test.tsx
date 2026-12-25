@@ -17,6 +17,11 @@ import {
 } from '@/lib/sessions/api'
 import { subscribeSessionDirectory } from '@/lib/sessions/events'
 import type { SessionMeta } from '@/lib/sessions/types'
+import {
+  saveLastModel,
+  saveLastSpeed,
+  saveLastThinkingLevel,
+} from '@/lib/storage'
 import { isOnlyInTab } from '@/lib/unsent-chats'
 import type { Attachment } from '@/types/chat'
 import { type ConversationsApi, useConversations } from './use-conversations'
@@ -278,6 +283,28 @@ describe('unsent chats', () => {
     await act(async () => close())
   })
 
+  it('leaves a chat ready to send where another tab emptied it', async () => {
+    saveLastModel('openai::gpt-6-astra')
+    saveLastThinkingLevel('high')
+    saveLastSpeed('fast')
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.setDraftText(id, 'only once'))
+    let close = () => {}
+    await act(async () => {
+      close = api.watchConversation(id)
+    })
+    await otherTab(id, null)
+    const left = api.conversations.find((c) => c.id === id)
+    expect(left).toMatchObject({
+      model: 'openai::gpt-6-astra',
+      thinkingLevel: 'high',
+      speed: 'fast',
+    })
+    expect(left?.draftText).toBeUndefined()
+    await act(async () => close())
+  })
+
   it("keeps another tab's words as a chat of their own instead of writing over them", async () => {
     await boot()
     const { id } = newChat()
@@ -317,6 +344,31 @@ describe('unsent chats', () => {
     })
     await boot()
     expect(api.getDraftText(id)).toBe('send me')
+  })
+
+  it('lets a chat go when its only file cannot be read back for the send', async () => {
+    await boot()
+    const { id } = newChat()
+    const chip = chipOf('only')
+    await act(async () => api.setDraftAttachments(id, [chip]))
+    expect(record(id)?.files).toHaveLength(1)
+    await act(async () => {
+      api.beginFirstSend?.(id)
+      api.setDraftText(id, '')
+      api.setDraftAttachments(id, [])
+    })
+    // The send may still go through: nothing of it is let go.
+    expect(files.get(id)?.size).toBe(1)
+    // The browser lost it, and the send puts back the name it has.
+    files.delete(id)
+    const { file: _bytes, ...named } = chip
+    await act(async () => {
+      api.endFirstSend?.(id)
+      api.setDraftText(id, '')
+      api.setDraftAttachments(id, [named])
+    })
+    expect(api.getDraftAttachments(id) ?? []).toEqual([])
+    expect(record(id)).toBeNull()
   })
 
   it('gives words left behind to the session that came all the same', async () => {
