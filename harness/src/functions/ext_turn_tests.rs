@@ -978,6 +978,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
                 "options":{"require_existing_session":true}})),
             target.clone(),
             Some(read_before.clone()),
+            None,
         )
     };
 
@@ -4782,6 +4783,54 @@ async fn a_claude_code_send_joins_the_project_of_its_folder() {
         turns[0]["skip_permissions"],
         json!({ "on": false, "source": "project" })
     );
+}
+
+// Prevents (D-269): a Claude Code chat begun in the Console, which makes its
+// session first, being nobody's; or one of a channel's becoming the person's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_first_message_of_a_claude_code_session_says_who_opened_it() {
+    for (worker, first, stored) in [
+        ("browser:1", json!([]), json!({ "started_from": "chat" })),
+        ("browser:1", json!([{ "entry_id": "e_1" }]), Value::Null),
+        ("slack", json!([]), json!({ "started_from": "slack" })),
+    ] {
+        let (stack, _dir) = claude_code_harness(true).await;
+        {
+            let mut data = stack.data.lock().unwrap();
+            data.patch_meta = true;
+            let row = json!({ "session_id": "s1", "harness": "claude-code", "metadata": {} });
+            data.sessions.insert("s1".into(), row);
+            let said = first.as_array().cloned().unwrap();
+            data.messages.insert("s1".into(), said);
+        }
+        let caller = iii_sdk::InvocationCtx {
+            function_id: "harness::send".into(),
+            invocation_id: "i".into(),
+            caller: Some(iii_sdk::Caller {
+                worker_name: Some(worker.into()),
+                ..Default::default()
+            }),
+            activation: None,
+            observe_depth: 0,
+            metadata: None,
+            traceparent: None,
+            baggage: None,
+        };
+        let req = request(json!({
+            "session_id": "s1", "message": "Publish my commits", "idempotency_key": "k1"
+        }));
+        let send = crate::functions::send::handle_call(&stack.deps, req);
+        let send = iii_sdk::scope(caller, Box::pin(send));
+        let context = iii_activity::ExecutionContext::default();
+        let sent = match worker {
+            "slack" => iii_activity::with_context(&context.started_from("slack", None), send).await,
+            _ => send.await,
+        };
+        sent.unwrap();
+        let data = stack.data.lock().unwrap();
+        let kept = &data.sessions["s1"]["metadata"]["activity_context"];
+        assert_eq!(kept, &stored, "{worker} {first}");
+    }
 }
 
 // Prevents (QA-2): a claude-code conversation that exists (opened by a send

@@ -3151,6 +3151,16 @@ iii app (a bridge or a webhook of yours that sends with a key), is named in
 brings other people's words says where they come from in the baggage, as `slack`
 does. A sub-agent never gets one.
 
+Who writes the first message opened the conversation. The Console and the
+terminal make a session (`session::ensure`) before the first message, so
+`harness::send` stores the origin when its message is the first of a session
+that has none, the one it would store had it created the session. A later
+message, whoever sends it, changes nothing. A conversation from before this
+gets one with the person's next message, only when they typed the first one
+without doubt: the key is one a client of theirs makes, and the harness marked
+it as theirs. A side chat and a sub-agent's session never get one this way.
+What fails here is a warning in the log, and the message goes on.
+
 **Messages and transcripts.** Root sessions that are not stopped carry the
 capability `message`. `harness::activities::message` (control plane only) sends
 `harness::send` with `require_existing_session` and answers `completed` or

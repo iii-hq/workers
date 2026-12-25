@@ -286,7 +286,7 @@ async fn fixture() -> (Deps, Arc<Mutex<Store>>, tokio::task::JoinHandle<()>) {
                         db.statuses.push(data.clone());
                         json!({})
                     }
-                    "session::set-meta" => json!({}),
+                    "session::set-meta" | "session::patch-meta" => json!({}),
                     "harness::turn" => json!({}),
                     "engine::workers::info" => {
                         let name = data["name"].as_str().unwrap_or_default();

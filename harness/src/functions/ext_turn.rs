@@ -23,6 +23,7 @@ use super::send::{DeliveryChannel, SendRequest, SendResponse};
 use super::status::{StatusReport, StatusRequest};
 use super::stop::{StopRequest, StopResponse};
 use crate::accounts_facade::conversations;
+use crate::activity::opener::{self, Opener};
 use crate::clients::session::StoredSession;
 use crate::context_snapshot::ContextSnapshotV1;
 use crate::deps::Deps;
@@ -447,6 +448,7 @@ pub async fn send(
     req: SendRequest,
     target: ForeignTarget,
     stored: Option<StoredSession>,
+    by_person: Option<bool>,
 ) -> Result<SendResponse, HarnessError> {
     let options = req.options.clone().unwrap_or_default();
     if options.require_existing_session && (req.session_id.is_none() || stored.is_none()) {
@@ -621,6 +623,15 @@ pub async fn send(
         &message,
         req.options.as_ref(),
     );
+    // As for an iii send. The session is locked, so no other send's message
+    // gets in before this one.
+    let opener = known_metadata.as_ref().and_then(|known| {
+        let origin = init.metadata.as_ref();
+        let origin = origin.and_then(|m| m.get(crate::activity::context::METADATA_KEY));
+        Opener::of(known, origin.cloned(), super::send::typed_in(by_person))
+    });
+    let own_entry = keyed_entry.as_deref().unwrap_or_default();
+    opener::note(deps, &session_id, opener.as_ref(), own_entry).await;
     let mut last = get_record(deps, &session_id).await?;
     // Only a turn that ran before this send takes it in: one `wait_behind`
     // starts now carries a refused message of its own first.

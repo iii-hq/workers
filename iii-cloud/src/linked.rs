@@ -3,7 +3,7 @@
 //! project of the machine, often, and for folders nobody selected on the page. So it only reads:
 //! no record, no event, no selection. A folder that git is slow in does not hold the others.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -222,8 +222,16 @@ async fn compared(
     let (account, cloud) = read_cloud(ctx).await;
     let mut fixes = crate::fix::list(ctx).await;
     let known = account == AccountState::Connected || cloud.read_at.is_some();
-    let folders: Vec<FolderStatus> = futures_util::stream::iter(folders)
-        .map(|folder| read_folder(ctx, folder, &cloud.projects, chosen, (known, wait), &fixes))
+    let read =
+        |folder, chosen| read_folder(ctx, folder, &cloud.projects, chosen, (known, wait), &fixes);
+    let asked = folders.len();
+    let also = of_ready(ctx, &fixes, &folders);
+    let mut all: Vec<_> = folders
+        .into_iter()
+        .map(|folder| read(folder, chosen))
+        .collect();
+    all.extend(also.into_iter().map(|folder| read(folder, &[])));
+    let mut folders: Vec<FolderStatus> = futures_util::stream::iter(all)
         .buffered(AT_ONCE)
         .collect()
         .await;
@@ -234,7 +242,21 @@ async fn compared(
             (fix.commits, fix.leaves_out) = of_theirs(ctx, &folders, fix).await.unwrap_or_default();
         }
     }
+    folders.truncate(asked);
     (account, cloud, folders, fixes)
+}
+
+/// The folders of what is ready, but the ones that were `asked` about: what it takes is read in its own, and one that
+/// is not read would say that it takes nothing (D-274).
+fn of_ready(ctx: &Ctx, fixes: &[FixStatus], asked: &[String]) -> BTreeSet<String> {
+    let ready = fixes.iter().filter(|f| f.state == FixState::Ready);
+    ctx.store.read(|s| {
+        let all = s.handoffs.iter().chain(&s.ready_fixes);
+        let all = all.filter(|h| ready.clone().any(|f| f.handoff_id == h.id));
+        let folders = all.filter_map(|h| Some(&h.fix.as_ref()?.project.path));
+        let folders = folders.filter(|folder| !asked.contains(folder));
+        folders.cloned().collect()
+    })
 }
 
 /// One iii cloud project, and every one of its repository.
