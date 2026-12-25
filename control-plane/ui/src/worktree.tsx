@@ -617,8 +617,6 @@ function toggled(set: ReadonlySet<string>, id: string): Set<string> {
   return next
 }
 
-/** One Panel per project: header, treegrid, then the fold of what ended. */
-/** The chosen project where its panel isn't: nothing of it runs, or the rows are sorted. Its name and its line. */
 /** How much of a project waits for the person, beside its name: folded, or with the deployment's fix in its line, it says so too. */
 function Needs({ n }: { n: number }) {
   return n > 0 ? (
@@ -629,6 +627,7 @@ function Needs({ n }: { n: number }) {
   ) : null
 }
 
+/** The chosen project where its panel isn't: nothing of it runs, or the rows are sorted. Its name and its line. */
 export function ProjectHead({ id, title, ctx }: { id: string; title: string; ctx: TreeCtx }) {
   const onLinks = ctx.onLinks(id)
   return (
@@ -658,6 +657,7 @@ export function ProjectHead({ id, title, ctx }: { id: string; title: string; ctx
   )
 }
 
+/** One Panel per project: header, treegrid, then the fold of what ended. */
 export function ProjectPanel({
   group,
   ctx,
