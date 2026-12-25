@@ -55,6 +55,14 @@ const driver: EditorDriver = {
   },
   undo: (dom) => editorOf(dom).commands.undo(),
   redo: (dom) => editorOf(dom).commands.redo(),
+  nest: (dom) =>
+    void dom.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Tab',
+        bubbles: true,
+        cancelable: true,
+      }),
+    ),
   bold(dom) {
     const { state, view } = editorOf(dom)
     const { from, to } = state.selection

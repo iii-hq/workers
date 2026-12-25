@@ -20,6 +20,8 @@ export interface EditorDriver {
   undo(dom: HTMLElement): void
   redo(dom: HTMLElement): void
   selectAll(dom: HTMLElement): void
+  /** Nest the list item the caret is in, where the box has that. */
+  nest?(dom: HTMLElement): void
   /** Make what is selected bold, where the box has that. */
   bold?(dom: HTMLElement): void
   /** The caret on the page moves, and the editor doesn't hear of it. */
@@ -97,6 +99,10 @@ export function describePlaces(
       what()
       await later()
     })
+  const press = (key: string) =>
+    box().dispatchEvent(
+      new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+    )
   const select = (from: number, to = from, id = 'one') =>
     run(() => driver.select(box(id), from, to))
   const type = (text: string, id = 'one') =>
@@ -340,6 +346,16 @@ export function describePlaces(
       expect(place.around().before).toBe('From a page')
       await put(place, ' and words')
       expect(draft()).toBe('From a page and words')
+    })
+
+    it('replaces a selected bold word, also when its marks are hidden by then', async () => {
+      await open('Check **disk** now')
+      const at = (await lettersNow()).indexOf('disk')
+      await select(at, at + 4)
+      const place = await hold()
+      await select(2)
+      await put(place, 'log')
+      expect(draft()?.replaceAll('*', '')).toBe('Check log now')
     })
 
     it('replaces no selection that was changed', async () => {
@@ -660,6 +676,33 @@ export function describePlaces(
     })
   })
 
+  describe.runIf(driver.nest)('an item that is nested meanwhile', () => {
+    it.each([
+      ['its own', '- one\n- check now\n- three', 'now', 'check'],
+      ['another one', '- aa\n- cc\n  second line\n- bbbb', 'bb', 'cc'],
+      ['beside bold words', '- one\n- check **this** now\n- b', 'now', 'his'],
+    ])('keeps the place: %s', async (_name, text, word, item) => {
+      const plain = (each?: string) => each?.replace(/[*\s]/g, '')
+      const want = plain(text.replace(word, `X${word}`))
+      for (const steps of [
+        ['nest'],
+        ['nest', 'undo'],
+        ['nest', 'undo', 'redo'],
+      ]) {
+        await show()
+        await open(text)
+        await caretBefore(word)
+        const place = await hold()
+        await caretBefore(item)
+        for (const step of steps) {
+          await run(() => driver[step as 'nest' | 'undo' | 'redo']?.(box()))
+        }
+        await put(place, 'X')
+        expect(plain(draft())).toBe(want)
+      }
+    })
+  })
+
   describe('a queued message in the box', () => {
     const queued = [{ id: 'q1', text: 'queued text', attachments: [] }]
     const editing = {
@@ -706,6 +749,37 @@ export function describePlaces(
         expect(draft()).toBe('the log')
       },
     )
+
+    it('gets the words once the edited message is saved', async () => {
+      await open('', editing)
+      const place = await hold()
+      await show(
+        chat('one', { ...editing, editQueuedRequest: { id: 'q1', nonce: 1 } }),
+      )
+      await run(() => {})
+      expect(box().textContent).toBe('queued text')
+      await type(' more')
+      expect(await put(place, 'the log')).toBe(true)
+      expect(box().textContent).toBe('queued text more')
+      await run(() => press('Enter'))
+      await run(() => {})
+      expect(editing.onEditQueued).toHaveBeenCalled()
+      expect([draft(), box().textContent]).toEqual(['the log', 'the log'])
+    })
+
+    it('gets the words once the person goes back to the draft', async () => {
+      await open('', editing)
+      const place = await hold()
+      await show(
+        chat('one', { ...editing, editQueuedRequest: { id: 'q1', nonce: 1 } }),
+      )
+      await run(() => {})
+      expect(box().textContent).toBe('queued text')
+      expect(await put(place, 'the log')).toBe(true)
+      await run(() => press('ArrowDown'))
+      await run(() => {})
+      expect([draft(), box().textContent]).toEqual(['the log', 'the log'])
+    })
 
     it('goes into the message that was being edited', async () => {
       await open('', editing)
@@ -1003,6 +1077,72 @@ export function describePlaces(
       expect(words.text()).toBe('the log ')
       await swap(words, 'uh the log ')
       expect(draft()).toMatch(/^Check \*\*uh the log ?\*\* ?now$/)
+    })
+
+    it('takes no typed words when bold ones show their marks between two swaps', async () => {
+      for (const [tidied, raw] of [
+        ['- milk\n- bread', 'uh milk '],
+        ['the log ', 'uh the log '],
+        [' One.\n\nTwo.', ' one two'],
+      ]) {
+        for (const at of ['then', 'end']) {
+          await show()
+          await open('Buy then **bold end** now')
+          await caretBefore(at)
+          const words = await dictate(tidied)
+          const click = () => caretBefore('old')
+          await click()
+          await swap(words, raw)
+          await run(() => driver.undo(box()))
+          await click()
+          await swap(words, raw)
+          await click()
+          await swap(words, tidied)
+          await click()
+          await swap(words, raw)
+          await select(0)
+          await type('X')
+          // Every letter the person had, in its order, and the words once.
+          const left = draft()?.replace(/[*\s]/g, '') ?? ''
+          const said = raw.replace(/\s/g, '')
+          expect(left.split(said)).toHaveLength(2)
+          expect(left.replace(said, '')).toBe('XBuythenboldendnow')
+        }
+      }
+    })
+
+    it('knows its words when bold ones hide their marks as they come', async () => {
+      for (const text of ['**bold start** then', '**bold start** then more']) {
+        await show()
+        await open(text)
+        await select((await lettersNow()).indexOf('then') + 4)
+        const place = await hold()
+        await caretBefore('old')
+        let words: PlacedWords | undefined
+        const said = ' One.\n\nTwo.'
+        let done = false
+        await run(() => {
+          done = place.insert(said, {
+            heard: said,
+            placed: (each) => (words = each),
+          })
+        })
+        expect(done).toBe(true)
+        expect(words?.text()).toBe(said)
+        expect(await swap(words as PlacedWords, ' one two')).toBe(true)
+        expect(draft()?.replaceAll('*', '')).toBe(
+          text.replaceAll('*', '').replace('then', 'then one two'),
+        )
+      }
+    })
+
+    it('a list swapped for the sentence, with the caret behind it', async () => {
+      await open('')
+      await select(0)
+      const words = await dictate('- milk\n- bread')
+      await swap(words, 'uh milk and bread')
+      await type('X')
+      expect(draft()).toBe('uh milk and breadX')
     })
 
     it('another chat with the same words keeps its own', async () => {

@@ -50,8 +50,19 @@ export const ComposerPlacesExtension = Extension.create({
           const set: Places | undefined = tr.getMeta(PLACES)
           if (set) return set
           if (!tr.docChanged || places.size === 0) return places
+          const nested = sameLetters(tr)
           return new Map(
             [...places].map(([id, { from, to, words: placed }]) => {
+              if (nested) {
+                return [
+                  id,
+                  {
+                    from: nested(from),
+                    to: nested(to),
+                    ...(placed ? { words: true } : {}),
+                  },
+                ]
+              }
               // What is typed at the caret stays before the place.
               const start = tr.mapping.map(from, 1)
               const end = from === to ? start : tr.mapping.map(to, -1)
@@ -79,6 +90,56 @@ export const ComposerPlacesExtension = Extension.create({
 /** A chip or a mention counts as one letter. */
 const words = (doc: ProseMirrorNode, from: number, to: number) =>
   doc.textBetween(from, to, '\n', '\uFFFC')
+
+/** Without what Markdown writes styles with: that is shown and hidden. */
+const letters = (doc: ProseMirrorNode, from: number, to: number) =>
+  words(doc, from, to).replace(/[*_~`]/g, '')
+
+/**
+ * Nesting an item builds the whole draft again, and so does its undo: no
+ * position in it survives. The letters are the same ones, so a place is where
+ * as many stand before it. Null for any other change.
+ */
+function sameLetters({
+  before,
+  doc,
+  docs,
+  mapping,
+}: Transaction): ((pos: number) => number) | null {
+  let rebuilt = false
+  mapping.maps.forEach((map, step) => {
+    map.forEach((from, to) => {
+      rebuilt ||= from === 0 && to === docs[step].content.size
+    })
+  })
+  const all = (each: ProseMirrorNode) => letters(each, 0, each.content.size)
+  if (!rebuilt || all(before) !== all(doc)) return null
+  return (pos) => {
+    const count = letters(before, 0, pos).length
+    let start = 0
+    let found = TextSelection.atEnd(doc).from
+    let reached = false
+    doc.descendants((node, at) => {
+      if (reached) return false
+      if (!node.isTextblock) return true
+      const size = all(node).length
+      if (count <= start + size) {
+        reached = true
+        let [low, high] = [0, node.content.size]
+        while (low < high) {
+          const middle = (low + high) >> 1
+          if (letters(node, 0, middle).length < count - start) low = middle + 1
+          else high = middle
+        }
+        found = at + 1 + low
+      }
+      // And the new line behind it.
+      start += size + 1
+      return false
+    })
+    return found
+  }
+}
 
 /** `pos`, or the nearest place in a line: a place can end up between two. */
 export function inlineAt(doc: ProseMirrorNode, pos: number): number {
@@ -138,6 +199,7 @@ export function markPlace(
   const id = numbered
   changePlaces(editor, (places) => places.set(id, range))
   const kept = whole ? '' : taken
+  const unmarked = whole ? '' : letters(doc, from, to)
   const now = (): Range => {
     const { doc: current } = editor.state
     const at = placesOf(editor.state).get(id)
@@ -153,7 +215,11 @@ export function markPlace(
   }
   const rangeNow = (): Range => {
     const at = now()
-    const same = words(editor.state.doc, at.from, at.to) === kept
+    const { doc: current } = editor.state
+    const same =
+      words(current, at.from, at.to) === kept ||
+      // The marks of a bold word were shown while it was selected.
+      (kept !== '' && words(current, at.from, at.to) === unmarked)
     return same ? at : { from: at.to, to: at.to }
   }
   return {
@@ -225,17 +291,19 @@ export function followWords(editor: Editor, over: Range, write: () => void) {
     transaction,
     appendedTransactions,
   }: EditorEvents['transaction']) => {
-    // The caret goes there first, and Markdown can show itself for it.
-    if (!written && !isPasteTransaction(transaction)) {
-      if (transaction.docChanged) {
+    const all = [transaction, ...appendedTransactions]
+    // The caret goes there first, and Markdown can show or hide itself for it.
+    if (!written && !all.some(isPasteTransaction)) {
+      if (all.some(({ docChanged }) => docChanged)) {
         start = editor.state.selection.from
         end = editor.state.selection.to
       }
       return
     }
-    for (const { mapping } of [transaction, ...appendedTransactions]) {
+    for (const each of all) {
+      const { mapping } = each
       if (!written) {
-        written = true
+        written = isPasteTransaction(each)
         const range = writtenRange(mapping, { from: start, to: end })
         start = range.from
         end = range.to
