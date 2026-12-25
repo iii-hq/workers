@@ -1,6 +1,8 @@
 //! Stream assistant output back into Slack using native streaming
 //! (`chat.startStream`/`appendStream`/`stopStream`), with a `chat.update`
-//! fallback for workspaces without AI-app streaming.
+//! fallback for workspaces without AI-app streaming. Each transcript entry of a
+//! turn is a Slack message of its own: a stream can only grow, so the prose after
+//! a function call cannot go on in the one before it.
 //!
 //! All state transitions for a session are serialized by a per-session lock
 //! (`RuntimeState::stream_lock`) and gated by `message-updated` revision, so
@@ -11,18 +13,48 @@ use iii_sdk::errors::Error;
 use serde_json::{Value, json};
 
 use crate::clients::slack;
-use crate::deps::{Deps, StreamState};
+use crate::deps::{Deps, SentEntry, StreamState};
+use crate::httpio::now_unix;
 use crate::kv;
+use crate::types::AgentMessage;
 
-/// Handle a streamed assistant text revision for a session. `revision` is the
-/// `message-updated` revision (0 for the initial `message-added`).
-pub async fn on_assistant_text(
+/// How old a message may be to count as current when no running turn is known,
+/// such as after this worker restarted in the middle of one.
+const RECENT_MS: i64 = 60_000;
+
+/// Whether a message written at `written_at` is of the present: of the running
+/// turn, or recent when none is known. A store reload replays every entry of
+/// every session, and a late rewrite can touch a reply of an earlier turn:
+/// neither belongs in the thread again.
+fn is_current(deps: &Deps, session_id: &str, written_at: i64) -> bool {
+    let since = match deps.runtime.turns.get(session_id) {
+        Some(turn) => turn.started_at,
+        None => now_unix() * 1000 - RECENT_MS,
+    };
+    written_at >= since
+}
+
+/// Handle a revision of the assistant message stored as a session's
+/// `entry_id`. `revision` is the entry's `message-updated` revision (0 for the
+/// initial `message-added`).
+pub async fn on_assistant_message(
     deps: &Deps,
     session_id: &str,
-    text: &str,
+    entry_id: &str,
+    message: &AgentMessage,
     revision: u64,
 ) -> Result<(), Error> {
-    if text.is_empty() {
+    let text = message.text();
+    let text = text.as_str();
+    if text.trim().is_empty() {
+        return Ok(());
+    }
+    let seen = deps
+        .runtime
+        .streams
+        .get(session_id)
+        .is_some_and(|st| st.entry_id == entry_id || st.earlier.contains_key(entry_id));
+    if !seen && !is_current(deps, session_id, message.timestamp) {
         return Ok(());
     }
 
@@ -47,9 +79,8 @@ pub async fn on_assistant_text(
                 },
                 recipient_team_id: if is_dm { None } else { target.team },
                 is_dm,
-                ts: None,
-                last_text: String::new(),
-                last_revision: 0,
+                entry_id: entry_id.to_string(),
+                ..StreamState::default()
             },
         );
     }
@@ -61,6 +92,29 @@ pub async fn on_assistant_text(
         .map(|r| r.clone())
         .unwrap();
 
+    if st.entry_id != entry_id {
+        // Events of two entries written within a few milliseconds can swap, so
+        // an earlier one can still bring words. It goes on where it stopped.
+        let next = match st.earlier.remove(entry_id) {
+            Some(sent) if revision <= sent.revision || !grows(&sent, text) => return Ok(()),
+            sent => sent.unwrap_or_default(),
+        };
+        close(deps, &st).await;
+        let sent = SentEntry {
+            // A closed stream takes no more; an edited message does.
+            ts: st.ts.take().filter(|ts| ts.starts_with("update:")),
+            text: std::mem::replace(&mut st.last_text, next.text),
+            revision: std::mem::replace(&mut st.last_revision, next.revision),
+        };
+        st.ts = next.ts;
+        let left = std::mem::replace(&mut st.entry_id, entry_id.to_string());
+        st.earlier.insert(left, sent);
+        // Kept also when the new message cannot be started below.
+        deps.runtime
+            .streams
+            .insert(session_id.to_string(), st.clone());
+    }
+
     // Drop stale/out-of-order revisions once streaming has started.
     if should_skip_revision(st.ts.is_some(), revision, st.last_revision) {
         return Ok(());
@@ -70,7 +124,11 @@ pub async fn on_assistant_text(
         match start_stream(deps, &st).await {
             Ok(ts) => {
                 st.ts = Some(ts);
-                st.last_text = String::new();
+                // Kept also when the append below fails: the next revision goes
+                // on in this message instead of leaving it empty.
+                deps.runtime
+                    .streams
+                    .insert(session_id.to_string(), st.clone());
             }
             Err(e) => {
                 // Fallback: create a normal message and edit it as text grows.
@@ -112,6 +170,29 @@ pub async fn on_assistant_text(
     Ok(())
 }
 
+/// Whether `text` says more of an earlier entry than what reached Slack.
+fn grows(sent: &SentEntry, text: &str) -> bool {
+    match delta(&sent.text, text) {
+        Delta::Append(suffix) => !suffix.is_empty(),
+        // Only an edited message can take a rewrite.
+        Delta::Reset => sent.ts.is_some(),
+    }
+}
+
+/// Close the current entry's stream; an edited message is persistent already.
+async fn close(deps: &Deps, st: &StreamState) {
+    if let Some(ts) = &st.ts
+        && !ts.starts_with("update:")
+    {
+        let _ = slack::call(
+            deps,
+            "chat.stopStream",
+            json!({ "channel": st.channel, "message_ts": ts, "thread_ts": st.thread_ts }),
+        )
+        .await;
+    }
+}
+
 /// Drop a session's stream state and its lock, under that lock, without calling
 /// Slack: what [`finalize`] removes, for when there is no bot to finalize with.
 pub async fn forget(deps: &Deps, session_id: &str) {
@@ -132,19 +213,7 @@ pub async fn finalize(deps: &Deps, session_id: &str) -> Result<(), Error> {
         deps.runtime.release_stream_lock(session_id, &lock);
         return Ok(());
     };
-    if let Some(ts) = &st.ts {
-        if let Some(real_ts) = ts.strip_prefix("update:") {
-            // Already a persistent message; nothing to finalize.
-            let _ = real_ts;
-        } else {
-            let _ = slack::call(
-                deps,
-                "chat.stopStream",
-                json!({ "channel": st.channel, "message_ts": ts, "thread_ts": st.thread_ts }),
-            )
-            .await;
-        }
-    }
+    close(deps, &st).await;
     // Best-effort clear of the assistant-thread status (no-op outside assistant threads).
     let _ = slack::call(
         deps,

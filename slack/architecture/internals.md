@@ -62,10 +62,17 @@ vendor names are baked in. The Slack channel-context prompt
 ### Streaming back
 
 `session::on-message-*` events for the bound session reach `stream.rs`, which opens
-`chat.startStream` once, sends each text delta via `chat.appendStream`, and closes
-with `chat.stopStream` on `harness::on-turn-completed` (with a `chat.update` fallback
-for workspaces without AI-app streaming). The assistant-thread "thinking" status
-is set best-effort via `assistant.threads.setStatus`.
+`chat.startStream` once per transcript entry, sends each text delta via
+`chat.appendStream`, and closes with `chat.stopStream` when the turn's next entry
+brings text or on `harness::on-turn-completed` (with a `chat.update` fallback for
+workspaces without AI-app streaming). So the prose before and after a function call
+are two messages in the thread. A message that was written before the session's
+running turn began (`harness::on-turn-started`), or over a minute ago when no turn is
+known, starts nothing: session-manager replays every stored entry when its storage
+changes. So after a restart of this worker in the middle of a turn, a reply that was
+begun over a minute before arrives when it is finished, not word by word. The
+assistant-thread "thinking" status is set best-effort via
+`assistant.threads.setStatus`.
 
 ### Approvals
 
