@@ -941,7 +941,10 @@ answered in 1.6 s.
 Time from the end of speech to the first sound, against 1.6 s, and what the hop
 through the engine adds; Portuguese, with the voices `bossa` and `tempo`; whether
 it hands over when it should and invents nothing from the digest; how well
-`gpt-6-luna` consults, against Haiku's 5 of 5; its own voice in an open speaker; the length of a session; the real count of seconds.
+`gpt-6-luna` consults, against Haiku's 5 of 5; its own voice in an open speaker;
+whether its sound comes at the pace it plays (the apps drop none of it when the
+person speaks over it: ahead of its pace, what is queued would still be heard);
+the length of a session; the real count of seconds.
 
 ### Open choices
 

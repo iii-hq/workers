@@ -318,7 +318,10 @@ fn a_yes_said_over_a_card_reaches_nobody() {
     assert_eq!(told(&effects), [(How::Progress, None, prompt::TAPPED)]);
     talk.now(|m| m.turn_ended("turn_1", false));
     talk.now(|m| m.fetched("turn_1", vec![]));
+    // The request made with that "yes" is answered: new words aren't its own.
     talk.hears("E agora?");
+    let (_, effects) = talk.wait(1.0);
+    assert!(effects.is_empty(), "{effects:?}");
     let (_, effects) = talk.now(|m| m.asks("item_3".into()));
     assert_eq!(sent(&effects), Some((2, "E agora?")));
     talk.now(|m| m.end(TalkOver::Stopped));
