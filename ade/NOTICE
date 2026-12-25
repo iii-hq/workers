@@ -55,6 +55,9 @@ License above. Each file says what was changed:
 
 - web/src/components/sidebar/thread-row/: a chat's row, its status, its hover
   card, the harness logos, files dropped on it, and the row of an unsent draft.
+- web/src/components/sidebar/LinkedItemBadges.tsx, LinkedItemLists.tsx and
+  linked-item-badge.ts: the badges for linked pull requests and issues, their
+  lists, and how pull requests are grouped into stacks.
 - web/src/components/sidebar/row-layout/: the editor, its preview and its
   sample chats.
 - web/src/lib/sidebar-row-layout.ts: which line of a row holds what.

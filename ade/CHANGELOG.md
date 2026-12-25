@@ -32,6 +32,11 @@
   opened, as "Done" does.
   Under a project's header the project is not repeated; sub-agents keep one line. "Rows" in the
   list's view options goes back to one line per chat ("Compact"). The words replace the dot glyph.
+- **A chat's row shows its pull requests and issues.** A badge for the pull requests and one for the
+  issues, with the number of the one that is linked or how many there are, in the colour of their
+  state. One opens its page; several open their list. Resting on the row names the pull requests,
+  and Customize in Settings moves or hides both badges. One-line rows show the issues only. An
+  engine that keeps no links shows none.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before

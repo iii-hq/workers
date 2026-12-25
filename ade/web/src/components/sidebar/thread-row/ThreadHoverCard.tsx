@@ -7,7 +7,13 @@
  * control of the row, which has a tooltip of its own; T3's shared tooltip does
  * that by itself.
  */
-import type { ReactElement, ReactNode } from 'react'
+import {
+  createContext,
+  type ReactElement,
+  type ReactNode,
+  useCallback,
+  useRef,
+} from 'react'
 import {
   Tooltip,
   TooltipContent,
@@ -22,6 +28,9 @@ const fromControl = (target: EventTarget | null) =>
   target instanceof Element &&
   target.closest('a, button, [role="img"]') !== null
 
+/** Closes the row's card: for a list of one of its badges, which opens in its place. */
+export const CloseHoverCard = createContext<() => void>(() => {})
+
 /** A thread's card beside `render` while the pointer or the keyboard rests on it. */
 export function ThreadHoverCardTrigger({
   card,
@@ -34,8 +43,11 @@ export function ThreadHoverCardTrigger({
   render: ReactElement
   children: ReactNode
 }) {
+  const actions = useRef<{ close: () => void; unmount: () => void }>(null)
+  const close = useCallback(() => actions.current?.close(), [])
   return (
     <Tooltip
+      actionsRef={actions}
       disabled={disabled}
       onOpenChange={(open, details) => {
         // Focus and hover come up from the row's own controls too.
@@ -48,7 +60,7 @@ export function ThreadHoverCardTrigger({
         closeOnClick
         render={render}
       >
-        {children}
+        <CloseHoverCard value={close}>{children}</CloseHoverCard>
       </TooltipTrigger>
       <TooltipContent
         side="right"
@@ -64,9 +76,11 @@ export function ThreadHoverCardTrigger({
 export function ThreadHoverCard({
   title,
   children,
+  footer,
 }: {
   title: string
   children: ReactNode
+  footer?: ReactNode
 }) {
   return (
     <div
@@ -80,6 +94,11 @@ export function ThreadHoverCard({
         {title}
       </div>
       <div className="grid gap-1.5 text-xs text-ink-faint">{children}</div>
+      {footer ? (
+        <div className="border-t border-border/60 pt-2 pl-0.5 text-xs text-ink-faint">
+          {footer}
+        </div>
+      ) : null}
     </div>
   )
 }

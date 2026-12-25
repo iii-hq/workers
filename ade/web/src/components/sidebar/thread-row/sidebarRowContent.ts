@@ -20,6 +20,8 @@ export function sidebarRowContent(
     | 'providerEntryByInstanceId'
     | 'environmentLabel'
     | 'terminals'
+    | 'pullRequestBadge'
+    | 'issueBadge'
   >,
 ): SidebarRowContent {
   const { thread } = row
@@ -33,6 +35,8 @@ export function sidebarRowContent(
     environment: row.environmentLabel,
     terminals: row.terminals,
     subagents: thread.runningSubagentCount > 0,
+    pullRequest: row.pullRequestBadge,
+    issues: row.issueBadge,
     agents: row.providerEntryByInstanceId.has(provider),
   }
   return new Set(

@@ -28,7 +28,13 @@ const ids = (layout: SidebarRowLayout, line: SidebarRowLine) =>
 describe('items that are not offered', () => {
   it('are left out of what the editor shows', () => {
     const shown = offeredSidebarRowLayout(DEFAULT_SIDEBAR_ROW_LAYOUT)
-    expect(ids(shown, 'bottom')).toEqual(['spacer', 'subagents', 'agents'])
+    expect(ids(shown, 'bottom')).toEqual([
+      'spacer',
+      'subagents',
+      'pullRequest',
+      'issues',
+      'agents',
+    ])
   })
 
   it('stay in the layout, where they were, when something moves around them', () => {
@@ -45,6 +51,8 @@ describe('items that are not offered', () => {
       'terminals',
       'time',
       'subagents',
+      'pullRequest',
+      'issues',
       'agents',
     ])
     expect(ids(offeredSidebarRowLayout(moved), 'bottom')[1]).toBe('time')
@@ -85,7 +93,7 @@ describe('items that are not offered', () => {
     const stored = resolveSidebarRowLayout({
       top: ['projectIcon', 'projectName', 'spacer', 'time'],
       middle: ['title'],
-      bottom: ['spacer', 'subagents', 'agents'],
+      bottom: ['spacer', 'subagents', 'pullRequest', 'issues', 'agents'],
       hidden: ['environment', 'terminals'],
     })
     expect(settledSidebarRowLayout(stored)).toBe(stored)

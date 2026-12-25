@@ -8,6 +8,7 @@ import { OpenFolderPicker } from '@/components/chat/OpenFolderPicker'
 import { ProjectDialogHost } from '@/components/projects/ProjectDialogHost'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
 import { ConversationSidebar } from '@/components/sidebar/ConversationSidebar'
+import { conversationBadges } from '@/components/sidebar/conversation-badges'
 import { Button } from '@/components/ui/Button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
@@ -797,6 +798,7 @@ export function ChatPanel({
               older={olderConversations}
               finishedUnseen={finishedUnseen}
               seenFailures={seenFailures}
+              badgesOf={conversationBadges}
               activeId={displayedId ?? null}
               narrow={narrow}
               toggleGutter={!narrow}

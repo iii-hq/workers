@@ -34,6 +34,11 @@ export interface SidebarThreadRowProps {
   environmentLabel?: string | null
   /** The thread's running terminals; nothing without any. */
   terminals?: ReactNode
+  /** Its linked pull requests and issues; nothing without any. */
+  pullRequestBadge?: ReactNode
+  issueBadge?: ReactNode
+  /** The pull requests by name, at the foot of the hover card. */
+  pullRequestList?: ReactNode
   isActive?: boolean
   isPinned?: boolean
   /** Filed away: it steps back until it is pointed at. */

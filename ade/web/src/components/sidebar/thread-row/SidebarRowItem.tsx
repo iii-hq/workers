@@ -4,8 +4,8 @@
  * Copyright (c) 2026 T3 Tools Inc., MIT: see ade/NOTICE.
  *
  * Changed for iii: one component per item instead of a function inside the row,
- * the console's icons and tokens. Terminals come in ready-made. No branch, and
- * no pull requests and issues.
+ * the console's icons and tokens. Terminals and the badges for linked pull
+ * requests and issues come in ready-made. No branch.
  */
 import { Bot, Monitor } from '@iii-workers/icons'
 import { Fragment, type ReactNode } from 'react'
@@ -126,6 +126,10 @@ function SidebarRowItem({
     }
     case 'terminals':
       return row.terminals
+    case 'pullRequest':
+      return row.pullRequestBadge
+    case 'issues':
+      return row.issueBadge
     case 'subagents': {
       const count = thread.runningSubagentCount
       return (

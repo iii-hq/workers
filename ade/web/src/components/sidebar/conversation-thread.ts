@@ -3,6 +3,7 @@
  * `Conversation` becomes the thread, the project and the providers that
  * `thread-row/SidebarThreadRow` expects.
  */
+import type { ReactNode } from 'react'
 import { getModelPresentation } from '@/components/chat/model-picker-presentation'
 import { type ChatProject, projectOf } from '@/lib/backend/projects'
 import { type RowActivity, rowActivity } from '@/lib/chat-row-activity'
@@ -200,6 +201,16 @@ export function sidebarProviderEntries(
   return new Map(used.map((id) => [id, harnessEntry(catalog, id)]))
 }
 
+/** The badges of what a chat is linked to; each absent without any. */
+export interface ConversationBadges {
+  pullRequests?: ReactNode
+  issues?: ReactNode
+  /** The pull requests by name, for the foot of the hover card. */
+  pullRequestList?: ReactNode
+  /** The badges in words, for the row's description. */
+  label?: string
+}
+
 /** What the list knows about all its rows. */
 export interface ConversationRowContext {
   rows: ConversationRows
@@ -209,6 +220,8 @@ export interface ConversationRowContext {
   /** Where a chat started without a folder runs: no folder of its own. */
   defaultFolder?: string | null
   providers: ReadonlyMap<string, SidebarProviderEntry>
+  /** Keep it the same function while it answers the same. */
+  badgesOf?: (conversation: Conversation) => ConversationBadges | undefined
   /** The model catalog, for the names of the models. */
   models?: readonly ModelOption[]
   touch: boolean
@@ -223,6 +236,7 @@ export interface ConversationRowView {
   underProject: boolean
   providers: ReadonlyMap<string, SidebarProviderEntry>
   runningSubagentCount: number
+  badges?: ConversationBadges
   /** The chat's model by the name the catalog gives it. */
   modelLabel?: string | null
   touch: boolean
@@ -292,6 +306,7 @@ export function conversationRowView(
     underProject,
     providers: context.providers,
     runningSubagentCount: place.runningSubagentCount,
+    badges: context.badgesOf?.(conversation),
     modelLabel: conversation.model
       ? getModelPresentation(conversation.model, context.models ?? []).label
       : null,
@@ -341,6 +356,8 @@ export function conversationRowHeight(
       }),
       project: view.project,
       providerEntryByInstanceId: view.providers,
+      pullRequestBadge: view.badges?.pullRequests,
+      issueBadge: view.badges?.issues,
     }),
   }).height
 }

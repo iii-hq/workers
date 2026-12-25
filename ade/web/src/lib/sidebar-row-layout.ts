@@ -18,6 +18,8 @@ const SIDEBAR_ROW_ITEM_IDS = [
   'projectName',
   'environment',
   'terminals',
+  'pullRequest',
+  'issues',
   // Stored as "agents" from before it was named; it is the provider running the thread.
   'agents',
   'subagents',
@@ -58,7 +60,15 @@ export const DEFAULT_STORED_SIDEBAR_ROW_LAYOUT: DefaultStoredSidebarRowLayout =
   {
     top: ['projectIcon', 'projectName', 'spacer', 'time'],
     middle: ['title'],
-    bottom: ['environment:wide', 'spacer', 'terminals', 'subagents', 'agents'],
+    bottom: [
+      'environment:wide',
+      'spacer',
+      'terminals',
+      'subagents',
+      'pullRequest',
+      'issues',
+      'agents',
+    ],
     hidden: [],
   }
 
@@ -68,6 +78,8 @@ export const SIDEBAR_ROW_ITEMS = [
   { id: 'projectName', label: 'Project name' },
   { id: 'environment', label: 'Environment' },
   { id: 'terminals', label: 'Running terminals' },
+  { id: 'pullRequest', label: 'Pull request' },
+  { id: 'issues', label: 'Linked issues' },
   {
     id: 'agents',
     label: 'Harness',
@@ -348,7 +360,7 @@ export function resolveSidebarRowLines(input: {
   >
   readonly titleLine: SidebarRowVisibleLine
   readonly keepLines: ReadonlyArray<SidebarRowCollapsibleLine>
-  /** False when this thread has nothing to show for the item, such as no running sub-agents. */
+  /** False when this thread has nothing to show for the item, such as no pull request. */
   readonly hasContent: (token: SidebarRowToken) => boolean
 }): Record<SidebarRowVisibleLine, ReadonlyArray<SidebarRowToken> | null> {
   const folds = (line: SidebarRowVisibleLine) => {

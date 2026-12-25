@@ -1,5 +1,7 @@
+import { linkedItems } from '@/lib/linked-items'
 import type { SidebarRowLayout } from '@/lib/sidebar-row-layout'
 import { conversationThread, rowProject } from '../conversation-thread'
+import { linkedItemBadges } from '../LinkedItemBadges'
 import { SidebarThreadRow } from '../thread-row/SidebarThreadRow'
 import {
   PREVIEW_HARNESSES,
@@ -20,6 +22,10 @@ export function PreviewRow({
   layout: SidebarRowLayout
 }) {
   const { conversation, pinned, ...known } = chat
+  const { pullRequests, issues } = linkedItemBadges(
+    linkedItems(conversation),
+    true,
+  )
   return (
     <div className="conversation-thread" data-depth={0}>
       <SidebarThreadRow
@@ -29,6 +35,8 @@ export function PreviewRow({
         layout={layout}
         project={rowProject(conversation, { projects: PREVIEW_PROJECTS })}
         providerEntryByInstanceId={PROVIDERS}
+        pullRequestBadge={pullRequests}
+        issueBadge={issues}
         isPinned={pinned}
       />
     </div>

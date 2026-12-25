@@ -171,6 +171,11 @@
   "style": "bold",
   "iconlyName": "Git Pull request"
  },
+ "GitPullRequestClosed": {
+  "file": "git-pull-request-closed",
+  "source": "custom",
+  "note": "drawn from Iconly's Git Pull request: a cross where the arrow turns"
+ },
  "GitPullRequestCreate": {
   "file": "git-pull-request-create",
   "source": "iconly",

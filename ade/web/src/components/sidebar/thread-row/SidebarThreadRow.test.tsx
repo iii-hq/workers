@@ -49,9 +49,9 @@ describe('what stands on a card', () => {
     expect(line('bottom')).toBeNull()
   })
 
-  it('opens the bottom line for sub-agents at work', () => {
-    draw({ thread: sample({ runningSubagentCount: 2 }) })
-    expect(line('bottom')).toBe('2')
+  it('opens the bottom line for what a chat is linked to', () => {
+    draw({ pullRequestBadge: <b>+53</b>, issueBadge: <b>2256</b> })
+    expect(line('bottom')).toBe('+532256')
   })
 
   it('follows the layout it is given', () => {
@@ -141,10 +141,7 @@ describe('without a pointer that hovers', () => {
 
 describe('the other variants', () => {
   it('does not name the project under its header', () => {
-    draw({
-      variant: 'folder-multiline',
-      thread: sample({ runningSubagentCount: 12 }),
-    })
+    draw({ variant: 'folder-multiline', pullRequestBadge: <b>12</b> })
     expect(host.textContent).not.toContain('acme-web')
     expect(line('title')).toContain('Port the parser')
     expect(line('title')).toContain('5m')
@@ -154,7 +151,8 @@ describe('the other variants', () => {
   it('has one line, whatever the layout says, with the status in words', () => {
     draw({
       variant: 'folder',
-      thread: sample({ hasPendingApprovals: true, runningSubagentCount: 12 }),
+      pullRequestBadge: <b>12</b>,
+      thread: sample({ hasPendingApprovals: true }),
     })
     expect(host.textContent).toBe('Port the parserApproval')
     expect(host.querySelector('[data-row-line="bottom"]')).toBeNull()
@@ -171,9 +169,16 @@ describe('a filed row, and what the layout hides', () => {
   })
 
   it('keeps what the layout hides off the one-line rows too', () => {
-    draw({ variant: 'slim' })
+    const issueBadge = <b>2256</b>
+    draw({ variant: 'slim', issueBadge })
+    expect(host.textContent).toContain('2256')
     expect(host.querySelector('[data-project-color]')).not.toBeNull()
-    draw({ variant: 'slim', layout: hide('projectIcon') })
+    draw({
+      variant: 'slim',
+      issueBadge,
+      layout: hide('issues', 'projectIcon'),
+    })
+    expect(host.textContent).not.toContain('2256')
     expect(host.querySelector('[data-project-color]')).toBeNull()
   })
 })

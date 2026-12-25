@@ -5,7 +5,7 @@ import {
 } from '@/lib/sidebar-row-layout'
 import { sidebarRowContent } from './sidebarRowContent'
 import { draftCardHeight, resolveSidebarRowShape } from './sidebarRowLines'
-import { base, sample } from './thread-row-samples'
+import { base } from './thread-row-samples'
 import type { SidebarThreadRowProps } from './types'
 
 describe('resolveSidebarRowShape', () => {
@@ -21,15 +21,15 @@ describe('resolveSidebarRowShape', () => {
       touch,
     }).height
   }
-  const agents = { thread: sample({ runningSubagentCount: 2 }) }
+  const badge = { pullRequestBadge: 'x' }
 
   it('knows a row’s height from what it has to show', () => {
     expect(height({})).toBe(64)
-    expect(height(agents)).toBe(82)
+    expect(height(badge)).toBe(82)
     expect(height({ variant: 'folder' })).toBe(36)
-    expect(height({ variant: 'folder', ...agents })).toBe(36)
+    expect(height({ variant: 'folder', ...badge })).toBe(36)
     expect(height({ variant: 'folder-multiline' })).toBe(36)
-    expect(height({ variant: 'folder-multiline', ...agents })).toBe(54)
+    expect(height({ variant: 'folder-multiline', ...badge })).toBe(54)
     expect(height({ variant: 'slim' }, true)).toBe(44)
   })
 
@@ -64,7 +64,7 @@ describe('resolveSidebarRowShape', () => {
       top: ['projectName', 'spacer', 'time'],
       middle: ['title', 'agents'],
       bottom: ['environment', 'terminals'],
-      hidden: ['projectIcon', 'subagents'],
+      hidden: ['projectIcon', 'subagents', 'pullRequest', 'issues'],
       keep: ['middle', 'bottom'],
     })
     expect(height({ layout })).toBe(64)

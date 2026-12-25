@@ -13,6 +13,7 @@ import {
 import { saveSidebarRowLayout } from '@/lib/sidebar-row-layout-store'
 import type { Conversation } from '@/types/chat'
 import { ConversationSidebar } from './ConversationSidebar'
+import { conversationBadges } from './conversation-badges'
 
 const VIEW_KEY = 'iii-chat-list-view'
 
@@ -166,6 +167,68 @@ describe('the chat list’s row forms', () => {
     )
     expect(row('Webhooks').textContent).toMatch(/^Working/)
     act(() => saveSidebarRowLayout(DEFAULT_SIDEBAR_ROW_LAYOUT))
+  })
+
+  it('draws the badges of what a chat is linked to', () => {
+    const badgesOf = (c: Conversation) =>
+      c.id === 'Loose' ? { pullRequests: <b>+53</b> } : undefined
+    render({ grouping: 'recent' }, { badgesOf })
+    expect(row('Loose').textContent).toContain('+53')
+    expect(row('Webhooks').textContent).not.toContain('+53')
+  })
+
+  const linked = (number: number, kind = 'pull_request') => ({
+    id: `${kind}:github.com/acme/shop#${number}`,
+    kind,
+    key: String(number),
+    label: `#${number}`,
+    url: `https://github.com/acme/shop/pull/${number}`,
+    state: { category: 'open' },
+  })
+
+  it('has room for the issues only on one line, as T3 Code', () => {
+    const items = [linked(7), linked(41, 'issue')]
+    const conversations = [
+      chat('One', { sessionMetadata: { linked_items: items } }),
+    ]
+    render(
+      { grouping: 'recent', rows: 'compact' },
+      { conversations, badgesOf: conversationBadges },
+    )
+    const badges = [...row('One').querySelectorAll('[data-linked-badge]')]
+    expect(badges.map((badge) => badge.textContent)).toEqual(['41'])
+  })
+
+  it('opens the item of a badge, not the chat, and says it in the row', () => {
+    const onSelect = vi.fn()
+    const conversations = [
+      chat('One', { sessionMetadata: { linked_items: [linked(7)] } }),
+      chat('Two', {
+        sessionMetadata: { linked_items: [linked(8), linked(9)] },
+      }),
+      chat('Child', {
+        parentId: 'One',
+        status: 'working',
+        sessionMetadata: {},
+      }),
+    ]
+    render(
+      { grouping: 'recent' },
+      { conversations, badgesOf: conversationBadges, onSelect },
+    )
+    const badge = (id: string) =>
+      row(id).querySelector('[data-linked-badge]') as HTMLElement
+    expect(badge('One').getAttribute('href')).toBe(
+      'https://github.com/acme/shop/pull/7',
+    )
+    // jsdom has no page to go to.
+    badge('One').addEventListener('click', (event) => event.preventDefault())
+    act(() => badge('One').click())
+    act(() => badge('Two').click())
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(document.querySelectorAll('[data-linked-item]')).toHaveLength(2)
+    expect(badge('Child')).toBeNull()
+    expect(row('One').getAttribute('aria-description')).toContain('PR #7, open')
   })
 
   it('lets a failure rest once it was looked at', () => {

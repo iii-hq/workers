@@ -82,6 +82,7 @@ import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
 import { ConversationFilterMenu } from './ConversationFilterMenu'
 import { ConversationGroupHeader } from './ConversationGroupHeader'
 import {
+  type ConversationBadges,
   type ConversationRowContext,
   conversationRowHeight,
   conversationRowViews,
@@ -164,6 +165,8 @@ interface ConversationSidebarProps {
   finishedUnseen?: ReadonlySet<string>
   /** Failed chats that were opened since. */
   seenFailures?: ReadonlySet<string>
+  /** The badges of what a chat is linked to. */
+  badgesOf?: (conversation: Conversation) => ConversationBadges | undefined
   /** The model catalog, for the names of the chats' models. */
   modelOptions?: readonly ModelOption[]
   /** Files dropped on a chat's row. */
@@ -314,6 +317,7 @@ export function ConversationSidebar({
   onEditProject,
   finishedUnseen,
   seenFailures,
+  badgesOf,
   modelOptions,
   onDropFiles,
 }: ConversationSidebarProps) {
@@ -769,6 +773,7 @@ export function ConversationSidebar({
       projects: projectsMode ? chatProjects : undefined,
       defaultFolder,
       providers,
+      badgesOf,
       models: modelOptions,
       touch,
     }),
@@ -779,6 +784,7 @@ export function ConversationSidebar({
       chatProjects,
       defaultFolder,
       providers,
+      badgesOf,
       modelOptions,
       touch,
     ],

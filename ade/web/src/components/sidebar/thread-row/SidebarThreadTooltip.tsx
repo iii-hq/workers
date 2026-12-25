@@ -4,7 +4,7 @@
  *
  * Changed for iii: a harness for a provider, the chat's folder, what the chat
  * does in a full sentence, when a used-up limit resets, and its agent. The lines iii has no data for yet
- * (branch, pull requests, machine, host pressure) are left out.
+ * (branch, machine, host pressure) are left out.
  */
 import {
   ArrowLeftRight,
@@ -89,6 +89,7 @@ export function SidebarThreadTooltip({
   modelLabel,
   agentName,
   statusDetail,
+  pullRequestList,
 }: {
   thread: SidebarThreadSummary
   project: SidebarRowProject | null
@@ -96,6 +97,7 @@ export function SidebarThreadTooltip({
   modelLabel?: string | null
   agentName?: string
   statusDetail?: string
+  pullRequestList?: ReactNode
 }) {
   const instanceId =
     thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId
@@ -105,7 +107,7 @@ export function SidebarThreadTooltip({
     .map((id) => providerEntryByInstanceId.get(id)?.name ?? id)
   const running = [modelLabel, providerEntry?.name].filter(Boolean).join(' · ')
   return (
-    <ThreadHoverCard title={thread.title}>
+    <ThreadHoverCard title={thread.title} footer={pullRequestList}>
       {project ? (
         <div className="flex min-w-0 items-center gap-2">
           <ProjectDot color={project.color} />

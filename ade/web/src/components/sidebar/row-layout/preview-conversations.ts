@@ -4,7 +4,7 @@
  *
  * Changed for iii: the samples are conversations, with what the list knows
  * about one beside it: its pin, an unread finish and its sub-agents at work.
- * There is one machine, no snooze, no branch, no pull request and no issue.
+ * There is one machine, no snooze and no branch.
  */
 import type { ChatProject } from '@/lib/backend/projects'
 import { AWAITING_ANSWER_REASON } from '@/lib/chat-activity'
@@ -26,6 +26,11 @@ interface PreviewSpec {
   readonly status: PreviewStatus
   readonly project: 0 | 1
   readonly harness: string
+  readonly pullRequest: {
+    readonly number: number
+    readonly state: 'open' | 'draft' | 'merged' | 'closed'
+  } | null
+  readonly issues: number
   readonly minutesAgo: number
   /** Sub-agents at work; a chat that waits for them reads as Waiting. */
   readonly subagents?: number
@@ -86,6 +91,8 @@ const EXAMPLES: ReadonlyArray<PreviewSpec> = [
     status: 'working',
     project: 0,
     harness: 'claude-code',
+    pullRequest: { number: 18642, state: 'open' },
+    issues: 2,
     minutesAgo: 4,
     pinned: true,
   },
@@ -94,6 +101,8 @@ const EXAMPLES: ReadonlyArray<PreviewSpec> = [
     status: 'input',
     project: 1,
     harness: 'acp-codex',
+    pullRequest: null,
+    issues: 0,
     minutesAgo: 12,
   },
   {
@@ -101,6 +110,8 @@ const EXAMPLES: ReadonlyArray<PreviewSpec> = [
     status: 'done',
     project: 0,
     harness: 'claude-code',
+    pullRequest: { number: 18630, state: 'merged' },
+    issues: 1,
     minutesAgo: 35,
   },
   {
@@ -108,6 +119,8 @@ const EXAMPLES: ReadonlyArray<PreviewSpec> = [
     status: 'approval',
     project: 1,
     harness: 'iii',
+    pullRequest: { number: 18660, state: 'draft' },
+    issues: 0,
     minutesAgo: 50,
   },
   {
@@ -115,6 +128,8 @@ const EXAMPLES: ReadonlyArray<PreviewSpec> = [
     status: 'waiting',
     project: 0,
     harness: 'acp-gemini',
+    pullRequest: null,
+    issues: 3,
     minutesAgo: 9,
     subagents: 2,
   },
@@ -123,6 +138,8 @@ const EXAMPLES: ReadonlyArray<PreviewSpec> = [
     status: 'failed',
     project: 0,
     harness: 'acp-codex',
+    pullRequest: { number: 18501, state: 'closed' },
+    issues: 0,
     minutesAgo: 300,
   },
   {
@@ -130,6 +147,8 @@ const EXAMPLES: ReadonlyArray<PreviewSpec> = [
     status: 'idle',
     project: 0,
     harness: 'iii',
+    pullRequest: null,
+    issues: 0,
     minutesAgo: 2880,
   },
 ]
@@ -176,6 +195,14 @@ function randomSpecs(random: () => number): ReadonlyArray<PreviewSpec> {
       status,
       project: random() < 0.6 ? 0 : 1,
       harness: pick(PREVIEW_HARNESSES).id,
+      pullRequest:
+        random() < 0.5
+          ? {
+              number: 18000 + Math.floor(random() * 900),
+              state: pick(['open', 'open', 'draft', 'merged', 'closed']),
+            }
+          : null,
+      issues: random() < 0.4 ? 1 + Math.floor(random() * 3) : 0,
       // A turn in progress started minutes ago; anything else may be days old.
       minutesAgo: running
         ? 1 + Math.floor(random() * 45)
@@ -222,6 +249,36 @@ function stateOf(status: PreviewStatus, since: number): Partial<Conversation> {
   }
 }
 
+/** Linked items as `harness::link` keeps them (`lib/linked-items`). */
+function linkedItems(spec: PreviewSpec) {
+  const item = (kind: string, page: string, number: number) => ({
+    id: `${kind}:github.com/acme/shop#${number}`,
+    kind,
+    provider: 'github',
+    host: 'github.com',
+    scope: 'acme/shop',
+    key: String(number),
+    label: `#${number}`,
+    url: `https://github.com/acme/shop/${page}/${number}`,
+    title: TITLES[spec.title],
+  })
+  const { pullRequest } = spec
+  return [
+    ...(pullRequest
+      ? [
+          {
+            ...item('pull_request', 'pull', pullRequest.number),
+            state: { category: pullRequest.state },
+          },
+        ]
+      : []),
+    ...Array.from({ length: spec.issues }, (_, issue) => ({
+      ...item('issue', 'issues', 41 + issue),
+      state: { category: 'open' },
+    })),
+  ]
+}
+
 function previewConversation(
   spec: PreviewSpec,
   index: number,
@@ -238,6 +295,7 @@ function previewConversation(
     harness: spec.harness,
     projectId: project.id,
     workingDir: project.folders[0],
+    sessionMetadata: { linked_items: linkedItems(spec) },
     createdAt: at - 30 * 60_000,
     updatedAt: at,
     ...stateOf(spec.status, at),

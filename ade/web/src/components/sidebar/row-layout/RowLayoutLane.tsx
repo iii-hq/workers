@@ -8,10 +8,12 @@ import { useDraggable } from '@dnd-kit/core'
 import {
   Bot,
   ChevronDown,
+  CircleDot,
   Clock,
   Cpu,
   Folder,
   FolderKanban,
+  GitPullRequest,
   GripVertical,
   type IconComponent,
   Laptop,
@@ -51,6 +53,8 @@ const ITEM_ICONS: Record<Exclude<SidebarRowItemId, 'spacer'>, IconComponent> = {
   environment: Laptop,
   terminals: Terminal,
   subagents: Bot,
+  pullRequest: GitPullRequest,
+  issues: CircleDot,
   agents: Cpu,
   time: Clock,
 }

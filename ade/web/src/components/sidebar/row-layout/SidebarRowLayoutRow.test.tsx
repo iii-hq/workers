@@ -181,7 +181,13 @@ describe('the editor', () => {
       'spacer-0',
       'time',
     ])
-    expect(shown('bottom')).toEqual(['spacer-1', 'subagents', 'agents'])
+    expect(shown('bottom')).toEqual([
+      'spacer-1',
+      'subagents',
+      'pullRequest',
+      'issues',
+      'agents',
+    ])
     expect(shown('hidden')).toEqual([])
     // The layout still names them, for when the list knows them.
     expect(saved('bottom')).toEqual(
@@ -237,12 +243,12 @@ describe('the editor', () => {
   it('adds a spacer, and removes one that is hidden', async () => {
     const dialog = await openEditor()
     act(() => button('Spacer', dialog)?.click())
-    expect(shown('bottom')).toHaveLength(4)
+    expect(shown('bottom')).toHaveLength(6)
     expect(shown('bottom').at(-1)).toBe('spacer-2')
-    expect(said()).toContain('Added Spacer to Bottom, position 4 of 4.')
+    expect(said()).toContain('Added Spacer to Bottom, position 6 of 6.')
     await press('ArrowDown', chip('spacer-2'))
     expect(said()).toContain('Removed Spacer.')
-    expect(shown('bottom')).toHaveLength(3)
+    expect(shown('bottom')).toHaveLength(5)
     expect(localStorage.getItem(SIDEBAR_ROW_LAYOUT_KEY)).toBeNull()
   })
 
@@ -287,6 +293,8 @@ describe('the editor', () => {
       'spacer-1',
       'projectName',
       'subagents',
+      'pullRequest',
+      'issues',
       'agents',
     ])
   })
@@ -315,6 +323,8 @@ describe('the editor', () => {
       'spacer-1',
       'subagents',
       'projectName',
+      'pullRequest',
+      'issues',
       'agents',
     ])
     expect(document.querySelector('[data-insertion-mark]')).toBeNull()
@@ -371,6 +381,21 @@ describe('the preview', () => {
     expect(
       samples(dialog)[4].querySelector('[aria-label="2 sub-agents running"]'),
     ).toBeTruthy()
+  })
+
+  it('draws made-up badges, which follow the layout like the rest', async () => {
+    const dialog = await openEditor()
+    const names = () =>
+      [...samples(dialog)[0].querySelectorAll('[data-linked-badge]')].map(
+        (badge) => [badge.textContent, badge.getAttribute('aria-label')],
+      )
+    expect(names()).toEqual([
+      ['18642', 'PR #18642, open: Add dynamic workflows to mobile'],
+      ['+2', '2 linked issues'],
+    ])
+    await press('ArrowDown', chip('pullRequest'))
+    expect(shown('hidden')).toEqual(['pullRequest'])
+    expect(names().map(([text]) => text)).toEqual(['+2'])
   })
 
   it('lets nothing on a sample act', async () => {
