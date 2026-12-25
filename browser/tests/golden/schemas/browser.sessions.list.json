@@ -14,6 +14,13 @@
       "sessions"
     ],
     "properties": {
+      "localhost": {
+        "description": "Names the `localhost` that pages in the worker's own browser reach: the machine, and in it the network a container may have to itself. Only good for comparing with the key another worker gives, such as `shell::servers::list`. Absent where the system doesn't tell it.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "sessions": {
         "type": "array",
         "items": {
@@ -32,6 +39,7 @@
           "headless",
           "incognito",
           "last_used_ms",
+          "other_localhost",
           "read_only",
           "session_id",
           "url"
@@ -82,6 +90,10 @@
           "last_used_ms": {
             "type": "integer",
             "format": "int64"
+          },
+          "other_localhost": {
+            "description": "True when `localhost` in this tab may not be the answer's `localhost`: it is in a browser the worker attached to, which can run on another machine, or its proxy takes loopback addresses too.",
+            "type": "boolean"
           },
           "read_only": {
             "type": "boolean"

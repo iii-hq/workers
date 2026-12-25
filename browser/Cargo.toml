@@ -29,6 +29,8 @@ iii-config-client = { path = "../crates/config-client" }
 iii-console-ui = { path = "../crates/console-ui" }
 # The native app for the iii app (src/native_ui.rs): descriptor, bundle, hot reload.
 iii-native-ui = { path = "../crates/native-ui" }
+# Which `localhost` a tab sees, to compare with another worker's.
+iii-processes = { path = "../crates/processes" }
 # Typed judge::evaluate messages for browser::run; the judge worker itself is
 # optional at runtime.
 judge-contract = { path = "../crates/judge-contract" }

@@ -696,6 +696,18 @@ impl Tab {
             .commit(url);
     }
 
+    /// Whether `localhost` in this tab is this worker's. Not in a browser it
+    /// attached to, which may run anywhere, nor behind a proxy that takes
+    /// loopback addresses too.
+    pub fn shares_localhost(&self) -> bool {
+        let proxied = self
+            .proxy
+            .as_ref()
+            .and_then(|proxy| proxy.bypass.as_deref())
+            .is_some_and(|bypass| bypass.contains("<-loopback>"));
+        !self.attached && !proxied
+    }
+
     /// Whether this tab is written to `tabs.json`.
     pub fn persists(&self) -> bool {
         !self.incognito && !self.attached

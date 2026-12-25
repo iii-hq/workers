@@ -124,11 +124,21 @@ pub struct SessionInfo {
     pub console_entries: u64,
     /// Steps this tab waits for a human to do, oldest first.
     pub handoffs: Vec<super::handoff::WaitingHandoff>,
+    /// True when `localhost` in this tab may not be the answer's `localhost`:
+    /// it is in a browser the worker attached to, which can run on another
+    /// machine, or its proxy takes loopback addresses too.
+    pub other_localhost: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ListOutput {
     pub sessions: Vec<SessionInfo>,
+    /// Names the `localhost` that pages in the worker's own browser reach: the
+    /// machine, and in it the network a container may have to itself. Only
+    /// good for comparing with the key another worker gives, such as
+    /// `shell::servers::list`. Absent where the system doesn't tell it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub localhost: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

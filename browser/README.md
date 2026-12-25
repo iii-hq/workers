@@ -88,6 +88,13 @@ visited pages, back/forward stack) and come back after a worker restart.
   to the chat it is part of, the one on screen. All of it decides what is
   shown, not what is allowed: every caller can still list, use and close every
   tab.
+- **Which `localhost`.** A page on `localhost` comes from the machine the worker
+  runs on. `localhost` in the answer of `sessions::list` names it, with the key
+  of [`iii_processes::localhost_key`](../crates/processes/src/localhost.rs): a
+  worker with the same key means the same programs, one on another machine or
+  in a container with a network of its own has another key. A tab with
+  `other_localhost: true` (attached, or behind a proxy that takes loopback
+  addresses) may be somewhere else.
 - **Sleep.** A tab nobody watches (no console viewer, no recording) or calls
   for `inactive_after_ms` (30 minutes by default) goes to sleep: its page is
   closed, the tab is kept and still listed (`active: false`). Any call on it,
