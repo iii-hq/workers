@@ -2519,23 +2519,23 @@ describe('elided placeholders', () => {
     expect(messages[0]).not.toHaveProperty('output')
   })
 
-  it.each([
-    'the call',
-    'the result',
-  ])('keeps that flag when the arguments come and %s was first', (first) => {
-    const page = [
-      elidedCall('e_a1', [{ id: 'fc_1', functionId: 'agent::subagent' }]),
-      elidedResult('e_r1', 'fc_1', 'agent::subagent', true),
-    ]
-    if (first === 'the result') page.shift()
-    const call = elidedCall('e_a1', [
-      { id: 'fc_1', functionId: 'agent::subagent' },
-    ])
-    const whole = { ...call, elided: undefined }
-    const messages = applyEntryUpsert(transcriptToMessages(page), whole)
-    expect(messages).toHaveLength(1)
-    expect(messages[0]).toMatchObject({ unloaded: true, failed: true })
-  })
+  it.each(['the call', 'the result'])(
+    'keeps that flag when the arguments come and %s was first',
+    (first) => {
+      const page = [
+        elidedCall('e_a1', [{ id: 'fc_1', functionId: 'agent::subagent' }]),
+        elidedResult('e_r1', 'fc_1', 'agent::subagent', true),
+      ]
+      if (first === 'the result') page.shift()
+      const call = elidedCall('e_a1', [
+        { id: 'fc_1', functionId: 'agent::subagent' },
+      ])
+      const whole = { ...call, elided: undefined }
+      const messages = applyEntryUpsert(transcriptToMessages(page), whole)
+      expect(messages).toHaveLength(1)
+      expect(messages[0]).toMatchObject({ unloaded: true, failed: true })
+    },
+  )
 
   /* The page keeps an `agent_call` call's label (`function` +
      `description`) and drops its payload: a reloaded collapsed run reads

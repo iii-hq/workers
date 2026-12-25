@@ -23,12 +23,9 @@
 /* Both the shadcn `.dark` class and the console's `data-theme` attribute
    select the dark theme, so a stock shadcn `dark:` utility and the
    console's theme switch agree. */
-@custom-variant dark (&:where(
-    .dark,
-    .dark *,
-    [data-theme="dark"],
-    [data-theme="dark"] *
-  ));
+@custom-variant dark (
+  &:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *)
+);
 
 /* Inter's stand-in while the web font downloads: Arial scaled and given
    Inter's vertical metrics (Inter 4: ascender 1984, descender 494, gap 0

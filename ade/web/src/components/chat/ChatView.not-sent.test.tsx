@@ -352,17 +352,17 @@ describe('a message that may have arrived, and did', () => {
     expect(notices().join()).toContain(back)
   })
 
-  it.each([
-    'And the plums',
-    'First: And the plums\nand more',
-  ])('does not come back a second time while its copy still stands there: %j', async (typed) => {
-    const { queued } = await queuedUnsure()
-    await rewrite(typed)
-    await stop()
-    expect(queued()).toBe(0)
-    expect(draft.text).toBe(typed)
-    expect(notices().join()).toContain(back)
-  })
+  it.each(['And the plums', 'First: And the plums\nand more'])(
+    'does not come back a second time while its copy still stands there: %j',
+    async (typed) => {
+      const { queued } = await queuedUnsure()
+      await rewrite(typed)
+      await stop()
+      expect(queued()).toBe(0)
+      expect(draft.text).toBe(typed)
+      expect(notices().join()).toContain(back)
+    },
+  )
 
   it('comes back once when its copy was sent again and Stop unqueues both', async () => {
     const { ring, queued } = await queuedUnsure()
