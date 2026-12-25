@@ -778,8 +778,10 @@ export interface TranscriptRendererRegistration {
  * component positions itself (`position: fixed`) and opts back into
  * pointer events (the layer itself lets clicks through); it renders for as
  * long as the script is loaded, so it decides on its own when to show
- * something and when to render nothing. Duplicate `id`: last registration
- * wins.
+ * something and when to render nothing. On a phone, an element with
+ * `data-overlay-strip` at `top: var(--overlay-strip-top)` has a 44px line
+ * above the pane, which the console makes room for. Duplicate `id`: last
+ * registration wins.
  */
 export interface OverlayRegistration {
   /** kebab-case; convention `<worker>-<name>`. */

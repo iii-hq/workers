@@ -23,9 +23,12 @@
 /* Both the shadcn `.dark` class and the console's `data-theme` attribute
    select the dark theme, so a stock shadcn `dark:` utility and the
    console's theme switch agree. */
-@custom-variant dark (
-  &:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *)
-);
+@custom-variant dark (&:where(
+    .dark,
+    .dark *,
+    [data-theme="dark"],
+    [data-theme="dark"] *
+  ));
 
 /* Inter's stand-in while the web font downloads: Arial scaled and given
    Inter's vertical metrics (Inter 4: ascender 1984, descender 494, gap 0
@@ -2484,6 +2487,26 @@
 /* The phone's row of workspaces, where the header shows it. */
 :has(> [data-phone-tabs]) [data-ext-overlays] {
   --overlay-inset-top: calc(114px + var(--spacing-control-touch));
+}
+
+/* A phone: an overlay with `data-overlay-strip` has a line of its own above
+   the pane, at `--overlay-strip-top`, and the panes begin under it. */
+@media (max-width: 639px) {
+  [data-ext-overlays] {
+    --overlay-strip-top: calc(56px + env(safe-area-inset-top, 0px));
+  }
+
+  :has(> [data-phone-tabs]) [data-ext-overlays] {
+    --overlay-strip-top: calc(
+      57px +
+      var(--spacing-control-touch) +
+      env(safe-area-inset-top, 0px)
+    );
+  }
+
+  :has(> [data-ext-overlays] [data-overlay-strip]) > [data-workspace-panes] {
+    margin-top: var(--spacing-control-touch);
+  }
 }
 
 @media (min-width: 640px) {

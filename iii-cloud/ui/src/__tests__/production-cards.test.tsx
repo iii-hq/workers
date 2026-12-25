@@ -1,5 +1,5 @@
 // An agent that may act on production, over any screen of the console: at once, with who allowed it and Stop, and it
-// stays when it is over until the person puts it away.
+// stays when it is over until the person puts it away, in the browser that said it. On a phone, one line above the pane.
 import { act } from 'react'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { alerts } from '../fixtures/alerts'
@@ -86,8 +86,20 @@ describe('an agent that may act on production', () => {
     expect(text()).not.toContain('connected after')
   })
 
-  it('is there for whoever was away, and goes when the person puts it away, each time it was given', async () => {
+  it('what is over is news only in the browser that said it, a reload included (R29)', async () => {
     const h = await mount([over])
+    expect(text()).toBe('')
+    push(h, [given])
+    push(h, [over])
+    expect(text()).toContain('An agent could act on production')
+    act(() => root.render(null))
+    await mount([over])
+    expect(text()).toContain('An agent could act on production')
+  })
+
+  it('goes when the person puts it away, each time it was given', async () => {
+    const h = await mount([given])
+    push(h, [over])
     expect(text()).toContain('An agent could act on production')
     await press('Dismiss')
     expect(text()).toBe('')
@@ -108,6 +120,7 @@ describe('an agent that may act on production', () => {
   it('leaves out none that may act now, and is drawn above what iii cloud says', async () => {
     const many = [1, 2, 3, 4].map((n) => ({ ...given, handoff_id: `h-${n}` }))
     const past = [5, 6, 7].map((n) => ({ ...over, handoff_id: `h-${n}` }))
+    localStorage.setItem('iii-cloud:said-production', JSON.stringify(past.map((p) => `${p.handoff_id}@${p.given.at}`)))
     await mount([...past, ...many], { 'iii-cloud::alerts': { alerts } })
     const cards = document.querySelectorAll('.iii-cloud-alertcard')
     expect(cards).toHaveLength(2)
@@ -116,34 +129,59 @@ describe('an agent that may act on production', () => {
     expect(cards[0].textContent?.indexOf('may act')).toBeLessThan(cards[0].textContent?.indexOf('could act') ?? 0)
   })
 
-  it('on a phone has the folded alerts as its last row, never over its buttons', async () => {
-    window.matchMedia = ((q: string) => ({
-      matches: q.includes('639'),
-      addEventListener: () => undefined,
-      removeEventListener: () => undefined,
-    })) as unknown as typeof window.matchMedia
-    localStorage.setItem('iii-cloud:alerts:shown', JSON.stringify(alerts.map((a) => a.id)))
-    const many = [1, 2, 3].map((n) => ({ ...given, handoff_id: `h-${n}` }))
-    const h = await mount(many, { 'iii-cloud::alerts': { alerts } })
-    const tab = () => document.querySelector('.iii-cloud-alerttab')
-    const rows = () => document.querySelectorAll('.iii-cloud-alerts .iii-cloud-alert')
-    expect(tab()).toBeNull()
-    expect(rows()).toHaveLength(3)
-    expect(text().endsWith(`Show ${alerts.length} alerts`)).toBe(true)
-    await press(`Show ${alerts.length} alerts`)
-    expect(rows()).toHaveLength(4)
-    expect(document.querySelectorAll('.iii-cloud-alerts')).toHaveLength(1)
-    await press('Hide')
-    expect(rows()).toHaveLength(3)
-    expect(document.activeElement).toBe(button(`Show ${alerts.length} alerts`))
-    // Nobody may act there any more, and the person put them away: the tab is back in the gutter.
-    push(h, [])
-    expect(tab()).toBeTruthy()
-    expect(document.querySelector('.iii-cloud-alerts')).toBeNull()
+  describe('on a phone', () => {
+    const line = () => document.querySelector('.iii-cloud-alertline')
+    const opener = () => line()?.querySelector<HTMLElement>('button[aria-expanded]')
+    const cards = () => document.querySelectorAll('.iii-cloud-alerts .iii-cloud-alert')
+    beforeEach(() => {
+      window.matchMedia = ((q: string) => ({
+        matches: q.includes('639'),
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      })) as unknown as typeof window.matchMedia
+    })
+
+    it('all of it is one line with Stop in it, in the room the console makes (R29)', async () => {
+      const h = await mount([given], { 'iii-cloud::alerts': { alerts }, [STOP]: {} })
+      expect(cards()).toHaveLength(0)
+      expect(line()?.closest('[data-overlay-strip]')).toBeTruthy()
+      expect(opener()?.textContent).toBe(`An agent may act on production+${alerts.length}`)
+      await press('Stop')
+      expect(h.calls.filter((c) => c.id === STOP).map((c) => c.payload)).toEqual([{ id: 'h-1' }])
+      // Nobody may act there any more: it is said, without a button.
+      push(h, [over])
+      expect(opener()?.textContent).toContain('An agent could act on production')
+      expect(button('Stop')).toBeUndefined()
+    })
+
+    it('several have their Stop in the list the line opens, and Hide brings the line back', async () => {
+      const many = [1, 2, 3].map((n) => ({ ...given, handoff_id: `h-${n}` }))
+      const h = await mount(many, { 'iii-cloud::alerts': { alerts } })
+      expect(opener()?.textContent).toBe(`3 agents may act on production+${alerts.length + 2}`)
+      expect(button('Stop')).toBeUndefined()
+      await act(async () => opener()?.click())
+      expect(cards()).toHaveLength(3 + alerts.length)
+      expect(text().match(/Stop/g)).toHaveLength(3)
+      await press('Hide')
+      expect(cards()).toHaveLength(0)
+      expect(document.activeElement).toBe(opener())
+      // A card that leads to a page is not left over it.
+      await act(async () => opener()?.click())
+      await press('Open')
+      expect(h.open).toHaveBeenCalled()
+      expect(cards()).toHaveLength(0)
+    })
+
+    it('what this browser showed already is a tab in the gutter, and nothing else', async () => {
+      localStorage.setItem('iii-cloud:alerts:shown', JSON.stringify(alerts.map((a) => a.id)))
+      await mount([over], { 'iii-cloud::alerts': { alerts } })
+      expect(document.querySelector('.iii-cloud-alerts')).toBeNull()
+      expect(document.querySelector('.iii-cloud-alerttab')).toBeTruthy()
+    })
   })
 
   it('drops an event older than the last one', async () => {
-    const h = await mount([])
+    const h = await mount([given])
     push(h, [over], 20)
     push(h, [given], 10)
     expect(text()).toContain('The agent no longer can.')
