@@ -42,6 +42,7 @@ import {
   rowActivity,
   rowActivityLabel,
 } from '@/lib/chat-row-activity'
+import { rowStatus, spokenRowStatus } from '@/lib/chat-row-status'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import { CONVERSATION_KIND_TAGS } from '@/lib/conversation-view'
 import {
@@ -50,12 +51,12 @@ import {
   harnessEntry,
   useHarnessCatalog,
 } from '@/lib/harnesses'
-import { shortAge } from '@/lib/short-age'
 import { cn } from '@/lib/utils'
 import type { Conversation, ConversationKind } from '@/types/chat'
 import { ArrangeMenuItems } from './ArrangeMenu'
 import { FolderHoverCard } from './FolderHoverCard'
 import { MarqueeLabel } from './MarqueeLabel'
+import { RowTime } from './RowTime'
 
 interface ConversationRowProps {
   conversation: Conversation
@@ -189,6 +190,7 @@ export function ConversationRow({
   const activity = rowActivity(conversation, { depth, finishedUnseen })
   const activityLabel = rowActivityLabel(activity, conversation)
   const attention = isAttentionActivity(activity)
+  const status = rowStatus(activity)
   const harnessMark = useHarnessMark(conversation, depth, conversations)
   const glyphTitle = [
     activityLabel,
@@ -222,7 +224,7 @@ export function ConversationRow({
       aria-label={`open ${conversation.title}`}
       aria-description={
         [
-          attention ? activityLabel.toLowerCase() : null,
+          status ? spokenRowStatus(status, activityLabel) : null,
           unsentText ? `not sent: ${unsentText}` : null,
         ]
           .filter(Boolean)
@@ -361,9 +363,7 @@ export function ConversationRow({
           />
         ) : null}
         <span className="conversation-row__slot">
-          <span className={uiClasses.treeItemMeta}>
-            {shortAge(conversation.updatedAt)}
-          </span>
+          <RowTime activity={activity} conversation={conversation} />
           {/* biome-ignore lint/a11y/noStaticElementInteractions: a propagation boundary around the menu trigger, not a control. */}
           <span
             className="inline-flex"

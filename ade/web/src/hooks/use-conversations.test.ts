@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   DEFAULT_SYSTEM_PROMPT_STATE,
   skillSelectionForSend,
@@ -689,6 +689,31 @@ describe('unordered directory events', () => {
     expect(stale).toBe(done)
     expect(stale.status).toBe('done')
     expect(stale.statusReason).toBe('stopped')
+  })
+
+  it('keeps when the work began, on this clock, across phases and list reads, not across turns', () => {
+    // The engine's clock (the events' times) is far from the browser's.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(90_000)
+    const started = applyConversationStatusEvent(
+      conversation({ status: 'idle' }),
+      statusEvent(3_000, 'working'),
+    )
+    expect(started.statusSince?.since).toBe(90_000)
+    clock.mockReturnValue(95_000)
+    const phase = applyConversationStatusEvent(started, {
+      ...statusEvent(4_000, 'working'),
+      previous_status: 'working',
+      status_reason: 'running tools',
+    })
+    expect(phase.statusSince?.since).toBe(90_000)
+    const read = mergeConversationMeta(
+      phase,
+      sessionMeta({ status: 'working', updated_at: 5_000 }),
+    )
+    expect(read.statusSince?.since).toBe(90_000)
+    const done = applyConversationStatusEvent(read, statusEvent(6_000, 'done'))
+    expect(done.statusSince).toMatchObject({ status: 'done', since: 95_000 })
+    clock.mockRestore()
   })
 
   it('does not roll back a newer sub-agent name, icon, or color', () => {

@@ -10,6 +10,7 @@ const ORDER: RowActivity[] = [
   'compacting',
   'stopping',
   'pending',
+  'approval',
   'question',
   'observer',
   'error',
@@ -91,15 +92,27 @@ const GROUPS: {
     ],
   },
   {
-    name: 'Waiting',
-    hint: 'Paused until something happens',
+    name: 'Needs you',
+    hint: 'Paused until you do something',
     tone: 'var(--warning)',
     states: [
+      {
+        activity: 'approval',
+        name: 'Needs your approval',
+        when: 'The agent may not go on without your yes',
+      },
       {
         activity: 'question',
         name: 'Waiting for you',
         when: 'The agent asked you a question',
       },
+    ],
+  },
+  {
+    name: 'Waiting',
+    hint: 'Paused until something happens',
+    tone: 'var(--color-ink-faint)',
+    states: [
       {
         activity: 'observer',
         name: 'Waiting on an observer',
@@ -208,13 +221,13 @@ export const Showcase: Story = {
             </h1>
             <p className="mt-2 text-base text-ink-faint">
               Every chat in the sidebar starts with one glyph. Blue is working,
-              amber is waiting, red is an error, green is a reply you haven’t
+              amber needs you, red is an error, green is a reply you haven’t
               read.
             </p>
           </div>
         </div>
         <div className="mt-12 flex min-h-0 flex-1 gap-10">
-          <div className="grid flex-1 grid-cols-4 gap-6">
+          <div className="grid flex-1 grid-cols-5 gap-6">
             {GROUPS.map((group) => (
               <section key={group.name} className="flex flex-col gap-1">
                 <h2 className="flex items-center gap-2 text-base font-medium text-ink">

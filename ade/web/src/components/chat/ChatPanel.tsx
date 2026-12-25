@@ -18,6 +18,7 @@ import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import { useDefaultWorkingDir } from '@/hooks/use-default-working-dir'
 import { useMediaQuery } from '@/hooks/use-media-query'
+import { useConversationsWithNeeds } from '@/hooks/use-needs-you'
 import {
   useConversationsWithWaiting,
   useObserverWaiting,
@@ -668,9 +669,10 @@ export function ChatPanel({
     !pinned && (!narrow || narrowView === 'list' || !displayedConversation)
   // A finished chat a live observer will notify reads as waiting, not idle.
   const observerWaiting = useObserverWaiting(backend, showList)
-  const listedConversations = useConversationsWithWaiting(
-    conversations,
-    observerWaiting,
+  const listedConversations = useConversationsWithNeeds(
+    useConversationsWithWaiting(conversations, observerWaiting),
+    backend,
+    showList,
   )
   // A reply that landed while the reader was elsewhere stays marked until
   // they open the chat (the list's green check).

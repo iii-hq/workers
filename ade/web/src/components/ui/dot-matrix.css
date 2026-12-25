@@ -41,9 +41,6 @@
 .dot-matrix[data-tone="green"] {
   --dm-tone: var(--success);
 }
-.dot-matrix[data-tone="violet"] {
-  --dm-tone: var(--skill);
-}
 .dot-matrix[data-tone="grey"] {
   --dm-tone: var(--color-ink-faint);
   --dm-base: 0.32;
