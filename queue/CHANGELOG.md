@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- **A call that names neither its connection nor its function is refused** by
+  `publish`, `waiting`, `replace`, `redrive` and `discard`.
 - **Jobs that arrive while a RabbitMQ consumer stops go back at once.** Before,
   they stayed held until the connection closed.
 - **A job that comes before its function no longer stays stuck.** With
