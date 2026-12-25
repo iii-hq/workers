@@ -1089,6 +1089,8 @@ export const CodeEditor = React.forwardRef<CodeEditorHandle, CodeEditorProps>(
         untitleFindButtonsRef.current = null
         editorRef.current?.dispose()
         editorRef.current = null
+        // The next editor is set up like this one was: see the effects below.
+        setReady(false)
       }
     }, [revealLine, revealLines, hideSelectionBar, showSelectionBar])
 

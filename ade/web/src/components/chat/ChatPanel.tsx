@@ -404,8 +404,12 @@ export function ChatPanel({
 
   // Header-level actions can create/select a conversation outside this
   // component. On phones, follow that new active id into the chat page.
+  const followed = useRef<string | null>(null)
   useEffect(() => {
-    if (mobileViewport && displayedId) setNarrowView('chat')
+    // Not when the pane only comes back to the screen: it may show the list.
+    const shown = mobileViewport ? displayedId : null
+    if (shown && shown !== followed.current) setNarrowView('chat')
+    followed.current = shown
   }, [displayedId, mobileViewport])
 
   // An outside request to show a chat (a setup wizard example, a page that
