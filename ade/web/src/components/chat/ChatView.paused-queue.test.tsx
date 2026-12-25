@@ -51,6 +51,7 @@ vi.mock('./MessageList', async (importOriginal) => ({
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { ChatView } from './ChatView'
 import { loadEditorText } from './LexicalShell'
+import { testClock } from './test-clock'
 
 type Row = {
   id: string
@@ -79,7 +80,10 @@ const resumeState = vi.fn()
 const resumeTurn = vi.fn()
 const noop = () => {}
 
+// Another test's Stop is long ago.
+const clock = testClock()
 beforeEach(() => {
+  clock.later(60_000)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   // Lexical measures the caret; jsdom has no layout.
   Range.prototype.getBoundingClientRect ??= () => new DOMRect()
@@ -186,6 +190,7 @@ const resume = () =>
   )
 const click = async (target: HTMLElement | null | undefined) => {
   if (!target) throw new Error('nothing to click')
+  clock.later(500)
   await act(async () => target.click())
   await pass()
 }

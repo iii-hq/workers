@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Composer } from './Composer'
+import { stopPutsTextBack } from './use-stop-landed'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 let root: Root
@@ -121,6 +122,7 @@ it('text that a Stop put back is not sent by a second click', async () => {
   await click('stop generating')
   await act(async () => root.render(null))
   later(2_000)
+  stopPutsTextBack()
   await show({ initialText: 'Queued', onResume: undefined })
   later(400)
   await click('send message')

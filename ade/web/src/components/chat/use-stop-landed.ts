@@ -2,12 +2,16 @@ import { useCallback, useEffect, useRef } from 'react'
 
 /** As long as a click can still be meant for what stood there before. */
 const MEANT_FOR_STOP_MS = 500
-/** Within this time after a clicked Stop, text that comes with a new composer
- *  is what the Stop took out of the queue. */
-const PULLED_BACK_MS = 10_000
+/** The composer that shows it is there by then. */
+const REFILLED_MS = 1_000
 
-/** Across composers: putting the queued text back starts a new one. */
-let stopClickedAt = Number.NEGATIVE_INFINITY
+let putBackAt = Number.NEGATIVE_INFINITY
+
+/** Call it right before a Stop puts queued messages back into the box: that
+ *  starts a new composer, whose Send stands where Stop was clicked. */
+export function stopPutsTextBack() {
+  putBackAt = performance.now()
+}
 
 /**
  * For the button that takes Stop's place: a click right after it changed was
@@ -41,14 +45,13 @@ export function useStopLanded({
   // biome-ignore lint/correctness/useExhaustiveDependencies: only what the composer starts with
   useEffect(() => {
     const now = performance.now()
-    if (hasText && now - stopClickedAt < PULLED_BACK_MS)
+    if (hasText && now - putBackAt < REFILLED_MS)
       until.current = now + MEANT_FOR_STOP_MS
   }, [])
   return {
     /** Call it when Stop is clicked. */
     stopClicked: useCallback(() => {
       clicked.current = true
-      stopClickedAt = performance.now()
     }, []),
     /** Whether a click now, on Resume or on Send, was still meant for Stop. */
     isForStop: useCallback((resumes: boolean) => {

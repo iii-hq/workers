@@ -52,6 +52,7 @@ vi.mock('./MessageList', async (importOriginal) => ({
 import { reloadReady } from '@/lib/reload-hold'
 import { ChatView } from './ChatView'
 import { loadEditorText } from './LexicalShell'
+import { testClock } from './test-clock'
 
 type Rows = { id: string; text: string }[]
 /** A message of its own in each test: one taken back never queues again. */
@@ -72,7 +73,10 @@ const queueMessage = vi.fn()
 const removeQueued = vi.fn()
 const abortRun = vi.fn()
 
+// Another test's Stop is long ago.
+const clock = testClock()
 beforeEach(() => {
+  clock.later(60_000)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   // Lexical measures the caret; jsdom has no layout.
   Range.prototype.getBoundingClientRect ??= () => new DOMRect()

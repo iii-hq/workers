@@ -350,6 +350,7 @@ import {
   useQueuedEdits,
 } from './use-queued-edits'
 import { useResume } from './use-resume'
+import { stopPutsTextBack } from './use-stop-landed'
 import { VoiceSetupMic } from './VoiceSetupMic'
 import { WelcomeHandoff } from './WelcomeHandoff'
 
@@ -4098,6 +4099,7 @@ export function ChatView({
         if (back.length === 0) return
         if (restored.length > 0) {
           putBack(conversationId, restored)
+          stopPutsTextBack()
           refillComposers(conversationId)
         }
         const sure = back.length - unsure.length
