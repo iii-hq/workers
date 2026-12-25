@@ -202,7 +202,7 @@ export function ThreadRelationshipsPanel({
   const [openId, setOpenId] = useState<string | null>(null)
   const { graph, rows, truncated, unloaded } = lineage
   const listRef = useRef<HTMLDivElement>(null)
-  const stop = useStopSubagent()
+  const stop = useStopSubagent(graph)
   const catalog = useHarnessCatalog(useKnownChatCapabilities().harnesses)
   const { places, holdProps, update } = useHeldPlaces(rows, listRef)
 

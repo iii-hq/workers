@@ -1,8 +1,11 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { stopTurn } from '@/lib/backend/harness-send'
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
-import type { ThreadShell } from './threadRelationships'
+import type {
+  ThreadRelationshipGraph,
+  ThreadShell,
+} from './threadRelationships'
 
 /** Whether a sub-agent has a turn to stop. One that asked has ended its own. */
 export function canStop({
@@ -23,27 +26,43 @@ export function isStopping({
   )
 }
 
+const without = (ids: ReadonlySet<string>, id: string) =>
+  new Set([...ids].filter((other) => other !== id))
+
 /**
  * Stop a sub-agent and those under it (`harness::stop`). One that finished in
- * the meantime answers `stopping: false`, which is what was asked for.
+ * the meantime answers `stopping: false`, which is what was asked for. An
+ * accepted stop stands until the agent's turn has ended: a loaded chat says so
+ * itself (`isStopping`), for one the engine lists it is kept here.
  */
-export function useStopSubagent() {
-  const [stopping, setStopping] = useState<ReadonlySet<string>>(new Set())
+export function useStopSubagent({
+  nodes,
+}: Pick<ThreadRelationshipGraph, 'nodes'>) {
+  const [asked, setAsked] = useState<ReadonlySet<string>>(new Set())
+  const [accepted, setAccepted] = useState<ReadonlySet<string>>(new Set())
   const [error, setError] = useState<string | null>(null)
   const stop = useCallback(async (id: string) => {
     setError(null)
-    setStopping((ids) => new Set(ids).add(id))
+    setAsked((ids) => new Set(ids).add(id))
     try {
-      await stopTurn(await getIiiClient(), id)
+      if (await stopTurn(await getIiiClient(), id))
+        setAccepted((ids) => new Set(ids).add(id))
     } catch (reason) {
       setError(errText(reason))
     } finally {
-      setStopping((ids) => {
-        const rest = new Set(ids)
-        rest.delete(id)
-        return rest
-      })
+      setAsked((ids) => without(ids, id))
     }
   }, [])
+  useEffect(() => {
+    for (const id of accepted) {
+      const thread = nodes.get(id)?.thread
+      if (!thread || thread.conversation || !canStop(thread))
+        setAccepted((ids) => without(ids, id))
+    }
+  }, [nodes, accepted])
+  const stopping = useMemo(
+    () => new Set([...asked, ...accepted]),
+    [asked, accepted],
+  )
   return { stop, stopping, error, dismiss: () => setError(null) }
 }
