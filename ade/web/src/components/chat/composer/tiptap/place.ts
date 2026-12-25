@@ -17,7 +17,7 @@ import {
   markAsClipboardEdit,
 } from '@/lib/composer-editor/undo-grouping'
 import type { PlaceAround } from '@/lib/composer-place'
-import { inlineAt, letters, sameLines, words } from './place-lines'
+import { inlineAt, lettersIn, sameLines, words } from './place-lines'
 
 /** Marked stretches of the draft, by number; a caret is an empty one. */
 export type Places = ReadonlyMap<
@@ -140,7 +140,7 @@ export function markPlace(
   const id = numbered
   changePlaces(editor, (places) => places.set(id, range))
   const kept = whole ? '' : taken
-  const unmarked = whole ? '' : letters(doc, from, to)
+  const unmarked = whole ? '' : lettersIn(doc)(from, to)
   const now = (): Range => {
     const { doc: current } = editor.state
     const at = placesOf(editor.state).get(id)
@@ -160,7 +160,7 @@ export function markPlace(
     const same =
       words(current, at.from, at.to) === kept ||
       // The marks of a bold word are shown or not, by where the caret is.
-      (unmarked !== '' && letters(current, at.from, at.to) === unmarked)
+      (unmarked !== '' && lettersIn(current)(at.from, at.to) === unmarked)
     return same ? at : { from: at.to, to: at.to }
   }
   return {
@@ -278,10 +278,17 @@ export function followWords(editor: Editor, over: Range, write: () => void) {
   }
   return {
     range,
-    /** As the box shows it, a line each. */
-    shown(): string | null {
+    /** What the box shows, a line each, and as what: a list, code. */
+    look(): string | null {
       const at = range()
-      return at && words(editor.state.doc, at.from, at.to)
+      if (!at) return null
+      const { doc } = editor.state
+      const kinds: string[] = []
+      doc.nodesBetween(at.from, at.to, (node, _pos, parent) => {
+        if (node.isTextblock)
+          kinds.push(`${parent?.type.name}>${node.type.name}`)
+      })
+      return `${kinds.join()}\n${words(doc, at.from, at.to)}`
     },
     release: () => changePlaces(editor, (places) => places.delete(id)),
   }
@@ -399,7 +406,8 @@ export function insertLines(
       const { $from, $to } = tr.selection
       const joined = itemAt(tr.selection) !== null && !$from.sameParent($to)
       const item = joined ? $from.node(-1) : null
-      tr.deleteSelection()
+      // `deleteSelection` would take a list whose items are all in it.
+      tr.delete($from.pos, $to.pos)
       restoreItem(tr, item)
       return true
     })

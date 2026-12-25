@@ -354,6 +354,19 @@ export function describePlaces(
       expect(draft()).toBe('From a page and words')
     })
 
+    it('replaces no selection that lost a sign somebody typed', async () => {
+      await open('call my_file now')
+      await select(5, 12)
+      const place = await hold()
+      await select(7, 8)
+      await run(() => driver.type(box(), ''))
+      await select(0)
+      const left = draft()
+      expect(left).toBe('call myfile now')
+      await put(place, 'X')
+      expect(draft()).toBe('call myfileX now')
+    })
+
     it('replaces a selected bold word, also when its marks are hidden by then', async () => {
       await open('Check **disk** now')
       const at = (await lettersNow()).indexOf('disk')
@@ -734,6 +747,8 @@ export function describePlaces(
       ['beside bold words', '- one\n- check **this** now\n- b', 'now', 'his'],
       ['at the start of a line', '- one\n- check now', 'check', 'now'],
       ['behind an empty item', '- one\n- \n- check now', 'now', 'check'],
+      ['beside a sign somebody typed', '- aa\n- my_file here', 'file', 'here'],
+      ['between signs somebody typed', '- aa\n- 2 * 3 is', '3', 'is'],
     ])('keeps the place: %s', async (_name, text, word, item) => {
       const plain = (each?: string) => each?.replace(/[*\s]/g, '')
       const want = plain(text.replace(word, `X${word}`))
@@ -1318,6 +1333,39 @@ export function describePlaces(
           text.replaceAll('*', '').replace('then', 'then one two'),
         )
       }
+    })
+
+    it.each([
+      ['', '- ee', '- aa\n  - one two\n- ee'],
+      ['', '', '- aa\n  - one two'],
+    ])('an item of its own list stays one (%j, %j)', async (_, below, want) => {
+      await open(`- aa\n  - \n${below}`.trimEnd() + (below ? '' : ' '))
+      await select(3)
+      const words = await dictate('One.\n\nTwo.')
+      await swap(words, 'one two')
+      expect(draft()?.trim()).toBe(want)
+      expect(words.text()).toBe('one two')
+    })
+
+    it('over all items of a list below another', async () => {
+      await open('- aa\n  - bb\n  - cc\n- ee')
+      await select(3, 8)
+      await put(await hold(), 'one two')
+      expect(draft()).toBe('- aa\n  - one two\n- ee')
+    })
+
+    it('tells a code block from the same words as a sentence, after an undo', async () => {
+      await open('')
+      await select(0)
+      const code = '```\nnpm test\n```'
+      const words = await dictate(code)
+      await swap(words, 'npm test')
+      await swap(words, code)
+      await run(() => driver.undo(box()))
+      expect(draft()).toBe('npm test')
+      expect(words.text()).toBe('npm test')
+      await swap(words, code)
+      expect(draft()).toBe(code)
     })
 
     it('the caret behind a list is behind the sentence it is swapped for', async () => {

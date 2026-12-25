@@ -1,13 +1,43 @@
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { Selection, TextSelection, type Transaction } from '@tiptap/pm/state'
+import {
+  regionUnits,
+  sourceRegions,
+  withAdjacentDelimiters,
+} from '@/lib/composer-editor/markdown-source-regions'
+import { MARKDOWN_SOURCE_MARK } from '@/lib/composer-editor/rich-text'
 
 /** A chip or a mention counts as one letter. */
 export const words = (doc: ProseMirrorNode, from: number, to: number) =>
   doc.textBetween(from, to, '\n', '\uFFFC')
 
-/** Without what Markdown writes styles with: that is shown and hidden. */
-export const letters = (doc: ProseMirrorNode, from: number, to: number) =>
-  words(doc, from, to).replace(/[*_~`]/g, '')
+/**
+ * The words without the signs of styled ones, `**` and the like, that the
+ * editor shows while the caret is there. Signs that somebody typed stay.
+ */
+export function lettersIn(
+  doc: ProseMirrorNode,
+): (from: number, to: number) => string {
+  const type = doc.type.schema.marks[MARKDOWN_SOURCE_MARK]
+  const signs = new Set<number>()
+  for (const region of type ? sourceRegions(doc, type) : []) {
+    const whole = withAdjacentDelimiters(doc, region)
+    regionUnits(doc, whole).units.forEach((marks, i) => {
+      if (marks === null) signs.add(whole.from + i)
+    })
+  }
+  return (from, to) => {
+    if (signs.size === 0) return words(doc, from, to)
+    let text = ''
+    let start = from
+    for (const at of [...signs].sort((a, b) => a - b)) {
+      if (at < from || at >= to) continue
+      text += words(doc, start, at)
+      start = at + 1
+    }
+    return text + words(doc, start, to)
+  }
+}
 
 /** The lines of a draft, and where the letters of each begin. */
 function linesOf(doc: ProseMirrorNode) {
@@ -40,14 +70,20 @@ export function sameLines({
     })
   })
   if (!rebuilt) return null
-  const upTo = (node: ProseMirrorNode, end: number) => letters(node, 0, end)
-  const [old, now] = [linesOf(before), linesOf(doc)]
+  const [old, now] = [before, doc].map((each) => {
+    const letters = lettersIn(each)
+    return linesOf(each).map(({ node, start }) => ({
+      node,
+      start,
+      upTo: (end: number) => letters(start, start + end),
+    }))
+  })
   const same =
     old.length === now.length &&
     old.every(
-      ({ node }, i) =>
-        withoutSpaces(upTo(node, node.content.size)) ===
-        withoutSpaces(upTo(now[i].node, now[i].node.content.size)),
+      ({ node, upTo }, i) =>
+        withoutSpaces(upTo(node.content.size)) ===
+        withoutSpaces(now[i].upTo(now[i].node.content.size)),
     )
   if (!same) return null
   return (pos) => {
@@ -56,13 +92,13 @@ export function sameLines({
       ({ node, start }) => at >= start && at <= start + node.content.size,
     )
     if (line < 0) return TextSelection.atEnd(doc).from
-    const said = upTo(old[line].node, at - old[line].start)
+    const said = old[line].upTo(at - old[line].start)
     const count = withoutSpaces(said).length
-    const { node, start } = now[line]
+    const { node, start, upTo } = now[line]
     let [low, high] = [0, node.content.size]
     while (low < high) {
       const middle = (low + high) >> 1
-      if (withoutSpaces(upTo(node, middle)).length < count) low = middle + 1
+      if (withoutSpaces(upTo(middle)).length < count) low = middle + 1
       else high = middle
     }
     // Behind a space, or at the start of the line: right before the next letter.

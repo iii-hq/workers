@@ -111,11 +111,11 @@ function putWords(
   let words = followWords(editor, range, write)
   const wordings = new Map<string, string>()
   const remember = (wording: string) => {
-    const shown = words.shown()
-    if (shown !== null) wordings.set(shown, wording)
+    const look = words.look()
+    if (look !== null) wordings.set(look, wording)
   }
   remember(text)
-  const now = () => wordings.get(words.shown() ?? '') ?? null
+  const now = () => wordings.get(words.look() ?? '') ?? null
   return {
     text: now,
     replace(next) {
