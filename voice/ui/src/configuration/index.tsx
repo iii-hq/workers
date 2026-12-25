@@ -28,10 +28,11 @@ import { PiperVoicePicker } from '../lib/PiperVoicePicker'
 import { modelOptions } from '../lib/models'
 import { useModelProgress } from '../lib/progress'
 import { VoicePicker } from '../lib/VoicePicker'
-import { booleanAt, DEFAULTS, NONE, numberAt, setPath, stringAt } from '../lib/config'
+import { booleanAt, DEFAULTS, NONE, numberAt, stringAt } from '../lib/config'
 import { routerModelOptions, useRouterSpeechModels } from '../lib/router'
 import { OptionSelect } from '../ui/option-select'
 import type { ModelInfo } from '../lib/types'
+import { DictionaryWorker, editVoiceSetting, type InvalidWorker } from './DictionaryWorker'
 
 function describeModel(m: ModelInfo): string {
   return `${m.name} · ${formatBytes(m.size_bytes)} · ${m.installed ? 'installed' : 'not downloaded'}`
@@ -81,7 +82,9 @@ export function createVoiceConfigForm(host: Host) {
       }
     }, [])
 
-    const set = (path: readonly string[], next: JsonValue | undefined) => onChange(setPath(value, path, next))
+    const [invalidWorker, setInvalidWorker] = useState<InvalidWorker | null>(null)
+    const draft = { value, onChange, invalid: invalidWorker, onInvalid: setInvalidWorker }
+    const set = (path: readonly string[], next: JsonValue | undefined) => editVoiceSetting(draft, path, next)
     const setNumber = (path: readonly string[], raw: string, integer: boolean, min = 0) => {
       if (raw.trim() === '') {
         set(path, undefined)
@@ -712,6 +715,12 @@ export function createVoiceConfigForm(host: Host) {
                 )}
               />
             ) : null}
+          </SettingsList>
+        </SettingsSection>
+
+        <SettingsSection title="Dictionary">
+          <SettingsList>
+            <DictionaryWorker {...draft} />
           </SettingsList>
         </SettingsSection>
 

@@ -89,7 +89,7 @@ impl Sent {
 }
 
 /// What a speech service says of a request it refuses. Its message may repeat
-/// the `text` to read; in OpenAI's shape these three name what to mend, and
+/// the text to read or a transcription prompt. These three name what to mend, and
 /// without them it is one of the `settings`.
 pub fn service_error(
     url: &str,
@@ -99,11 +99,12 @@ pub fn service_error(
     settings: &str,
 ) -> String {
     /// What this worker names in its requests.
-    const FIELDS: [&str; 6] = [
+    const FIELDS: [&str; 7] = [
         "file",
         "input",
         "language",
         "model",
+        "prompt",
         "response_format",
         "voice",
     ];
@@ -112,10 +113,21 @@ pub fn service_error(
         .iter()
         .filter_map(|key| body["error"][*key].as_str())
         .filter(|name| {
-            let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"_.-[]".contains(&byte);
-            // A single word may be one of the text.
-            let code = name.contains(['_', '.', '-']) && !text.contains(*name);
-            name.len() <= 64 && name.bytes().all(plain) && (FIELDS.contains(name) || code)
+            // An arbitrary provider code can repeat a normalized word from
+            // the text or prompt. Keep only known diagnostic names.
+            let code = matches!(
+                *name,
+                "invalid_request_error"
+                    | "content_policy"
+                    | "content_policy_violation"
+                    | "invalid_api_key"
+                    | "insufficient_quota"
+                    | "rate_limit_exceeded"
+                    | "model_not_found"
+                    | "unsupported_value"
+                    | "unsupported_parameter"
+            );
+            FIELDS.contains(name) || (code && !text.contains(*name))
         })
         .collect();
     let (names, check) = match names.as_slice() {
@@ -315,6 +327,26 @@ mod tests {
                 error.ends_with("; check tts.openai.model (`tts-1`)"),
                 "{error}"
             );
+        }
+    }
+
+    #[test]
+    fn a_refused_prompt_names_the_field_without_echoing_dictionary_words() {
+        let prompt = "internal.project, Private_Name, secret-term";
+        let body = json!({"error": {
+            "type": "rejected_internal.project", "code": "private_name", "param": "prompt",
+            "message": prompt
+        }});
+        let error = service_error(
+            "https://s/v1",
+            reqwest::StatusCode::BAD_REQUEST,
+            body.to_string().as_bytes(),
+            prompt,
+            "stt.openai.model",
+        );
+        assert!(error.contains(" 400 Bad Request (prompt);"), "{error}");
+        for term in prompt.to_ascii_lowercase().split(", ") {
+            assert!(!error.to_ascii_lowercase().contains(term), "{error}");
         }
     }
 

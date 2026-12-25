@@ -169,8 +169,8 @@ pub struct StopResponse {
     pub text: String,
     pub segments: Vec<Segment>,
     pub duration_secs: f32,
-    /// The recognizer's text before the clean-up pass; absent when the pass
-    /// did not run or did not change anything.
+    /// The recognizer's text, with the dictionary's replacements, before the
+    /// clean-up pass; absent when the pass did not run or changed nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_text: Option<String>,
     /// The `provider::model` that cleaned the text up, when one did.

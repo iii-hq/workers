@@ -90,7 +90,7 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
     if decoded.samples.is_empty() {
         return Err("the file holds no audio samples".to_string());
     }
-    let (transcript, backend, model) = if cfg.stt.backend == SttBackend::Router {
+    let (mut transcript, backend, model) = if cfg.stt.backend == SttBackend::Router {
         let (transcript, model) =
             crate::router::transcribe(&state.iii, &cfg, &decoded.samples, req.language.as_deref())
                 .await?;
@@ -102,6 +102,9 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
             .transcribe(&cfg, decoded.samples, req.language.as_deref())
             .await?
     };
+    // The dictionary fixes what recognisers keep mishearing.
+    let dictionary = crate::dictionary::for_request(cfg.dictionary.as_ref()).await;
+    dictionary.correct(&mut transcript);
     Ok(Response {
         text: transcript.text,
         segments: transcript.segments,

@@ -176,6 +176,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     );
     let cell: ConfigCell = Arc::new(RwLock::new(Arc::new(cfg)));
 
+    voice::dictionary::install(iii.clone(), cell.clone()).await;
     events::register(&iii);
     let emitter = Arc::new(Emitter::new(Arc::new(IiiDeliverer::new(iii.clone()))));
     let engine = Engine::new();
@@ -243,6 +244,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         let engine = reload_engine.clone();
         tokio::spawn(look_at_the_yes(state.clone(), false));
         tokio::spawn(async move {
+            voice::dictionary::current().await;
             let now = LoadKey::from_config(&cfg);
             if engine.live_key().await.is_some_and(|key| key != now) {
                 tracing::info!("speech model settings changed; the recognizer reloads on next use");
