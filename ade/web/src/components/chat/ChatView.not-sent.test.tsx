@@ -58,6 +58,7 @@ let settled: boolean[]
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   draft = {}
   said = []
   settled = []
@@ -99,12 +100,14 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
+/** 20 ms of the chat's own time, however long that takes here. */
 const settle = () =>
   act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    await vi.advanceTimersByTimeAsync(20)
   })
 
 let commands: PageCommand[]
