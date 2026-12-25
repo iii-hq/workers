@@ -327,4 +327,14 @@ async fn options_nobody_can_check_go_to_the_agent_itself() {
     assert!(stack.calls(TURN)[0]["model_options"].is_null());
     assert_eq!(stack.calls(SET).len(), 2);
     assert_eq!(answer.refused_options.unwrap().len(), 2, "it takes none");
+    let notices = json!(stack.appended("s1")).to_string();
+    assert!(notices.contains("effort (") && notices.contains("mode ("));
+
+    // What the send names itself is not joined by the default's.
+    let own = json!({ "message": "hello", "options": { "model_options": effort("low") } });
+    let mut own = request(own);
+    let modes = fill(&stack.deps, &mut own, Sender::Person).await.unwrap();
+    assert!(modes.is_empty());
+    let picks = own.options.unwrap().model_options.unwrap();
+    assert_eq!(json!(picks), effort("low"));
 }

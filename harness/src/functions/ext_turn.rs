@@ -706,10 +706,15 @@ pub async fn send(
             )
             .await?;
             let mut response = accepted(session_id.clone(), turn_id);
-            if let Some(first) = refused.first() {
+            if !refused.is_empty() {
+                let each = refused.iter();
+                let each: Vec<String> = each
+                    .map(|option| format!("{} ({})", option.id, option.message))
+                    .collect();
                 let message = format!(
-                    "{} runs in its own mode, as it did not take the default's: {}",
-                    target.name, first.message
+                    "{} did not take these options of the default: {}",
+                    target.name,
+                    each.join(", ")
                 );
                 super::carried_effort::tell(deps, &session_id, &response.turn_id, &message).await;
                 response.refused_options = Some(refused);

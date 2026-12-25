@@ -1622,16 +1622,17 @@ neither a model nor a provider runs on the first of these that is there: the
 model of its agent profile, the project's `new_chats` default, the global one.
 A default also chooses the harness, unless the send or its session names one,
 or the send has something only iii keeps to (functions, skills, a system
-prompt, an output schema, limits, a profile): then only a default on that
-harness counts. Only a message a person writes, or a schedule, starts another
-harness this way: for any other send, such as an agent's or a script's, only a
-default on iii counts, and without one it fails as it does without any
-default. Its options count where the send names none; one the model does not
-have is left out. A side chat, a sub-agent, a fork, an imported chat and one
-that has messages or had a turn get none. When a default is set and none can
-run, the send fails with `default_model_unavailable`, which names the model
-and why; without any default it fails as before. A harness that is there and
-does not answer is not passed over: the send says so.
+prompt, an output schema, limits, a profile, a `reasoning` preset,
+`parallel`): then only a default on that harness counts. Only a message a
+person writes, or a schedule, starts another harness this way: for any other
+send, such as an agent's or a script's, only a default on iii counts, and
+without one it fails as it does without any default. Its options count where
+the send names none; one the model does not have is left out. A side chat, a
+sub-agent, a fork, an imported chat and one that has messages or had a turn
+get none. When a default is set and none can run, the send fails with
+`default_model_unavailable`, which names the model and why; without any
+default it fails as before. A harness that is there and does not answer is not
+passed over: the send says so.
 
 An agent's mode decides what it asks before it acts, so it is set through the
 agent's own `options::set` before the first turn; one it refuses is in the
@@ -2518,7 +2519,8 @@ A send is refused before anything is written, `harness/rejected` with a
 
 - `unsupported_harness` `{ harness }`: no worker describes the id.
 - `harness_unavailable` `{ harness }`: the id is described, but
-  `<namespace>::harness::turn` is not registered or its worker is gone.
+  `<namespace>::harness::turn` is not registered, or its worker is gone or
+  does not answer its `<namespace>::harness::describe`.
 - `harness_mismatch` `{ session_id, harness, requested }`: the request names
   another harness than the session's (its `harness`, else its
   `metadata.agent`). Its message says the chat's harness can be switched

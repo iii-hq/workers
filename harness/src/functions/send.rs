@@ -211,8 +211,8 @@ pub struct SendRequest {
     /// own loop; only `harness::switch` moves a conversation to
     /// another harness. Another described harness runs in its worker, which
     /// writes the replies. Refused with `unsupported_harness` when nobody
-    /// describes the id, `harness_unavailable` when its worker is not running,
-    /// `harness_mismatch` when the session runs in another harness, and
+    /// describes the id, `harness_unavailable` when its worker is not running
+    /// or does not answer, `harness_mismatch` when the session runs in another harness, and
     /// `unsupported_by_harness` for `/compact` on a harness whose
     /// capabilities do not name `compact` (one that does gets the command as
     /// its turn's message).

@@ -238,6 +238,16 @@ fn needs_iii(options: Option<&SendOptions>) -> bool {
     })
 }
 
+/// Whether the send says itself what the model is to run with.
+fn names_options(options: Option<&SendOptions>) -> bool {
+    options.is_some_and(|o| {
+        o.model_options.is_some()
+            || o.thinking_level.is_some()
+            || o.provider_options.is_some()
+            || o.reasoning.is_some()
+    })
+}
+
 /// Writes `selection` into the send, as a client that picked it would. Its
 /// options count only where the send says nothing about them; without any, the
 /// model starts on its own.
@@ -248,11 +258,8 @@ fn write(req: &mut SendRequest, selection: Selection) {
     if selection.harness != III {
         req.harness = Some(selection.harness.clone());
     }
+    let silent = !names_options(req.options.as_ref());
     let options = req.options.get_or_insert_with(SendOptions::default);
-    let silent = options.model_options.is_none()
-        && options.thinking_level.is_none()
-        && options.provider_options.is_none()
-        && options.reasoning.is_none();
     if silent && !selection.options.is_empty() {
         options.model_options = Some(selection.options);
     }
@@ -399,12 +406,17 @@ pub(crate) async fn fill(
     let project = project_of_send(req, metadata.as_ref(), home.as_deref(), &projects);
     let (answer, modes) = choose(deps, project, &global, only.as_deref()).await;
     if let Some(mut selection) = answer.selection {
-        let modes = take_modes(
+        // Not known to be modes, they count like any other option.
+        let own = modes.is_none() && names_options(req.options.as_ref());
+        let mut modes = take_modes(
             &mut selection,
             modes.as_deref(),
             &answer.person_only,
             sender == Sender::Person,
         );
+        if own {
+            modes.clear();
+        }
         write(req, selection);
         return Ok(modes);
     }
