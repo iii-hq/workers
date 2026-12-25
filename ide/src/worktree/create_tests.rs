@@ -135,7 +135,7 @@ async fn an_unreachable_remote_nothing_is_known_of_is_named_too() {
     let gone = "https://user:hunter2@127.0.0.1:9/x.git";
     sh(&r.repo, &["remote", "set-url", "origin", gone]);
     sh(&r.repo, &["update-ref", "-d", "refs/remotes/origin/main"]);
-    let made = create(ask(&r.repo, Some("a")), cfg()).await.unwrap();
+    let made = create(ask(&r.repo, Some("a")), cfg(), None).await.unwrap();
     assert_eq!(made.base.as_deref(), Some("main"));
     let note = made.note.unwrap();
     assert!(note.contains("Fetching from origin failed"), "{note}");
@@ -144,7 +144,7 @@ async fn an_unreachable_remote_nothing_is_known_of_is_named_too() {
     // With nothing to start from it is refused, and says why.
     let mut req = ask(&r.repo, Some("b"));
     req.base = Some("dev".into());
-    let err = create(req, cfg()).await.unwrap_err();
+    let err = create(req, cfg(), None).await.unwrap_err();
     assert_eq!(err.code, "S210");
     let why = "dev is not a commit here. Fetching from origin failed.";
     assert!(err.message.contains(why), "{}", err.message);
@@ -159,7 +159,7 @@ async fn a_start_that_is_not_the_remotes_newest_says_why() {
     sh(&r.remote, &["branch", "-D", "dev"]);
     let mut req = ask(&r.repo, Some("a"));
     req.base = Some("dev".into());
-    let made = create(req, cfg()).await.unwrap();
+    let made = create(req, cfg(), None).await.unwrap();
     assert_eq!(made.base.as_deref(), Some("origin/dev"));
     let why = "origin has no branch dev, so this starts from origin/dev as it is here.";
     assert_eq!(made.note.as_deref(), Some(why));
@@ -167,7 +167,7 @@ async fn a_start_that_is_not_the_remotes_newest_says_why() {
     // Nobody can tell which branch is the default one.
     sh(&r.repo, &["remote", "set-head", "origin", "--delete"]);
     sh(&r.repo, &["branch", "-m", "main", "trunk"]);
-    let made = create(ask(&r.repo, Some("b")), cfg()).await.unwrap();
+    let made = create(ask(&r.repo, Some("b")), cfg(), None).await.unwrap();
     assert_eq!(made.base.as_deref(), Some("HEAD"));
     let why = "No default branch is known here, so this starts from HEAD as it is here.";
     assert_eq!(made.note.as_deref(), Some(why));
