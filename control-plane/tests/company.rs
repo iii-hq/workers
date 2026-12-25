@@ -1315,6 +1315,8 @@ async fn the_work_and_the_machines_chat_pause_resume_run_and_stop_a_saved_schedu
             // It deletes the schedule, so the person says yes to that first (D-189).
             let held = w.executes(&session, &schedule_id("from-chat")).await;
             assert_eq!(held["status"], "SHOW_FIRST", "{held}");
+            // An answer in the millisecond of the list is not after it.
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             w.says(&session, "Yes");
         }
         act(
