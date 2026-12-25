@@ -2464,7 +2464,7 @@ the end is still announced, as `terminal: true`, and the queued messages start
 when the session's next turn ends. Every stop of such a turn holds what waits then,
 also `harness::stop` and a parent's, and whether or not the sender set
 `hold_on_restart`: a stop that starts the next message has not stopped the agent. The
-person's next typed message takes it along, from any client, and so does
+person's next typed message (with an `idempotency_key`) takes it along, and so does
 `harness::resume_queued`. A message from an agent does not: a parent that stopped its
 sub-agent sends a task again that is still wanted. The contract is in
 the spec, [sections 6 to 9](../tech-specs/2026-12-chat-harnesses/README.md#part-2-running-a-turn-in-another-harness-harness-1150):

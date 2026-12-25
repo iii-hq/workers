@@ -82,7 +82,8 @@ Consumer-facing:
 - `harness::send` — ensure the session, persist the incoming message, and kick
   off a turn; returns fast or merges into a running turn (steering).
 - `harness::stop` — request cancellation of an in-flight turn. What already
-  waited in its queue goes to the transcript unanswered; a person's message
+  waited in its queue goes to the transcript unanswered; in a chat another
+  harness runs it is held until the person's next message. A person's message
   (sent with an `idempotency_key`) that comes after the stop gets the next turn,
   and one that came just before it, with its turn not started yet, is stopped
   too. The stop cascades to spawned children and kills the
