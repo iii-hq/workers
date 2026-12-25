@@ -47,7 +47,6 @@ import {
   setLately,
   settle,
   settleAll,
-  told,
   toldOf,
   under,
   whatIs,
@@ -315,8 +314,6 @@ export const learning = (): ReadonlyMap<string, number> => shared.learnt()
 
 /** Where one went that left with no word of where: the key it has there, by its mark as it left. */
 const ways = new Map<string, string>()
-/** The ones looked for already, by the same. */
-const lookedFor = new Set<string>()
 const LEFT: readonly string[] = ['forgotten', 'replaced', 'moved']
 
 /**
@@ -327,7 +324,7 @@ async function howLeft(m: Memory): Promise<string | null> {
   if (m.written !== m.gone) return null
   const day = { since: m.gone, zone: iii.env.timeZone, ids: [m.id], limit: FEW }
   const { entries } = readJournal(await read(FN.journal, { bank: m.bank, ...day }))
-  return entries.find((e) => e.at === Math.max(m.gone ?? 0, m.first) && LEFT.includes(e.kind))?.kind ?? null
+  return entries.find((e) => LEFT.includes(e.kind))?.kind ?? null
 }
 /** The records of these ids in these banks, told or not. */
 async function recordsOf(ids: string[], banks: readonly string[]): Promise<Memory[]> {
@@ -390,14 +387,10 @@ async function goAfter(m: Memory, banks: readonly string[], told: Told): Promise
  * can't be looked for stays where it was.
  */
 async function lookFor(some: readonly Memory[], banks: readonly string[], told: Told): Promise<readonly Memory[]> {
-  const left = some.filter(
-    (m) => m.gone !== null && !lookedFor.has(mark(m)) && words().some(({ from }) => from.first === m.first),
-  )
+  const left = some.filter((m) => m.gone !== null && words().some(({ from }) => from.first === m.first))
   const found = left.map(async (m) => {
     try {
-      const now = await goAfter(m, banks, told)
-      lookedFor.add(mark(m))
-      return now ?? []
+      return (await goAfter(m, banks, told)) ?? []
     } catch {
       return []
     }
@@ -407,9 +400,10 @@ async function lookFor(some: readonly Memory[], banks: readonly string[], told: 
 /** Its new place may be read later than the one it left: it is shown there in one step with that. */
 function arrive(found: readonly Memory[]): void {
   for (const m of found) {
-    if (told(m.key) || since.some((x) => x.key === m.key)) continue
-    setByBank((all) => (all[m.bank] ? { ...all, [m.bank]: [m, ...all[m.bank]] } : all))
-    setBeyond((all) => ({ ...all, [m.bank]: Math.max(0, (all[m.bank] ?? 0) - 1) }))
+    // There already, or written here since that was asked for.
+    if ((untrack(() => under(m.key))?.revision ?? -1) >= m.revision) continue
+    const others = untrack(byBank)[m.bank]?.filter((x) => x.key !== m.key)
+    if (others) setByBank((all) => ({ ...all, [m.bank]: [m, ...others] }))
   }
 }
 /** What one that is not told any more became, whoever did it: other words, the same elsewhere, or what it was. */
@@ -763,7 +757,7 @@ async function readSome(take: Stale): Promise<void> {
     known.banks.map((b) => b.name),
     () => {
       const read = new Set(seen.map((m) => m.key))
-      return [...untrack(memories).filter((m) => !whole.includes(m.bank) && !read.has(m.key)), ...seen]
+      return [...untrack(memories).filter((m) => !read.has(m.key)), ...seen]
     },
   )
   await nextStep()
@@ -838,6 +832,10 @@ async function readGone(names: ReadonlySet<string>): Promise<void> {
       batch(() => {
         setGoneBy((by) => ({ ...by, [bank]: { ...part, memories } }))
         setGoneErrors(({ [bank]: _, ...others }) => others)
+        // One that left, with another memory under its key since.
+        const again = new Map(memories.map((m) => [m.key, m]))
+        setLately((all) => new Map([...all].map(([key, m]) => [key, again.get(key) ?? m])))
+        settleAll(untrack(now))
       })
     } catch (e) {
       setGoneErrors((by) => ({ ...by, [bank]: why(e) }))

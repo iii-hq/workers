@@ -174,6 +174,31 @@ describe('a key that is another memory’s now', () => {
     expect([read(host, 'pane-text'), shown(host, 'draft')]).toEqual([[OLD], false])
   })
 
+  it('and that one forgotten too, before “Gone” is read there: each has its row, and its words', async () => {
+    const w = world()
+    const { id } = w.records[SITE][0]
+    unseenIn(w, 'memory::save', { bank: SITE, text: OLD })
+    const first = await phone('find', w)
+    await host.press(`text:${SITE7}`)
+    await host.press(`change:${SITE7}`)
+    await host.type('draft', WORDS)
+    await theirs(w, 'memory::delete', { bank: SITE, id: 's7' })
+    unseen(w, 'memory::correct', reword(w, String(id), OLD, SITE))
+    unseen(w, 'memory::delete', { bank: SITE, id: 's7' })
+    await host.unmount(first)
+    await host.mount('find', { view: 'gone' } as never)
+    await host.tick(700)
+    const said = (key: string) => read(host, `gone:${key}`)[1]
+    const [key, ...more] = tags('found', 'gone:').filter((key) => said(key).includes('not saved'))
+    expect(more).toEqual([])
+    expect(key).not.toBe(SITE7)
+    expect(said(SITE7)).toMatch(/^acme\/site · forgotten /)
+    const [bank, at] = key.split('/')
+    await host.mount('memory', { bank, id: at } as never)
+    await host.tick(700)
+    expect(host.prop('draft', 'value')).toBe(WORDS)
+  })
+
   it('“Take these” is of the one that took its place, too', async () => {
     const w = world()
     await wide(w)

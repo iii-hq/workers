@@ -9,7 +9,7 @@ import { type Accessor, createEffect, createMemo, createSignal, untrack } from '
 import { keyOf, type Memory } from './model/api'
 import { dayTime } from './model/words'
 import { isOurs, memories, memory, moment, place } from './store'
-import { isSame, type Who, whatIs, whoAt, whoOf } from './who'
+import { type Who, whatIs, whoAt, whoOf } from './who'
 
 /** How long something is on screen before a finger can have meant it. */
 export const MOMENT = 500
@@ -86,7 +86,7 @@ export function useShown(of: () => readonly Memory[]): Shown {
     (was) => {
       const [now, n] = [of(), read()]
       const whos = now.map(whoOf)
-      const same = was.whos.length === whos.length && was.whos.every((who, i) => isSame(who, whos[i]))
+      const same = was.whos.length === whos.length && was.whos.every((who, i) => who === whos[i])
       const said = same && n === was.read ? was.seen.map((m, i) => news(m, now[i])).find((x) => x !== null) : null
       return said ? { ...was, news: said } : { seen: now, whos, news: null, read: n }
     },

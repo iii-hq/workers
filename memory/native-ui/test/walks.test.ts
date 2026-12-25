@@ -283,6 +283,17 @@ async function walk(seed: number): Promise<void> {
       },
     ],
     [
+      4,
+      async () => {
+        const all = rows().filter((r) => r.cells.includes('not saved'))
+        if (!all.length) return
+        const { key } = one(all)
+        did.push(`to the words of ${key}`)
+        await host.select('table', key)
+        if (!editing()) wrong.push(`${key} is marked, and has no words`)
+      },
+    ],
+    [
       2,
       async () => {
         const to = one(['all', 'gone'])

@@ -53,14 +53,14 @@ const begun = createRoot(() =>
 )
 /** What somebody else did to their memories was read: they go with them, in the step that shows it. */
 function along(): void {
-  for (const { id, who, text, sent } of all()) {
+  for (const { id, who, text } of all()) {
     const now = whatIs(who)
     const to = now && became(now)
     // One that has words of its own keeps them, and these stay where they are, and are found there.
     if (to && to !== now && !isWriting(to)) goes(who, to)
     // The very words: there is nothing to say of them, and what is typed on goes on from there.
     const after = whatIs(who)
-    if (after && sent === null && says(who, text.trim())) change(id, { from: after })
+    if (after && says(who, text.trim())) change(id, { from: after })
   }
 }
 followsWords(begun, along)

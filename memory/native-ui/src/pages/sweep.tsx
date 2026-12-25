@@ -165,7 +165,7 @@ export function useSweep() {
     if (before?.some((x, i) => x !== asked[i]) && untrack(at) < 0 && !untrack(writing)) pick(undefined)
     return asked
   }, undefined)
-  /** The rows there were when it was picked, and where it was: an answer moves the row, not the reader. */
+  /** The rows there were with the last one picked among them, and where it was: an answer moves the row, not the reader. */
   let [order, spot]: [readonly Memory[], number] = [[], -1]
   createEffect((before: readonly unknown[] | undefined) => {
     if (!ready()) return
@@ -175,7 +175,6 @@ export function useSweep() {
     const among = new Set(now.map((m) => m.key))
     // One that left is still where it was, unless none of these was there with it.
     if (!untrack(picked) || here >= 0 || !order.some((m) => among.has(m.key))) [order, spot] = [now, here]
-    else if (before?.[0] !== asked[0]) spot = order.findIndex((m) => m.key === untrack(kept)?.key)
     return asked
   }, undefined)
   /** The nearest there is after, or before, where one was. */
