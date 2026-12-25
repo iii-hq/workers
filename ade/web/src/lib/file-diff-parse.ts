@@ -8,8 +8,11 @@ import { createTwoFilesPatch, diffArrays } from 'diff'
  * rewritten file of 20,000 lines stood still for minutes.
  */
 const MAX_EDITS = 1000
-/** For the second try, on the lines that both sides have. */
-const MAX_MS = 1500
+/**
+ * For the second try, on the lines that both sides have: about a second. A
+ * number and no time, so that two files have the same diff on every machine.
+ */
+const MAX_SHARED_EDITS = 3000
 /**
  * Marking words takes as long as the two lines, squared: a hundred million
  * is half a second at worst, and some 6,000 changed lines of code. Two
@@ -187,7 +190,7 @@ function matchLines(oldKeys: string[], newKeys: string[]): Pair[] | null {
   const parts = diffArrays(
     oldShared.map((i) => oldKeys[i]),
     newShared.map((i) => newKeys[i]),
-    { timeout: MAX_MS },
+    { maxEditLength: MAX_SHARED_EDITS },
   )
   if (!parts) return null
   const pairs: Pair[] = []
