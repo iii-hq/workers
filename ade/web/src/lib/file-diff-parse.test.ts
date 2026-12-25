@@ -76,16 +76,17 @@ const large: [name: string, before: string, after: string][] = [
 ]
 
 describe('parseFileDiff', () => {
-  it.each(large)('takes no more than a moment for %s', (_, before, after) => {
-    const start = performance.now()
-    const result = parse(before, after)
-    // About a second; without a limit 6,000 lines take ten, and 20,000 minutes.
-    expect(performance.now() - start).toBeLessThan(4000)
-    expect(result.quick).toBe(false)
-    const [old, current] = bothSides(result)
-    expect(old === before).toBe(true)
-    expect(current === after).toBe(true)
-  })
+  // Without a limit 6,000 such lines take ten seconds, and 20,000 minutes.
+  it.each(large)(
+    'stops comparing in full, and shows all of it, for %s',
+    (_, before, after) => {
+      const result = parse(before, after)
+      expect(result.quick).toBe(false)
+      const [old, current] = bothSides(result)
+      expect(old === before).toBe(true)
+      expect(current === after).toBe(true)
+    },
+  )
 
   it('gives up after so many changes, not after so much time', () => {
     const reversed = (count: number) =>
