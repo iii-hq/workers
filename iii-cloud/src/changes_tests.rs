@@ -428,7 +428,9 @@ async fn the_files_are_gits_and_the_ones_nobody_spoke_of_come_last() {
     run(ws, &["checkout", "-q", "fix"]);
     run(ws, &["merge", "-q", "-m", "m", "main"]);
     let three = run(ws, &["rev-parse", "HEAD"]);
-    let (all, _) = of(ws, &next, &check(&live, &three), &[], &[]).await.unwrap();
+    let (all, _) = of(ws, &next, &check(&live, &three), &[], &[])
+        .await
+        .unwrap();
     let files = vec![file("server.ts", 1, 0, None)];
     assert_eq!(
         all,
@@ -456,9 +458,15 @@ async fn a_long_list_is_counted_and_what_was_said_lasts_while_the_files_do() {
     }
     let one = commit(ws);
     let said = told(&one, &["f03"], Some("no"), false);
-    let (all, more) = of(ws, &fix(None, Some(said.clone())), &check(&base, &one), &[], &[])
-        .await
-        .unwrap();
+    let (all, more) = of(
+        ws,
+        &fix(None, Some(said.clone())),
+        &check(&base, &one),
+        &[],
+        &[],
+    )
+    .await
+    .unwrap();
     let sizes: Vec<usize> = all.iter().map(|c| c.files.len()).collect();
     assert_eq!((sizes, more), (vec![1, 59], 10));
 
