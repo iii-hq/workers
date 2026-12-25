@@ -43,7 +43,8 @@ describe('the answers', () => {
         for (const c of seen) out[c.props?.testTag] = wide - own
         continue
       }
-      const words = (c: Drawn) => takes[c.props?.text === 'Approved' ? 'approved' : (c.props?.testTag as keyof typeof takes)]
+      const words = (c: Drawn) =>
+        takes[c.props?.text === 'Approved' ? 'approved' : (c.props?.testTag as keyof typeof takes)]
       const heavy = seen.reduce((n, c) => n + (c.props?.weight ?? 0), 0)
       const still = seen.reduce((n, c) => n + (c.props?.weight ? 0 : words(c)), 0)
       const left = wide - own - still - (row.props?.gap ?? 0) * (seen.length - 1)
