@@ -41,10 +41,14 @@ export function placesOf(rows: Rows): Places {
   return places
 }
 
-/** The rows in their places. One that came since has none and is left out. */
+/**
+ * The rows in their places. One that came since has none and is left out.
+ * `flat`: none is folded away, as inside an open "Previous agents".
+ */
 export function placeRows(
   rows: Rows,
   places: Places,
+  { flat = false }: { flat?: boolean } = {},
 ): { current: Rows; previous: Rows } {
   const placed = rows
     .flatMap((row) => {
@@ -54,7 +58,7 @@ export function placeRows(
     .sort((left, right) => left.place.rank - right.place.rank)
   const pick = (previous: boolean) =>
     placed.flatMap(({ row, place }) =>
-      place.previous === previous ? [row] : [],
+      (place.previous && !flat) === previous ? [row] : [],
     )
   return { current: pick(false), previous: pick(true) }
 }
