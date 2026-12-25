@@ -143,11 +143,13 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 
 // session::list — pagination + filters.
 { limit?, cursor?, status?, metadata?, order?, kinds?, harnesses?, roots?, side_chats?,
-  archived?, include_size?, include_totals? }
+  archived?, snoozed?, grouped?, include_size?, include_totals? }
   -> { sessions: (SessionMeta & { size?: SessionSize })[], next_cursor?, totals?: { count, bytes? } }
 //   order: "created_asc" | "created_desc" | "updated_desc" (default)
 //          | "archived_desc" (own metadata.archived_at newest first, then updated_at, then id;
 //            unarchived last) | "size_desc" (tree size largest first, then id)
+//          | "snoozed_asc" (own metadata.snoozed, the first to wake first, then without a time,
+//            then the others; then id)
 //   metadata: subset-equality against SessionMeta.metadata (every given key must match)
 //   kinds: SessionKind[]; omit for every kind, [] matches nothing
 //   harnesses: string[]; a session's harness, else metadata.agent, else "iii"; [] matches nothing
@@ -156,6 +158,9 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 //   archived: "exclude" | "only" | "any" (default); a session counts as archived when it or an
 //             ancestor (parent_session_id, else side_chat_of; cycles end the walk) has
 //             metadata.archived_at
+//   snoozed: "exclude" | "only" | "any" (default); a session is asleep when it or an ancestor has
+//            metadata.snoozed whose until lies ahead of now or is absent
+//   grouped: true keeps sessions with metadata.chat_group
 //   include_size: each row gets size (its tree: itself, sub-agents, side chats; logs as stored
 //                 plus attachment files); only the page's trees are read unless size_desc or
 //                 include_totals needs every tree
@@ -166,7 +171,8 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 //   archive date changed between calls (dedupe by id)
 
 // session::set-meta — supplied fields replace; metadata replaces WHOLESALE, all but
-// metadata.archived_at, which keeps its stored value (only archive/unarchive write it).
+// metadata.archived_at, .snoozed and .chat_group, which keep their stored values (only
+// their own functions write them; create, ensure, patch-meta and set-harness refuse them).
 // Calls session::on-meta-updated (all-fields-absent request is a silent no-op).
 // Never touches SessionMeta.draft (that is session::set-draft's field) nor
 // SessionMeta.kind (fixed at creation).
@@ -182,6 +188,30 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // Calls session::on-meta-updated only when changed; its timestamp is read under the
 // session's write lock (equal times in one millisecond: a client re-reads to order them).
 { session_id, at? } -> { meta, changed: boolean }     // unarchive: { session_id }
+
+// session::snooze / session::unsnooze — set or remove a ROOT conversation's
+// metadata.snoozed = { at, until? } (epoch ms), as archive does: write lock, updated_at kept,
+// the only writers of the key, a child is session/invalid_request. until lies after now;
+// omitted: no end. An archived conversation is refused. unsnooze's since (epoch ms) leaves a
+// snooze alone that began later. No event when the time comes: compare until with now.
+{ session_id, until? } -> { meta }
+{ session_id, since? } -> { meta, changed: boolean }
+
+// session::groups::* — chat groups. Every member carries the group whole
+// (metadata.chat_group = ChatGroup), so a group ends with its last member.
+// ChatGroup = { id, name, icon?, color?, position, revision }
+// save: a new group (no group_id, or one nobody carries) needs a session; omitted icon/color
+// are none; a taken name (any case) is session/invalid_request, another revision
+// session/conflict. delete answers with what save needs to bring the group back: send no
+// old revision, and at most 500 ids in one call. A call that fails halfway has told of each
+// session it wrote; called again, delete answers only with the rest.
+// A sub-agent or a side chat is in no group: a write that makes a session one takes it out.
+// Each calls session::on-meta-updated for every session it changed.
+session::groups::list   {} -> { groups: (ChatGroup & { session_ids: string[] })[] }
+session::groups::save   { group_id?, name, icon?, color?, position?, revision?, session_ids? }
+                          -> { group: ChatGroup, missing: string[] }
+session::groups::assign { session_ids, group_id? } -> { moved: string[], missing: string[] }
+session::groups::delete { group_id } -> { group: ChatGroup, session_ids: string[] }
 
 // session::sizes — each conversation's tree size (at most 500 ids; unknown ids left out).
 // SessionSize = { bytes, transcript_bytes, attachment_bytes, sessions }: the logs as
@@ -514,6 +544,7 @@ Filters (iii's filter language; every clause must hold):
 | `session/empty_batch` | `append_many` with `[]`. |
 | `session/invalid_cursor` | Malformed cursor, cursor for a different order, or cursor entry no longer on the requested path. |
 | `session/invalid_request` | Shape violations beyond serde (e.g. both/neither of `message`/`custom`; empty `ensure` id). |
+| `session/conflict` | `groups::save` with a `revision` that is not the group's: it changed meanwhile, read it again. |
 | `session/storage` | Backend failure (disk error; bridge main unreachable). Retryable. |
 
 Not errors: `get` / `get_message` return `null` for unknown ids;

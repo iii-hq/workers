@@ -1,0 +1,86 @@
+{
+  "function_id": "session::groups::delete",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "group_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "group_id"
+    ],
+    "title": "DeleteGroupRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ChatGroup": {
+        "properties": {
+          "color": {
+            "description": "A colour name, for a client to draw.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "icon": {
+            "description": "One or two letters or an emoji, for a client to draw.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "position": {
+            "description": "Groups are listed by it, the smallest first.",
+            "format": "double",
+            "type": "number"
+          },
+          "revision": {
+            "description": "Goes up by one with each change to the group itself.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "position",
+          "revision"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "group": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/ChatGroup"
+          }
+        ],
+        "description": "The group as it was."
+      },
+      "session_ids": {
+        "description": "The conversations that were in it. With both, `session::groups::save` brings it back: without the old `revision`, and in calls of at most 500 ids. A call that failed halfway answers the next time only with those that were left, so an undo of both takes the ids from before the first.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "group",
+      "session_ids"
+    ],
+    "title": "DeleteGroupResponse",
+    "type": "object"
+  }
+}

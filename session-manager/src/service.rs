@@ -22,6 +22,8 @@ use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
+mod placement;
+
 use crate::archive::{self, ARCHIVED_AT_KEY, Forest};
 use crate::config::WorkerConfig;
 use crate::configuration::ConfigCell;
@@ -59,13 +61,16 @@ use crate::functions::set_meta::{SetMetaRequest, SetMetaResponse};
 use crate::functions::set_status::{SetStatusRequest, SetStatusResponse};
 use crate::functions::sizes::{SizesRequest, SizesResponse};
 use crate::functions::update_message::{UpdateMessageRequest, UpdateMessageResponse};
+use crate::groups::{self, GROUP_KEY};
 use crate::pagination::{self, BlockKind};
+use crate::reserved;
 use crate::search::{self as text_search, SearchDoc, SearchDocBuilder, Tier};
+use crate::snooze::{self, SNOOZED_KEY};
 use crate::store::{EntrySummary, SessionStore};
 use crate::types::{
     AgentMessage, ArchivedFilter, AttachmentMeta, ContentBlock, CustomPayload, RawJson,
-    SessionEntry, SessionKind, SessionMeta, SessionSize, SessionStatus, metadata_matches,
-    validate_harness_id,
+    SessionEntry, SessionKind, SessionMeta, SessionSize, SessionStatus, SnoozedFilter,
+    metadata_matches, validate_harness_id,
 };
 
 /// Id generation, injected for deterministic tests.
@@ -245,6 +250,10 @@ pub struct SessionService {
     /// handler; `list` / `messages` read the current list limits per call so
     /// a `configuration::set` of the limits applies without a restart.
     config: ConfigCell,
+    /// Held by the chat group functions, which read every member and then
+    /// write them, and by a fork while it joins its source's group. Taken
+    /// before a session's lock, never while holding one.
+    groups_lock: tokio::sync::Mutex<()>,
     /// Per-session mutation locks. Entries are kept for the worker
     /// lifetime (tens of bytes per touched session) — never removed, so
     /// two waiters can never end up serialized on different locks.
@@ -294,6 +303,7 @@ impl SessionService {
             clock,
             config,
             locks: Mutex::new(HashMap::new()),
+            groups_lock: tokio::sync::Mutex::new(()),
             search_docs: Mutex::new(SearchCache::default()),
             search_generations: Mutex::new(HashMap::new()),
         }
@@ -332,7 +342,7 @@ impl SessionService {
 
     pub async fn create(&self, req: CreateRequest) -> ServiceResult<CreateResponse> {
         let harness = checked_harness(req.harness)?;
-        archive::refuse_archived_at_write(
+        reserved::refuse_write(
             req.metadata
                 .iter()
                 .flat_map(|m| m.keys())
@@ -389,7 +399,7 @@ impl SessionService {
         }
         // Only a creation writes the metadata: an existing session ignores
         // it, so a caller repeating a stored map (archived_at in it) passes.
-        archive::refuse_archived_at_write(
+        reserved::refuse_write(
             req.metadata
                 .iter()
                 .flat_map(|m| m.keys())
@@ -687,6 +697,15 @@ impl SessionService {
             metas.retain(|m| metadata_matches(want, m.metadata.as_ref()));
         }
         retain_archived(&mut metas, &forest, req.archived.unwrap_or_default());
+        retain_snoozed(
+            &mut metas,
+            &forest,
+            req.snoozed.unwrap_or_default(),
+            self.clock.now_ms(),
+        );
+        if req.grouped == Some(true) {
+            metas.retain(|m| groups::group_of(m).is_some());
+        }
 
         // Sizes only when something reads them, one stat per tree member:
         // the whole filtered set when the order or the totals need it, else
@@ -921,11 +940,13 @@ impl SessionService {
         if let Some(description) = req.description {
             meta.description = description;
         }
+        groups::drop_from_child(&mut meta);
         if let Some(mut metadata) = req.metadata {
-            // A supplied metadata object replaces the stored one, all but
-            // `archived_at`: only archive/unarchive write it (chat-archive P1).
-            archive::keep_archived_at(meta.metadata.as_ref(), &mut metadata);
+            // A supplied metadata object replaces the stored one, all but the
+            // keys only their own functions write (chat-archive P1).
+            reserved::keep(meta.metadata.as_ref(), &mut metadata);
             meta.metadata = Some(metadata);
+            groups::drop_from_child(&mut meta);
         }
         let now = self.clock.now_ms();
         meta.updated_at = now;
@@ -958,11 +979,12 @@ impl SessionService {
                 "metadata key `{key}` is named in both `set` and `unset`"
             )));
         }
-        archive::refuse_archived_at_write(set.keys().chain(unset.iter()).map(String::as_str))?;
+        reserved::refuse_write(set.keys().chain(unset.iter()).map(String::as_str))?;
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
 
         let mut next = meta.clone();
+        groups::drop_from_child(&mut next);
         if let Some(title) = req.title {
             next.title = title;
         }
@@ -978,6 +1000,7 @@ impl SessionService {
                 metadata.insert(key, value);
             }
             next.metadata = Some(metadata);
+            groups::drop_from_child(&mut next);
         }
         let unchanged = next.title == meta.title
             && next.description == meta.description
@@ -1016,7 +1039,7 @@ impl SessionService {
         // way whether or not the session exists.
         validate_harness_id(&req.harness).map_err(SessionError::InvalidRequest)?;
         let unset = req.unset.unwrap_or_default();
-        archive::refuse_archived_at_write(unset.iter().map(String::as_str))?;
+        reserved::refuse_write(unset.iter().map(String::as_str))?;
         let _guard = self.lock_session(&req.session_id).await;
         let mut meta = self.meta_or_not_found(&req.session_id).await?;
 
@@ -2200,7 +2223,7 @@ impl SessionService {
     // -----------------------------------------------------------------
 
     pub async fn fork(&self, req: ForkRequest) -> ServiceResult<ForkResponse> {
-        let _guard = self.lock_session(&req.session_id).await;
+        let guard = self.lock_session(&req.session_id).await;
         let source = self.meta_or_not_found(&req.session_id).await?;
         // Writing the copy must not evict the source from the store's cache:
         // every chunk would then read it from disk again.
@@ -2286,7 +2309,17 @@ impl SessionService {
             .set_active_leaf(&new_session_id, &new_leaf)
             .await?;
 
-        let meta = SessionMeta {
+        // The group last: one changed while the transcript was copied would
+        // miss the copy, and an ended one would live on with it.
+        drop(guard);
+        let _groups = self.groups_lock.lock().await;
+        let group = self
+            .store
+            .get_meta(&req.session_id)
+            .await?
+            .and_then(|source| groups::group_of(&source));
+
+        let mut meta = SessionMeta {
             session_id: new_session_id.clone(),
             title: req.title.unwrap_or_else(|| source.title.clone()),
             description: source.description.clone(),
@@ -2297,9 +2330,11 @@ impl SessionService {
             // A fork continues the same transcript, so the same harness runs it.
             harness: source.harness.clone(),
             // Tenancy propagates: the fork belongs to the same owner. A fork
-            // is a new conversation, so it never starts archived.
+            // is a new conversation, so it never starts archived or asleep.
             metadata: source.metadata.clone().map(|mut metadata| {
                 metadata.remove(ARCHIVED_AT_KEY);
+                metadata.remove(SNOOZED_KEY);
+                metadata.remove(GROUP_KEY);
                 metadata
             }),
             forked_from: Some(req.session_id.clone()),
@@ -2310,6 +2345,11 @@ impl SessionService {
             updated_at: now,
             message_count,
         };
+        if let Some(group) = group {
+            meta.metadata
+                .get_or_insert_with(Default::default)
+                .insert(GROUP_KEY.to_string(), serde_json::json!(group));
+        }
         self.store.put_meta(&meta).await?;
 
         let event = created_event(&meta);
@@ -2709,6 +2749,7 @@ fn order_tag(order: ListOrder) -> &'static str {
         ListOrder::UpdatedDesc => "updated_desc",
         ListOrder::ArchivedDesc => "archived_desc",
         ListOrder::SizeDesc => "size_desc",
+        ListOrder::SnoozedAsc => "snoozed_asc",
     }
 }
 
@@ -2732,6 +2773,11 @@ fn sort_key(meta: &SessionMeta, order: ListOrder, tree_bytes: u64) -> SortKey<'_
             meta.updated_at,
         ),
         ListOrder::SizeDesc => (i64::try_from(tree_bytes).unwrap_or(i64::MAX), 0),
+        // The first to wake, then those without a time, then the awake.
+        ListOrder::SnoozedAsc => match snooze::snooze_of(meta) {
+            Some(snooze) => (snooze.until.unwrap_or(i64::MAX - 1), 0),
+            None => (i64::MAX, 0),
+        },
     };
     SortKey {
         k,
@@ -2748,7 +2794,7 @@ fn cmp_in_order(a: &SortKey<'_>, b: &SortKey<'_>, order: ListOrder) -> std::cmp:
             .then_with(|| a.u.cmp(&b.u))
             .then_with(|| a.id.cmp(b.id));
     match order {
-        ListOrder::CreatedAsc => natural,
+        ListOrder::CreatedAsc | ListOrder::SnoozedAsc => natural,
         ListOrder::CreatedDesc
         | ListOrder::UpdatedDesc
         | ListOrder::ArchivedDesc
@@ -2764,6 +2810,21 @@ fn retain_archived(metas: &mut Vec<&SessionMeta>, forest: &Forest<'_>, filter: A
     let archived = forest.archived_ids();
     let want = filter == ArchivedFilter::Only;
     metas.retain(|m| archived.contains(m.session_id.as_str()) == want);
+}
+
+/// Keep `metas` by whether they are asleep at `now`; `any` reads nothing.
+fn retain_snoozed(
+    metas: &mut Vec<&SessionMeta>,
+    forest: &Forest<'_>,
+    filter: SnoozedFilter,
+    now: i64,
+) {
+    if filter == SnoozedFilter::Any {
+        return;
+    }
+    let asleep = forest.ids_marked(|m| snooze::is_asleep(m, now));
+    let want = filter == SnoozedFilter::Only;
+    metas.retain(|m| asleep.contains(m.session_id.as_str()) == want);
 }
 
 #[cfg(test)]
