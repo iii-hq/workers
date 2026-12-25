@@ -125,6 +125,52 @@ async fn an_unreachable_remote_still_gives_a_worktree_and_says_so() {
     );
 }
 
+/// Never fetched before, or cleaned away since: there is no old `origin/main`
+/// to start from, and the start from here must not pass for the newest.
+#[tokio::test]
+async fn an_unreachable_remote_nothing_is_known_of_is_named_too() {
+    let r = repos();
+    let gone = "https://user:hunter2@127.0.0.1:9/x.git";
+    sh(&r.repo, &["remote", "set-url", "origin", gone]);
+    sh(&r.repo, &["update-ref", "-d", "refs/remotes/origin/main"]);
+    let made = create(ask(&r.repo, Some("a")), cfg()).await.unwrap();
+    assert_eq!(made.base.as_deref(), Some("main"));
+    let note = made.note.unwrap();
+    assert!(note.contains("Fetching from origin failed"), "{note}");
+    assert!(!note.contains("hunter2"), "{note}");
+
+    // With nothing to start from it is refused, and says why.
+    let mut req = ask(&r.repo, Some("b"));
+    req.base = Some("dev".into());
+    let err = create(req, cfg()).await.unwrap_err();
+    assert_eq!(err.code, "S210");
+    let why = "dev is not a commit here. Fetching from origin failed.";
+    assert!(err.message.contains(why), "{}", err.message);
+}
+
+#[tokio::test]
+async fn a_start_that_is_not_the_remotes_newest_says_why() {
+    let r = repos();
+    // Deleted on the remote, while an old `origin/dev` is still here.
+    sh(&r.remote, &["branch", "dev"]);
+    sh(&r.repo, &["fetch", "-q"]);
+    sh(&r.remote, &["branch", "-D", "dev"]);
+    let mut req = ask(&r.repo, Some("a"));
+    req.base = Some("dev".into());
+    let made = create(req, cfg()).await.unwrap();
+    assert_eq!(made.base.as_deref(), Some("origin/dev"));
+    let why = "origin has no branch dev, so this starts from origin/dev as it is here.";
+    assert_eq!(made.note.as_deref(), Some(why));
+
+    // Nobody can tell which branch is the default one.
+    sh(&r.repo, &["remote", "set-head", "origin", "--delete"]);
+    sh(&r.repo, &["branch", "-m", "main", "trunk"]);
+    let made = create(ask(&r.repo, Some("b")), cfg()).await.unwrap();
+    assert_eq!(made.base.as_deref(), Some("HEAD"));
+    let why = "No default branch is known here, so this starts from HEAD as it is here.";
+    assert_eq!(made.note.as_deref(), Some(why));
+}
+
 #[tokio::test]
 async fn a_repository_without_a_remote_uses_its_default_branch() {
     let r = repos();

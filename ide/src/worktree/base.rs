@@ -25,6 +25,13 @@ struct Tracking {
     branch: String,
 }
 
+/// What asking the remote for a branch gave.
+enum Fetched {
+    Start(Start),
+    /// Why there is none, as the beginning of a sentence.
+    Missed(String),
+}
+
 /// The branch `origin/HEAD` names (`origin/<name>` while there is no local
 /// one), or the first local one of `init.defaultBranch`, `main` and `master`.
 /// Never just what is checked out: that can be any side branch.
@@ -120,45 +127,54 @@ async fn tracking(repo: At<'_>, name: &str) -> Result<Option<Tracking>, FsError>
 }
 
 /// The start of a new branch. With `from_remote`, the base branch is fetched
-/// first and the remote's commit is used; a remote that cannot be fetched
-/// leaves what is known here, and the note says so.
+/// first and the remote's commit is used. When it starts from what is known
+/// here instead, the note says why.
 pub async fn resolve(
     repo: At<'_>,
     base: Option<&str>,
     from_remote: bool,
 ) -> Result<Start, FsError> {
-    let name = match base {
-        Some(base) => base.to_string(),
-        None => default_branch(repo).await?.unwrap_or_else(|| "HEAD".into()),
+    let known = match base {
+        Some(base) => Some(base.to_string()),
+        None => default_branch(repo).await?,
     };
+    let mut missed = None;
+    if from_remote && known.is_none() && git(repo, &["remote"], QUICK).await?.line().is_some() {
+        missed = Some("No default branch is known here".to_string());
+    }
+    let name = known.unwrap_or_else(|| "HEAD".into());
     if name.starts_with('-') {
         return Err(FsError::new("S210", format!("{name} is not a commit")));
     }
-    if from_remote
-        && let Some(tracking) = tracking(repo, &name).await?
-        && let Some(start) = fetched(repo, &name, &tracking).await?
-    {
-        return Ok(start);
+    if from_remote && let Some(tracking) = tracking(repo, &name).await? {
+        match fetched(repo, &name, &tracking).await? {
+            Fetched::Start(start) => return Ok(start),
+            Fetched::Missed(why) => missed = Some(why),
+        }
     }
     // Not fetched, a branch only the remote has goes by its name there.
     for name in [name.clone(), format!("origin/{name}")] {
         if let Some(commit) = commit_of(repo, &name).await? {
+            let note =
+                missed.map(|why| format!("{why}, so this starts from {name} as it is here."));
             return Ok(Start {
                 rev: name.clone(),
                 name,
                 commit,
-                note: None,
+                note,
             });
         }
     }
-    Err(match base {
-        Some(_) => FsError::new("S210", format!("{name} is not a commit")),
-        None => FsError::new("S223", "the repository has no commit yet"),
+    Err(match (base, missed) {
+        (Some(_), Some(why)) => {
+            FsError::new("S210", format!("{name} is not a commit here. {why}."))
+        }
+        (Some(_), None) => FsError::new("S210", format!("{name} is not a commit")),
+        (None, _) => FsError::new("S223", "the repository has no commit yet"),
     })
 }
 
-/// `None` when the remote has no such branch and none was known here.
-async fn fetched(repo: At<'_>, name: &str, on: &Tracking) -> Result<Option<Start>, FsError> {
+async fn fetched(repo: At<'_>, name: &str, on: &Tracking) -> Result<Fetched, FsError> {
     let Tracking { remote, branch } = on;
     let tracking_ref = format!("refs/remotes/{remote}/{branch}");
     let refspec = format!("+refs/heads/{branch}:{tracking_ref}");
@@ -171,10 +187,10 @@ async fn fetched(repo: At<'_>, name: &str, on: &Tracking) -> Result<Option<Start
     };
     // Gone on the remote: what is left of it here is old, the local branch counts.
     if !out.ok() && out.stderr.contains("couldn't find remote ref") {
-        return Ok(None);
+        return Ok(Fetched::Missed(format!("{remote} has no branch {branch}")));
     }
     let Some(commit) = commit_of(repo, &tracking_ref).await? else {
-        return Ok(None);
+        return Ok(Fetched::Missed(format!("Fetching from {remote} failed")));
     };
     let shown = format!("{remote}/{branch}");
     // Not git's own words: a remote's address can hold a password.
@@ -186,7 +202,7 @@ async fn fetched(repo: At<'_>, name: &str, on: &Tracking) -> Result<Option<Start
     let left_out = unpushed(repo, name, &tracking_ref, &shown).await?;
     let notes: Vec<String> = [old, left_out].into_iter().flatten().collect();
     let note = (!notes.is_empty()).then(|| notes.join(" "));
-    Ok(Some(Start {
+    Ok(Fetched::Start(Start {
         rev: commit.clone(),
         name: shown,
         commit,
