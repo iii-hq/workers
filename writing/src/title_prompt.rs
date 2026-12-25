@@ -175,22 +175,30 @@ pub fn read_title(answer: &str, max_chars: usize) -> Option<String> {
     usable.then_some(title)
 }
 
-/// "I can't help with that" is short enough for a title, but none.
+/// "I can't help with that" is short enough for a title, but none. "Sorry, I
+/// can't come Friday" is one.
 fn declines(title: &str) -> bool {
-    const STARTS: [&str; 10] = [
+    const SORRY: [&str; 4] = ["sorry, but ", "sorry, ", "i'm sorry, but ", "i'm sorry, "];
+    const STARTS: [&str; 12] = [
         "i can't help",
         "i cannot help",
         "i can't assist",
         "i cannot assist",
         "i can't provide",
         "i cannot provide",
-        "i'm sorry, but",
-        "i'm unable to",
-        "sorry, i can",
-        "as an ai",
+        "i'm unable to help",
+        "i'm unable to assist",
+        "i'm unable to provide",
+        "as an ai assistant",
+        "as an ai language model",
+        "as an ai, i",
     ];
     let title = title.to_lowercase().replace('’', "'");
-    STARTS.iter().any(|start| title.starts_with(start))
+    let said = SORRY
+        .iter()
+        .find_map(|sorry| title.strip_prefix(sorry))
+        .unwrap_or(&title);
+    STARTS.iter().any(|start| said.starts_with(start))
 }
 
 /// One line without wrapping quotes and a closing period.

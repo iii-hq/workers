@@ -16,6 +16,18 @@ fn a_title_is_read_from_the_answer_and_cleaned() {
         (r#"{"title": "Buy milk."}"#, "Buy milk"),
         (r#"{"title": "'a' vs 'b'"}"#, "'a' vs 'b'"),
         (r#"{"title": "Sorry note for Ana"}"#, "Sorry note for Ana"),
+        (
+            r#"{"title": "Sorry, I can't come Friday"}"#,
+            "Sorry, I can't come Friday",
+        ),
+        (
+            r#"{"title": "I'm unable to attend Friday"}"#,
+            "I'm unable to attend Friday",
+        ),
+        (
+            r#"{"title": "As an airline pilot: rest rules"}"#,
+            "As an airline pilot: rest rules",
+        ),
     ] {
         assert_eq!(
             read_title(answer, MAX_TITLE_CHARS).as_deref(),
@@ -30,7 +42,10 @@ fn a_title_is_read_from_the_answer_and_cleaned() {
         r#"{"title": "title"}"#,
         r#"{"title": 3}"#,
         r#"{"title": "I can’t help with that."}"#,
-        r#"{"title": "Sorry, I cannot name this"}"#,
+        r#"{"title": "Sorry, I cannot help with that"}"#,
+        r#"{"title": "I'm sorry, but I can't assist with this"}"#,
+        r#"{"title": "As an AI, I have no title"}"#,
+        r#"{"title": "As an AI language model I can't"}"#,
         r#"{"name": "x"}"#,
         "} {",
     ] {

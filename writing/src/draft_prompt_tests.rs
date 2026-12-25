@@ -4,6 +4,7 @@ fn system(rules: &Rules, change: Option<Change>, has_previous: bool) -> String {
     DraftPrompt {
         label: "Commit message",
         kind: Some("KIND"),
+        kind_template: Some("USUAL"),
         rules,
         once: Some("ONCE"),
         has_previous,
@@ -23,7 +24,7 @@ fn the_parts_go_from_weak_to_strong() {
     };
     let prompt = system(&rules, None, false);
     let at = |part: &str| prompt.find(&format!(":\n{part}")).expect(part);
-    assert!(at("KIND") < at("STYLE") && at("STYLE") < at("OWN"));
+    assert!(at("KIND") < at("USUAL") && at("USUAL") < at("STYLE") && at("STYLE") < at("OWN"));
     assert!(at("OWN") < at("TEMPLATE") && at("TEMPLATE") < at("ONCE"));
     assert!(prompt.contains("more than 72 characters"));
 
@@ -65,6 +66,8 @@ fn only_a_whole_draft_is_read() {
         "<draft>cut off",
         "</draft><draft>",
         "I'll put it between <draft> and </draft>.\n<draft>Fix login</draft>",
+        "I'll use the <draft> tags:\n<draft>Fix login</draft>",
+        "<draft>Fix login</draft>\nThat was </draft>.",
         "<draft>Fix login</draft> or <draft>Repair login</draft>",
     ] {
         assert_eq!(read(answer), None, "{answer}");
