@@ -185,7 +185,7 @@ export async function buildWorkerUi({
         const { outputs } = result.metafile
         const { stamped, problems } = stampPageModules(files, { scope, outputs, pageModules })
         for (const [file, text] of stamped) writeFileSync(resolve(root, file), text)
-        problems.push(...sharedModuleProblems(outputs, pageModules))
+        problems.push(...sharedModuleProblems(files, { scope, outputs, pageModules }))
         try {
           if (problems.length) throw new Error(`[worker-ui] ${problems.join('\n')}`)
           for (const [file, text] of files) {

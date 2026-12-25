@@ -24,22 +24,31 @@ function modulesOf({ inputs }) {
   )
 }
 
+/** Whether `text` is a script that loads the page body built as `body`. */
+const loads = ([file, text], body, path) => file !== body && file.endsWith('.js') && text.includes(path)
+
 /**
- * Every module that a page's body has in common with another bundle of the
- * worker and that `pageModules` does not list, one message per bundle. Such a
- * module is downloaded twice, and its state exists twice.
+ * Every module that a page's body has in common with a script that loads it, or
+ * with another body, and that `pageModules` does not list, one message per
+ * bundle. Such a module is downloaded twice, and its state exists twice, where
+ * the page had one copy before it was split. A script of its own, such as a
+ * settings form, had its own copy all along.
  *
- * @param outputs `metafile.outputs` of the build
- * @param pageModules `{ 'page-body.tsx': ['src/lib/rpc.ts', 'zod'] }`
+ * @param files `[[name, text], …]` of the built assets
+ * @param options.outputs `metafile.outputs` of the build
+ * @param options.pageModules `{ 'page-body.tsx': ['src/lib/rpc.ts', 'zod'] }`
  */
-export function sharedModuleProblems(outputs, pageModules) {
+export function sharedModuleProblems(files, { scope, outputs, pageModules }) {
   const bundles = Object.entries(outputs)
     .filter(([file]) => file.endsWith('.js'))
     .map(([file, output]) => ({ file, entry: output.entryPoint, modules: modulesOf(output) }))
   return Object.entries(pageModules).flatMap(([entry, listed]) => {
     const body = bundles.find((bundle) => bundle.entry === entry)
     if (!body) return [`pageModules names ${entry}, which this build has no bundle for`]
-    return bundles.flatMap((other) => {
+    const path = `${scope}/${basename(body.file)}`
+    const loaders = new Set(files.filter((file) => loads(file, body.file, path)).map(([file]) => file))
+    const together = bundles.filter(({ file, entry: from }) => loaders.has(file) || Object.hasOwn(pageModules, from ?? ''))
+    return together.flatMap((other) => {
       const both = [...body.modules].filter((name) => other !== body && other.modules.has(name) && !listed.includes(name))
       if (both.length === 0) return []
       return [
@@ -67,7 +76,7 @@ export function stampPageModules(files, { scope, outputs, pageModules }) {
     if (!body) continue // sharedModuleProblems reports it
     const path = `${scope}/${basename(body)}`
     const hash = createHash('sha256').update(texts.get(body)).digest('hex').slice(0, 16)
-    const loaders = [...texts].filter(([file, text]) => file !== body && file.endsWith('.js') && text.includes(path))
+    const loaders = [...texts].filter((file) => loads(file, body, path))
     if (loaders.length === 0) problems.push(`no script loads ${path}: pass it to pageFromModule as a literal`)
     for (const [file] of loaders) {
       stamps.set(file, `${stamps.get(file) ?? ''}\n// page module ${path} ${hash}`)

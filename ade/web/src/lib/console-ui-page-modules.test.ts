@@ -46,23 +46,53 @@ const outputs = {
 }
 
 describe('sharedModuleProblems', () => {
+  const problemsOf = (
+    pageModules: Record<string, string[]>,
+    more: Record<string, ReturnType<typeof bundle>> = {},
+  ) =>
+    sharedModuleProblems(
+      [
+        ['dist/page.js', 'load("demo/page-body.js")'],
+        ['dist/page-body.js', ''],
+        ['dist/settings.js', 'the form'],
+      ],
+      { scope: 'demo', outputs: { ...outputs, ...more }, pageModules },
+    )
+
   it('accepts what is listed, by file or by package', () => {
     const pageModules = { 'page-body.tsx': ['src/rpc.ts', 'zod'] }
-    expect(sharedModuleProblems(outputs, pageModules)).toEqual([])
+    expect(problemsOf(pageModules)).toEqual([])
   })
 
   it('names what is not listed, and nothing that is harmless', () => {
-    const [problem, ...rest] = sharedModuleProblems(outputs, {
-      'page-body.tsx': ['zod'],
-    })
+    const [problem, ...rest] = problemsOf({ 'page-body.tsx': ['zod'] })
     expect(rest).toEqual([])
     expect(problem).toContain('dist/page.js and dist/page-body.js both contain')
     expect(problem.match(/^ {2}\S+$/gm)).toEqual(['  src/rpc.ts'])
   })
 
   it('names an entry that the build does not have', () => {
-    expect(sharedModuleProblems(outputs, { 'gone.tsx': [] })).toEqual([
+    expect(problemsOf({ 'gone.tsx': [] })).toEqual([
       expect.stringContaining('gone.tsx'),
+    ])
+  })
+
+  it('leaves alone a script that does not load the page', () => {
+    const pageModules = { 'page-body.tsx': ['src/rpc.ts', 'zod'] }
+    const settings = bundle('settings.tsx', { 'src/page.tsx': 10 })
+    expect(problemsOf(pageModules, { 'dist/settings.js': settings })).toEqual(
+      [],
+    )
+  })
+
+  it('compares two bodies, whoever loads them', () => {
+    const problems = problemsOf(
+      { 'page-body.tsx': ['src/rpc.ts', 'zod'], 'other.tsx': [] },
+      { 'dist/other.js': bundle('other.tsx', { 'src/page.tsx': 10 }) },
+    )
+    expect(problems).toEqual([
+      expect.stringContaining('dist/other.js and dist/page-body.js'),
+      expect.stringContaining('dist/page-body.js and dist/other.js'),
     ])
   })
 })

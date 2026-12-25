@@ -30,8 +30,11 @@ export type PageModules = Record<string, readonly string[]>
 
 type Outputs = Metafile['outputs']
 
-/** One message per bundle that has unlisted modules in common with a page's body. */
-export function sharedModuleProblems(outputs: Outputs, pageModules: PageModules): string[]
+/** One message per script that loads a page's body, or other body, with unlisted modules in common with it. */
+export function sharedModuleProblems(
+  files: ReadonlyArray<readonly [name: string, text: string]>,
+  options: { scope: string; outputs: Outputs; pageModules: PageModules },
+): string[]
 
 /** The scripts that load a page's body, with the body's hash as a last comment. */
 export function stampPageModules(
