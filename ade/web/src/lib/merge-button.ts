@@ -64,7 +64,8 @@ export type MergeStep = 'merge' | 'turn-on-auto-merge'
 
 /**
  * Before the second click. It names what goes in: a phone has no tooltip. On
- * GitHub auto-merge can't promise the commit.
+ * GitHub auto-merge can't promise the commit. The branch comes last: a long
+ * name is cut off on a phone, and nothing else.
  */
 export function sureLabel(
   does: MergeStep,
@@ -77,9 +78,9 @@ export function sureLabel(
   if (queues)
     return does === 'merge'
       ? `Add ${commit.slice(0, 7)} to the merge queue of ${base}?`
-      : `Add to the queue of ${base} when checks pass?`
+      : `When checks pass, add to the queue of ${base}?`
   if (does === 'turn-on-auto-merge' && provider !== 'gitlab')
-    return `Auto-merge into ${base}, later pushes too?`
+    return `Auto-merge, later pushes too, into ${base}?`
   const verb = does === 'merge' ? 'Merge' : 'Auto-merge'
   return `${verb} ${commit.slice(0, 7)} into ${base}?`
 }
