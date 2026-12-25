@@ -40,8 +40,8 @@ const LABEL: &str = "Suggested next prompt";
 const INSTRUCTIONS: &str = "The material is the end of a conversation between a person (USER) and \
 an AI agent (ASSISTANT). Write the person's next message to the agent, in their own words and \
 language, as they would type it, under 20 words. Never write as the agent, never describe the \
-conversation, and never mimic an automatic notification. If there is no clear follow-up, write \
-only a dash: -";
+conversation, and never mimic an automatic notification. Never claim something the person has not \
+said or done, such as having tried it. If there is no clear follow-up, write only a dash: -";
 /// A longer answer is no message somebody would take over unread.
 const MAX_CHARS: usize = 300;
 /// The entries at the chat's end that are read, and how many messages of them
