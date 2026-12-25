@@ -1352,8 +1352,9 @@ and the address has a line of its own. A pull request that was there before
 is left out: one the command names too, one `gh` says already exists, or one
 that a command such as `gh pr view` may have shown after the create command
 failed (`create; view`, but not `create && view`). One case is not told apart:
-the create command failed, its errors were thrown away, and something else, such
-as `cat`, printed the address of the pull request the branch had. With
+the create command failed for another reason than that one exists, and something
+else in the same script printed one pull request's address on a line of its own,
+such as `cat body.md; gh pr create --body-file body.md`. That one is linked. With
 more addresses than create commands, or a command beside it that lists pull
 requests, none is linked. Neither is one a script or an alias opened, one whose
 address went to a file or a variable, or one opened by a command inside double
