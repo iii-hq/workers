@@ -23,12 +23,13 @@ const HANDSHAKE_LIMIT: Duration = Duration::from_secs(30);
 pub struct Version(pub u32, pub u32, pub u32);
 
 impl Version {
-    /// `0.179.0`; `None` for a prerelease or a build of one's own, which say
-    /// nothing certain.
+    /// `0.179.0`; `None` for a prerelease or a build of one's own (`0.0.0`),
+    /// which say nothing certain.
     pub fn parse(text: &str) -> Option<Version> {
         let mut parts = text.split('.').map(|part| part.parse().ok());
         let version = Version(parts.next()??, parts.next()??, parts.next()??);
-        parts.next().is_none().then_some(version)
+        let is_release = parts.next().is_none() && version != Version(0, 0, 0);
+        is_release.then_some(version)
     }
 }
 
@@ -114,7 +115,7 @@ mod tests {
         let (server, then) = opened(recorded()["initialize"].clone()).await;
         let expected = Server {
             version: Some(Version(0, 179, 0)),
-            home: Some("/home/person/.codex".into()),
+            home: Some("/made/up/.codex".into()),
         };
         assert_eq!(server, Ok(expected));
         assert_eq!(then, Some(json!({"method": "initialized"})));
@@ -129,6 +130,7 @@ mod tests {
             ("0.156.0", Some(Version(0, 156, 0))),
             ("1.0.0", Some(Version(1, 0, 0))),
             ("0.180.0-alpha.3", None),
+            ("0.0.0", None),
             ("dev", None),
         ] {
             let (server, _) = opened(agent(version)).await;

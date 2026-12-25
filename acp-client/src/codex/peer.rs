@@ -78,6 +78,21 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Forgets a request once nobody waits for it: answered, out of time, or its
+/// caller gone.
+struct Forget<'a> {
+    shared: &'a Shared,
+    id: u64,
+}
+
+impl Drop for Forget<'_> {
+    fn drop(&mut self) {
+        if let Some(waiting) = lock(&self.shared.waiting).as_mut() {
+            waiting.remove(&self.id);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Peer {
     shared: Arc<Shared>,
@@ -125,20 +140,17 @@ impl Peer {
             .as_mut()
             .ok_or(PeerError::Closed)?
             .insert(id, answer);
-        let sent = self.send(json!({"id": id, "method": method, "params": params}));
-        let result = match sent {
-            Ok(()) => match tokio::time::timeout(limit, waiting).await {
-                Ok(answer) => answer.unwrap_or(Err(PeerError::Closed)),
-                Err(_) => Err(PeerError::Unanswered {
-                    method: method.to_string(),
-                }),
-            },
-            Err(error) => Err(error),
+        let _forget = Forget {
+            shared: &self.shared,
+            id,
         };
-        if let Some(waiting) = lock(&self.shared.waiting).as_mut() {
-            waiting.remove(&id);
+        self.send(json!({"id": id, "method": method, "params": params}))?;
+        match tokio::time::timeout(limit, waiting).await {
+            Ok(answer) => answer.unwrap_or(Err(PeerError::Closed)),
+            Err(_) => Err(PeerError::Unanswered {
+                method: method.to_string(),
+            }),
         }
-        result
     }
 
     pub fn notify(&self, method: &str) -> Result<(), PeerError> {
@@ -222,6 +234,8 @@ async fn read_lines<R: AsyncRead + Unpin>(
             }
         }
     }
+    // Nothing more is read, so nothing more is sent: Codex sees the end.
+    lock(&shared.outbox).take();
     let waiting = lock(&shared.waiting).take().unwrap_or_default();
     for answer in waiting.into_values() {
         let _ = answer.send(Err(PeerError::Closed));
@@ -297,6 +311,11 @@ pub(super) mod tests {
         (peer, events, fake)
     }
 
+    /// How many requests wait; `None` once the connection is gone.
+    fn waits_for(peer: &Peer) -> Option<usize> {
+        lock(&peer.shared.waiting).as_ref().map(HashMap::len)
+    }
+
     #[tokio::test]
     async fn answers_find_their_request_in_any_order() {
         let (peer, _events, mut codex) = connect(MAX_LINE_BYTES);
@@ -364,6 +383,7 @@ pub(super) mod tests {
             method: "turn/start".into(),
         };
         assert_eq!(result.await, Err(unanswered));
+        assert_eq!(waits_for(&peer), Some(0));
         let late = codex.next().await["id"].clone();
         codex.send(json!({"id": late, "result": "late"})).await;
         let (next, ()) = tokio::join!(peer.request("b", json!({}), SOON), async {
@@ -371,6 +391,19 @@ pub(super) mod tests {
             codex.send(json!({"id": id, "result": "mine"})).await;
         });
         assert_eq!(next, Ok(json!("mine")));
+    }
+
+    #[tokio::test]
+    async fn a_request_whose_caller_is_gone_is_forgotten() {
+        let (peer, _events, mut codex) = connect(MAX_LINE_BYTES);
+        let mut request = Box::pin(peer.request("a", json!({}), SOON));
+        tokio::select! {
+            _ = &mut request => panic!("nobody answers"),
+            _ = codex.next() => {}
+        }
+        assert_eq!(waits_for(&peer), Some(1));
+        drop(request);
+        assert_eq!(waits_for(&peer), Some(0));
     }
 
     #[tokio::test]
@@ -384,6 +417,7 @@ pub(super) mod tests {
         assert_eq!(events.recv().await, None);
         let later = peer.request("b", json!({}), SOON).await;
         assert_eq!(later, Err(PeerError::Closed));
+        assert_eq!(peer.notify("c"), Err(PeerError::Closed));
     }
 
     #[tokio::test]

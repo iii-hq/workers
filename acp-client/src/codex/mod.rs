@@ -3,7 +3,8 @@
 //! line, without the `jsonrpc` field; `codex app-server generate-ts
 //! --experimental` prints it for the installed version.
 //!
-//! - [`peer`] carries the messages, in the order Codex wrote them.
+//! - [`peer`] carries the messages: what Codex starts in the order it wrote
+//!   it, and each answer to its request.
 //! - [`server`] starts a connection and knows which Codex is on it.
 //! - [`models`] reads the models with their efforts and speeds.
 //!

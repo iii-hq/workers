@@ -27,7 +27,8 @@ pub struct Model {
     pub default_reasoning_effort: Option<String>,
     #[serde(default, rename = "serviceTiers")]
     pub speeds: Vec<Speed>,
-    /// The speed a turn that names none runs at; `None` is the standard one.
+    /// The speed the list suggests. Codex doesn't use it by itself: a turn that
+    /// names none runs at the standard one.
     #[serde(default)]
     pub default_service_tier: Option<String>,
     #[serde(default)]
@@ -69,10 +70,12 @@ pub async fn list(peer: &Peer) -> Result<Vec<Model>, PeerError> {
             cursor => json!({"cursor": cursor}),
         };
         let mut page = peer.request("model/list", params, LIST_LIMIT).await?;
-        if let Value::Array(rows) = page["data"].take() {
+        // `get_mut`: an answer that is no object has no pages, and is no panic.
+        let mut take = |key: &str| page.get_mut(key).map(Value::take).unwrap_or_default();
+        if let Value::Array(rows) = take("data") {
             models.extend(rows.into_iter().filter_map(model));
         }
-        let next = page["nextCursor"].take();
+        let next = take("nextCursor");
         if next.is_null() || next == cursor {
             break;
         }
@@ -164,5 +167,8 @@ pub(super) mod tests {
         let names: Vec<&str> = models.iter().map(|m| m.model.as_str()).collect();
         assert_eq!(names, ["a", "b"]);
         assert!(models[0].efforts.is_empty() && !models[0].takes_images());
+        for odd in [json!("no"), json!([1]), json!(7), Value::Null] {
+            assert!(listed(vec![odd]).await.0.is_empty());
+        }
     }
 }
