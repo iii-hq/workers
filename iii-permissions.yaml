@@ -1106,6 +1106,7 @@ rules:
   - '!iii-cloud::on-pre-generate'
   - '!iii-cloud::on-first-step'
   - '!iii-cloud::ui-content'
+  - '!iii-cloud::native-ui'
   # values::save writes the values the person chose (secrets too): the page's.
   - '!iii-cloud::values::save'
   # values::skip is the person's "skip for now", on the page.

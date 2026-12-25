@@ -633,6 +633,8 @@ fn look_for_hidden(ctx: &Ctx, here: &Here, look: Look) -> Hidden {
     let until = std::time::Instant::now() + LOOKS;
     let mut out: Vec<String> = ctx.known_secrets.lock().unwrap().clone();
     let mut unread: Vec<String> = Vec::new();
+    // Only pipes that nobody asked to open: it isn't said that they couldn't be read.
+    let mut unopened = true;
     let mut room = ENV_BYTES;
     let mut files = 0;
     let (dirs, mut more) = env_dirs(ctx, here);
@@ -647,6 +649,7 @@ fn look_for_hidden(ctx: &Ctx, here: &Here, look: Look) -> Hidden {
     }
     if more {
         unread.push(format!("`{EVERY_FOLDER}`"));
+        unopened = false;
     }
     let mut secret = |text: &[u8]| {
         let pairs = crate::local::parse_env(&String::from_utf8_lossy(text));
@@ -674,6 +677,7 @@ fn look_for_hidden(ctx: &Ctx, here: &Here, look: Look) -> Hidden {
             let name = name.or(file.file_name().map(Path::new));
             let name = name.unwrap_or(Path::new(".env")).to_string_lossy();
             unread.push(crate::error::cut(&format!("`{name}`"), 100));
+            unopened &= crate::pipe::is_unopened(&file, look);
         }
         room -= text.len() as u64;
         secret(&text);
@@ -687,7 +691,11 @@ fn look_for_hidden(ctx: &Ctx, here: &Here, look: Look) -> Hidden {
             0 => String::new(),
             n => format!(" and {n} more"),
         };
-        format!("{one}{more} couldn't be read whole, {SHOWN}")
+        let why = match unopened {
+            true => "wasn't opened",
+            false => "couldn't be read whole",
+        };
+        format!("{one}{more} {why}, {SHOWN}")
     });
     Hidden {
         values: out,

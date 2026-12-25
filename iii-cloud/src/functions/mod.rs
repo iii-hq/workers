@@ -192,7 +192,8 @@ fn spec<Req: JsonSchema, Resp: JsonSchema>(
 }
 
 /// The public wire surface, in registration order. The internal
-/// `iii-cloud::on-config-change` and `iii-cloud::ui-content` are not listed.
+/// `iii-cloud::on-config-change`, `iii-cloud::ui-content` and
+/// `iii-cloud::native-ui` are not listed.
 pub fn catalog() -> Vec<FunctionSpec> {
     vec![
         spec::<ConnectRequest, Connection>(CONNECT_ID, CONNECT_DESC),

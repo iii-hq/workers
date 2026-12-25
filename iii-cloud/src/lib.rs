@@ -45,6 +45,7 @@ pub mod local;
 pub mod measure;
 pub mod minichat;
 pub mod moment;
+pub mod native_ui;
 pub(crate) mod observed;
 pub mod options;
 pub mod pipe;

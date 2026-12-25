@@ -703,7 +703,8 @@ async fn a_relay_never_reaches_what_is_the_persons() {
     let ctx = &s.h.ctx;
     let less = ["iii-cloud::handoff::stop", "iii-cloud::handoff::reach"];
     for id in PERSONS {
-        let hook = id.starts_with("iii-cloud::on-") || id == "iii-cloud::ui-content";
+        let hook = id.starts_with("iii-cloud::on-")
+            || ["iii-cloud::ui-content", "iii-cloud::native-ui"].contains(&id);
         for name in [
             "queue",
             "iii-queue",
