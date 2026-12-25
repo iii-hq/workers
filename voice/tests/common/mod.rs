@@ -18,6 +18,8 @@ pub struct Bus {
     pub configuration: Mutex<Value>,
     /// Answers by function; a function that is not here does not exist.
     answers: Mutex<HashMap<String, Value>>,
+    /// See [`Self::answer_when`].
+    whens: Mutex<HashMap<String, Value>>,
     asked: Mutex<Vec<(String, Value)>>,
     /// How long it takes to answer one function, while it answers the others.
     slow: Mutex<HashMap<String, Duration>>,
@@ -71,6 +73,13 @@ impl Bus {
     /// From now on it fails with what a handler said.
     pub fn fail(&self, function_id: &str, why: &str) {
         self.answer(function_id, json!({ "fails": why }));
+    }
+
+    /// Answers `answer` when it is asked with this field so, else as before.
+    pub fn answer_when(&self, function_id: &str, (field, value): (&str, &str), answer: Value) {
+        let when = json!({ "field": field, "value": value, "answer": answer });
+        let mut whens = self.whens.lock().unwrap();
+        whens.insert(function_id.to_string(), when);
     }
 
     pub fn asked(&self, function_id: &str) -> Vec<Value> {
@@ -167,6 +176,11 @@ impl Bus {
                 Ok(json!({ "ok": true }))
             }
             _ => {
+                if let Some(when) = self.whens.lock().unwrap().get(function_id)
+                    && data[when["field"].as_str().unwrap()] == when["value"]
+                {
+                    return Ok(when["answer"].clone());
+                }
                 let answers = self.answers.lock().unwrap();
                 let answer = answers.get(function_id).cloned();
                 if let Some(why) = answer.as_ref().and_then(|it| it["fails"].as_str()) {
@@ -183,6 +197,7 @@ impl Bus {
         let bus = Arc::new(Self {
             configuration: Mutex::new(configuration),
             answers: Mutex::default(),
+            whens: Mutex::default(),
             asked: Mutex::default(),
             slow: Mutex::default(),
             takes: Mutex::default(),

@@ -12,6 +12,8 @@
 //! an empty composer. So does a reply with a difference that
 //! [`crate::rewrite`] cannot explain, and one that was cut by its limit.
 
+use std::collections::BTreeSet;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use futures::FutureExt;
@@ -268,14 +270,91 @@ pub(crate) struct Question<'a> {
     pub max_output_tokens: u64,
 }
 
+/// The models that refused a question without thinking, so that the next one
+/// asks them for a little at once. A catalogue may say that they can do without.
+static MUST_THINK: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// What a little thinking may take of a model's output, beside the answer.
+const ROOM_TO_THINK: u64 = 2_048;
+
 /// What `asked` answers within `remaining`, and the model that did as its
-/// provider named it.
+/// provider named it. Without thinking, which only takes time here; a model
+/// that refuses that is asked once more, with little.
 async fn answer(
     iii: &IIIClient,
     asked: &Asked,
     question: Question<'_>,
     remaining: Duration,
 ) -> Result<(String, String), String> {
+    let started = std::time::Instant::now();
+    let must_think = || MUST_THINK.lock().unwrap_or_else(PoisonError::into_inner);
+    let name = format!(
+        "{}::{}",
+        asked.provider.as_deref().unwrap_or(""),
+        asked.model
+    );
+    if must_think().contains(&name) {
+        let answered = answer_with(iii, asked, &question, remaining, true).await;
+        return answered.map_err(|refused| refused.why);
+    }
+    let refused = match answer_with(iii, asked, &question, remaining, false).await {
+        Ok(answered) => return Ok(answered),
+        Err(refused) => refused,
+    };
+    let left = remaining.saturating_sub(started.elapsed());
+    if !refused.must_think || left.is_zero() {
+        return Err(refused.why);
+    }
+    tracing::info!(model = %asked.model, "it does not answer without thinking; asking again");
+    let answered = answer_with(iii, asked, &question, left, true).await;
+    if answered.is_ok() {
+        must_think().insert(name);
+    }
+    answered.map_err(|refused| refused.why)
+}
+
+/// Why there is no answer.
+struct NoAnswer {
+    why: String,
+    /// The model does not answer with thinking turned off.
+    must_think: bool,
+}
+
+impl From<String> for NoAnswer {
+    fn from(why: String) -> Self {
+        Self {
+            why,
+            must_think: false,
+        }
+    }
+}
+
+/// Whether a provider's `error` is of the setting that turns thinking off. By
+/// the name of its field: an error may repeat what was dictated, where the word
+/// alone says nothing.
+fn is_of_thinking_off(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    let named = [
+        "thinking.type",
+        "thinking_level",
+        "reasoning.effort",
+        "reasoning_effort",
+    ];
+    let refused = ["not supported", "not support", "unsupported"];
+    named.iter().any(|field| error.contains(field)) && refused.iter().any(|no| error.contains(no))
+}
+
+async fn answer_with(
+    iii: &IIIClient,
+    asked: &Asked,
+    question: &Question<'_>,
+    remaining: Duration,
+    thinks: bool,
+) -> Result<(String, String), NoAnswer> {
+    let (level, room) = match thinks {
+        true => ("low", ROOM_TO_THINK),
+        false => ("off", 0),
+    };
     let mut payload = json!({
         "model": asked.model,
         "system_prompt": question.system,
@@ -284,8 +363,8 @@ async fn answer(
             "content": [{ "type": "text", "text": question.text }],
             "timestamp": crate::session::now_ms(),
         }],
-        "thinking_level": "off",
-        "max_output_tokens": question.max_output_tokens,
+        "thinking_level": level,
+        "max_output_tokens": question.max_output_tokens + room,
     });
     asked.put_in(&mut payload);
     let reply = iii
@@ -296,10 +375,15 @@ async fn answer(
             timeout_ms: Some(remaining.as_millis() as u64),
         })
         .await
-        .map_err(|e| failed(&e))?;
+        .map_err(|e| NoAnswer {
+            must_think: matches!(&e, Error::Remote { message, .. } if is_of_thinking_off(message)),
+            why: failed(&e),
+        })?;
     let message = &reply["message"];
-    if let Some(error) = provider_error(message) {
-        return Err(error);
+    if let Some(why) = provider_error(message) {
+        let said = message["error_message"].as_str().unwrap_or_default();
+        let must_think = message["stop_reason"] == "error" && is_of_thinking_off(said);
+        return Err(NoAnswer { why, must_think });
     }
     let text = extract_text(&content_text(message.get("content")));
     let model = match (message["provider"].as_str(), message["model"].as_str()) {
@@ -561,6 +645,25 @@ fn describe(err: &Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_refusal_of_thinking_off_is_asked_again() {
+        for error in [
+            r#"{"type":"error","error":{"type":"invalid_request_error","message":"\"thinking.type.disabled\" is not supported for this model. Use \"thinking.type.adaptive\" and to minimize thinking, set \"output_config.effort\" to \"low\"."}}"#,
+            "Unsupported value: 'reasoning.effort' does not support 'none' with this model.",
+        ] {
+            assert!(is_of_thinking_off(error), "{error}");
+        }
+        for error in [
+            "",
+            "Overloaded",
+            "This model is not supported.",
+            "I was thinking it is not supported",
+            "thinking.type.adaptive needs a budget",
+        ] {
+            assert!(!is_of_thinking_off(error), "{error}");
+        }
+    }
 
     #[test]
     fn an_error_does_not_repeat_the_transcript() {

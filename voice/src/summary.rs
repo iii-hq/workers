@@ -126,6 +126,8 @@ fn spoken(answer: &str) -> String {
     streaming_text(answer, true)
 }
 
+const MOMENT: Duration = Duration::from_millis(50);
+
 /// `key.text` as a person would tell it.
 pub async fn summarize(
     iii: &IIIClient,
@@ -134,8 +136,8 @@ pub async fn summarize(
     leave: &Leave,
 ) -> Result<Said, Refused> {
     let budget = Duration::from_millis(cfg.timeout_ms);
+    let started = tokio::time::Instant::now();
     let asking = async {
-        let started = tokio::time::Instant::now();
         let chosen = Chosen::of(iii, &key.model, leave).await?;
         let text = framed(&key.text);
         let question = Question {
@@ -150,6 +152,8 @@ pub async fn summarize(
     };
     let (text, model, who) = match tokio::time::timeout(budget, asking).await {
         Ok(Ok(answered)) => answered,
+        // The call's own limit is the same, and may come a moment before.
+        Ok(Err(_)) if started.elapsed() + MOMENT >= budget => return Err(Refused::TimedOut),
         Ok(Err(why)) => return Err(Refused::Failed(why)),
         Err(_) => return Err(Refused::TimedOut),
     };
