@@ -1,4 +1,4 @@
-import { Settings2, ShieldCheck } from '@iii-workers/icons'
+import { Settings2 } from '@iii-workers/icons'
 import { useState } from 'react'
 import { IconButton } from '@/components/ui/IconButton'
 import { Select } from '@/components/ui/Select'
@@ -7,6 +7,7 @@ import type { PermissionMode } from '@/lib/backend/approval-settings'
 import { GENERAL_ANCHOR } from '@/pages/Configuration/lib/general-settings-index'
 import { openGeneralSettingsRow } from '@/pages/Configuration/lib/reveal-general-row'
 import { FullModeConfirmDialog } from './FullModeConfirmDialog'
+import { PERMISSION_MODE_ICONS } from './PermissionButton'
 
 interface PermissionModePickerProps {
   /** Backend-owned mode for THIS conversation. */
@@ -29,6 +30,8 @@ export function PermissionModePicker({
   disabled,
 }: PermissionModePickerProps) {
   const [pendingFull, setPendingFull] = useState(false)
+  // Alone in a narrow composer, it has to tell the modes apart.
+  const ModeIcon = PERMISSION_MODE_ICONS[value]
 
   function handleSelect(next: PermissionMode) {
     if (disabled || next === value) return
@@ -50,7 +53,7 @@ export function PermissionModePicker({
           onChange={handleSelect}
           disabled={disabled}
           aria-label="approval mode"
-          leading={<ShieldCheck className="size-4" />}
+          leading={<ModeIcon className="size-4" />}
           appearance="pill"
           popupClassName="min-w-64"
           options={[

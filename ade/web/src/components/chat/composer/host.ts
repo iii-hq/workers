@@ -36,6 +36,7 @@ import type { ReactNode } from 'react'
 import type { DraftAttachmentChange } from '@/lib/attachments/draft-attachments'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
+import type { PermissionNote } from '@/lib/chat-permissions'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import type { FileSearchFn } from '@/lib/file-search'
 import type { FunctionEntry } from '@/lib/functions'
@@ -220,6 +221,11 @@ export interface ComposerOptionsHost {
     shown: boolean
     mode: PermissionMode
     loading: boolean
+    /**
+     * What holds in a chat the mode does not decide, shown in its place:
+     * Claude Code's own mode, or that nothing asks.
+     */
+    note?: PermissionNote | null
     onChange: (next: PermissionMode) => void
   }
   memory: {
