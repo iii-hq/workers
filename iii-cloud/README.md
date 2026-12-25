@@ -347,6 +347,12 @@ and the machine's approvals are what hold the agent's terminal. `iii-cloud::proj
 (`fixes`), and in `cause` whether the agent saw the cause or only took a guess at it: the first turn answers that, and a
 later check corrects it (`cause_found`).
 
+A failure that no change to the code settles is one of two things, and the brief, the message after a turn that changed
+nothing and the answer of a sending with nothing in it say both. The cause is outside the code: the agent changes nothing
+and says so in one line (`nothing_changed`, "The cause isn't in the code"). A value or a decision that only the person has
+is missing: it asks for it (`harness::ask`), so the fix is `asking` and waits for them, never `nothing_changed`. A secret or
+the value of a variable is never asked for there: the person sets those.
+
 An agent that ends its turn while its check fails is sent on, three times at most. A question of its own that is open
 (`harness::ask`) ends that: the fix is `asking`, and the agent hears nothing until the person answers. So each of those
 messages says that what the agent left to the person stays theirs, and is asked. After the last one the fix is `failed`,

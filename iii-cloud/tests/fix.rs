@@ -7813,6 +7813,52 @@ async fn an_agent_that_changed_nothing_is_asked_once_and_is_not_told_to_send_it(
     w.no_more_than(3).await;
 }
 
+/// D-265: a fix that needed the closing time of the shop ended in "The cause isn't in the code · Retry same commit",
+/// for the person who had it. What it is told keeps the two apart, and its question is what the screens show.
+#[tokio::test]
+async fn a_fix_that_needs_a_value_of_the_persons_asks_for_it_and_waits_for_them() {
+    let w = world(&["boom"]).await;
+    github(&w);
+    std::fs::write(w.repo.checkout.join("worker-compose.yaml"), APP).unwrap();
+    git(&w.repo.checkout, &["add", "-A"]);
+    git(&w.repo.checkout, &["commit", "-m", "An app"]);
+    git(&w.repo.checkout, &["push", "origin", "main"]);
+    w.ask(w.deploy_fix(FAILED)).await;
+    w.ends(no_risk());
+    w.sends(2).await;
+    let both = [
+        "If the cause is outside the code, change nothing, and tell the person in one line what it is.",
+        "If what is missing is a value or a decision that only they have, ask them for it with `harness::ask`",
+        "Never ask for a password, a key or the value of a variable there",
+    ];
+    has(&w.brief().await.brief.next_step, &both);
+
+    // It asks, with nothing changed: they are waited for, and nothing is sent to it.
+    let sets = |asks: Value| {
+        w.agent.lock().unwrap().asks = asks.as_array().unwrap().clone();
+    };
+    let question = "At what time does the shop close on Saturdays?";
+    sets(
+        json!([{ "session_id": "chat-1", "asked_at": now_ms() + 1, "state": "open",
+        "questions": [{ "header": "Hours", "question": question }], "answers": [] }]),
+    );
+    w.stops();
+    let fix = w.until("asking", |f| f.state == FixState::Asking).await;
+    assert_eq!((fix.why, fix.files), (None, 0));
+    assert_eq!(w.handoff().agent.question.as_deref(), Some(question));
+    w.no_more_than(2).await;
+    assert_eq!(w.fixes().await[0].state, FixState::Asking);
+
+    // With no question open, what it is told next says both, and so does a sending with nothing in it.
+    sets(json!([]));
+    w.stops();
+    let told = w.sends(3).await["message"].as_str().unwrap().to_owned();
+    has(&told, &both);
+    let refused = w.push(w.request().await).await.unwrap_err();
+    assert_eq!(refused.code, "NOTHING_CHANGED");
+    has(&refused.message, &both);
+}
+
 /// D-171: the agent answered "nothing is changed" in two seconds, between two looks of the worker, and the
 /// next fix waited three minutes for a turn that was over. One that has not begun yet still holds it.
 #[tokio::test]

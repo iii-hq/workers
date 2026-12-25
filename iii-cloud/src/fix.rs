@@ -1897,7 +1897,10 @@ pub(crate) async fn lacks(ctx: &Ctx, h: &Handoff, ran: bool) -> Option<Lacks> {
             "If that one fixes this failure too, there is nothing for you to send: change nothing, and tell the person so in one line. If it does not, fix the cause here and send it as `next_step` of `iii-cloud::handoff::brief` says.".to_string()
         }
         (true, _) => {
-            "If the cause is in the code, fix it there and send it as `next_step` of `iii-cloud::handoff::brief` says. If it is not, change nothing, and tell the person in one line what it is.".to_string()
+            format!(
+                "If the cause is in the code, fix it there and send it as `next_step` of `iii-cloud::handoff::brief` says. {}",
+                crate::handoff::NOT_IN_CODE
+            )
         }
         (false, opens) => {
             let does = match opens {

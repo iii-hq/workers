@@ -318,8 +318,9 @@ pub(crate) async fn nothing_new(
         ),
         true => "This worktree has nothing that the ready fix before it does not have, and that one goes live by itself. If it fixes this failure too, end your turn and tell the person so in one line. If it does not, fix the cause here first, then send it.".to_owned(),
         false => format!(
-            "This worktree has nothing that {} does not have. If the cause is in the code, fix it here first, then send it. If it is not, end your turn and tell the person in one line what it is.",
-            copy.sel.env.branch
+            "This worktree has nothing that {} does not have. If the cause is in the code, fix it here first, then send it. {}",
+            copy.sel.env.branch,
+            crate::handoff::NOT_IN_CODE
         ),
     })
 }
