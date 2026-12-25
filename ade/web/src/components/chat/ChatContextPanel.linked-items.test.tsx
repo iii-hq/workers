@@ -207,6 +207,24 @@ describe('what a chat is linked to, in the Context panel', () => {
     expect(section?.textContent).toContain('Linked to this chat')
   })
 
+  it('keeps title and state of a linked one that a message only mentions', async () => {
+    const known = {
+      title: 'Retry webhook deliveries',
+      state: { category: 'merged' },
+    }
+    const section = await render([{ ...pull, ...known }], {
+      items: parseContextItems({
+        session_id: 'main',
+        pull_requests: [
+          { repo: 'acme/web', number: 482, url: pull.url, source: 'mentioned' },
+        ],
+      }),
+    })
+    expect(section?.textContent).toContain('#482Retry webhook deliveries')
+    expect(section?.textContent).toContain('Merged')
+    expect(section?.querySelectorAll('[aria-label^="#482"]')).toHaveLength(1)
+  })
+
   it('reads every linked pull request once, the newest open one first', async () => {
     const number = (n: number, category?: string) => ({
       ...pull,
