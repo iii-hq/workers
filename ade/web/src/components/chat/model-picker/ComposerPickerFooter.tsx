@@ -6,6 +6,7 @@
  */
 
 import { Workflow as WorkflowIcon } from '@iii-workers/icons'
+import type { KeyboardEvent } from 'react'
 import { Pressable } from '@/components/ui/Pressable'
 import { FastBolt } from './EffortGlyph'
 import { splitSpeed } from './effort-controls'
@@ -26,6 +27,8 @@ function SpeedSegment(props: {
   label: string
   speed: 'fast' | 'ultrafast' | null
   description?: string | undefined
+  /** The group's one tab stop; the arrows go on from it. */
+  tabStop: boolean
   onPick: () => void
 }) {
   const { speed } = props
@@ -34,6 +37,7 @@ function SpeedSegment(props: {
     role: 'radio',
     'aria-checked': props.checked,
     'data-checked': props.checked || undefined,
+    tabIndex: props.tabStop ? 0 : -1,
     className: FOOTER_SEGMENT,
     onClick: props.onPick,
   } as const
@@ -55,6 +59,22 @@ function SpeedSegment(props: {
   )
 }
 
+/** The arrows move between the speeds, as between the levels above. */
+function moveBetweenSpeeds(event: KeyboardEvent<HTMLElement>) {
+  const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[
+    event.key
+  ]
+  if (!step || event.altKey || event.ctrlKey || event.metaKey) return
+  const speeds = [
+    ...event.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]'),
+  ]
+  const at = speeds.findIndex((one) => one === event.target)
+  if (at < 0) return
+  event.preventDefault()
+  event.stopPropagation()
+  speeds[(at + step + speeds.length) % speeds.length]?.focus()
+}
+
 function SpeedControl(props: { traits: TraitsSelectionInput }) {
   const traits = traitsSelection(props.traits)
   const { speedSelect, fastToggle } = splitSpeed(
@@ -62,17 +82,24 @@ function SpeedControl(props: { traits: TraitsSelectionInput }) {
     traits.booleanDescriptors,
   )
   if (traits.modelIsUnavailable || (!speedSelect && !fastToggle)) return null
+  const choices = speedSelect
+    ? selectableProviderOptionChoices(speedSelect)
+    : []
+  const chosen = speedSelect && traits.selectValue(speedSelect)
+  const shown = choices.some(({ id }) => id === chosen)
   return (
     <div
       role="radiogroup"
       aria-label={speedSelect?.label ?? fastToggle?.label}
       className="flex rounded-lg bg-input/40 p-0.5"
+      onKeyDown={moveBetweenSpeeds}
     >
       {speedSelect
-        ? selectableProviderOptionChoices(speedSelect).map((option) => (
+        ? choices.map((option, index) => (
             <SpeedSegment
               key={option.id}
-              checked={option.id === traits.selectValue(speedSelect)}
+              checked={option.id === chosen}
+              tabStop={shown ? option.id === chosen : index === 0}
               speed={serviceTierSpeed(option)}
               label={option.label}
               description={option.description}
@@ -84,6 +111,7 @@ function SpeedControl(props: { traits: TraitsSelectionInput }) {
               <SpeedSegment
                 key={String(value)}
                 checked={(fastToggle.currentValue === true) === value}
+                tabStop={(fastToggle.currentValue === true) === value}
                 speed={value ? 'fast' : null}
                 label={value ? 'Fast' : 'Standard'}
                 onPick={() => traits.changeBoolean(fastToggle.id, value)}

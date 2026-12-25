@@ -18,6 +18,7 @@ import type { ModelPickerContentProps } from './lib/picker-props'
 import {
   adjacentModelPickerProvider,
   allPickerRowKeys,
+  FAVORITES_TAB,
   filterPickerModels,
   flattenPickerModels,
   LIST_CHROME_UNITS,
@@ -138,11 +139,11 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
       favorites.has(providerModelKey(model.instanceId, model.slug)),
     )
       ? activeInstanceId
-      : 'favorites',
+      : FAVORITES_TAB,
   )
   // A harness that left the catalogue meanwhile takes its tab along.
   const tab =
-    selectedTab === 'favorites' ||
+    selectedTab === FAVORITES_TAB ||
     instanceEntries.some((entry) => entry.instanceId === selectedTab)
       ? selectedTab
       : activeInstanceId
@@ -240,7 +241,7 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
     isSearching,
     favorites,
     subProviders:
-      tab === 'favorites' ? undefined : subProvidersByInstance.get(tab),
+      tab === FAVORITES_TAB ? undefined : subProvidersByInstance.get(tab),
     expandedLegacyInstances,
     expandedSubProviderKeys,
   })
@@ -264,7 +265,7 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
         (entry) =>
           !lockedInstanceIds.has(entry.instanceId) &&
           needsSetup(entry) &&
-          (tab === 'favorites'
+          (tab === FAVORITES_TAB
             ? // With models anywhere, "No favorites yet" says more than a sign-in.
               flatModels.length === 0
             : entry.instanceId === tab),
@@ -302,7 +303,7 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
       setSearchQuery('')
       handleSelectInstance(next)
       announce(
-        next === 'favorites'
+        next === FAVORITES_TAB
           ? 'Favorites'
           : (instanceEntries.find((entry) => entry.instanceId === next)
               ?.displayName ?? next),
@@ -336,10 +337,10 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
     <div
       ref={pickerContentRef}
       className={cn(
-        'relative flex w-screen max-w-90 flex-row overflow-hidden',
+        'relative flex flex-row overflow-hidden',
         props.docked
-          ? 'max-sm:h-auto max-sm:min-h-64 max-sm:shrink-0 max-sm:grow max-sm:basis-64 max-sm:w-full max-sm:max-w-none'
-          : 'max-h-86.5',
+          ? 'w-screen max-w-90 max-sm:h-auto max-sm:min-h-64 max-sm:shrink-0 max-sm:grow max-sm:basis-64 max-sm:w-full max-sm:max-w-none'
+          : 'max-h-(--picker-max-h) w-90 max-w-(--available-width,100%) max-sm:w-full',
         !props.docked &&
           (isSearching ? 'h-(--picker-h)' : 'min-h-(--picker-min-h)'),
       )}
@@ -350,7 +351,10 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
           '--picker-h': searchHeight
             ? `${searchHeight}px`
             : 'var(--picker-min-h)',
-          '--picker-min-h': `min(calc(var(--spacing) * ${tallestTabUnits(flatModels, favorites, subProvidersByInstance) + LIST_CHROME_UNITS} + 1px), calc(var(--spacing) * 86.5))`,
+          // By itself it sees to the room there is; docked, what is around it.
+          '--picker-max-h':
+            'min(calc(var(--spacing) * 86.5), var(--available-height, 100dvh))',
+          '--picker-min-h': `min(calc(var(--spacing) * ${tallestTabUnits(flatModels, favorites, subProvidersByInstance) + LIST_CHROME_UNITS} + 1px), var(--picker-max-h))`,
         } as CSSProperties
       }
       data-model-picker-content
@@ -453,7 +457,7 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
                     providerModelKey(model.instanceId, model.slug),
                   )}
                   isSelected={selectedModelKeys.has(key)}
-                  favoriteStarOnHover={tab === 'favorites' && !isSearching}
+                  favoriteStarOnHover={tab === FAVORITES_TAB && !isSearching}
                   jumpLabel={jump >= 0 ? jumpLabel(jump) : null}
                   disabledReason={getModelDisabledReason(
                     model.instanceId,
@@ -467,9 +471,9 @@ export function ModelPickerContent(props: ModelPickerContentProps) {
           <ModelPickerProviderNotices
             setupEntries={setupEntries}
             emptyLabel={
-              tab === 'favorites' && !isSearching
+              tab === FAVORITES_TAB && !isSearching
                 ? 'No favorites yet'
-                : tab !== 'favorites' && props.loadingInstanceIds?.has(tab)
+                : tab !== FAVORITES_TAB && props.loadingInstanceIds?.has(tab)
                   ? 'Loading models…'
                   : 'No models found'
             }

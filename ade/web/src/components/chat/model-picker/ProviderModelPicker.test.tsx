@@ -144,5 +144,5 @@ it('names a model that is away and why the model is set', async () => {
 
 it('never shows another model than the chat’s when that is not listed yet', async () => {
   await render('a::later', { modelOptionsByInstance: new Map() })
-  expect(get(TRIGGER).textContent).toBe('a::later')
+  expect(get('[data-model-picker-name]').textContent).toBe('a::later')
 })

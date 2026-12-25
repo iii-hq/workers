@@ -137,11 +137,11 @@ it('prints what must be known of a level under it, and only there', async () => 
     renderToStaticMarkup(describeComposerEffort(traits, 'label', 'sm').suffix)
   await click(get('[data-effort-level="Ultra"]'))
   expect(onButton()).toContain('composer-model-effort')
-  expect(onButton()).not.toContain('name-logo')
+  expect(onButton()).not.toContain('level-stays')
   await click(level)
   expect(chosenFor('effort')).toBe('persistent')
   expect(onButton()).toContain('Persistent')
-  expect(onButton()).toContain('data-model-picker-name-logo')
+  expect(onButton()).toContain('data-model-picker-level-stays')
   expect(onButton()).not.toContain('composer-model-effort')
 })
 

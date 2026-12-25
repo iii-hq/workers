@@ -16,6 +16,8 @@ import { TooltipProvider } from '../src/components/shadcn/tooltip'
 import { BUILT_IN_HARNESS } from '../src/lib/harnesses'
 import '../src/index.css'
 
+const plain = new URLSearchParams(window.location.search).has('plain')
+
 const effort = (...ids: string[]): ProviderOptionDescriptor => ({
   id: 'effort',
   label: 'Reasoning',
@@ -154,8 +156,13 @@ function Fixture() {
         onAddProvider={() => {}}
         triggerSuffix={suffix}
         triggerDetail={detail}
-        effortColumn={<ComposerEffortColumn traits={traits} />}
-        footer={<ComposerPickerFooter traits={traits} />}
+        // `plain` is a field that stores only a model.
+        {...(plain
+          ? {}
+          : {
+              effortColumn: <ComposerEffortColumn traits={traits} />,
+              footer: <ComposerPickerFooter traits={traits} />,
+            })}
       />
     </main>
   )

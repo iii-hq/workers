@@ -13,6 +13,7 @@ import {
 import {
   getDescriptorStringValue,
   getTraitSelectChange,
+  primarySelect,
   replaceDescriptorCurrentValue,
 } from './lib/model-traits'
 import type {
@@ -98,7 +99,7 @@ function getSelectedTraits(
     ): descriptor is Extract<ProviderOptionDescriptor, { type: 'boolean' }> =>
       descriptor.type === 'boolean',
   )
-  const primarySelectDescriptor = selectDescriptors[0] ?? null
+  const primarySelectDescriptor = primarySelect(selectDescriptors)
   const contextWindowDescriptor =
     selectDescriptors.find((descriptor) => descriptor.id === 'contextWindow') ??
     null
@@ -180,13 +181,8 @@ export function getTraitsSectionVisibility(input: {
     showFastMode,
     showContextWindow,
     showAgent,
-    hasAnyControls:
-      showEffort ||
-      showThinking ||
-      showFastMode ||
-      showContextWindow ||
-      showAgent ||
-      (selected.modelIsUnavailable && selected.descriptors.length > 0),
+    // Whatever the model lists has a place in the picker.
+    hasAnyControls: selected.descriptors.length > 0,
   }
 }
 

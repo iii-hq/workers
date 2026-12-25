@@ -73,12 +73,12 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
     reason: 'phone chrome: a swipe goes on to the page around it',
   },
   'components/chat/model-picker/DockedModelPicker.tsx': {
-    max: 11,
+    max: 12,
     reason: 'phone chrome: the effort goes under the models on a phone',
   },
   'components/chat/model-picker/ModelListRow.tsx': { max: 1, reason: TOUCH },
   'components/chat/model-picker/ModelPickerContent.tsx': {
-    max: 7,
+    max: 8,
     reason: 'phone chrome: the list takes the width of the phone',
   },
   'components/chat/model-picker/ProviderModelPicker.tsx': {

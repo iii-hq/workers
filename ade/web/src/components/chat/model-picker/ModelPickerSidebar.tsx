@@ -26,6 +26,7 @@ import {
   isProviderInstancePickerReady,
   type ProviderInstanceEntry,
 } from './lib/instances'
+import { FAVORITES_TAB, type PickerTab } from './lib/picker-rows'
 import type { ProviderInstanceId } from './lib/types'
 
 // viewport: phone chrome — the sm and max-sm utilities here are the console's
@@ -71,7 +72,7 @@ const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
   getDisabledInstanceTooltip:
     | ((entry: ProviderInstanceEntry) => string)
     | undefined
-  onSelectInstance: (instanceId: ProviderInstanceId | 'favorites') => void
+  onSelectInstance: (instanceId: PickerTab) => void
   setHoveredInstanceId: Dispatch<SetStateAction<ProviderInstanceId | null>>
 }) {
   const isUnavailable = !isProviderInstancePickerReady(props.entry)
@@ -147,8 +148,8 @@ const ModelPickerSidebarItem = memo(function ModelPickerSidebarItem(props: {
 })
 
 export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
-  selectedInstanceId: ProviderInstanceId | 'favorites'
-  onSelectInstance: (instanceId: ProviderInstanceId | 'favorites') => void
+  selectedInstanceId: PickerTab
+  onSelectInstance: (instanceId: PickerTab) => void
   onFocusSearch: () => void
   instanceEntries: ReadonlyArray<ProviderInstanceEntry>
   showFavorites?: boolean
@@ -234,10 +235,12 @@ export const ModelPickerSidebar = memo(function ModelPickerSidebar(props: {
                     render={
                       <Toolbar.Button
                         className={RAIL_BUTTON_CLASS_NAME}
-                        onClick={() => props.onSelectInstance('favorites')}
+                        onClick={() => props.onSelectInstance(FAVORITES_TAB)}
                         type="button"
                         aria-label={'Favorites'}
-                        aria-pressed={props.selectedInstanceId === 'favorites'}
+                        aria-pressed={
+                          props.selectedInstanceId === FAVORITES_TAB
+                        }
                       >
                         <StarIcon
                           className="size-5 fill-current shrink-0"
