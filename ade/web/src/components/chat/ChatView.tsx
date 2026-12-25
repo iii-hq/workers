@@ -4167,6 +4167,7 @@ export function ChatView({
   // Resolve the working directory to its managed worktree so landed /
   // land-blocked events can be scoped to this conversation.
   const [worktreeRefresh, setWorktreeRefresh] = useState(0)
+  useEffect(() => onEngineReturned(() => setWorktreeRefresh((t) => t + 1)), [])
   const worktreeInfo = useWorktreeBinding(
     conversation.workingDir ?? null,
     worktreeEnabled && workingDirEnabled,

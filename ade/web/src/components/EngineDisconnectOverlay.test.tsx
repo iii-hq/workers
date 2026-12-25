@@ -240,6 +240,33 @@ describe('engine disconnect overlay', () => {
       expect(reload).not.toHaveBeenCalled()
     })
 
+    it('covers the page when the connection goes again before anyone answered on waking', async () => {
+      await mount()
+      await change('connected')
+      vi.setSystemTime(Date.now() + 8 * 60 * 60 * 1_000)
+      call.mockReturnValue(new Promise(() => {}))
+      await blink()
+      expect(overlay()).toBeNull()
+      await change('disconnected')
+      expect(overlay()?.textContent).toContain('Engine disconnected')
+      expect(returned).not.toHaveBeenCalled()
+    })
+
+    it('remembers a restart behind a blink that a second ADE hid', async () => {
+      const two = (mine: string) => ({
+        workers: [...ade(mine).workers, ...ade('b1').workers],
+      })
+      call.mockResolvedValue(two('a1'))
+      await mount()
+      await change('connected')
+      call.mockResolvedValue(two('a2'))
+      await blink()
+      expect(returned).toHaveBeenCalledExactlyOnceWith(true)
+      await outage()
+      await advance(ENGINE_BACK_RELOAD_MS)
+      expect(reload).toHaveBeenCalledOnce()
+    })
+
     it('does not take a hidden tab, whose timers run once a minute, for sleep', async () => {
       await mount()
       await change('connected')

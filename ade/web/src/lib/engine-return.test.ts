@@ -82,6 +82,7 @@ it('onceSaved waits while the browser would ask', () => {
   window.addEventListener('beforeunload', ask)
   const read = vi.fn()
   onceSaved(read)
+  onceSaved(read)
   vi.advanceTimersByTime(60_000)
   expect(read).not.toHaveBeenCalled()
   window.removeEventListener('beforeunload', ask)

@@ -117,19 +117,19 @@ export function EngineDisconnectOverlay({
     // the lost socket only when it wakes. But the clock went on without this
     // page. A hidden tab's timers run once a minute, so that is not sleep.
     let tick = Date.now()
-    let sleptUntil = 0
+    let slept = false
     const look = () => {
       const now = Date.now()
-      if (now - tick > ENGINE_SLEPT_MS) sleptUntil = now
+      if (now - tick > ENGINE_SLEPT_MS) slept = true
       tick = now
     }
     const ticking = window.setInterval(look, ENGINE_TICK_MS)
     const justSlept = () => {
       look()
-      const slept = Date.now() - sleptUntil < ENGINE_SLEPT_MS
+      const answer = slept
       // Told once: the next blink is one.
-      sleptUntil = 0
-      return slept
+      slept = false
+      return answer
     }
 
     // A drop shorter than the grace: nothing is covered and nobody asked.
@@ -158,7 +158,9 @@ export function EngineDisconnectOverlay({
               reloadSoon()
               return
             }
-            known = now
+            // With a second ADE it may still be this page's that is new: the
+            // next long break has to see that.
+            if (known.size === 0 || nothingRestarted(known, now)) known = now
             engineReturned(true)
           },
           () => {
@@ -240,11 +242,10 @@ export function EngineDisconnectOverlay({
       }
       // Gone again after it came back: a fresh outage, a fresh recovery.
       if (lost) {
-        if (recovered) {
-          recovered = false
-          window.clearTimeout(reloadTimer)
-          setPhase('lost')
-        }
+        recovered = false
+        window.clearTimeout(reloadTimer)
+        // Also a page that has just woken, and was not covered so far.
+        setPhase('lost')
         return
       }
       // Never connected yet: the boot notice speaks for this.

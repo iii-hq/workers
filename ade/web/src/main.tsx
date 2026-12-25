@@ -145,7 +145,8 @@ const queryClient = new QueryClient({
 })
 
 // What the queries hold may be old after a break in the connection.
-onEngineReturned(() => onceSaved(() => void queryClient.invalidateQueries()))
+const readQueriesAgain = () => void queryClient.invalidateQueries()
+onEngineReturned(() => onceSaved(readQueriesAgain))
 
 createRoot(root).render(
   <StrictMode>

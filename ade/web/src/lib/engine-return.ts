@@ -78,11 +78,21 @@ export function hasUnsavedWork(): boolean {
 }
 
 const SAVED_AGAIN_MS = 5_000
+const waiting = new Set<() => void>()
 
 /** Run `read` now, or as soon as nothing is unsaved that it could overwrite. */
 export function onceSaved(read: () => void): void {
-  if (hasUnsavedWork()) setTimeout(() => onceSaved(read), SAVED_AGAIN_MS)
-  else read()
+  if (waiting.has(read)) return
+  const attempt = () => {
+    if (hasUnsavedWork()) {
+      waiting.add(read)
+      setTimeout(attempt, SAVED_AGAIN_MS)
+      return
+    }
+    waiting.delete(read)
+    read()
+  }
+  attempt()
 }
 
 /** The ids of the ADE's own workers in an `engine::workers::list` answer. */

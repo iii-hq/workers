@@ -14,9 +14,9 @@ import {
   X,
 } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { LiveBadge } from '@/components/ui/LiveBadge'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
+import { LiveBadge } from '@/components/ui/LiveBadge'
 import { LiveRegion } from '@/components/ui/LiveRegion'
 import {
   PageBody,
@@ -28,6 +28,7 @@ import { PageSidebar } from '@/components/ui/PageSidebar'
 import { Skeleton } from '@/components/ui/Skeleton'
 import type { LiveAnnouncement } from '@/hooks/use-live-announcer'
 import { getDefaultBackend } from '@/lib/backend'
+import { onEngineReturned } from '@/lib/engine-return'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
 import { cn } from '@/lib/utils'
 import type {
@@ -203,6 +204,7 @@ function WorkersPage({
     handlerId: 'iii::console::workers::changed',
     fetch: api.snapshot,
   })
+  useEffect(() => onEngineReturned(live.refresh), [live.refresh])
   const data = live.data
   if (data?.status.file) fileRef.current = data.status.file
 
