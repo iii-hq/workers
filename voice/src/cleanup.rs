@@ -8,9 +8,10 @@
 //! `router::complete` so any configured chat provider serves it.
 //!
 //! The pass is best-effort. It runs once, on the whole transcript, when a
-//! dictation stops; a slow or failing model hands the raw text back, never
-//! an empty composer. So does a reply with a difference that
-//! [`crate::rewrite`] cannot explain, and one that was cut by its limit.
+//! dictation stops, or on a text an app brings (`voice::cleanup`). A slow or
+//! failing model hands the raw text back, never an empty composer. So does a
+//! reply with a difference that [`crate::rewrite`] cannot explain, and one
+//! that was cut by its limit.
 
 use std::time::Duration;
 
@@ -25,7 +26,7 @@ use crate::agreed::Agreed;
 use crate::choices::{bare, owner_of};
 use crate::config::WorkerConfig;
 use crate::problem::{Problem, Service};
-use crate::rewrite::accept;
+use crate::rewrite::{MOST_WORDS, accept, compared_words};
 use crate::router::{self, RouterProvider};
 use crate::steps::Steps;
 
@@ -65,6 +66,13 @@ One thing is not a list. Things named in passing in a sentence that says somethi
 In the examples \n is a line break. Use no other Markdown, no quotes around the text, no code fences, no comment. Output only the text."#;
 
 const PROVIDER_LIST_TIMEOUT_MS: u64 = 5_000;
+/// The most tokens a reply may take.
+const MOST_OUTPUT_TOKENS: u64 = 4_096;
+/// Tokens for what a rewrite adds, however short the text.
+const SPARE_TOKENS: u64 = 128;
+/// Characters of the longest text whose rewrite gets all the room it asks for
+/// ([`max_output_tokens`]). A longer one may be cut, and is refused then.
+pub const MAX_CHARS: usize = ((MOST_OUTPUT_TOKENS - SPARE_TOKENS) * 3 / 2) as usize;
 /// Names and terms one dictation may bring.
 pub const MAX_HINTS: usize = 40;
 /// Longest name or term, in characters; a longer one is a sentence.
@@ -368,7 +376,19 @@ fn with_hints(prompt: String, hints: &[String]) -> String {
 /// but bounded so a runaway reply cannot stall the stop.
 pub fn max_output_tokens(raw: &str) -> u64 {
     let chars = raw.chars().count() as u64;
-    (chars * 2 / 3 + 128).clamp(256, 4_096)
+    (chars * 2 / 3 + SPARE_TOKENS).clamp(256, MOST_OUTPUT_TOKENS)
+}
+
+/// Why `raw` is not sent, when it is so long that its rewrite could be cut
+/// ([`MAX_CHARS`]) or would not be compared with it ([`MOST_WORDS`]).
+pub fn too_long(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    (raw.chars().count() > MAX_CHARS || compared_words(raw).len() > MOST_WORDS).then(|| {
+        format!(
+            "the text is too long to clean up in one go: at most {MAX_CHARS} characters and \
+             {MOST_WORDS} words. Send it in parts"
+        )
+    })
 }
 
 /// The text blocks of a reply joined, tolerating plain-string content.
@@ -571,6 +591,28 @@ mod tests {
         assert_eq!(max_output_tokens("hi"), 256);
         assert_eq!(max_output_tokens(&"a".repeat(600)), 528);
         assert_eq!(max_output_tokens(&"a".repeat(100_000)), 4_096);
+    }
+
+    #[test]
+    fn a_text_is_too_long_where_its_rewrite_has_no_more_room() {
+        // The numbers are in the request's description and in the README.
+        assert_eq!((MAX_CHARS, MOST_WORDS), (5_952, 3_000));
+        assert_eq!(max_output_tokens(&"a".repeat(MAX_CHARS)), 4_096);
+        assert_eq!(max_output_tokens(&"a".repeat(MAX_CHARS - 3)), 4_094);
+        assert_eq!(too_long(&format!("  {}\n", "é".repeat(MAX_CHARS))), None);
+        let error = too_long(&"é".repeat(MAX_CHARS + 1)).unwrap();
+        assert!(error.contains("5952") && !error.contains('é'), "{error}");
+        // A script without spaces: each character is compared as a word.
+        assert_eq!(too_long(&"字".repeat(MOST_WORDS)), None);
+        assert!(too_long(&"字".repeat(MOST_WORDS + 1)).is_some());
+        // Counted as they are compared: "5%" is "5 percent" there, so this many
+        // would be sent and then always refused.
+        let signs = "5% ".repeat(MOST_WORDS / 2 + 1);
+        assert!(signs.len() < MAX_CHARS && crate::rewrite::words(&signs).len() < MOST_WORDS);
+        assert!(too_long(&signs).is_some());
+        let fits = "5% ".repeat(MOST_WORDS / 2);
+        assert_eq!(too_long(&fits), None);
+        assert!(accept(&fits, &fits, &[]).is_some());
     }
 
     #[test]

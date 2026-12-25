@@ -41,6 +41,8 @@ Three surfaces, one worker:
    With the clean-up on, the text and the hints leave for that model; the
    sound never does. `cleanup: false` in `voice::dictation::stop` skips it for
    one dictation, and the switch under your choice on **Setup** turns it off.
+   An app that has a dictated text already gets the same from
+   [`voice::cleanup`](#a-text-you-already-have).
 3. **Read aloud.** The voice page reads any text; with `tts.chat_controls`
    on, every chat also gets `Read aloud`, `Read selection` and `Voice chat`
    controls above the composer (off by default).
@@ -148,7 +150,9 @@ iii call voice::speak --json '{"text": "Two runs passed.", "agreed": ["elevenlab
 - `agreed` is a list of ids: `provider` of an option in `voice::choices::list`,
   such as `elevenlabs`, or `address:<host>` for a server of the person's own.
   `voice::dictation::start`, `voice::transcribe`, `voice::speak` and
-  `voice::call::start` take it.
+  `voice::call::start` take it. So do `voice::dictation::stop` and
+  `voice::cleanup`, for who tidies the text: they refuse nothing, and answer the
+  text as it was with a `cleanup_problem`.
 - **Anybody else gets nothing.** The call is refused with `not_agreed`, the
   `service` that would have got it, and `ways_out: ["agree", "choose"]`: ask the
   person, then make the same call with that id in the list. A model on the
@@ -189,9 +193,10 @@ iii call voice::speak --json '{"text": "Two runs passed.", "agreed": ["elevenlab
   beside the options that listen is who tidies (`local: true` runs on the
   engine's own machine and needs no yes). Without it neither the text nor the
   `hints` go to them: `text` is what was said, and `cleanup_problem` says why.
-  Its code `stays_on_engine` asks for no yes: a step of a pipe opened or ended
+  Its code `stays_on_engine` asks for no yes: a step of a pipe had a part in
   the dictation, or Voice could not tell who did, and no yes changes that.
-  `stop` without `agreed` goes by the one of `start`.
+  `stop` without `agreed` goes by the one of `start`. `voice::cleanup` takes it
+  for its text, and answers the same.
 - **Absent, nothing is refused**, and every caller of before works as it did.
   A Voice of before ignores the field: `provider` on the options of
   `voice::choices::list` tells that this one looks at it.
@@ -704,6 +709,31 @@ it speaks the language, else an installed one that does; without one the
 request is refused with the voice to download. `voice` names an installed voice
 by its catalog id. The answer has `duration_secs`, the length of the audio.
 
+### A text you already have
+
+`voice::cleanup` is the clean-up alone, for a text that something else wrote: a
+dictation app, a phone, a gateway.
+
+```bash
+iii call voice::cleanup text="um send it to Ana I mean to Paul today"
+```
+
+```json
+{ "text": "Send it to Paul today.", "raw_text": "um send it to Ana I mean to Paul today",
+  "cleanup_model": "provider::model" }
+```
+
+`hints`, `cleanup` and `agreed` are those of `stop`, and so is the answer, with
+the same settings, model and [comparison](#what-the-clean-up-may-change). `text`
+can always be used: when the clean-up is off, fails, takes too long or is
+refused, and for fewer than four words, it is the text you sent. A text of over
+5952 characters or 3000 words ("5%" is two) is not sent, because its rewrite
+could be cut: `cleanup_error` says so, and you send it in parts. In Chinese,
+Japanese and Thai each character counts as a word, and a model may need more
+room for it: send shorter parts when `cleanup_error` says that the reply was
+cut. A step of `fp::pipe` or `fp::batch` gets a model on the engine's own
+machine only.
+
 ## Calls: the live side chat
 
 A call is a [side chat](../harness/README.md#side-chats) spoken aloud. The app
@@ -833,7 +863,9 @@ What it sends is below, and what the engine's traces keep of it is in
   `cleanup: true`), the transcript and the `hints` go to the chat model in
   `stt.cleanup.model`, through llm-router. A call has no clean-up. The text of a
   dictation that a step of `fp::pipe` or `fp::batch` opened or ends goes to a
-  model on the engine's own machine only, whatever the step says.
+  model on the engine's own machine only, whatever the step says. `voice::cleanup`
+  sends its `text` and `hints` to the model in `stt.cleanup.model` too, and when a
+  step calls it, only to one on the engine's own machine.
 - **A call's words go to the agent**, as messages of the side chat, on the model
   its conversation runs on.
 - **A service or an address you chose gets what it is for**: the sound of a
@@ -867,7 +899,7 @@ endpointing change reloads the recognizer on next use.
 | `stt.max_utterance_secs` | `20` | Longest utterance, from its first word, before a forced commit. |
 | `stt.openai.base_url`, `api_key`, `model`, `language` | OpenAI defaults | The remote transcription endpoint. `api_key` accepts `${OPENAI_API_KEY}`. |
 | `stt.router.model`, `language` | empty | Router model (`provider::model`) for `voice::transcribe` and for the second pass of every dictated sentence; empty lets the router pick. Keys live in the router's Settings, not here. |
-| `stt.cleanup.enabled` | `true` | Rewrite a finished dictation of four words or more through a chat model (`router::complete`) before `voice::dictation::stop` returns it: grammar, punctuation, misheard words, fillers, self-corrections. Off returns the recognizer's text. |
+| `stt.cleanup.enabled` | `true` | Rewrite a finished dictation of four words or more through a chat model (`router::complete`) before `voice::dictation::stop` returns it, and the text that `voice::cleanup` is given: grammar, punctuation, misheard words, fillers, self-corrections. Off returns the text as it came. The `cleanup` field of either function overrides it. |
 | `stt.cleanup.model` | empty | Chat model as llm-router lists it (`provider::model`). Empty uses the default model of the first configured provider. |
 | `stt.cleanup.timeout_ms` | `12000` | Longest the clean-up may take; past it the raw transcript is returned. |
 | `stt.cleanup.instructions` | empty | Extra guidance for the clean-up: names, product terms, spellings, style. |
@@ -897,6 +929,7 @@ the `openai` backend with an empty `api_key`.
 | --- | --- |
 | `voice::transcribe` | A WAV file (path or base64) to text with segments. |
 | `voice::dictation::start` / `push` / `stop` / `list` | Live sessions. `stop` returns the cleaned `text` plus `raw_text` and `cleanup_model` when the clean-up changed it. |
+| `voice::cleanup` | The clean-up of a dictation, for [a text you already have](#a-text-you-already-have). |
 | `voice::call::start` / `push` / `cut` / `stop` | A side chat spoken aloud: see [Calls](#calls-the-live-side-chat). |
 | `voice::speak` | Generate audio for the requesting client to play, and say how long it lasts. `language` (BCP-47) chooses an installed Piper voice; on the `router` backend it and `speed` (0.25 to 4.0, 1.0 is the voice's own pace) reach the provider. |
 | `voice::speech::prepare` | Prepare a growing Markdown snapshot without audio; returns plain text and the chunk character cap. |
@@ -1052,7 +1085,9 @@ no trace keeps; `sound` stays `true`, for a sentence that goes whole. The words
 are in llm-router's answer either way.
 
 `cleanup` in `voice::dictation::stop` turns the clean-up on or off for that
-dictation alone, whatever `keeps` says. `keeps` speaks of dictations alone. With
+dictation alone, whatever `keeps` says. `keeps` speaks of dictations alone; the
+text of `voice::cleanup` goes through llm-router, which records it, each time it
+is cleaned up. With
 `tts.backend: router`, llm-router gets the text to read aloud and answers its
 sound. A worker that observes `voice::on-transcript` records the words itself,
 and the harness labels every span of an agent's turn with the start of its
@@ -1072,8 +1107,9 @@ A call is not a dictation, and more workers handle it:
 
 ## Events
 
-Functions that carry sound or the token of a call cannot be observed; the
-events tell what comes of them.
+Functions that carry sound or the token of a call cannot be observed, nor can
+`voice::cleanup`, which carries a person's words; the events tell what comes of
+the others.
 
 The worker provides seven event functions. Each is private (only the voice
 worker calls it; anyone may observe it), takes no args, and returns the event

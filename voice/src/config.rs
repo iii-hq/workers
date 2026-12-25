@@ -192,8 +192,8 @@ pub struct SttConfig {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CleanupConfig {
-    /// Run the clean-up pass when a dictation stops. Off hands back the
-    /// recognizer's text as it is.
+    /// Run the clean-up pass when a dictation stops, and on a text that
+    /// voice::cleanup is given. Off hands back the text as it is.
     #[serde(default = "default_cleanup_enabled")]
     pub enabled: bool,
 

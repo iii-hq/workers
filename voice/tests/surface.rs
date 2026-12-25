@@ -20,6 +20,7 @@ fn the_catalog_lists_every_public_function_in_order() {
             "voice::call::cut",
             "voice::call::stop",
             "voice::transcribe",
+            "voice::cleanup",
             "voice::setup::detect_language",
             "voice::speak",
             "voice::speech::prepare",
@@ -128,6 +129,46 @@ fn request_schemas_name_their_required_fields() {
         .required
         .clone();
     assert!(required.contains("output_function_id"));
+}
+
+/// Apps are built against these names, and against those of the end of a
+/// dictation: an app that has both reads one answer.
+#[test]
+fn a_clean_up_answers_what_the_end_of_a_dictation_does() {
+    let specs = functions::catalog();
+    let of = |id: &str| specs.iter().find(|spec| spec.function_id == id).unwrap();
+    let schema = |schema| serde_json::to_value(schema).unwrap();
+    let cleanup = of("voice::cleanup");
+    let (asks, answers) = (
+        schema(&cleanup.request_schema),
+        schema(&cleanup.response_schema),
+    );
+    let names = |schema: &serde_json::Value| -> Vec<String> {
+        let fields = schema["properties"].as_object().unwrap();
+        fields.keys().cloned().collect()
+    };
+    assert_eq!(names(&asks), ["agreed", "cleanup", "hints", "text"]);
+    assert_eq!(asks["required"], serde_json::json!(["text"]));
+    let fields = names(&answers);
+    assert_eq!(
+        fields,
+        [
+            "cleanup_error",
+            "cleanup_model",
+            "cleanup_problem",
+            "raw_text",
+            "text"
+        ]
+    );
+    assert_eq!(answers["required"], serde_json::json!(["text"]));
+    let stop = schema(&of("voice::dictation::stop").response_schema);
+    for field in fields {
+        let kind = |schema: &serde_json::Value| {
+            let field = &schema["properties"][&field];
+            (field["type"].clone(), field["anyOf"].clone())
+        };
+        assert_eq!(kind(&answers), kind(&stop), "{field}");
+    }
 }
 
 #[test]

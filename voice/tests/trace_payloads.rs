@@ -248,8 +248,9 @@ async fn no_sound_and_no_words_go_to_the_traces() {
     let voice: Vec<u8> = (0..4_800u32).map(|i| (i * 11 % 241) as u8).collect();
     let service = speech_service(voice.clone()).await;
     let engine = Engine::start(json!({
-        // It would send the words of a dictation to another worker.
-        "stt": { "cleanup": { "enabled": false } },
+        // It would send the words of a dictation to another worker. A call that
+        // wants it all the same finds this model.
+        "stt": { "cleanup": { "enabled": false, "model": "demo::scripted" } },
         "tts": {
             "backend": "openai",
             "openai": { "base_url": format!("http://127.0.0.1:{service}/v1") },
@@ -361,6 +362,17 @@ async fn no_sound_and_no_words_go_to_the_traces() {
             json!({ "session_id": WORDS, "output_function_id": "app::voice-call" }),
             "harness_missing",
         ),
+        (
+            "voice::cleanup",
+            json!({ "text": WORDS, "cleanup": WORDS }),
+            "`cleanup` is not valid",
+        ),
+        // The model gets the words, and its answer is no clean-up of them.
+        (
+            "voice::cleanup",
+            json!({ "text": format!("{WORDS} goes out today"), "hints": [WORDS], "cleanup": true }),
+            "does not look like a clean-up",
+        ),
         ("voice::speak", json!({ "text": WORDS }), "audio_base64"),
         ("voice::doctor", json!({}), "keeps"),
     ];
@@ -387,6 +399,7 @@ async fn no_sound_and_no_words_go_to_the_traces() {
         for id in [
             "dictation::push",
             "transcribe",
+            "cleanup",
             "speak",
             "choices::check",
             "voices::sample",
@@ -405,7 +418,8 @@ async fn no_sound_and_no_words_go_to_the_traces() {
     for (number, (function_id, data, says)) in (1..).zip(&calls) {
         let answer = engine.call(number, function_id, data.clone()).await;
         assert!(answer.to_string().contains(says), "{function_id}: {answer}");
-        let refused = !["audio_base64", "keeps"].contains(says);
+        let answered = ["audio_base64", "keeps", "does not look like a clean-up"];
+        let refused = !answered.contains(says);
         assert_eq!(
             answer["error"].is_object(),
             refused,

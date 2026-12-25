@@ -8,7 +8,8 @@ rules:
   - '!voice::voices::sample'
   # Who writes what the person says and who reads aloud, and what is missing:
   # reads, with no key. The rest is asked (no rule): choosing, removing, bringing
-  # a model, the microphone and speaking.
+  # a model, the microphone, speaking, and the clean-up of a text, which sends it to
+  # a chat model that may be paid.
   - voice::choices::list
   - voice::voices::list
   - voice::doctor

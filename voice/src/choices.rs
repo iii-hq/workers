@@ -309,7 +309,7 @@ pub struct Cleanup {
 /// The provider of the model that tidies a dictation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct TidiedBy {
-    /// What `agreed` of voice::dictation::stop takes.
+    /// What `agreed` of voice::dictation::stop and voice::cleanup takes.
     pub id: String,
     pub name: String,
     /// It runs on the engine's own machine: the text does not leave, and there

@@ -11,6 +11,7 @@ Speech-to-text and read-aloud on the iii bus. Who listens and who reads aloud ar
 
 - A user attached or named a WAV recording and wants its text: `voice::transcribe`.
 - A surface streams microphone audio and wants live text: `voice::dictation::*`.
+- An app has a dictated text from somewhere else and wants it tidied: `voice::cleanup`.
 - A reply should be spoken: `voice::speak`.
 - An app wants a person and an agent to talk in a side chat: `voice::call::*`. It is for apps with a microphone and a speaker, not for agents.
 
@@ -20,8 +21,8 @@ Speech-to-text and read-aloud on the iii bus. Who listens and who reads aloud ar
 - Never download a model, install a provider or change who listens or reads aloud without the person's yes. `voice::choices::list` has the size (`needs`, `download_bytes`) and where the sound or the text goes (`goes_to.says`): say both first, and for listening `cleanup.says` too. `download: true` in `voice::choices::set` is that yes.
 - Never ask for a key, and never pass one to a `voice::*` function: none takes it. The person types it in Voice's setup.
 - In a step of `fp::pipe` or `fp::batch`, choosing, checking, samples, downloads and calls are refused, and `voice::speak`, `voice::transcribe` and `voice::dictation::start` are when a service or another address reads or listens. Call them by themselves.
-- `agreed` in `voice::dictation::start` and `stop`, `voice::transcribe`, `voice::speak` and `voice::call::start` is for apps that asked their person: the ids they said yes to (`provider` in `voice::choices::list`). Never fill it in yourself: `not_agreed` is a question for the person. `agreed_for` in `voice::call::start` is the same with a list for each side, `listening` and `reading`.
-- The text of a dictation that a step opened or ends is tidied by a model on the engine's own machine only; else it stays as it was said, and `cleanup_problem` has the code `stays_on_engine`.
+- `agreed` in `voice::dictation::start` and `stop`, `voice::cleanup`, `voice::transcribe`, `voice::speak` and `voice::call::start` is for apps that asked their person: the ids they said yes to (`provider` in `voice::choices::list`). Never fill it in yourself: `not_agreed` is a question for the person. `agreed_for` in `voice::call::start` is the same with a list for each side, `listening` and `reading`.
+- The text of a dictation that a step opened or ends, or sends to `voice::cleanup`, is tidied by a model on the engine's own machine only; else it stays as it was said, and `cleanup_problem` has the code `stays_on_engine`.
 - A refusal is a JSON object with `code`, `message` and `ways_out`. Tell the person the `message`; do not switch to another service or model by yourself.
 - A model that was not used for a few minutes loads again on the next call: the first answer may take a second or two more.
 - The default models are English. Name another language in `voice::dictation::start` (`language: "pt-BR"`): sentences then arrive whole, without live words, from `parakeet-tdt-0.6b-v3` or a multilingual Whisper model. Without one installed the call is refused with a JSON object whose `model.id` is the one to download.
@@ -41,6 +42,7 @@ Speech-to-text and read-aloud on the iii bus. Who listens and who reads aloud ar
 - `voice::dictation::push` — feed one base64 PCM chunk. `seq` starts at 1 and counts one by one: a chunk after a skipped number waits 250 ms for it. Send one push at a time and nothing is lost: a chunk that arrives behind its place is refused, its sound is lost and the session goes on. When no answer came, send the same chunk again; refused then, it had arrived.
 - `voice::dictation::stop` — close a session and return its transcript (`discard` to drop it); with no word in it, `problem.code` is `no_words`. `hints` (names and terms) and `cleanup` (run it or not) apply to this dictation alone. `cleanup_problem` says what a person can do when it was not tidied.
 - `voice::dictation::list` — open sessions.
+- `voice::cleanup` — the clean-up of a dictation, for a `text` you have. It goes to a chat model that may be paid.
 - `voice::call::start` / `push` / `cut` / `stop` — a side chat of the harness, spoken: what the person says is sent, the reply is read aloud while it is written. Ends by itself after two minutes of silence (five while something waits for a tap), 15 seconds without audio, or an hour. `start` answers the `call_token` the others ask for. `stop` has the last words written; with `discard: true` they are dropped, and their sound goes to nobody.
 - `voice::speak` — read text aloud; returns the audio and `duration_secs`. `voice` and `language` choose the voice. On the `router` backend it passes `language` and `speed` to the provider.
 - `voice::speech::prepare` — stateless Markdown snapshot preparation (`text`, `complete`); returns plain text and `max_chunk_chars`. Withhold unfinished syntax, then queue plain-text `voice::speak` clips in the requesting browser.
