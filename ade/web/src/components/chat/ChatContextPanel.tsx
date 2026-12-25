@@ -766,21 +766,33 @@ export function ChatContextPanel({
       ) ?? null,
   })
   const readKeys = new Set(pullRequests.map(pullRequestKey))
+  /** Engine rows whose state nobody read (no github worker): no chip, no tint. */
+  const unknownState = new Set(
+    (items?.pull_requests ?? [])
+      .filter((pr) => !pr.state && !readKeys.has(`${pr.repo}#${pr.number}`))
+      .map((pr) => `${pr.repo}#${pr.number}`),
+  )
+  // One that is linked has the state it was last read with: nobody else having
+  // read it now is no reason to show less.
+  const stateLinked = new Set(
+    linked.filter((item) => item.state).map((item) => item.id),
+  )
   const listedPrs = [
     ...pullRequests,
-    ...engineRows.filter((pr) => !readKeys.has(pullRequestKey(pr))),
+    ...engineRows.filter(
+      (pr) =>
+        !readKeys.has(pullRequestKey(pr)) &&
+        !(
+          unknownState.has(pullRequestKey(pr)) &&
+          stateLinked.has(githubPullRequestId(pr))
+        ),
+    ),
   ].filter(shown)
   // Issues, tickets, and the pull requests nobody read above.
   const listedPrIds = new Set(listedPrs.map(githubPullRequestId))
   // In the order of the read ones, so that no row jumps once it is read.
   const otherLinked = newestOpenFirst(linked).filter(
     (item) => !listedPrIds.has(item.id),
-  )
-  /** Engine rows whose state nobody read (no github worker): no chip, no tint. */
-  const unknownState = new Set(
-    (items?.pull_requests ?? [])
-      .filter((pr) => !pr.state && !readKeys.has(`${pr.repo}#${pr.number}`))
-      .map((pr) => `${pr.repo}#${pr.number}`),
   )
   const [prBusy, setPrBusy] = useState<Record<string, boolean>>({})
   const busy = (pr: PullRequestRow, on: boolean) =>
