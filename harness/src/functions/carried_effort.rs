@@ -52,7 +52,7 @@ enum Instead {
 }
 
 /// `None` for an effort the model lists, a model that lists none, and the words
-/// for no thinking or none chosen, which every provider knows.
+/// for no thinking or none chosen, which are the provider's to read.
 fn instead(model: &Model, effort: &str) -> Option<Instead> {
     let listed = model.reasoning_efforts.as_deref().unwrap_or_default();
     let has = listed.iter().any(|own| own.effort == effort);
@@ -106,13 +106,17 @@ pub(crate) async fn fit(
     before: &TurnOptions,
 ) -> Option<String> {
     let effort = carried(options, before)?;
+    // Kept also when the router can't be asked: the next one tries again.
+    options.asked_effort = Some(effort.clone());
     let router = deps.router().await;
     let model = router
         .models_get(options.provider.as_deref(), &options.model)
         .await?;
-    let now = instead(&model, &effort)?;
+    let Some(now) = instead(&model, &effort) else {
+        options.asked_effort = None;
+        return None;
+    };
     replace(options, &now);
-    options.asked_effort = Some(effort.clone());
     // Said when it changed, not with every message.
     if !moved(options, before) {
         return None;
