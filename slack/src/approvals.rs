@@ -264,7 +264,8 @@ fn head(cb: &ApprovalCallback) -> String {
 /// is markup. "Always" is for the function, which the gate's line may not name.
 fn card(cb: &ApprovalCallback, foot: Value) -> Value {
     let head = head(cb);
-    let text = |text: &str, style: &str| json!({ "type": "text", "text": text, "style": { style: true } });
+    let text =
+        |text: &str, style: &str| json!({ "type": "text", "text": text, "style": { style: true } });
     let mut line = vec![text(&head, "bold")];
     if !head.contains(&cb.function_id) {
         line.push(json!({ "type": "text", "text": "\n" }));

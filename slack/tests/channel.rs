@@ -733,9 +733,7 @@ async fn a_card_answers_only_the_hold_it_shows() {
     };
     // The same call is held twice: the second time for something else.
     for at in [1_700, 1_800] {
-        slack::approvals::ask(&rig.deps, &hold(at))
-            .await
-            .unwrap();
+        slack::approvals::ask(&rig.deps, &hold(at)).await.unwrap();
     }
     let buttons: Vec<String> = (rig.slack_calls("chat.postMessage").iter())
         .map(|card| {
@@ -889,9 +887,7 @@ async fn the_end_of_a_hold_leaves_the_card_of_the_next_one() {
     let held = serde_json::from_value(json!({ "session_id": "s_9", "function_call_id": "c_1",
         "function_id": "shell::fs::rm", "pending_at": 1_800 }))
     .unwrap();
-    slack::approvals::ask(&rig.deps, &held)
-        .await
-        .unwrap();
+    slack::approvals::ask(&rig.deps, &held).await.unwrap();
     let end = async |mut event: Value| {
         event["session_id"] = json!("s_9");
         event["function_call_id"] = json!("c_1");
@@ -1452,9 +1448,7 @@ async fn work_somebody_else_started_waits_for_the_person_without_buttons_there()
             json!({ "channel": "C9", "thread_ts": "5.0", "recipient_user_id": who }),
         );
         let held = serde_json::from_value(held.clone()).unwrap();
-        slack::approvals::ask(&rig.deps, &held)
-            .await
-            .unwrap();
+        slack::approvals::ask(&rig.deps, &held).await.unwrap();
         let card = rig.slack_calls("chat.postMessage").pop().unwrap();
         assert_eq!(card["channel"], "C9");
         assert_eq!(card.get("blocks").is_some(), buttons, "{card}");

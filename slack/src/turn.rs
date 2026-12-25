@@ -252,7 +252,8 @@ fn options(
 const NO_REPLY: &str = "[automatic] Your last turn ended without reply text, so the person in \
     Slack saw no answer. Write the answer now, from what you already found.";
 /// The same, as the conversation shows it: it is no word of the person's.
-const ASKED_AGAIN: &str = "The last turn ended without an answer in Slack, so the agent was asked to write it.";
+const ASKED_AGAIN: &str =
+    "The last turn ended without an answer in Slack, so the agent was asked to write it.";
 
 /// A turn ended well but without a reply: the model stopped after its last
 /// function call. Ask for the reply once; if that turn has none either, say so.

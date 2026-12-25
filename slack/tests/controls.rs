@@ -291,7 +291,10 @@ async fn a_late_click_on_an_old_card_decides_nothing() {
     world.click_on("1.1", "slack_approve").await;
     assert_eq!(world.times("approval::resolve"), 0);
     let (method, old) = world.said().pop().unwrap();
-    assert_eq!((method.as_str(), &old["ts"]), ("chat.update", &json!("1.1")));
+    assert_eq!(
+        (method.as_str(), &old["ts"]),
+        ("chat.update", &json!("1.1"))
+    );
     assert_eq!(old["blocks"], json!([]), "it asks for nothing any more");
     world.click("slack_approve").await;
     assert_eq!(world.times("approval::resolve"), 1);
