@@ -1317,7 +1317,7 @@ async fn registry_facts(
 /// private, observable event source of another worker, `args` match its
 /// registered `args_format` (and are absent when it takes none), and the
 /// optional query is a read-only function registered by the same worker as
-/// the observed function.
+/// the observed function, with the filters that function asks for.
 pub fn check_owned_binding(
     binding: &LiveBinding,
     source: &FunctionFacts,
@@ -1381,8 +1381,35 @@ pub fn check_owned_binding(
             query.function_id
         ));
     }
+    check_query_filters(binding, source)?;
     if let Some(schema) = &function.request_schema {
         schema_check::validate("binding query payload", schema, &query_payload(query))?;
+    }
+    Ok(())
+}
+
+/// A function whose events include its worker's own reads says in its metadata
+/// which filters keep them out (`query_filters`): without those a binding's
+/// query would be an event of the binding, and set it off again.
+fn check_query_filters(binding: &LiveBinding, source: &FunctionFacts) -> Result<(), String> {
+    let Some(needed) = source
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.get("query_filters"))
+    else {
+        return Ok(());
+    };
+    let given = binding.filters.as_ref();
+    let has_all = needed.as_object().is_some_and(|needed| {
+        needed
+            .iter()
+            .all(|(path, condition)| given.and_then(|filters| filters.get(path)) == Some(condition))
+    });
+    if !has_all {
+        return Err(format!(
+            "a binding on `{}` with a query needs the filters {needed}, or the query would set it off again: add them, or leave the query out",
+            binding.function_id
+        ));
     }
     Ok(())
 }
@@ -2845,6 +2872,38 @@ mod tests {
             let mut event_mode = binding.clone();
             event_mode.query = None;
             assert!(check_owned_binding(&event_mode, &source_facts(), None).is_ok());
+        }
+
+        #[test]
+        fn a_query_needs_the_filters_the_observed_function_asks_for() {
+            let mut source = source_facts();
+            source.metadata = Some(json!({"query_filters": {"input.wrote": {"$eq": true}}}));
+            let mut binding = owned();
+            for filters in [
+                None,
+                Some(json!({"input.ok": {"$eq": true}})),
+                Some(json!({"input.wrote": {"$eq": false}})),
+            ] {
+                binding.filters = filters;
+                let error =
+                    check_owned_binding(&binding, &source, Some(&query_facts())).unwrap_err();
+                assert!(
+                    error.contains(r#"needs the filters {"input.wrote":{"$eq":true}}"#),
+                    "{error}"
+                );
+            }
+            binding.filters =
+                Some(json!({"input.wrote": {"$eq": true}, "input.ok": {"$eq": true}}));
+            assert!(check_owned_binding(&binding, &source, Some(&query_facts())).is_ok());
+
+            // What is no object of filters cannot be met.
+            source.metadata = Some(json!({"query_filters": true}));
+            assert!(check_owned_binding(&binding, &source, Some(&query_facts())).is_err());
+
+            // Without a query there is nothing to set off.
+            binding.filters = None;
+            binding.query = None;
+            assert!(check_owned_binding(&binding, &source, None).is_ok());
         }
 
         #[test]

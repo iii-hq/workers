@@ -145,6 +145,9 @@ something on GitHub from what only reads, also for a command of
 counts. Of a command's flags `args_summary` has the values that say what it is
 about (`--repo`, `--state`, `--label`, `--base` and the like). Every other
 value, a title, a text or a field of `gh api` in any spelling, is `…` there.
+Most reads are reported too, so the function's metadata names the filter that
+leaves them out, as `query_filters`: `a2ui` holds a live binding with a query
+to it, since that query would set the binding off again.
 
 ```typescript
 iii.observe(

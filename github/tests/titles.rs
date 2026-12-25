@@ -44,3 +44,14 @@ async fn what_only_reads_is_marked_and_nothing_else() {
         .collect();
     assert_eq!(marked, reads);
 }
+
+/// Most reads are reported by the event too, so a binding that reads on each
+/// event has to leave them out: `a2ui` holds it to what stands here.
+#[tokio::test]
+async fn the_event_says_which_filters_a_query_needs() {
+    let registered = registered().await;
+    assert_eq!(
+        registered[ON_CALLED_FN]["query_filters"],
+        serde_json::json!({ "input.wrote": { "$eq": true } })
+    );
+}
