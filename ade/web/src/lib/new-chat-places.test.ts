@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import type { ChatProject } from '@/lib/backend/projects'
 import {
+  currentPlace,
   markedPlace,
   newChatPlaces,
   placeGroups,
+  placeWasChosen,
   projectStartFolder,
 } from './new-chat-places'
 
@@ -20,8 +22,14 @@ const saved = (path: string, last_used_at: number) => ({
   name: path.split('/').at(-1) ?? path,
   last_used_at,
 })
+const lastUsed = {
+  current: null,
+  chosen: false,
+  lastWasNone: false,
+  foldersRead: true,
+}
 const drawn = (places: ReturnType<typeof newChatPlaces>, query = '') =>
-  placeGroups(places, markedPlace(places, false), query).groups.map(
+  placeGroups(places, markedPlace(places, lastUsed), query).groups.map(
     (group) => [group.value, group.items.map((item) => item.name)] as const,
   )
 
@@ -35,7 +43,7 @@ describe('the places a new chat can start in', () => {
       [saved('/w/notes', 5), saved('/w/api', 9), saved('/w/web/src', 7)],
     )
     expect(drawn(places)).toEqual([
-      ['last', ['api']],
+      ['marked', ['api']],
       ['projects', ['web']],
       ['folders', ['notes']],
       ['none', ['No project']],
@@ -84,16 +92,61 @@ describe('the places a new chat can start in', () => {
       ['none', ['No project']],
     ])
     expect(drawn(places, 'zzz')).toEqual([['none', ['No project']]])
-    expect(placeGroups(places, places[0], 'zzz').matched).toBe(false)
+    expect(placeGroups(places, null, 'zzz').matched).toBe(false)
   })
 
   it('marks "No project" when the last new chat had none', () => {
     const places = newChatPlaces([web, api], [saved('/w/api', 9)])
-    const marked = markedPlace(places, true)
-    expect(marked.kind).toBe('none')
+    const marked = markedPlace(places, { ...lastUsed, lastWasNone: true })
+    expect(marked?.place.kind).toBe('none')
     const { groups } = placeGroups(places, marked, '')
     expect(
       groups.flatMap((g) => g.items).filter((p) => p.kind === 'none'),
     ).toHaveLength(1)
+  })
+})
+
+describe('where a chat is', () => {
+  it('is its project, starting in the folder it has', () => {
+    expect(
+      currentPlace({ workingDir: '/w/web/src' }, [web, api], []),
+    ).toMatchObject({
+      id: 'project:web',
+      folders: ['/w/web/src', '/w/web', '/w/web-docs'],
+    })
+    expect(
+      currentPlace(
+        { workingDir: '/elsewhere', projectId: 'api' },
+        [web, api],
+        [],
+      ),
+    ).toMatchObject({ id: 'project:api', folders: ['/elsewhere', '/w/api'] })
+  })
+
+  it('is a folder of no project, or nowhere', () => {
+    expect(currentPlace({ workingDir: '/x/y' }, [web], [])).toMatchObject({
+      id: 'folder:/x/y',
+      name: 'y',
+    })
+    expect(
+      currentPlace({ workingDir: '/w/web', projectId: 'none' }, [web], []),
+    ).toMatchObject({ kind: 'folder' })
+    expect(currentPlace({ workingDir: null }, [web], [])).toBeNull()
+  })
+
+  it('was chosen unless it was only filled in', () => {
+    expect(
+      placeWasChosen({ workingDir: '/w', workingDirPrefilled: true }),
+    ).toBe(false)
+    expect(placeWasChosen({ workingDir: null })).toBe(false)
+    expect(placeWasChosen({ workingDir: '/w' })).toBe(true)
+    expect(placeWasChosen({ noProject: true })).toBe(true)
+    expect(
+      placeWasChosen({
+        workingDir: '/w',
+        workingDirPrefilled: true,
+        projectId: 'web',
+      }),
+    ).toBe(true)
   })
 })

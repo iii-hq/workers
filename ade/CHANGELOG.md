@@ -23,6 +23,7 @@
 - **A new chat asks which project it is for.** With several projects, New chat opens a list with the
   one used last on top: Enter takes it and the cursor is in the composer. Letters search projects,
   folders and their paths, Escape takes the marked one, and what is pasted goes into the message.
+  A new chat you already gave a project keeps it: that one is marked, and Escape changes nothing.
   "No project" is always in the list and no longer decides the chats after it. With one project or
   none nothing is asked, nor from the "+" on a project. Without a project the page offers "Add
   project" and "Start without one". Settings › Workspace › "Ask which project" turns it off for

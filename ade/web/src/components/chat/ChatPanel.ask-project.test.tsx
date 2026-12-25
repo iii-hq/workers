@@ -42,12 +42,12 @@ vi.mock('@/lib/backend/folders', async (original) => ({
   listSavedFolders: async () => [],
 }))
 vi.mock('@/lib/iii-client', () => ({
-  getIiiClient: async () => {
-    throw new Error('no engine in tests')
-  },
+  // Never answers, so what a test puts in place stands.
+  getIiiClient: () => new Promise(() => {}),
 }))
 
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { CONSOLE_CONFIG_QUERY_KEY } from '@/hooks/lib/console-config-writer'
 import { seedChatProjectsForTests } from '@/hooks/use-chat-projects'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { requestChatDialog } from '@/lib/chat-requests'
@@ -56,10 +56,13 @@ import { loadNewChatNoProject, saveNewChatNoProject } from '@/lib/storage'
 import { ChatPanel } from './ChatPanel'
 
 let root: Root
-const createNew = vi.fn(() => 'draft')
+let queries: QueryClient
+const createNew = vi.fn((_draft?: { text: string }) => 'draft')
 const setWorkingDir = vi.fn()
+const setDraftText = vi.fn()
+const setDraftAttachments = vi.fn()
 
-async function mount(shellAvailable = true) {
+async function mount(shellAvailable = true, extra: object = {}) {
   const draft: Conversation = {
     id: 'draft',
     title: 'New chat',
@@ -89,18 +92,29 @@ async function mount(shellAvailable = true) {
     connectionState: 'connected',
     missingConversationIds: new Set(),
     shellAvailable,
+    setThinkingLevel: vi.fn(),
+    setSystemPrompt: vi.fn(),
+    getDraftText: () => undefined,
+    setDraftText,
+    getDraftAttachments: () => undefined,
+    setDraftAttachments,
+    ...extra,
   })
+  queries = new QueryClient()
+  queries.setQueryData(CONSOLE_CONFIG_QUERY_KEY, {})
   root = createRoot(document.body.appendChild(document.createElement('div')))
-  await act(async () =>
+  await rerender()
+}
+const rerender = () =>
+  act(async () =>
     root.render(
-      <QueryClientProvider client={new QueryClient()}>
+      <QueryClientProvider client={queries}>
         <TooltipProvider>
           <ChatPanel />
         </TooltipProvider>
       </QueryClientProvider>,
     ),
   )
-}
 const list = () => document.querySelector('input[role="combobox"]')
 const click = (selector: string) =>
   act(async () => document.querySelector<HTMLElement>(selector)?.click())
@@ -110,6 +124,9 @@ beforeEach(() => {
   vi.clearAllMocks()
   localStorage.clear()
   setChatCapabilitiesForTests({ projects: true })
+  seedTwo()
+})
+const seedTwo = (revision = 1) =>
   seedChatProjectsForTests(
     ['web', 'api'].map((id) => ({
       id,
@@ -119,8 +136,8 @@ beforeEach(() => {
       created_at_ms: 1,
       updated_at_ms: 1,
     })),
+    revision,
   )
-})
 afterEach(async () => {
   await act(async () => root.unmount())
   seedChatProjectsForTests(null)
@@ -129,12 +146,30 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-it('asks from the button and from the shortcut', async () => {
+it('asks from the button', async () => {
   await mount()
   await click('[data-new]')
   expect(createNew).toHaveBeenCalledTimes(1)
   expect(list()).not.toBeNull()
+})
+
+it('asks from the shortcut and the command palette', async () => {
+  await mount()
   await act(async () => requestChatDialog('new-chat'))
+  expect(createNew).toHaveBeenCalledTimes(1)
+  expect(list()).not.toBeNull()
+})
+
+it('asks after all when the IDE worker is found a moment later', async () => {
+  await mount(false, { shellLoading: true })
+  await click('[data-new]')
+  expect(list()).toBeNull()
+  mocks.useConversationsCtx.mockReturnValue({
+    ...mocks.useConversationsCtx(),
+    shellAvailable: true,
+    shellLoading: false,
+  })
+  await rerender()
   expect(list()).not.toBeNull()
 })
 
@@ -170,4 +205,53 @@ it('asks nothing where no chat has a folder', async () => {
   await click('[data-new]')
   expect(createNew).toHaveBeenCalled()
   expect(list()).toBeNull()
+})
+
+it('leaves an open quick dialog alone when New chat comes again', async () => {
+  saveNewChatMode('dialog')
+  seedChatProjectsForTests([])
+  await mount()
+  await click('[data-new]')
+  const message = document.querySelector('textarea') as HTMLTextAreaElement
+  const setter = Object.getOwnPropertyDescriptor(
+    HTMLTextAreaElement.prototype,
+    'value',
+  )?.set
+  await act(async () => {
+    setter?.call(message, 'half a thought')
+    message.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  // With projects by now, the list would come over it.
+  await act(async () => seedTwo(2))
+  await act(async () => requestChatDialog('new-chat'))
+  expect(list()).toBeNull()
+  expect(document.querySelector('textarea')?.value).toBe('half a thought')
+})
+
+it('puts what was pasted for a chat that is gone into a new one', async () => {
+  await mount()
+  await click('[data-new]')
+  const paste = new Event('paste', { bubbles: true, cancelable: true })
+  Object.assign(paste, {
+    clipboardData: { getData: () => 'a stack trace', files: [] },
+  })
+  await act(async () => list()?.dispatchEvent(paste))
+  mocks.useConversationsCtx.mockReturnValue({
+    ...mocks.useConversationsCtx(),
+    conversations: [],
+    active: null,
+    activeId: null,
+  })
+  await rerender()
+  createNew.mockClear()
+  await act(async () =>
+    list()?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+    ),
+  )
+  await act(async () => {})
+  expect(createNew).toHaveBeenCalledWith({
+    text: 'a stack trace',
+    title: undefined,
+  })
 })

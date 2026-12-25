@@ -8,142 +8,158 @@ import {
   useState,
 } from 'react'
 import { flushSync } from 'react-dom'
+import { AskProjectSurface } from '@/components/projects/AskProjectSurface'
+import { PickedProjectNotice } from '@/components/projects/PickedProjectNotice'
 import { ProjectChoices } from '@/components/projects/ProjectChoices'
-import { Button } from '@/components/shadcn/button'
-import { Dialog, DialogContent, DialogTitle } from '@/components/shadcn/dialog'
-import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
-import { StatusPanel } from '@/components/ui/StatusPanel'
+import { useAskRequest, useSavedFoldersRead } from '@/hooks/use-ask-request'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { useNewChatProject } from '@/hooks/use-new-chat-project'
-import {
-  cachedSavedFolders,
-  listSavedFolders,
-  type SavedFolder,
-} from '@/lib/backend/folders'
-import { NO_PROJECT, tildePath } from '@/lib/backend/projects'
+import { usePickedProject } from '@/hooks/use-picked-project'
+import { cachedSavedFolders, type SavedFolder } from '@/lib/backend/folders'
+import { NO_PROJECT } from '@/lib/backend/projects'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { loadArchivedGroups } from '@/lib/chat-list-arrangement'
+import { composerForSession, requestComposerFocus } from '@/lib/composer-insert'
 import {
-  attachToComposer,
-  composerForSession,
-  insertIntoComposer,
-  requestComposerFocus,
-} from '@/lib/composer-insert'
+  addToDraft,
+  type DraftStore,
+  hasPasted,
+  NOTHING_PASTED,
+  type Pasted,
+  unsentChat,
+  watchCaret,
+} from '@/lib/new-chat-draft'
 import {
+  currentPlace,
   markedPlace,
   type NewChatPlace,
   newChatPlaces,
   placeGroups,
+  placeWasChosen,
 } from '@/lib/new-chat-places'
 import { loadNewChatNoProject, saveNewChatNoProject } from '@/lib/storage'
-import { isInvalidWorkspace, validateWorkspaceDir } from '@/lib/working-dir'
 import type { Conversation } from '@/types/chat'
 
-const QUESTION = 'Which project is this chat for?'
-
-/** What the quick dialog opens with once the project is picked. */
-export interface NewChatStart {
-  workingDir: string | null
+/** What a chat starts with once its project is picked. */
+export interface NewChatStart extends Pasted {
+  /** Absent: nobody picked one, the usual default. */
+  workingDir?: string | null
   noProject: boolean
-  text: string
-  files: File[]
 }
 
 export interface AskProjectHandle {
+  /** Ask for this unsent chat, as soon as it is known whether to. */
+  ask: (chatId: string) => void
   /**
-   * Ask which project of this unsent chat, or of the one the quick dialog
-   * is about to write (null). False when there is nothing to ask.
+   * Ask for the chat the quick dialog is about to write. False when there is
+   * nothing to ask, or it is not known yet: the dialog has its own picker.
    */
-  ask: (chatId: string | null) => boolean
+  askForDialog: () => boolean
 }
 
 interface Asked {
   chatId: string | null
   /** As they were when it opened: a row must not move under a key press. */
+  chat: Conversation | undefined
   folders: readonly SavedFolder[]
+  foldersRead: boolean
   archived: ReadonlySet<string>
   lastWasNone: boolean
-}
-
-interface Problem {
-  chatId: string
-  headline: string
-  detail: string
 }
 
 interface AskProjectProps {
   ref: Ref<AskProjectHandle>
   conversations: readonly Conversation[]
+  /** The chat this pane shows. */
+  shownId: string | null | undefined
+  /** The IDE worker is there. Until then nobody knows where a chat can go. */
+  ready: boolean
+  drafts: DraftStore
   onWorkingDir: (chatId: string, dir: string) => void
   onNoProject: (chatId: string) => void
   onMoveToProject: (chatId: string, projectId: string) => Promise<void>
   onOpenDialog: (start: NewChatStart) => void
+  /** The chat is gone, but something was pasted for it: start another one. */
+  onStartAnother: (start: NewChatStart) => void
 }
 
 const NOTHING_ASKED: Asked = {
   chatId: null,
+  chat: undefined,
   folders: [],
+  foldersRead: false,
   archived: new Set(),
   lastWasNone: false,
 }
 
 /**
- * A new chat asks which project it is for. The chat is there already, on the
- * last project, so its text, files and model are not touched by the answer.
+ * A new chat asks which project it is for. The chat is there already, so its
+ * text, files and model are not touched by the answer.
  */
 export function AskProject({
   ref,
   conversations,
+  shownId,
+  ready,
+  drafts,
   onWorkingDir,
   onNoProject,
   onMoveToProject,
   onOpenDialog,
+  onStartAnother,
 }: AskProjectProps) {
   const setting = useNewChatProject()
   const caps = useChatCapabilities()
   const { available, loaded, error, projects } = useChatProjects()
   const phone = useMediaQuery('(max-width: 767px)')
+  const saved = useSavedFoldersRead(caps)
   const [open, setOpen] = useState(false)
   const [asked, setAsked] = useState<Asked>(NOTHING_ASKED)
   const [query, setQuery] = useState('')
-  const [pasted, setPasted] = useState<{ text: string; files: File[] }>({
-    text: '',
-    files: [],
-  })
-  const [picked, setPicked] = useState<{
-    chatId: string
-    place: NewChatPlace
-  } | null>(null)
-  const [problem, setProblem] = useState<Problem | null>(null)
-  const conversationsRef = useRef(conversations)
-  conversationsRef.current = conversations
-  const unsent = (chatId: string) =>
-    conversationsRef.current.find((c) => c.id === chatId && c.draft)
+  const [pasted, setPasted] = useState<Pasted>(NOTHING_PASTED)
+  const caretIsFree = useRef<(() => boolean) | null>(null)
+  const move = (chatId: string, projectId: string) =>
+    void onMoveToProject(chatId, projectId).catch(() => undefined)
 
-  // The folders are known before the first question, so it opens at once.
-  useEffect(() => {
-    if (caps.loaded) void listSavedFolders().catch(() => undefined)
-  }, [caps.loaded])
+  // The folders are read once the abilities are known, so this waits for both.
+  const settled =
+    ready &&
+    (!available || loaded) &&
+    setting.settled &&
+    saved.state !== 'pending'
 
-  const places = useMemo(
-    () =>
-      newChatPlaces(projects, asked.folders, (key) => asked.archived.has(key)),
-    [projects, asked],
-  )
-  const marked = markedPlace(places, asked.lastWasNone)
+  const { places, marked } = useMemo(() => {
+    const { chat, folders } = asked
+    const all = newChatPlaces(projects, folders, (key) =>
+      asked.archived.has(key),
+    )
+    const current = chat ? currentPlace(chat, projects, folders) : null
+    const top = markedPlace(all, {
+      current,
+      chosen: chat !== undefined && placeWasChosen(chat),
+      lastWasNone: asked.lastWasNone,
+      foldersRead: asked.foldersRead,
+    })
+    return {
+      // Found by a search, it is still the place the chat is in.
+      places: all.map((place) =>
+        top?.own && place.id === top.place.id ? top.place : place,
+      ),
+      marked: top,
+    }
+  }, [projects, asked])
   const { groups, matched } = useMemo(
     () => placeGroups(places, marked, query),
     [places, marked, query],
   )
 
-  const ask = (chatId: string | null): boolean => {
-    if (open) return true
-    if (setting.value !== 'ask' || !caps.loaded || (available && !loaded))
-      return false
+  const show = (chatId: string | null, always = false): boolean => {
     const next: Asked = {
       chatId,
+      chat: chatId === null ? undefined : unsentChat(conversations, chatId),
       folders: cachedSavedFolders(),
+      foldersRead: saved.state === 'read',
       archived: loadArchivedGroups(),
       lastWasNone: loadNewChatNoProject(),
     }
@@ -151,85 +167,101 @@ export function AskProject({
     const several = newChatPlaces(projects, next.folders, (key) =>
       next.archived.has(key),
     ).filter((place) => place.kind === (available ? 'project' : 'folder'))
-    if (several.length < 2) return false
+    if (!always && (setting.value !== 'ask' || several.length < 2)) return false
     setAsked(next)
     setQuery('')
-    setPasted({ text: '', files: [] })
-    setProblem(null)
+    setPasted(NOTHING_PASTED)
     setOpen(true)
     return true
   }
-  useImperativeHandle(ref, () => ({ ask }))
+  const request = useAskRequest({
+    settled,
+    chats: conversations,
+    shownId,
+    drafts,
+    onAsk: show,
+  })
+  useImperativeHandle(ref, () => ({
+    ask: (chatId) => {
+      if (open) return
+      saved.retry()
+      request(chatId)
+    },
+    askForDialog: () => {
+      if (open) return true
+      saved.retry()
+      return settled && show(null)
+    },
+  }))
 
-  const answer = (place: NewChatPlace) => {
+  const picked = usePickedProject({
+    chats: conversations,
+    projects,
+    projectsKnown: available && loaded && !error,
+    onWorkingDir,
+    onMoveToProject: move,
+  })
+
+  /** Put the chat there. Its own place is where it is already. */
+  const place = (chat: Conversation, to: NewChatPlace) => {
+    const projectId = to.projectId ?? NO_PROJECT
+    if (to.id === marked?.place.id && marked.own) {
+      // Only a project deleted meanwhile is taken off the chat.
+      if (
+        chat.projectId !== undefined &&
+        chat.projectId !== projectId &&
+        !projects.some((project) => project.id === chat.projectId)
+      )
+        move(chat.id, projectId)
+      return
+    }
+    saveNewChatNoProject(to.kind === 'none')
+    if (chat.projectId !== undefined && chat.projectId !== projectId)
+      move(chat.id, projectId)
+    const [dir] = to.folders
+    if (dir === undefined) onNoProject(chat.id)
+    else onWorkingDir(chat.id, dir)
+    picked.pick(chat.id, to)
+  }
+
+  const answer = (to: NewChatPlace | null) => {
     if (!open) return
     const { chatId } = asked
     // Closed first: while the list is open it holds the focus, and a phone
     // shows its keyboard only for a focus inside the tap.
     flushSync(() => setOpen(false))
-    saveNewChatNoProject(place.kind === 'none')
-    const folder = place.folders[0]
+    caretIsFree.current = watchCaret()
+    const start: NewChatStart = {
+      workingDir: to ? (to.folders[0] ?? null) : undefined,
+      noProject: to?.kind === 'none',
+      ...pasted,
+    }
     if (chatId === null) {
-      onOpenDialog({
-        workingDir: folder ?? null,
-        noProject: place.kind === 'none',
-        ...pasted,
-      })
+      if (to) saveNewChatNoProject(to.kind === 'none')
+      onOpenDialog(start)
       return
     }
-    const chat = unsent(chatId)
-    if (!chat) return
-    const projectId = place.projectId ?? NO_PROJECT
-    if (chat.projectId && chat.projectId !== projectId)
-      void onMoveToProject(chatId, projectId)
-    if (folder === undefined) onNoProject(chatId)
-    else {
-      if (chat.workingDir !== folder) onWorkingDir(chatId, folder)
-      void checkFolder(chatId, place)
+    if (!conversations.some((chat) => chat.id === chatId)) {
+      if (hasPasted(pasted)) onStartAnother(start)
+      return
     }
-    setPicked({ chatId, place })
-    const composerId = composerForSession(chatId) ?? undefined
-    if (pasted.text) insertIntoComposer(pasted.text, { composerId })
-    attachToComposer(pasted.files, composerId)
-    requestComposerFocus(composerId)
+    const chat = unsentChat(conversations, chatId)
+    if (chat && to) place(chat, to)
+    if (hasPasted(pasted)) void addToDraft(chatId, pasted, drafts)
+    const composerId = composerForSession(chatId)
+    if (composerId !== null) requestComposerFocus(composerId)
   }
 
-  // After the answer, so picking never waits for the disk.
-  const checkFolder = async (chatId: string, place: NewChatPlace) => {
-    for (const dir of place.folders) {
-      const result = await validateWorkspaceDir(dir)
-      // Sent, or put somewhere else in the meantime.
-      if (unsent(chatId)?.workingDir !== place.folders[0]) return
-      if (result.ok) {
-        if (result.path !== place.folders[0]) onWorkingDir(chatId, result.path)
-        return
-      }
-      if (!isInvalidWorkspace(result)) return
-    }
-    setProblem({
-      chatId,
-      headline: `The folder of “${place.name}” is gone.`,
-      detail: `${tildePath(place.folders[0])} can't be opened. What you wrote is still here.`,
-    })
+  // The pane goes away with the list open: what was pasted does not.
+  const unsaved = useRef<() => void>(() => {})
+  unsaved.current = () => {
+    if (!open || !hasPasted(pasted)) return
+    const { chatId } = asked
+    if (conversations.some((chat) => chat.id === chatId))
+      void addToDraft(chatId as string, pasted, drafts)
+    else onStartAnother({ noProject: false, ...pasted })
   }
-
-  // Deleted in another window after it was picked here.
-  const pickedProject = picked?.place.projectId
-  const deleted =
-    available &&
-    loaded &&
-    !error &&
-    pickedProject !== undefined &&
-    !projects.some((project) => project.id === pickedProject)
-  useEffect(() => {
-    if (!deleted || !picked) return
-    setPicked(null)
-    setProblem({
-      chatId: picked.chatId,
-      headline: `The project “${picked.place.name}” was deleted.`,
-      detail: `This chat keeps the folder ${tildePath(picked.place.folders[0])} and what you wrote.`,
-    })
-  }, [deleted, picked])
+  useEffect(() => () => unsaved.current(), [])
 
   const onPaste = (event: ClipboardEvent) => {
     const text = event.clipboardData.getData('text/plain')
@@ -243,88 +275,50 @@ export function AskProject({
   }
 
   const dismiss = (next: boolean) => {
-    if (!next) answer(marked)
+    if (!next) answer(marked?.place ?? null)
   }
   const afterClose = (next: boolean) => {
-    if (!next && asked.chatId !== null)
-      requestComposerFocus(composerForSession(asked.chatId) ?? undefined)
+    if (next || asked.chatId === null) return
+    const composerId = composerForSession(asked.chatId)
+    if (caretIsFree.current?.() && composerId !== null)
+      requestComposerFocus(composerId)
   }
-  const choices = (
-    <ProjectChoices
-      groups={groups}
-      matched={matched}
-      query={query}
-      onQueryChange={setQuery}
-      onChoose={answer}
-      onPaste={onPaste}
-      status={
-        pasted.text || pasted.files.length > 0
-          ? 'What you pasted goes into your message.'
-          : null
-      }
-      escapeLabel={`Take ${marked.name}`}
-      phone={phone}
-    />
-  )
-  const shown =
-    problem && unsent(problem.chatId) && !open ? (
-      <StatusPanel
-        role="alert"
-        variant="warn"
-        headline={problem.headline}
-        detail={problem.detail}
-        action={
-          <>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                if (!ask(problem.chatId)) setProblem(null)
-              }}
-            >
-              Choose a project
-            </Button>
-            <Button variant="quiet" size="sm" onClick={() => setProblem(null)}>
-              Dismiss
-            </Button>
-          </>
-        }
-      />
-    ) : null
+  const closes = marked
+    ? `${marked.own ? 'Keep' : 'Take'} ${marked.place.name}`
+    : 'Close'
+  const { problem } = picked
 
   return (
     <>
-      {phone ? (
-        <BottomSheet
+      <AskProjectSurface
+        phone={phone}
+        open={open}
+        closeLabel={closes}
+        onOpenChange={dismiss}
+        onOpenChangeComplete={afterClose}
+      >
+        <ProjectChoices
           open={open}
-          onOpenChange={dismiss}
-          onOpenChangeComplete={afterClose}
-        >
-          <BottomSheetContent
-            heading={QUESTION}
-            closeLabel={`Take ${marked.name}`}
-            className="h-[min(36rem,calc(100dvh-1.5rem))]"
-          >
-            {choices}
-          </BottomSheetContent>
-        </BottomSheet>
-      ) : (
-        <Dialog
-          open={open}
-          onOpenChange={dismiss}
-          onOpenChangeComplete={afterClose}
-        >
-          <DialogContent
-            variant="palette"
-            showCloseButton={false}
-            finalFocus={false}
-          >
-            <DialogTitle className="sr-only">{QUESTION}</DialogTitle>
-            {choices}
-          </DialogContent>
-        </Dialog>
-      )}
-      {shown}
+          groups={groups}
+          matched={matched}
+          query={query}
+          onQueryChange={setQuery}
+          onChoose={answer}
+          onPaste={onPaste}
+          status={
+            hasPasted(pasted) ? 'What you pasted goes into your message.' : null
+          }
+          escapeLabel={closes}
+          phone={phone}
+        />
+      </AskProjectSurface>
+      {problem && problem.chatId === shownId && !open ? (
+        <PickedProjectNotice
+          problem={problem}
+          onChoose={() => show(problem.chatId, true)}
+          onDismiss={picked.clearProblem}
+        />
+      ) : null}
     </>
   )
 }

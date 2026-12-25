@@ -4376,7 +4376,10 @@ export function useConversations(
       )
         return
       editMeta(id, (c) => {
-        const next = applyConversationMetadataPatch(c, { workingDir: dir })
+        const next = {
+          ...applyConversationMetadataPatch(c, { workingDir: dir }),
+          workingDirPrefilled: undefined,
+        }
         // A folder picked for a "No project" draft ends its no-project state.
         return dir && next.noProject ? { ...next, noProject: undefined } : next
       })
@@ -4396,7 +4399,7 @@ export function useConversations(
     (id: string, dir: string) => {
       patchConversation(id, (c) =>
         c.draft && c.workingDir == null && !c.noProject
-          ? { ...c, workingDir: dir }
+          ? { ...c, workingDir: dir, workingDirPrefilled: true }
           : c,
       )
     },

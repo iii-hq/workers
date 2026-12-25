@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act } from 'react'
+import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -10,28 +10,50 @@ vi.mock('@/lib/console-config', () => ({
   setConsoleConfigValue: config.write,
 }))
 
-import { useNewChatProject } from '@/hooks/use-new-chat-project'
+// jsdom opens no list, so the row's own handler is called.
+vi.mock('@/components/shadcn/select', () => ({
+  Select: ({
+    value,
+    items,
+    onValueChange,
+    children,
+  }: {
+    value: string
+    items: { value: string; label: string }[]
+    onValueChange: (value: string) => void
+    children: ReactNode
+  }) => {
+    save = onValueChange
+    label = items.find((item) => item.value === value)?.label
+    return children
+  },
+  SelectTrigger: (props: { 'aria-label': string }) => (
+    <button type="button" aria-label={props['aria-label']} />
+  ),
+  SelectContent: () => null,
+  SelectItem: () => null,
+  SelectValue: () => null,
+}))
+
 import { generalSearchFields } from '../lib/general-settings-index'
 import { AskProjectRow } from './AskProjectRow'
 
 let root: Root
-let save: ReturnType<typeof useNewChatProject>['save']
-function Saver() {
-  save = useNewChatProject().save
-  return null
-}
+let save: (value: string) => void
+let label: string | undefined
 const mount = async () => {
   root = createRoot(document.body.appendChild(document.createElement('div')))
   await act(async () =>
     root.render(
       <QueryClientProvider client={new QueryClient()}>
         <AskProjectRow />
-        <Saver />
       </QueryClientProvider>,
     ),
   )
-  await act(async () => new Promise((done) => setTimeout(done, 0)))
+  await settle()
 }
+const settle = () => act(async () => new Promise((done) => setTimeout(done, 5)))
+const alert = () => document.querySelector('[role="alert"]')?.textContent
 const control = () => document.querySelector('[aria-label="Ask which project"]')
 
 beforeEach(() => {
@@ -51,20 +73,40 @@ it('asks by default and saves the choice beside the other settings', async () =>
     stored = value
   })
   await mount()
-  expect(control()?.textContent).toContain('When there are several')
+  expect(label).toBe('When there are several')
   await act(async () => save('last'))
-  await act(async () => new Promise((done) => setTimeout(done, 0)))
+  await settle()
   expect(stored).toEqual({ http_port: 3113, newChat: { project: 'last' } })
-  expect(control()?.textContent).toContain('Never, take the last one')
+  expect(label).toBe('Never, use the last project')
+  expect(alert()).toBeUndefined()
 })
 
-it('goes back when it could not be saved', async () => {
-  config.read.mockResolvedValue({})
-  config.write.mockRejectedValue(new Error('read only'))
+it('goes back and says so when it was not saved, until a try works', async () => {
+  let stored: Record<string, unknown> = {}
+  config.read.mockImplementation(async () => stored)
+  config.write.mockRejectedValueOnce(new Error('read only'))
+  config.write.mockImplementation(async (value) => {
+    stored = value
+  })
   await mount()
   await act(async () => save('last'))
-  await act(async () => new Promise((done) => setTimeout(done, 0)))
-  expect(control()?.textContent).toContain('When there are several')
+  await settle()
+  expect(label).toBe('When there are several')
+  expect(alert()).toBe('Not saved. Try again.')
+  await act(async () => save('last'))
+  await settle()
+  expect(label).toBe('Never, use the last project')
+  expect(alert()).toBeUndefined()
+})
+
+it('says so too when nothing answers any more', async () => {
+  config.read.mockResolvedValueOnce({})
+  config.read.mockRejectedValue(new Error('offline'))
+  await mount()
+  await act(async () => save('last'))
+  await settle()
+  expect(label).toBe('When there are several')
+  expect(alert()).toBe('Not saved. Try again.')
 })
 
 it('is not shown where it cannot be saved, and is found in the search', async () => {

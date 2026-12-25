@@ -101,4 +101,21 @@ describe('NewChatDialog', () => {
       }),
     )
   })
+
+  it('keeps what is written when the model list is read again', async () => {
+    await mount()
+    await type('half a thought')
+    await act(async () =>
+      root?.render(
+        <NewChatDialog
+          open
+          onOpenChange={vi.fn()}
+          modelOptions={[{ id: 'maker::model', label: 'Model' } as never]}
+          catalogLoading={false}
+          onCreate={vi.fn()}
+        />,
+      ),
+    )
+    expect(document.querySelector('textarea')?.value).toBe('half a thought')
+  })
 })

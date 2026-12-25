@@ -23,6 +23,8 @@ import type { ChoiceGroup } from '@/lib/project-choice-search'
 import { cn } from '@/lib/utils'
 
 interface ProjectChoicesProps {
+  /** False while it fades out: then the caret belongs to the composer. */
+  open: boolean
   groups: readonly ChoiceGroup<NewChatPlace>[]
   /** Something matches what was typed. Without a match Enter takes nothing. */
   matched: boolean
@@ -39,6 +41,7 @@ interface ProjectChoicesProps {
 }
 
 export function ProjectChoices({
+  open,
   groups,
   matched,
   query,
@@ -102,7 +105,10 @@ export function ProjectChoices({
           }}
           onBlur={(event) => {
             // The new chat's composer asks for the caret as it mounts.
-            if (event.relatedTarget?.matches('[contenteditable="true"]'))
+            if (
+              open &&
+              event.relatedTarget?.matches('[contenteditable="true"]')
+            )
               event.currentTarget.focus()
           }}
         />

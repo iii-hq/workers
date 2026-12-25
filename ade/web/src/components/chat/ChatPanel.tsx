@@ -54,6 +54,7 @@ import { useConversationsCtx } from '@/lib/conversations-context'
 import { errText } from '@/lib/errors'
 import { useFinishedUnseen } from '@/lib/finished-unseen'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import { draftFromStart } from '@/lib/new-chat-draft'
 import { useNewChatMode } from '@/lib/new-chat-mode'
 import {
   getRemovalPreview,
@@ -147,6 +148,9 @@ export function ChatPanel({
     chooseNoProject,
     setSystemPrompt,
     setAgentProfile,
+    getDraftText,
+    setDraftText,
+    getDraftAttachments,
     setDraftAttachments,
     appendMessage,
     updateMessage,
@@ -162,7 +166,14 @@ export function ChatPanel({
     missingConversationIds,
     restoreDraft,
     shellAvailable,
+    shellLoading,
   } = useConversationsCtx()
+  const drafts = {
+    getDraftText,
+    setDraftText,
+    getDraftAttachments,
+    setDraftAttachments,
+  }
   const [importOpen, setImportOpen] = useState(false)
   const pinned = conversationId !== undefined
   // Chat projects (chat-projects §1.3): only on an engine that has them.
@@ -447,14 +458,16 @@ export function ChatPanel({
   }, [])
   const openNewChat = useCallback(() => {
     if (newChatMode === 'dialog') {
-      if (!askProjectRef.current?.ask(null)) openNewChatDialog(null)
+      // Already open: somebody may be writing in it.
+      if (newChatOpen) return
+      if (!askProjectRef.current?.askForDialog()) openNewChatDialog(null)
       return
     }
     const id = createNew()
     showInPane(id)
     setNarrowView('chat')
     askProjectRef.current?.ask(id)
-  }, [newChatMode, createNew, showInPane, openNewChatDialog])
+  }, [newChatMode, newChatOpen, createNew, showInPane, openNewChatDialog])
   const openNewChatRef = useRef(openNewChat)
   openNewChatRef.current = openNewChat
 
@@ -511,6 +524,12 @@ export function ChatPanel({
       chooseNoProject,
       setDraftAttachments,
     ],
+  )
+
+  const startAnotherChat = useCallback(
+    async (start: NewChatStart) =>
+      handleNewChat(await draftFromStart(start), { send: false }),
+    [handleNewChat],
   )
 
   // Add folder: a new chat scoped to the folder just added, so the first
@@ -698,14 +717,18 @@ export function ChatPanel({
           Settings", the account chip and the limit card's Other…. */}
       <ClaudeAccountsDialogHost />
       {/* Without the IDE worker no chat has a folder, so nothing to ask. */}
-      {realBackend && shellAvailable ? (
+      {realBackend && (shellAvailable || shellLoading) ? (
         <AskProject
           ref={askProjectRef}
           conversations={conversations}
+          shownId={displayedId}
+          ready={shellAvailable}
+          drafts={drafts}
           onWorkingDir={setWorkingDir}
           onNoProject={chooseNoProject}
           onMoveToProject={moveToProject}
           onOpenDialog={openNewChatDialog}
+          onStartAnother={startAnotherChat}
         />
       ) : null}
       <NewChatDialog

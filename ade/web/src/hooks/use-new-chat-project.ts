@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useCallback } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import {
   CONSOLE_CONFIG_QUERY_KEY,
   consoleConfigWriter,
@@ -14,31 +14,50 @@ import type { ConsoleConfigValue } from '@/lib/console-config'
 /** The setting "Ask which project"; `available` once it can be saved. */
 export function useNewChatProject(): {
   available: boolean
+  /** It has been read, or cannot be: until then `value` is only the default. */
+  settled: boolean
   value: NewChatProject
-  save: (next: NewChatProject) => void
+  save: (next: NewChatProject) => Promise<void>
+  /** The last change did not reach the engine. */
+  failed: boolean
 } {
   const qc = useQueryClient()
   const writer = consoleConfigWriter(qc)
-  const { data } = useQuery<ConsoleConfigValue | null>({
+  const { data, status } = useQuery<ConsoleConfigValue | null>({
     queryKey: CONSOLE_CONFIG_QUERY_KEY,
     queryFn: () => writer.readForQuery(),
     staleTime: 30_000,
     retry: 1,
   })
+  const [failed, setFailed] = useState(false)
+  const latest = useRef(0)
   const save = useCallback(
-    (next: NewChatProject) => {
+    async (next: NewChatProject) => {
+      const seq = ++latest.current
+      const read = () =>
+        qc.getQueryData<ConsoleConfigValue | null>(CONSOLE_CONFIG_QUERY_KEY)
+      const before = parseNewChatProject(read())
+      setFailed(false)
       qc.setQueryData(
         CONSOLE_CONFIG_QUERY_KEY,
         writer.enqueue((value) => withNewChatProject(value, next)),
       )
-      // A write that failed is not kept on screen as if it had been saved.
-      void writer
-        .whenIdle()
-        .then(() =>
-          qc.invalidateQueries({ queryKey: CONSOLE_CONFIG_QUERY_KEY }),
-        )
+      // The writer keeps a failed write to itself, so what is stored is read.
+      await writer.whenIdle()
+      const stored = await writer
+        .readForQuery()
+        .catch(() => withNewChatProject(read() ?? {}, before))
+      if (seq !== latest.current) return
+      qc.setQueryData(CONSOLE_CONFIG_QUERY_KEY, stored)
+      setFailed(parseNewChatProject(stored) !== next)
     },
     [qc, writer],
   )
-  return { available: data != null, value: parseNewChatProject(data), save }
+  return {
+    available: data != null,
+    settled: status !== 'pending',
+    value: parseNewChatProject(data),
+    save,
+    failed,
+  }
 }

@@ -137,6 +137,19 @@ describe('the new chat across a browser restart', () => {
     expect(newChat().noProject).toBeUndefined()
   })
 
+  it('knows a folder that was filled in from one that was picked', async () => {
+    await boot()
+    const { id } = newChat()
+    await act(async () => api.prefillWorkingDir(id, '/w/api'))
+    expect(newChat()).toMatchObject({
+      workingDir: '/w/api',
+      workingDirPrefilled: true,
+    })
+    await act(async () => api.setWorkingDir(id, '/w/api'))
+    expect(newChat().workingDir).toBe('/w/api')
+    expect(newChat().workingDirPrefilled).toBeUndefined()
+  })
+
   it('keeps text, files and model when its project changes', async () => {
     await boot()
     const { id } = newChat()

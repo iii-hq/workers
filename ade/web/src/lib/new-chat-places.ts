@@ -1,6 +1,7 @@
 import type { SavedFolder } from '@/lib/backend/folders'
 import {
   type ChatProject,
+  NO_PROJECT,
   normalizeFolder,
   type ProjectColor,
   projectOf,
@@ -10,6 +11,7 @@ import {
   type ChoiceGroup,
   searchChoiceGroups,
 } from '@/lib/project-choice-search'
+import type { Conversation } from '@/types/chat'
 
 /** Where a new chat can start: a project, a folder of no project, or neither. */
 export interface NewChatPlace {
@@ -99,23 +101,96 @@ export function newChatPlaces(
   return [...owned, ...loose]
 }
 
-/** The place Enter takes: the last used one, or "No project" if that was it. */
+/** Where this chat is now; null while it has no folder and nothing was said. */
+export function currentPlace(
+  chat: Pick<Conversation, 'workingDir' | 'projectId' | 'noProject'>,
+  projects: readonly ChatProject[],
+  savedFolders: readonly SavedFolder[],
+): NewChatPlace | null {
+  if (chat.noProject) return NO_PROJECT_PLACE
+  const dir = chat.workingDir
+  const project =
+    projects.find((p) => p.id === chat.projectId) ??
+    (chat.projectId === NO_PROJECT ? null : projectOf(dir, projects))
+  if (project) {
+    const [place] = newChatPlaces([project], savedFolders)
+    return place && dir
+      ? { ...place, folders: [...new Set([dir, ...place.folders])] }
+      : (place ?? null)
+  }
+  if (!dir) return null
+  const name =
+    savedFolders.find((saved) => saved.path === dir)?.name ??
+    dir.split('/').filter(Boolean).at(-1) ??
+    dir
+  return {
+    id: `folder:${dir}`,
+    kind: 'folder',
+    name,
+    folders: [dir],
+    lastUsedAt: 0,
+    searchTerms: [name, tildePath(dir)],
+  }
+}
+
+/** The person said where this chat goes; it was not only filled in. */
+export function placeWasChosen(
+  chat: Pick<
+    Conversation,
+    'workingDir' | 'workingDirPrefilled' | 'projectId' | 'noProject'
+  >,
+): boolean {
+  return (
+    chat.noProject === true ||
+    chat.projectId !== undefined ||
+    (chat.workingDir != null && !chat.workingDirPrefilled)
+  )
+}
+
+export interface MarkedPlace {
+  place: NewChatPlace
+  /** It is where the chat already is: taking it changes nothing. */
+  own: boolean
+}
+
+/**
+ * The place Enter takes: the chat's own when somebody chose it, else the one
+ * used last. Without a "last used" the chat's own again, or none.
+ */
 export function markedPlace(
   places: readonly NewChatPlace[],
-  lastWasNone: boolean,
-): NewChatPlace {
-  if (lastWasNone) return NO_PROJECT_PLACE
-  return [...places].sort(recentFirst)[0] ?? NO_PROJECT_PLACE
+  {
+    current,
+    chosen,
+    lastWasNone,
+    foldersRead,
+  }: {
+    current: NewChatPlace | null
+    chosen: boolean
+    lastWasNone: boolean
+    /** The saved folders are known, so "last used" means something. */
+    foldersRead: boolean
+  },
+): MarkedPlace | null {
+  const own = current && { place: current, own: true }
+  if (own && chosen) return own
+  if (foldersRead) {
+    if (lastWasNone) return { place: NO_PROJECT_PLACE, own: false }
+    const [last] = [...places].sort(recentFirst)
+    if (last && last.lastUsedAt > 0) return { place: last, own: false }
+  }
+  return own
 }
 
 /** The list as it is drawn. "No project" is always in it, whatever is typed. */
 export function placeGroups(
   places: readonly NewChatPlace[],
-  marked: NewChatPlace,
+  marked: MarkedPlace | null,
   query: string,
 ): { groups: ChoiceGroup<NewChatPlace>[]; matched: boolean } {
   const of = (kind: NewChatPlace['kind'], from: readonly NewChatPlace[]) =>
     from.filter((place) => place.kind === kind)
+  const top = marked?.place
   if (query.trim() !== '') {
     const found = searchChoiceGroups(
       [
@@ -129,14 +204,18 @@ export function placeGroups(
       matched: found.length > 0,
     }
   }
-  const rest = places.filter((place) => place.id !== marked.id)
+  const rest = places.filter((place) => place.id !== top?.id)
   const groups: ChoiceGroup<NewChatPlace>[] = [
-    { value: 'last', label: 'Last used', items: [marked] },
+    {
+      value: 'marked',
+      label: marked?.own ? 'This chat' : 'Last used',
+      items: top ? [top] : [],
+    },
     { value: 'projects', label: 'Projects', items: of('project', rest) },
     { value: 'folders', label: 'Folders', items: of('folder', rest) },
     {
       value: 'none',
-      items: marked.kind === 'none' ? [] : [NO_PROJECT_PLACE],
+      items: top?.kind === 'none' ? [] : [NO_PROJECT_PLACE],
     },
   ]
   return {

@@ -109,7 +109,9 @@ export function NewChatDialog({
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   // Each opening starts from the user's last choices, not from the
-  // previous dialog's leftovers.
+  // previous dialog's leftovers. Only an opening: a model list that is read
+  // again meanwhile must not empty what is being written.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: see above.
   useEffect(() => {
     if (!open) {
       // Cleared on close, not on open: the picker's own default pick lands
@@ -128,11 +130,15 @@ export function NewChatDialog({
     setModel(startingModel(modelOptions))
     setThinkingLevel(loadLastThinkingLevel() ?? DEFAULT_THINKING_LEVEL)
     setNoProject(start?.noProject ?? false)
-    setWorkingDir(start ? start.workingDir : (recentFolderPaths()[0] ?? null))
+    setWorkingDir(
+      start?.workingDir === undefined
+        ? (recentFolderPaths()[0] ?? null)
+        : start.workingDir,
+    )
     return () => {
       closed = true
     }
-  }, [open, modelOptions, start])
+  }, [open])
 
   // A profile brings its model and reasoning effort, as it does in the
   // composer; the pickers below still have the last word.

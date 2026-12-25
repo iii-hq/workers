@@ -12,7 +12,7 @@ import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 
 const OPTIONS: { value: NewChatProject; label: string }[] = [
   { value: 'ask', label: 'When there are several' },
-  { value: 'last', label: 'Never, take the last one' },
+  { value: 'last', label: 'Never, use the last project' },
 ]
 
 /** Settings › Workspace: whether a new chat asks which project it is for. */
@@ -23,7 +23,13 @@ export function AskProjectRow() {
     <SettingsRow
       id={GENERAL_ANCHOR.askProject}
       label="Ask which project"
-      description="Whether a new chat asks which project it is for. Holds in every browser."
+      description={
+        setting.failed ? (
+          <span role="alert">Not saved. Try again.</span>
+        ) : (
+          'Whether a new chat asks which project it is for. Holds in every browser.'
+        )
+      }
       control={
         <Select
           value={setting.value}
