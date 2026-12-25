@@ -48,9 +48,9 @@ pub struct Config {
 }
 
 /// Repositories as `owner/name`, or `owner/*` for all of an owner's. While one
-/// of the lists is missing, or an entry is not known at GitHub, a person is
-/// asked everywhere: an empty list is `[]`, and no default sets one. Read anew
-/// for every pull request.
+/// of the lists is missing, or an entry of `ask` is not known at GitHub, a person
+/// is asked everywhere; while one of `refuse` is not, nothing is opened. An empty
+/// list is `[]`, and no default sets one. Read anew for every pull request.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct RepositoryRules {

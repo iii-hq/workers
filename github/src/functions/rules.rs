@@ -10,14 +10,16 @@
 //! | on no list | opens it | opens it |
 //! | on `ask`, or nobody can tell | refuses, `ask_first` | opens it |
 //! | on `refuse` | refuses, `takes_none` | refuses, `takes_none` |
+//! | an entry of `refuse` may be it | refuses, `rules_unreadable` | the same |
 //!
 //! GitHub says which repository a name means, and its ids are compared:
 //! capitals and a name from before a move change nothing. A list that is
-//! missing or can't be read, or an entry that is not known under that name
-//! any more, means `ask` for every repository: a mistake in them never lets
-//! more through. While they can't be read, `github::pr::create-any` opens
-//! nothing either. They are read anew for every call, so that no list from
-//! before a change goes on. A flag and not a setting, for the same reason.
+//! missing or can't be read, or an entry that has another name by now or, on
+//! `ask`, is not known, means `ask` for every repository. While the lists can't
+//! be read, `github::pr::create-any` opens nothing either, nor while an entry of
+//! `refuse` can't be read or GitHub shows none of that name: it may be the one of
+//! the call. They are read anew for every call, so that no list from before a
+//! change goes on. A flag and not a setting, for the same reason.
 //!
 //! Neither function lets the project's maintainers push to the head branch, as
 //! gh does by default: that is a right of its own, and nobody was asked.
@@ -56,7 +58,13 @@ enum Entry {
     Repo(String, String),
     Owner(String),
     /// Neither: it can't be told what it means.
-    Unknown,
+    Unknown(String),
+}
+
+impl Entry {
+    fn is_unknown(&self) -> bool {
+        matches!(self, Self::Unknown(_))
+    }
 }
 
 impl From<&String> for Entry {
@@ -66,7 +74,7 @@ impl From<&String> for Entry {
             [owner, name] if repo::is_name(owner) && repo::is_name(name) => {
                 Self::Repo(owner.into(), name.into())
             }
-            _ => Self::Unknown,
+            _ => Self::Unknown(text.clone()),
         }
     }
 }
@@ -80,6 +88,8 @@ enum Place {
     Ask(String, Option<String>),
     /// Nothing is opened there.
     Closed(String),
+    /// Nor here, while an entry of `refuse` says nothing: it may mean this one.
+    Unsure(String),
 }
 
 /// One question for the repository of the call (`r0`) and for each entry (`r1`…).
@@ -92,7 +102,7 @@ fn question(owner: &str, name: &str, entries: &[Entry]) -> (String, Value) {
         let (owner, name) = match entry {
             Entry::Repo(owner, name) => (owner, Some(name)),
             Entry::Owner(owner) => (owner, None),
-            Entry::Unknown => continue,
+            Entry::Unknown(_) => continue,
         };
         vars.insert(format!("o{n}"), json!(owner));
         takes.push(format!("$o{n}: String!"));
@@ -127,57 +137,86 @@ fn judge(data: &Value, written: &str, refuse: &[Entry], ask: &[Entry], complete:
             let now = full.split('/').next().unwrap_or_default();
             now.eq_ignore_ascii_case(owner)
         }
-        Entry::Unknown => false,
+        Entry::Unknown(_) => false,
     };
     if refuse.iter().any(|entry| is_named(written, entry)) {
         return Place::Closed(written.into());
     }
-    let (Some(id), Some(owner), Some(full)) = (
+    let id_of = |n: usize| data[format!("r{n}")]["id"].as_str();
+    let is_it = |n: usize, entry: &Entry, id: &str, owner: &str| match entry {
+        Entry::Repo(..) => id_of(n) == Some(id),
+        Entry::Owner(_) => id_of(n) == Some(owner),
+        Entry::Unknown(_) => false,
+    };
+    let of_call = (
         there["id"].as_str(),
         there["owner"]["id"].as_str(),
         there["nameWithOwner"].as_str(),
-    ) else {
+    );
+    if let (Some(id), Some(owner), Some(full)) = of_call {
+        let mut refused = (1..).zip(refuse);
+        if refused.any(|(n, entry)| is_it(n, entry, id, owner) || is_named(full, entry)) {
+            return Place::Closed(full.into());
+        }
+    }
+    // It may be the one of the call: before anything that a yes would open. What
+    // can't be read comes first, since that holds for every host.
+    let mut lost = (1..).zip(refuse).filter(|(n, _)| id_of(*n).is_none());
+    let first = lost.clone().find(|(_, entry)| entry.is_unknown());
+    if let Some((_, entry)) = first.or_else(|| lost.next()) {
+        return Place::Unsure(wrong(entry, &Value::Null, "refuse"));
+    }
+    let (Some(id), Some(owner), Some(full)) = of_call else {
         let why = "GitHub does not say which repository that is";
         return Place::Ask(why.into(), None);
     };
-    let id_of = |n: usize| data[format!("r{n}")]["id"].as_str();
-    let is_it = |n: usize, entry: &Entry| match entry {
-        Entry::Repo(..) => id_of(n) == Some(id),
-        Entry::Owner(_) => id_of(n) == Some(owner),
-        Entry::Unknown => false,
-    };
+    let ask_for = |why: &str| Place::Ask(why.into(), Some(full.into()));
+    if !complete {
+        return ask_for("a list of repository_rules is missing or can't be read");
+    }
     // One that was renamed leaves its name to the next one that takes it.
     let is_known = |n: usize, entry: &Entry| {
         let now = &data[format!("r{n}")];
         let (now, then) = match entry {
             Entry::Repo(owner, name) => (&now["nameWithOwner"], format!("{owner}/{name}")),
             Entry::Owner(owner) => (&now["login"], owner.clone()),
-            Entry::Unknown => return false,
+            Entry::Unknown(_) => return false,
         };
         id_of(n).is_some()
             && now
                 .as_str()
                 .is_some_and(|now| now.eq_ignore_ascii_case(&then))
     };
-    let ask_for = |why: &str| Place::Ask(why.into(), Some(full.into()));
-    let mut refused = (1..).zip(refuse);
+    for (first, list, entries) in [(1, "refuse", refuse), (1 + refuse.len(), "ask", ask)] {
+        let mut all = (first..).zip(entries);
+        if let Some((n, entry)) = all.find(|(n, entry)| !is_known(*n, entry)) {
+            return ask_for(&wrong(entry, &data[format!("r{n}")], list));
+        }
+    }
     let mut asked = (1 + refuse.len()..).zip(ask);
-    if refused.any(|(n, entry)| is_it(n, entry) || is_named(full, entry)) {
-        return Place::Closed(full.into());
-    }
-    if !complete {
-        return ask_for("a list of repository_rules is missing or can't be read");
-    }
-    if !(1..)
-        .zip(refuse.iter().chain(ask))
-        .all(|(n, entry)| is_known(n, entry))
-    {
-        return ask_for("GitHub knows an entry of repository_rules by no such name");
-    }
-    if asked.any(|(n, entry)| is_it(n, entry)) {
+    if asked.any(|(n, entry)| is_it(n, entry, id, owner)) {
         return ask_for("it is on the list");
     }
     Place::Open(full.into())
+}
+
+/// What is wrong with an entry, for whoever corrects the list. `now`: what GitHub
+/// says of it.
+fn wrong(entry: &Entry, now: &Value, list: &str) -> String {
+    let (name, now) = match entry {
+        Entry::Repo(owner, name) => (format!("{owner}/{name}"), now["nameWithOwner"].as_str()),
+        Entry::Owner(owner) => (format!("{owner}/*"), now["login"].as_str()),
+        Entry::Unknown(text) => {
+            return format!(
+                "{} in repository_rules.{list} is neither owner/name nor owner/*",
+                quoted(text, 80)
+            );
+        }
+    };
+    match now {
+        Some(now) => format!("{name} in repository_rules.{list} is {now} at GitHub now"),
+        None => format!("GitHub shows this worker no {name}, which is in repository_rules.{list}"),
+    }
 }
 
 async fn look(cfg: &Config, rules: &RepositoryRules, to: &repo::Repo) -> Result<Place, Error> {
@@ -197,6 +236,11 @@ async fn look(cfg: &Config, rules: &RepositoryRules, to: &repo::Repo) -> Result<
             // The lists name repositories on the host gh itself uses.
             Place::Open(full) if host.is_some() => {
                 Place::Ask("it is on a host of its own".into(), Some(full))
+            }
+            // It need not know the entries, but has to be able to read them.
+            Place::Unsure(_) if host.is_some() && !refuse.iter().any(Entry::is_unknown) => {
+                let full = found.data["r0"]["nameWithOwner"].as_str();
+                Place::Ask("it is on a host of its own".into(), full.map(Into::into))
             }
             place => place,
         },
@@ -240,6 +284,15 @@ pub(crate) async fn create(
                 "takes_none",
                 format!(
                     "Nothing was opened. {full} is on the list of projects this worker opens no pull request in, such as those that take no work by AI. Give the change to your person instead."
+                ),
+            ));
+        }
+        Place::Unsure(why) => {
+            tracing::warn!(%why, "an entry of repository_rules is not known: nothing is opened");
+            return Err(failure(
+                "rules_unreadable",
+                format!(
+                    "Nothing was opened. {why}, so nobody can tell whether {written} is meant. Whoever runs this worker has to correct the entry, or give the worker access to it. Until then give the change to your person."
                 ),
             ));
         }
@@ -519,7 +572,7 @@ mod tests {
             "a/b/c",
             "acme/",
         ] {
-            assert_eq!(entries(&[odd]), [Entry::Unknown], "{odd}");
+            assert_eq!(entries(&[odd]), [Entry::Unknown(odd.into())], "{odd}");
         }
     }
 
@@ -589,7 +642,7 @@ mod tests {
         };
         assert_eq!(gone("r1", "A/a"), Place::Closed("A/a".into()));
         assert_eq!(gone("r2", "B/x"), Place::Closed("B/x".into()));
-        assert!(matches!(gone("r1", "a/b"), Place::Ask(..)));
+        assert!(matches!(gone("r1", "a/b"), Place::Unsure(..)));
         // And while it says nothing of the repository, by the name in the call.
         for (written, is_refused) in [("A/a", true), ("B/x", true), ("a/b", false)] {
             let got = judge(&json!({}), written, &entries(&["a/a", "b/*"]), &[], true);
@@ -605,9 +658,13 @@ mod tests {
     #[test]
     fn whatever_cannot_be_told_asks() {
         assert!(matches!(judged(|_| {}, false), Place::Ask(..)));
-        for gone in ["r0", "r1", "r2", "r3", "r4"] {
+        for gone in ["r0", "r3", "r4"] {
             let got = judged(|d| d[gone] = Value::Null, true);
             assert!(matches!(got, Place::Ask(..)), "{gone}: {got:?}");
+        }
+        for gone in ["r1", "r2"] {
+            let got = judged(|d| d[gone] = Value::Null, true);
+            assert!(matches!(got, Place::Unsure(..)), "{gone}: {got:?}");
         }
         for (entry, field, name) in [
             ("r1", "nameWithOwner", "a/renamed"),
@@ -616,8 +673,17 @@ mod tests {
             ("r4", "login", "renamed"),
         ] {
             for now in [json!(name), Value::Null] {
-                let got = judged(|d| d[entry][field] = now, true);
-                assert!(matches!(got, Place::Ask(..)), "{entry}: {got:?}");
+                let got = judged(|d| d[entry][field] = now.clone(), true);
+                let Place::Ask(why, _) = got else {
+                    panic!("{entry}: {got:?}")
+                };
+                let list = if matches!(entry, "r1" | "r2") {
+                    "refuse"
+                } else {
+                    "ask"
+                };
+                assert!(why.contains(&format!("repository_rules.{list}")), "{why}");
+                assert!(!now.is_string() || why.contains(name), "{why}");
             }
         }
         for part in ["id", "nameWithOwner", "owner"] {
@@ -627,6 +693,82 @@ mod tests {
         let data = json!({ "r0": { "id": "R", "nameWithOwner": "a/b", "owner": { "id": "O" } } });
         let got = judge(&data, "a/b", &[], &entries(&["nonsense"]), true);
         assert!(matches!(got, Place::Ask(..)), "{got:?}");
+    }
+
+    /// It may be the one of the call, and a yes would open it there: before all
+    /// that a yes opens.
+    #[test]
+    fn an_entry_of_refuse_that_says_nothing_comes_first() {
+        let unsure = |got: Place, says: &str| {
+            assert!(
+                matches!(&got, Place::Unsure(why) if why.contains(says)),
+                "{got:?}"
+            );
+        };
+        unsure(judged(|d| d["r1"] = Value::Null, false), "a/a");
+        unsure(judged(|d| d["r2"] = Value::Null, true), "b/*");
+        let both = |d: &mut Value| {
+            d["r0"] = Value::Null;
+            d["r1"] = Value::Null;
+            d["r3"] = Value::Null;
+        };
+        unsure(judged(both, true), "a/a");
+        // What can't be read is said first: it holds for every host.
+        let refuse = entries(&["acme/gone", "ghe.example.com/acme/shop"]);
+        let data = json!({ "r0": { "id": "R", "nameWithOwner": "a/b", "owner": { "id": "O" } } });
+        unsure(
+            judge(&data, "a/b", &refuse, &[], true),
+            "ghe.example.com/acme/shop",
+        );
+        // One that has another name by now is known by its id.
+        let got = judged(
+            |d| {
+                d["r1"]["nameWithOwner"] = json!("a/renamed");
+                d["r1"]["id"] = json!("R");
+            },
+            true,
+        );
+        assert_eq!(got, Place::Closed("Acme/Shop".into()));
+    }
+
+    #[test]
+    fn an_entry_that_is_not_known_is_named() {
+        let says =
+            |entry: &str, now: Value| wrong(&Entry::from(&entry.to_string()), &now, "refuse");
+        for (entry, now, words) in [
+            (
+                "acme",
+                Value::Null,
+                "\"acme\" in repository_rules.refuse is neither owner/name nor owner/*",
+            ),
+            (
+                "acme/old",
+                json!({ "nameWithOwner": "acme/new" }),
+                "acme/old in repository_rules.refuse is acme/new at GitHub now",
+            ),
+            (
+                "acme/gone",
+                Value::Null,
+                "GitHub shows this worker no acme/gone, which is in repository_rules.refuse",
+            ),
+            (
+                "acne/*",
+                Value::Null,
+                "GitHub shows this worker no acne/*, which is in repository_rules.refuse",
+            ),
+            (
+                "acne/*",
+                json!({ "login": "acme" }),
+                "acne/* in repository_rules.refuse is acme at GitHub now",
+            ),
+            (
+                "a\n\u{202e}b",
+                Value::Null,
+                "\"a\\n\\u{202e}b\" in repository_rules.refuse is neither owner/name nor owner/*",
+            ),
+        ] {
+            assert_eq!(says(entry, now), words);
+        }
     }
 
     #[test]

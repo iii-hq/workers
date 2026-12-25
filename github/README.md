@@ -300,6 +300,7 @@ is asked:
 | on neither list | opens it | opens it |
 | on `ask`, or nobody can tell which one it is | refuses with `ask_first` and names the other | opens it |
 | on `refuse` | refuses with `takes_none` | refuses with `takes_none` |
+| any other, while an entry of `refuse` says nothing | refuses with `rules_unreadable` | refuses with `rules_unreadable` |
 
 Let the first run and have a person asked about the second, by its exact name:
 its describer, `github::pr::create-any::describe`, has to stay open. A gate that
@@ -316,19 +317,26 @@ repository on `ask` when a pull request alone starts something there, such as
 jobs on machines of your own. `refuse` is for projects that take no work by AI:
 asking there would only invite a yes by mistake.
 
-GitHub says which repository a name means, and its ids are compared. A mistake
-in the lists never lets more through: a person is asked everywhere while a list
-is missing or can't be read, and while GitHub knows an entry by another name,
-or not at all. An empty list is `[]`, and neither has a default. The lists are
+GitHub says which repository a name means, and its ids are compared. A person is
+asked everywhere while a list is missing or can't be read, while GitHub has
+another name for an entry by now, and while it shows the worker none for an entry
+of `ask`. When it shows none for an entry of `refuse`, or the entry is no
+`owner/name` or `owner/*`, both functions open nothing (`rules_unreadable`): it
+may mean the very project of the call. The error names the entry and its list. An
+empty list is `[]`, and neither has a default. The lists are
 read from the configuration worker for every call, so a change holds at once,
 and while they can't be read the second function opens nothing either
 (`rules_unreadable`): the person who said yes was not told that nobody knows.
 The flag is no setting, so losing the configuration turns nothing off. When
-GitHub does not answer, both fail and nothing is opened. A repository on a host
-of `allowed_hosts` always asks.
+GitHub does not answer, both fail and nothing is opened. In a repository on a
+host of `allowed_hosts` nothing is opened without asking: the lists are of the
+host gh itself uses, so an entry which the other one doesn't show changes nothing
+there. `refuse` holds there too, and so does the refusal while an entry of it is
+no `owner/name` or `owner/*`.
 
-One thing the lists can't know: when a repository is renamed and another one
-takes its old name, an entry means the new one. Enter the new name then.
+Two things the lists can't know. When a repository is renamed and another one
+takes its old name, an entry means the new one: enter the new name then. And a
+typing error that is somebody else's name means them.
 
 With the flag neither lets the project's maintainers push to your branch, which
 gh allows by default for a branch of a fork: that is a right of its own.

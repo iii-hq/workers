@@ -845,9 +845,11 @@ async fn a_pull_request_goes_where_the_repository_rules_let_it() {
     assert_eq!(opened(&read(&day.state())), 1);
 
     // GitHub says nothing of an entry: refused is refused, by its name.
+    // What isn't may be that one.
     day.change(|s| s["withheld_parts"] = json!(["r1"]));
-    day.refused_as("ask_first", create, pull("acme/shop")).await;
     for function in [create, any] {
+        day.refused_as("rules_unreadable", function, pull("acme/shop"))
+            .await;
         day.refused_as("takes_none", function, pull("acme/mailer"))
             .await;
     }
@@ -900,7 +902,6 @@ async fn without_whole_rules_a_person_is_asked_everywhere() {
         json!({ "repository_rules": { "ask": [] } }),
         json!({ "repository_rules": { "refuse": ["acme/mailer"] } }),
         json!({ "repository_rules": { "ask": ["acme/gone"], "refuse": [] } }),
-        json!({ "repository_rules": { "ask": [], "refuse": ["nobody/*"] } }),
         json!({ "repository_rules": { "ask": ["billing"], "refuse": [] } }),
     ] {
         let day = Day::with(config.clone(), &RULES).await;
@@ -913,6 +914,28 @@ async fn without_whole_rules_a_person_is_asked_everywhere() {
     let empty = json!({ "repository_rules": { "ask": [], "refuse": [] } });
     let day = Day::with(empty, &RULES).await;
     day.call("github::pr::create", pull("acme/shop")).await;
+}
+
+/// It may be the very project that takes nothing, and a yes would open it there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn while_an_entry_of_refuse_is_not_known_nothing_is_opened() {
+    let none = json!([]);
+    for (entry, ask, says) in [
+        ("nobody/*", &none, "no nobody/*"),
+        ("acme/gone", &none, "no acme/gone"),
+        ("billing", &none, "\"billing\" in repository_rules.refuse"),
+        // The other list is missing too.
+        ("acme/mailr", &Value::Null, "no acme/mailr"),
+    ] {
+        let rules = json!({ "repository_rules": { "ask": ask, "refuse": [entry] } });
+        let day = Day::with(rules, &RULES).await;
+        for id in ["github::pr::create", "github::pr::create-any"] {
+            let (code, words) = day.refused(id, pull("acme/shop")).await;
+            assert_eq!(code, "rules_unreadable", "{id} {entry}: {words}");
+            assert!(words.contains(says), "{id} {entry}: {words}");
+        }
+        assert_eq!(opened(&read(&day.state())), 0, "{entry}");
+    }
 }
 
 /// What the lists say now counts, whoever tells the worker or not: a change, a
@@ -953,12 +976,13 @@ async fn the_lists_are_read_for_every_call() {
         .await;
 }
 
-/// The lists are of the host gh itself uses; `refuse` holds everywhere.
+/// The lists are of the host gh itself uses, so another one need not know their
+/// entries; `refuse` holds everywhere.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn on_a_host_of_its_own_a_person_is_asked() {
     let config = json!({
         "allowed_hosts": ["ghe.example.com"],
-        "repository_rules": { "ask": [], "refuse": ["acme/mailer"] },
+        "repository_rules": { "ask": [], "refuse": ["acme/mailer", "nobody/*"] },
     });
     let day = Day::with(config, &RULES).await;
     let there = |name: &str| pull(&format!("ghe.example.com/acme/{name}"));
@@ -972,6 +996,22 @@ async fn on_a_host_of_its_own_a_person_is_asked() {
     day.call(any, there("shop")).await;
     let ran = day.runs().pop().unwrap().to_string();
     assert!(ran.contains(r#""-R","ghe.example.com/acme/shop""#), "{ran}");
+    // The person has to read the name it has now, there too.
+    day.change(|s| s["moved"] = json!({ "old-shop": "shop" }));
+    let (code, words) = day.refused(any, there("old-shop")).await;
+    assert_eq!(code, "moved", "{words}");
+    assert!(words.contains("ghe.example.com/acme/shop"), "{words}");
+
+    // Written as a call names it, which no list can: it may well mean this one.
+    let config = json!({
+        "allowed_hosts": ["ghe.example.com"],
+        "repository_rules": { "ask": [], "refuse": ["ghe.example.com/acme/mailer"] },
+    });
+    let day = Day::with(config, &RULES).await;
+    for function in [create, any] {
+        day.refused_as("rules_unreadable", function, there("mailer"))
+            .await;
+    }
 }
 
 /// The lists alone do nothing, and there is no second function.
