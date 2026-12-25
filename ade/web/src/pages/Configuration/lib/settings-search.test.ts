@@ -104,8 +104,15 @@ describe('searchSettings', () => {
 
   it('finds General rows by label, synonym and enum value', () => {
     expect(ids_('theme')).toEqual(['general'])
-    expect(fieldLabels('theme', 'general')).toEqual(['Interface theme'])
-    expect(fieldLabels('dark', 'general')).toEqual(['Interface theme'])
+    expect(fieldLabels('theme', 'general')?.sort()).toEqual([
+      'Dark theme',
+      'Interface theme',
+      'Light theme',
+    ])
+    expect(fieldLabels('dark', 'general')?.sort()).toEqual([
+      'Dark theme',
+      'Interface theme',
+    ])
     expect(fieldLabels('bell', 'general')).toContain('Completion bell')
     expect(fieldLabels('dd.mm.yyyy', 'general')).toContain('Date format')
     expect(fieldLabels('24-hour', 'general')).toContain('Time format')

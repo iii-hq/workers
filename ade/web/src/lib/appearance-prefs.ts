@@ -1,4 +1,5 @@
 import { createPrefStore } from '@iii-workers/editor-prefs'
+import { isThemeId, OWN_LOOK } from './theme/themes'
 
 /**
  * How the console looks on this device, beside light and dark
@@ -22,19 +23,24 @@ export interface AppearancePrefs {
   contrast: Contrast
   /** How long a panel takes to open or close, in milliseconds; 0 is at once. */
   panelMs: number
+  /** The theme for light and the one for dark, by id. */
+  lightTheme: string
+  darkTheme: string
 }
 
 export const DEFAULT_APPEARANCE: AppearancePrefs = {
   chatWidth: 'comfortable',
   contrast: 'system',
   panelMs: 220,
+  lightTheme: OWN_LOOK,
+  darkTheme: OWN_LOOK,
 }
 
 export const MAX_PANEL_MS = 400
 export const PANEL_MS_STEP = 20
 
 export const APPEARANCE_KEY = 'iii-appearance'
-const MORE_CONTRAST_QUERY = '(prefers-contrast: more)'
+export const MORE_CONTRAST_QUERY = '(prefers-contrast: more)'
 
 const CHAT_WIDTHS: readonly unknown[] = ['comfortable', 'wide', 'full']
 const CONTRASTS: readonly unknown[] = ['system', 'softer', 'standard', 'more']
@@ -58,6 +64,9 @@ const store = createPrefStore<AppearancePrefs>({
       ? (value.contrast as Contrast)
       : DEFAULT_APPEARANCE.contrast,
     panelMs: parsePanelMs(value.panelMs),
+    // One this browser doesn't know stays chosen: it may come back.
+    lightTheme: isThemeId(value.lightTheme) ? value.lightTheme : OWN_LOOK,
+    darkTheme: isThemeId(value.darkTheme) ? value.darkTheme : OWN_LOOK,
   }),
 })
 
@@ -66,11 +75,18 @@ export const writeAppearance = store.write
 export const useAppearance = store.use
 
 /** The contrast to draw: what was chosen, or what the device asks for. */
-function drawnContrast(contrast: Contrast): 'softer' | 'more' | null {
-  if (contrast === 'softer' || contrast === 'more') return contrast
-  if (contrast === 'standard') return null
-  return window.matchMedia?.(MORE_CONTRAST_QUERY).matches ? 'more' : null
+export function drawnContrast(
+  contrast: Contrast,
+  deviceWantsMore: boolean,
+): Exclude<Contrast, 'system'> {
+  if (contrast !== 'system') return contrast
+  return deviceWantsMore ? 'more' : 'standard'
 }
+
+/** Whether the device asks for more contrast right now. A component reads it
+ *  with `useMediaQuery(MORE_CONTRAST_QUERY)`, so that it hears of a change. */
+export const deviceWantsMoreContrast = (): boolean =>
+  window.matchMedia?.(MORE_CONTRAST_QUERY).matches ?? false
 
 function setOrRemove(name: string, value: string | null): void {
   const root = document.documentElement
@@ -83,7 +99,8 @@ export function applyAppearance(prefs: AppearancePrefs): void {
     'data-chat-width',
     prefs.chatWidth === DEFAULT_APPEARANCE.chatWidth ? null : prefs.chatWidth,
   )
-  setOrRemove('data-contrast', drawnContrast(prefs.contrast))
+  const contrast = drawnContrast(prefs.contrast, deviceWantsMoreContrast())
+  setOrRemove('data-contrast', contrast === 'standard' ? null : contrast)
   const { style } = document.documentElement
   if (prefs.panelMs === DEFAULT_APPEARANCE.panelMs) {
     style.removeProperty('--panel-duration')
@@ -94,10 +111,14 @@ export function applyAppearance(prefs: AppearancePrefs): void {
 
 /**
  * Draw the stored choice and follow it: a change here or in another tab, and
- * the device's wish for more contrast. Called once, before the app renders.
+ * the device's wish for more contrast. Called once, before the app renders;
+ * `repaint` draws the theme again, which depends on both.
  */
-export function startAppearance(): () => void {
-  const apply = () => applyAppearance(readAppearance())
+export function startAppearance(repaint?: () => void): () => void {
+  const apply = () => {
+    applyAppearance(readAppearance())
+    repaint?.()
+  }
   apply()
   const media = window.matchMedia?.(MORE_CONTRAST_QUERY)
   const unsubscribe = store.subscribe(apply)

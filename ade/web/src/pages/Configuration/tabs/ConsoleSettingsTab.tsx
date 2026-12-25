@@ -77,6 +77,7 @@ import { AppearanceRows } from './AppearanceRows'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
+import { ThemeRows } from './ThemeRows'
 
 // Provider credentials + settings live in the llm-router configuration entry.
 const HARNESS_CONFIG_HASH = hashForWorkersConfiguration('llm-router')
@@ -344,6 +345,7 @@ export function ConsoleSettingsTab({
               </Select>
             }
           />
+          <ThemeRows />
           <AppearanceRows />
           <DateTimeRows />
         </SettingsList>

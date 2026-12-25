@@ -802,6 +802,12 @@
   container-type: inline-size;
 }
 
+/* A theme's own tint: 4% of a near-black ink looks plain grey on it. */
+:root[data-theme-id]
+  :is(.composer-shell .composer-tray, .composer-queue-layer) {
+  background: var(--muted);
+}
+
 /* The queued messages: one more layer on top of the stack, inset further
    than the folder tray and tucked under it the same way (under the card
    when there is no tray, as on a phone). */

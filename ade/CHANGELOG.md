@@ -20,6 +20,11 @@
 
 ### Added
 
+- **Themes.** Settings, Appearance has one theme for light and one for dark: iii's own look, which
+  stays the default, or Grove, Ocean, Ember and Iris. Worker pages follow without a new version. The
+  console opens in the theme's colours at once. A theme is colours only, and each one is checked as
+  it is painted: text, buttons and status colours stay readable, also for people who can't tell red
+  from green.
 - **Contrast, chat width and panel animation in Settings, Appearance.** Contrast follows the device
   (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
   wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and

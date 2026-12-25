@@ -381,10 +381,10 @@
   --color-ink-faint: var(--muted-foreground);
   --color-muted-foreground: var(--muted-foreground);
   --color-call-running: var(--muted-foreground);
-  --color-ink-ghost: color-mix(
-    in oklab,
-    var(--muted-foreground) 72%,
-    var(--background)
+  /* A theme brings its own, which reads (`lib/theme/guard.ts`). */
+  --color-ink-ghost: var(
+    --ink-ghost,
+    color-mix(in oklab, var(--muted-foreground) 72%, var(--background))
   );
   --color-ink-disabled: color-mix(
     in oklab,
@@ -432,7 +432,7 @@
   /* The accent as INK (a glyph, a link, an id in mono): the fill blue in
      light, where it reads on white, and a lighter step in dark, where the
      fill blue sank into the black (the ƒ on a function call). */
-  --color-accent-ink: var(--primary);
+  --color-accent-ink: var(--accent-ink, var(--primary));
   --color-accent-border: color-mix(in oklab, var(--primary) 35%, transparent);
 
   /* The error color — every error surface (text-alert, StatusDot,
@@ -767,7 +767,8 @@
 [data-theme="dark"],
 .dark {
   color-scheme: dark;
-  --color-accent-ink: oklch(0.707 0.165 254.624);
+  /* A theme brings its own (`--accent-ink`, lib/theme/palette.ts). */
+  --color-accent-ink: var(--accent-ink, oklch(0.707 0.165 254.624));
   /* The palette flips on the design-system variables above; every alias
      follows. Only the console-only tones (status, glyph, worker, syntax)
      and the elevation ingredients are re-tuned here. */
@@ -1086,6 +1087,18 @@
   --syntax-punctuation: #a0a0a0;
   --syntax-comment: #8b8b8b;
   --code-surface: #101010;
+}
+
+/* In a theme code lies on the theme's page, in iii's tones made readable
+   there (`lib/theme/code.ts`). */
+:root[data-theme-id] .code-theme-editor {
+  --syntax-plain: var(--foreground);
+  --syntax-key: var(--foreground);
+  --syntax-string: var(--color-syntax-string);
+  --syntax-literal: var(--color-syntax-constant);
+  --syntax-punctuation: var(--muted-foreground);
+  --syntax-comment: var(--muted-foreground);
+  --code-surface: var(--background);
 }
 
 .code-theme-editor pre,

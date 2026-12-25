@@ -1,0 +1,150 @@
+import { type CSSProperties, type KeyboardEvent, useMemo } from 'react'
+import { Pressable } from '@/components/ui/Pressable'
+import { useMediaQuery } from '@/hooks/use-media-query'
+import {
+  drawnContrast,
+  MORE_CONTRAST_QUERY,
+  useAppearance,
+  writeAppearance,
+} from '@/lib/appearance-prefs'
+import { guardPalette } from '@/lib/theme/guard'
+import { type Mode, OWN_LOOK_COLORS } from '@/lib/theme/palette'
+import { OWN_LOOK, type Theme, themesFor } from '@/lib/theme/themes'
+import { cn } from '@/lib/utils'
+import { SettingsRow } from '../components/primitives'
+import { GENERAL_ANCHOR } from '../lib/general-settings-index'
+
+const FIELD = { light: 'lightTheme', dark: 'darkTheme' } as const
+const OWN: Record<Mode, Theme> = {
+  light: { id: OWN_LOOK, name: 'iii' },
+  dark: { id: OWN_LOOK, name: 'iii' },
+}
+
+/** A small console in the theme's colours: sidebar, a few words, a button. */
+function Preview({ theme, mode }: { theme: Theme; mode: Mode }) {
+  const [{ contrast }] = useAppearance()
+  const drawn = drawnContrast(contrast, useMediaQuery(MORE_CONTRAST_QUERY))
+  const colors = useMemo(
+    () =>
+      theme.id === OWN_LOOK
+        ? OWN_LOOK_COLORS[mode]
+        : guardPalette(mode, theme[mode] ?? {}, drawn).palette,
+    [theme, mode, drawn],
+  )
+  const fill = (color: string): CSSProperties => ({ backgroundColor: color })
+  return (
+    <span
+      aria-hidden
+      className="flex h-16 w-full overflow-hidden rounded-md"
+      style={fill(colors.background)}
+    >
+      <span
+        className="flex w-1/4 flex-col gap-1.5 p-1.5"
+        style={fill(colors.sidebar)}
+      >
+        <span
+          className="h-1 rounded-full opacity-60"
+          style={fill(colors.foreground)}
+        />
+        <span
+          className="h-1 w-2/3 rounded-full opacity-40"
+          style={fill(colors.foreground)}
+        />
+      </span>
+      <span className="flex flex-1 flex-col gap-1.5 p-2">
+        <span
+          className="h-1 w-3/4 rounded-full"
+          style={fill(colors.foreground)}
+        />
+        <span
+          className="h-1 w-1/2 rounded-full"
+          style={fill(colors['muted-foreground'])}
+        />
+        <span
+          className="mt-auto h-3 w-8 self-end rounded-sm"
+          style={fill(colors.primary)}
+        />
+      </span>
+    </span>
+  )
+}
+
+/**
+ * The themes that have colours for one mode, as a radio group: the arrow keys
+ * move the choice, and it shows at once if the page is in that mode.
+ */
+function ThemeChoice({ mode, label }: { mode: Mode; label: string }) {
+  const [prefs] = useAppearance()
+  const themes = [OWN[mode], ...themesFor(mode)]
+  const chosen = prefs[FIELD[mode]]
+  // A theme that is gone shows as iii's own look, which is what is painted.
+  const at = Math.max(
+    0,
+    themes.findIndex((theme) => theme.id === chosen),
+  )
+  const choose = (theme: Theme) => writeAppearance({ [FIELD[mode]]: theme.id })
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const forward = event.key === 'ArrowRight' || event.key === 'ArrowDown'
+    const back = event.key === 'ArrowLeft' || event.key === 'ArrowUp'
+    // Alt and an arrow is the browser's way back.
+    if (event.altKey || event.ctrlKey || event.metaKey) return
+    if (!forward && !back) return
+    event.preventDefault()
+    const next = (at + (forward ? 1 : -1) + themes.length) % themes.length
+    choose(themes[next])
+    event.currentTarget
+      .querySelectorAll<HTMLElement>('[role="radio"]')
+      [next]?.focus()
+  }
+
+  return (
+    <div
+      role="radiogroup"
+      aria-label={label}
+      onKeyDown={onKeyDown}
+      className="grid w-full grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))] gap-3"
+    >
+      {themes.map((theme, index) => (
+        <Pressable
+          key={theme.id}
+          role="radio"
+          aria-checked={index === at}
+          tabIndex={index === at ? 0 : -1}
+          onClick={() => choose(theme)}
+          className={cn(
+            'flex min-w-0 flex-col gap-2 rounded-xl border p-1.5 text-left text-sm hover:bg-surface-hover',
+            index === at
+              ? 'border-ink bg-surface-selected text-ink'
+              : 'border-border text-ink-faint',
+          )}
+        >
+          <Preview theme={theme} mode={mode} />
+          <span className="truncate px-1 pb-0.5">{theme.name}</span>
+        </Pressable>
+      ))}
+    </div>
+  )
+}
+
+/** One theme for light and one for dark; `system` switches between them. */
+export function ThemeRows() {
+  return (
+    <>
+      <SettingsRow
+        id={GENERAL_ANCHOR.lightTheme}
+        label="Light theme"
+        description="The colours while iii is light."
+        layout="stacked"
+        control={<ThemeChoice mode="light" label="Light theme" />}
+      />
+      <SettingsRow
+        id={GENERAL_ANCHOR.darkTheme}
+        label="Dark theme"
+        description="The colours while iii is dark."
+        layout="stacked"
+        control={<ThemeChoice mode="dark" label="Dark theme" />}
+      />
+    </>
+  )
+}

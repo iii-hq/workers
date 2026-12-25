@@ -19,6 +19,7 @@ import {
   routeFromHash,
   standaloneRouteFromHash,
 } from '@/hooks/use-hash-route'
+import { repaintTheme } from '@/hooks/use-theme'
 import { startAppearance } from '@/lib/appearance-prefs'
 import { sideChatsLeftByClosedTabs } from '@/lib/chat-aside'
 import { buildConsoleApi } from '@/lib/console-api'
@@ -41,8 +42,9 @@ import { Standalone } from './Standalone'
 // getIiiClient() is exactly the SDK path that needs it.
 installRandomUUIDPolyfill()
 
-// This device's chat width, contrast and panel speed, before anything renders.
-startAppearance()
+// This device's theme, contrast, chat width and panel speed, before anything
+// renders.
+startAppearance(repaintTheme)
 
 // Refresh buttons everywhere (console and worker pages) turn when pressed.
 installRefreshTurn()

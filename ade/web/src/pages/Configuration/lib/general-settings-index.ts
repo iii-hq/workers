@@ -9,6 +9,8 @@ import type { SettingsSearchField } from './settings-search'
 export const GENERAL_ANCHOR = {
   appearance: 'settings-general-appearance',
   theme: 'settings-general-theme',
+  lightTheme: 'settings-general-light-theme',
+  darkTheme: 'settings-general-dark-theme',
   contrast: 'settings-general-contrast',
   chatWidth: 'settings-general-chat-width',
   panelSpeed: 'settings-general-panel-speed',
@@ -56,6 +58,22 @@ const BASE_FIELDS: SettingsSearchField[] = [
     description: 'System matches your device.',
     keywords: ['light', 'dark', 'system', 'color scheme', 'mode'],
     anchor: A.theme,
+  },
+  {
+    key: 'light-theme',
+    label: 'Light theme',
+    trail: ['Appearance'],
+    description: 'The colours while iii is light.',
+    keywords: ['colors', 'palette', 'grove', 'ocean', 'ember', 'iris'],
+    anchor: A.lightTheme,
+  },
+  {
+    key: 'dark-theme',
+    label: 'Dark theme',
+    trail: ['Appearance'],
+    description: 'The colours while iii is dark.',
+    keywords: ['colors', 'palette', 'grove', 'ocean', 'ember', 'iris'],
+    anchor: A.darkTheme,
   },
   {
     key: 'contrast',
