@@ -92,9 +92,9 @@ async fn hold(deps: &Deps, rows: Vec<QueuedMessage>) -> Result<Vec<QueuedMessage
 }
 
 /// The held messages that go along with the person's message `text`: none when
-/// it is their answer to an open card, which is about the card alone. An
-/// unreadable queue answers none: they stay held, and the send that asked goes
-/// on without them.
+/// it is their answer to an open card, which is about the card alone, or when
+/// the cards cannot be read. An unreadable queue answers none too: they stay
+/// held, and the send that asked goes on without them.
 pub(crate) fn going_along<'a>(
     deps: &'a Deps,
     session_id: &'a str,
