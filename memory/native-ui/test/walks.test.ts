@@ -438,10 +438,7 @@ const LOST = [
 const seeds = WALKS ? Array.from({ length: WALKS }, (_, i) => FROM + i) : LOST
 /** So many in one test: each has the time of a few. */
 const PART = 10
-it.each(Array.from({ length: Math.ceil(seeds.length / PART) }, (_, i) => seeds.slice(i * PART, (i + 1) * PART)))(
-  'the words are with their memory, walk %i and more',
-  async (...some) => {
-    for (const seed of some) await walk(seed)
-  },
-  60_000,
-)
+const parts = Array.from({ length: Math.ceil(seeds.length / PART) }, (_, i) => seeds.slice(i * PART, (i + 1) * PART))
+it.each(parts)('the words are with their memory, walk %i and more', async (...some) => {
+  for (const seed of some) await walk(seed)
+}, 60_000)
