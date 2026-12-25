@@ -116,6 +116,9 @@ pub fn translate(function_id: &str, args: &Value, root: Option<&str>) -> Option<
         if let Some(cwd) = one("cwd") {
             input["cwd"] = json!(at(&cwd));
         }
+        if function_id == "shell::exec_bg" {
+            input["run_in_background"] = json!(true);
+        }
         Some(vec![ToolCall {
             tool: "Bash",
             input,
