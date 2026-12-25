@@ -4,7 +4,7 @@
  * A favorite is a harness plus a model: the same model runs differently
  * through iii's own loop and through another agent, so starring it in one
  * says nothing about the other. This module is the list: what is stored, the
- * part of it one picker shows, the pure edits (star, unstar, move, effort),
+ * part of it one harness has, the pure edits (star, unstar, effort),
  * and the hook that reads it. Nothing here touches the catalog itself.
  *
  * iii's first favorite is what a new chat starts on until the person has
@@ -14,7 +14,12 @@
 
 import { useSyncExternalStore } from 'react'
 import { DEFAULT_HARNESS_ID } from '@/lib/harnesses'
-import type { ModelId, ModelOption, ThinkingLevel } from '@/types/chat'
+import {
+  DEFAULT_THINKING_LEVEL,
+  type ModelId,
+  type ThinkingLevel,
+} from '@/types/chat'
+import { isTakenOver } from './level-notes'
 
 export interface PinnedModel {
   id: ModelId
@@ -43,6 +48,12 @@ const STORAGE_KEY = 'iii-chat-favorite-models'
 const FORMER_KEY = 'iii-chat-pinned-models'
 const CHANGE_EVENT = 'iii-pinned-models-change'
 
+/** A favorite starts chats, so not at a level only a person may switch on. */
+const withStartingEffort = (entry: PinnedModel): PinnedModel =>
+  isTakenOver(entry.effort)
+    ? entry
+    : { ...entry, effort: DEFAULT_THINKING_LEVEL }
+
 function isPinnedModel(value: unknown): value is PinnedModel {
   if (!value || typeof value !== 'object') return false
   const row = value as Record<string, unknown>
@@ -63,7 +74,9 @@ export function loadPinnedModels(): PinnedModel[] {
         localStorage.getItem(FORMER_KEY) ??
         '[]',
     )
-    return Array.isArray(parsed) ? dedupe(parsed.filter(isPinnedModel)) : []
+    return Array.isArray(parsed)
+      ? dedupe(parsed.filter(isPinnedModel).map(withStartingEffort))
+      : []
   } catch {
     return []
   }
@@ -88,7 +101,7 @@ export function savePinnedModels(list: readonly PinnedModel[]): void {
 /**
  * iii's first favorite: what a new chat starts on before there was one. With
  * the models `offered` now, the first of those: a favorite whose provider is
- * away stays stored, and Manage models badges the next one.
+ * away stays stored and is passed over.
  */
 export function pinnedDefaultModel(
   offered: ReadonlySet<string> | null = null,
@@ -150,71 +163,22 @@ function dedupe(list: readonly PinnedModel[]): PinnedModel[] {
   })
 }
 
-/** The favorites a picker shows: this harness's, of the models it offers now. */
-export function pinnedModelsFor(
-  stored: readonly PinnedModel[],
-  harness: string,
-  options: readonly ModelOption[],
-): PinnedModel[] {
-  const offered = new Set(options.map((option) => option.id))
-  const seen = new Set<ModelId>()
-  return stored.filter((entry) => {
-    if (entry.off || !inHarness(entry, harness) || !offered.has(entry.id))
-      return false
-    if (seen.has(entry.id)) return false
-    seen.add(entry.id)
-    return true
-  })
-}
-
-/**
- * The stored list after the entries of `shown` took the order of `next`, which
- * holds the same models. All others (another harness's, a model whose provider
- * is away) keep their place.
- */
-export function mergePinnedModels(
-  stored: readonly PinnedModel[],
-  shown: readonly PinnedModel[],
-  next: readonly PinnedModel[],
-): PinnedModel[] {
-  const shownSet = new Set(shown)
-  const queue = [...next]
-  return stored.map((entry) =>
-    shownSet.has(entry) ? (queue.shift() ?? entry) : entry,
-  )
-}
-
-/**
- * Star a model, at `at` or at the end. An already starred one moves rather
- * than doubling, and takes the effort given.
- */
-export function pinModel(
-  list: readonly PinnedModel[],
-  entry: PinnedModel,
-  at?: number,
-): PinnedModel[] {
-  const existing = list.find((pinned) => pinned.id === entry.id)
-  const without = list.filter((pinned) => pinned.id !== entry.id)
-  const next = existing ? { ...existing, effort: entry.effort } : entry
-  const index =
-    at === undefined
-      ? without.length
-      : Math.max(0, Math.min(at, without.length))
-  return [...without.slice(0, index), next, ...without.slice(index)]
-}
-
 /**
  * What `harness` can show of the list: its favorites, and those it unstarred.
- * A model is in it once (see `withStar`).
+ * A model is in it once, also when it is starred with and without a harness.
  */
 export function listedIn(
   stored: readonly PinnedModel[],
   harness: string,
 ): PinnedModel[] {
-  return stored.filter(
-    (entry) =>
-      inHarness(entry, harness) && (!entry.off || entry.off === harness),
-  )
+  const seen = new Set<ModelId>()
+  return stored.filter((entry) => {
+    if (!inHarness(entry, harness) || (entry.off && entry.off !== harness))
+      return false
+    if (seen.has(entry.id)) return false
+    seen.add(entry.id)
+    return true
+  })
 }
 
 /**
@@ -228,7 +192,7 @@ export function toggleStar(
   effort: ThinkingLevel,
 ): PinnedModel[] {
   const its = listedIn(stored, harness).find((entry) => entry.id === id)
-  if (!its) return [...stored, { id, effort, harness }]
+  if (!its) return [...stored, withStartingEffort({ id, effort, harness })]
   const now = withStar(stored, its, its.off ? undefined : harness)
   return stored.map((entry) => (entry === its ? now : entry))
 }
@@ -252,49 +216,6 @@ function withStar(
     : entry
 }
 
-/**
- * The stored list after `harness` put its models in the order of `next`. They
- * trade places among themselves; every other entry (another harness's, one
- * whose provider is away) stays where it is. A model that was not in the list
- * goes in right after the one before it, or before the next if it is first.
- */
-export function arrangeModels(
-  stored: readonly PinnedModel[],
-  harness: string,
-  next: readonly PinnedModel[],
-): PinnedModel[] {
-  const listed = new Map(
-    listedIn(stored, harness).map((entry) => [entry.id, entry]),
-  )
-  const placed = new Map<ModelId, PinnedModel>()
-  const slots: PinnedModel[] = []
-  for (const { id, off } of next) {
-    const entry = listed.get(id)
-    if (!entry) continue
-    slots.push(entry)
-    placed.set(id, withStar(stored, entry, off))
-  }
-  const arranged = mergePinnedModels(stored, slots, [...placed.values()])
-  for (const [index, { id, effort, off }] of next.entries()) {
-    // One unstarred here and gone meanwhile, in another tab, has no place.
-    if (placed.has(id) || off) continue
-    const added = { id, effort, harness }
-    const before = index > 0 && placed.get(next[index - 1].id)
-    const after = next
-      .slice(index + 1)
-      .map((entry) => placed.get(entry.id))
-      .find((entry) => entry !== undefined)
-    const at = before
-      ? arranged.indexOf(before) + 1
-      : after
-        ? arranged.indexOf(after)
-        : arranged.length
-    arranged.splice(at, 0, added)
-    placed.set(id, added)
-  }
-  return arranged
-}
-
 /** The effort a favorite is used at, also of one whose star may come back. */
 export function rememberEffort(
   stored: readonly PinnedModel[],
@@ -302,20 +223,7 @@ export function rememberEffort(
   harness: string,
   effort: ThinkingLevel,
 ): PinnedModel[] {
+  if (!isTakenOver(effort)) return [...stored]
   const its = listedIn(stored, harness).find((entry) => entry.id === id)
   return stored.map((entry) => (entry === its ? { ...entry, effort } : entry))
-}
-
-/** Move a favorite to `toIndex` (clamped); a model not starred is left alone. */
-export function movePinnedModel(
-  list: readonly PinnedModel[],
-  id: ModelId,
-  toIndex: number,
-): PinnedModel[] {
-  const entry = list.find((pinned) => pinned.id === id)
-  return entry ? pinModel(list, entry, toIndex) : [...list]
-}
-
-export function isPinned(list: readonly PinnedModel[], id: ModelId): boolean {
-  return list.some((pinned) => pinned.id === id)
 }

@@ -10,7 +10,6 @@ import { LexicalErrorBoundary } from '@lexical/react/LexicalErrorBoundary'
 import { HistoryPlugin } from '@lexical/react/LexicalHistoryPlugin'
 import { ListPlugin } from '@lexical/react/LexicalListPlugin'
 import { MarkdownShortcutPlugin } from '@lexical/react/LexicalMarkdownShortcutPlugin'
-import { OnChangePlugin } from '@lexical/react/LexicalOnChangePlugin'
 import { RichTextPlugin } from '@lexical/react/LexicalRichTextPlugin'
 import {
   $createParagraphNode,
@@ -24,6 +23,7 @@ import {
   COMMAND_PRIORITY_HIGH,
   COMMAND_PRIORITY_LOW,
   type ElementNode,
+  HISTORY_MERGE_TAG,
   INDENT_CONTENT_COMMAND,
   INSERT_PARAGRAPH_COMMAND,
   INSERT_TAB_COMMAND,
@@ -76,6 +76,7 @@ import { FunctionMentionTransformPlugin } from './lexical/FunctionMentionTransfo
 import { MentionsPlugin } from './lexical/MentionsPlugin'
 import { ComposerMentionContext } from './lexical/mention-context'
 import { PillArrowNavPlugin } from './lexical/PillArrowNavPlugin'
+import { $attachmentIdsInDraft } from './lexical/paste-prompt'
 import { SlashCommandNode } from './lexical/SlashCommandNode'
 import { SlashCommandsPlugin } from './lexical/SlashCommandsPlugin'
 import { SlashCommandTransformPlugin } from './lexical/SlashCommandTransformPlugin'
@@ -147,16 +148,22 @@ const baseConfig = {
  * markdown the message renders from, prose comes out verbatim.
  */
 function ChangePlugin({ onChange }: { onChange: (text: string) => void }) {
-  return (
-    <OnChangePlugin
-      ignoreHistoryMergeTagChange
-      onChange={(state) => {
-        state.read(() => {
-          onChange($exportComposerMarkdown())
-        })
-      }}
-    />
+  const [editor] = useLexicalComposerContext()
+  // Lexical's OnChangePlugin leaves out the first change of an editor nobody
+  // has been in yet, which is what an insert on a phone is.
+  useLayoutEffect(
+    () =>
+      editor.registerUpdateListener(
+        ({ editorState, prevEditorState, tags }) => {
+          if (tags.has(HISTORY_MERGE_TAG)) return
+          const text = editorState.read(() => $exportComposerMarkdown())
+          if (text === '' && prevEditorState.isEmpty()) return
+          onChange(text)
+        },
+      ),
+    [editor, onChange],
   )
+  return null
 }
 
 /**
@@ -542,7 +549,7 @@ function ClearOnDemandPlugin({ token }: { token: number }) {
  * Drains the composer-insert bus (see `lib/composer-insert`) into the
  * editor. A block insert is appended as its own paragraph with the caret at
  * the end, so a picked browser element lands ready to send or annotate
- * (replacing the content when the editor holds only whitespace, to avoid a
+ * (replacing the content when the draft is only whitespace, to avoid a
  * leading blank line). An inline insert — a file reference from the shell,
  * say — goes at the end of the last line, separated by a space and followed
  * by one, so it reads as part of the sentence being written; the text node
@@ -552,11 +559,14 @@ function ExternalInsertPlugin({ composerId }: { composerId?: string }) {
   const [editor] = useLexicalComposerContext()
   useEffect(() => {
     return onComposerInsert(({ text, inline, submit, focus }) => {
+      // One that sends itself is the composer's (`Composer`).
+      if (submit) return
       editor.update(() => {
         const root = $getRoot()
-        // A send (an ask card's answer, say) never joins what the person is
-        // still writing: with a draft here, the composer sends it on its own.
-        if (submit && root.getTextContent().trim().length > 0) return
+        // A file is a draft too, though it has no text of its own.
+        const drafting =
+          root.getTextContent().trim().length > 0 ||
+          $attachmentIdsInDraft().size > 0
         if (inline) {
           // A list or a code block is not a sentence to join: the reference
           // starts a paragraph of its own after it.
@@ -575,7 +585,7 @@ function ExternalInsertPlugin({ composerId }: { composerId?: string }) {
           trailing.selectEnd()
           return
         }
-        if (root.getTextContent().trim().length === 0) root.clear()
+        if (!drafting) root.clear()
         const paragraph = $createParagraphNode()
         paragraph.append($createTextNode(text))
         root.append(paragraph)

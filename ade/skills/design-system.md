@@ -181,32 +181,22 @@ the first message moves it to the bottom. Attached files are chips in the draft 
 (`lexical/AttachmentNode`, 32px: a glyph tile, a hairline, the name, remove), inserted at the
 caret, selectable and deletable like the mention pills; a picture's chip shows a 150px
 thumbnail card on hover. The desktop toolbar reads left to right as what the message goes out
-as, then what you do with it: the model trigger (the provider's mark, the model, then the
-provider's own `display_name` and the effort in `ink-faint`, so an API key and a subscription
-for the same family tell apart), the agent, memory and permission pickers; then injected
-actions, the `+` attach button and send on the right. The model menu (`PinnedModelMenu`) is a
-400px shadcn-canon popover of one height on every page (lists scroll inside it, so it never
-resizes or moves while open): a search over the whole catalog, the favorites
-(the starred models, as many as the person likes, each a harness plus a model,
-`lib/pinned-models`; motion `Reorder` on the grip, so the list
-slides as a row is dragged; the current one checked; each with the effort it was last used
-at), the reasoning-effort slider for the current
-model (`ReasoningEffortSlider`, stacked: label and value above a full-width track, the
-model's own levels named under it, the current one in ink — a model with one level shows
-"Fixed for this model"), and a footer with Manage models and Add provider. Manage models opens the
-library dialog (`ModelLibraryDialog`): the favorites across the top (iii's first one is badged
-Default: a new chat starts on it until there was one to follow; the row is sticky, so it stays in view while the long
-catalog columns scroll under it and a drag always ends on screen), the providers' catalogs in
-columns below with drag-and-drop or click to pin, and a dashed Configure card for a provider that still needs
-setup. Typing a filter turns the list into one flat list of matching models, each naming its
-provider, with a Configure row for a provider that needs setup. Every row carries a star
-(`FavoriteStar`, `text-warn` for a favorite, `ink-ghost` and revealed on hover otherwise,
-always shown on touch) as its own button beside the select button, so starring never selects
-and selecting never stars. While the picker is open a star changes only itself: the favorites
-take their new shape the next time it opens, so no row moves under the pointer. There is no
-limit. Add provider and Configure push the picker's provider pages into the same popover
-(the sheet does the same); the effort chord `⌘⇧/` still cycles levels from the composer. Provider marks take a brand tint from `lib/provider-brand` (Anthropic
-terracotta, Codex purple, Copilot blue); brands whose mark is black keep the ink. Do not pair
+as, then what you do with it: the model trigger (the harness's mark, the model and its
+effort; how the model is paid for is behind the details button beside it), the agent, memory and permission pickers; then injected
+actions, the `+` attach button and send on the right. The model picker (`ModelPicker`, over `components/chat/model-picker/`) is T3
+Code's, on iii's harnesses and models: a rail with the favorites and every harness, the chosen
+one's models beside it, and every option of the current model in a column of its own (effort
+levels as rows; any other choice, as the model's row in the catalog lists it, as a row with a
+menu or a switch) with speed under both. The picker knows no option by name, so a new one of a
+model or an agent shows without a change here. The popup has one size on every tab and in every
+search; what a pick would do to the chat, or why nothing can be changed, stands under the list,
+so no row moves for it. A star makes a harness plus a model a favorite (`lib/pinned-models`) and
+never picks it. The search goes over all harnesses. On a phone the same rows are a page of the
+chat settings sheet, the options under them. It picks models and nothing else: iii's providers
+have a dialog of their own (`ModelLibraryDialog`, from the +, Settings and ⌘K);
+the effort chord `⌘⇧/` still cycles levels from the composer. A harness's or a provider's logo comes from the one set in
+`lib/logos`, in its own colours for light and dark, through `HarnessMark`, `ModelMark` or `ProviderIcon`; the
+harness's marks a chat, a model's stands only beside the model's name. Do not pair
 `ring-edge` with `ring-dashed`: tailwind-merge drops the colour and the ring turns ink —
 a dashed edge is `border border-dashed border-edge`. On phones, the empty-state toolbar remains visible;
 the existing compact blur/collapse behavior applies once a conversation has started.

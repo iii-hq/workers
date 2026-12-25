@@ -1,0 +1,329 @@
+/**
+ * What the picker lists: which models a tab, the favorites or a search show,
+ * in which order, and what is folded away. Pure; `ModelPickerContent` draws it.
+ *
+ * Taken from T3 Code (https://github.com/pingdotgg/t3code, commit 72387102edd),
+ * MIT License, Copyright (c) 2026 T3 Tools Inc.; see ade/NOTICE.
+ */
+import {
+  modelPickerLegacySectionKey,
+  modelPickerModelKey,
+  modelPickerSubProviderSectionKey,
+} from '../modelPickerKeys'
+import type { ModelEsque } from '../providerIconUtils'
+import {
+  isProviderInstancePickerReady,
+  type ProviderInstanceEntry,
+} from './instances'
+import { providerModelKey, sortProviderModelItems } from './model-ordering'
+import { rankModelPickerSearch } from './model-search'
+import {
+  groupModelsBySubProvider,
+  type ServerProviderSubProvider,
+} from './sub-providers'
+import type { ProviderInstanceId } from './types'
+
+export type PickerTab = ProviderInstanceId | 'favorites'
+
+export interface ModelPickerItem {
+  slug: string
+  name: string
+  shortName?: string
+  subProvider?: string
+  badge?: 'new'
+  isLegacy: boolean
+  isUnavailable: boolean
+  isFixed: boolean
+  instanceId: ProviderInstanceId
+  entry: ProviderInstanceEntry
+}
+
+/** The chat's harness and model. */
+export interface ActiveModel {
+  instanceId: ProviderInstanceId
+  model: string
+}
+
+export type ModelOptionsByInstance = ReadonlyMap<
+  ProviderInstanceId,
+  ReadonlyArray<ModelEsque>
+>
+
+/** A harness that is not ready lists nothing but the chat's own missing model. */
+export function shouldIncludeModelPickerOption(
+  entry: ProviderInstanceEntry,
+  option: ModelEsque,
+  active: ActiveModel,
+): boolean {
+  if (isProviderInstancePickerReady(entry)) return true
+  return (
+    entry.enabled &&
+    entry.instanceId === active.instanceId &&
+    option.slug === active.model &&
+    option.isUnavailable === true
+  )
+}
+
+export function shouldOfferModelPickerSetup(
+  entry: ProviderInstanceEntry,
+  options: ReadonlyArray<ModelEsque>,
+): boolean {
+  return (
+    entry.enabled &&
+    entry.status !== 'disabled' &&
+    (!isProviderInstancePickerReady(entry) ||
+      !entry.installed ||
+      entry.snapshot.signedOut ||
+      (entry.snapshot.message !== undefined &&
+        !options.some((option) => !option.isUnavailable)))
+  )
+}
+
+export function adjacentModelPickerProvider(input: {
+  entries: ReadonlyArray<ProviderInstanceEntry>
+  selected: PickerTab
+  direction: 1 | -1
+  disabledInstanceIds: ReadonlySet<ProviderInstanceId>
+  selectableUnavailableInstanceIds: ReadonlySet<ProviderInstanceId>
+}): PickerTab {
+  const providers: PickerTab[] = [
+    'favorites',
+    ...input.entries
+      .filter(
+        (entry) =>
+          !input.disabledInstanceIds.has(entry.instanceId) &&
+          (isProviderInstancePickerReady(entry) ||
+            input.selectableUnavailableInstanceIds.has(entry.instanceId)),
+      )
+      .map((entry) => entry.instanceId),
+  ]
+  const index = providers.indexOf(input.selected)
+  if (index < 0)
+    return input.direction === 1
+      ? 'favorites'
+      : (providers.at(-1) ?? 'favorites')
+  return (
+    providers[
+      (index + input.direction + providers.length) % providers.length
+    ] ?? 'favorites'
+  )
+}
+
+/** Every harness's models that can be shown, each once. */
+export function flattenPickerModels(
+  entries: ReadonlyArray<ProviderInstanceEntry>,
+  optionsByInstance: ModelOptionsByInstance,
+  active: ActiveModel,
+): ModelPickerItem[] {
+  const seen = new Set<string>()
+  return entries.flatMap((entry) =>
+    (optionsByInstance.get(entry.instanceId) ?? []).flatMap((model) => {
+      const key = modelPickerModelKey(entry.instanceId, model.slug)
+      if (
+        seen.has(key) ||
+        !shouldIncludeModelPickerOption(entry, model, active)
+      )
+        return []
+      seen.add(key)
+      return [
+        {
+          slug: model.slug,
+          name: model.name,
+          ...(model.shortName ? { shortName: model.shortName } : {}),
+          ...(model.subProvider ? { subProvider: model.subProvider } : {}),
+          ...(model.badge ? { badge: model.badge } : {}),
+          isLegacy: model.isLegacy === true,
+          isUnavailable: model.isUnavailable === true,
+          isFixed: model.isFixed === true,
+          instanceId: entry.instanceId,
+          entry,
+        },
+      ]
+    }),
+  )
+}
+
+// Rendered heights in `--spacing` units. Chrome is the search box and list padding, plus a 1px border.
+const ROW_UNITS = 8
+const ROW_SEPARATOR_UNITS = 0.5
+export const LIST_CHROME_UNITS = 15.5
+
+/** Fit the tallest tab, so switching tabs never resizes the popup and moves the rail under the cursor. */
+export function tallestTabUnits(
+  models: ReadonlyArray<ModelPickerItem>,
+  favorites: ReadonlySet<string>,
+  subProvidersByInstance: ReadonlyMap<
+    ProviderInstanceId,
+    ReadonlyArray<ServerProviderSubProvider>
+  >,
+): number {
+  const rowsByTab = new Map<PickerTab, number>()
+  const addRow = (tab: PickerTab) =>
+    rowsByTab.set(tab, (rowsByTab.get(tab) ?? 0) + 1)
+  const tabsWithLegacyRow = new Set<ProviderInstanceId>()
+  for (const model of models) {
+    const isFavorite = favorites.has(
+      providerModelKey(model.instanceId, model.slug),
+    )
+    if (isFavorite) addRow('favorites')
+    if (model.isLegacy && !isFavorite) tabsWithLegacyRow.add(model.instanceId)
+    else addRow(model.instanceId)
+  }
+  for (const instanceId of tabsWithLegacyRow) addRow(instanceId)
+  for (const [instanceId, subProviders] of subProvidersByInstance)
+    for (const _subProvider of subProviders) addRow(instanceId)
+  const rows = Math.max(0, ...rowsByTab.values())
+  return rows * ROW_UNITS + Math.max(0, rows - 1) * ROW_SEPARATOR_UNITS
+}
+
+/** The models of the open tab, or of a search over all of them, in their order. */
+export function filterPickerModels(input: {
+  models: ReadonlyArray<ModelPickerItem>
+  query: string
+  tab: PickerTab
+  favorites: ReadonlySet<string>
+  instanceOrder: ReadonlyArray<ProviderInstanceId>
+}): ModelPickerItem[] {
+  const { models, query, tab, favorites, instanceOrder } = input
+  const isFavorite = (model: ModelPickerItem) =>
+    favorites.has(providerModelKey(model.instanceId, model.slug))
+  if (query.trim())
+    return rankModelPickerSearch(models, query, (model) => ({
+      name: model.name,
+      slug: model.slug,
+      ...(model.shortName ? { shortName: model.shortName } : {}),
+      ...(model.subProvider ? { subProvider: model.subProvider } : {}),
+      driverKind: model.entry.driverKind,
+      providerDisplayName: model.entry.displayName,
+      isFavorite: isFavorite(model),
+    }))
+  return sortProviderModelItems(
+    models.filter((model) =>
+      tab === 'favorites' ? isFavorite(model) : model.instanceId === tab,
+    ),
+    {
+      favoriteModelKeys: favorites,
+      groupFavorites: tab !== 'favorites',
+      instanceOrder: tab === 'favorites' ? instanceOrder : [],
+    },
+  )
+}
+
+export interface SubProviderSection {
+  key: string
+  name: string
+  unavailableReason?: string | undefined
+  models: ReadonlyArray<ModelPickerItem>
+  isExpanded: boolean
+}
+
+export interface PickerRows {
+  /** Every row in order: models, a backend's heading, the older models' fold. */
+  keys: string[]
+  /** The models among them, for the numbers. */
+  visibleModels: ModelPickerItem[]
+  legacy: { key: string; isExpanded: boolean } | null
+  subProviders: ReadonlyMap<string, SubProviderSection>
+}
+
+const keyOf = (model: ModelPickerItem) =>
+  modelPickerModelKey(model.instanceId, model.slug)
+
+/**
+ * The rows of what `filterPickerModels` gave. Search and favorites stay flat.
+ * A harness whose models run on several backends lists each as a collapsible
+ * heading; another one folds its older models away, but not a starred one.
+ */
+export function pickerRows(input: {
+  models: ReadonlyArray<ModelPickerItem>
+  tab: PickerTab
+  isSearching: boolean
+  favorites: ReadonlySet<string>
+  subProviders: ReadonlyArray<ServerProviderSubProvider> | undefined
+  expandedLegacyInstances: ReadonlySet<ProviderInstanceId>
+  expandedSubProviderKeys: ReadonlySet<string>
+}): PickerRows {
+  const { models, tab } = input
+  const flat: PickerRows = {
+    keys: models.map(keyOf),
+    visibleModels: [...models],
+    legacy: null,
+    subProviders: new Map(),
+  }
+  if (input.isSearching || tab === 'favorites') return flat
+
+  if (input.subProviders) {
+    const { ungrouped, groups } = groupModelsBySubProvider(
+      models,
+      input.subProviders,
+      (model) => model.subProvider,
+    )
+    const sections = groups.map(({ subProvider, models: grouped }) => {
+      const key = modelPickerSubProviderSectionKey(tab, subProvider.name)
+      return {
+        key,
+        name: subProvider.name,
+        unavailableReason: subProvider.unavailableReason,
+        models: grouped,
+        isExpanded: input.expandedSubProviderKeys.has(key),
+      }
+    })
+    const shownIn = (section: SubProviderSection) =>
+      section.isExpanded ? section.models : []
+    return {
+      keys: [
+        ...ungrouped.map(keyOf),
+        ...sections.flatMap((section) => [
+          section.key,
+          ...shownIn(section).map(keyOf),
+        ]),
+      ],
+      visibleModels: [...ungrouped, ...sections.flatMap(shownIn)],
+      legacy: null,
+      subProviders: new Map(sections.map((section) => [section.key, section])),
+    }
+  }
+
+  const isOlder = (model: ModelPickerItem) =>
+    model.isLegacy &&
+    !input.favorites.has(providerModelKey(model.instanceId, model.slug))
+  const older = models.filter(isOlder)
+  if (older.length === 0) return flat
+  const legacy = {
+    key: modelPickerLegacySectionKey(tab),
+    isExpanded: input.expandedLegacyInstances.has(tab),
+  }
+  const visibleModels = [
+    ...models.filter((model) => !isOlder(model)),
+    ...(legacy.isExpanded ? older : []),
+  ]
+  return {
+    // The toggle trails the list, so expanding it reveals older models above it.
+    keys: [...visibleModels.map(keyOf), legacy.key],
+    visibleModels,
+    legacy,
+    subProviders: new Map(),
+  }
+}
+
+/** Every row there can be, for the combobox to know its items by. */
+export function allPickerRowKeys(
+  models: ReadonlyArray<ModelPickerItem>,
+  subProvidersByInstance: ReadonlyMap<
+    ProviderInstanceId,
+    ReadonlyArray<ServerProviderSubProvider>
+  >,
+): string[] {
+  const older = models.filter((model) => model.isLegacy)
+  return [
+    ...models.map(keyOf),
+    ...new Set(
+      older.map((model) => modelPickerLegacySectionKey(model.instanceId)),
+    ),
+    ...[...subProvidersByInstance].flatMap(([instanceId, subProviders]) =>
+      subProviders.map(({ name }) =>
+        modelPickerSubProviderSectionKey(instanceId, name),
+      ),
+    ),
+  ]
+}

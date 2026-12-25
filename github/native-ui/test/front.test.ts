@@ -330,6 +330,8 @@ describe('the one in front', () => {
     const w = only(477, 95)
     itemOf(w, 477).pull.merge_state = 'CLEAN'
     await open('root', {}, w, WIDE)
+    await host.itemPress('desk-list', 'acme/shop#477')
+    await host.settle()
     expect(read(host, 'title')).toEqual([itemOf(w, 477).card.title])
     await press('merge')
     first(w, 482)

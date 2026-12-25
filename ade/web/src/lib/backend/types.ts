@@ -127,6 +127,8 @@ export type StreamEvent =
     }
 
 export interface ChatStreamOptions {
+  /** The send was refused after `signal` aborted, when the stream is over. */
+  onSendFailed?: (error: Error) => void
   signal?: AbortSignal
   /**
    * Reasoning effort for the turn. `default` omits the override; exact native
@@ -140,6 +142,13 @@ export interface ChatStreamOptions {
    * it onto its own priority route. Absent keeps the request unchanged.
    */
   speed?: import('@/types/chat').SpeedLevel
+  /**
+   * Every option of the model as `{ id, value }`, effort and speed among
+   * them: `options.model_options`. The harness keeps a turn's list for the
+   * next one, so once a chat chose something each send names all of it, and
+   * `[]` goes back to the model's own. Absent while nothing was chosen.
+   */
+  modelOptions?: import('@/types/chat').Conversation['modelOptions']
   /**
    * Per-session filesystem scope root. The real backend forwards it as
    * `harness::send` `options.metadata.fs_scope.root`.
@@ -384,6 +393,12 @@ export interface ChatBackend {
    * tab's sends. Empty when idle.
    */
   listQueued?(sessionId: string): Promise<QueuedMessagePreview[]>
+  /**
+   * Whether the harness has this message, queued or in the transcript:
+   * asked when a send failed, since the message can arrive and only the
+   * answer be lost. `undefined` when it cannot be told.
+   */
+  hasMessage?(sessionId: string, entryId: string): Promise<boolean | undefined>
   /**
    * The harness's own context accounting for the session's last generate
    * step (`harness::status` → `context`, provider-exact once usage lands).

@@ -4,9 +4,11 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   ALL_HARNESS_CAPABILITIES,
+  BUILT_IN_HARNESS,
   type HarnessCapabilities,
 } from '@/lib/harnesses'
 import { Composer } from './Composer'
+import type { HarnessChoice } from './model-picker/types'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 const roots: Root[] = []
@@ -15,7 +17,18 @@ afterEach(async () => {
   document.body.replaceChildren()
 })
 
-async function mount(harnessControls?: HarnessCapabilities) {
+const capable = (capabilities: HarnessCapabilities): HarnessChoice => ({
+  entries: [{ ...BUILT_IN_HARNESS, capabilities }],
+  reasonFor: () => null,
+  note: null,
+  onPick: () => ({ asks: false }),
+  onOpen: () => {},
+})
+
+async function mount(
+  harnessControls?: HarnessCapabilities,
+  isStreaming = false,
+) {
   const container = document.body.appendChild(document.createElement('div'))
   const root = createRoot(container)
   roots.push(root)
@@ -33,7 +46,9 @@ async function mount(harnessControls?: HarnessCapabilities) {
         onPermissionModeChange={vi.fn()}
         onSubmit={vi.fn()}
         externalInput={false}
-        harnessPicker={<button type="button" data-testid="harness-chip" />}
+        isStreaming={isStreaming}
+        harness="iii"
+        harnessChoice={capable(harnessControls ?? ALL_HARNESS_CAPABILITIES)}
         harnessControls={harnessControls}
       />,
     ),
@@ -45,19 +60,11 @@ const desktopBar = (container: HTMLElement) =>
   container.querySelector<HTMLElement>('.composer-desktop-toolbar')
 
 describe('the composer’s controls follow the harness (chat harnesses D10)', () => {
-  it('puts the Harness chip first in the bar, before the model', async () => {
-    const container = await mount()
-    const bar = desktopBar(container)
-    const chip = bar?.querySelector('[data-testid="harness-chip"]')
-    const model = bar?.querySelector('[aria-label^="model"]')
-    expect(chip).toBeTruthy()
-    expect(model).toBeTruthy()
-    // The chip comes before the model picker in the document.
-    expect(
-      chip &&
-        model &&
-        chip.compareDocumentPosition(model) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy()
+  it('has one button for the harness and the model', async () => {
+    const bar = desktopBar(await mount())
+    const buttons = bar?.querySelectorAll('[data-model-picker-trigger="iii"]')
+    expect(buttons).toHaveLength(1)
+    expect(buttons?.[0].getAttribute('aria-label')).toMatch(/^model: .*, iii$/)
   })
 
   it('keeps every control for a harness that takes them all (iii)', async () => {
@@ -67,15 +74,27 @@ describe('the composer’s controls follow the harness (chat harnesses D10)', ()
     expect(bar?.querySelector('[aria-label="attach files"]')).toBeTruthy()
   })
 
-  it('shows no model picker and no attach button for a harness without them', async () => {
+  it('names a harness that takes no model, with no attach button', async () => {
     const container = await mount({
       ...ALL_HARNESS_CAPABILITIES,
       model: false,
       attachments: false,
     })
     const bar = desktopBar(container)
-    expect(bar?.querySelector('[data-testid="harness-chip"]')).toBeTruthy()
-    expect(bar?.querySelector('[aria-label^="model"]')).toBeNull()
+    expect(
+      bar?.querySelector('[data-model-picker-trigger="iii"]')?.textContent,
+    ).toBe('iii')
     expect(bar?.querySelector('[aria-label="attach files"]')).toBeNull()
+  })
+
+  it('opens to look during a turn, and says why nothing can be picked', async () => {
+    const container = await mount(ALL_HARNESS_CAPABILITIES, true)
+    const trigger = desktopBar(container)?.querySelector<HTMLButtonElement>(
+      '[data-model-picker-trigger="iii"]',
+    )
+    expect(trigger?.disabled).toBe(false)
+    expect(trigger?.getAttribute('aria-label')).toContain(
+      'Wait for the current turn to finish.',
+    )
   })
 })

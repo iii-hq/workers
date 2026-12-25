@@ -129,13 +129,11 @@ pub fn secret_values(view: &Value) -> Vec<String> {
 }
 
 /// `${NAME}`: a reference to the vault, the form iii cloud wants for a secret.
-fn reference(value: &Value) -> bool {
-    value
-        .as_str()
-        .and_then(|s| s.strip_prefix("${")?.strip_suffix('}'))
-        .is_some_and(|name| {
-            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        })
+pub fn reference(text: &str) -> bool {
+    let name = text.strip_prefix("${").and_then(|t| t.strip_suffix('}'));
+    name.is_some_and(|name| {
+        !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
 }
 
 /// A value that reads like a credential: a URL with a password, a known token
@@ -297,7 +295,9 @@ pub fn preview(root: &Path, m: &Manifest, view: &Value) -> Res<ConfigImported> {
                 .any(|f| *f == key || nested(f, &key) || nested(&key, f))
             {
                 block.set_elsewhere.push(key);
-            } else if (secret_key(&key) && !reference(&value)) || credential_like(&value) {
+            } else if (secret_key(&key) && !value.as_str().is_some_and(reference))
+                || credential_like(&value)
+            {
                 block.left_out.push(key);
             } else {
                 block.fields.push(ConfigImportField { key, value });

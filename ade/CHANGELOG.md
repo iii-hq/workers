@@ -4,6 +4,23 @@
 
 ### Changed
 
+- **One picker for the harness, the model and its options.** The composer's model button opens
+  T3 Code's model picker, on iii's harnesses and models: favorites and harnesses down the side,
+  their models beside them, and the effort, speed and other options of the current model next to
+  the list. It keeps its size, searches all harnesses and works by keyboard alone. It says what a
+  switch of harness does to the chat before you click, and why something can't be changed. The
+  separate harness button is gone.
+- **"Manage models" is gone.** What is left of it is **Providers**: who serves iii's models, their
+  settings and adding one. It opens from the picker's +, Settings and ⌘K. A model you never use can be
+  hidden from the picker in its provider's settings, or for another harness in Settings › Harnesses. xAI's notice about its
+  last model lookup stands in xAI's settings.
+- **One set of logos.** A harness, the service behind it and its models show the same logo in the
+  same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
+  blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
+  registry's for other agents; they ship with the console, which never loads one from the internet.
+  In the sidebar an agent the console doesn't know shows the logo it brings instead of a letter.
+  In a reply's header the model's logo now stands beside the model's name. The console serves
+  their notices at `/NOTICE.txt`.
 - **The Console proves it changes secrets for the person.** The `/ws` proxy adds the `secrets`
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
@@ -13,12 +30,9 @@
 
 ### Added
 
-- **A star on every model.** A click on it adds the model to the favorites or takes it out, in the
-  model menu, its search, the phone's list and Manage models. There is no limit of five any more, and
-  the phone's list shows the favorites first. No row moves while you star: the favorites are up to
-  date the next time the picker opens. A favorite belongs to the harness it was starred in; the ones
-  you already have stay, and are shared by every harness that offers the model. Until you star
-  something the menu opens on all models instead of five it picked itself.
+- **A star on every model.** A click on it makes the model a favorite, or takes that away. There
+  is no limit of five any more. A favorite belongs to the harness it was starred in; the ones you
+  already have stay, and are shared by every harness that offers the model.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
@@ -37,7 +51,7 @@
   icon in a narrow composer and stays usable while a turn runs.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
-  Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
+  Claude Code provider's own screen (Providers › Claude Code) has the same switch after
   its accounts, shown even without tmux: on, the Chat's Claude Code conversations run with
   `--dangerously-skip-permissions` (`harness::chat-settings` `claude_code.skip_permissions`).
   Turning it on asks first ("Skip permission prompts?", Cancel or Skip prompts); turning it off
@@ -69,11 +83,6 @@
 
 ### Fixed
 
-- **The model picker keeps its size.** Opening "All models", "Add provider" or a provider's settings
-  made the box taller and moved its top edge, a model without effort levels opened a shorter one, and
-  in a new chat's dialog the box slid sideways with each effort. It now has one height on every page,
-  the lists scroll inside it, and it stays where it opened. So does the model page of the phone's chat
-  settings.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
@@ -91,11 +100,6 @@
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
-- **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
-  pane the group of controls on the left shrank under its own buttons, and the harness picker
-  and the model sat on top of them. That group now keeps the width of its buttons, the harness
-  picker folds to its mark in a narrow row as the other pickers do, and the model's name is what
-  gives way.
 - The sign-in window of an ACP agent says that the agent's own command can close by itself once the
   agent is signed in, and to quit the command if it stays open after that. With acp-client's change that stops
   such a command, a person no longer has to quit one that stays open, as pi's terminal does after

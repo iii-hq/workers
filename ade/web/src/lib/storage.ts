@@ -4,6 +4,7 @@
  * legacy `iii-chat-conversations` blob is no longer read or written.
  */
 
+import { isTakenOver } from './level-notes'
 import { pinnedDefaultModel } from './pinned-models'
 
 const ACTIVE_KEY = 'iii-chat-active'
@@ -89,8 +90,8 @@ export function saveActiveId(id: string | null): void {
 /**
  * What a new chat starts on: the model of the chat the person started (or
  * switched) last, so a provider they chose sticks across new chats. Before
- * there is one, iii's first favorite (Manage models badges it "Default"),
- * among the models `offered` once they are known.
+ * there is one, iii's first favorite among the models `offered`, once they
+ * are known.
  */
 export function loadLastModel(
   offered: ReadonlySet<string> | null = null,
@@ -119,7 +120,7 @@ export function loadLastThinkingLevel(
 ): string | null {
   try {
     const level = localStorage.getItem(LAST_THINKING_LEVEL_KEY)
-    if (level && level.length > 0) return level
+    if (level && isTakenOver(level)) return level
   } catch {
     /* fall through to the pinned default */
   }
@@ -127,6 +128,7 @@ export function loadLastThinkingLevel(
 }
 
 export function saveLastThinkingLevel(level: string): void {
+  if (!isTakenOver(level)) return
   try {
     localStorage.setItem(LAST_THINKING_LEVEL_KEY, level)
   } catch {

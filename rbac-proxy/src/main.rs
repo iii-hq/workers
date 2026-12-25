@@ -6,8 +6,9 @@
 //!   2. `register_worker(--url)`               — control connection
 //!   3. `register_config(seed)` + `fetch_config()`   — REQUIRED boot dependency (fatal)
 //!   4. build `ProxyState`; bind the public listener on `host:port`
-//!   5. register `rbac-proxy::status` (`rbac-proxy::<instance>::status`); observe
-//!      `engine::on-functions-changed` for the catalog cache
+//!   5. register `rbac-proxy::status` (`rbac-proxy::<instance>::status`); stop when
+//!      the engine refuses it; observe `engine::on-functions-changed` for the
+//!      catalog cache
 //!   6. (the axum server is spawned by the bind in step 4)
 //!   7. `observe_config_changes`               — LAST, so the handler closes over fully-built state
 //!   8. wait for SIGINT/SIGTERM → drain → `iii.shutdown_async()`
@@ -19,12 +20,13 @@ use clap::{CommandFactory, FromArgMatches, Parser};
 use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
 use tokio::sync::RwLock;
+use tracing_subscriber::prelude::*;
 
 use rbac_proxy::config::{self, WorkerConfig};
 use rbac_proxy::configuration::{self, ConfigCell};
 use rbac_proxy::instance::FunctionIds;
 use rbac_proxy::server::{ProxyState, ServerHandle};
-use rbac_proxy::{functions, manifest};
+use rbac_proxy::{claim, functions, manifest};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -57,11 +59,12 @@ struct Cli {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
+    let (mut refusals, refusals_layer) = claim::refusals();
+    let log_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer().with_filter(log_filter))
+        .with(refusals_layer)
         .init();
 
     let matches = Cli::command().get_matches();
@@ -123,11 +126,13 @@ async fn main() -> Result<()> {
     configuration::register_config(&iii, seed)
         .await
         .map_err(|e| anyhow::anyhow!(configuration::config_error_summary(&e)))
-        .context("registering rbac-proxy configuration schema")?;
+        .context(
+            claim::name_refusal(&iii).unwrap_or("registering rbac-proxy configuration schema"),
+        )?;
     let (cfg, configured) = configuration::fetch_config_sourced(&iii, &cli.url)
         .await
         .map_err(|e| anyhow::anyhow!(configuration::config_error_summary(&e)))
-        .context("loading rbac-proxy configuration")?;
+        .context(claim::name_refusal(&iii).unwrap_or("loading rbac-proxy configuration"))?;
     if configured && !rbac_proxy::same_upstream(&cfg.engine_url, &cli.url) {
         tracing::warn!(
             "the stored engine_url differs from the URL this worker was started with and wins; \
@@ -167,10 +172,18 @@ async fn main() -> Result<()> {
 
     // 5. Public function + catalog-cache feed.
     functions::register_all(&iii, &state, &ids);
+    // Before the other two: a proxy that stops never competes for them.
+    if let Some(refusal) = refusals.at_startup(&iii).await {
+        server.shutdown().await;
+        iii.shutdown_async().await;
+        anyhow::bail!(refusal);
+    }
     configuration::observe_catalog_changes(&iii, state.catalog.clone(), &ids);
 
     // 7. Config-change observer LAST (closes over the fully-built server handle).
     configuration::observe_config_changes(&iii, cell, server.clone(), cli.url.clone(), &ids);
+
+    tokio::spawn(refusals.watch(iii.clone()));
 
     tracing::info!("rbac-proxy ready");
 

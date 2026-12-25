@@ -58,10 +58,36 @@ const viewportAllowlist: Record<string, { max: number; reason: string }> = {
     max: 27,
     reason: 'phone chrome: hover-revealed actions need a pointer; 16px copy',
   },
-  'components/chat/ModelPicker.tsx': { max: 22, reason: SHEET },
+  'components/chat/ModelPicker.tsx': { max: 1, reason: TOUCH },
+  'components/chat/model-picker/ComposerControl.tsx': { max: 5, reason: TOUCH },
+  'components/chat/model-picker/ComposerEffortColumn.tsx': {
+    max: 1,
+    reason: 'phone chrome: a swipe goes on to the page around it',
+  },
+  'components/chat/model-picker/ModelPickerList.tsx': {
+    max: 1,
+    reason: 'phone chrome: a swipe goes on to the page around it',
+  },
+  'components/chat/model-picker/ModelPickerSidebar.tsx': {
+    max: 1,
+    reason: 'phone chrome: a swipe goes on to the page around it',
+  },
+  'components/chat/model-picker/DockedModelPicker.tsx': {
+    max: 11,
+    reason: 'phone chrome: the effort goes under the models on a phone',
+  },
+  'components/chat/model-picker/ModelListRow.tsx': { max: 1, reason: TOUCH },
+  'components/chat/model-picker/ModelPickerContent.tsx': {
+    max: 7,
+    reason: 'phone chrome: the list takes the width of the phone',
+  },
+  'components/chat/model-picker/ProviderModelPicker.tsx': {
+    max: 1,
+    reason: 'phone chrome: the popup takes the width of the phone',
+  },
+  'components/chat/model-picker/ui/combobox.tsx': { max: 1, reason: TOUCH },
   'components/chat/ModelWaitingIndicator.tsx': { max: 2, reason: TOUCH },
   'components/chat/ProviderSettingsForm.tsx': { max: 15, reason: TOUCH },
-  'components/chat/ReasoningEffortSlider.tsx': { max: 2, reason: TOUCH },
   'components/chat/SessionAddonsPicker.tsx': { max: 1, reason: TOUCH },
   'components/chat/SystemNotice.tsx': { max: 29, reason: TOUCH },
   'components/chat/SystemPromptPicker.tsx': { max: 3, reason: TOUCH },
@@ -135,10 +161,6 @@ const cssMediaAllowlist: Record<string, { max: number; reason: string }> = {
     max: 4,
     reason:
       'phone chrome: touch heights, 48px switch hit area and 16px settings text',
-  },
-  'components/chat/ReasoningEffortSlider.css': {
-    max: 1,
-    reason: 'phone chrome: one row in the popover, stacked in the phone sheet',
   },
   'pages/Workers/workers.css': {
     max: 1,

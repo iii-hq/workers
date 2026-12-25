@@ -225,3 +225,5 @@ For the event shape, call `get function info` on `my-worker::on-change`.
 3. If the worker hosts event functions, verify the observe example matches each
    function's registered `args_format` and event fields.
 4. Confirm nothing duplicates JSON schemas already returned by `get function info`.
+5. Run [the local checks](docs/sops/new-worker.md#local-checks) and review the
+   `validate_worker.py` warnings for `SKILL.md` and `README.md`.

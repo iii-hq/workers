@@ -27,9 +27,14 @@ The `iii` command line tool is on your PATH, and `III_URL` in your shell points 
 - This conversation's iii session id is in `$III_SESSION_ID` (its harness in `$III_HARNESS_ID`): pass it as `session_id` where a function asks for this conversation. A command with a variable in it may ask the person every time: read the id once with `printenv III_SESSION_ID` and write it out.
 - Never restart `provider-claude-code` or the whole project, nor run `compose::update`, `compose::down` or `compose::stop`: that can end this conversation.
 - Use this engine unless the person asks for another, and never start one on your own. For another project's engine, run that command with `env -u III_URL`.
-Use these only when the person's request is about iii or needs one of its functions."#;
+Use these only when the person's request is about iii or needs one of its functions.
+In every reply, link each file you name by its absolute path, with the line if you know it, so the person can open it: [retry.ts:47](/abs/path/retry.ts:47), a range as :47-51, a space as %20."#;
 
 const READY_TIMEOUT_MS: u64 = if cfg!(test) { 1_500 } else { 45_000 };
+/// How long a prompt on the screen may stay without the input on
+/// ([`Pane::reads_input`]) before the message is typed all the same: a
+/// Claude Code that never says so still gets it.
+const INPUT_WAIT_MS: u64 = if cfg!(test) { 1_000 } else { 10_000 };
 /// How old a turn whose prompt Claude Code has not shown is before
 /// `liveness` asks the daemon whether its session still runs.
 const HELD_PROMPT_MS: u64 = if cfg!(test) { 1 } else { 60_000 };
@@ -53,6 +58,9 @@ const IDLE_END_MS: u64 = 30_000;
 /// running, and how often it asks.
 const HARNESS_WAIT_MS: u64 = 30_000;
 const HARNESS_POLL_MS: u64 = 500;
+/// When a relay the last run left `applying` is surely `failed`: the harness
+/// calls it so 2 minutes after its last word.
+const LEFT_RELAYS_MS: u64 = 150_000;
 /// The idempotency key of a wake's send (and its marker in `Sess::external`).
 const WAKE_PREFIX: &str = "cc_wake_";
 /// How long after Claude Code's sign-in error a wake's turn ends (D396):
@@ -3151,6 +3159,7 @@ impl Worker {
         // The engine starts this worker and the harness together, and the
         // harness can come second: its status is waited for, a while.
         let mut wait_ms = HARNESS_WAIT_MS;
+        let any = !ids.is_empty();
         for (id, bg_id) in ids {
             // A terminal card withdrawn here leaves its dialog waiting.
             let stale = self.withdraw_stale_cards(&id).await;
@@ -3246,6 +3255,15 @@ impl Worker {
                     tracing::warn!(%error, turn = %turn_id, session = %id, "turn resumed; listing the background sessions failed");
                 }
             }
+        }
+        if any {
+            let me = self.clone();
+            tokio::spawn(async move {
+                me.close_left_relays(None).await;
+                // One the last run was giving as it stopped.
+                sleep_ms(LEFT_RELAYS_MS).await;
+                me.close_left_relays(None).await;
+            });
         }
     }
 
@@ -3397,14 +3415,15 @@ impl Worker {
     }
 
     /// Waits until Claude Code shows its prompt in `pane`, with no dialog
-    /// over it. A prompt pasted before could land in whatever the terminal
-    /// shows (a dialog, a screen still loading), and the turn would wait for
-    /// a prompt that never reached the transcript; a dialog's Enter would
-    /// choose in it (the account question's first option is "Exit Claude
-    /// Code"). The account question of a
-    /// session moved to its account's folder is answered (`owner.rs`), and
-    /// so is Claude Code's Bypass Permissions warning when the person asked
-    /// for no prompts (`expect.asked`, `skip.rs`), at most
+    /// over it, and reads its input ([`Pane::reads_input`]; a prompt that
+    /// stays with the input off counts after [`INPUT_WAIT_MS`]). A prompt
+    /// pasted before could land in whatever the terminal shows (a dialog, a
+    /// screen still loading), and the turn would wait for a prompt that never
+    /// reached the transcript; a dialog's Enter would choose in it (the
+    /// account question's first option is "Exit Claude Code"). The account
+    /// question of a session moved to its account's folder is answered
+    /// (`owner.rs`), and so is Claude Code's Bypass Permissions warning when
+    /// the person asked for no prompts (`expect.asked`, `skip.rs`), at most
     /// [`crate::cli::skip::ACCEPTS`] times; any other dialog that stays
     /// fails the turn, saying what it asks.
     pub(crate) async fn wait_ready(
@@ -3418,6 +3437,8 @@ impl Worker {
         let _waiting = ReadyWait::new(self, id);
         let mut until = now_ms() + READY_TIMEOUT_MS;
         let mut accepted = 0;
+        // Since when the prompt shows with the input still off.
+        let mut deaf_since = None;
         loop {
             // Its message waits behind a card now (`behind.rs`).
             if self.with(id, |s| {
@@ -3448,6 +3469,8 @@ impl Worker {
                     "the background session ended before it showed its prompt".into(),
                 ));
             }
+            // Before the screen: what is drawn after the input came on counts.
+            let reads_input = pane.reads_input();
             let screen = pane.screen();
             if expect.asked && crate::cli::skip::bypass_warning(&screen).is_some() {
                 if accepted >= crate::cli::skip::ACCEPTS {
@@ -3490,8 +3513,18 @@ impl Worker {
             }
             let dialog = pane::open_dialog(&screen);
             if dialog.is_none() && pane::shows_prompt(&screen) {
-                return Ok(());
+                let since = *deaf_since.get_or_insert_with(now_ms);
+                if reads_input {
+                    return Ok(());
+                }
+                if now_ms().saturating_sub(since) >= INPUT_WAIT_MS {
+                    tracing::warn!(session = %id, waited_ms = INPUT_WAIT_MS, "Claude Code shows its prompt but never turned bracketed paste on: the message is typed all the same, and may stay unsent in the input line");
+                    return Ok(());
+                }
+                sleep_ms(50).await;
+                continue;
             }
+            deaf_since = None;
             if now_ms() >= until {
                 return Err(EnsureError::Failed(match dialog {
                     Some(text) => {
@@ -3798,6 +3831,16 @@ mod tests {
             ["--verbose", "--append-system-prompt", III_NOTE]
         );
         assert_eq!(noted(&["--verbose"], None), ["--verbose"]);
+    }
+
+    // Prevents: the file rule read as one of the things to use only for iii.
+    #[test]
+    fn the_iii_note_ends_with_the_file_rule_for_every_reply() {
+        let (iii, files) = III_NOTE.rsplit_once('\n').unwrap();
+        assert!(iii.ends_with("needs one of its functions."), "{iii}");
+        assert!(files.starts_with("In every reply, "), "{files}");
+        // The form the console opens (`parseMarkdownFileLink`).
+        assert!(files.contains("[retry.ts:47](/abs/path/retry.ts:47)"));
     }
 
     // Prevents: the flag passed twice, which loses the person's text or the note.

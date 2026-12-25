@@ -63,6 +63,7 @@ import {
   startingModel,
   unsentDraft,
   visibleConversations,
+  withoutUnsentMessage,
   withServerUpdatedAt,
 } from './use-conversations'
 
@@ -1059,6 +1060,29 @@ describe('metadataFor', () => {
     expect(CONSOLE_METADATA_KEYS).toContain('speed')
   })
 
+  it('persists what was chosen for the model beside effort and speed', () => {
+    const modelOptions = [
+      { id: 'ultracode', value: true },
+      { id: 'contextWindow', value: '1m' },
+    ]
+    const read = (metadata: Record<string, unknown>) =>
+      mergeConversationMeta(
+        undefined,
+        sessionMeta({ metadata, message_count: 2 }),
+      ).modelOptions
+    const chosen = metadataFor(conversation({ modelOptions }))
+    expect(chosen.model_options).toEqual(modelOptions)
+    expect(read(chosen)).toEqual(modelOptions)
+    // Nothing was chosen, which is not the same as everything taken back.
+    expect(metadataFor(conversation({}))).not.toHaveProperty('model_options')
+    expect(read({})).toBeUndefined()
+    expect(read({ model_options: [] })).toEqual([])
+    expect(read({ model_options: [{ id: 'a', value: 7 }, null, 'x'] })).toEqual(
+      [],
+    )
+    expect(CONSOLE_METADATA_KEYS).toContain('model_options')
+  })
+
   it('round-trips the frozen agent profile identity and configuration', () => {
     const agentProfile = {
       id: 'reviewer',
@@ -1630,6 +1654,85 @@ describe('completeFailedHydration', () => {
     const current = conversation({ hydrated: true })
 
     expect(completeFailedHydration(current)).toBe(current)
+  })
+})
+
+describe('withoutUnsentMessage', () => {
+  const ask = (id: string) => ({
+    id,
+    role: 'user' as const,
+    content: id,
+    createdAt: 1,
+  })
+  const idle = {
+    id: 's-1',
+    title: 'Chat',
+    model: null,
+    messages: [],
+    status: 'idle',
+    createdAt: 1,
+    updatedAt: 1,
+  } as Conversation
+  const drop = { keepRow: false }
+
+  it('takes the row out and stops waiting for its turn', () => {
+    const next = withoutUnsentMessage(
+      appendMessageToConversation(idle, ask('a')),
+      'a',
+      drop,
+    )
+    expect(next.messages).toEqual([])
+    expect(next.status).toBe('idle')
+  })
+
+  it('gives back what the chat said before, with its reason', () => {
+    const asking = {
+      ...idle,
+      status: 'done',
+      statusReason: 'waiting for your answer',
+    } as Conversation
+    const next = withoutUnsentMessage(
+      appendMessageToConversation(asking, ask('a')),
+      'a',
+      drop,
+    )
+    expect(next).toMatchObject({
+      status: 'done',
+      statusReason: 'waiting for your answer',
+    })
+  })
+
+  it('keeps a row that may have arrived, and stops waiting all the same', () => {
+    const next = withoutUnsentMessage(
+      appendMessageToConversation(idle, ask('a')),
+      'a',
+      { keepRow: true },
+    )
+    expect(next.messages.map((m) => m.id)).toEqual(['a'])
+    expect(next.status).toBe('idle')
+  })
+
+  it('leaves a turn the server has reported since', () => {
+    const working = applyConversationStatusEvent(
+      appendMessageToConversation(idle, ask('a')),
+      {
+        session_id: 's-1',
+        status: 'working',
+        previous_status: 'idle',
+        timestamp: 5,
+      } as Parameters<typeof applyConversationStatusEvent>[1],
+    )
+    expect(withoutUnsentMessage(working, 'a', drop).status).toBe('working')
+  })
+
+  it('leaves the turn a later message waits for', () => {
+    const both = appendMessageToConversation(
+      appendMessageToConversation(idle, ask('a')),
+      ask('b'),
+    )
+    const next = withoutUnsentMessage(both, 'a', drop)
+    expect(next.status).toBe('working')
+    expect(withoutUnsentMessage(next, 'b', drop).status).toBe('idle')
   })
 })
 

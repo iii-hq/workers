@@ -499,6 +499,9 @@ pub struct Sess {
     /// The dialog (its identity) whose options the Chat could not choose, or
     /// the person turned down there: its next card is for the terminal.
     pub term_by_hand: Option<String>,
+    /// The harness opened no card while another waits (`stale_turn`: one from
+    /// before 1.28 opens none with no turn running), until none does.
+    pub none_beside: bool,
     /// Looks in a row that did not find the terminal card's dialog: one
     /// may miss a dialog that still waits (a redraw drawn halfway, a hint
     /// in place of its footer for a moment), so it went on the second.
@@ -693,6 +696,7 @@ impl Sess {
             prompt: None,
             stop_owed: None,
             term_by_hand: None,
+            none_beside: false,
             term_missed: 0,
             dialog_since: None,
         }

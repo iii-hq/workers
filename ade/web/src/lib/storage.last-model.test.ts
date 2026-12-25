@@ -23,6 +23,15 @@ describe('the model a new chat starts on', () => {
     expect(loadLastThinkingLevel()).toBe('medium')
   })
 
+  it('does not go on at a level that works by itself for days', () => {
+    saveLastThinkingLevel('high')
+    saveLastThinkingLevel('persistent')
+    expect(loadLastThinkingLevel()).toBe('high')
+    // Stored by a version that did not know.
+    localStorage.setItem('iii-chat-last-thinking-level', 'persistent')
+    expect(loadLastThinkingLevel()).toBeNull()
+  })
+
   it('uses the default slot before any chat was started', () => {
     savePinnedModels([{ id: 'anthropic::claude-opus', effort: 'high' }])
 

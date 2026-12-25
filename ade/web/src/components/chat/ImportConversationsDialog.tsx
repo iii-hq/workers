@@ -1,3 +1,5 @@
+import { formatDateTime } from '@iii-dev/console-ui/format'
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import {
   ArrowLeft,
   Bot,
@@ -501,6 +503,7 @@ export function HistoryRow({
   onOpen: () => void
   onKeyDown?: (event: KeyboardEvent<HTMLButtonElement>) => void
 }) {
+  useDateTimeFormat()
   const title = conversationTitle(conversation)
   const project = projectName(conversation.cwd)
   const meta = [
@@ -769,6 +772,7 @@ export function PreviewPane({
   /** listed: asks the agent again after a failed replay. */
   onRetry?: () => void
 }) {
+  useDateTimeFormat()
   const rows = useMemo(
     () => (preview ? previewRows(preview.messages) : []),
     [preview],
@@ -848,11 +852,9 @@ export function PreviewPane({
             </Tooltip>
             {Number.isFinite(conversation.updated_at) ? (
               <span className="tabular-nums">
-                {new Date(conversation.updated_at).toLocaleString(undefined, {
-                  month: 'short',
-                  day: 'numeric',
-                  hour: 'numeric',
-                  minute: '2-digit',
+                {formatDateTime(conversation.updated_at, {
+                  date: { month: 'short', day: 'numeric' },
+                  time: { hour: 'numeric', minute: '2-digit' },
                 })}
               </span>
             ) : null}

@@ -1,12 +1,14 @@
 /**
- * Anyone may ask for the Models dialog: ⌘K's provider rows open it on a
+ * Anyone may ask for the Providers dialog: ⌘K's provider rows open it on a
  * provider's settings, on the Add a provider page, or with its search filled
  * in so a provider not yet installed shows with its Add provider action.
  * `ModelLibraryHost` answers.
  */
 
+import type { RegistryWorker } from '@/lib/workers-registry'
+
 export type ModelLibraryRequest =
-  | { view: 'library'; query?: string }
+  | { view: 'library'; query?: string; registryWorkers?: RegistryWorker[] }
   | { view: 'provider'; providerId: string }
   | { view: 'add-provider' }
 

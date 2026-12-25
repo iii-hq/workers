@@ -1,3 +1,7 @@
+import type {
+  ProviderOptionDescriptor,
+  ProviderOptionSelection,
+} from '@/components/chat/model-picker/lib/types'
 import type { SystemPromptState } from '@/components/chat/system-prompt-selection'
 import type { CompactionFacts } from '@/lib/autocompact'
 import type { MemoryNote } from '@/lib/memory-note'
@@ -31,6 +35,13 @@ export interface ModelOption {
    * and the picker shows no Speed choice.
    */
   speeds?: SpeedOption[]
+  /**
+   * Everything that can be chosen for the model, as one list. Absent from a
+   * router or worker that only sends the fields above.
+   */
+  optionDescriptors?: ReadonlyArray<ProviderOptionDescriptor>
+  /** A model its provider keeps for those who still use it: folded away. */
+  older?: boolean
 }
 
 /** One speed tier a model advertises (`router::models::list` `speeds`). */
@@ -54,6 +65,10 @@ export const DEFAULT_SPEED: SpeedLevel = SPEED_STANDARD
 
 export interface ReasoningEffortOption {
   effort: string
+  /** What the picker calls it, when not by its name: `default (medium)`. */
+  label?: string
+  /** The model runs at this level when a request names none. */
+  default?: boolean
   description?: string
   /** Shown but not selectable: the catalog could not confirm it works. */
   disabled?: boolean
@@ -596,6 +611,7 @@ export interface ConversationMetadataEdits {
   model?: ModelId | null
   thinkingLevel?: ThinkingLevel
   speed?: SpeedLevel
+  modelOptions?: ProviderOptionSelection[] | undefined
   workingDir?: string | null
   memoryBank?: string | null
   systemPrompt?: SystemPromptState
@@ -659,6 +675,14 @@ export interface AgentProfileChangeOptions {
 
 export interface Conversation {
   /**
+   * The chat reads `working` only because this message was just sent; what
+   * it read before. Gone once the server reports a status.
+   */
+  awaitedTurn?: { messageId: string } & Pick<
+    Conversation,
+    'status' | 'statusReason'
+  >
+  /**
    * The engine session_id (`console-<uuid>` for console-created chats).
    * Conversations are backed by the session-manager worker; this id is used
    * verbatim in `session::*` calls and event filters and `harness::send`.
@@ -703,6 +727,12 @@ export interface Conversation {
    * like `thinkingLevel`. Sent only to models that advertise the tier.
    */
   speed?: SpeedLevel
+  /**
+   * What was chosen for the model beside its effort and speed (its context
+   * window, Ultracode), persisted as session metadata `model_options`. Absent
+   * until something was: then a send names none, and the model's own stand.
+   */
+  modelOptions?: ProviderOptionSelection[]
   /**
    * Per-session filesystem scope root. Confines this chat's shell/coder
    * operations to one project directory. Chosen explicitly (no silent default),

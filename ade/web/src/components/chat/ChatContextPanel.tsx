@@ -1,4 +1,5 @@
 import { formatRelative } from '@iii-dev/console-ui/format'
+import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import {
   BookmarkPlus,
@@ -183,6 +184,7 @@ import {
   observerTrigger,
 } from './ObserverDetailDialog'
 import { ReorderHandle, type ReorderTarget } from './ReorderHandle'
+import { WorktreeOf } from './WorktreeOf'
 
 /**
  * Coloured trailing text is a plain span: the tree recipe's `__meta` class
@@ -367,6 +369,7 @@ export function ChatContextPanel({
   phone = false,
   sideChats,
 }: ChatContextPanelProps) {
+  useDateTimeFormat()
   const [filter, setFilter] = useState<ContextFilter>('all')
   const workingDir = conversation.workingDir ?? null
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
@@ -590,6 +593,7 @@ export function ChatContextPanel({
   const mentionedKey = mentioned.map((pr) => `${pr.repo}#${pr.number}`).join()
   const repo = summary?.repo ?? null
   const branch = summary?.branch ?? null
+  const worktreeOf = summary?.worktreeOf ?? null
   // `gh` for reads and actions: the github worker when it is there,
   // otherwise `gh` in the folder.
   const ghVia = githubAvailable
@@ -1114,7 +1118,10 @@ export function ChatContextPanel({
                   suffix={parentDir(workingDir)}
                   suffixIsPath
                   title={workingDir}
-                  ariaLabel={`Folder ${workingDir}`}
+                  description={
+                    worktreeOf ? <WorktreeOf checkout={worktreeOf} /> : null
+                  }
+                  ariaLabel={`Folder ${workingDir}${worktreeOf ? `, worktree of ${worktreeOf}` : ''}`}
                   meta={<ChevronDown aria-hidden className="size-4" />}
                 />
               </DropdownMenuTrigger>
@@ -2656,7 +2663,7 @@ const Row = forwardRef<HTMLButtonElement, RowProps>(function Row(
       </span>
       {description ? (
         <span className="flex min-w-0 flex-1 flex-col">
-          {labelNode}
+          {pathLabelNode ?? labelNode}
           <span className="flex min-w-0 items-center gap-1.5 truncate text-meta font-normal text-ink-faint">
             {description}
           </span>

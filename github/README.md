@@ -327,7 +327,7 @@ so they can reach any host. That is one reason they wait for an approval.
 
 The login is gh's, or the token's. `gh auth login` asks for `repo`,
 `read:org` and `gist`, which is enough for everything here but one case:
-merging a pull request that changes a workflow file also needs `workflow`
+merging or committing a change to a workflow file also needs `workflow`
 (`gh auth refresh -s workflow`).
 
 | Functions | Classic token | Fine-grained token |
@@ -337,6 +337,7 @@ merging a pull request that changes a workflow file also needs `workflow`
 | `github::pr::artifacts`, `github::pr::artifact`, `github::pr::artifact-media` | `repo` | GitHub has not documented it: artifacts are a preview |
 | `github::pr::review`, `github::pr::dismiss-review`, `github::pr::viewed`, `github::issue::reopen`, `github::issue::edit` | `repo` (`public_repo` for public ones) | Pull requests or Issues: write |
 | `github::pr::merge`, `github::pr::disable-auto-merge`, `github::pr::revert` | `repo`, and `workflow` when the change touches a workflow | Contents and Pull requests: write; Workflows: write when it touches one |
+| `github::branch::create`, `github::commit::create` | the same | Contents: write; Workflows: write when it touches one |
 | `github::run::rerun` | `repo` | Actions: write |
 
 A login that lacks one gets a clear answer instead of an empty one:
@@ -345,6 +346,35 @@ organization wants the token authorized first, `forbidden` when the person has
 no such right in the repository, `not_signed_in` or `bad_token` when there is
 no login or it was taken back. A read that got most of what it asked answers
 with it, and lists what was kept from it in `problems`.
+
+## A branch and a commit without a checkout
+
+An agent that changes a few files needs no clone and no `git push`:
+
+1. `github::branch::create { repo, branch, from? }` starts a branch at the
+   newest commit of the default branch, or at `from`, a branch or a commit.
+   Answers `{ head_sha }`.
+2. `github::commit::create { repo, branch, head_sha, message, files?, delete? }`
+   writes one commit. `files` is `[{ path, content, encoding? }]` with each file
+   whole, `encoding: "base64"` for one that is not text. `delete` is a list of
+   paths; that of a folder takes all that is in it, but for what `files` writes
+   there. Answers `{ head_sha, url }`, and that `head_sha` goes into the next
+   commit.
+3. `github::pr::create` opens the pull request, with the branch as `head`.
+
+**Nothing is overwritten.** A commit names the one it builds on. When the branch
+ends at another one by then, it is refused with `head_moved` and nothing is
+written: read what came, then ask again. GitHub checks that itself, so a push in
+the last moment counts too. There is no way to force it.
+
+**Not to the default branch.** A commit there is refused with `default_branch`:
+what goes there goes through a pull request. GitHub has nothing that ties a
+commit to this, so the worker looks right before: a branch that somebody makes
+the default one in that moment still gets the commit.
+
+GitHub writes the commit in the name of the signed-in person and signs it. A
+file that is replaced stays executable if it was, and a new one never is. For
+many or large files, for a merge or a rebase, use git.
 
 ## The reads behind the native UI
 
@@ -365,7 +395,7 @@ fails with `too_big` only when one of those is as large.
 
 | Function | Asks | Answers |
 |---|---|---|
-| `github::pending` | `{ repos?, limit? }` | What waits for the signed-in person, by repository: what can be merged, a failed check, a question with no answer, a review asked for, an issue assigned; `order` is the one that frees the most first. A repository that could not be read keeps its row, with the reason in `problem`. `refresh_ms` says when to ask again: slower as the hour's points go |
+| `github::pending` | `{ repos?, limit?, before? }` | What waits for the signed-in person, by repository: what can be merged, a failed check, a question with no answer, a review asked for, an issue assigned. The last updated first, a page at a time: the first goes back 30 days at most, and its `next`, sent back as `before`, gives the one after it, however old. `order` has the page's items with what frees the most first. A repository that could not be read keeps its row, with the reason in `problem`. `refresh_ms` says when to ask again: slower as the hour's points go |
 | `github::item` | `{ repo, number, before? }` | A pull request or an issue: its text, its conversation with the threads on the code, its checks, how it can be merged, what it is tied to, and what the login may do (`can`) |
 | `github::repo::overview` | `{ repo, closed?, search? }` | The issues, pull requests and milestones of a repository |
 | `github::repo::recent` | `{ limit? }` | The repositories the person works in |
@@ -426,9 +456,11 @@ bundle built from [`native-ui/`](native-ui) by `build.rs`, embedded in the
 binary. It needs catalogue 6 of the app's components; an older iii app says it
 needs a newer one.
 
-- **What waits**: each repository with what waits in it and why, the failed
+- **What waits**: each repository with what waits in it and why, the last
+  updated first and the older ones a page at a time (Load more), the failed
   check that stops a pull request on top, with a button to run it again. On a
-  wide window, the list, the one picked and the answers it takes side by side.
+  wide window, one list of them all, the one picked and the answers it takes
+  side by side.
 - **One at a time**: the same in the order that frees the most, each with
   what it takes to answer it there.
 - **A pull request**: what it changes, what it looks like, its checks, files
@@ -453,8 +485,8 @@ once, however few points are left.
 One of somebody else's through this worker (the event says `wrote`) is read
 after ten seconds, and in a list after a minute. As the login's 5,000 points an
 hour go, all of it slows down: at 40 % of them a list waits 4 minutes, at 20 %
-10, at 5 % 15, and what others write waits as long. Reading what waits costs 25
-points, a repository 15, the rest 1.
+10, at 5 % 15, and what others write waits as long. Reading a page of what
+waits costs 12 points, a repository 15, the rest 1.
 
 What is approved or merged is what the person had in front of them. The card,
 the page or the sheet keeps its pull request, its commit and the branch it goes

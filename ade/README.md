@@ -127,8 +127,8 @@ Returns `{ http_port, engine_url, version }` — useful for liveness and readine
 A purpose-built agentic chat UI on top of [Lexical](https://lexical.dev). Lives in [`web/src/components/chat/`](web/src/components/chat).
 
 - **Two modes** — `ask` and `agent` toggle right in the composer
-- **Harness** — on an engine with `harness::harnesses::list` (chat harnesses), the composer's bar starts with the chat's harness: iii by default, the catalogue in a menu with each harness's state (Ready, Sign in, Install, Soon; only a Ready one can be picked). Between turns, a started chat can move to another agent that supports switching (`harness::switch`, after a confirm): the new agent gets the earlier messages as text, and the menu says why a row can't take the chat. The session records it (`session::ensure`, then `harness::send`), its mark shows in the chat list, the header and each answer's footer ("iii · Claude Opus 5.5"), and the composer shows only the controls the harness describes (model, effort, profile, attachments, `/compact`). An answer another harness wrote, before a switch or in an imported conversation, names that harness and its model id in its footer ("Codex · gpt-5.5"). **Settings › General › Harnesses** lists them, with iii's models and providers
-- **Live model picker** — provider-grouped from the chat's harness (`harness::harnesses::models`, re-read on `harness::harnesses::on-models-changed`; iii's list is the router's), or from `router::models::list` on an engine without it; static fallback (OpenAI, Anthropic, Google) when the catalog is unreachable
+- **Harness** — on an engine with `harness::harnesses::list` (chat harnesses), the composer's model button picks the harness too: iii by default, the catalogue down the side of the picker, each with its models and what it needs first (only a Ready one can be picked). Between turns, a started chat can move to another agent that supports switching (`harness::switch`, after a confirm): the new agent gets the earlier messages as text, and the picker says why a harness can't take the chat. The session records it (`session::ensure`, then `harness::send`), its mark shows in the chat list, the header and each answer's footer ("iii · Claude Opus 5.5"), and the composer shows only the controls the harness describes (model, effort, profile, attachments, `/compact`). An answer another harness wrote, before a switch or in an imported conversation, names that harness and its model id in its footer ("Codex · gpt-5.5"). **Settings › General › Harnesses** lists them, with iii's models and providers
+- **Live model picker** — T3 Code's, on iii's data: favorites, every harness and its models, one search over all of them, and beside the list each option the current model has (effort, speed, context window, whatever its row lists in `option_descriptors`). Models can be hidden per harness. The lists come from the harnesses (`harness::harnesses::models`, re-read on `harness::harnesses::on-models-changed`; iii's list is the router's), or from `router::models::list` on an engine without it; static fallback (OpenAI, Anthropic, Google) when the catalog is unreachable
 - **`@`-mentions** — one paged menu over every function registered against the engine _and_ the files under the session's working directory (the shell worker's `.gitignore`-aware quick-open search); a file pill carries an optional line window (`#file(src/a.ts:12-40)`), opens the shell explorer on those lines when clicked, and is what the shell's "Reference in chat" selection action inserts. A whole-file or folder pill is a reference — the token reaches the model as-is and the agent reads the file or lists the folder on demand; only a line window is read at send time and attached inline as an `<attached-file …>` block
 - **`/compact` slash command** — sent to the harness like any message; `harness::send` runs it as a server-side compaction (summarising older history via the `context-manager` worker, keeping a recent tail verbatim) instead of a turn, so it means the same from every client and survives this tab disconnecting. Every device watching the session sees it start (a "compacting the conversation…" row and "compacting context" on the status line) and end (the compaction marker, or a notice saying why not), and the context meter updates. The durable transcript is untouched — the marker renders from the `compaction` session entry and the summary anchors future turns (and the next `/compact`, which updates it in place instead of re-summarising from scratch). Text after the command — `/compact keep the schema decisions, drop the CSS detour` — is one-shot guidance for the summariser on what to keep, drop, or emphasise
 - **Attachments** — multi-file picker with text/image previews
@@ -301,6 +301,23 @@ flowchart LR
 runtime connection settings, hosts injected worker UI assets, and transparently
 proxies `/ws` to the iii engine. The browser only ever talks to one origin.
 
+## Provider discovery
+
+The command palette, Add a provider and model setup follow **Include installable
+workers** in the Directory settings (`registry_search`, on by default). Turn it
+off to keep these views from fetching the public provider list automatically.
+ADE asks the current project's Directory for its configuration ID before
+reading the switch. If Directory is absent or predates
+`directory::configuration-id`, ADE offers **Search registry once** without
+asking you to update. If the settings read fails, times out or returns an
+invalid switch, ADE explains what to check. In each case, search waits for
+a click. Installed providers and local setup choices remain available.
+
+**Search registry once** fetches the provider list for this view without changing
+the setting. The browser contacts `api.workers.iii.dev` directly, including the
+console origin. The request uses the provider tag and pagination cursor. Search
+text stays local to the console and engine. Installing a worker is a separate action.
+
 ## Configuration
 
 The ADE worker registers a `console` entry with the central `configuration` worker.
@@ -387,10 +404,11 @@ removes it from the entry.
 | `GET /assets/*` | Embedded JS / CSS, content-hashed filenames. `Cache-Control: public, max-age=31536000, immutable` |
 | `GET /runtime` | Runtime settings for the SPA: the ADE worker namespace and the [usage reporting](#anonymous-usage-reporting) settings. `Cache-Control: no-store` |
 | `GET /ui` | Injected-asset manifest JSON (same shape as `ade::ui-manifest`). `no-cache` |
-| `GET /ui/*` | Current bytes for a registered injected UI asset. `no-cache` + `ETag: "<hash>"` (304 on `If-None-Match`) |
+| `GET /ui/*` | Current bytes for a registered injected UI asset, with `ETag: "<hash>"` (304 on `If-None-Match`). Under `?v=<hash>` with the content's own hash `private, max-age=31536000, immutable`: the browser keeps it. Any other address `no-cache` |
 | `GET /vendor/*` | Shared-dep ESM shims for injected scripts (react, `@iii-dev/console-ui`), generated at web build time. `no-cache` |
 | `GET /ws` (Upgrade) | WebSocket upgrade; transparent proxy to `engine_url` (drops a browser `registerfunction` of the console's own observable functions — `ade::ui::*`, `ade::workspace::on-changed`, `ade::compose::on-changed` — strips `private`, `args_format` and `observable` from browser registrations, and stamps `metadata.internal` on `registerfunction`) |
 | `GET /ws/ws/channels/{id}` (Upgrade) | Relays an SDK stream socket (a `File`, `Blob` or stream in a browser call payload) to the engine's `/ws/channels/{id}`, frames unchanged. Forwards only `key` and `dir`; same `Origin` check as `/ws`; the engine checks the access key. An engine that refuses the channel closes the socket with 1011, and a side lost without its close aborts the other with 1011 (never a clean end) |
+| `GET /NOTICE.txt` | The notices of the logos in the console, followed by the Apache License. `Cache-Control: no-cache, must-revalidate` |
 | anything else | `404 Not Found` |
 
 The SPA bundle is embedded into the binary at compile time via [`rust-embed`](https://docs.rs/rust-embed) — the released `ade` has no separate `dist/` directory, no side-car asset server, and no runtime filesystem dependency for the UI.

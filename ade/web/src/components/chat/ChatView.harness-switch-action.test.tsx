@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, type ReactElement } from 'react'
+import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
@@ -12,18 +12,21 @@ import {
   setHarnessCatalogForTests,
 } from '@/lib/harnesses'
 import type { Conversation } from '@/types/chat'
-import type { ComposerSubmitPayload } from './Composer'
-import type { HarnessPickerProps } from './HarnessPicker'
+import type { ComposerSubmitPayload } from './composer/host'
+import type { HarnessChoice } from './model-picker/types'
 
 const mocks = vi.hoisted(() => ({
   ctx: null as Record<string, unknown> | null,
   composer: null as null | {
-    harnessPicker?: unknown
+    harnessChoice?: HarnessChoice
     submitBlocked?: boolean
     onSubmit: (p: ComposerSubmitPayload) => Promise<void>
   },
   switchOptions: null as null | {
-    onSwitched: (harness: string) => void
+    onSwitched: (
+      harness: string,
+      pick?: { model: string | null; effort: string },
+    ) => void
     onNotice: (text: string) => void
   },
   request: vi.fn(),
@@ -91,12 +94,10 @@ const started: Conversation = {
   createdAt: 1,
   updatedAt: 2,
 }
-const picker = () => {
-  const element = mocks.composer?.harnessPicker as
-    | ReactElement<HarnessPickerProps>
-    | undefined
-  if (!element) throw new Error('the Composer got no harness picker')
-  return element.props
+const choice = () => {
+  const given = mocks.composer?.harnessChoice
+  if (!given) throw new Error('the Composer got no harnesses')
+  return given
 }
 
 let root: Root
@@ -129,6 +130,7 @@ beforeEach(() => {
     memoryAvailable: false,
     approvalGateAvailable: false,
     setHarness: vi.fn(),
+    setModelOptions: vi.fn(),
     newChatModel: () => null,
   }
   mocks.composer = null
@@ -162,6 +164,8 @@ async function open(
 ) {
   const noop = vi.fn()
   const onAppendMessage = vi.fn()
+  const onUpdateModel = vi.fn()
+  const onUpdateThinkingLevel = vi.fn()
   await act(async () => {
     root.render(
       <TooltipProvider>
@@ -176,8 +180,8 @@ async function open(
             },
           ]}
           catalogLoading={false}
-          onUpdateModel={noop}
-          onUpdateThinkingLevel={noop}
+          onUpdateModel={onUpdateModel}
+          onUpdateThinkingLevel={onUpdateThinkingLevel}
           onUpdateWorkingDir={noop}
           onAppendMessage={onAppendMessage}
           onPatchMessage={noop}
@@ -186,36 +190,45 @@ async function open(
       </TooltipProvider>,
     )
   })
-  return { onAppendMessage }
+  return { onAppendMessage, onUpdateModel, onUpdateThinkingLevel }
 }
 
-it('gives a started chat the switch rule instead of the lock', async () => {
+it('tells a started chat where it can go, and what a pick does', async () => {
   await open(started)
-  expect(picker().locked).toBe(false)
-  expect(picker().switchBlock?.(claude)).toBeNull()
-  expect(picker().switchBlock?.(BUILT_IN_HARNESS)).toBe(
+  expect(choice().reasonFor(claude)).toBeNull()
+  expect(choice().note).toContain('continues this chat there')
+  expect(choice().reasonFor(BUILT_IN_HARNESS)).toBe(
     'iii can’t take over a chat yet',
   )
 })
 
-it('keeps the rows waiting while a turn runs', async () => {
-  await open({ ...started, status: 'working' })
-  expect(picker().switchBlock?.(claude)).toBe(
-    'Wait for the current turn to finish',
-  )
+it('says what a harness needs before it can be used', async () => {
+  await open(started)
+  const signedOut = { ...claude, state: 'sign_in' as const }
+  expect(choice().reasonFor(signedOut)).toBe('Sign in')
+  expect(choice().reasonFor({ ...signedOut, detail: 'Run it' })).toBe('Run it')
 })
 
-it('asks the switch when a started chat picks a row', async () => {
+it('keeps the harnesses waiting while a turn runs', async () => {
+  await open({ ...started, status: 'working' })
+  expect(choice().reasonFor(claude)).toBe('Wait for the current turn to finish')
+})
+
+const PICK = { model: 'claude-code::opus', effort: 'high' }
+
+it('asks the switch when a started chat picks in another harness', async () => {
   await open(started)
-  await act(async () => picker().onChange('claude-code'))
-  expect(mocks.request).toHaveBeenCalledWith(
-    expect.objectContaining({ id: 'claude-code' }),
-  )
+  let asks: boolean | undefined
+  await act(async () => {
+    asks = choice().onPick(claude, PICK.model, PICK.effort).asks
+  })
+  expect(asks).toBe(true)
+  expect(mocks.request).toHaveBeenCalledWith(claude, PICK)
   expect(mocks.ctx?.setHarness).not.toHaveBeenCalled()
 })
 
-it('lets a draft pick its harness in place, as before', async () => {
-  await open({
+it('lets a draft pick its harness and model in place', async () => {
+  const { onUpdateModel, onUpdateThinkingLevel } = await open({
     ...started,
     id: 'new',
     draft: true,
@@ -223,15 +236,35 @@ it('lets a draft pick its harness in place, as before', async () => {
     messages: [],
     model: null,
   })
-  await act(async () => picker().onChange('claude-code'))
-  expect(mocks.ctx?.setHarness).toHaveBeenCalledWith('new', 'claude-code', null)
+  expect(choice().note).toBeNull()
+  await act(async () => {
+    choice().onPick(claude, PICK.model, PICK.effort)
+  })
+  expect(mocks.ctx?.setHarness).toHaveBeenCalledWith(
+    'new',
+    'claude-code',
+    PICK.model,
+  )
+  expect(onUpdateModel).toHaveBeenCalledWith('new', PICK.model)
+  expect(onUpdateThinkingLevel).toHaveBeenCalledWith('new', 'high')
   expect(mocks.request).not.toHaveBeenCalled()
 })
 
-it('moves the chat here with two arguments once the switch is done', async () => {
-  await open(started)
+it('moves the chat once the switch is done, onto the model picked with it', async () => {
+  const { onUpdateModel, onUpdateThinkingLevel } = await open(started)
+  act(() => mocks.switchOptions?.onSwitched('claude-code', PICK))
+  expect(mocks.ctx?.setHarness).toHaveBeenCalledWith('s-1', 'claude-code')
+  // What was chosen for the old agent's model does not go along.
+  expect(mocks.ctx?.setModelOptions).toHaveBeenCalledWith('s-1', undefined)
+  expect(onUpdateModel).toHaveBeenCalledWith('s-1', PICK.model)
+  expect(onUpdateThinkingLevel).toHaveBeenCalledWith('s-1', 'high')
+})
+
+it('follows a chat moved elsewhere without picking a model for it', async () => {
+  const { onUpdateModel } = await open(started)
   act(() => mocks.switchOptions?.onSwitched('claude-code'))
   expect(mocks.ctx?.setHarness).toHaveBeenCalledWith('s-1', 'claude-code')
+  expect(onUpdateModel).not.toHaveBeenCalled()
 })
 
 it('writes a switch notice as a warn row and announces it', async () => {
@@ -254,7 +287,7 @@ it('holds sends and the picker while a switch runs', async () => {
   mocks.pending = true
   const stream = vi.fn(async function* () {})
   await open(started, { id: 'mock', stream } as unknown as ChatBackend)
-  expect(picker().disabled).toBe(true)
+  expect(choice().reasonFor(claude)).toBe('This chat can’t switch now')
   expect(mocks.composer?.submitBlocked).toBe(true)
   await act(async () =>
     mocks.composer?.onSubmit({ text: 'hi', attachments: [] }),

@@ -19,6 +19,7 @@ import {
 import { useModelAccounts } from '@/hooks/use-provider-accounts-value'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import type { ProviderListEntry } from '@/lib/models-catalog'
 import { accountOf } from '@/lib/provider-accounts'
 import { cn } from '@/lib/utils'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
@@ -36,12 +37,15 @@ import { BankPickerPanel } from './BankPicker'
 import { DirectoryPicker, type WorktreePickerOptions } from './DirectoryPicker'
 import { ModelIdentityMeta } from './ModelIdentity'
 import { ModelPickerPanel } from './ModelPicker'
+import type { ProviderOptionSelection } from './model-picker/lib/types'
+import type { HarnessChoice } from './model-picker/types'
 import {
   formatProviderLabel,
   getModelPresentation,
   providerForModel,
 } from './model-picker-presentation'
 import { ProviderConfigurationPanel } from './ProviderConfigurationPanel'
+import { ProviderIcon } from './ProviderIcon'
 
 type ChatSettingsPage =
   | 'settings'
@@ -67,6 +71,15 @@ interface ChatSettingsSheetProps {
   modelOptions: ModelOption[]
   /** The chat's harness, whose favorites the model page shows. */
   harness?: string
+  /** Every harness, when this chat can choose one. */
+  harnessChoice?: HarnessChoice
+  /** Why the model can't be changed; its page still opens and says so. */
+  modelLockedReason?: string | null
+  /** See `ComposerModelsHost.switching`. */
+  modelSwitching?: boolean
+  /** The harness's own providers; absent for iii's, which are set up here. */
+  modelProviders?: ProviderListEntry[]
+  showReasoningEffort?: boolean
   catalogLoading?: boolean
   permissionMode: PermissionMode
   permissionModeLoading?: boolean
@@ -75,6 +88,10 @@ interface ChatSettingsSheetProps {
   /** The chat's chosen speed; see `ModelPickerProps.speed`. */
   speed?: SpeedLevel
   onSpeedChange?: (next: SpeedLevel) => void
+  /** See `ComposerModelsHost.modelOptions`; `modelOptions` here is the catalog. */
+  modelOptionChoices?: ProviderOptionSelection[]
+  onModelOptionsChange?: (next: ProviderOptionSelection[]) => void
+  modelOptionsError?: string | null
   showWorkingDir?: boolean
   workingDir?: string | null
   showMemoryBank?: boolean
@@ -151,6 +168,11 @@ export function ChatSettingsSheet({
   model,
   modelOptions,
   harness,
+  harnessChoice,
+  modelLockedReason,
+  modelSwitching,
+  modelProviders,
+  showReasoningEffort,
   catalogLoading,
   permissionMode,
   permissionModeLoading,
@@ -158,6 +180,9 @@ export function ChatSettingsSheet({
   thinkingLevel,
   speed,
   onSpeedChange,
+  modelOptionChoices,
+  onModelOptionsChange,
+  modelOptionsError,
   showWorkingDir,
   workingDir,
   showMemoryBank,
@@ -185,9 +210,17 @@ export function ChatSettingsSheet({
     string | null
   >(null)
   const configurationGuard = useUnsavedGuard()
-  const providers = useConversationsCtxOptional()?.presentProviders ?? []
+  const ctxProviders = useConversationsCtxOptional()?.presentProviders ?? []
+  const providers = modelProviders ?? ctxProviders
+  const modelOff = (disabled && !modelLockedReason) || modelDisabled
   const accounts = useModelAccounts(providers)
   const modelPresentation = getModelPresentation(model, modelOptions, providers)
+  // A harness that chooses its own model lists none, so none is missing.
+  const modelMissing =
+    !catalogLoading &&
+    modelPresentation.unavailable === true &&
+    harnessChoice?.entries.find(({ id }) => id === harness)?.capabilities
+      .model !== false
   const modelProviderId = providerForModel(model ?? undefined)
   const openProviderConfiguration = (providerId: string) => {
     setConfigurationProvider(providerId)
@@ -248,15 +281,18 @@ export function ChatSettingsSheet({
                         )}
                         account={accountOf(accounts, modelProviderId)}
                       />
-                      {!catalogLoading && modelPresentation.unavailable ? (
+                      {modelMissing ? (
                         <span className="text-warn">Unavailable</span>
                       ) : null}
                     </span>
                   ) : undefined
                 }
                 icon={<Sparkles className="size-4.5" aria-hidden />}
-                disabled={disabled || modelDisabled || catalogLoading}
-                onClick={() => navigation.push('model')}
+                disabled={modelOff || (catalogLoading && !harnessChoice)}
+                onClick={() => {
+                  harnessChoice?.onOpen()
+                  navigation.push('model')
+                }}
               />
             </SettingsSection>
             {controls ? (
@@ -326,30 +362,38 @@ export function ChatSettingsSheet({
         {navigation.page === 'model' ? (
           <SheetPage
             title="Model & reasoning"
-            description="Choose the model, its reasoning effort and speed."
+            description="Choose the model and its options."
             onBack={navigation.back}
             backLabel="Back to chat settings"
             contentClassName="flex overflow-hidden"
           >
             <ModelPickerPanel
+              onClose={() => handleOpenChange(false)}
               value={model}
-              unavailableValue={
-                !catalogLoading && modelPresentation.unavailable ? model : null
-              }
               options={modelOptions}
               harness={harness}
+              choice={harnessChoice}
+              providers={modelProviders}
+              lockedReason={
+                modelLockedReason ??
+                (modelOff ? 'The model can’t be changed right now.' : null)
+              }
+              switching={modelSwitching}
               thinkingLevel={thinkingLevel}
               onChange={(next, effort) => {
                 const result = onModelChange(next, effort)
-                if (result instanceof Promise) onOpenChange(false)
+                if (result instanceof Promise) handleOpenChange(false)
                 return result
               }}
               onThinkingLevelChange={onThinkingLevelChange}
               speed={speed}
               onSpeedChange={onSpeedChange}
-              onConfigureProvider={openProviderConfiguration}
+              modelOptions={modelOptionChoices}
+              onModelOptionsChange={onModelOptionsChange}
+              optionsError={modelOptionsError}
+              takesEffort={showReasoningEffort}
+              showProviderConfiguration={modelProviders === undefined}
               onAddProvider={() => navigation.push('add-provider')}
-              disabled={disabled || modelDisabled}
               loading={catalogLoading}
             />
           </SheetPage>
@@ -357,12 +401,38 @@ export function ChatSettingsSheet({
 
         {navigation.page === 'add-provider' ? (
           <SheetPage
-            title="Add a provider"
-            description="Provider workers from the workers registry."
+            title="Providers"
+            description="Set one up, or add another from the workers registry."
             onBack={navigation.back}
             backLabel="Back to models"
-            contentClassName="flex overflow-hidden"
+            contentClassName="flex flex-col overflow-hidden"
           >
+            {/* iii's own, also in an agent's chat; the registry's list
+                leaves out what is there already. */}
+            {ctxProviders.length > 0 ? (
+              <div className="max-h-2/5 shrink-0 overflow-y-auto px-4 pb-3">
+                <SheetMenuGroup>
+                  {ctxProviders.map((provider) => (
+                    <SheetMenuRow
+                      key={provider.id}
+                      label={
+                        formatProviderLabel(provider.id) ??
+                        provider.display_name
+                      }
+                      value={provider.configured === false ? 'Not set up' : ''}
+                      icon={
+                        <ProviderIcon
+                          iconSvg={provider.icon_svg}
+                          label={provider.display_name ?? provider.id}
+                          providerId={provider.id}
+                        />
+                      }
+                      onClick={() => openProviderConfiguration(provider.id)}
+                    />
+                  ))}
+                </SheetMenuGroup>
+              </div>
+            ) : null}
             <AddProviderPanel
               disabled={disabled || modelDisabled}
               onConfigureProvider={openProviderConfiguration}
@@ -383,12 +453,14 @@ export function ChatSettingsSheet({
                 setConfigurationProvider(null)
               })
             }
-            backLabel="Back to models"
+            backLabel="Back to providers"
             contentClassName="flex overflow-hidden"
           >
             <ProviderConfigurationPanel
               providerId={configurationProvider}
               onDirtyChange={configurationGuard.setDirty}
+              // Or a long save error widens it past the sheet, buttons and all.
+              className="min-w-0"
             />
           </SheetPage>
         ) : null}

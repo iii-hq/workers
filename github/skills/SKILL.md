@@ -85,13 +85,16 @@ an address: another host is refused unless a person listed it in
   `needs` for a person. Answer a bot's thread with `github::pr::reply`.
 - See what waits for the signed-in person across repositories:
   `github::pending` (failed checks, questions, reviews asked for, assigned
-  issues, in the order that frees the most). One of them whole, with its
+  issues; the last updated first, `order` for what frees the most). It goes back
+  30 days: send its `next` back as `before` for older ones. One of them whole, with its
   conversation, checks and what the login may do: `github::item`.
 - See what a repository has open and what goes out next:
   `github::repo::overview`.
 - Read why a run failed without downloading its log: `github::run::failed-log`.
 - Read the reports attached to a pull request: `github::pr::artifacts`, then
   `github::pr::artifact`.
+- Change a few files without a checkout: `github::branch::create`, then
+  `github::commit::create`, then `github::pr::create`.
 - Open or shepherd a PR: `github::pr::create` / `review` / `merge`.
 - File and triage issues: `github::issue::create` / `list` / `comment` /
   `close`.
@@ -109,7 +112,7 @@ an address: another host is refused unless a person listed it in
   with code `gh_not_found` (functions still register without it).
 - Mutations (create/edit/merge/revert/comment/reply/review/dismiss-review/
   viewed/disable-auto-merge/close/reopen/rerun/cancel/workflow run/release
-  create) and both escape hatches are approval-gated by
+  create/branch create/commit create) and both escape hatches are approval-gated by
   default;
   the read-only surface is allowed (see iii-permissions.yaml).
 - Curated functions error on a non-zero gh exit (the message carries gh's

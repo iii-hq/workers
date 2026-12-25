@@ -39,7 +39,7 @@
 
 /* ── the two speakers ─────────────────────────────────────────────── */
 
-/* A reply opens with the model's mark, the agent's name and the model id
+/* A reply opens with the agent's name, then the model's logo and its name
    as a quiet chip, so one line says who answered and with what. */
 .chat-agent-header {
   display: flex;
@@ -49,15 +49,6 @@
   gap: 8px;
   font-size: 13px;
   line-height: 20px;
-}
-
-/* The agent's logo on its own: no disc or ring behind it. */
-.chat-agent-mark {
-  display: grid;
-  width: 24px;
-  height: 24px;
-  flex-shrink: 0;
-  place-items: center;
 }
 
 .chat-agent-name {
@@ -70,7 +61,8 @@
   align-items: center;
   gap: calc(var(--spacing) * 1.5);
   min-width: 0;
-  max-width: 50%;
+  /* Half the line for the names, and the logo with its gap. */
+  max-width: calc(50% + var(--spacing) * 5.5);
 }
 
 /* The person's message is the bubble; its copy sits on the bubble's top
@@ -885,7 +877,7 @@
    choice stays in each trigger's accessible name. Order: memory, the ACP
    agent's mode and permissions first, then the judge (the judge worker
    folds its own picker at the same width, judge/ui/styles.css), then the
-   agent and the harness. */
+   agent. */
 @container (max-width: 40rem) {
   .composer-fold:is([data-fold="memory"], [data-fold="permissions"])
     :is([data-slot="select-label"], [data-slot="select-chevron"]) {
@@ -899,6 +891,10 @@
 }
 
 @container (max-width: 36rem) {
+  .composer-desktop-toolbar [data-composer-secondary-trait] {
+    display: none;
+  }
+
   .composer-fold[data-fold="controls"] .composer-fold-label {
     display: none;
   }
@@ -908,6 +904,12 @@
   /* The effort gives way before the model's name: a squeezed row read
      "S.. H", and picking an agent with its own effort shifted the row. */
   .composer-desktop-toolbar .composer-model-effort {
+    display: none;
+  }
+
+  /* Then the harness's logo, which the chat's header has too: the name is what
+     the button is for. */
+  .composer-desktop-toolbar [data-model-picker-trigger-icon] {
     display: none;
   }
 
@@ -923,11 +925,69 @@
     justify-content: center;
     min-width: 32px;
   }
+}
 
-  /* The harness keeps its mark: its name took the room of the model's. */
-  .composer-desktop-toolbar [data-harness-trigger]
-    :is(.composer-fold-label, [data-iii-icon="chevron-down"]) {
+/* Beside a level that stays (`persistent`) there would be room for fewer than
+   about eight letters: "GP…" says nothing, the model's logo does. The button's
+   tooltip has the whole name. */
+@container (max-width: 26rem) {
+  .composer-desktop-toolbar
+    [data-model-picker-trigger]:has([data-model-picker-name-logo])
+    [data-model-picker-name] {
     display: none;
+  }
+
+  .composer-desktop-toolbar [data-model-picker-name-logo] {
+    display: contents;
+  }
+}
+
+/* On a phone that is so earlier with the agent's button in the row. */
+@container (max-width: 26rem) {
+  .composer-mobile-toolbar:has(.composer-agent-trigger)
+    [data-model-picker-trigger]:has([data-model-picker-name-logo])
+    [data-model-picker-name] {
+    display: none;
+  }
+
+  .composer-mobile-toolbar:has(.composer-agent-trigger)
+    [data-model-picker-name-logo] {
+    display: contents;
+  }
+}
+
+/* The details button goes next: the picker names the model too. */
+@container (max-width: 23rem) {
+  .composer-mobile-toolbar:has(.composer-agent-trigger)
+    [data-model-picker-trigger]:has([data-model-picker-name-logo])
+    ~ * {
+    display: none;
+  }
+}
+
+@container (max-width: 22rem) {
+  .composer-mobile-toolbar
+    [data-model-picker-trigger]:has([data-model-picker-name-logo])
+    [data-model-picker-name],
+  /* The details button beside it: the picker names the model too. */
+    .composer-mobile-toolbar [data-model-picker-trigger]:has(
+      [data-model-picker-name-logo]
+    )
+    ~ * {
+    display: none;
+  }
+
+  .composer-mobile-toolbar [data-model-picker-name-logo] {
+    display: contents;
+  }
+
+  /* The narrowest phones: then the level is cut, or it runs over the button. */
+  .composer-mobile-toolbar :has(> [data-model-picker-name-logo]),
+  .composer-mobile-toolbar
+    [data-model-picker-name-logo]
+    ~ [data-composer-control-label] {
+    flex-shrink: 1;
+    min-width: 0;
   }
 }
 
@@ -977,10 +1037,6 @@
 
   .chat-prose :is(p, ul, ol) {
     font-size: 16px;
-  }
-
-  .chat-agent-model {
-    max-width: 50%;
   }
 
   .chat-tool-group__list {
@@ -1053,6 +1109,13 @@
 }
 
 @container (max-width: 480px) {
+  /* "GPT-6.…" could be any of them: the logo goes before the name is cut. The
+     chat's header has it, for any harness but iii. */
+  .composer-mobile-toolbar
+  :is([data-composer-secondary-trait], [data-model-picker-trigger-icon]) {
+    display: none;
+  }
+
   .chat-conversation-body[data-welcome] {
     justify-content: flex-start;
     padding-block: 16px;
@@ -1075,6 +1138,12 @@
 /* The phone toolbar never wraps, so on the narrowest panes (fold covers,
    200% zoom) it sheds what has another way in before send can clip: the
    model first (the + menu has it), then the agent. Mic and send stay. */
+@container (max-width: 340px) {
+  .composer-shell .composer-mobile-toolbar .composer-model-effort {
+    display: none;
+  }
+}
+
 @container (max-width: 300px) {
   .composer-shell .composer-mobile-toolbar .composer-mobile-model {
     display: none;
