@@ -20,6 +20,9 @@
 
 ### Added
 
+- **Put a prompt aside, and get it back in any chat (rich text composer).** ⌘S, or Ctrl+S, keeps the
+  draft with its files in this browser; in an empty box it brings it back. A prompt leaves the stash
+  only once its chat has saved it.
 - **Type or paste from anywhere, and it lands in the chat.** A letter or a paste that no field takes
   goes to the end of the draft of the chat used last. A worker's page keeps keys of its own with
   `data-page-keys` or `aria-keyshortcuts` and marks a card for a secret with `data-private-entry`
@@ -74,6 +77,8 @@
 
 ### Fixed
 
+- **What you write in a new chat while its first message is still on its way is kept.** It was only
+  on the page until the next change, so a reload lost it.
 - **A sent message no longer comes back as a draft.** Sent while its draft was still being saved, or
   after a save whose answer got lost, a message stayed in the session as an unsent draft and was
   back in the composer after a reload.
