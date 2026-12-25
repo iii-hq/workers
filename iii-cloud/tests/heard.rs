@@ -19,7 +19,7 @@ struct Talk {
     h: Harness,
     /// What waits for the person, as the control plane lists it.
     open: Arc<Mutex<Value>>,
-    _server: MockServer,
+    server: MockServer,
     _repo: Repo,
 }
 
@@ -78,7 +78,7 @@ async fn talk(from: &str, projects: Vec<Value>) -> Talk {
     Talk {
         h,
         open,
-        _server: server,
+        server,
         _repo: repo,
     }
 }
@@ -269,5 +269,166 @@ async fn the_order_after_an_answer_about_a_risk_says_the_language_too() {
         let told: Vec<&str> = told.filter_map(|part| part["text"].as_str()).collect();
         let told = told.join("\n");
         assert!(language(&told).contains(of), "{told}");
+    }
+}
+
+/// The newest deployment of a project, that failed.
+fn failed(number: u32) -> Value {
+    json!({ "id": format!("d{number}"), "number": number, "status": "failed" })
+}
+
+/// With no fix to put live, the chat said that and stopped, with two deployments failed on the screen.
+#[tokio::test]
+async fn with_nothing_to_put_live_the_person_is_told_what_failed_and_how_a_fix_begins() {
+    let shops = [
+        ("loja-api", 13),
+        ("site-loja", 6),
+        ("docs", 2),
+        ("blog", 21),
+    ];
+    let shops = |n: usize| {
+        shops[..n]
+            .iter()
+            .map(|(name, n)| project(name, failed(*n)))
+            .collect()
+    };
+    let t = talk("chat", shops(2)).await;
+    let told = t.hears("Deploy the fix").await;
+    for says in [
+        "No fix is ready or being made.",
+        "Failed, and with no fix yet: #13 of loja-api \u{b7} production; #6 of site-loja \u{b7} production.",
+        "writing \u{201c}fix #13 of loja-api\u{201d} here, in these very words",
+        "begin no fix",
+        "in two short sentences",
+    ] {
+        assert!(told.contains(says), "{says}: {told}");
+    }
+    assert!(!told.contains("attention::respond"), "{told}");
+    // The one they spoke of goes first.
+    let told = t.hears("Deploy the fix of site-loja").await;
+    assert!(told.contains("no fix yet: #6 of site-loja"), "{told}");
+    assert!(
+        told.contains("\u{201c}fix #6 of site-loja\u{201d}"),
+        "{told}"
+    );
+    // One that waits for something else has its fix.
+    t.waits(&[(13, "loja-api", "review")]);
+    let told = t.hears("Deploy the fix").await;
+    assert!(told.contains("no fix yet: #6 of site-loja"), "{told}");
+    assert!(!told.contains("#13 of loja-api"), "{told}");
+    // Nothing began, and nothing is offered of what is none of theirs to ask.
+    let began = |s: &iii_cloud::store::State| s.handoffs.len() + s.fix_queue.len();
+    assert_eq!(t.h.ctx.store.read(began), 0);
+
+    // Of many, three.
+    let t = talk("chat", shops(4)).await;
+    let told = t.hears("Deploy the fix").await;
+    assert!(
+        told.contains("#2 of docs \u{b7} production; and 1 more."),
+        "{told}"
+    );
+    assert!(!told.contains("blog"), "{told}");
+
+    // With none failed there is nothing to offer.
+    let live = json!({ "id": "d14", "number": 14, "status": "in_progress" });
+    let t = talk("chat", vec![project("loja-api", live)]).await;
+    let told = t.hears("Deploy the fix").await;
+    assert!(
+        told.contains("No fix is ready or being made. Say so in one short sentence"),
+        "{told}"
+    );
+}
+
+/// iii cloud's conversation is told how, and of no project: this worker does not know which are shared with it.
+#[tokio::test]
+async fn the_conversation_of_iii_cloud_is_told_how_a_fix_begins_and_not_what_failed() {
+    let t = talk("cloud", vec![project("loja-api", failed(13))]).await;
+    let told = t.hears("Deploy the fix").await;
+    assert!(
+        told.contains("\u{201c}fix #<number> of <project>\u{201d}"),
+        "{told}"
+    );
+    assert!(
+        !told.contains("loja-api") && !told.contains("#13"),
+        "{told}"
+    );
+}
+
+/// The words they are given are the ones that begin it; from then on it is not one that has no fix.
+#[tokio::test]
+async fn the_words_the_person_is_given_begin_the_fix() {
+    let t = talk("chat", vec![project("loja-api", failed(13))]).await;
+    let route = format!("/teams/{ACME}/environments/e-loja-api/deployments");
+    get(&t.server, &route, json!({ "deployments": [failed(13)] })).await;
+    let told = t.hears("fix #13 of loja-api").await;
+    assert!(
+        told.contains("The fix of #13 of loja-api \u{b7} production begins now"),
+        "{told}"
+    );
+    // In line again, whatever became of its start, which has no agent here.
+    t.h.ctx.store.update(|s| {
+        for q in &mut s.fix_queue {
+            q.left_at_ms = None;
+        }
+        assert_eq!(s.fix_queue.len() + s.handoffs.len(), 1);
+    });
+    let told = t.hears("Deploy the fix").await;
+    assert!(!told.contains("no fix yet"), "{told}");
+}
+
+/// A fix of a deployment in the store of this machine, with its agent in this state.
+fn a_fix(number: u32, project: &str, agent: &str, also: &[&str]) -> Handoff {
+    let checkout = json!({
+        "branch": "main", "head": "x", "dirty": false, "changed_files": [], "ahead": 0, "behind": 0,
+    });
+    let of = json!({
+        "path": "/x", "repository": "ada/hello-iii", "checkout": checkout, "teams": [],
+        "cloud_projects": [], "other_cloud_projects": [], "environments": [], "default_branch": "main",
+        "environment": null, "importable": null, "github_access": null, "workspace": null,
+        "fell_back_from": null, "cloud_project": null, "team": null,
+    });
+    let id = format!("h{number}");
+    serde_json::from_value(json!({
+        "id": id, "marker": "", "environment_id": format!("e-{project}"), "check_id": null,
+        "kind": "deploy_fix", "deployment_id": format!("d{number}"), "asked_at_ms": 1,
+        "agent": {
+            "handoff_id": id, "session_id": format!("s{number}"), "state": agent, "started_at": "x",
+            "last_activity_at": null, "steps": 0, "current": null, "question": null,
+            "question_source": "approval",
+        },
+        "fix": {
+            "project": of, "project_id": null, "deployment_number": number, "incident_id": null,
+            "errors_since": null, "worker": null, "evidence": [], "study": null, "pull": null, "also": also,
+        },
+    }))
+    .unwrap()
+}
+
+/// A fix that an agent is at, or that waits for the person's answer, or that a ready one brings along, is there.
+#[tokio::test]
+async fn a_failure_whose_fix_is_on_its_way_is_not_said_to_have_none() {
+    let shops = [("loja-api", 13), ("site-loja", 6), ("docs", 2)];
+    let shops = shops.iter().map(|(name, n)| project(name, failed(*n)));
+    let t = talk("chat", shops.collect()).await;
+    for (agent, says) in [
+        (
+            "working",
+            "the fix of #13 of loja-api \u{b7} production. Failed",
+        ),
+        (
+            "waiting_for_you",
+            "the fix of #13 of loja-api \u{b7} production, which waits for their answer in its chat. Failed",
+        ),
+        // It gave up: that deployment has no fix.
+        ("stopped", "no fix yet: #13 of loja-api"),
+    ] {
+        t.h.ctx.store.update(|s| {
+            s.handoffs = vec![a_fix(13, "loja-api", agent, &[])];
+            s.ready_fixes = vec![a_fix(5, "site-loja", "done", &["d6"])];
+        });
+        let told = t.hears("Deploy the fix").await;
+        assert!(told.contains(says), "{agent}: {told}");
+        assert!(told.contains("#2 of docs"), "{agent}: {told}");
+        assert!(!told.contains("#6 of site-loja"), "{agent}: {told}");
     }
 }

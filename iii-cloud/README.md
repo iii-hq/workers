@@ -455,8 +455,10 @@ is who takes it, from the agent of that conversation (`control-plane::attention:
 worker hears the words the same way and tells the agent which fix they mean, by its number and by the project's name as
 the screens show it, so that it asks nothing: one is ready, and it is that one. The answer to the press comes when the
 deploy has only begun, so the agent says that the fix is going live and where that shows, never that it is live. With
-more than one the agent asks which, by name; with none it says so, and what there is. The chat of a fix never puts it
-live.
+more than one the agent asks which, by name; with none it says so, and what there is: the fixes being made, and up to
+three deployments that failed and have no fix yet, with the words that begin one ("fix #13 of loja-api"). Nothing begins
+by itself. iii cloud's conversation is told how a fix begins and not what failed, because this worker does not know
+which projects are shared with it. The chat of a fix never puts it live.
 
 Whatever this worker tells an agent of the person's words says in which language to answer them: the one the harness
 named for the conversation and, when their words were too few for it to name one, the one of what they typed, which it quotes

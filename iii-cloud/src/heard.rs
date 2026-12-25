@@ -382,6 +382,8 @@ struct Waits {
     projects: Vec<String>,
     /// The person puts it live as it is. If not, they do something else to it first, on the screen.
     ready: bool,
+    /// The deployment it is the fix of.
+    about: Option<String>,
 }
 
 impl Waits {
@@ -409,6 +411,9 @@ impl Waits {
             name: item["name"].as_str().or(item["title"].as_str())?.to_owned(),
             projects,
             ready: actions.into_iter().any(|a| a["id"] == "deploy"),
+            about: of
+                .as_ref()
+                .and_then(|of| of["about"].as_str().map(str::to_owned)),
         })
     }
 
@@ -515,15 +520,37 @@ async fn to_put_live(
                 ));
             }
             there.extend(being_made(ctx, cloud.is_some()));
+            if there.is_empty() {
+                there.push(match cloud {
+                    Some(_) => {
+                        "No fix of what is shared with this conversation is ready.".to_owned()
+                    }
+                    None => "No fix is ready or being made.".to_owned(),
+                });
+            }
+            let spoken_of = |number: u32, project: &str| {
+                numbered.contains(&u64::from(number)) || says(&lower, &project.to_lowercase())
+            };
+            let way_out = match cloud {
+                Some(_) => Some(ASK_FOR_ONE.to_owned()),
+                None => to_be_fixed(ctx, &waits, spoken_of),
+            };
+            let (sentences, and) = match &way_out {
+                Some(_) => ("two short sentences", ", and with how a fix begins"),
+                None => ("one short sentence", ""),
+            };
+            there.extend(way_out);
             format!(
-                "{took} The fix they ask to put live is not ready, so nothing went live. {} Say so in one short sentence, in the language they write in, with what there is. Put nothing else live, and look for it nowhere.",
-                match there.is_empty() {
-                    true => "No fix is ready or being made.".to_owned(),
-                    false => there.join(" "),
-                }
+                "{took} The fix they ask to put live is not ready, so nothing went live. {} Say so in {sentences}, in the language they write in, with what there is{and}. Put nothing else live, begin no fix, and look for it nowhere.",
+                there.join(" ")
             )
         }
     })
+}
+
+/// An agent is at it, or waits for the person's answer to go on.
+fn is_being_made(h: &Handoff) -> bool {
+    crate::fix::at_work(h) || crate::fix::asks_the_person(h)
 }
 
 /// The fixes that agents of this machine are at. iii cloud's own conversation is not told: this worker does not
@@ -536,15 +563,68 @@ fn being_made(ctx: &Ctx, cloud: bool) -> Option<String> {
             let number = crate::fix::number_of(s, h)?;
             let mut all = places.iter().map(|(_, place)| place);
             let place = all.find(|place| place.environment_id == h.environment_id)?;
+            let asks = match crate::fix::asks_the_person(h) {
+                true => ", which waits for their answer in its chat",
+                false => "",
+            };
             Some(format!(
-                "the fix of #{number} of {} · {}",
+                "the fix of #{number} of {} · {}{asks}",
                 place.project, place.environment
             ))
         };
-        let at_work = fixes.filter(|h| crate::fix::at_work(h));
-        at_work.filter_map(named).collect::<Vec<_>>()
+        let made = fixes.filter(|h| is_being_made(h));
+        made.filter_map(named).collect::<Vec<_>>()
     });
     (!cloud && !made.is_empty()).then(|| format!("Still being made: {}.", made.join("; ")))
+}
+
+/// How a fix begins, for a conversation that is not told which deployments failed ([`being_made`]).
+const ASK_FOR_ONE: &str = "Of a deployment that failed, the person begins the fix by writing its number and its project here, as in “fix #<number> of <project>”.";
+/// How many of them the person is told of.
+const FAILED_MAX: usize = 3;
+
+/// The deployments that failed on this machine's projects, with no fix that is ready or on its way: with none to put
+/// live, it is what the person can ask for next, and in which words ([`of_a_project`] takes them). The ones they
+/// spoke of go `first`. Nothing begins by itself.
+fn to_be_fixed(ctx: &Ctx, waits: &[Waits], first: impl Fn(u32, &str) -> bool) -> Option<String> {
+    let mut here = ctx.linked.here();
+    here.retain(|link| !link.other_repository && link.path.is_some());
+    // The ones that have a fix, that is ready, being made or in line for it.
+    let mut taken: BTreeSet<String> = waits.iter().filter_map(|w| w.about.clone()).collect();
+    ctx.store.read(|s| {
+        let made = s
+            .handoffs
+            .iter()
+            .filter(|h| h.fix.is_some() && is_being_made(h));
+        taken.extend(made.filter_map(|h| h.deployment_id.clone()));
+        let in_line = s.fix_queue.iter().filter(|q| q.left_at_ms.is_none());
+        taken.extend(in_line.filter_map(|q| q.request.deployment_id.clone()));
+        let ready = s.ready_fixes.iter().filter_map(|h| h.fix.as_ref());
+        taken.extend(ready.flat_map(|fix| fix.also.iter().cloned()));
+    });
+    let mut failed = ctx.linked.failed();
+    failed.retain(|(place, id, _)| {
+        let project = place.cloud_project_id.as_ref();
+        let begins = here
+            .iter()
+            .any(|link| Some(&link.cloud_project_id) == project);
+        begins && !taken.contains(id)
+    });
+    failed.sort_by_key(|(place, _, number)| !first(*number, &place.project));
+    let (place, _, number) = failed.first()?;
+    let words = format!("fix #{number} of {}", place.project);
+    let all = failed.iter().take(FAILED_MAX);
+    let all: Vec<String> = all
+        .map(|(place, _, n)| format!("#{n} of {} · {}", place.project, place.environment))
+        .collect();
+    let more = match failed.len().saturating_sub(FAILED_MAX) {
+        0 => String::new(),
+        n => format!("; and {n} more"),
+    };
+    Some(format!(
+        "Failed, and with no fix yet: {}{more}. Tell them which, and that writing “{words}” here, in these very words, is all it takes to begin that fix.",
+        all.join("; ")
+    ))
 }
 
 /// The person's words, in no fix's chat, ask for the fix of a failed deployment: it begins, as with its
