@@ -95,7 +95,13 @@ export function describePlaces(
     document.querySelector<HTMLElement>(
       `[data-chat="${id}"] [contenteditable="true"]`,
     ) as HTMLElement
-  const later = () => new Promise((resolve) => setTimeout(resolve, 20))
+  // Turns of the event loop, not time: a step sets off an effect, which hands
+  // the words over a turn later, and the editor's update comes after that.
+  const later = async () => {
+    for (let turn = 0; turn < 4; turn += 1) {
+      await new Promise((resolve) => setTimeout(resolve))
+    }
+  }
   const run = (what: () => void) =>
     act(async () => {
       what()
