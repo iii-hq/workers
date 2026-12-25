@@ -58,7 +58,7 @@ export function MergeButton({
   const label = sending
     ? BUSY[does]
     : isArmed
-      ? sureLabel(does, commit, base)
+      ? sureLabel(does, commit, base, provider)
       : null
   const dim = why ? 'opacity-50' : undefined
   return (

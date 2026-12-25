@@ -138,7 +138,7 @@ it('turns auto-merge on the same way', async () => {
   await show({ does: 'turn-on-auto-merge' })
   expect(label()).toBe('Auto-merge (squash and merge)')
   await click()
-  expect(label()).toBe('Auto-merge aaaaaaa into main?')
+  expect(label()).toBe('Auto-merge into main, later pushes too?')
   await click()
   expect(onConfirm).toHaveBeenCalledTimes(1)
 })

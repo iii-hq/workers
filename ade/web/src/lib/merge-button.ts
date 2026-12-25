@@ -62,9 +62,21 @@ export const autoMergeLabel = (method?: string | null) =>
 
 export type MergeStep = 'merge' | 'turn-on-auto-merge'
 
-/** Before the second click. It names what goes in: a phone has no tooltip. */
-export const sureLabel = (does: MergeStep, commit: string, base: string) =>
-  `${does === 'merge' ? 'Merge' : 'Auto-merge'} ${commit.slice(0, 7)} into ${base}?`
+/**
+ * Before the second click. It names what goes in: a phone has no tooltip. On
+ * GitHub auto-merge can't promise the commit.
+ */
+export function sureLabel(
+  does: MergeStep,
+  commit: string,
+  base: string,
+  provider: string,
+): string {
+  if (does === 'turn-on-auto-merge' && provider !== 'gitlab')
+    return `Auto-merge into ${base}, later pushes too?`
+  const verb = does === 'merge' ? 'Merge' : 'Auto-merge'
+  return `${verb} ${commit.slice(0, 7)} into ${base}?`
+}
 
 /** The one chosen here, or the one auto-merge has, or the last one anywhere. */
 export function chooseMethod(

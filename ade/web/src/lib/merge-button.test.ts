@@ -7,6 +7,7 @@ import {
   mainButton,
   queueLabel,
   refusal,
+  sureLabel,
 } from './merge-button'
 
 const facts = (more: Partial<MergeFacts> = {}): MergeFacts => ({
@@ -66,6 +67,10 @@ it('names what auto-merge will do', () => {
   expect(queueLabel(3, 'mergeable')).toBe('Queued (#3, ready to merge)')
   expect(queueLabel(1, 'awaiting_checks')).toBe('Queued (#1, awaiting checks)')
   expect(queueLabel()).toBe('In the merge queue')
+  // A push turns it off there, so the commit is what goes in.
+  expect(sureLabel('turn-on-auto-merge', 'aaaaaaaaa', 'main', 'gitlab')).toBe(
+    'Auto-merge aaaaaaa into main?',
+  )
 })
 
 it('passes on the service’s reason, or says what to look at', () => {
