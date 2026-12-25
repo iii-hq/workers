@@ -37,6 +37,14 @@ import {
   startApprovalEventsSubscription,
 } from './approval-events-live'
 import { loadApprovalGateDefaults } from './approval-gate-config'
+import {
+  askBackend,
+  askerOf,
+  askPhase,
+  canDismissAsk,
+  dismissAsk,
+  listAskRows,
+} from './ask-questions'
 import { onTurnAutocompact } from './autocompact'
 import { compactionWindow, latestCompactionAnchor } from './compaction-window'
 import {
@@ -74,6 +82,7 @@ import {
 import type {
   ApprovalStreamEvent,
   ApprovalWatchOptions,
+  AskCardState,
   ChatBackend,
   ChatStreamOptions,
   CompactResult,
@@ -859,44 +868,19 @@ async function realListWaitingSessions() {
   return listWaitingSessions(await getIiiClient())
 }
 
-/** States of a `harness::ask` entry that still wait on the person. */
-const AWAITING_ASK_STATES = new Set(['open', 'expired'])
-
-type AskListReply = {
-  entries?: { session_id?: unknown; question_id?: unknown; state?: unknown }[]
-  cursor?: unknown
-} | null
-
-/** `harness::ask::list` for one session, every page: question id → waiting. */
+/** `harness::ask::list` for one session, every page. */
 async function readAskEntries(
   client: Awaited<ReturnType<typeof getIiiClient>>,
   sessionId: string,
-): Promise<Map<string, boolean>> {
-  const states = new Map<string, boolean>()
-  let cursor: string | undefined
-  do {
-    const reply = await client.call<AskListReply>('harness::ask::list', {
-      session_id: sessionId,
-      limit: 200,
-      ...(cursor ? { cursor } : {}),
-    })
-    if (!reply || !Array.isArray(reply.entries)) {
-      throw new Error('Could not read the session’s questions.')
-    }
-    for (const entry of reply.entries) {
-      if (
-        entry.session_id === sessionId &&
-        typeof entry.question_id === 'string' &&
-        typeof entry.state === 'string'
-      ) {
-        states.set(entry.question_id, AWAITING_ASK_STATES.has(entry.state))
-      }
-    }
-    cursor =
-      typeof reply.cursor === 'string' && reply.cursor
-        ? reply.cursor
-        : undefined
-  } while (cursor)
+): Promise<Map<string, AskCardState>> {
+  const states = new Map<string, AskCardState>()
+  for (const row of await listAskRows(client, sessionId)) {
+    if (typeof row.question_id !== 'string') continue
+    // One that waits on an agent isn't the person's to answer yet.
+    const waiting = askPhase(row) === 'waiting' && row.waits_on !== 'agent'
+    const state = canDismissAsk(askerOf(row)) ? 'waiting' : 'needs-answer'
+    states.set(row.question_id, waiting ? state : 'settled')
+  }
   return states
 }
 
@@ -925,7 +909,7 @@ async function readAskSettlements(
  */
 async function realAskStates(
   sessionId: string,
-): Promise<ReadonlyMap<string, boolean>> {
+): Promise<ReadonlyMap<string, AskCardState>> {
   const client = await getIiiClient()
   const [entries, settlements] = await Promise.allSettled([
     readAskEntries(client, sessionId),
@@ -935,34 +919,19 @@ async function realAskStates(
     throw entries.reason
   }
   const states =
-    entries.status === 'fulfilled' ? entries.value : new Map<string, boolean>()
+    entries.status === 'fulfilled'
+      ? entries.value
+      : new Map<string, AskCardState>()
   if (settlements.status === 'fulfilled') {
     for (const id of settlements.value) {
-      if (!states.has(id)) states.set(id, false)
+      if (!states.has(id)) states.set(id, 'settled')
     }
   }
   return states
 }
 
-async function realDismissAsk(
-  sessionId: string,
-  questionId: string,
-): Promise<'dismissed' | 'no-entry'> {
-  const client = await getIiiClient()
-  const entries = await readAskEntries(client, sessionId)
-  const waiting = entries.get(questionId)
-  if (waiting === undefined) return 'no-entry'
-  // Settled meanwhile (another tab answered): nothing left to dismiss.
-  if (!waiting) return 'dismissed'
-  // Never `harness::ask::answer`: that delivers a dismissal message to the
-  // agent. An older harness without `ask::dismiss` rejects, which the
-  // notice reports, rather than messaging the agent.
-  await client.call('harness::ask::dismiss', {
-    session_id: sessionId,
-    question_id: questionId,
-    by: { channel: 'chat' },
-  })
-  return 'dismissed'
+async function realDismissAsk(sessionId: string, questionId: string) {
+  return dismissAsk(await getIiiClient(), sessionId, questionId)
 }
 
 async function realSettleAsk(
@@ -1270,6 +1239,7 @@ export const realBackend: ChatBackend = {
   onAskChanged: realOnAskChanged,
   dismissAsk: realDismissAsk,
   settleAsk: realSettleAsk,
+  questions: askBackend(getIiiClient),
   disposeObserver: realDisposeObserver,
   watchApprovals: realWatchApprovals,
   resolveApproval: realResolveApproval,

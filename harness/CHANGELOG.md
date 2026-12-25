@@ -64,6 +64,10 @@
 
 ### Changed
 
+- **The question card is a record where the composer takes the answer.** A console that answers
+  questions in its composer says so (`host.chat.answersQuestions`); the card then shows what is
+  asked, and with the answer the options and what was chosen. Permission requests and every other card still
+  take the answer themselves, as they all do on an older console and in a read-only transcript.
 - Observer terminology: "wake" / "arm" is now observe / observer / observing / notify in every
   model-facing text, notice, error and doc. `harness::status` answers `observing` (was
   `expects_wake`) and, verbose, `observers` (was `armed_wakes`); both old keys still go out with

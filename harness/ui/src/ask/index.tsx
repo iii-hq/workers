@@ -11,25 +11,35 @@ import {
 } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Check } from '@iii-workers/icons'
-import { type FocusEvent, type FormEvent, Fragment, useCallback, useEffect, useId, useRef, useState } from 'react'
 import {
-  askCardState,
-  DETAIL_FOLD_CHARS,
-  detailLines,
+  type FocusEvent,
+  type FormEvent,
+  Fragment,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
+import {
   type AskEntry,
-  mayDismiss,
-  readAskEntry,
-  recommendedSelection,
-  structuredAnswers,
   type AskOutcome,
   type AskQuestionView,
   type AskSelection,
   type AskView,
+  askCardState,
+  DETAIL_FOLD_CHARS,
+  detailLines,
   formatAnswer,
+  mayDismiss,
   parseAsk,
+  readAskEntry,
+  recommendedSelection,
   type SendPhase,
   settlementsOf,
   splitQuestion,
+  structuredAnswers,
   watchAskSession,
 } from '../lib/ask'
 
@@ -76,13 +86,37 @@ function useSettlement(host: Host, sessionId: string, questionId: string) {
       if (document.visibilityState === 'visible') void read()
     }
     document.addEventListener('visibilitychange', onVisibility)
+    // An event rung while the connection was down is gone. A new listener hears
+    // the state as it is first, which is no reason to read again.
+    let before: unknown = 'connected'
+    const offConnection = host.iii.addConnectionStateListener?.((state) => {
+      if (state === 'connected' && before !== 'connected') void read()
+      before = state
+    })
     return () => {
       latest.current += 1
+      offConnection?.()
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [read])
+  }, [host, read])
 
   return { settlement, entry, readFailed, read, acceptEntry }
+}
+
+const NEVER_CHANGES = () => () => {}
+
+/** `host.chat.answersQuestions`, which the shared page types don't name yet. */
+export interface AnswersQuestions {
+  takes(sessionId: string, questionId: string): boolean
+  subscribe(onChange: () => void): () => void
+}
+
+/** Whether the chat's own composer takes this answer: the card is then only a
+ *  record. Never on a console that predates it. */
+function useAnsweredInComposer(host: Host, sessionId: string, questionId: string): boolean {
+  const answers = (host.chat as { answersQuestions?: AnswersQuestions } | undefined)?.answersQuestions
+  const takes = () => answers?.takes(sessionId, questionId) ?? false
+  return useSyncExternalStore(answers?.subscribe ?? NEVER_CHANGES, takes, takes)
 }
 
 /**
@@ -121,7 +155,11 @@ function QuestionTitle({
               {question.header}
             </span>
           ) : null}
-          {kind ? <span className="harness-ui-ask-kind" data-alone={total > 1 ? undefined : ''}>{kind}</span> : null}
+          {kind ? (
+            <span className="harness-ui-ask-kind" data-alone={total > 1 ? undefined : ''}>
+              {kind}
+            </span>
+          ) : null}
         </span>
       ) : null}
       <span className="harness-ui-ask-question">{lead}</span>
@@ -369,11 +407,14 @@ function QuestionSummary({
   index,
   total,
   selection,
+  brief = false,
 }: {
   question: AskQuestionView
   index: number
   total: number
   selection?: AskSelection
+  /** Its options stand elsewhere on the screen. */
+  brief?: boolean
 }) {
   const headingId = useId()
   const skipped = selection?.skipped === true
@@ -385,38 +426,40 @@ function QuestionSummary({
       </div>
       <QuestionDetail question={question} />
       {skipped ? <p className="harness-ui-ask-note">Skipped: the agent decides this one.</p> : null}
-      <ul className="harness-ui-ask-summary">
-        {question.options.map((option) => {
-          // On a single-select, Other text replaces the pick.
-          const counts = !skipped && (question.multiSelect || !other)
-          const chosen = counts && (selection?.picked.includes(option.label) ?? false)
-          return (
-            <li key={option.label} className="harness-ui-ask-summary-row" data-chosen={chosen || undefined}>
-              <span className="harness-ui-ask-mark">{chosen ? <Check size={16} aria-hidden /> : null}</span>
+      {brief ? null : (
+        <ul className="harness-ui-ask-summary">
+          {question.options.map((option) => {
+            // On a single-select, Other text replaces the pick.
+            const counts = !skipped && (question.multiSelect || !other)
+            const chosen = counts && (selection?.picked.includes(option.label) ?? false)
+            return (
+              <li key={option.label} className="harness-ui-ask-summary-row" data-chosen={chosen || undefined}>
+                <span className="harness-ui-ask-mark">{chosen ? <Check size={16} aria-hidden /> : null}</span>
+                <span className="harness-ui-ask-summary-text">
+                  <span>
+                    {chosen ? <span className="harness-ui-ask-sr">Chosen: </span> : null}
+                    <OptionLabel label={option.label} recommended={option.recommended} />
+                  </span>
+                  {option.description ? <span className="harness-ui-ask-desc">{option.description}</span> : null}
+                </span>
+              </li>
+            )
+          })}
+          {other ? (
+            <li className="harness-ui-ask-summary-row" data-chosen>
+              <span className="harness-ui-ask-mark">
+                <Check size={16} aria-hidden />
+              </span>
               <span className="harness-ui-ask-summary-text">
                 <span>
-                  {chosen ? <span className="harness-ui-ask-sr">Chosen: </span> : null}
-                  <OptionLabel label={option.label} recommended={option.recommended} />
+                  <span className="harness-ui-ask-sr">Chosen: </span>
+                  {question.options.length === 0 ? other : `Something else: ${other}`}
                 </span>
-                {option.description ? <span className="harness-ui-ask-desc">{option.description}</span> : null}
               </span>
             </li>
-          )
-        })}
-        {other ? (
-          <li className="harness-ui-ask-summary-row" data-chosen>
-            <span className="harness-ui-ask-mark">
-              <Check size={16} aria-hidden />
-            </span>
-            <span className="harness-ui-ask-summary-text">
-              <span>
-                <span className="harness-ui-ask-sr">Chosen: </span>
-                {question.options.length === 0 ? other : `Something else: ${other}`}
-              </span>
-            </span>
-          </li>
-        ) : null}
-      </ul>
+          ) : null}
+        </ul>
+      )}
     </div>
   )
 }
@@ -442,7 +485,10 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
   const state = askCardState(entry === null ? settlement : undefined, phase, entry)
   const settled = state === 'answered' || state === 'dismissed' || state === 'withdrawn'
   const sending = state === 'sending'
-  const interactive = !settled
+  const inComposer = useAnsweredInComposer(host, view.sessionId, view.questionId)
+  // A sub-agent's question goes to the agent that started it first.
+  const withAgent = !settled && entry?.waits_on === 'agent'
+  const interactive = !settled && !inComposer && !withAgent
   const loading = entry === undefined
   const about = entry?.about ?? view.about
   const allowDismiss = mayDismiss({ ...view, about })
@@ -450,12 +496,11 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
   // (security, publish, external cost, data) are worth a word above the question.
   const kind = about?.class && about.class !== 'scope' ? about.class.replaceAll('_', ' ') : undefined
   const text = formatAnswer(view, selections)
-  const answeredSelections =
-    entry?.answers?.map((answer) => ({
-      picked: answer.choices ?? (answer.choice ? [answer.choice] : []),
-      other: answer.other,
-      skipped: answer.skipped,
-    }))
+  const answeredSelections = entry?.answers?.map((answer) => ({
+    picked: answer.choices ?? (answer.choice ? [answer.choice] : []),
+    other: answer.other,
+    skipped: answer.skipped,
+  }))
 
   // While the card is open, every change to its session re-reads it: a
   // settlement written anywhere (another tab answered) closes the card. One
@@ -507,7 +552,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
   // Focus arriving from outside an open card re-reads the session, so a
   // card settled elsewhere closes before a second send.
   const onFocus = (event: FocusEvent<HTMLFormElement>) => {
-    if (!interactive) return
+    if (settled) return
     const from = event.relatedTarget
     if (from instanceof Node && event.currentTarget.contains(from)) return
     void recheckSettlement()
@@ -516,8 +561,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
   // A click whose reply was lost may still have counted: the entry then holds
   // what was sent. A question cleared without telling the agent holds no text.
   const delivered = entry?.answer_text
-  const counted =
-    state === sent?.outcome && (state === 'dismissed' ? Boolean(delivered) : delivered === sent.text)
+  const counted = state === sent?.outcome && (state === 'dismissed' ? Boolean(delivered) : delivered === sent.text)
   const cameTooLate = phase === 'failed' && settled && !counted
   const canSkip = view.questions.length > 1 || !allowDismiss
   let note: string
@@ -525,8 +569,11 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
   else if (cameTooLate) note = 'Already settled. Your last choice was not sent.'
   else if (state === 'answered') note = entry?.by ? answeredBy(entry.by) : ''
   else if (state === 'dismissed') note = 'Dismissed without answering.'
+  else if (sending) note = sent?.outcome === 'dismissed' ? 'Dismissing…' : 'Sending your answer…'
+  else if (readFailed && !interactive) note = 'Could not load this question. Retry.'
+  else if (withAgent) note = 'The agent that started this one looks at it first.'
+  else if (inComposer) note = 'Answer it above the message box.'
   else if (loading) note = readFailed ? 'Could not load this question. Retry to answer.' : 'Loading question…'
-  else if (state === 'sending') note = sent?.outcome === 'dismissed' ? 'Dismissing…' : 'Sending your answer…'
   else if (state === 'failed') note = sendError || 'Could not send. Try again.'
   else if (entry?.state === 'expired') note = 'The deadline passed. You can still answer.'
   else if (text === null) note = canSkip ? 'Answer or skip each question to send.' : 'Pick an answer to send.'
@@ -569,6 +616,7 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
               index={index}
               total={view.questions.length}
               selection={state === 'answered' ? answeredSelections?.[index] : undefined}
+              brief={inComposer && !settled}
             />
           )}
         </Fragment>
@@ -577,17 +625,17 @@ function AskCard({ host, view }: { host: Host; view: AskView }) {
         <span id={hintId} className="harness-ui-ask-note" role="status">
           {note}
         </span>
+        {readFailed && !settled ? (
+          <Button type="button" variant="secondary" size="sm" onClick={() => void recheckSettlement()}>
+            Retry
+          </Button>
+        ) : null}
         {state === 'answered' ? (
           <Badge variant="ok">Answered</Badge>
         ) : state === 'dismissed' || state === 'withdrawn' ? (
           <Badge>{state === 'withdrawn' ? 'Withdrawn' : 'Dismissed'}</Badge>
         ) : interactive ? (
           <>
-            {readFailed ? (
-              <Button type="button" variant="secondary" size="sm" onClick={() => void recheckSettlement()}>
-                Retry
-              </Button>
-            ) : null}
             {allowDismiss ? (
               <Button
                 type="button"
@@ -626,6 +674,8 @@ function answeredBy(by: { channel: string; user?: string }): string {
       return 'Answered from Needs you.'
     case 'kanban':
       return 'Answered from the board.'
+    case 'agent':
+      return 'Answered by the agent that started this one.'
     case 'expiry':
       return 'The deadline passed, so its default was used.'
     default:

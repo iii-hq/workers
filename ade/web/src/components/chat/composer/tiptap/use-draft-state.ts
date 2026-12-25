@@ -170,10 +170,12 @@ export function useDraftState(
     [browse, clear, read, reportFiles],
   )
 
-  // What waited goes once the composer can send and has a model.
+  // What waited goes once the composer can send and has a model, also when
+  // the host only now says what waits.
+  const { heldSends } = send
   useEffect(() => {
     if (!ready) return
-    const { claimDraftSend, heldSends } = hostRef.current.send
+    const { claimDraftSend } = hostRef.current.send
     // Asking uses the claim up, so only now, and also when it is not needed:
     // left over, it would send the next composer's draft.
     const claimed = claimDraftSend()
@@ -182,7 +184,7 @@ export function useDraftState(
     for (const text of heldSends.current.splice(0)) {
       hostRef.current.send.submit({ text, attachments: [] })
     }
-  }, [ready, submit])
+  }, [ready, submit, heldSends])
 
   /** The person changed the draft in the editor. */
   const onEditorChange = useCallback(

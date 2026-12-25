@@ -194,6 +194,13 @@ export interface ComposerSendHost {
    * asking uses the claim up, and send only if the draft still is that text.
    */
   claimDraftSend: () => string | undefined
+  /**
+   * Given while what is written here answers the agent's question instead of
+   * being a message: these stand in Send's place, with Stop beside them while a
+   * turn runs, and the field keeps `idlePlaceholder`. What belongs to a message
+   * stays out of the box then.
+   */
+  answerActions?: ReactNode
 }
 
 /** Messages waiting for the running turn, as the composer edits them. */

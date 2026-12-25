@@ -31,6 +31,7 @@ import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { registerPaletteSource } from '@/lib/palette/providers'
 import { PaneConfigurationProvider } from '@/lib/pane-configuration'
 import { requestPanelOpen, requestScreenOpen } from '@/lib/panel-context'
+import { answersQuestions } from '@/lib/question-hosts'
 import { acquireScreenWakeLock } from '@/lib/screen-wake-lock'
 import { requestThinkingLevelChange } from '@/lib/thinking-level-request'
 import { ExtensionScopeProvider } from '@/lib/ui-scope'
@@ -598,6 +599,7 @@ function makeHost(
       startChat(request) {
         return conversationAdapter.startChat(request)
       },
+      answersQuestions,
     },
   }
 }

@@ -7,12 +7,30 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 vi.mock('@iii-dev/console-ui', () => ({
   Badge: ({ children }: { children?: ReactNode }) => <span data-badge>{children}</span>,
-  Button: ({ children, type, disabled, onClick }: { children?: ReactNode; type?: 'button' | 'submit'; disabled?: boolean; onClick?: () => void }) => (
+  Button: ({
+    children,
+    type,
+    disabled,
+    onClick,
+  }: {
+    children?: ReactNode
+    type?: 'button' | 'submit'
+    disabled?: boolean
+    onClick?: () => void
+  }) => (
     <button type={type} disabled={disabled} onClick={onClick}>
       {children}
     </button>
   ),
-  Checkbox: ({ label, ...props }: { label?: ReactNode; checked?: boolean; disabled?: boolean; onChange?: () => void }) => (
+  Checkbox: ({
+    label,
+    ...props
+  }: {
+    label?: ReactNode
+    checked?: boolean
+    disabled?: boolean
+    onChange?: () => void
+  }) => (
     <label>
       <input type="checkbox" {...props} />
       {label}
@@ -46,6 +64,9 @@ function harness() {
   const entries: Record<string, unknown>[] = []
   const answers: unknown[] = []
   const state = { loseReply: false, failReads: false, inChat: false, settlements: [] as unknown[] }
+  /** Questions the chat's composer takes. */
+  const taken = new Set<string>()
+  const connection = { back: () => {} }
   const call = vi.fn(async (id: string, input: Record<string, unknown>) => {
     if (id === 'harness::ask::list') {
       if (state.failReads) throw new Error('offline')
@@ -75,10 +96,27 @@ function harness() {
   // The composer must stay out of it: what it holds goes out later, a second time.
   const compose = vi.fn(() => 'composed')
   const host = {
-    iii: { browserId: 'tab', call, on: () => () => {}, observe: () => () => {} },
-    chat: { compose },
+    iii: {
+      browserId: 'tab',
+      call,
+      on: () => () => {},
+      observe: () => () => {},
+      addConnectionStateListener: (heard: (state: string) => void) => {
+        connection.back = () => {
+          heard('disconnected')
+          heard('connected')
+        }
+        // As the SDK does: the state now, at once.
+        heard('connected')
+        return () => {}
+      },
+    },
+    chat: {
+      compose,
+      answersQuestions: { takes: (_session: string, id: string) => taken.has(id), subscribe: () => () => {} },
+    },
   } as unknown as Host
-  return { host, entries, answers, compose, state }
+  return { host, entries, answers, compose, state, taken, connection }
 }
 
 let roots: Root[]
@@ -206,4 +244,89 @@ it('says nothing of the kind when its own dismissal counted', async () => {
   await card.press('Let the agent decide')
   expect(card.box.querySelector('[data-badge]')?.textContent).toBe('Dismissed')
   expect(card.box.textContent).not.toContain(LATE)
+})
+
+it('leaves a sub-agent’s question to the agent above it, and says who answered', async () => {
+  const { host, entries } = harness()
+  const entry = { session_id: 's1', question_id: 'q1' }
+  entries.push({ ...entry, state: 'open', waits_on: 'agent' })
+  const card = await open(host)
+  expect(card.box.textContent).toContain('looks at it first')
+  expect(card.box.querySelector('button, input')).toBeNull()
+  entries[0] = {
+    ...entry,
+    state: 'answered',
+    by: { channel: 'agent' },
+    answers: [{ header: 'Tree', choice: 'Plum' }],
+  }
+  await act(async () => document.dispatchEvent(new Event('visibilitychange')))
+  expect(card.chosen()).toBe('Chosen: Plum')
+  expect(card.box.textContent).toContain('Answered by the agent')
+})
+
+it('answers a permission request itself while the composer takes the plain questions', async () => {
+  const { host, entries, taken, answers } = harness()
+  taken.add('another question')
+  entries.push({ session_id: 's1', question_id: 'q1', state: 'open', permission: { v: 2 } })
+  const card = await open(host)
+  await card.tick('Pear')
+  expect(card.box.querySelector('button[type=submit]')).not.toBeNull()
+  await card.press('Send')
+  expect(answers).toHaveLength(1)
+})
+
+it('offers another try after a failed read, also where it has nothing else to press', async () => {
+  const { host, entries, taken, state } = harness()
+  taken.add('q1')
+  state.failReads = true
+  const card = await open(host)
+  expect(card.box.textContent).toContain('Could not load this question.')
+  entries.push({
+    session_id: 's1',
+    question_id: 'q1',
+    state: 'answered',
+    answers: [{ header: 'Tree', choice: 'Plum' }],
+  })
+  state.failReads = false
+  await card.press('Retry')
+  expect(card.chosen()).toBe('Chosen: Plum')
+})
+
+it('hears after a lost connection that the agent above passed the question on', async () => {
+  const { host, entries, connection } = harness()
+  const entry = { session_id: 's1', question_id: 'q1', state: 'open' }
+  entries.push({ ...entry, waits_on: 'agent' })
+  const card = await open(host)
+  expect(card.box.querySelector('input')).toBeNull()
+  entries[0] = entry
+  await act(async () => connection.back())
+  expect(card.box.querySelector('input')).not.toBeNull()
+})
+
+it('says that an answer is on its way, also as a record', async () => {
+  const { host, entries, taken } = harness()
+  taken.add('q1')
+  entries.push({ session_id: 's1', question_id: 'q1', state: 'answering' })
+  const card = await open(host)
+  expect(card.box.textContent).toContain('Sending your answer…')
+})
+
+it('reads the store once when it opens', async () => {
+  const { host, entries } = harness()
+  entries.push({ session_id: 's1', question_id: 'q1', state: 'answered' })
+  await open(host)
+  const reads = (host.iii.call as ReturnType<typeof vi.fn>).mock.calls.filter(([id]) => id === 'harness::ask::list')
+  expect(reads).toHaveLength(1)
+})
+
+it('looks again when the person comes to a question the agent above still has', async () => {
+  const { host, entries } = harness()
+  const entry = { session_id: 's1', question_id: 'q1', state: 'open' }
+  entries.push({ ...entry, waits_on: 'agent' })
+  const card = await open(host)
+  entries[0] = entry
+  await act(async () => {
+    card.box.querySelector('form')?.dispatchEvent(new FocusEvent('focusin', { bubbles: true }))
+  })
+  expect(card.box.querySelector('input')).not.toBeNull()
 })

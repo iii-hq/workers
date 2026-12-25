@@ -5,8 +5,12 @@ import { buildDocJson } from '@/lib/composer-editor/from-markdown'
 /**
  * Runs a test written for the classic composer on the rich one: call this,
  * then import that test. One test file each, or their mocks and hooks mix.
+ * A test whose own mocks have to reach what the composer draws is handed over
+ * as `test`: it is imported before the composer then.
  */
-export async function onRichComposer(): Promise<void> {
+export async function onRichComposer(
+  test?: () => Promise<unknown>,
+): Promise<void> {
   vi.doMock('../../../Composer', async () => {
     const { RichComposerFromProps } = await import('./props.fixture')
     return { Composer: RichComposerFromProps }
@@ -37,7 +41,9 @@ export async function onRichComposer(): Promise<void> {
   }))
   Object.defineProperty(HTMLElement.prototype, '__lexicalEditor', {
     configurable: true,
-    get: () => ({ update: (run: () => void) => run() }),
+    get(this: HTMLElement) {
+      return { update: (run: () => void) => run(), field: this }
+    },
   })
   // Proof that the mocks took: the classic composer draws no such editor.
   let drawn = false
@@ -59,18 +65,21 @@ export async function onRichComposer(): Promise<void> {
   }
   // The chat loads it when it is needed. Here it is there before the first
   // test, so none depends on how long that takes.
+  await test?.()
   await import('../RichComposer')
 }
 
-const richEditor = (): Editor => {
-  const dom = document.querySelector('[contenteditable="true"]')
-  return (dom as unknown as { editor: Editor }).editor
-}
+const richEditor = (
+  field = document.querySelector('[contenteditable="true"]'),
+): Editor => (field as unknown as { editor: Editor }).editor
 
 /** The classic tests write into Lexical through this; here it is the rich editor. */
-function loadEditorText(_lexical: unknown, text: string): void {
+function loadEditorText(
+  { field }: { field?: HTMLElement },
+  text: string,
+): void {
   // `commands` starts a transaction each time it is read, so read it twice.
-  const editor = richEditor()
+  const editor = richEditor(field)
   editor.commands.setContent(buildDocJson(text), { emitUpdate: true })
   editor.commands.focus('end')
 }

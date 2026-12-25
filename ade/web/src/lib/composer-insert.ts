@@ -18,14 +18,20 @@ const composers = new Map<string, number>()
 /** The chat session each composer sends into, when it has one. */
 const composerSessions = new Map<string, string>()
 let usedClock = 0
+/** When a composer that went was last used: a chat replaces its own, under the
+ *  same id, and is still the chat used last. */
+const usedBefore = new Map<string, number>()
 
 /** A chat composer that takes outside input is mounted; returns its removal.
  *  `sessionId` is the chat it sends into, so a surface inside that chat (a
  *  question card, say) can address it rather than the one used last. */
 export function registerComposer(id: string, sessionId?: string): () => void {
-  composers.set(id, 0)
+  composers.set(id, usedBefore.get(id) ?? 0)
+  usedBefore.delete(id)
   if (sessionId) composerSessions.set(id, sessionId)
   return () => {
+    const usedAt = composers.get(id)
+    if (usedAt) usedBefore.set(id, usedAt)
     composers.delete(id)
     if (composerSessions.get(id) === sessionId) composerSessions.delete(id)
   }
@@ -166,15 +172,39 @@ export function insertIntoComposer(
     composerId?: string
   } = {},
 ): void {
-  inserts.publish(
-    {
-      text,
-      inline: options.inline === true,
-      submit: options.submit === true,
-      ...(options.focus === false ? { focus: false } : {}),
-    },
-    options.composerId ?? composerTarget(),
-  )
+  const target = options.composerId ?? composerTarget()
+  const insert = {
+    text,
+    inline: options.inline === true,
+    submit: options.submit === true,
+    ...(options.focus === false ? { focus: false } : {}),
+  }
+  if (target && standIns.get(target)?.insert(insert)) return
+  inserts.publish(insert, target)
+}
+
+/** What stands in for a composer. Each answers whether it took what came;
+ *  what it leaves goes to the composer. */
+export interface ComposerStandIn {
+  insert: (insert: ComposerInsert) => boolean
+  attach: (files: File[]) => boolean
+}
+
+const standIns = new Map<string, ComposerStandIn>()
+
+/**
+ * Be asked first about everything other surfaces hand to this composer, while
+ * what is written in it is not the message (the answer to a question). Asked
+ * before the bus, so nothing is held back for whichever composer comes next.
+ */
+export function standInForComposer(
+  composerId: string,
+  standIn: ComposerStandIn,
+): () => void {
+  standIns.set(composerId, standIn)
+  return () => {
+    if (standIns.get(composerId) === standIn) standIns.delete(composerId)
+  }
 }
 
 /** Listen for inserts; with `composerId`, only the ones addressed to it. */
@@ -213,7 +243,9 @@ const attachments = bufferedBus<File[]>()
 /** Hand files to the composer as attachments; buffered like inserts. */
 export function attachToComposer(files: File[], composerId?: string): void {
   if (files.length === 0) return
-  attachments.publish(files, composerId ?? composerTarget())
+  const target = composerId ?? composerTarget()
+  if (target && standIns.get(target)?.attach(files)) return
+  attachments.publish(files, target)
 }
 
 export function onComposerAttach(

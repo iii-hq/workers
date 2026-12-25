@@ -350,6 +350,8 @@ interface ComposerProps {
    * pickers live in the settings sheet. Wider layouts are unchanged.
    */
   compact?: boolean
+  /** See `ComposerSendHost.answerActions`. */
+  answerActions?: ReactNode
   /** Initial editor content (applied once on mount). */
   initialContent?: (editor: LexicalEditor) => void
   /**
@@ -568,6 +570,7 @@ export function Composer({
   attachmentSessionId,
   header,
   compact = false,
+  answerActions,
   initialContent,
   initialText,
   onTextChange,
@@ -815,6 +818,7 @@ export function Composer({
   // would silently not apply, so the pickers stay locked while streaming.
   const optionsDisabled = isStreaming || blocked
 
+  const answering = answerActions !== undefined
   const handleSubmit = useCallback(() => {
     if (submitDisabled) {
       // A chat that has just opened is still reading its transcript: the
@@ -1254,8 +1258,19 @@ export function Composer({
 
   const reduceMotion = useReducedMotion()
   const renderActionButton = () =>
-    isStreaming &&
-    !(queueWhileStreaming && (hasText || attachments.length > 0)) ? (
+    answerActions ? (
+      <>
+        {answerActions}
+        {isStreaming ? renderSendOrStop(true) : null}
+      </>
+    ) : (
+      renderSendOrStop(
+        isStreaming &&
+          !(queueWhileStreaming && (hasText || attachments.length > 0)),
+      )
+    )
+  const renderSendOrStop = (stop?: boolean) =>
+    stop ? (
       <Tooltip>
         <TooltipTrigger
           render={
@@ -1386,6 +1401,7 @@ export function Composer({
       onFocusCapture={() => markComposerUsed(composerId)}
       data-composer-streaming={isStreaming ? 'true' : undefined}
       data-composer-compact={compactRow ? 'true' : undefined}
+      data-composer-answering={answering || undefined}
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
       className="learn-iii-composer composer-shell relative"
       data-composer-welcome={showSuggestions || undefined}

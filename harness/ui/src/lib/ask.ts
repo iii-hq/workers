@@ -285,6 +285,8 @@ export interface AskEntry {
   answers?: AskAnswer[]
   answer_text?: string
   about?: AskView['about']
+  /** Set while the agent that started the asking one is asked first. */
+  waits_on?: 'agent'
   by?: { channel: string; user?: string }
   outcome?: string
 }

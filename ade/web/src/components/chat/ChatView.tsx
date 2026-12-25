@@ -305,6 +305,9 @@ import type { NewChatDraft } from './NewChatDialog'
 import { QuestionNotice } from './QuestionNotice'
 import { QueuedStrip } from './QueuedStrip'
 import type { OffscreenQuestions, QuestionJumps } from './question-jump'
+import { type MessageAddition, messageWith } from './questions/message-draft'
+import { messageWouldAnswer, showOpenQuestion } from './questions/question-gate'
+import { useComposerQuestions } from './questions/use-composer-questions'
 import { isPersonQueuedRow } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
 import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
@@ -2741,6 +2744,25 @@ export function ChatView({
     },
     [conversationsCtx, putBack, conversation.id],
   )
+  /** Added at its end, in every open view of the chat. */
+  const addToMessage = useCallback(
+    (addition: MessageAddition) => {
+      if (!conversationsCtx) return
+      const id = conversation.id
+      const { getDraftText, getDraftAttachments } = conversationsCtx
+      const before = getDraftText(id) ?? ''
+      const text = addition.text ? messageWith(before, addition) : before
+      if (text !== before) conversationsCtx.setDraftText(id, text)
+      if (addition.attachments.length > 0) {
+        conversationsCtx.setDraftAttachments(id, [
+          ...(getDraftAttachments(id) ?? []),
+          ...addition.attachments,
+        ])
+      }
+      refillComposers(id)
+    },
+    [conversationsCtx, conversation.id],
+  )
   // An engine side chat sends no model or option: the harness runs it on
   // its lock (chat-projects §2.2), and refuses a different value.
   const sideLocked = Boolean(side?.locked)
@@ -2760,6 +2782,12 @@ export function ChatView({
         return
       }
       const conversationId = conversation.id
+      if (messageWouldAnswer(conversationId)) {
+        await composerCleared()
+        restoreDraft(payload)
+        showOpenQuestion(conversationId)
+        return
+      }
       // A message never runs in a mode other than the one just picked.
       const harnessBefore = harnessSendRef.current.harness
       const stopsBefore = stops.get(conversationId) ?? 0
@@ -3971,7 +3999,7 @@ export function ChatView({
   } | null>(null)
   const { dismissAsk, settleAsk } = backend
   // Clear a stale question: the harness closes it as dismissed and tells
-  // the agent nothing (no message, no turn); a card with no ask entry gets
+  // only an agent that waits for it; a card with no ask entry gets
   // a settlement only. Either way every client shows the card dismissed.
   const dismissQuestion = useCallback(
     async (question: AwaitingQuestion) => {
@@ -4007,20 +4035,6 @@ export function ChatView({
       }
     },
     [dismissAsk, settleAsk, conversation.id],
-  )
-  const awaitingQuestions = useAwaitingQuestions({
-    backend,
-    sessionId: conversation.id,
-    messages: shownMessages,
-    waitingOnAnswer,
-    dismissed: dismissedQuestions,
-  })
-  // Once every question is answered or dismissed there is nothing to wait
-  // on, whatever a status not yet re-projected says.
-  const showWaitingOnAnswer = waitingOnAnswer && awaitingQuestions.length > 0
-  const awaitingQuestionIds = useMemo(
-    () => awaitingQuestions.map((question) => question.messageId),
-    [awaitingQuestions],
   )
   // Which of them the list has scrolled out of view, and its jumps: the
   // notice in the composer's tray shows while any is hidden.
@@ -4978,6 +4992,57 @@ export function ChatView({
     },
   }
 
+  const questions = useComposerQuestions({
+    host: composerHost,
+    backend,
+    enabled:
+      !readOnly && conversation.draft !== true && conversationsCtx !== null,
+    loading: sessionHydrating,
+    turnBoundary: streamingIndicator,
+    generation: composerGeneration,
+    chatRef: viewRef,
+    seesPictures: () => visionRef.current.supports,
+    getMessage: () => ({
+      text: conversationsCtx?.getDraftText(conversation.id),
+      attachments: conversationsCtx?.getDraftAttachments(conversation.id),
+    }),
+    addToMessage,
+    touch: !focusComposerOnOpen,
+    sendMessage: (text) => {
+      const waits =
+        submitBlocked ||
+        submitBlockedRef.current ||
+        isStopGoingOut(conversation.id) ||
+        !effectiveModel ||
+        messageWouldAnswer(conversation.id)
+      if (waits) heldSendsRef.current.push(text)
+      else void handleSubmit({ text, attachments: [] })
+    },
+    notify: (text) =>
+      onAppendMessage(conversation.id, makeSystemNotice(text, 'warn')),
+    announce: announcer.announce,
+  })
+  const waitingQuestions = useAwaitingQuestions({
+    backend,
+    sessionId: conversation.id,
+    messages: shownMessages,
+    waitingOnAnswer,
+    dismissed: dismissedQuestions,
+  })
+  // Once every question is answered or dismissed there is nothing to wait
+  // on, whatever a status not yet re-projected says.
+  const showWaitingOnAnswer =
+    waitingOnAnswer && (questions.asking || waitingQuestions.length > 0)
+  // The composer shows its own; a card has to be found in the transcript.
+  const awaitingQuestions = useMemo(
+    () => waitingQuestions.filter((each) => !questions.takes(each.questionId)),
+    [waitingQuestions, questions.takes],
+  )
+  const awaitingQuestionIds = useMemo(
+    () => awaitingQuestions.map((question) => question.messageId),
+    [awaitingQuestions],
+  )
+
   const view = (
     <section
       ref={viewRef}
@@ -5532,6 +5597,7 @@ export function ChatView({
                   draining={drainingQueue}
                   canEdit={(id) =>
                     !!backend.removeQueued &&
+                    !questions.asking &&
                     queuedForEdit.some((m) => m.id === id)
                   }
                   canRemove={(id) =>
@@ -5559,9 +5625,18 @@ export function ChatView({
                   }
                 />
               ) : null}
+              {questions.panel ? (
+                <ChatFileNavigation
+                  messages={conversation.messages}
+                  workingDir={conversation.workingDir ?? null}
+                  enabled={workingDirEnabled}
+                >
+                  {questions.panel}
+                </ChatFileNavigation>
+              ) : null}
               <ChatComposer
-                key={composerGeneration}
-                host={composerHost}
+                key={questions.composerKey}
+                host={questions.host}
                 choice={composerChoice}
               />
             </div>

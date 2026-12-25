@@ -63,6 +63,8 @@ function keepCaret(event: PointerEvent<HTMLElement>): void {
 /** The TipTap composer, behind the same host as the classic one. */
 export function RichComposer({ host }: { host: ComposerHost }) {
   const { chat, models, files, send, options, workers } = host
+  const { answerActions } = send
+  const answering = answerActions !== undefined
   const capabilities = chat.capabilities ?? ALL_HARNESS_CAPABILITIES
   const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
   const sendKey = useSendKey()
@@ -86,6 +88,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
 
   const submit = () =>
     state.submit(() => {
+      if (answering) return
       // The sent bubble forms out of where the words were.
       const rect = shellRef.current
         ?.querySelector('.composer-editor > :first-child')
@@ -114,7 +117,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     chat.harness && chat.harness !== DEFAULT_HARNESS_ID ? chat.harness : null
   const placeholder = chat.blocked
     ? (chat.blockedPlaceholder ?? 'chat unavailable…')
-    : send.streaming
+    : send.streaming && !answering
       ? send.queueWhileStreaming
         ? 'Queue a message…'
         : 'Generating a response…'
@@ -147,15 +150,21 @@ export function RichComposer({ host }: { host: ComposerHost }) {
     />
   )
   const sendButton = (
-    <SendButton
-      streaming={send.streaming}
-      stopping={send.stopping}
-      hasContent={state.hasContent}
-      queues={send.queueWhileStreaming}
-      disabled={!state.canSend}
-      onSend={submit}
-      onStop={send.stop}
-    />
+    <>
+      {answerActions}
+      {answering && !send.streaming ? null : (
+        <SendButton
+          streaming={send.streaming}
+          stopping={send.stopping}
+          hasContent={state.hasContent}
+          // An answer doesn't queue: only Stop stands beside its buttons.
+          queues={send.queueWhileStreaming && !answering}
+          disabled={!state.canSend}
+          onSend={submit}
+          onStop={send.stop}
+        />
+      )}
+    </>
   )
   const settingsButton = (
     <Button
@@ -184,6 +193,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       data-composer="rich"
       data-composer-streaming={send.streaming || undefined}
       data-composer-compact={oneRow || undefined}
+      data-composer-answering={answering || undefined}
       data-composer-welcome={chat.showSuggestions || undefined}
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
       className="learn-iii-composer composer-shell relative"
@@ -265,7 +275,10 @@ export function RichComposer({ host }: { host: ComposerHost }) {
               {draftEditor}
             </div>
             {oneRow ? (
-              <span className="flex" onPointerDown={keepCaret}>
+              <span
+                className="flex items-center gap-1"
+                onPointerDown={keepCaret}
+              >
                 {sendButton}
               </span>
             ) : (
