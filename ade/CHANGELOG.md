@@ -11,7 +11,8 @@
 - **A mentioned chat shows its title as it is now.** Rename a chat and every `@session` pill and
   its preview card say the new name at once, in every open tab; delete it and the pill stops being
   a link. Before, a pill kept the title it had read until it was drawn again. A title that is
-  cleared goes away too, also in the chat list, where the old one stayed until a reload.
+  cleared goes away too, also in the chat list, where the old one stayed until a reload. After
+  a break in the connection the names on screen are read again, as a rename may have been missed.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 

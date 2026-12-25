@@ -15,6 +15,7 @@ import {
   mentionDeleted,
   mentionRenamed,
   primeMentionView,
+  refreshMentionViews,
   requestMentionView,
 } from '@/lib/mentions/views'
 import { WorkerMentionPill } from '../mentions/WorkerMentionPill'
@@ -258,6 +259,51 @@ describe('ChatName', () => {
     await answer({ id: 's_1', label: 'New name' })
     await settle()
     expect(get).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads its chat again after a break, and shows the old name until then', async () => {
+    await render(
+      <>
+        <ChatName sessionId="s_1" />
+        <ChatName sessionId="s_1" />
+      </>,
+    )
+    // Renamed while nobody here could hear of it.
+    const answer = heldRead()
+    await act(async () => refreshMentionViews())
+    expect(button()?.textContent).toBe('Fix login bug')
+    await answer({ id: 's_1', label: 'Fix the login loop' })
+    expect(button()?.textContent).toBe('Fix the login loop')
+    expect(get).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not wait for a read the break cut off', async () => {
+    const answer = heldRead()
+    await render(<ChatName sessionId="s_1" />)
+    stored.s_1 = 'Fix the login loop'
+    await act(async () => refreshMentionViews())
+    await settle()
+    expect(button()?.textContent).toBe('Fix the login loop')
+    await answer({ id: 's_1', label: 'Fix login bug' })
+    expect(button()?.textContent).toBe('Fix the login loop')
+  })
+
+  it('takes no late answer from before the break, shown or pushed out', async () => {
+    for (const others of [0, 501]) {
+      const answer = heldRead()
+      const read = requestMentionView('session', 's_1', { force: true })
+      await settle()
+      await act(async () => {
+        refreshMentionViews()
+        for (let i = 0; i < others; i++)
+          primeMentionView('session', { id: `more-${i}`, label: 'Other' })
+      })
+      await answer({ id: 's_1', label: 'Before the break' })
+      await read
+      expect(getMentionViewState('session', 's_1')).not.toMatchObject({
+        view: { label: 'Before the break' },
+      })
+    }
   })
 
   it('stays deleted when a late answer finds its entry pushed out', async () => {
