@@ -1,6 +1,6 @@
 // Copyright (c) 2026 T3 Tools Inc. (MIT, see ade/NOTICE)
 // From apps/web/src/components/pullRequest/useInlineActionConfirm.ts.
-import { type MouseEvent, useState } from 'react'
+import { type KeyboardEvent, type MouseEvent, useState } from 'react'
 
 const HOLDS_MS = 3_000
 
@@ -16,6 +16,8 @@ interface Armed {
 /**
  * A click arms a button, and only the second one does it. After three seconds,
  * with Escape, a press elsewhere or another window in front it is as before.
+ * Unlike T3's, a double click and a key held down count once: nobody has read
+ * the question by then.
  *
  * `subject`: everything the click stands for, such as the commit. When that
  * changes in between, the second click is a first one again.
@@ -71,7 +73,12 @@ export function useSecondClick(subject: string) {
     isArmed: (action: string) => active?.action === action,
     props: (action: string, onConfirm: () => void) => ({
       ref: active?.action === action ? active.ref : undefined,
+      onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
+        if (event.repeat && (event.key === 'Enter' || event.key === ' '))
+          event.preventDefault()
+      },
       onClick: (event: MouseEvent<HTMLElement>) => {
+        if (event.detail > 1) return
         if (
           active?.action === action &&
           active.element === event.currentTarget

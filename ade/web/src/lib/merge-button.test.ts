@@ -71,7 +71,14 @@ it('names what auto-merge will do', () => {
 it('passes on the service’s reason, or says what to look at', () => {
   const reason = 'At least 1 approving review is required.'
   expect(refusal('merge', reason)).toBe(reason)
-  for (const nothing of ['', 'gh exited 1', 'GitHub CLI command failed.'])
+  const called = 'github::pr::merge: gh exited 1:'
+  expect(refusal('merge', `${called} ${reason}`)).toBe(reason)
+  for (const nothing of [
+    '',
+    'gh exited 1',
+    called,
+    'GitHub CLI command failed.',
+  ])
     expect(refusal('merge', nothing)).toContain('Check that you have write')
   expect(refusal('merge', 'x'.repeat(900))).toHaveLength(320)
 })

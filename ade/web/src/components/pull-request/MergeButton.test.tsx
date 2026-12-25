@@ -52,6 +52,31 @@ it('merges with the second click only', async () => {
   expect(label()).toBe('Squash and merge')
 })
 
+it('takes a double click and a key held down for one', async () => {
+  await show()
+  const twice = (detail: number) =>
+    act(async () => {
+      button().dispatchEvent(new MouseEvent('click', { bubbles: true, detail }))
+    })
+  await twice(1)
+  await twice(2)
+  expect(onConfirm).not.toHaveBeenCalled()
+  const held = new KeyboardEvent('keydown', {
+    key: 'Enter',
+    repeat: true,
+    bubbles: true,
+    cancelable: true,
+  })
+  await act(async () => {
+    button().dispatchEvent(held)
+  })
+  // The browser clicks for it otherwise.
+  expect(held.defaultPrevented).toBe(true)
+  expect(document.querySelector('[role=status]')?.textContent).toContain(
+    'Press again',
+  )
+})
+
 it.each([
   ['three seconds', () => vi.advanceTimersByTime(3_000)],
   [
@@ -96,7 +121,10 @@ it('does nothing while it can’t be done, and says why', async () => {
   await click()
   expect(onConfirm).not.toHaveBeenCalled()
   await show({ sending: true })
-  expect(button().disabled).toBe(true)
+  // It keeps the focus, and takes no click.
+  expect(button().getAttribute('aria-disabled')).toBe('true')
+  await click()
+  expect(onConfirm).not.toHaveBeenCalled()
   expect(label()).toBe('Merging…')
 })
 

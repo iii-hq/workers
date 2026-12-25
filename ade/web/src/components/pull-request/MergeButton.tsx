@@ -14,6 +14,7 @@ import {
   methodLabel,
   sureLabel,
 } from '@/lib/merge-button'
+import { cn } from '@/lib/utils'
 import { useSecondClick } from './use-second-click'
 
 const BUSY = { merge: 'Merging…', 'turn-on-auto-merge': 'Turning it on…' }
@@ -59,43 +60,57 @@ export function MergeButton({
     : isArmed
       ? sureLabel(does, commit, base)
       : null
+  const dim = why ? 'opacity-50' : undefined
   return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            size="xs"
-            disabled={busy || sending}
-            // Not `disabled`: it still has to say why.
-            aria-disabled={why ? true : undefined}
-            aria-description={why ?? undefined}
-            aria-label={label ?? full}
-            data-agent-confirm={`${full} ${name}`}
-            {...(why
-              ? {}
-              : isAskedElsewhere
-                ? { onClick: onConfirm }
-                : second.props(does, onConfirm))}
-          >
-            {isArmed ? <Check aria-hidden /> : <GitMerge aria-hidden />}
-            <span className="grid">
-              {/* It may grow under the pointer, and never shrinks away from it. */}
-              <span aria-hidden className="invisible col-start-1 row-start-1">
-                {short}
+    <>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              size="xs"
+              variant={why ? 'secondary' : 'default'}
+              disabled={busy || sending}
+              // Or the focus is gone, also when it is refused.
+              focusableWhenDisabled
+              // Not `disabled`: it still has to say why.
+              aria-disabled={why || busy || sending ? true : undefined}
+              aria-description={why ?? undefined}
+              aria-label={label ?? full}
+              data-agent-confirm={`${full} ${name}`}
+              {...(why
+                ? {}
+                : isAskedElsewhere
+                  ? { onClick: onConfirm }
+                  : second.props(does, onConfirm))}
+            >
+              {isArmed ? (
+                <Check aria-hidden />
+              ) : (
+                <GitMerge aria-hidden className={dim} />
+              )}
+              <span className={cn('grid', dim)}>
+                {/* It may grow under the pointer, and never shrinks away from it. */}
+                <span aria-hidden className="invisible col-start-1 row-start-1">
+                  {short}
+                </span>
+                <span className="col-start-1 row-start-1 max-w-72 truncate">
+                  {label ?? short}
+                </span>
               </span>
-              <span className="col-start-1 row-start-1 max-w-72 truncate">
-                {label ?? short}
-              </span>
-            </span>
-          </Button>
-        }
-      />
-      <TooltipContent className="max-w-72">
-        {why ??
-          (does === 'merge'
-            ? `${full}: commit ${commit.slice(0, 7)} into ${base}`
-            : `${full}. ${autoMergeWaits(provider)}`)}
-      </TooltipContent>
-    </Tooltip>
+            </Button>
+          }
+        />
+        <TooltipContent className="max-w-72">
+          {why ??
+            (does === 'merge'
+              ? `${full}: commit ${commit.slice(0, 7)} into ${base}`
+              : `${full}. ${autoMergeWaits(provider)}`)}
+        </TooltipContent>
+      </Tooltip>
+      {/* Another name for the button isn't read out everywhere. */}
+      <span role="status" className="sr-only">
+        {isArmed ? 'Press again to confirm.' : ''}
+      </span>
+    </>
   )
 }

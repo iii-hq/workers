@@ -19,7 +19,8 @@ export interface MergeFacts {
   misses: boolean
   /** How this repository lets it in, by the service's names. */
   methods: readonly string[]
-  /** What this account may do. */
+  /** What this account may do. Auto-merge only while there is something to
+   * wait for: with nothing missing the service merges at once. */
   canMerge: boolean
   canMarkReady: boolean
   canTurnOnAutoMerge: boolean
@@ -106,6 +107,9 @@ export const autoMergeWaits = (provider: string) =>
       : 'What is pushed until then goes in too.'
   }`
 
+export const QUEUE_WAITS =
+  'It is merged when its turn comes. A push takes it out of the queue.'
+
 const IN_QUEUE: Record<string, string> = {
   queued: 'waiting',
   mergeable: 'ready to merge',
@@ -128,6 +132,9 @@ const HINTS = {
     'Check that you have write access, and that it isn’t merged already.',
 }
 
+/** The function and the tool that were called: nothing for a person. */
+const CALLED = /^[\w-]+(::[\w-]+)+: ((gh|glab) exited \d+:?\s*)?/
+
 /** Says that it failed, and not why. */
 const SAYS_NOTHING = [
   /^(github|gitlab)?\s*(cli|api|gh|glab)?\s*(command\s*)?failed\.?$/i,
@@ -139,7 +146,7 @@ const LONGEST = 320
 
 /** The service's own reason, or what to look at when it gives none. */
 export function refusal(what: keyof typeof HINTS, message: string): string {
-  const reason = message.trim()
+  const reason = message.trim().replace(CALLED, '').trim()
   if (!reason || SAYS_NOTHING.some((pattern) => pattern.test(reason)))
     return `The service refused it. ${HINTS[what]}`
   const letters = [...reason]
