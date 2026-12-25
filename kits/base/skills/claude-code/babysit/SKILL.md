@@ -22,14 +22,8 @@ again and again.
 ## 1. Find who watches it
 
 Call `engine::functions::list` with `{ "search": "::watch" }`. A watch is four functions under one prefix,
-`<worker>::<thing>`: `on-event`, `watch`, `unwatch` and `watch-status`. Known ones, which may not all be here:
-
-| The thing | Look for |
-|---|---|
-| A pull request or an issue on GitHub | `github::pr::watch`, `github::issue::watch` |
-| A channel, thread or person in Slack | a `slack::…::watch` |
-| A web page | a `web::…::watch` |
-| Mail, or the reply to one | `email::message::watch`, else the event `email::on-new-mail` |
+`<worker>::<thing>`: `on-event`, `watch`, `unwatch` and `watch-status`, such as `github::pr::watch` for a pull request.
+What is not in that list is not here.
 
 - **A watch fits:** go to step 2.
 - **None fits:** list `{ "search": "::on-" }`. With an event that fits, go to "An event without a watch", else to
@@ -52,14 +46,18 @@ Events are not replayed, so whatever happens before you observe is lost.
    - `action`: what the user reads when it fires;
    - `lifecycle.expires_in_ms`: a little more than the time until the end. Without it the observer is gone after 10
      minutes.
+
+   When the answer's `note` says PENDING, no worker hosts the event at the moment and nothing can bring you back: remove
+   the observer, say so and stop.
 4. **Call `watch`** with the same `watch_id`, the thing and `expires_at`. If it fails, call `unwatch` with that
    `watch_id`: a failed call may have left a watch that goes on by itself. An answer that there is no such watch is
    fine. Then, and also when the call was declined, remove the observer with `harness::unobserve` and say why.
 5. **Read the thing whole, once,** with the worker's own function, such as `github::item` with `fresh: true`. What
    already needs doing (a failed check, an open question) will not come as an event: do it now.
-6. **Tell the user** in a sentence or two what you watch, what brings you back and when it stops. If observing needed
-   an approval, add that it may ask again after each notification and that nothing goes on until they answer. End your
-   turn.
+6. **Tell the user** in a sentence or two what you watch, what brings you back and when it stops. When `watch` answered
+   `preparing`, ask `watch-status` once now. Still `preparing` means that it does not see changes yet: say so, with what
+   `health` waits for, and do not call it watched. If observing needed an approval, add that it may ask again after each
+   notification and that nothing goes on until they answer. End your turn.
 
 For `github::pr::watch` pass `stop_on: "closed"`. When the `args_format` of `github::pr::on-event` knows no
 `notify_bot_edits`, also observe with
@@ -77,12 +75,14 @@ show that to the user.
 5. **Otherwise observe again before your turn ends,** as in step 2.3 with the same `watch_id`, `label` and end. Your
    observer delivered once and is gone.
 6. **Then read the thing once more, as in step 2.5, and `watch-status`.** What came while you worked may have reached
-   nobody: handle it now. `active` and `preparing` are fine: end your turn. A watch that stopped while nobody observed
-   it says nothing by itself:
+   nobody: handle it now. `active` is fine: end your turn. `preparing` too, once you have said that it does not see
+   changes at the moment and what `health` waits for. A watch that stopped while nobody observed it says nothing by
+   itself:
    - done, or its end has passed: say how it ended and go to step 4;
    - otherwise call `watch` again with the same values. If that is refused, or it is still neither `active` nor
      `preparing`, end the old one as in step 2.4 (`unwatch`, then remove the observer) and start at step 2 with a new
-     `watch_id` and the same end.
+     `watch_id` and the same end. If `unwatch` failed or was declined, first say that the old watch still runs and until
+     when.
 
 A notice that your observer expired is not an event: go on at 3.5, or say that the time is over.
 
@@ -90,7 +90,8 @@ A notice that your observer expired is not an event: go on at 3.5, or say that t
 
 When the job is done or the user says stop, call `unwatch`, then `harness::unobserve` for the observer that is left, and
 say that it is over. `harness::observers::list` finds an `observer_id` you no longer have, by its label. If `unwatch`
-fails, say that the watch still runs and until when.
+fails, say that the watch still runs and until when. Read its answer too: with a `status` such as `cleanup_pending` the
+watch has stopped, but something it set up is still there. Say what, from `health`, instead of only that it is over.
 
 ## An event without a watch
 
@@ -98,8 +99,9 @@ fails, say that the watch still runs and until when.
    `email::on-new-mail`. Nobody holds events for you here, so pass `once: false`, with `lifecycle.expires_in_ms` for the
    end and `lifecycle.max_fires`, such as 20, against a flood. Give it a `label` as in step 2.3.
 2. Read the present state once, then tell the user as in step 2.6, with both limits: it ends without a word at either.
-3. On each notification do steps 3.1 to 3.3. The observer stays. When `harness::observers::list` no longer has it, that
-   was the last one: observe again or say that it is over.
+3. On each notification do steps 3.1 to 3.3. The observer stays. When `harness::observers::list` no longer has it, one of
+   the two limits was reached. They are for the whole job, not for one observer: say which it was and ask before you
+   observe again.
 4. When the job is done, remove it with `harness::unobserve`.
 
 ## Nothing here watches it

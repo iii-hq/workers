@@ -25,7 +25,9 @@ a watch ended. Follow the rules below, not those details.
 **Nothing is replayed.** An observer gets the calls made while it is active and
 none from before. So a consumer observes first, then reads the current state
 once, then relies on the events. Say this in the event's description when the
-worker has a function that reads the state.
+worker has a function that reads the state. A change made in between is in that
+answer and also comes as an event, so a consumer that acts on changes compares
+the event with what it has read, for example by the record's version.
 
 An event a worker cannot raise by itself needs a look at the source. Use a
 webhook where the service can reach the engine. Otherwise look on an interval,
@@ -119,11 +121,19 @@ last event may have no items when only the watch ended, as with `expired`.
 - **Not to nobody.** An agent's observer usually delivers once and is gone until
   the agent observes again at the end of its turn. Hold what happens meanwhile
   and tell it as one event when somebody observes again. Ask right before the
-  call whether somebody does: only what reached an observer counts as told.
+  call whether somebody does, and wait for the call to return, so not with
+  `Void`: without an observer, or when the call fails, the news is still to be
+  told.
 - **Not to somebody else instead.** Only an observer that names this watch, by
   its args or a filter that refuses other ids, is the agent being there. One of
   every watch, such as a log, gets the event too, but what only it heard does
   not count as told, and it does not keep the watch of an agent that is gone.
+- **At least once, not exactly once.** Store news before the call and mark it as
+  told after. A worker that stops in between tells it again, with the same ids.
+  Nor does the call say whether an observer's target got the event: one that
+  leaves at that moment misses it. So an observer that must act once remembers
+  the ids it has handled, and an agent reads the thing once more after it
+  observes again.
 - **Text by others is data.** Say so in the description, and shorten it.
 
 ### When it ends
@@ -133,7 +143,7 @@ with one last event that says why, when:
 
 | `stopped_because` | When |
 |---|---|
-| `done` | The thing is merged, closed, resolved or deleted |
+| `done` | The thing is merged, closed, resolved or deleted. With `stop_on`, only what was chosen there: a pull request watched until it is merged goes on when it is closed without that |
 | `expired` | `expires_at` has passed. It is required, and the worker caps it |
 | `no_observer` | Nobody has observed the watch for a while. Allow more than a turn: an observer that delivers once is gone until the agent observes again |
 | `unreadable` | Reading failed several times in a row (8 is a good number). One failure is not an end: keep the state and try again later |
@@ -172,4 +182,5 @@ the event from being called.
 - The account's own change and a "running" notice raise nothing.
 - Each row of "When it ends" ends the watch, once, with its `stopped_because`.
 - Each row of "Calling `watch` again" does what it says.
-- A restarted worker reports nothing a second time and loses nothing.
+- A restarted worker loses nothing, and what it had marked as told does not come
+  again. What it tells a second time keeps its `event_id`.
