@@ -980,6 +980,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
                 "options":{"require_existing_session":true}})),
             target.clone(),
             Some(read_before.clone()),
+            Vec::new(),
         )
     };
 
