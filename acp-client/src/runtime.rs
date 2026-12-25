@@ -69,7 +69,7 @@ pub struct SessionRow {
     pub session_id: String,
     /// The key of the agent's entry.
     pub agent: String,
-    /// Of the entry the ACP session was opened with.
+    /// Of the entry the ACP session was last opened with.
     pub fingerprint: String,
     pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

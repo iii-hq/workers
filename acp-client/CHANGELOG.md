@@ -10,8 +10,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **A Codex chat keeps its session when the adapter changes.** Another version
   of `codex-acp`, or the installed one in place of `npx`, started a new Codex
   session with the earlier messages as text. Codex finds a session by its id,
-  so the chat now goes on in it. An older version that can't read it still
-  gets a new session, and the chat says so.
+  so the chat now goes on in it. When the adapter refuses it, the chat still
+  gets a new session, and says so.
 
 ### Added
 
