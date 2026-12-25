@@ -487,8 +487,9 @@ fn is_file(part: &str) -> bool {
     let Some((before, end)) = name.rsplit_once('.') else {
         return false;
     };
-    let hidden =
-        before.is_empty() && end.len() > 1 && end.chars().all(|c| c.is_ascii_alphanumeric());
+    // `.gitignore`, and not `.NET`.
+    let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    let hidden = before.is_empty() && end.len() > 1 && end != "net" && end.chars().all(plain);
     hidden || (!before.is_empty() && ENDINGS.contains(&end.to_ascii_lowercase().as_str()))
 }
 

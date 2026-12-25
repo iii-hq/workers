@@ -50,6 +50,7 @@
     ["@iii-dev/native-ui", "@iii-dev/native-ui"],
     ["Fixed at src/sync.ts:42, then ran it.", "Fixed at sync.ts:42, then ran it."],
     ["Deno/Node.js and React/Next.js", "Deno/Node.js and React/Next.js"],
+    ["Java/.NET", "Java/.NET"],
     ["--manifest-path=voice/src/Cargo.toml", "--manifest-path=Cargo.toml"],
     ["https://en.wikipedia.org/wiki/Mercury_(planet)", "en.wikipedia.org"],
     ["See https://a.example.com/x, https://b.example.com/y and src/a.rs;src/b.rs", "See a.example.com, b.example.com and a.rs;b.rs"],
