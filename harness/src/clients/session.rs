@@ -58,6 +58,9 @@ pub struct SessionLink {
     /// `metadata.read_only` is true: an agent's own sub-agent, which its
     /// worker answers for.
     pub read_only: bool,
+    /// Its last write: an entry, its status or its metadata. Milliseconds
+    /// since epoch.
+    pub updated_at: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -82,6 +85,9 @@ struct LoadedSessionMeta {
     /// Milliseconds since epoch.
     #[serde(default)]
     created_at: i64,
+    /// Milliseconds since epoch.
+    #[serde(default)]
+    updated_at: i64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -676,6 +682,7 @@ impl SessionClient {
                         .map(str::to_string),
                     status: meta.status,
                     read_only: metadata.get("read_only").and_then(Value::as_bool) == Some(true),
+                    updated_at: meta.updated_at,
                 });
             }
 

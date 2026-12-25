@@ -62,6 +62,11 @@ pub struct StatusReport {
     /// (`observing == !terminal`). Pollers (e.g. workflow reconcile) must
     /// treat `completed && observing` as still running.
     ///
+    /// In a session another harness runs, an ended turn is observing while a
+    /// queued message starts next, or while a sub-agent Claude Code started
+    /// itself still works or has just ended: Claude Code then goes on in a turn
+    /// of its own. `terminal` does not know of such a sub-agent.
+    ///
     /// Serialized under `observing` and, as a deprecated alias of `observing`
     /// kept for workers built before the rename, under `expects_wake` with the
     /// same value.

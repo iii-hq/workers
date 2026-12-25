@@ -171,15 +171,22 @@ async fn submitted_result(
 /// cover a turn it did not check (worker down, hook timeout).
 const MAX_JSON_CORRECTIONS: u32 = 2;
 
+/// The `session` of a send into a node's session that is there: it names the
+/// run its message comes from, and the harness keeps the session as it is. Pure.
+fn sent_by(run_id: &str, title: Option<&str>) -> Value {
+    json!({ "metadata": { "started_by": { "name": title, "id": run_id } } })
+}
+
 /// The `harness::send` payload of correction `n` for a JSON node's session. The
 /// key is deterministic, so resending after a lost reply is a harness no-op. Pure.
-fn correction_payload(session_id: &str, n: u32, reason: &str) -> Value {
+fn correction_payload(session_id: &str, sent_by: Value, n: u32, reason: &str) -> Value {
     json!({
         "session_id": session_id,
         // Only iii's nodes are corrected: the harness refuses another session.
         "harness": "iii",
         "idempotency_key": format!("{session_id}#correction{n}"),
         "message": crate::functions::validate_result::RETRY_PROMPT.replace("{reason}", reason),
+        "session": sent_by,
     })
 }
 
@@ -195,6 +202,7 @@ async fn correct_json_node(
     timeout_ms: u64,
 ) -> NodeOutcome {
     let run_id = record.run_id.clone();
+    let sent_by = sent_by(&run_id, record.title.as_deref());
     let Some((cp, sid)) = record
         .nodes
         .get_mut(uid)
@@ -207,7 +215,7 @@ async fn correct_json_node(
     }
     let request = iii_sdk::CallRequest {
         function_id: "harness::send".into(),
-        payload: correction_payload(&sid, cp.corrections, &reason),
+        payload: correction_payload(&sid, sent_by, cp.corrections, &reason),
         action: None,
         timeout_ms: Some(timeout_ms),
     };
@@ -356,12 +364,13 @@ fn still_due(cp: &mut NodeCheckpoint, resp: &Value, timeout_ms: u64, now: i64) -
 /// The `harness::send` payload that continues a node's session. It names no
 /// options, so the turn inherits the session's model, profile, functions and
 /// folder; the key makes a resend after a lost reply a harness no-op. Pure.
-fn continue_payload(session_id: &str) -> Value {
+fn continue_payload(session_id: &str, sent_by: Value) -> Value {
     json!({
         "session_id": session_id,
         "harness": "iii",
         "idempotency_key": format!("{session_id}#transient-retry"),
         "message": CONTINUE_PROMPT,
+        "session": sent_by,
     })
 }
 
@@ -429,6 +438,7 @@ async fn send_due_retries(
             timeout_ms: Some(cfg.dispatch_timeout_ms),
         })
     };
+    let sent_by = sent_by(&run_id, record.title.as_deref());
     for (uid, sid) in due {
         let status = call(
             "harness::status",
@@ -448,7 +458,7 @@ async fn send_due_retries(
                 continue;
             }
         }
-        let reply = call("harness::send", continue_payload(&sid))
+        let reply = call("harness::send", continue_payload(&sid, sent_by.clone()))
             .await
             .map(|resp| resp["turn_id"].as_str().map(str::to_string))
             .map_err(|e| e.to_string());
@@ -1132,10 +1142,11 @@ mod tests {
 
     #[test]
     fn correction_payload_resends_the_retry_prompt_under_a_key_per_correction() {
-        let payload = correction_payload("wf_r_a@r0", 1, "bad");
+        let payload = correction_payload("wf_r_a@r0", sent_by("r", None), 1, "bad");
         assert_eq!(payload["session_id"], "wf_r_a@r0");
         assert_eq!(payload["idempotency_key"], "wf_r_a@r0#correction1");
         assert_eq!(payload["harness"], "iii");
+        assert_eq!(payload["session"], sent_by("r", None));
         let message = payload["message"].as_str().unwrap();
         assert!(
             message.contains(": bad.") && !message.contains("{reason}"),
@@ -1835,14 +1846,15 @@ mod tests {
 
     #[test]
     fn continue_payload_names_no_options_under_one_key_per_session() {
-        let payload = continue_payload("wf_r_ro#2@r0");
+        let payload = continue_payload("wf_r_ro#2@r0", sent_by("r", Some("Weekly")));
         assert_eq!(
             payload,
             json!({
                 "session_id": "wf_r_ro#2@r0",
                 "harness": "iii",
                 "idempotency_key": "wf_r_ro#2@r0#transient-retry",
-                "message": CONTINUE_PROMPT
+                "message": CONTINUE_PROMPT,
+                "session": { "metadata": { "started_by": { "name": "Weekly", "id": "r" } } }
             })
         );
     }

@@ -204,15 +204,17 @@ other harness of `harness::harnesses::list`, instead of iii's own agent loop:
 ```
 
 - **Who may start it.** That agent works with the person's own permissions
-  there, and its permission questions come to the person as Chat cards. An agent
-  that hands work to another harness needs the person's approval each time
-  (`harness::spawn`), so `workflow::start` refuses `harness` whenever an agent
-  may be behind the call: a call from a turn, one a turn caused (its session in
-  the call's metadata or baggage), an observer's, one through a worker that
-  calls for others (`code-runner`, `sandbox-code-runner`, `mcp-server`, `mesh`,
-  `bridge`, `queue`, the harness), and one the engine names no caller for. An app, the CLI, a cron
-  schedule and any other worker may start it: like `harness::send`, they are
-  trusted to act for the person.
+  there, and its permission questions come to the person as Chat cards. So
+  `workflow::start` takes `harness` only from the workers a person lists in
+  `harness_callers`, in the worker's settings (Harness callers). It is empty at
+  first, so nobody may. An entry is the name the engine gives the calling worker,
+  under Compose its container's: `cron` for schedules; a `*` at the end stands
+  for any ending, `browser:*` for the browser. A worker says its name itself, so
+  an entry is no proof of who calls, and `*` alone lets everyone in. A call
+  marked as an agent's is refused whatever is listed: one from a turn, one a
+  turn caused (its session in the call's metadata or baggage), an observer's, and
+  one the engine names no caller for. An agent hands work to another harness with
+  `harness::spawn`, which the person approves each time.
 - **What it takes.** `task`, `reads`, `fanout`, `model`, `provider`, `effort`,
   `filesystem_root`, `timeout_ms`, `retries`, `on_error`, `when`,
   `skip_if_read_skipped`, `label` and `phase`; it may be in a loop's `body`.
@@ -232,13 +234,24 @@ other harness of `harness::harnesses::list`, instead of iii's own agent loop:
   error. A turn that waits on a card is not finished, but the wait counts toward
   `timeout_ms`: give such a node a long one, and `"retries": 0` if its work must
   not be repeated.
+- **Work in the background.** Claude Code can end a turn while sub-agents it
+  started still work, and go on in a new turn when they end: the node waits for
+  that turn. It no longer waits for a sub-agent that wrote nothing for 10
+  minutes, nor when no new turn started within a minute of a sub-agent's end.
+  It does not wait for background commands (shells, monitors), which may run for
+  ever, nor for the turn Claude Code starts for a sub-agent that ended just
+  before the turn did: the result is then the reply before it. Ask in the `task`
+  for the work to finish before the last reply. A stop or a `timeout_ms` that
+  comes while only sub-agents work ends the node, not them: they go on until they
+  are done, also beside a retry (`"retries": 0` starts none).
 - **A worker restart.** The definition and the input accepted at start are kept
   in memory only. After a restart a node that was sent goes on; one not sent yet
   fails: start again with `from_run`.
 
 **Who started the chat.** Every node session carries
 `metadata.started_by: { name, id }`: the run's `title`, else the node's
-`label`, else the session's title; and the `run_id`.
+`label`, else the session's title; and the `run_id`. A message the worker sends
+into a node's chat later (a correction, a continue) names the run too.
 
 ### Fanout
 

@@ -3018,11 +3018,12 @@ pub(crate) fn default_concurrency(def: &mut WorkflowDef, cfg: &crate::config::Wo
 /// harness turn is never blocked.
 pub async fn handle(deps: &Deps, mut req: StartRequest) -> Result<StartResponse, WorkflowError> {
     validate_def(&req.definition)?;
-    let agent_behind = foreign::agent_behind(
+    let refused = foreign::refused(
         req.caller_session_id.as_deref(),
         iii_sdk::current_invocation().as_ref(),
+        &deps.cfg().await.harness_callers,
     );
-    foreign::check_run(&req.definition, req.budget.is_some(), agent_behind)?;
+    foreign::check_run(&req.definition, req.budget.is_some(), refused.as_deref())?;
     if req
         .caller_fs_root
         .as_deref()

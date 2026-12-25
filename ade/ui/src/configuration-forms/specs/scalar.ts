@@ -755,6 +755,17 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           toggle('inject_guidance', 'Inject guidance', guidanceDescription, { defaultValue: true }),
         ],
       },
+      {
+        title: 'Other harnesses',
+        fields: [
+          stringList(
+            'harness_callers',
+            'Harness callers',
+            'Workers that may start a run with a step in Claude Code, Codex or another harness, which works with your own permissions there. Empty: nobody. cron is your schedules.',
+            { itemLabel: 'Worker' },
+          ),
+        ],
+      },
     ],
     expectedFields: [
       'default_pending_timeout_ms',
@@ -762,6 +773,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'dispatch_timeout_ms',
       'max_node_retries',
       'inject_guidance',
+      'harness_callers[]',
     ],
   },
 ]

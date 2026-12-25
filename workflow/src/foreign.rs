@@ -3,11 +3,12 @@
 //!
 //! That harness runs its own agent with the person's own permissions there, and
 //! applies nothing of what bounds an iii node: no dispatch policy, no pre-call
-//! hook, no budget. So `workflow::start` refuses what it would ignore, and
-//! refuses `harness` on every call an agent could be behind: an agent hands
-//! work to another harness with `harness::spawn`, which a person approves each
-//! time. Such a node is sent only as this process accepted it at start
-//! ([`Accepted`]): what is asked of a person's own agent is what was started.
+//! hook, no budget. So `workflow::start` refuses what it would ignore, and takes
+//! `harness` only from a caller the person listed (`harness_callers`), never on a
+//! call marked as an agent's: an agent hands work to another harness with
+//! `harness::spawn`, which a person approves each time. Such a node is sent only
+//! as this process accepted it at start ([`Accepted`]): what is asked of a
+//! person's own agent is what was started.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
@@ -98,32 +99,31 @@ pub fn node_problems(id: &str, node: &Map<String, Value>) -> Vec<String> {
 const SESSION_STAMP: &str = "__harness_session";
 /// The baggage an agent's turn runs in; it follows every call the turn causes.
 const SESSION_BAGGAGE: &str = "iii.session.id=";
-/// Workers that make a call for whoever asked, an agent included, under their
-/// own name: guest code, the harness, the MCP door, the queue, and the two that
-/// carry calls between engines. Guest code connects as `<worker>:<what runs>`.
-const RELAYS: [&str; 7] = [
-    "bridge",
-    "code-runner",
-    "harness",
-    "mcp-server",
-    "mesh",
-    "queue",
-    "sandbox-code-runner",
-];
 
-/// Why an agent may be behind the call `ctx`, `None` when none is. An agent's
-/// own call has the `caller_session_id` its pre-call hook stamped; one that
-/// reaches this worker another way skips that hook. A call nobody vouches for
-/// counts as an agent's. Pure.
-pub fn agent_behind(
+/// `worker` is one of `callers`: its name, or how it begins before a `*`. Pure.
+fn listed(worker: &str, callers: &[String]) -> bool {
+    callers.iter().any(|caller| match caller.strip_suffix('*') {
+        Some(start) => worker.starts_with(start),
+        None => worker == caller,
+    })
+}
+
+/// Why the call `ctx` may not start an agent of another harness, `None` when it
+/// may: it is not marked as an agent's, and the person listed its worker in
+/// `callers` (`harness_callers`). An agent's own call has the `caller_session_id` its
+/// pre-call hook stamped; one that reaches this worker another way skips that
+/// hook. A call nobody vouches for is refused. Pure.
+pub fn refused(
     caller_session_id: Option<&str>,
     ctx: Option<&InvocationCtx>,
-) -> Option<&'static str> {
+    callers: &[String],
+) -> Option<String> {
     if caller_session_id.is_some() {
-        return Some("an agent's turn made this call");
+        return Some("an agent's turn made this call".into());
     }
-    let Some((ctx, caller)) = ctx.and_then(|ctx| Some((ctx, ctx.caller.as_ref()?))) else {
-        return Some("the engine did not say who made this call");
+    let named = ctx.and_then(|ctx| Some((ctx, ctx.caller.as_ref()?.worker_name.as_deref()?)));
+    let Some((ctx, worker)) = named else {
+        return Some("the engine did not say who made this call".into());
     };
     let stamp = ctx.metadata.as_ref().and_then(|m| m.get(SESSION_STAMP));
     let in_a_turn = ctx.baggage.as_deref().is_some_and(|baggage| {
@@ -132,26 +132,26 @@ pub fn agent_behind(
             .any(|entry| entry.trim().starts_with(SESSION_BAGGAGE))
     });
     if stamp.is_some_and(|s| !s.is_null()) || in_a_turn {
-        return Some("an agent's turn caused this call");
+        return Some("an agent's turn caused this call".into());
     }
     if ctx.activation.is_some() {
-        return Some("an observer made this call, and an agent may have created it");
+        return Some("an observer made this call, and an agent may have created it".into());
     }
-    caller
-        .worker_name
-        .as_deref()
-        .and_then(|worker| worker.split(':').next())
-        .is_some_and(|worker| RELAYS.contains(&worker))
-        .then_some("it came through a worker that makes calls for agents")
+    (!listed(worker, callers)).then(|| {
+        format!(
+            "{worker:?}, which made this call, is not in `harness_callers` of the workflow \
+             configuration, where a person lists who may"
+        )
+    })
 }
 
-/// Refuses a run with a node of another harness that an agent may be behind, or
-/// with a run-wide limit that node would not keep. Nothing for a run without
-/// one. Pure.
+/// Refuses a run with a node of another harness from a call that may not start
+/// one (`refused`), or with a run-wide limit that node would not keep. Nothing for
+/// a run without one. Pure.
 pub fn check_run(
     def: &WorkflowDef,
     budget: bool,
-    agent_behind: Option<&str>,
+    refused: Option<&str>,
 ) -> Result<(), WorkflowError> {
     let Some((id, harness)) = def
         .nodes
@@ -161,10 +161,10 @@ pub fn check_run(
         return Ok(());
     };
     let refuse = |why: String| Err(WorkflowError::InvalidDef(why));
-    if let Some(why) = agent_behind {
+    if let Some(why) = refused {
         return refuse(format!(
-            "node '{id}': `harness` {harness:?} is for a person's or a worker's own start, and \
-             {why}. An agent hands work to {harness} with `harness::spawn` {{\"harness\": \
+            "node '{id}': `harness` {harness:?} runs an agent with the person's own permissions, \
+             and {why}. An agent hands work to {harness} with `harness::spawn` {{\"harness\": \
              {harness:?}}}, which the person approves; drop `harness` to run the node in iii"
         ));
     }
@@ -442,6 +442,7 @@ pub fn as_iii(mut reply: Value, abort: bool) -> Value {
 mod tests {
     use super::*;
     use crate::functions::start::StartRequest;
+    use crate::reconcile::{NodeOutcome, status_outcome};
     use iii_sdk::protocol::{Activation, Caller};
 
     fn problems(node: Value) -> Vec<String> {
@@ -531,34 +532,55 @@ mod tests {
     // Prevents: an agent starting an agent of another harness, with the person's
     // own permissions, without the approval harness::spawn asks for.
     #[test]
-    fn a_call_an_agent_may_be_behind_is_told() {
-        let person = ctx("ade");
-        assert_eq!(agent_behind(None, Some(&person)), None);
-        assert_eq!(agent_behind(None, Some(&ctx("cron"))), None);
+    fn only_a_listed_worker_with_no_agent_behind_it_may() {
+        let callers = ["browser:*".to_string(), "cron".to_string()];
+        let why = |session: Option<&str>, ctx: Option<&InvocationCtx>| {
+            refused(session, ctx, &callers).unwrap_or_default()
+        };
+        let person = ctx("browser:854e5a72");
+        assert_eq!(why(None, Some(&person)), "");
+        assert_eq!(why(None, Some(&ctx("cron"))), "");
         let other = InvocationCtx {
             baggage: Some("iii.tag.kind=x,k=iii.session.id".into()),
             metadata: Some(json!({ "k": 1, SESSION_STAMP: null })),
-            ..ctx("ade")
+            ..ctx("cron")
         };
-        assert_eq!(agent_behind(None, Some(&other)), None);
+        assert_eq!(why(None, Some(&other)), "");
 
-        assert!(agent_behind(Some("s_chat"), Some(&person)).is_some());
-        assert!(agent_behind(None, None).is_some());
+        // Nobody has to know a worker for it to be refused.
+        for unknown in [
+            "reports",
+            "browser",
+            "cron2",
+            "my-cron",
+            "code-runner",
+            "mcp-server",
+            "rbac-proxy:team::mcp-server",
+            "iii-cli:call",
+            "",
+        ] {
+            let why = why(None, Some(&ctx(unknown)));
+            assert!(why.contains("`harness_callers`"), "{unknown}: {why}");
+        }
+        assert!(refused(None, Some(&person), &[]).is_some());
+
+        assert!(why(Some("s_chat"), Some(&person)).contains("turn made"));
+        assert!(why(None, None).contains("did not say who"));
         let unnamed = InvocationCtx {
             caller: None,
-            ..ctx("ade")
+            ..ctx("cron")
         };
-        assert!(agent_behind(None, Some(&unnamed)).is_some());
+        assert!(why(None, Some(&unnamed)).contains("did not say who"));
         let stamped = InvocationCtx {
             metadata: Some(json!({ SESSION_STAMP: "s_chat" })),
-            ..ctx("harness")
+            ..ctx("cron")
         };
-        assert!(agent_behind(None, Some(&stamped)).is_some());
+        assert!(why(None, Some(&stamped)).contains("turn caused"));
         let caused = InvocationCtx {
             baggage: Some("k=v, iii.session.id=s_chat;p=1".into()),
-            ..ctx("github")
+            ..ctx("cron")
         };
-        assert!(agent_behind(None, Some(&caused)).is_some());
+        assert!(why(None, Some(&caused)).contains("turn caused"));
         let observed = InvocationCtx {
             activation: Some(Activation {
                 observer_id: "o".into(),
@@ -566,14 +588,7 @@ mod tests {
             }),
             ..ctx("cron")
         };
-        assert!(agent_behind(None, Some(&observed)).is_some());
-        let guests = [
-            "sandbox-code-runner:run",
-            "sandbox-code-runner:reports::weekly",
-        ];
-        for relay in RELAYS.into_iter().chain(guests) {
-            assert!(agent_behind(None, Some(&ctx(relay))).is_some(), "{relay}");
-        }
+        assert!(why(None, Some(&observed)).contains("observer"));
     }
 
     #[test]
@@ -706,5 +721,15 @@ mod tests {
         assert_eq!(as_iii(silent.clone(), false)["status"], "failed");
         assert_eq!(as_iii(silent.clone(), true), silent);
         assert_eq!(as_iii(Value::Null, false), Value::Null);
+        // Prevents: the reply before a later turn, or none yet, as the result.
+        for status in ["completed", "failed"] {
+            for result in [json!("Waiting for my sub-agents."), Value::Null] {
+                let goes_on = json!({ "status": status, "result": result, "observing": true });
+                assert_eq!(
+                    status_outcome(&as_iii(goes_on, false), false, false),
+                    NodeOutcome::StillRunning
+                );
+            }
+        }
     }
 }

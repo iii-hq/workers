@@ -23,7 +23,7 @@ use super::send::{DeliveryChannel, SendRequest, SendResponse};
 use super::status::{StatusReport, StatusRequest};
 use super::stop::{StopRequest, StopResponse};
 use crate::accounts_facade::conversations;
-use crate::clients::session::StoredSession;
+use crate::clients::session::{SessionLink, StoredSession};
 use crate::context_snapshot::ContextSnapshotV1;
 use crate::deps::Deps;
 use crate::error::HarnessError;
@@ -63,6 +63,23 @@ pub const ABSENCE_GRACE_MS: i64 = 30_000;
 
 /// The longest the liveness check sleeps without a registry change.
 pub const LIVENESS_TICK_MS: u64 = 60_000;
+
+/// How long after a turn's end a queued message counts as starting next. One
+/// that a failed drain left behind waits for the session's next turn, which
+/// may never come.
+const QUEUE_DRAIN_MS: i64 = 60_000;
+
+/// How long a working sub-agent of Claude Code's may write nothing before it
+/// counts as stuck, as provider-claude-code counts it.
+const SUBAGENT_QUIET_MS: i64 = 10 * 60_000;
+
+/// How long after a turn's end its sub-agents are looked for at all: that
+/// lists every session, and old conversations are asked about too.
+const SUBAGENT_LOOK_MS: i64 = 24 * 60 * 60_000;
+
+/// How long after a sub-agent's end Claude Code's own next turn may take to
+/// start.
+const SUBAGENT_HANDOVER_MS: i64 = 60_000;
 
 /// The `error` reason of a foreign session left `working` without a record.
 pub const LOST_TURN_REASON: &str =
@@ -341,6 +358,15 @@ pub struct ExtTurns {
     /// Since when (epoch ms) each namespace's turn function has been out of
     /// the registry.
     pub absent_since: Arc<Mutex<HashMap<String, i64>>>,
+    /// The sessions whose next queued message is out of the queue while its
+    /// turn has no record yet.
+    draining: Arc<Mutex<HashSet<String>>>,
+}
+
+impl ExtTurns {
+    fn draining(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.draining.lock().unwrap_or_else(|p| p.into_inner())
+    }
 }
 
 /// The [`ExtTurns::stop_timers`] id of a session's Stop deadline.
@@ -1607,16 +1633,17 @@ pub(crate) async fn finalize_locked(
             row.origin.as_ref(),
         )
         .await?;
-        crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
-        let opts = row.turn_opts.clone().unwrap_or_else(|| finished.opts());
-        let (next, failed) = launch(
-            deps,
-            &target,
-            session_id,
-            Some((&row.message, &row.entry_id)),
-            opts,
-        )
-        .await?;
+        // `harness::status` reads no row and no new turn in between.
+        deps.ext_turns.draining().insert(session_id.to_string());
+        let started = async {
+            crate::state::delete_queued(&deps.iii, session_id, &row.id, timeout).await?;
+            let opts = row.turn_opts.clone().unwrap_or_else(|| finished.opts());
+            let message = Some((&row.message, row.entry_id.as_str()));
+            launch(deps, &target, session_id, message, opts).await
+        }
+        .await;
+        deps.ext_turns.draining().remove(session_id);
+        let (next, failed) = started?;
         if row.channel == Some(DeliveryChannel::Notification) {
             mark_launched(deps, session_id, &row.entry_id, &next).await;
         }
@@ -2272,13 +2299,27 @@ pub async fn forget(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
 /// the session has none. The record's status is the turn's: a turn being
 /// stopped reads `running`. Verbose, a completed turn's `result` is the last
 /// reply its agent wrote, read from the transcript, for a caller that may read
-/// it ([`may_read_reply`]).
+/// it ([`may_read_reply`]). `observing` says that a later turn carries the
+/// outcome of an ended one ([`goes_on`]).
 pub async fn status(
     deps: &Deps,
     req: &StatusRequest,
 ) -> Result<Option<StatusReport>, HarnessError> {
-    let Some(record) = get_record(deps, &req.session_id).await? else {
+    let Some(mut record) = get_record(deps, &req.session_id).await? else {
         return Ok(None);
+    };
+    let observing = loop {
+        if goes_on(deps, &record).await {
+            break true;
+        }
+        if !just_ended(&record) {
+            break false;
+        }
+        // A queued message's turn may have started since the record was read.
+        match get_record(deps, &req.session_id).await? {
+            Some(newer) if newer.turn_id != record.turn_id => record = newer,
+            _ => break false,
+        }
     };
     let queued = if req.verbose {
         let timeout = deps.cfg().await.session_timeout_ms;
@@ -2325,8 +2366,8 @@ pub async fn status(
             .flatten(),
         skip_permissions: record.skip_permissions.filter(|_| req.verbose),
         children: Vec::new(),
-        observing: false,
-        expects_wake: false,
+        observing,
+        expects_wake: observing,
         open_asks: crate::ask_store::open_count(deps, &record.session_id).await?,
         observers: None,
         armed_wakes: None,
@@ -2343,6 +2384,67 @@ pub async fn status(
         context: req.verbose.then(|| foreign_snapshot(&record)).flatten(),
         todo: None,
     }))
+}
+
+/// Whether `record`'s turn ended so recently that its queue may still drain.
+fn just_ended(record: &ExtTurnRecord) -> bool {
+    record
+        .ended_at
+        .is_some_and(|at| AgentMessage::now_ms() - at < QUEUE_DRAIN_MS)
+}
+
+/// Whether the ended turn `record` is not the outcome, because a later turn of
+/// its session follows by itself: a queued message starts next (none does while
+/// the turn holds the queue, see [`holds_queue`]), or Claude Code goes on once
+/// a sub-agent of its own ends. Each reason runs out, so a message or a
+/// sub-agent nobody ends holds no caller for ever.
+async fn goes_on(deps: &Deps, record: &ExtTurnRecord) -> bool {
+    if !record.status.is_terminal() || holds_queue(record) {
+        return false;
+    }
+    if just_ended(record) {
+        let timeout = deps.cfg().await.session_timeout_ms;
+        let rows = crate::state::list_queued(&deps.iii, &record.session_id, timeout).await;
+        // Read after the queue: a message leaves it only once it is marked.
+        let draining = deps.ext_turns.draining().contains(&record.session_id);
+        // A queue that cannot be read may hold a message.
+        if draining || !matches!(&rows, Ok(rows) if rows.is_empty()) {
+            return true;
+        }
+    }
+    // A stopped turn is the end of its run, whatever its sub-agents do.
+    if record.status == TurnStatus::Cancelled || !crate::child_report::ran_claude_code(record) {
+        return false;
+    }
+    let ended_at = record.ended_at.unwrap_or_default();
+    if AgentMessage::now_ms() - ended_at > SUBAGENT_LOOK_MS {
+        return false;
+    }
+    let children = deps.session().await.children(&record.session_id).await;
+    let now = AgentMessage::now_ms();
+    match children {
+        Ok(children) => children
+            .iter()
+            .any(|child| sub_agent_holds(child, ended_at, now)),
+        Err(error) => {
+            tracing::warn!(session_id = %record.session_id, %error, "could not read an ended turn's sub-agents");
+            now - ended_at < SUBAGENT_QUIET_MS
+        }
+    }
+}
+
+/// Whether Claude Code goes on after `child`, once the turn that ended at
+/// `ended_at` is over: it works and wrote lately, or it ended after that turn
+/// and Claude Code's next one is about to start. A sub-agent that ended before
+/// was the turn's own work. One iii runs (`harness::spawn`) is not read-only and
+/// reports by a message of its own.
+fn sub_agent_holds(child: &SessionLink, ended_at: i64, now: i64) -> bool {
+    let quiet = now - child.updated_at;
+    child.read_only
+        && match child.status.as_deref() {
+            Some("working") => quiet < SUBAGENT_QUIET_MS,
+            _ => child.updated_at >= ended_at && quiet < SUBAGENT_HANDOVER_MS,
+        }
 }
 
 /// Whether the call with `metadata` may read what `record`'s agent wrote. An

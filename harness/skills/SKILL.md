@@ -356,8 +356,9 @@ right after observing is final, that observer stays active with nothing to wait
 for (it counts toward your 64 and sends an expiry notice later): remove it
 with `harness::unobserve { "id": "<its observer_id>" }`. In a session
 another harness runs, `result` is the last reply its agent wrote in the
-completed turn, and an agent gets it only of a sub-agent it started. A direct
-call (outside a turn) adds your `session_id`:
+completed turn, and an agent gets it only of a sub-agent it started;
+`observing` is also true there while Claude Code's own sub-agents work. A
+direct call (outside a turn) adds your `session_id`:
 
 ```json
 harness::observe {
