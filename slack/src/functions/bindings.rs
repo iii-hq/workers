@@ -22,7 +22,7 @@ use crate::types::{
     MessageAddedEvent, MessageUpdatedEvent, PendingApprovalRecord, PendingResolvedEvent,
     TurnCompletedEvent, TurnStartedEvent,
 };
-use crate::{stream, turn, types::ApprovalCallback};
+use crate::{approvals, progress, stream, turn};
 
 pub const ON_MESSAGE_ADDED_ID: &str = "slack::on-message-added";
 pub const ON_MESSAGE_UPDATED_ID: &str = "slack::on-message-updated";
@@ -86,6 +86,9 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
             {
                 tracing::warn!(error = %e, "on-message-updated stream failed");
             }
+            if evt.message.role == "assistant" {
+                progress::on_message(&d, &evt.session_id, &evt.entry_id, &evt.message).await;
+            }
             Ok::<_, Error>(BindingAck { ok: true })
         },
     );
@@ -117,11 +120,15 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         "Finalize the Slack stream and report turn errors.",
         |d, evt: TurnCompletedEvent| async move {
             // Not one that started meanwhile: the two events can swap.
-            d.runtime
+            let ended = d
+                .runtime
                 .turns
                 .remove_if(&evt.session_id, |_, turn| turn.turn_id == evt.turn_id);
             if bridge_off(&d, ON_TURN_COMPLETED_ID, &evt.session_id).await {
                 return Ok(BindingAck { ok: true });
+            }
+            if ended.is_some() {
+                progress::clear(&d, &evt.session_id).await;
             }
             if let Err(e) = stream::finalize(&d, &evt.session_id).await {
                 tracing::warn!(error = %e, "finalize stream failed");
@@ -142,15 +149,16 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
                     turn::ask_for_reply(&d, &evt.session_id, &evt.turn_id, &target).await;
                     return Ok(BindingAck { ok: true });
                 }
-                let reason = evt
-                    .result_error
-                    .or(evt.reason)
-                    .unwrap_or_else(|| evt.status.clone());
+                let text = match evt.result_error.or(evt.reason) {
+                    _ if evt.status == "cancelled" => "Stopped.".into(),
+                    Some(reason) => format!("Turn ended: {reason}"),
+                    None => format!("Turn ended: {}", evt.status),
+                };
                 let _ = slack::call(
                     &d,
                     "chat.postMessage",
                     json!({ "channel": target.channel, "thread_ts": target.thread_ts,
-                            "text": format!("Turn ended: {reason}") }),
+                            "text": text }),
                 )
                 .await;
             }
@@ -167,7 +175,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
             if bridge_off(&d, ON_PENDING_CREATED_ID, &rec.session_id).await {
                 return Ok(BindingAck { ok: true });
             }
-            if let Err(e) = post_approval(&d, &rec).await {
+            if let Err(e) = approvals::ask(&d, &rec).await {
                 tracing::warn!(error = %e, "post approval failed");
             }
             Ok::<_, Error>(BindingAck { ok: true })
@@ -178,13 +186,16 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         iii,
         deps,
         ON_PENDING_RESOLVED_ID,
-        "Log approval resolution (button click already cleared the prompt).",
-        |_d, evt: PendingResolvedEvent| async move {
+        "Write the outcome on the approval card of a call decided outside Slack.",
+        |d, evt: PendingResolvedEvent| async move {
             tracing::info!(
                 session = %evt.session_id,
                 call = %evt.function_call_id,
                 "approval resolved"
             );
+            if !bridge_off(&d, ON_PENDING_RESOLVED_ID, &evt.session_id).await {
+                approvals::resolved(&d, &evt).await;
+            }
             Ok::<_, Error>(BindingAck { ok: true })
         },
     );
@@ -205,54 +216,6 @@ pub async fn bridge_off(deps: &Deps, observer: &str, session_id: &str) -> bool {
         stream::forget(deps, session_id).await;
     }
     off
-}
-
-/// Prompt label: the function id, plus the namespace the call is held for when known.
-fn approval_label(rec: &PendingApprovalRecord) -> String {
-    match &rec.namespace {
-        Some(ns) => format!("`{}` in namespace `{ns}`", rec.function_id),
-        None => format!("`{}`", rec.function_id),
-    }
-}
-
-async fn post_approval(deps: &Deps, rec: &PendingApprovalRecord) -> Result<(), Error> {
-    let Some(target) = kv::session_target(deps, &rec.session_id).await else {
-        return Ok(());
-    };
-    let token = &rec.function_call_id;
-    let blocks = json!([
-        { "type": "section", "text": { "type": "mrkdwn",
-            "text": format!("*Approve function call* {}?", approval_label(rec)) } },
-        { "type": "actions", "elements": [
-            { "type": "button", "text": { "type": "plain_text", "text": "Approve" },
-              "style": "primary", "action_id": "slack_approve", "value": token },
-            { "type": "button", "text": { "type": "plain_text", "text": "Reject" },
-              "style": "danger", "action_id": "slack_reject", "value": token },
-            { "type": "button", "text": { "type": "plain_text", "text": "Approve always" },
-              "action_id": "slack_approve_always", "value": token },
-        ]},
-    ]);
-    let resp = slack::call(
-        deps,
-        "chat.postMessage",
-        json!({ "channel": target.channel, "thread_ts": target.thread_ts,
-            "text": format!("Approve function call {}?", approval_label(rec)), "blocks": blocks }),
-    )
-    .await?;
-    let message_ts = resp
-        .get("ts")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_string();
-    let cb = ApprovalCallback {
-        session_id: rec.session_id.clone(),
-        function_call_id: rec.function_call_id.clone(),
-        function_id: rec.function_id.clone(),
-        channel: target.channel,
-        message_ts,
-        namespace: rec.namespace.clone(),
-    };
-    kv::store_approval_cb(deps, token, &cb).await
 }
 
 /// Assistant messages only.
@@ -319,16 +282,6 @@ mod tests {
     use super::*;
     use crate::functions::{event_source, observed_output};
     use iii_sdk::{Capture, Observed, Source};
-
-    #[test]
-    fn approval_label_names_the_namespace_when_present() {
-        let mut rec: PendingApprovalRecord = serde_json::from_value(json!({
-            "session_id": "s1", "function_call_id": "c1", "function_id": "shell::exec" }))
-        .unwrap();
-        assert_eq!(approval_label(&rec), "`shell::exec`");
-        rec.namespace = Some("laptop".into());
-        assert_eq!(approval_label(&rec), "`shell::exec` in namespace `laptop`");
-    }
 
     /// What a `capture: [output]` observer target receives.
     fn envelope(function_id: &str, output: Value) -> Value {
