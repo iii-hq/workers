@@ -733,13 +733,20 @@ async fn compare(
                 current.pull_head = pull_head(ctx, local, repository, &served, half).await;
             }
             if have {
-                // ponytail: only the squash that is live is known; the commits of one before it
-                // count as not live while the folder stays in that branch.
                 let squashed = match &current.pull_head {
                     Some(head) if self::have(ctx, local, head, false, until).await => Some(head),
                     _ => None,
                 };
-                let live: Vec<&str> = [Some(&served), squashed]
+                // The commits of a squash before that one are live too: what is live has all they changed (D-237).
+                let same = async {
+                    let on = local.checkout.is_some() && compared;
+                    match on {
+                        true => crate::check::in_another_commit(&local.root, &served, "HEAD").await,
+                        false => None,
+                    }
+                };
+                let same = within(until, same).await.flatten();
+                let live: Vec<&str> = [Some(&served), squashed, same.as_ref()]
                     .into_iter()
                     .flatten()
                     .map(String::as_str)

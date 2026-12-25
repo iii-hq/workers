@@ -594,6 +594,35 @@ async fn a_squash_made_by_github_is_told_with_the_head_of_its_pull_request() {
     assert_eq!((made.live, not_live), (vec![mine], expected));
 }
 
+/// D-237: the person's commits went live as one of GitHub's, and another deployment came after it. They are not news.
+#[tokio::test]
+async fn commits_that_went_live_before_the_last_squash_are_not_counted() {
+    let r = repo();
+    for text in ["one day", "two days"] {
+        commit(&r.checkout, "lead", text);
+    }
+    let seed = r.root.path().join("seed");
+    commit(&seed, "lead", "two days");
+    let live = commit(&seed, "other", "Somebody else's (#43)");
+    git(&seed, &["push", r.origin.to_str().unwrap(), "main"]);
+    let current = deployment(6, Some(&live), "ready");
+    let env = environment("prod", true, Some("main"), current);
+    let shop = project(SHOP, "Shop", Some("ada/hello-iii"), vec![env]);
+    let h = signed_in(&cloud(vec![shop]).await);
+    gh(&h, "echo '[]'");
+    let not_live = async || {
+        h.ctx.linked.forget();
+        let got = ask(&h.ctx, &[&r.checkout], &[]).await;
+        let env = &got.folders[0].projects[0].environments[0];
+        let told = env.not_live.clone().unwrap();
+        let names = told.commits.into_iter().map(|c| c.message);
+        (told.count, names.collect::<Vec<_>>())
+    };
+    assert_eq!(not_live().await, (0, vec![]));
+    commit(&r.checkout, "zones", "Zones");
+    assert_eq!(not_live().await, (1, vec!["Zones".to_owned()]));
+}
+
 /// The page's selection, its candidate and its recent projects, byte by byte; and no event.
 #[tokio::test]
 async fn it_only_reads() {

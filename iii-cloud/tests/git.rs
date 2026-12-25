@@ -1264,6 +1264,117 @@ async fn the_page_knows_which_commits_only_the_folder_has() {
     assert_eq!(only_here().await, Some(vec!["mine".into()]));
 }
 
+/// D-237: the person's commits went live through a pull request, which GitHub made one commit of: they are not news,
+/// and the folder is told that it lacks that one. A new commit over them is the only one that counts.
+#[tokio::test]
+async fn commits_that_are_live_in_another_one_are_not_told_as_missing() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    feature(&r);
+    git(&r.checkout, &["checkout", "-q", "main"]);
+    use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
+    let before = git(&r.origin, &["rev-parse", "main"]);
+    let serve = |number: u64, sha: &str, check: Option<&str>| {
+        let d = serde_json::json!({"id": format!("d{number}"), "number": number, "environment_id": ENV, "type": "push",
+            "status": "ready", "commit": {"sha": sha}, "stages": [], "error": null,
+            "created_at": format!("2026-11-25T10:00:{number}Z")});
+        let mut d =
+            iii_cloud::watch::to_deploy("http://x", (None, None, "production"), &d, None, false)
+                .unwrap();
+        d.check_id = check.map(str::to_owned);
+        h.ctx.store.update(|s| s.put_deploy(d));
+    };
+    // (what production lacks, what is live in a commit the folder does not have)
+    let refresh = || async {
+        let request = StatusRequest {
+            refresh: Some(true),
+        };
+        let read = iii_cloud::status::status(&h.ctx, request).await.unwrap();
+        let now = read.project.unwrap().checkout;
+        let look = iii_cloud::status::checkout(&h.ctx, CheckoutRequest {}).await;
+        assert_eq!(
+            look.unwrap().checkout,
+            now,
+            "the folder alone says the same"
+        );
+        let names = |all: Vec<CommitLine>| all.into_iter().map(|c| c.message).collect::<Vec<_>>();
+        (names(now.not_served.unwrap()), names(now.live_as_another))
+    };
+    let none: Vec<String> = vec![];
+    // The files of a commit of the folder's, as one commit on GitHub's main.
+    let squash = |tip: &str, name: &str| {
+        let (tree, main) = (
+            format!("{tip}^{{tree}}"),
+            git(&r.origin, &["rev-parse", "main"]),
+        );
+        let made = git(
+            &r.checkout,
+            &["commit-tree", &tree, "-p", &main, "-m", name],
+        );
+        git(
+            &r.checkout,
+            &["push", "-q", "origin", &format!("{made}:refs/heads/main")],
+        );
+        made
+    };
+
+    // Three commits of the same line: none of them alone is what GitHub has.
+    for text in ["one day", "two days", "five days"] {
+        old_commit(&r.checkout, "lead.txt", text);
+    }
+    serve(18, &before, None);
+    let all = ["five days", "two days", "one day"].map(str::to_owned);
+    assert_eq!(refresh().await, (all.to_vec(), none.clone()));
+    let mine = git(&r.checkout, &["rev-parse", "HEAD"]);
+    let live = squash(&mine, "Lead time (#8)");
+    serve(19, &live, None);
+    assert_eq!(refresh().await, (none.clone(), all.to_vec()));
+
+    old_commit(&r.checkout, "zone.txt", "zones");
+    assert_eq!(refresh().await, (vec!["zones".into()], all.to_vec()));
+
+    // Rolled back, they are not live any more.
+    serve(20, &before, None);
+    let four = [&["zones".to_owned()][..], &all].concat();
+    assert_eq!(refresh().await, (four.clone(), none.clone()));
+
+    // A later commit of somebody else's changed the same line: the deployment that took them knows it did.
+    let moved = move_main(&r, "lead.txt", "nine days");
+    serve(21, &moved, None);
+    let unknown = (four.clone(), none.clone());
+    assert_eq!(refresh().await, unknown, "git alone can't say");
+    let (plan, _) = iii_cloud::check::plan_part(&serde_json::json!({"can_deploy": true}));
+    let check = serde_json::json!({
+        "id": "c8", "environment_id": ENV, "commit": mine, "base": before, "checked_at": "2026-11-25T10:00:00Z",
+        "duration_ms": 1, "plan": plan, "problems": [], "run": null, "ready": true, "report": "",
+        "here": {"problems": 0, "iii_version": null, "accepts_cloud_block": true},
+    });
+    let check: Check = serde_json::from_value(check).unwrap();
+    h.ctx.store.update(|s| s.checks.push(check));
+    serve(19, &live, Some("c8"));
+    serve(21, &moved, None);
+    assert_eq!(refresh().await, (vec!["zones".into()], all.to_vec()));
+
+    // Not once that deployment is rolled back.
+    serve(22, &before, None);
+    assert_eq!(refresh().await, (four, none.clone()));
+
+    // The folder takes in what is live, as the page says: nothing is left, and nothing to bring.
+    git(&r.checkout, &["reset", "-q", "--hard", &mine]);
+    serve(23, &live, None);
+    git(&r.checkout, &["fetch", "-q", "origin", &live]);
+    git(&r.checkout, &["merge", "-q", "--no-edit", &live]);
+    assert_eq!(refresh().await, (none.clone(), none.clone()));
+    // One with no file, right over what is live, is asked for on purpose.
+    git(&r.checkout, &["reset", "-q", "--hard", &live]);
+    git(
+        &r.checkout,
+        &["commit", "-q", "--allow-empty", "-m", "Again"],
+    );
+    assert_eq!(refresh().await, (vec!["Again".into()], none));
+}
+
 #[tokio::test]
 async fn forget_names_its_row_by_folder_and_cloud_project() {
     let server = MockServer::start().await;

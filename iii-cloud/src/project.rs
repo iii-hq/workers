@@ -429,6 +429,7 @@ pub async fn checkout_facts(dir: &Path) -> Res<Checkout> {
         changed_files,
         ahead,
         not_served: None,
+        live_as_another: vec![],
         unsent: None,
         branches: vec![],
     })
@@ -1248,8 +1249,8 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
     };
     project.environment = Some(env.clone());
     project.workspace = Some(workspace);
-    let (not_served, unsent) = crate::status::folder_commits(ctx, &project, true).await;
-    (project.checkout.not_served, project.checkout.unsent) = (not_served, unsent);
+    let commits = crate::status::folder_commits(ctx, &project, true).await;
+    commits.put(&mut project.checkout);
     ctx.store.update(|s| {
         // An API-key session has no cloud project to switch back to: not kept.
         if let Some(cp) = &project.cloud_project {

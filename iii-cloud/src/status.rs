@@ -690,66 +690,112 @@ pub fn merged_variables(
     rows
 }
 
-/// The folder's commits its environment does not serve yet: of the branch the worktree took (`use {source}`), else
-/// of the checkout's HEAD. Read with the checkout every time: a read that shows a moved HEAD without them says
-/// there is nothing to deploy.
-async fn folder_not_served(
-    ctx: &Ctx,
-    project: &Project,
-    tip: &str,
-    fetch: bool,
-) -> Option<Vec<CommitLine>> {
-    let env = project.environment.as_ref()?;
-    let served = ctx.store.read(|s| {
-        s.deploys
-            .iter()
-            .find(|d| d.environment_id == env.id && d.outcome == Outcome::Ready)
-            .map(|d| d.commit.sha.clone())
-    })?;
-    not_served(Path::new(&project.path), &served, tip, fetch).await
+/// What the page says of the folder's commits: `not_served`, `live_as_another` and `unsent` of [`Checkout`].
+#[derive(Default)]
+pub struct FolderCommits {
+    pub not_served: Option<Vec<CommitLine>>,
+    pub live_as_another: Vec<CommitLine>,
+    pub unsent: Option<Vec<CommitLine>>,
 }
 
-/// What the page says of the folder's commits: `not_served` and `unsent` of [`Checkout`]. `fetch`: a served
-/// commit that is not in the folder is asked of `origin`.
-pub async fn folder_commits(
-    ctx: &Ctx,
-    project: &Project,
-    fetch: bool,
-) -> (Option<Vec<CommitLine>>, Option<Vec<CommitLine>>) {
+impl FolderCommits {
+    pub(crate) fn put(self, on: &mut Checkout) {
+        (on.not_served, on.live_as_another) = (self.not_served, self.live_as_another);
+        on.unsent = self.unsent;
+    }
+}
+
+/// Of the branch the worktree took (`use {source}`), else of the checkout's HEAD. Read with the checkout every
+/// time: a read that shows a moved HEAD without them says there is nothing to deploy. `fetch`: a served commit
+/// that is not in the folder is asked of `origin`.
+pub async fn folder_commits(ctx: &Ctx, project: &Project, fetch: bool) -> FolderCommits {
     let source = project.workspace.as_ref().and_then(|w| w.source.as_deref());
     let tip = source.unwrap_or("HEAD");
-    let unsent = async {
-        let branch = format!("origin/{}", project.environment.as_ref()?.branch);
-        crate::check::only_here(Path::new(&project.path), tip, &branch).await
+    let dir = Path::new(&project.path);
+    let Some(env) = &project.environment else {
+        return FolderCommits::default();
     };
-    tokio::join!(folder_not_served(ctx, project, tip, fetch), unsent)
+    let branch = format!("origin/{}", env.branch);
+    let served = async {
+        let ready = |d: &&Deploy| d.environment_id == env.id && d.outcome == Outcome::Ready;
+        let (served, sent) = ctx.store.read(|s| {
+            let served = s.deploys.iter().find(ready).map(|d| d.commit.sha.clone());
+            (served, sent_as_another(s, &env.id))
+        });
+        not_served(dir, &served?, tip, &sent, fetch).await
+    };
+    let (served, unsent) = tokio::join!(served, crate::check::only_here(dir, tip, &branch));
+    let (not_served, live_as_another) = served.unzip();
+    FolderCommits {
+        not_served,
+        live_as_another: live_as_another.unwrap_or_default(),
+        unsent,
+    }
 }
 
-/// `served..<tip>` in the checkout; `None` when the served commit is not here
-/// and can't be fetched.
+/// The commits this worker deployed to `env` that went up as another one, as a squash on GitHub does, each with
+/// that one.
+pub(crate) fn sent_as_another(s: &crate::store::State, env: &str) -> Vec<(String, String)> {
+    let ready = |d: &&Deploy| d.environment_id == env && d.outcome == Outcome::Ready;
+    let up = s.deploys.iter().filter(ready);
+    let up = up.filter_map(|d| {
+        let check = s.find_check(d.check_id.as_deref()?)?;
+        (check.commit != d.commit.sha).then(|| (check.commit.clone(), d.commit.sha.clone()))
+    });
+    up.collect()
+}
+
+/// `served..<tip>` in the checkout: first the commits whose changes are not live, then the ones that are, in a
+/// commit this folder does not have (D-237). `sent`: of [`sent_as_another`]. `None` when the served commit is
+/// not here and can't be fetched.
 pub(crate) async fn not_served(
     checkout: &Path,
     served: &str,
     tip: &str,
+    sent: &[(String, String)],
     fetch: bool,
-) -> Option<Vec<CommitLine>> {
-    let have = || async {
-        crate::tool::git(
-            checkout,
-            &["cat-file", "-e", &format!("{served}^{{commit}}")],
-        )
-        .await
-        .is_ok()
+) -> Option<(Vec<CommitLine>, Vec<CommitLine>)> {
+    let have = async |sha: &str| {
+        let commit = format!("{sha}^{{commit}}");
+        let args = ["cat-file", "-e", &commit];
+        crate::tool::git(checkout, &args).await.is_ok()
     };
-    if !have().await {
+    if !have(served).await {
         if fetch {
             let _ = crate::tool::fetch_commit(checkout, served).await;
         }
-        if !fetch || !have().await {
+        if !fetch || !have(served).await {
             return None;
         }
     }
-    Some(crate::check::commits_between(checkout, served, tip).await)
+    let all = crate::check::commits_between(checkout, served, tip).await;
+    if all.is_empty() {
+        return Some((all, vec![]));
+    }
+    let same = crate::check::in_another_commit(checkout, served, tip).await;
+    let mut there: Vec<String> = same.into_iter().collect();
+    // What another commit changed since is not the same any more: the deployment that took them knows.
+    for (commit, landed) in sent {
+        if crate::check::is_ancestor(checkout, landed, served).await && have(commit).await {
+            there.push(commit.clone());
+        }
+    }
+    if there.is_empty() {
+        return Some((all, vec![]));
+    }
+    let not: Vec<String> = there.iter().map(|sha| format!("^{sha}")).collect();
+    let not_served = format!("^{served}");
+    let mut args = vec!["log", "--format=%H%x1f%s", "-n", "50", tip, &not_served];
+    args.extend(not.iter().map(String::as_str));
+    let news = crate::tool::git(checkout, &args).await.ok()?;
+    let news = crate::check::commit_lines(&news);
+    let mut live = all;
+    live.retain(|c| !news.iter().any(|new| new.sha == c.sha));
+    // Once the folder has what is live, there is nothing to bring.
+    if crate::check::is_ancestor(checkout, served, tip).await {
+        live.clear();
+    }
+    Some((news, live))
 }
 
 /// What a refresh reads without iii cloud: the checkout and the pull request (GitHub). A refresh with iii cloud
@@ -768,11 +814,13 @@ async fn read_checkout(ctx: &Ctx, fetch: bool) -> Res<CheckoutNow> {
     let environment = project.environment.as_ref();
     let branch = environment.map_or("", |e| &e.branch);
     let commits = folder_commits(ctx, &project, fetch);
-    (facts.branches, (facts.not_served, facts.unsent)) =
-        tokio::join!(crate::project::branches(dir, branch), commits);
+    let (branches, commits) = tokio::join!(crate::project::branches(dir, branch), commits);
+    facts.branches = branches;
+    commits.put(&mut facts);
     if !fetch && facts.not_served.is_none() && facts.head == project.checkout.head {
         // Only origin can say more, and the same commits were compared with it before.
         facts.not_served = project.checkout.not_served.clone();
+        facts.live_as_another = project.checkout.live_as_another.clone();
     }
     let now = CheckoutNow {
         path: project.path.clone(),
@@ -1004,10 +1052,10 @@ async fn refresh(ctx: &Arc<Ctx>) {
     crate::watch::resume(ctx);
     // Again, with the deployments just read.
     if let Some(project) = ctx.store.read(|s| s.project.clone()) {
-        let (not_served, unsent) = folder_commits(ctx, &project, true).await;
+        let commits = folder_commits(ctx, &project, true).await;
         ctx.store.update(|s| {
             if let Some(p) = s.project.as_mut().filter(|p| p.path == project.path) {
-                (p.checkout.not_served, p.checkout.unsent) = (not_served, unsent);
+                commits.put(&mut p.checkout);
             }
         });
     }

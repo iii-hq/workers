@@ -66,6 +66,7 @@ import {
 import { openDeploy } from './openDeploy'
 import {
   Dot,
+  Mono,
   monoShas,
   NewTabHint,
   PressNote,
@@ -156,6 +157,8 @@ export type Next = {
   primary: boolean
   title: string
   detail: string
+  /** A command the person runs in their folder, after the sentence. */
+  run?: string
   action?: NextButton
   /** `failed`: the deployment whose actions the card offers (logs, retry, the agent). */
   deployId?: string
@@ -547,6 +550,20 @@ export function nextAction(
     }
   }
 
+  const another = p?.checkout.live_as_another ?? []
+  if (live && another.length) {
+    // The folder's own way back to GitHub, whatever its `pull` is set to: a rebase would stop at commits of the same line.
+    const one = another.length === 1
+    return {
+      state: 'current',
+      wait: false,
+      primary: false,
+      title: `Your ${one ? 'commit is' : `${another.length} commits are`} live${liveNumber ? ` in #${liveNumber}` : ''}`,
+      detail: `${name} serves ${one ? `“${another[0].message}”` : 'them'} in ${sha7(live.sha)}, a commit from GitHub that your folder doesn't have yet. To bring it, run this there: `,
+      run: `git pull --no-rebase origin ${env?.branch ?? 'main'}`,
+    }
+  }
+
   if (!live && !c && env && !env.production && !mine.length && !opts.cloud?.length) {
     // Nothing deployed, nothing checked (a branch with commits to deploy was the case above): the first check is next.
     return {
@@ -748,10 +765,11 @@ export function NextCard({
         <div className="iii-cloud-next-text">
           <h3 className="iii-cloud-next-title">{monoShas(next.title)}</h3>
           <p
-            className={`iii-cloud-desc${next.promote || act?.kind === 'publish' ? '' : ' iii-cloud-clamp4'}`}
-            title={next.detail}
+            className={`iii-cloud-desc${next.promote || next.run || act?.kind === 'publish' ? '' : ' iii-cloud-clamp4'}`}
+            title={`${next.detail}${next.run ?? ''}`}
           >
             {monoShas(next.detail)}
+            {next.run ? <Mono>{next.run}</Mono> : null}
           </p>
           {fixes && !buttons ? <PressNote host={host} status={status} kind="ready" envId={envId} /> : null}
           <OpenInIde host={host} context={next.ide ?? null} what="the uncommitted changes" />

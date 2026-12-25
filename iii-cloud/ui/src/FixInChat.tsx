@@ -49,6 +49,13 @@ export function deployOfFix(s: Status, fix: FixStatus): Deploy | null {
 
 const nameOf = (fix: FixStatus, other: string) =>
   fixName({ number: fix.deployment_number ?? null, worker: fix.worker }, other)
+/** On its way, and live: "Your commits are live", as My work says it, of what fixes nothing (D-237). */
+const words = (fix: FixStatus): [going: string, live: string] =>
+  fix.about !== 'unpublished'
+    ? [`Deploying ${nameOf(fix, 'the fix')}`, `${nameOf(fix, 'The fix')} is live`]
+    : fix.takes
+      ? ['Deploying your commits', 'Your commits are live']
+      : ['Deploying', 'It is live']
 
 function Bar({
   mark,
@@ -64,7 +71,7 @@ function Bar({
   children?: ReactNode
 }) {
   return (
-    <section className="iii-cloud-fixbar" data-mark={mark} data-chat-wide aria-label="The fix of this conversation">
+    <section className="iii-cloud-fixbar" data-mark={mark} data-chat-wide aria-label="What this conversation puts live">
       <MarkIcon mark={mark} decorative />
       <div className="iii-cloud-fixbar-text">
         <b role="status">{title}</b>
@@ -120,7 +127,7 @@ function Waits({
     // A page that was opened after the press doesn't know of it: what is being sent says it.
     const sending = sendingTo(status, envId)
     if (!sending || !sameCommit(sending, fix.commit ?? '')) return null
-    return <Bar mark="work" title={`Deploying ${nameOf(fix, 'the fix')}${inPlace}`} detail="Starting" />
+    return <Bar mark="work" title={`${words(fix)[0]}${inPlace}`} detail="Starting" />
   }
   const n = `#${d.number}`
   // A project that isn't the one in use is read as it is: nothing is taken up to show it.
@@ -156,7 +163,7 @@ function Waits({
   // Canceled, or something newer took its place: it is no longer this conversation's news.
   if (d.outcome !== 'ready') return null
   return (
-    <Bar mark="ok" title={`${nameOf(fix, 'The fix')} is live`} detail={`In ${n}${inPlace}`}>
+    <Bar mark="ok" title={words(fix)[1]} detail={`In ${n}${inPlace}`}>
       {url ? (
         <Button asChild size="sm" variant="secondary">
           <a href={url} target="_blank" rel="noreferrer">

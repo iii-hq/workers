@@ -483,6 +483,12 @@
           "state": {
             "$ref": "#/definitions/FixState"
           },
+          "takes": {
+            "description": "Of `unpublished`: how many of the person's commits it was asked to take live, also once it did. Absent: none.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "waits_for": {
             "anyOf": [
               {

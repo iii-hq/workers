@@ -31,7 +31,7 @@ async fn with_check(server: &MockServer, compose: &str) -> (support::Harness, st
     h.ctx.store.update(|s| {
         s.project = Some(Project {
             path: ws.to_string_lossy().into(), repository: "ada/app".into(),
-            checkout: Checkout { branch: Some("main".into()), head: head.clone(), changed_files: vec![], ahead: 0, not_served: None, unsent: None, branches: vec![] },
+            checkout: Checkout { branch: Some("main".into()), head: head.clone(), changed_files: vec![], ahead: 0, not_served: None, live_as_another: vec![], unsent: None, branches: vec![] },
             team: None, teams: vec![], cloud_project: None, environment: Some(env), environments: vec![], importable: None, github_access: None, cloud_projects: vec![], other_cloud_projects: vec![], default_branch: None,
             workspace: Some(Workspace { mode: WorkspaceMode::Checkout, path: ws.to_string_lossy().into(), branch: "main".into(), from_head: None, source: None, source_sha: None }),
             fell_back_from: None,

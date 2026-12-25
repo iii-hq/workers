@@ -354,7 +354,9 @@ function sourcesOf(p: NonNullable<Status['project']>, env: string): Source[] | n
   const here = p.checkout.branch
   const mine = refs.find((r) => !r.remote && r.name === here)
   const envRef = refs.find((r) => r.is_env_branch && r !== mine)
-  const folderAhead = mine ? mine.ahead : (p.checkout.not_served?.length ?? null)
+  // The folder's own are known one by one: a branch counts what is live in another commit too (D-237).
+  const read = !p.workspace?.source || p.workspace.source === here
+  const folderAhead = (read ? p.checkout.not_served?.length : null) ?? mine?.ahead ?? null
   const out: Source[] = [
     { value: '', label: here ?? sha7(p.checkout.head), ref: null, folder: true, ahead: lacks(folderAhead) },
     ...[envRef, ...refs.filter((r) => r !== mine && r !== envRef)]

@@ -2,8 +2,9 @@
 //! one list of problems, and the readiness rule. The pure rules (issue to
 //! problem, owner table, plan digest, ready, report) are public for the tests.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
@@ -691,6 +692,50 @@ pub(crate) async fn only_here(dir: &Path, tip: &str, branch: &str) -> Option<Vec
     Some(lines)
 }
 
+/// The newest commit of `tip` that `base` has in another one: a squash or a merge on GitHub leaves one there, and
+/// the branch goes on over its own. To merge it would change nothing. None too when git can't say.
+pub(crate) async fn in_another_commit(dir: &Path, base: &str, tip: &str) -> Option<String> {
+    /// What two commits answered: it never changes, and the page asks every few seconds.
+    static ASKED: LazyLock<Mutex<HashMap<String, Option<String>>>> =
+        LazyLock::new(Default::default);
+    let of = [format!("{base}^{{commit}}"), format!("{base}^{{tree}}")];
+    let of = git(dir, &["rev-parse", &of[0], &of[1]]).await.ok()?;
+    let (base, files) = of.trim().split_once('\n')?;
+    let not = format!("^{base}");
+    let own = ["log", "--format=%H %P", "-n", "50", tip, &not];
+    let own = git(dir, &own).await.ok()?;
+    let own: Vec<(&str, &str)> = own.lines().filter_map(|l| l.split_once(' ')).collect();
+    // One after the other over `base`, all of them came after it.
+    if own.last()?.1 == base && own.iter().all(|(_, parents)| !parents.contains(' ')) {
+        return None;
+    }
+    let key = format!("{base} {}", own[0].0);
+    if let Some(answer) = ASKED.lock().unwrap().get(&key) {
+        return answer.clone();
+    }
+    let mut found = None;
+    for (commit, _) in &own {
+        let merge = ["merge-tree", "--write-tree", base, commit];
+        let out = tool::run("git", &merge, Some(dir), None, "TOOL_MISSING").await;
+        let out = out.ok()?;
+        match out.code {
+            Some(0) if out.stdout.trim() == files => {
+                found = Some((*commit).to_owned());
+                break;
+            }
+            // 1: they conflict.
+            Some(0 | 1) => {}
+            _ => return None,
+        }
+    }
+    let mut asked = ASKED.lock().unwrap();
+    if asked.len() > 200 {
+        asked.clear();
+    }
+    asked.insert(key, found.clone());
+    found
+}
+
 /// The commits of a `git log --format=%H%x1f%s`.
 pub fn commit_lines(log: &str) -> Vec<CommitLine> {
     log.lines()
@@ -1166,6 +1211,9 @@ pub(crate) async fn theirs_to_go(ctx: &Ctx, copy: &Path, env: &EnvironmentInfo) 
     let mut args = vec!["log", "--no-merges", "--format=%H%x1f%s", "-n", "50"];
     args.extend(theirs.iter().map(String::as_str));
     args.extend(["--not", &branch]);
+    // Several of them are one commit there after a squash.
+    let there = in_another_commit(copy, &branch, "HEAD").await;
+    args.extend(there.as_deref());
     let mut lines = commit_lines(&git(copy, &args).await.unwrap_or_default());
     if !lines.is_empty() {
         // `- <sha>`: the branch has the same change, as after a squash or a rebase on GitHub.

@@ -478,6 +478,9 @@ pub struct FixStatus {
     /// While nothing is live there, only the newest. Absent: none of theirs goes, or git did not say.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commits: Vec<CommitLine>,
+    /// Of `unpublished`: how many of the person's commits it was asked to take live, also once it did. Absent: none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub takes: u32,
     /// With `ready`: the ones that only their folder has, and that stay behind when it goes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leaves_out: Vec<CommitLine>,
@@ -2517,10 +2520,14 @@ pub struct Checkout {
     pub changed_files: Vec<String>,
     pub ahead: u32,
     /// The checkout's commits the selected environment does not serve
-    /// (`<served>..HEAD`, newest first, at most 50), read on refresh. Null when
-    /// nothing is served yet or the served commit could not be fetched.
+    /// (`<served>..HEAD`, newest first, at most 50), itself or in another commit, read
+    /// on refresh. Null when nothing is served yet or the served commit could not be fetched.
     #[serde(default)]
     pub not_served: Option<Vec<CommitLine>>,
+    /// The checkout's commits that are live in another one, which GitHub made (a squash, a rebase) and this
+    /// folder does not have yet: a `git pull` brings it. They are not in `not_served`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub live_as_another: Vec<CommitLine>,
     /// Of the same branch, the person's commits that only this folder has: neither GitHub nor the
     /// environment's branch does. Null when there are too many to say, or git did not answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]

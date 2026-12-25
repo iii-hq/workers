@@ -80,9 +80,16 @@
           "head": {
             "type": "string"
           },
+          "live_as_another": {
+            "description": "The checkout's commits that are live in another one, which GitHub made (a squash, a rebase) and this folder does not have yet: a `git pull` brings it. They are not in `not_served`.",
+            "items": {
+              "$ref": "#/definitions/CommitLine"
+            },
+            "type": "array"
+          },
           "not_served": {
             "default": null,
-            "description": "The checkout's commits the selected environment does not serve (`<served>..HEAD`, newest first, at most 50), read on refresh. Null when nothing is served yet or the served commit could not be fetched.",
+            "description": "The checkout's commits the selected environment does not serve (`<served>..HEAD`, newest first, at most 50), itself or in another commit, read on refresh. Null when nothing is served yet or the served commit could not be fetched.",
             "items": {
               "$ref": "#/definitions/CommitLine"
             },

@@ -8144,6 +8144,28 @@ async fn the_ok_to_publish_many_commits_counts_them_and_names_the_last() {
     assert_eq!(lines[10], ("And 2 more commits of yours", rest, "yours"));
 }
 
+/// The two before it went live as one commit of GitHub's, and the folder was not pulled: they do not go again (D-237).
+#[tokio::test]
+async fn publishing_takes_only_what_is_not_live_in_another_commit() {
+    let w = world(&[]).await;
+    let folder = &w.repo.checkout;
+    w.made(&["Set the lead time"]);
+    w.commits_in_their_folder("price-0", "Set it right");
+    let main = git(folder, &["rev-parse", "origin/main"]);
+    let squash = ["commit-tree", "HEAD^{tree}", "-p", &main, "-m", "Both (#8)"];
+    let squash = git(folder, &squash);
+    git(
+        folder,
+        &["push", "-q", "origin", &format!("{squash}:refs/heads/main")],
+    );
+    w.commits_in_their_folder("zones", "Add the zones");
+    w.publishes(AskedFrom::Cloud).await;
+    let takes = w.brief().await.brief.takes;
+    let names: Vec<&str> = takes.iter().map(|c| &*c.message).collect();
+    assert_eq!(names, ["Add the zones"]);
+    assert_eq!(w.fixes().await[0].takes, 1);
+}
+
 /// It ended its turn with the commits checked and unsent: what it is told to go on with is no fix (D-236).
 #[tokio::test]
 async fn publishing_that_stopped_before_its_pull_request_is_told_to_go_on_with_the_work() {

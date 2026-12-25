@@ -266,6 +266,19 @@ describe('the fix of a conversation', () => {
     expect(text()).toContain('In #42')
   })
 
+  it('what fixes nothing is said by what goes live: the commits of the person, or the work alone (D-237)', async () => {
+    const work = (takes?: number) => fix({ deployment_id: null, deployment_number: null, about: 'unpublished', takes })
+    const up = { ...quiet, deploys: [deploy({ status: 'ready', outcome: 'ready' })] }
+    for (const [one, says] of [
+      [work(1), 'Your commits are live'],
+      [work(), 'It is live'],
+    ] as const) {
+      await show([one], {}, up)
+      expect(el.querySelector('.iii-cloud-fixbar b')?.textContent).toBe(says)
+      expect(text()).not.toContain('fix')
+    }
+  })
+
   it('pressed: until the deployment is there it is on its way, and is not offered again', async () => {
     let answered = (_: unknown) => {}
     await show([fix()], { [LIST]: { items: [item()] }, [RESPOND]: () => new Promise((r) => (answered = r)) })

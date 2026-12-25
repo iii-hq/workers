@@ -31,6 +31,9 @@ export type FixStatus = {
   deployment_number?: number | null
   /** The worker of the app it is about, when it was asked for one. */
   worker?: string | null
+  /** `unpublished`: no failure, but what the person has goes live, with `takes` of their commits (none: absent). */
+  about?: string
+  takes?: number
   state: 'starting' | 'working' | 'asking' | 'ready' | 'failed' | 'stopped'
   why: string | null
   /** Absent: it is its turn, it goes, or it is over. */

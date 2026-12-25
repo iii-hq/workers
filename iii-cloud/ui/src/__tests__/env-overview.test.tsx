@@ -12,7 +12,7 @@ import type { FixWaits } from '../fixWaits'
 import { hubOf } from '../hub'
 import { appFile, withAppFile } from '../model'
 import { secretsNote } from '../parts'
-import type { CloudDeployment, Deploy, Status } from '../types'
+import type { CloudDeployment, CommitLine, Deploy, Status } from '../types'
 import {
   board,
   btn,
@@ -576,6 +576,32 @@ describe('the next-action card: when two states apply, the first of the order wi
     // The branch has it: a check takes it from there, as it does with nothing known.
     for (const one of [at(s(mine.sha)), at(s(null, []))])
       expect(one.action).toEqual({ label: 'Deploy to production', kind: 'check' })
+  })
+
+  it('what is live in a commit of GitHub is not offered again: the folder is told how to bring it (D-237)', () => {
+    const p = base.project!
+    const line = (message: string) => ({ sha: `${message.length}`.repeat(40), message })
+    const [mine, before, more] = ['Set the default lead time', 'Two days', 'Add the zones'].map(line)
+    const at = (live_as_another: CommitLine[], not_served: CommitLine[] = [], files: string[] = []) => {
+      const checkout = { ...p.checkout, changed_files: files, not_served, live_as_another, unsent: not_served }
+      const deploys = [{ ...LIVE, environment_id: ENV.id, number: 19 }]
+      const s = { ...base, check: null, pr: null, agent: null, deploys, project: { ...p, checkout } } as Status
+      return nextAction(s, ENV.id, { live: { id: LIVE.id, sha: '3f9dbe7'.padEnd(40, '0') } })
+    }
+    const one = at([mine])
+    expect(one).toMatchObject({ state: 'current', wait: false, primary: false, title: 'Your commit is live in #19' })
+    expect(one.action).toBeUndefined()
+    expect(one.detail).toBe(
+      "production serves “Set the default lead time” in 3f9dbe7, a commit from GitHub that your folder doesn't have yet. To bring it, run this there: ",
+    )
+    expect(one.run).toBe('git pull --no-rebase origin main')
+    expect(at([mine, before]).title).toBe('Your 2 commits are live in #19')
+    // A new commit over them is what goes, alone.
+    const next = at([mine, before], [more])
+    expect(next.title).toMatch(/^1 commit on .* isn't on production · 1313131 Add the zones$/)
+    expect(next.action).toEqual({ label: 'Publish with your agent', kind: 'publish' })
+    // Pulled: nothing to bring.
+    expect(at([]).title).toBe('Nothing new to deploy to production')
   })
 
   it('a pull request beats the folder when nothing is live, and never when something is', () => {

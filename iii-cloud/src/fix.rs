@@ -589,7 +589,11 @@ async fn at(ctx: &Arc<Ctx>, target: &HandoffTarget, kind: HandoffKind) -> Res<Se
         let live = crate::power::serves(ctx, &found.team.id, &env.id).await;
         let live = live.ok().and_then(|now| now.raw);
         if let Some(served) = live.as_ref().and_then(|d| d["commit"]["sha"].as_str()) {
-            checkout.not_served = crate::status::not_served(&top, served, "HEAD", true).await;
+            let sent = ctx
+                .store
+                .read(|s| crate::status::sent_as_another(s, &env.id));
+            let told = crate::status::not_served(&top, served, "HEAD", &sent, true).await;
+            checkout.not_served = told.map(|(news, _)| news);
         }
     }
     let project = Project {
@@ -2015,6 +2019,7 @@ pub async fn list(ctx: &Ctx) -> Vec<FixStatus> {
             changes,
             more_files,
             commits: vec![],
+            takes: fix.takes.len() as u32,
             leaves_out: vec![],
             asides: h.asides.clone(),
         });
@@ -2073,6 +2078,7 @@ fn of_queue(s: &crate::store::State, q: &QueuedFix) -> FixStatus {
         changes: vec![],
         more_files: 0,
         commits: vec![],
+        takes: 0,
         leaves_out: vec![],
         asides: vec![],
     }

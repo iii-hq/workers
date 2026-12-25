@@ -855,7 +855,7 @@ async fn says(
     over: Option<&str>,
     report: &str,
 ) -> Res<(Option<String>, String)> {
-    let live = live_in_another_commit(ws, base).await;
+    let live = crate::check::in_another_commit(ws, &format!("origin/{base}"), "HEAD").await;
     let not = [
         Some(format!("origin/{base}")),
         over.map(str::to_owned),
@@ -883,32 +883,6 @@ async fn says(
     let title = Some(title.trim()).filter(|t| !t.is_empty());
     let body = format!("{}\n\n{}", rest.trim(), report.trim());
     Ok((title.map(str::to_owned), body.trim().to_owned()))
-}
-
-/// The newest of the branch's own commits that `base` has in another one: a squash leaves one there, and the
-/// branch goes on over its own. To merge it would change nothing. None too when git can't say.
-async fn live_in_another_commit(ws: &Path, base: &str) -> Option<String> {
-    let base = format!("origin/{base}");
-    let not = format!("^{base}");
-    let own = [
-        "log",
-        "--format=%H",
-        "--no-merges",
-        "-n",
-        "50",
-        "HEAD",
-        &not,
-    ];
-    let files = git(ws, &["rev-parse", &format!("{base}^{{tree}}")])
-        .await
-        .ok()?;
-    for commit in git(ws, &own).await.ok()?.lines() {
-        let merged = git(ws, &["merge-tree", "--write-tree", &base, commit]).await;
-        if merged.is_ok_and(|tree| tree.trim() == files.trim()) {
-            return Some(commit.to_owned());
-        }
-    }
-    None
 }
 
 /// The title of a pull request whose commits say nothing of their own. Its number has no "#": on
