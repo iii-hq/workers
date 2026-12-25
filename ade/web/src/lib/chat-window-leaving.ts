@@ -114,5 +114,6 @@ function subscribe(listener: () => void): () => void {
 }
 
 export function useLeavingWindow(): LeavingState {
-  return useSyncExternalStore(subscribe, () => state)
+  const read = () => state
+  return useSyncExternalStore(subscribe, read, read)
 }

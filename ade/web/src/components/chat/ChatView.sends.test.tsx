@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { uploadAttachments } from '@/lib/attachments/store'
 import type { ChatBackend, ChatStreamOptions } from '@/lib/backend'
 import { chatSendsSettled } from '@/lib/chat-sends'
 import { insertIntoComposer } from '@/lib/composer-insert'
@@ -19,6 +20,10 @@ const mocks = vi.hoisted(() => ({
 }))
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({ call: async () => null }),
+}))
+vi.mock('@/lib/attachments/store', async (original) => ({
+  ...(await original<typeof import('@/lib/attachments/store')>()),
+  uploadAttachments: vi.fn(),
 }))
 vi.mock('@/lib/conversations-context', async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -304,4 +309,44 @@ it('an answer that waits beside the draft is under way until it is sent', async 
   await open(chat, backend)
   expect(sent).toEqual(['Yes, do it'])
   expect(await underWay()).toBe(false)
+})
+
+it('a queued message says nothing of a file that was stored with it', async () => {
+  const file = (id: string): Attachment => ({
+    id,
+    name: `${id}.csv`,
+    size: 1,
+    type: 'text/csv',
+    file: new File(['x'], `${id}.csv`),
+    notInDraft: 'the disk is full',
+  })
+  draft.attachments = [file('stored'), file('refused')]
+  vi.mocked(uploadAttachments).mockResolvedValueOnce({
+    blocks: [],
+    uploaded: [{ id: 'stored', attachmentId: 'a_1' }],
+    failures: [{ name: 'refused.csv', reason: 'the disk is full' }],
+  })
+  await open(
+    { ...chat, status: 'working' },
+    {
+      id: 'real',
+      queueMessage: async () => {},
+      removeQueued: async () => true,
+    },
+  )
+  const marked = () =>
+    [...document.querySelectorAll('[data-not-in-draft]')].map((chip) =>
+      chip.textContent?.replace('not saved', ''),
+    )
+  expect(marked()).toEqual(['stored.csv', 'refused.csv'])
+  await write('And the plums')
+  await send()
+  expect(marked()).toEqual([])
+  // Back in the composer, to be edited.
+  await act(async () =>
+    document.querySelector<HTMLElement>('[aria-label="Edit"]')?.click(),
+  )
+  await settle()
+  expect(document.body.textContent).toContain('stored.csv')
+  expect(marked()).toEqual(['refused.csv'])
 })

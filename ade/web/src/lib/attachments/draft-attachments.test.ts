@@ -227,6 +227,17 @@ describe('mergeSyncedAttachments', () => {
     ).toBe(known)
   })
 
+  it('takes over that a file is not in the draft, and that it is again', () => {
+    const lost = picked('shot', { notInDraft: 'gone' })
+    const [marked] = mergeSyncedAttachments([picked('shot')], [lost])
+    expect(marked.notInDraft).toBe('gone')
+    const [again] = mergeSyncedAttachments(
+      [marked],
+      [picked('shot', { attachmentId: 'a_2' })],
+    )
+    expect(again).toMatchObject({ attachmentId: 'a_2', notInDraft: undefined })
+  })
+
   it('keeps an id the store has not heard of', () => {
     const composer = [picked('shot', { attachmentId: 'a_1' })]
     expect(mergeSyncedAttachments(composer, [picked('shot')])).toBe(composer)

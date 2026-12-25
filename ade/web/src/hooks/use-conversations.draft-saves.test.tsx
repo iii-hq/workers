@@ -9,6 +9,7 @@ import {
 import { getIiiClient } from '@/lib/iii-client'
 import {
   fetchTranscriptTail,
+  getAttachment,
   getSession,
   listSessions,
   setSessionDraft,
@@ -25,6 +26,7 @@ vi.mock('@/lib/sessions/api', async (original) => ({
   listSessions: vi.fn(),
   getSession: vi.fn(),
   fetchTranscriptTail: vi.fn(),
+  getAttachment: vi.fn(),
   setSessionDraft: vi.fn(),
 }))
 vi.mock('@/lib/attachments/store', async (original) => ({
@@ -317,7 +319,7 @@ describe('a file the session has lost', () => {
     expect(named().at(-1)).toEqual(['copy-2'])
   })
 
-  it('without its bytes it is not stored any more, and refused once', async () => {
+  it('without its bytes says so at its chip, is refused once, and holds the page', async () => {
     await boot()
     await attach('plan')
     await later()
@@ -327,14 +329,80 @@ describe('a file the session has lost', () => {
     await act(async () => api.setDraftAttachments(ID, [chip]))
     await write('see the plan')
     expect(meta.draft).toBe('see the plan')
-    expect(chips().map((a) => a.attachmentId)).toEqual([undefined])
+    expect(chips()).toMatchObject([
+      {
+        attachmentId: undefined,
+        notInDraft: expect.stringContaining('session'),
+      },
+    ])
+    // What the composer is told is the same.
+    expect(
+      api.conversations.find((c) => c.id === ID)?.draftAttachments,
+    ).toEqual(chips())
     await later()
     vi.mocked(setSessionDraft).mockClear()
     await write('see the plan.')
     expect(saves()).toEqual([[ID, 'see the plan.', undefined]])
+
+    await expect(act(async () => api.saveDrafts())).rejects.toThrow(
+      '“plan.txt” is not in the draft of “A chat” any more',
+    )
+    await act(async () => api.setDraftAttachments(ID, [], { reason: 'remove' }))
+    await expect(api.saveDrafts()).resolves.toBeUndefined()
   })
 
-  it('is not stored over and over when the session never takes it', async () => {
+  it('is a new case each time, however quickly it is removed and undone', async () => {
+    await boot()
+    await attach('plan')
+    await later()
+    // The second time before the draft was saved with the new copy.
+    await deleteAndUndo(async () => {})
+    const again = async () => {
+      const [chip] = chips()
+      await act(async () =>
+        api.setDraftAttachments(ID, [], { reason: 'remove' }),
+      )
+      stored.clear()
+      await act(async () => api.setDraftAttachments(ID, [chip]))
+    }
+    await again()
+    await act(async () => vi.advanceTimersByTimeAsync(500))
+    await again()
+    await later()
+    await later()
+    expect(chips()[0].notInDraft).toBeUndefined()
+    expect(named().at(-1)).toEqual([chips()[0].attachmentId])
+    expect(stored.has(chips()[0].attachmentId ?? '')).toBe(true)
+  })
+
+  it('says nothing while it is being stored again', async () => {
+    await boot()
+    await attach('plan')
+    await later()
+    let store = () => {}
+    vi.mocked(uploadAttachments).mockImplementationOnce(
+      (_id, files) =>
+        new Promise((resolve) => {
+          store = () => {
+            stored.add('copy-2')
+            resolve({
+              blocks: [],
+              uploaded: files.map(({ id }) => ({ id, attachmentId: 'copy-2' })),
+              failures: [],
+            })
+          }
+        }),
+    )
+    await deleteAndUndo()
+    expect(chips()).toMatchObject([
+      { attachmentId: undefined, notInDraft: undefined },
+    ])
+    await act(async () => store())
+    await later()
+    expect(named().at(-1)).toEqual(['copy-2'])
+  })
+
+  it('that never gets taken is stored once more, and then says so', async () => {
     await boot()
     await attach('plan')
     stored.clear()
@@ -347,6 +415,100 @@ describe('a file the session has lost', () => {
     await later()
     await act(async () => vi.advanceTimersByTimeAsync(10_000))
     expect(uploadAttachments).toHaveBeenCalledOnce()
+    expect(chips()[0].notInDraft).toContain('does not take it')
+  })
+
+  it('that can not be stored says why, until it is', async () => {
+    await boot()
+    vi.mocked(uploadAttachments).mockResolvedValueOnce({
+      blocks: [],
+      uploaded: [],
+      failures: [{ name: 'plan.txt', reason: 'the disk is full' }],
+    })
+    await attach('plan')
+    await later()
+    expect(chips()[0].notInDraft).toBe('the disk is full')
+    // Whatever is attached next tries it again.
+    await act(async () => api.setDraftAttachments(ID, [...chips(), file('b')]))
+    await later()
+    expect(chips().map((a) => a.notInDraft)).toEqual([undefined, undefined])
+    expect(named().at(-1)).toEqual(['copy-1', 'copy-2'])
+  })
+
+  describe('in a refusal that names none', () => {
+    const refuseWithoutName = () => {
+      vi.mocked(setSessionDraft).mockImplementation(async (_id, text, ids) => {
+        if (ids?.some((id) => !stored.has(id)))
+          throw new Error('session/invalid_request: no such attachment')
+        return land(text)
+      })
+    }
+    const two = async () => {
+      await boot()
+      await act(async () =>
+        api.setDraftAttachments(ID, [file('plan'), file('map')]),
+      )
+      await later()
+      expect(named().at(-1)).toEqual(['copy-1', 'copy-2'])
+      refuseWithoutName()
+      stored.delete('copy-1')
+      await act(async () =>
+        api.setDraftAttachments(ID, [...chips(), file('b')]),
+      )
+      await later()
+      await later()
+      expect(chips().map((a) => a.notInDraft)).toEqual(
+        chips().map(() => undefined),
+      )
+    }
+
+    it('is asked for, and the only one stored again', async () => {
+      vi.mocked(getAttachment).mockImplementation(
+        async ({ attachment_id: id }) =>
+          stored.has(id) ? ({ attachment: {} } as never) : null,
+      )
+      await two()
+      expect(named().at(-1)).toEqual(['copy-4', 'copy-2', 'copy-3'])
+    })
+
+    it.each([
+      [
+        'when nobody can say',
+        async ({ attachment_id: id }: { attachment_id: string }) => {
+          if (id === 'copy-3') throw new Error('timed out')
+          return stored.has(id) ? ({ attachment: {} } as never) : null
+        },
+      ],
+      ['when each of them is there', async () => ({ attachment: {} }) as never],
+    ])('is no file at all %s: the list is named again', async (_when, says) => {
+      vi.mocked(getAttachment).mockImplementation(says)
+      await boot()
+      await act(async () =>
+        api.setDraftAttachments(ID, [file('plan'), file('map')]),
+      )
+      await later()
+      refuseWithoutName()
+      stored.delete('copy-1')
+      await act(async () =>
+        api.setDraftAttachments(ID, [...chips(), file('b')]),
+      )
+      await later()
+      vi.mocked(uploadAttachments).mockClear()
+      await write('see the plan')
+      expect(meta.draft).toBe('see the plan')
+      const ids = ['copy-1', 'copy-2', 'copy-3']
+      expect(chips()).toMatchObject(
+        ids.map((attachmentId) => ({ attachmentId })),
+      )
+      expect(chips().filter((a) => a.notInDraft)).toEqual([])
+      expect(uploadAttachments).not.toHaveBeenCalled()
+      // Whatever was wrong is over: the next save has the list with it.
+      vi.mocked(setSessionDraft).mockImplementation(async (_id, text) =>
+        land(text),
+      )
+      await write('see the plan.')
+      expect(saves().at(-1)).toEqual([ID, 'see the plan.', ids])
+    })
   })
 })
 

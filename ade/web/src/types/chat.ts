@@ -140,6 +140,12 @@ export interface Attachment {
    */
   lostAttachmentId?: string
   /**
+   * Why the session's saved draft does not have this file, in words for the
+   * person: storing it failed, or the session lost it and it can't be stored
+   * again.
+   */
+  notInDraft?: string
+  /**
    * Where the chip sits in its message's text, as a UTF-16 index: the
    * composer records it on send, and a transcript read takes it back from
    * where the `file` block sits among the text blocks. Copy puts it on the

@@ -215,3 +215,35 @@ describe('downloadStoredAttachment', () => {
     expect(save.mock.calls[0][1]).toBe('shot.png')
   })
 })
+
+describe('a file that is not in the saved draft', () => {
+  const lost: Attachment = {
+    id: 'n',
+    name: 'numbers.csv',
+    size: 8,
+    type: 'text/csv',
+    notInDraft: 'the session does not take it any more',
+  }
+  const render = (attachment: Attachment) =>
+    renderToStaticMarkup(
+      <AttachmentChip attachment={attachment} appearance="composer" />,
+    )
+
+  it('says so at its chip, with what to do about it', () => {
+    const html = render(lost)
+    expect(html).toContain('>attach it again<')
+    expect(html).toContain(
+      'numbers.csv is not in your saved draft: the session does not take it any more. Remove it here and attach it again.',
+    )
+  })
+
+  it('can still be sent while the page has its bytes', () => {
+    const html = render({ ...lost, file: new File(['x'], 'numbers.csv') })
+    expect(html).toContain('>not saved<')
+    expect(html).toContain('You can still send it.')
+  })
+
+  it('is no word at any other', () => {
+    expect(render({ ...lost, notInDraft: undefined })).not.toContain('status')
+  })
+})

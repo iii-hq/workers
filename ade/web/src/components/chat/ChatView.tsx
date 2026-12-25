@@ -69,6 +69,7 @@ import {
   type FileBlock,
   hasStorableAttachments,
   linkStoredAttachments,
+  type UploadedAttachments,
   uploadAttachments,
 } from '@/lib/attachments/store'
 import {
@@ -3059,6 +3060,7 @@ export function ChatView({
       // was handed something that could not be read.
       let attachedImages: HarnessImageBlock[] | undefined
       let attachedFiles: FileBlock[] | undefined
+      let storedNow: UploadedAttachments['uploaded'] = []
       if (
         backend.id === 'real' &&
         hasStorableAttachments(payload.attachments)
@@ -3099,6 +3101,7 @@ export function ChatView({
             total: newIds.length,
           })
           if (stored.blocks.length > 0) attachedFiles = stored.blocks
+          storedNow = stored.uploaded
           for (const failure of stored.failures) {
             onAppendMessage(
               conversationId,
@@ -3214,7 +3217,16 @@ export function ChatView({
       if (willQueue && backend.queueMessage) {
         // Also a Stop pressed while this send was prepared.
         if (stopped()) return
-        setQueuedDrafts((drafts) => [...drafts, userMsg])
+        // What the draft said of a file is over once the message has it.
+        const queued = {
+          ...userMsg,
+          attachments: userMsg.attachments?.map((a) =>
+            storedNow.some(({ id }) => id === a.id)
+              ? { ...a, notInDraft: undefined }
+              : a,
+          ),
+        }
+        setQueuedDrafts((drafts) => [...drafts, queued])
         setPendingQueueIds((ids) => new Set(ids).add(userMsg.id))
         try {
           await backend.queueMessage(
