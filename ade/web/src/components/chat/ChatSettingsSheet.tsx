@@ -434,6 +434,12 @@ export function ChatSettingsSheet({
             <PermissionModePickerPanel
               value={permissionModeLoading ? null : permissionMode}
               disabled={disabled || permissionModeLoading}
+              // Opened for this choice alone: the one that holds will do.
+              onReselect={
+                openAt === 'permissions'
+                  ? () => handleOpenChange(false)
+                  : undefined
+              }
               onRequestFull={() => navigation.push('full-permissions')}
               onChange={(next) => {
                 onPermissionModeChange(next)

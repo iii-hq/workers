@@ -79,7 +79,19 @@ it('opens on the choice, and is done once it is made', async () => {
   )
   await press('Auto')
   expect(pick).toHaveBeenCalledExactlyOnceWith('auto')
-  expect(document.body.textContent).not.toContain('Chat settings')
+  expect(document.body.textContent).not.toContain(
+    'Control when functions require your approval.',
+  )
+})
+
+it('is done with the mode that holds already, too', async () => {
+  await render()
+  await press('Permissions: Manual')
+  await press('Manual')
+  expect(pick).not.toHaveBeenCalled()
+  expect(document.body.textContent).not.toContain(
+    'Control when functions require your approval.',
+  )
 })
 
 it('says that the mode is loading instead of guessing it', async () => {

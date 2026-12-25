@@ -1791,7 +1791,8 @@ export function Composer({
                   <PermissionModePicker
                     value={permissionMode}
                     onChange={onPermissionModeChange}
-                    disabled={optionsDisabled || !!permissionModeLoading}
+                    disabled={optionsDisabled}
+                    loading={permissionModeLoading}
                   />
                 </span>
               ) : null}
