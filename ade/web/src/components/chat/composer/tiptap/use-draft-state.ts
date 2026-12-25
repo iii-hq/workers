@@ -16,6 +16,7 @@ import {
   splitOversized,
 } from '@/lib/attachments/from-files'
 import {
+  fileFor,
   hasPromptOffsets,
   promptClipboardEntries,
   promptClipboardPayload,
@@ -28,6 +29,13 @@ import {
   onComposerInsert,
   registerComposer,
 } from '@/lib/composer-insert'
+import { errText } from '@/lib/errors'
+import {
+  keepUntilSaved,
+  type StashedFile,
+  type StashedPrompt,
+  stashPrompt,
+} from '@/lib/prompt-stash'
 import type { Attachment } from '@/types/chat'
 import {
   type HistoryNavResult,
@@ -37,7 +45,7 @@ import {
 import type { ComposerHost, ComposerSubmitPayload, SentPrompt } from '../host'
 import { isInCodeBlock } from './code-position'
 import type { DraftEditorHandle } from './DraftEditor'
-import type { ChipPlacement, SentDraft } from './draft'
+import { type ChipPlacement, type SentDraft, tellDraftLoaded } from './draft'
 import { filesLeftBehind, stepPrompt } from './prompt-history'
 
 /** Pages that one ↑ looks through for a message of the person's. */
@@ -46,6 +54,17 @@ const MAX_PAGES = 8
 /** Whether nothing of the message `was` is left at either end of `text`. */
 function isAnother(text: string, was: string): boolean {
   return !text.includes(was.slice(0, 12)) && !text.includes(was.slice(-12))
+}
+
+async function stashedFile(
+  { file, name, type, size, dataUrl, attachmentId, offset }: Attachment,
+  sessionId: string | undefined,
+): Promise<StashedFile> {
+  const data =
+    file ??
+    (await fileFor({ name, type, size, dataUrl, attachmentId, sessionId }))
+  if (!data) throw new Error(`${name} could not be read`)
+  return { name, type, offset, data }
 }
 
 function withoutOffset({ offset, ...attachment }: Attachment): Attachment {
@@ -587,7 +606,98 @@ export function useDraftState(
     }
   }, [attachFiles, composerId, editorRef, externalInput, sessionId])
 
+  const stash = useCallback(async () => {
+    if (browsedRef.current !== null) {
+      setNotice(
+        "A message from the queue can't be stashed. Take it out of the queue first.",
+      )
+      return
+    }
+    if (arriving.current > 0) {
+      setNotice('This can be stashed as soon as the pasted files are here.')
+      return
+    }
+    const words = textRef.current
+    const ids = filesRef.current.map(({ id }) => id).join()
+    const { text, attachments } = read()
+    if (!text && attachments.length === 0) return
+    try {
+      await stashPrompt(
+        text,
+        // The bytes come along: the chat's own copies go with its draft.
+        await Promise.all(
+          attachments.map((file) =>
+            stashedFile(file, hostRef.current.chat.sessionId),
+          ),
+        ),
+      )
+    } catch (err) {
+      setNotice(`Not stashed: ${errText(err)}`)
+      return
+    }
+    // Written on meanwhile: then it is in both, never in neither.
+    const same =
+      textRef.current === words &&
+      filesRef.current.map(({ id }) => id).join() === ids
+    if (!same) return
+    recalled.current = null
+    waiting.current = null
+    setNotice(null)
+    clear()
+    hostRef.current.draft.onTextChange('')
+    reportFiles([], { reason: 'remove' })
+  }, [clear, read, reportFiles])
+
+  const unstash = useCallback(
+    async ({ id, text, files: stashed }: StashedPrompt) => {
+      const back = await Promise.all(
+        stashed.map(async ({ name, type, data, offset }) => {
+          const file = new File([data], name, { type })
+          const [attachment] = await attachmentsFromFiles([file])
+          return { ...attachment, offset }
+        }),
+      )
+      const editor = editorRef.current
+      const inner = editor?.editor()
+      if (!editor || !inner) return false
+      if (browsedRef.current !== null) {
+        setNotice('First finish the message from the queue that is in the box.')
+        return false
+      }
+      // In the list first: a chip the list doesn't know is not drawn.
+      reportFiles([...filesRef.current, ...back.map(withoutOffset)], {
+        reason: 'attach',
+      })
+      if (text) {
+        editor.append(
+          text,
+          false,
+          false,
+          back.map(({ id, offset }) => ({ id, offset })),
+        )
+      } else {
+        editor.insertChips(
+          back.map(({ id }) => id),
+          'end',
+        )
+      }
+      // A command at its end opens no menu, which would take the next Enter.
+      tellDraftLoaded(inner)
+      // Only now, and the words once more: what was saved while they went in
+      // was not all of them.
+      const { chat, draft } = hostRef.current
+      keepUntilSaved(chat.sessionId ?? chat.composerId, id)
+      draft.onTextChange(textRef.current)
+      editor.focus()
+      return true
+    },
+    [editorRef, reportFiles],
+  )
+
   return {
+    stash,
+    unstash,
+    say: setNotice,
     files,
     hasContent: hasText || files.length > 0,
     blocked,

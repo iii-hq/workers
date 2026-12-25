@@ -33,6 +33,8 @@ import { StarterPrompts } from '../../StarterPrompts'
 import { useFileDrop } from '../../use-file-drop'
 import { useModelChords } from '../../use-model-chords'
 import type { ComposerHost } from '../host'
+import { StashBadge, StashList, StashStatus } from '../stash/StashList'
+import { useComposerStash } from '../stash/use-composer-stash'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
 import { SendButton } from './SendButton'
@@ -120,8 +122,10 @@ export function RichComposer({ host }: { host: ComposerHost }) {
         : 'Generating a response…'
       : (chat.idlePlaceholder ?? GENERIC_COMPOSER_PLACEHOLDER)
 
+  const stash = useComposerStash(shellRef, chat, state)
+
   const { folder } = files
-  const tray = folder.shown || folder.pending
+  const picksFolder = folder.shown || folder.pending
   const oneRow = phone && chat.compact === true
 
   const draftEditor = (
@@ -189,25 +193,33 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
       className="learn-iii-composer composer-shell relative"
     >
-      {tray ? (
+      {picksFolder || stash.rows.length > 0 ? (
         <div className="composer-tray flex min-w-0 items-center gap-2 text-sm text-ink-faint">
-          <div className="flex min-w-0 flex-1 items-center gap-0.5">
-            <DirectoryPicker
-              value={folder.value}
-              color={folder.color}
-              onChange={folder.onChange}
-              locked={false}
-              disabled={locked || folder.pending}
-              defaultDir={folder.fallback}
-              worktrees={folder.worktrees}
-              noProject={folder.noProject}
-              triggerAppearance="chip"
-              popoverAlign="start"
-              className="min-w-0 max-w-[55%] shrink-0"
-            />
-            {workers.projectControls}
-          </div>
-          {models.harnessPicker}
+          {picksFolder ? (
+            <div className="flex min-w-0 flex-1 items-center gap-0.5">
+              <DirectoryPicker
+                value={folder.value}
+                color={folder.color}
+                onChange={folder.onChange}
+                locked={false}
+                disabled={locked || folder.pending}
+                defaultDir={folder.fallback}
+                worktrees={folder.worktrees}
+                noProject={folder.noProject}
+                triggerAppearance="chip"
+                popoverAlign="start"
+                // Beside the stash there is less room: no fixed share then.
+                className={
+                  stash.rows.length > 0
+                    ? 'min-w-16'
+                    : 'min-w-0 max-w-[55%] shrink-0'
+                }
+              />
+              {workers.projectControls}
+            </div>
+          ) : null}
+          <StashBadge stash={stash} />
+          {picksFolder ? models.harnessPicker : null}
         </div>
       ) : null}
       <div className="relative">
@@ -220,6 +232,15 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           commands={host.commands}
           search={files.search}
         />
+        <StashStatus stash={stash} />
+        {stash.open ? (
+          <StashList
+            stash={stash}
+            shellRef={shellRef}
+            frameRef={cardRef}
+            inDraft={state.hasContent}
+          />
+        ) : null}
         <div
           ref={cardRef}
           className={cn(
@@ -288,7 +309,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
                     disabled={state.blocked}
                   />
                 ) : null}
-                {tray ? null : models.harnessPicker}
+                {picksFolder ? null : models.harnessPicker}
                 {modelPicker}
                 {!phone && workers.controls ? (
                   <Fold name="controls">{workers.controls}</Fold>
@@ -380,6 +401,19 @@ export function RichComposer({ host }: { host: ComposerHost }) {
           onWorkingDirChange={folder.onChange}
           onThinkingLevelChange={models.onThinkingLevelChange}
           onPermissionModeChange={options.permissions.onChange}
+          stash={
+            state.blocked
+              ? undefined
+              : {
+                  label: state.hasContent
+                    ? 'Stash the draft'
+                    : 'Open the stash',
+                  onPress: () => {
+                    setSettingsOpen(false)
+                    stash.press()
+                  },
+                }
+          }
           attachDisabled={state.blocked}
           controls={workers.controls}
           agentOptions={options.agent}

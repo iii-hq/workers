@@ -218,9 +218,10 @@ function dataUrlToBlob(dataUrl: string, fallbackType: string): Blob | null {
   }
 }
 
-async function fileFor(
+/** The bytes of an attachment, wherever they are; null when they are gone. */
+export async function fileFor(
   entry: PromptClipboardAttachment,
-  fetchStored: FetchStoredAttachment,
+  fetchStored: FetchStoredAttachment = getAttachment,
 ): Promise<File | null> {
   if (entry.sessionId && entry.attachmentId) {
     try {

@@ -66,7 +66,12 @@ export interface DraftEditorHandle {
    * All of it in one call: a code block's lines mean nothing one by one.
    * On its own it can leave the caret where the person has it.
    */
-  append: (text: string, inline: boolean, keepCaret?: boolean) => void
+  append: (
+    text: string,
+    inline: boolean,
+    keepCaret?: boolean,
+    chips?: DraftChip[],
+  ) => void
   insertChips: (
     ids: readonly string[],
     placement: ChipPlacement,
@@ -352,13 +357,17 @@ export function DraftEditor(props: DraftEditorProps) {
       insertText: (text, chips) => {
         if (onPage(editor)) insertDraftText(editor, text, { chips })
       },
-      append: (text, inline, keepCaret) => {
+      append: (text, inline, keepCaret, chips) => {
         if (!onPage(editor)) return
         const write = () => {
           caretToEnd(editor, !inline)
           const before = editor.state.selection.$from.nodeBefore
           const joins = inline && before && !/\s$/.test(before.text ?? '')
-          insertDraftText(editor, inline ? `${joins ? ' ' : ''}${text} ` : text)
+          insertDraftText(
+            editor,
+            inline ? `${joins ? ' ' : ''}${text} ` : text,
+            { chips },
+          )
         }
         if (keepCaret && !inline && !isBlank(editor.state.doc)) {
           keepingSelection(editor, write)

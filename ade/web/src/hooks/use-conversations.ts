@@ -84,6 +84,7 @@ import {
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { findMentions } from '@/lib/mentions/token'
 import { getMentionViewState } from '@/lib/mentions/views'
+import { settleStashedIn } from '@/lib/prompt-stash'
 import { newSessionId } from '@/lib/session-id'
 import {
   deleteAttachment,
@@ -4650,6 +4651,12 @@ export function useConversations(
     [serverEnabled, patchConversation],
   )
 
+  /** New chats whose session is being made, or was. What is saved of them here
+      goes with that, so it is not safe here any more. */
+  const gettingSessionRef = useRef(new Set<string>())
+  const queueDraftSaveRef = useRef<
+    (id: string, patch: { text?: string; attachmentIds?: string[] }) => void
+  >(() => {})
   const ensureSession = useCallback(
     async (id: string, titleHint?: string) => {
       const conv = conversations.find((c) => c.id === id)
@@ -4679,6 +4686,7 @@ export function useConversations(
       const harness = getChatCapabilities().harnesses
         ? (conv.harness ?? getHarnessCatalog().default)
         : DEFAULT_HARNESS_ID
+      gettingSessionRef.current.add(id)
       try {
         const projectId = getChatCapabilities().projects
           ? newSessionProjectId(conv, getChatProjectsState().projects)
@@ -4725,7 +4733,11 @@ export function useConversations(
           // events that race the fetch survive.
           hydrated: false,
         }))
+        // Written while the session was made: it is the session's draft.
+        const written = draftTextsRef.current.get(id)
+        if (written) queueDraftSaveRef.current(id, { text: written })
       } catch (err) {
+        gettingSessionRef.current.delete(id)
         if (import.meta.env.DEV) {
           console.warn('[conversations] session::ensure failed', err)
         }
@@ -4743,6 +4755,23 @@ export function useConversations(
   /* Live mirror for the draft callbacks: they fire from debounce timers and
      editor events, where a stale `conversations` closure would misclassify a
      just-materialised session as still-local. */
+  /** The stash lets go of a prompt only once all of it is saved here, and no
+      other save is on its way that could take it away again. */
+  const settleStashed = useCallback((id: string) => {
+    if (pendingDraftRef.current?.id === id) return
+    const saved = lastSavedDraftRef.current.get(id)
+    const files = draftAttachmentsRef.current.get(id) ?? []
+    settleStashedIn(
+      id,
+      () =>
+        saved?.text === (draftTextsRef.current.get(id) ?? '') &&
+        files.every(
+          ({ attachmentId }) =>
+            attachmentId && saved.attachmentIds?.includes(attachmentId),
+        ),
+    )
+  }, [])
+
   const flushDraft = useCallback(() => {
     if (draftTimerRef.current) {
       clearTimeout(draftTimerRef.current)
@@ -4757,8 +4786,10 @@ export function useConversations(
     if (
       !chain.has(pending.id) &&
       draftSaveIsRedundant(lastSavedDraftRef.current.get(pending.id), pending)
-    )
+    ) {
+      settleStashed(pending.id)
       return
+    }
     const tail = (chain.get(pending.id) ?? Promise.resolve())
       .then(async () => {
         // Re-check under the chain: an earlier link may have saved this very
@@ -4786,10 +4817,12 @@ export function useConversations(
         }
       })
       .finally(() => {
-        if (chain.get(pending.id) === tail) chain.delete(pending.id)
+        if (chain.get(pending.id) !== tail) return
+        chain.delete(pending.id)
+        settleStashed(pending.id)
       })
     chain.set(pending.id, tail)
-  }, [])
+  }, [settleStashed])
 
   /** Queue one debounced save for a server-backed session. Text and list
       changes for the same session fold into one pending write: a keystroke
@@ -4819,6 +4852,8 @@ export function useConversations(
     [flushDraft],
   )
 
+  queueDraftSaveRef.current = queueDraftSave
+
   const setDraftText = useCallback(
     (id: string, text: string) => {
       draftTextsRef.current.set(id, text)
@@ -4829,9 +4864,18 @@ export function useConversations(
         saveNewChatDraft(text)
         saveDraftText(id, text)
         newChatDraftOwnerRef.current = id
+        // The files of a new chat are kept nowhere until it is sent.
+        if (
+          !gettingSessionRef.current.has(id) &&
+          !draftAttachmentsRef.current.get(id)?.length
+        )
+          settleStashedIn(id, () => loadDraftText(id) === (text || undefined))
       }
       if (!serverEnabled) return
-      if (!conv || conv.draft) return
+      if (!conv) return
+      // It has its session already when a save waits for it: this list learns
+      // so with the next render only.
+      if (conv.draft && pendingDraftRef.current?.id !== id) return
       queueDraftSave(id, { text })
     },
     [serverEnabled, queueDraftSave],

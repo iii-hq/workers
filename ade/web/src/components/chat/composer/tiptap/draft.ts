@@ -239,6 +239,11 @@ export function loadDraft(editor: Editor, { doc }: OpenedDraft): void {
       plugins: editor.state.plugins,
     }),
   )
+  tellDraftLoaded(editor)
+}
+
+/** Say of what is in the editor now that it was put there, not typed. */
+export function tellDraftLoaded(editor: Editor): void {
   editor.emit('transaction', {
     editor,
     transaction: editor.state.tr.setMeta(DRAFT_LOADED, true),
