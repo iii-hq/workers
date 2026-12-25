@@ -18,6 +18,7 @@
  * say.
  */
 
+import { isConnectionLost } from '@/lib/engine-return'
 import type { Attachment } from '@/types/chat'
 import {
   ATTACHED_FILE_PREFIX,
@@ -164,11 +165,13 @@ export async function expandDocumentAttachments(
       continue
     }
     try {
-      const outcome = await expandOne(
-        attachment,
-        Math.min(MAX_MARKDOWN_CHARS, charsLeft),
-        call,
-      )
+      const convert = () =>
+        expandOne(attachment, Math.min(MAX_MARKDOWN_CHARS, charsLeft), call)
+      const outcome = await convert().catch((err: unknown) => {
+        // The worker is there: only its answer went to the lost connection.
+        if (isConnectionLost(err)) return convert()
+        throw err
+      })
       blocks.push(outcome.block)
       read.push(outcome.summary)
       charsLeft -= outcome.inlined

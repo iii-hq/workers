@@ -529,6 +529,31 @@ async function* realStream(
         })
       : () => {}
 
+  // The turn may have ended while the connection was gone, and its last event
+  // with it. Only once the send was answered: before, the status is of an
+  // earlier turn. How it ended is in the transcript.
+  let sent = false
+  const offReturned = onEngineReturned(() => {
+    if (!sent) return
+    void getTurnStatus(client, sessionId).then(
+      (status) => {
+        if (!status?.turn_id || isTurnActive(status.status)) return
+        // Ours may still be waiting its turn.
+        if (status.queued?.length) return
+        push({
+          kind: 'turn-completed',
+          event: {
+            session_id: sessionId,
+            turn_id: status.turn_id,
+            status: status.status === 'cancelled' ? 'cancelled' : 'completed',
+            timestamp: Date.now(),
+          },
+        })
+      },
+      () => undefined,
+    )
+  })
+
   const onAbort = () => wake()
   signal?.addEventListener('abort', onAbort, { once: true })
 
@@ -565,7 +590,10 @@ async function* realStream(
       opts,
     )
     void answerOf(messageId, sendTurn(client, sendRequest))
-      .then((response) => push({ kind: 'send-resolved', response }))
+      .then((response) => {
+        sent = true
+        push({ kind: 'send-resolved', response })
+      })
       .catch((err) => {
         kickoffError = toHarnessSendError(err)
         kickoffCode = errorCode(err)
@@ -606,6 +634,7 @@ async function* realStream(
     }
   } finally {
     signal?.removeEventListener('abort', onAbort)
+    offReturned()
     stopTurnEvents()
     stopApprovalEvents()
   }

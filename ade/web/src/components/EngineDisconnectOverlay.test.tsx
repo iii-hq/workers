@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { engineUi } from '@/components/engine/engine-ui'
 import { onEngineReturned } from '@/lib/engine-return'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
-import { setPaneDirty } from '@/lib/workspace-guards'
 import {
   ENGINE_BACK_RELOAD_MS,
   ENGINE_LOST_GRACE_MS,
@@ -22,6 +21,7 @@ let setState: (state: IIIConnectionState) => void
 const call = vi.fn()
 const off = vi.fn()
 const reload = vi.fn()
+let connection: object
 
 const overlay = () => document.querySelector('[data-engine-overlay]')
 
@@ -37,9 +37,12 @@ beforeEach(() => {
     value: true,
   })
   vi.clearAllMocks()
+  connection = { wsUrl: 'ws://localhost:5173/ws' }
   call.mockResolvedValue({ workers: [] })
   vi.mocked(getIiiClient).mockResolvedValue({
-    connection: { wsUrl: 'ws://localhost:5173/ws' },
+    get connection() {
+      return connection
+    },
     call,
     addConnectionStateListener: (listener: typeof setState) => {
       setState = listener
@@ -170,15 +173,65 @@ describe('engine disconnect overlay', () => {
       expect(returned).not.toHaveBeenCalled()
     })
 
-    it('reloads, and so asks, when a pane has unsaved work', async () => {
-      setPaneDirty('tab', 'pane', 'Unsaved query')
+    describe('with work the browser would ask about', () => {
+      const ask = (event: Event) => event.preventDefault()
+      beforeEach(() => window.addEventListener('beforeunload', ask))
+      afterEach(() => window.removeEventListener('beforeunload', ask))
+
+      it('reloads, so the browser asks', async () => {
+        await mount()
+        await change('connected')
+        await outage()
+        await advance(ENGINE_BACK_RELOAD_MS)
+        expect(reload).toHaveBeenCalledOnce()
+        expect(returned).not.toHaveBeenCalled()
+      })
+
+      it('leaves everything as it is after a blink', async () => {
+        await mount()
+        await change('connected')
+        await blink()
+        expect(returned).not.toHaveBeenCalled()
+        await advance(ENGINE_BACK_RELOAD_MS)
+        expect(reload).not.toHaveBeenCalled()
+      })
+    })
+
+    /** Or a night asleep, of which the browser hears only when it wakes. */
+    async function blink() {
+      await change('disconnected')
+      await advance(ENGINE_LOST_GRACE_MS / 2)
+      await change('connected')
+      expect(overlay()?.textContent ?? '').not.toContain('disconnected')
+    }
+
+    it('has everybody read again after a blink, without covering anything', async () => {
+      await mount()
+      await change('connected')
+      await blink()
+      expect(returned).toHaveBeenCalledOnce()
+      expect(overlay()).toBeNull()
+      await advance(ENGINE_BACK_RELOAD_MS)
+      expect(reload).not.toHaveBeenCalled()
+    })
+
+    it('reloads when the engine was started anew behind a blink', async () => {
+      await mount()
+      await change('connected')
+      call.mockResolvedValue(ade('a2'))
+      await blink()
+      await advance(ENGINE_BACK_RELOAD_MS)
+      expect(reload).toHaveBeenCalledOnce()
+      expect(returned).not.toHaveBeenCalled()
+    })
+
+    it('reloads on a saved engine: its list does not know who serves this page', async () => {
+      connection = { wsUrl: 'ws://far/ws', saved: { id: 'e', name: 'Far' } }
       await mount()
       await change('connected')
       await outage()
       await advance(ENGINE_BACK_RELOAD_MS)
-      setPaneDirty('tab', 'pane', false)
       expect(reload).toHaveBeenCalledOnce()
-      expect(returned).not.toHaveBeenCalled()
     })
   })
 

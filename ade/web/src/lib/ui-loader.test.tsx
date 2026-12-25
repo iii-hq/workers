@@ -20,6 +20,7 @@ import { engineReturned } from './engine-return'
 import type { IiiClient } from './iii-client'
 import {
   getPanelContext,
+  requestPanelOpen,
   resetPanelContextForTests,
   subscribeScreenOpen,
 } from './panel-context'
@@ -834,7 +835,10 @@ describe('injectable UI script updates', () => {
     })
     await vi.waitFor(() => expect(renderCurrentForm()).toContain('visit 1'))
 
+    // What a page was opened with it has done: "start dictation", "new tab".
+    requestPanelOpen({ pageId: 'voice', context: { dictate: true } })
     engineReturned()
+    expect(getPanelContext('voice')).toBeUndefined()
     await vi.waitFor(() => expect(renderCurrentForm()).toContain('visit 2'))
     expect(importModule).toHaveBeenCalledOnce()
     expect(teardown).toHaveBeenCalledExactlyOnceWith('visit 1')

@@ -29,7 +29,7 @@ import {
   type ObserveSource as SdkObserveSource,
 } from 'iii-browser-sdk'
 import { cloudConsoleBase } from '@/lib/cloud'
-import { onEngineReturned } from '@/lib/engine-return'
+import { connectionLostError, onEngineReturned } from '@/lib/engine-return'
 import {
   activeSavedEngine,
   engineSocketUrl,
@@ -346,13 +346,7 @@ export function wrapSdk(
   const offReturned = onEngineReturned(() => {
     const lost = [...unanswerable]
     unanswerable.clear()
-    for (const { giveUp } of lost)
-      giveUp(
-        Object.assign(
-          new Error('The connection was lost before the answer came.'),
-          { code: 'TIMEOUT' },
-        ),
-      )
+    for (const { giveUp } of lost) giveUp(connectionLostError())
   })
 
   function sdkCall<T>(

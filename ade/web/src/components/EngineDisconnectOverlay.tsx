@@ -14,6 +14,7 @@ import { getDefaultBackend } from '@/lib/backend'
 import {
   adeWorkerIds,
   engineReturned,
+  hasUnsavedWork,
   nothingRestarted,
 } from '@/lib/engine-return'
 import {
@@ -27,7 +28,6 @@ import {
   type IIIConnectionState,
   type IiiClient,
 } from '@/lib/iii-client'
-import { anyDirty } from '@/lib/workspace-guards'
 
 /** A drop shorter than this heals on its own: no overlay, no reload. */
 export const ENGINE_LOST_GRACE_MS = 1_000
@@ -105,6 +105,36 @@ export function EngineDisconnectOverlay({
       if (switching()) window.clearTimeout(reloadTimer)
     })
 
+    // The files of a saved engine's page come from the ADE that serves this
+    // origin, which that engine's list says nothing about.
+    const canStay = (now: ReadonlySet<string>) =>
+      client?.connection.saved === undefined && nothingRestarted(known, now)
+
+    // A drop shorter than the grace. After a night asleep it looks the same:
+    // the browser hears of the lost socket only when it wakes.
+    const readAgain = () => {
+      if (known.size === 0) return
+      void client
+        ?.call(PROBE_FUNCTION, {}, { timeoutMs: ENGINE_PROBE_TIMEOUT_MS })
+        .then(
+          (answer) => {
+            if (cancelled || lost || state !== 'connected') return
+            const now = adeWorkerIds(answer)
+            if (!canStay(now)) {
+              lost = true
+              recovered = true
+              setPhase('back')
+              reloadSoon()
+              return
+            }
+            known = now
+            // Unsaved work stays untouched, and what is shown with it.
+            if (!hasUnsavedWork()) engineReturned()
+          },
+          () => undefined,
+        )
+    }
+
     const probe = () => {
       if (cancelled || !client || probing || !lost || recovered) return
       probing = true
@@ -116,9 +146,8 @@ export function EngineDisconnectOverlay({
             if (cancelled || !lost || recovered) return
             window.clearTimeout(probeTimer)
             const now = adeWorkerIds(answer)
-            // A worker's page opens anew when the workspace stays, and would
-            // lose unsaved work without a word: a reload asks first.
-            if (nothingRestarted(known, now) && !anyDirty()) {
+            // With unsaved work the browser asks before it reloads.
+            if (canStay(now) && !hasUnsavedWork()) {
               lost = false
               known = now
               setPhase('connected')
@@ -169,6 +198,7 @@ export function EngineDisconnectOverlay({
         window.clearTimeout(graceTimer)
         graceTimer = undefined
         if (lost) probe()
+        else if (hasConnected) readAgain()
         else confirmReached()
         return
       }

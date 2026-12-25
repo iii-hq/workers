@@ -10,6 +10,7 @@
  * only on the next turn or window focus.
  */
 import { useEffect, useState } from 'react'
+import { onEngineReturned } from '@/lib/engine-return'
 import { subscribeObserved } from '@/lib/observe-events'
 
 export const FOLDER_SOURCES = [
@@ -30,6 +31,7 @@ export function useFolderChanges(
     let cancelled = false
     let settle: ReturnType<typeof setTimeout> | null = null
     const offs: Array<() => void> = []
+    offs.push(onEngineReturned(() => note(undefined)))
     const note = (event: { ignored?: boolean } | undefined) => {
       // Ignored paths never change what `git status` reports.
       if (cancelled || event?.ignored === true || settle !== null) return

@@ -447,6 +447,23 @@ it('a message an idle chat did get, though the call failed, is not offered again
   expect(asks()).toEqual(['Second thought'])
 })
 
+it('a message whose answer was lost with the connection has not failed', async () => {
+  draft.text = 'Third thought'
+  await open(chat, {
+    stream: streamOf(
+      { ...refusal, code: 'TIMEOUT' },
+      { kind: 'assistant-end' },
+    ),
+    hasMessage: async () => true,
+  })
+  await send()
+  expect(asks()).toEqual(['Third thought'])
+  expect(notices()).toEqual([])
+  expect(said.map((m) => m.role === 'system' && m.kind)).not.toContain(
+    'turn-failure',
+  )
+})
+
 it('a refusal that comes after a Stop still brings the message back', async () => {
   let refuse: (error: Error) => void = () => {}
   draft.text = 'Second thought'
