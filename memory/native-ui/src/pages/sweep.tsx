@@ -146,9 +146,10 @@ export function useSweep() {
   const shown = useShown(() => (one() ? [one() as Memory] : []))
   const steady = useHand(() => one() && mark(one() as Memory), picks)
   let begun = false
+  // The first there is, when none is picked or a page opens on one that is not there, unless its words are being changed.
   createEffect(() => {
     if (!rows().length) return
-    if (!picked() || (!begun && untrack(at) < 0)) setPicked(rows()[0].key)
+    if (!picked() || (!begun && untrack(at) < 0 && !untrack(opened.editing))) setPicked(rows()[0].key)
     begun = true
   })
   // Other rows, as the person asked for: one that is not among them is not what they look at, unless its words are being

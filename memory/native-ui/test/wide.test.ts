@@ -3,7 +3,7 @@ import type { TestHost } from '@iii-dev/native-ui/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { type Clock, DAY, HOUR, MINUTE } from '../src/model/time'
 import { day, ends } from '../src/model/words'
-import { at, clockOf, NOW, SHOP, SITE, YOU } from './data'
+import { at, clockOf, memoryOf, NOW, SHOP, SITE, YOU } from './data'
 import { app, called, find, gate, read, shown, type World, world } from './fake'
 import { cellOf, type Drawn, drawn, headOf } from './widths'
 
@@ -187,6 +187,49 @@ describe('all it knows', () => {
     await host.press('show:all')
     await host.press(`show:${to}`)
     expect(host.prop('table', 'selected')).toBe(rows()[0].key)
+  })
+
+  it('a page made again over no rows: the first to come takes no edit’s place', async () => {
+    const said = 'Releases leave on Fridays, before 16:00.'
+    const words = 'Releases leave on Thursdays.'
+    const w = world()
+    w.records[SITE] = []
+    w.records[YOU] = [memoryOf('b1', said)]
+    await wide(0, w)
+    await host.press(`show:${SHOP}`)
+    await host.select('table', `${SHOP}/s7`)
+    await host.press(`change:${SHOP}/s7`)
+    await host.press(`show:${SITE}`)
+    expect(rows()).toEqual([])
+    // Too narrow for a table, and wide again.
+    await host.env({ width: 880 })
+    expect(shown(host, 'table')).toBe(false)
+    await host.env({ width: 1368 })
+    expect(rows()).toEqual([])
+    expect(read(host, 'pane-text')).toEqual([said])
+    await host.press(`change:${SHOP}/s7`)
+    await host.type('draft', words)
+    // The other one that says the same.
+    await host.press(`show:${YOU}`)
+    expect(rows().map((r) => r.key)).toEqual([`${YOU}/b1`])
+    expect(host.prop('table', 'selected')).toBeUndefined()
+    expect(read(host, 'pane-where')).toEqual(['acme/shop · releases'])
+    expect(host.prop('draft', 'value')).toBe(words)
+    await host.press('save')
+    expect(called(host, 'memory::correct')).toMatchObject([{ bank: SHOP, id: 's7', text: words }])
+  })
+
+  it('a page made again on one that is not among its rows begins on the first, with no edit open', async () => {
+    await wide()
+    await host.filter('table', 'said', 6)
+    // With no room for that column its filter rests.
+    await host.env({ width: 948 })
+    await host.select('table', `${SHOP}/s5`)
+    await host.env({ width: 880 })
+    await host.env({ width: 1368 })
+    expect(texts()).toEqual(['Ana wants small pull requests, one idea each.'])
+    expect(host.prop('table', 'selected')).toBe(rows()[0].key)
+    expect(read(host, 'pane-text')).toEqual(texts())
   })
 
   it('the words of one memory never reach another that is about the same', async () => {
