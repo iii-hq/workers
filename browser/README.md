@@ -41,6 +41,13 @@ composer as an actionable ref:
   <img src="https://raw.githubusercontent.com/iii-hq/workers/main/browser/assets/pick.png" alt="pick mode highlighting an element and inserting it into the chat composer" width="100%" />
 </a>
 
+An empty tab lists the programs that listen on this machine's ports, those
+started from this chat first, and one click opens one. The list comes from the
+[`ide`](../ide) worker (`shell::servers::list`) and is only there while both
+workers see the same `localhost`. Over a page from such a server a line says
+when the server isn't up yet, has gone, or is back; a page that is there is
+never reloaded for you.
+
 ## In the iii app
 
 The worker also publishes a native app, `browser::native-ui`: a bundle

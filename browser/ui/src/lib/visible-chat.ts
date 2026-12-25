@@ -92,11 +92,31 @@ export function followVisibleChat(iii: ExtensionIii, id: string): () => void {
   }
 }
 
+/** What is known of `id` now: its visible chat, else itself. */
+export function visibleChatNow(id: string): string {
+  return answers.get(id) ?? id
+}
+
 /** The visible chat of conversation `id`; `id` itself until that is known. */
 export function useVisibleChat(iii: ExtensionIii, id: string | null): string | null {
   useEffect(() => (id ? followVisibleChat(iii, id) : undefined), [iii, id])
-  const read = useCallback(() => (id === null ? null : (answers.get(id) ?? id)), [id])
+  const read = useCallback(() => (id === null ? null : visibleChatNow(id)), [id])
   return useSyncExternalStore(subscribe, read, read)
+}
+
+/** The visible chat of each conversation in `ids`, for a list of things from
+ * many chats; an id itself until that is known. */
+export function useVisibleChats(
+  iii: ExtensionIii,
+  ids: readonly string[],
+): (id: string) => string {
+  useEffect(() => {
+    for (const id of ids) void askVisibleChat(iii, id)
+  }, [iii, ids])
+  // An answer never changes, so their number says whether there are new ones.
+  const known = useCallback(() => answers.size, [])
+  useSyncExternalStore(subscribe, known, known)
+  return visibleChatNow
 }
 
 /** Test seam. */

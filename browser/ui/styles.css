@@ -39,7 +39,8 @@
   min-width: 0;
 }
 
-[data-iii-ui="browser"] .br-ui-handoff {
+[data-iii-ui="browser"] .br-ui-handoff,
+[data-iii-ui="browser"] .br-ui-server {
   overflow-wrap: anywhere;
 }
 /* the words on the button are the caller's: long ones wrap */
@@ -617,11 +618,26 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
   gap: 20px;
   padding: 24px;
   background: var(--color-panel);
   text-align: center;
+}
+/* a machine with many servers scrolls, from the top */
+[data-iii-ui="browser"] .br-ui-ntp,
+[data-iii-ui="browser"] .br-ui-hero {
+  justify-content: safe center;
+  min-height: 0;
+  overflow-y: auto;
+}
+[data-iii-ui="browser"] .br-ui-ntp > *,
+[data-iii-ui="browser"] .br-ui-hero > * {
+  flex-shrink: 0;
+}
+/* the servers that run, on an empty tab */
+[data-iii-ui="browser"] .br-ui-servers {
+  width: min(640px, 100%);
+  text-align: left;
 }
 [data-iii-ui="browser"] .br-ui-ntp-title {
   margin: 0;
@@ -926,7 +942,6 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
   gap: 8px;
   padding: 48px 24px;
   text-align: center;

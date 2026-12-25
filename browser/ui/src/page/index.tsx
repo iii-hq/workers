@@ -48,6 +48,7 @@ import { TabStrip, tabLabel } from './TabStrip'
 import { useBrowserSessionsLive } from './useBrowserSessionsLive'
 import { AllTabsSwitch, ElsewhereBar, emptyWords } from './ChatTabsBar'
 import { elsewhereNote, opensFirstTab, UNKNOWN_CHAT } from './chat-tabs'
+import { NewTabServers } from './NewTabServers'
 import { openRequested, panelRequest } from './panel-request'
 import { useChatTabs } from './useChatTabs'
 
@@ -126,11 +127,12 @@ export function BrowserPage({
     [refresh, selectOpened],
   )
   const handleNewTab = useCallback(
-    async (incognito = false) => {
+    async (incognito = false, url?: string) => {
       if (startingRef.current > 0) return
       // Opened here on purpose: the page shows it, no preview needed.
       await showStarted(
         startBrowserSession(host.iii, {
+          url,
           incognito,
           preview: false,
           conversationId: conversation,
@@ -508,6 +510,8 @@ export function BrowserPage({
             session={selected}
             waiting={waiting}
             enabled
+            onScreen={onScreen}
+            chat={chat}
             tabId={tabId}
             actionsRef={sessionActionsRef}
             onSessionsRefresh={refresh}
@@ -545,6 +549,12 @@ export function BrowserPage({
                       New incognito tab
                     </Button>
                   </div>
+                  <NewTabServers
+                    host={host}
+                    chat={chat}
+                    on={onScreen}
+                    onOpen={(url) => void handleNewTab(false, url)}
+                  />
                 </>
               )}
             </div>

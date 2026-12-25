@@ -113,7 +113,9 @@ import { FindBar, type FindState } from './FindBar'
 import { HandoffBar } from './HandoffBar'
 import { HistoryPanel } from './HistoryPanel'
 import { NetworkPanel } from './NetworkPanel'
+import { NewTabServers } from './NewTabServers'
 import { PageMenu } from './PageMenu'
+import { ServerBar } from './ServerBar'
 import { type LiveFrame, useLiveFrames } from './useLiveFrames'
 import { useLiveStream } from './useLiveStream'
 import { Viewport } from './Viewport'
@@ -143,6 +145,8 @@ const SHAPE_COLORS = SHAPE_TONES.map(([token, fallback]) => {
   return value === '' ? fallback : value
 })
 const NAVIGATED_FN = 'iii::browser-ui::navigated'
+/** Chromium's word for a port where nothing listens. */
+const REFUSED = 'net::ERR_CONNECTION_REFUSED'
 const FIND_DEBOUNCE_MS = 150
 const TYPE_FLUSH_MS = 200
 
@@ -195,6 +199,10 @@ interface SessionViewProps {
   /** What waits for a person, over all tabs. */
   waiting: readonly WaitingHandoff[]
   enabled: boolean
+  /** A person can see the page. */
+  onScreen?: boolean
+  /** The chat the page is beside. */
+  chat?: string | null
   /** Stable workspace-tab id — namespaces persisted UI state. */
   tabId: string
   /** Populated with this tab's verbs while mounted, so the page's commands
@@ -212,6 +220,8 @@ export function SessionView({
   session,
   waiting,
   enabled,
+  onScreen = false,
+  chat = null,
   tabId,
   actionsRef,
   onSessionsRefresh,
@@ -282,6 +292,13 @@ export function SessionView({
     }
   }, [])
 
+  // A dev server that isn't up yet has a line of its own, and this one would
+  // still be there once the page is.
+  const awaited = session.awaited !== undefined
+  useEffect(() => {
+    if (awaited && actionError?.includes(REFUSED)) setActionError(null)
+  }, [awaited, actionError])
+
   // Loads started here (address bar, back/forward/reload): the progress
   // line under the toolbar and the tab's spinner. Counted, so overlapping
   // loads end only when the last one does.
@@ -325,9 +342,7 @@ export function SessionView({
     if (!urlFocusedRef.current) setUrlDraft(shownUrl)
   }, [shownUrl])
 
-  const submitUrl = useCallback(() => {
-    const url = toUrlOrSearch(urlDraft)
-    if (!url) return
+  const openUrl = useCallback((url: string) => {
     setUrlDraft(url)
     pendingUrlRef.current = url
     void runLoad(async () => {
@@ -345,8 +360,14 @@ export function SessionView({
       // Like a browser: the tab shows Chromium's error page; say why here.
       if (result?.error) throw new Error(`page failed to load: ${result.error}`)
     })
+  }, [host, sessionId, runLoad, onSessionsRefresh, showDownloads])
+
+  const submitUrl = useCallback(() => {
+    const url = toUrlOrSearch(urlDraft)
+    if (!url) return
+    openUrl(url)
     urlInputRef.current?.blur()
-  }, [host, urlDraft, sessionId, runLoad, onSessionsRefresh, showDownloads])
+  }, [urlDraft, openUrl])
 
   const handleHistory = useCallback(
     (action: 'back' | 'forward' | 'reload') => {
@@ -1344,6 +1365,13 @@ export function SessionView({
           />
         ) : null}
         <HandoffBar host={host} sessionId={sessionId} handoffs={handoffs} />
+        <ServerBar
+          host={host}
+          session={session}
+          on={onScreen}
+          onOpen={openUrl}
+          onReload={() => handleHistory('reload')}
+        />
         <input
           ref={cookieInputRef}
           type="file"
@@ -1524,6 +1552,13 @@ export function SessionView({
                   ? 'Nothing this tab visits is saved: no history, no cookies, no site data.'
                   : 'The agent can drive this tab too: ask it to open a page.'}
               </p>
+              <NewTabServers
+                host={host}
+                chat={chat}
+                on={onScreen}
+                otherLocalhost={session.other_localhost}
+                onOpen={openUrl}
+              />
             </div>
           ) : null}
         </div>
