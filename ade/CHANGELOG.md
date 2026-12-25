@@ -10,7 +10,7 @@
   Context pane under Project ("Change folder…", and the branch), in a phone's chat settings, and in
   the palette as "Change folder" and "Change branch". While that pane is
   closed or shows a side chat, or with its Project section hidden, the composer has a folder button
-  instead.
+  instead. A narrow composer leaves it out where the pane has the folder.
   To keep the row as it was: Settings › Chat › "Keep folder and branch above the composer", or
   "Always show above the composer" in the pane's folder menu.
 - **The model's name stays readable in a narrow composer.** In the message box itself the harness

@@ -374,6 +374,8 @@ describe('once the row is gone, with a Context pane', () => {
     closePane()
     await open(oldChat)
     expect(button()?.getAttribute('aria-label')).toContain('/work/repo')
+    // It may give way in a narrow composer: the pane has the folder.
+    expect(button()?.hasAttribute('data-in-pane')).toBe(true)
     await act(async () => button()?.click())
     await settle()
     expect(popup()?.querySelector('[data-branch]')).not.toBeNull()
@@ -486,7 +488,8 @@ it('a chat without a Context pane has the folder button', async () => {
   await open({ ...newChat, draft: false })
   expect(row()).toBeNull()
   expect(host.querySelector('aside[aria-label="Context pane"]')).toBeNull()
-  expect(button()).not.toBeNull()
+  // The only way to it, so it stays at any width.
+  expect(button()?.hasAttribute('data-in-pane')).toBe(false)
 })
 
 describe('once the row is gone, with the Project section hidden', () => {
