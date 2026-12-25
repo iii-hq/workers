@@ -7,6 +7,12 @@
 //! all at once, for ten items. The five are one list, by when each item was
 //! updated, so a page ends where the first of them may have more ([`end_of`]),
 //! and `next` is that moment.
+//!
+//! What one search answers does not always say where that is: ten items may
+//! all be kept back, or all be of the second the page before ended in. Then it
+//! is asked for more ([`find`]). And GitHub only works out whether a pull
+//! request merges once somebody asks: until then nothing says whether it waits
+//! for its author, so it is asked again ([`settle`]).
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -42,6 +48,16 @@ const REPOS: usize = 30;
 const LIMIT: usize = 50;
 const MAX_LIMIT: usize = 100;
 const NEW_FOR: Duration = Duration::from_secs(20);
+/// The same for a page that lacks what GitHub was still working out.
+const UNSETTLED_FOR: Duration = Duration::from_secs(5);
+/// How many times a search is asked for more when what it gave does not say
+/// where the page ends.
+const MORE: usize = 4;
+/// Before GitHub is asked again whether pull requests merge: it mostly knows
+/// within seconds of the first time.
+const SETTLES: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
+/// The most ids that GitHub takes at once.
+const IDS: usize = 100;
 
 /// The searches, by the name of their field, with what makes each one.
 const SEARCHES: [(&str, &str); 5] = [
@@ -92,7 +108,8 @@ pub struct PendingResponse {
     /// GitHub found there waits for others.
     pub next: Option<String>,
     /// Open items GitHub's search found that are neither here nor in the pages
-    /// before: not looked at, so some may not wait.
+    /// before: not looked at, kept back, or not worked out by GitHub yet, so
+    /// some may not wait.
     pub left_out: u64,
     /// The repositories, the ones with something updated last first.
     pub repos: Vec<RepoPending>,
@@ -101,7 +118,9 @@ pub struct PendingResponse {
     /// reviews before large ones, then assigned issues.
     pub order: Vec<Ref>,
     /// What GitHub kept back, such as an organization the token is not
-    /// authorized for.
+    /// authorized for. Also `unsettled`: it has not worked out yet whether some
+    /// pull requests can be merged, and asking again in a moment gives them;
+    /// and `too_many`: more were updated in one second than one read takes.
     pub problems: Vec<Problem>,
 }
 
@@ -175,19 +194,29 @@ fragment Counts on Repository {
 /// What one of the [`SEARCHES`] asks.
 pub(crate) fn search_query(search: &str) -> String {
     let (on, card) = if search.starts_with("is:pr") {
-        ("PullRequest", "PullCard")
+        ("PullRequest { id", "PullCard")
     } else {
-        ("Issue", "IssueCard")
+        ("Issue {", "IssueCard")
     };
     facts::with_fragments(
         format!(
-            "query($search: String!) {{
-  search(query: $search, type: ISSUE, first: {EACH}) {{ issueCount nodes {{ ...{card} ... on {on} {{ repository {{ ...Counts }} }} }} }}
+            "query($search: String!, $after: String) {{
+  search(query: $search, type: ISSUE, first: {EACH}, after: $after) {{ issueCount pageInfo {{ endCursor }} nodes {{ ...{card} ... on {on} repository {{ ...Counts }} }} }} }}
 }}"
         ),
         COUNTS,
     )
 }
+
+/// When what a search goes on with was updated, and nothing else of it.
+pub(crate) const DATES_QUERY: &str = "query($search: String!, $after: String) {
+  search(query: $search, type: ISSUE, first: 100, after: $after) { pageInfo { endCursor } nodes { ... on PullRequest { updatedAt } ... on Issue { updatedAt } } }
+}";
+
+/// Whether pull requests merge, asked again.
+pub(crate) const MERGES_QUERY: &str = "query($ids: [ID!]!) {
+  nodes(ids: $ids) { ... on PullRequest { id mergeable mergeStateStatus } }
+}";
 
 /// Who asks, the `named` repositories, and with `recent` the ones they worked
 /// in last.
@@ -240,6 +269,99 @@ fn moment(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
+/// When each item that a search gave was updated; not of the ones GitHub kept
+/// back.
+fn dates(search: &Value) -> impl Iterator<Item = &str> {
+    nodes(search).iter().filter_map(|n| n["updatedAt"].as_str())
+}
+
+/// Adds the problems that are not there yet.
+fn say(problems: &mut Vec<Problem>, more: Vec<Problem>) {
+    for problem in more {
+        if !problems.iter().any(|p| p.message == problem.message) {
+            problems.push(problem);
+        }
+    }
+}
+
+/// What a search finds, for one page. Mostly its first ten say where the page
+/// ends. It goes on when they don't: past the ones that were all updated in
+/// the second the page starts at, and past the ones GitHub kept back, which
+/// have no date. Of what comes after those only the first date is taken, as
+/// `upTo`: the next page starts there.
+async fn find(
+    cfg: &Config,
+    host: Option<&str>,
+    search: &str,
+    words: &str,
+    before: Option<&str>,
+) -> Result<Answer, Error> {
+    let query = search_query(search);
+    let mut all = graphql(cfg, host, &query, json!({ "search": words })).await?;
+    let mut after = all.data["search"]["pageInfo"]["endCursor"].take();
+    let mut blank = dates(&all.data["search"]).next().is_none();
+    for _ in 0..MORE {
+        let page = &all.data["search"];
+        let there = page["issueCount"].as_u64().unwrap_or(0) > nodes(page).len() as u64;
+        let ends = dates(page).min().is_some_and(|at| Some(at) != before);
+        if !there || ends || !after.is_string() {
+            break;
+        }
+        let vars = json!({ "search": words, "after": after });
+        let asks = if blank { DATES_QUERY } else { &query };
+        let mut more = graphql(cfg, host, asks, vars).await?;
+        say(&mut all.problems, more.problems);
+        let more = &mut more.data["search"];
+        after = more["pageInfo"]["endCursor"].take();
+        let first = dates(more).next().map(str::to_string);
+        if blank && first.is_some() {
+            all.data["search"]["upTo"] = json!(first);
+            break;
+        }
+        blank = first.is_none();
+        let Some(given) = more["nodes"].as_array_mut().filter(|n| !n.is_empty()) else {
+            break;
+        };
+        if let Some(nodes) = all.data["search"]["nodes"].as_array_mut() {
+            nodes.append(given);
+        }
+    }
+    Ok(all)
+}
+
+/// Asks again for the pull requests, theirs or given to them, that GitHub was
+/// still working out whether they merge. What it does not say in time stays
+/// unknown, and [`assess`] says so.
+async fn settle(cfg: &Config, host: Option<&str>, data: &mut Value) {
+    for wait in SETTLES {
+        let mut ids: Vec<Value> = ["mine", "given"]
+            .iter()
+            .flat_map(|name| nodes(&data[*name]))
+            .filter(|n| facts::unsettled(n) && n["id"].is_string())
+            .map(|n| n["id"].clone())
+            .collect();
+        ids.truncate(IDS);
+        if ids.is_empty() {
+            return;
+        }
+        tokio::time::sleep(wait).await;
+        let Ok(now) = graphql(cfg, host, MERGES_QUERY, json!({ "ids": ids })).await else {
+            // The page itself is here: it goes without them.
+            return;
+        };
+        for (name, _) in SEARCHES {
+            for node in data[name]["nodes"].as_array_mut().into_iter().flatten() {
+                let same = |n: &&Value| n["id"].is_string() && n["id"] == node["id"];
+                if let Some(new) = nodes(&now.data).iter().find(same) {
+                    for field in ["mergeable", "mergeStateStatus"] {
+                        node[field] = new[field].clone();
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The whole of a page: who asks and their repositories, and beside them what
 /// each search found, under its name. What GitHub kept back of any of them is
 /// said once.
@@ -250,10 +372,11 @@ async fn read(
     before: Option<DateTime<Utc>>,
 ) -> Result<Answer, Error> {
     let about = about_query(repos.len(), repos.is_empty() && before.is_none());
-    let find = |n: usize| async move {
+    let until = before.map(moment);
+    let find = |n: usize| {
         let (_, search) = SEARCHES[n];
-        let vars = json!({ "search": words(search, repos, before) });
-        graphql(cfg, host, &search_query(search), vars).await
+        let (words, until) = (words(search, repos, before), until.as_deref());
+        async move { find(cfg, host, search, &words, until).await }
     };
     // One that fails lets the others end: gh is not stopped halfway.
     let (about, a, b, c, d, e) = tokio::join!(
@@ -268,12 +391,9 @@ async fn read(
     for ((name, _), one) in SEARCHES.into_iter().zip([a, b, c, d, e]) {
         let mut one = one?;
         answer.data[name] = one.data["search"].take();
-        for problem in one.problems {
-            if !answer.problems.iter().any(|p| p.message == problem.message) {
-                answer.problems.push(problem);
-            }
-        }
+        say(&mut answer.problems, one.problems);
     }
+    settle(cfg, host, &mut answer.data).await;
     Ok(answer)
 }
 
@@ -322,13 +442,14 @@ fn counts(node: &Value) -> Option<RepoPending> {
 /// Where a page ends, when there is something after it: only what was updated
 /// later than that is in it. A search with more than it gave has all of its own
 /// down to its last one and nothing is known of the rest, so the page goes no
-/// further than the latest of those; and the first page not past `since`.
+/// further than the latest of those; and the first page not past `since`. One
+/// that gave only what GitHub kept back goes to where it can be read again.
 fn end_of(data: &Value, since: Option<&str>) -> Option<String> {
     let mut end = None;
     for (name, _) in SEARCHES {
         let page = &data[name];
         let given = page["nodes"].as_array().map_or(0, Vec::len) as u64;
-        let updated = || nodes(page).iter().filter_map(|n| n["updatedAt"].as_str());
+        let updated = || dates(page).chain(page["upTo"].as_str());
         let more = page["issueCount"].as_u64().unwrap_or(0) > given;
         let last = updated().min().filter(|_| more);
         let old = since.filter(|since| updated().any(|at| at <= *since));
@@ -353,6 +474,9 @@ pub(crate) struct Page {
     /// Of the others: where the one before ended.
     pub before: Option<DateTime<Utc>>,
 }
+
+/// The problem of a page that lacks what GitHub was still working out.
+const UNSETTLED: &str = "unsettled";
 
 /// Everything but when it was read, from the answers for the repositories
 /// `named`.
@@ -412,28 +536,54 @@ pub(crate) fn assess(answer: &Answer, named: &[String], page: Page) -> PendingRe
     let since = page.since.map(moment);
     let mut end = end_of(data, since.as_deref());
     let mut next = end.clone();
+    let mut problems = answer.problems.clone();
     let before = page.before.map(moment);
     if end.is_some() && end >= before && before.is_some() {
-        // More was updated in that one second than a page takes: all that came
+        // More was updated in that one second than a read takes: all that came
         // is in this one, and the next goes on from the second before.
+        let at = before.as_deref().unwrap_or_default();
+        problems.push(Problem {
+            code: "too_many".into(),
+            message: format!(
+                "More was updated in one second ({at}) than one read takes: the rest of it is not here."
+            ),
+        });
         end = None;
         next = page
             .before
             .map(|at| moment(at - chrono::Duration::seconds(1)));
     }
     let mut waiting: Vec<(Card, &Value)> = Vec::new();
+    let mut unsettled = 0;
     for (mut card, node, asked) in found.into_values() {
         if end.as_ref().is_some_and(|end| card.updated_at <= *end) {
             continue;
         }
-        total = total.saturating_sub(1);
         card.waits = match card.kind {
             Kind::Pr => facts::pull_waits(node, &card, &viewer.login, asked),
             Kind::Issue => facts::issue_waits(node, &card, &viewer.login),
         };
+        if card.waits.is_none() && facts::may_wait(node, &viewer.login) {
+            // It counts as left out.
+            unsettled += 1;
+            continue;
+        }
+        total = total.saturating_sub(1);
         if card.waits.is_some() {
             waiting.push((card, node));
         }
+    }
+    if unsettled > 0 {
+        let (these, they) = match unsettled {
+            1 => ("a pull request".into(), "it is"),
+            n => (format!("{n} pull requests"), "they are"),
+        };
+        problems.push(Problem {
+            code: UNSETTLED.into(),
+            message: format!(
+                "It has not said yet whether {these} can be merged: {they} not here until it does."
+            ),
+        });
     }
     waiting.sort_by_cached_key(|(card, _)| {
         (
@@ -491,7 +641,7 @@ pub(crate) fn assess(answer: &Answer, named: &[String], page: Page) -> PendingRe
         left_out,
         repos,
         order,
-        problems: answer.problems.clone(),
+        problems,
     }
 }
 
@@ -528,7 +678,10 @@ pub(crate) async fn pending(cfg: &Config, r: &PendingRequest) -> Result<PendingR
             before,
         };
         let found = assess(&answer, &names, page);
-        let new_for = new_for(found.rate.as_ref());
+        let mut new_for = new_for(found.rate.as_ref());
+        if new_for == NEW_FOR && found.problems.iter().any(|p| p.code == UNSETTLED) {
+            new_for = UNSETTLED_FOR;
+        }
         Ok((found, new_for))
     })
     .await?;
@@ -755,6 +908,53 @@ mod tests {
         let r = assess(&answer, &[], after);
         assert_eq!((numbers(&r), r.left_out), (vec![1, 2], 7));
         assert_eq!(r.next.as_deref(), Some("2026-12-10T09:59:59Z"));
+        // The next page doesn't have the other seven: this one says so.
+        assert_eq!(r.problems[0].code, "too_many");
+    }
+
+    /// GitHub starts to work out whether one merges when it is asked.
+    #[test]
+    fn a_pull_request_it_is_still_working_out_is_not_passed_over_in_silence() {
+        let theirs = |number: u64, over: Value| {
+            let mut node = pull_node(json!({
+                "number": number, "author": user("ana"), "assignees": { "nodes": [] },
+                "mergeable": "UNKNOWN", "mergeStateStatus": "UNKNOWN", "repository": repository("acme/shop", 6, 12)
+            }));
+            merge(&mut node, over);
+            node
+        };
+        // Two could be merged or have a conflict. The third has a conflict or
+        // nothing, as a draft; the one GitHub knows of waits for nobody.
+        let items = vec![
+            theirs(1, json!({})),
+            theirs(2, json!({ "reviewDecision": "REVIEW_REQUIRED" })),
+            theirs(3, json!({ "isDraft": true })),
+            theirs(
+                4,
+                json!({ "isDraft": true, "mergeable": "MERGEABLE", "mergeStateStatus": "DRAFT" }),
+            ),
+        ];
+        let r = assess(&only("mine", found(4, items)), &[], page(50));
+        assert_eq!((numbers(&r), r.left_out), (vec![], 3));
+        assert_eq!(r.problems.len(), 1);
+        assert_eq!(r.problems[0].code, "unsettled");
+        assert!(r.problems[0].message.contains("3 pull requests"));
+    }
+
+    /// The first ten are all of an organization the token is not authorized
+    /// for: the page goes to the first one after them.
+    #[test]
+    fn a_search_that_gave_only_what_was_kept_back_has_a_page_after_it() {
+        let mut kept = found(30, vec![Value::Null; 10]);
+        kept["upTo"] = json!("2026-12-12T10:00:00Z");
+        let mut answer = only("issues", kept);
+        answer.data["asked"] = asked_at(
+            2,
+            &[(2, "2026-12-15T10:00:00Z"), (1, "2026-12-11T10:00:00Z")],
+        );
+        let r = assess(&answer, &[], page(50));
+        assert_eq!((numbers(&r), r.left_out), (vec![2], 31));
+        assert_eq!(r.next.as_deref(), Some("2026-12-12T10:00:00Z"));
     }
 
     #[test]

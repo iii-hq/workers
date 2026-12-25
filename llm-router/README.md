@@ -458,9 +458,13 @@ A provider worker must:
    observer outlives router restarts. The declaration may carry `icon_svg`:
    one self-contained, monochrome `<svg>`
    document (square `viewBox`, no fixed size, at most 32 KiB). The router
-   echoes it in `router::provider::list` and the console paints it as a
-   `currentColor` mask beside the provider's models; a missing or malformed
-   mark falls back to the provider's initial.
+   echoes it in `router::provider::list` and the console paints it in one
+   colour beside the provider's models, so a new provider needs no console
+   release to show its logo; a missing or malformed mark falls back to the
+   provider's initial. For a brand the console has a logo of its own for
+   (`ade/web/src/lib/logos`), it shows that one, in the brand's colours, so a
+   service and the harness it runs look the same everywhere; change such a
+   logo there.
    The declaration may also carry `default_models`, the provider's
    recommended starting models in preference order (the current mid-range
    model first, then its predecessors), and `default_thinking_level`, the
@@ -537,6 +541,20 @@ Sonnet 5.5 `between_tools`). `false` means the model always reasons or the
 provider has no switch; absent means the provider does not know. Consoles
 offer, hide or disable the Off choice accordingly. A provider that cannot
 switch reasoning off sends its lowest effort instead and reports a warning.
+
+A model's own levels are its `reasoning_efforts`, least first, in the vendor's
+words (`max` included, which `thinking_level` has no word for). A caller names
+one with `provider_options: {"<provider>": {"reasoning_effort": "max"}}`, which
+only `provider-anthropic` and `provider-openai-codex` read so far. They come
+from the provider's live model list. Where that list leaves them out, as a
+gateway that sends ids and limits only does, the router fills them,
+`supports_xhigh` and `supports_thinking_off` (and `supports_thinking: false`
+for a model that cannot) from its model file
+([`model-manifest.json`](model-manifest.json), by provider id and the vendor's
+model id; a gateway's prefix, a snapshot date and dots in the version make no
+difference). What a provider reports is never replaced, and a model neither of
+them describes stays unknown. The file is applied when the catalog is read, so
+the stored rows are the provider's own.
 
 ### Pricing tiers
 
