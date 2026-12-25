@@ -58,7 +58,8 @@ pub async fn handle_addressed(
         context.extend(kv::take_pending(deps, team, channel, thread_ts).await);
         truncate_front(&mut context, cfg.backfill_max_messages as usize);
     }
-    let message = compose_message(&context, &user_text) + &attached::blocks(deps, files).await;
+    let message = compose_message(&context, &signed(user_id, user_text))
+        + &attached::blocks(deps, files).await;
 
     let Some(model) = resolve_model(deps, &cfg).await else {
         let _ = slack::call(
@@ -72,14 +73,7 @@ pub async fn handle_addressed(
     };
 
     let req = harness::SendRequest {
-        options: Some(options(
-            &cfg,
-            channel,
-            thread_ts,
-            &session_id,
-            user_id,
-            &model,
-        )),
+        options: Some(options(&cfg, channel, thread_ts, &session_id, &model)),
         session_id: Some(session_id),
         message,
         model: model.id.clone(),
@@ -120,13 +114,10 @@ fn options(
     channel: &str,
     thread_ts: &str,
     session_id: &str,
-    user_id: Option<&str>,
     model: &ModelRef,
 ) -> harness::SendOptions {
     harness::SendOptions {
-        system_prompt: Some(build_system_prompt(
-            cfg, channel, thread_ts, session_id, user_id,
-        )),
+        system_prompt: Some(build_system_prompt(cfg, channel, thread_ts, session_id)),
         functions: Some(harness::FunctionsPolicy {
             allow: cfg.functions_allow.clone(),
         }),
@@ -145,14 +136,13 @@ pub async fn ask_for_reply(deps: &Deps, session_id: &str, turn_id: &str, target:
     if deps.runtime.asked_for_reply.insert(session_id.to_string())
         && let Some(model) = resolve_model(deps, &cfg).await
     {
-        let user = target.recipient_user_id.as_deref();
         let req = harness::SendRequest {
             session_id: Some(session_id.to_string()),
             message: NO_REPLY.into(),
             model: model.id.clone(),
             provider: model.provider.clone(),
             idempotency_key: Some(format!("slack-reply-{turn_id}")),
-            options: Some(options(&cfg, channel, thread_ts, session_id, user, &model)),
+            options: Some(options(&cfg, channel, thread_ts, session_id, &model)),
         };
         match harness::send(&deps.iii, req, cfg.timeout_ms).await {
             Ok(_) => return,
@@ -267,6 +257,16 @@ fn is_compact(text: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
 }
 
+/// The text with who wrote it, for a thread has many voices. It goes in the
+/// message because the system prompt must stay the same for the whole thread. A
+/// `/compact` goes bare, so the harness runs it as the command.
+fn signed(user_id: Option<&str>, text: String) -> String {
+    match user_id {
+        Some(id) if !is_compact(&text) => format!("<@{id}>: {text}"),
+        _ => text,
+    }
+}
+
 /// The typed text first, then the thread in the ADE's `<attached-file …>`
 /// envelope, which memory leaves out of the user's own words.
 fn compose_message(context: &[PendingMsg], user_text: &str) -> String {
@@ -289,16 +289,11 @@ fn build_system_prompt(
     channel: &str,
     thread_ts: &str,
     session_id: &str,
-    user_id: Option<&str>,
 ) -> String {
     let ctx = CHANNEL_CONTEXT
         .replace("{channel}", channel)
         .replace("{thread_ts}", thread_ts)
-        .replace("{session_id}", session_id)
-        .replace(
-            "{person}",
-            &user_id.map_or("unknown".into(), |id| format!("<@{id}>")),
-        );
+        .replace("{session_id}", session_id);
     match &cfg.system_prompt {
         Some(extra) if !extra.trim().is_empty() => format!("{ctx}\n\n{extra}"),
         _ => ctx,
@@ -401,7 +396,7 @@ mod tests {
             id,
             kv::new_thread_session_id(Some("T2"), "C1", "1712345678.000100")
         );
-        let first = build_system_prompt(&cfg, "C1", "1712345678.000100", &id, Some("U1"));
+        let first = build_system_prompt(&cfg, "C1", "1712345678.000100", &id);
         assert!(first.contains(&format!("session_id: {id}")));
         assert!(!first.contains("(new)"));
     }
@@ -410,6 +405,13 @@ mod tests {
     fn only_a_leading_compact_word_is_the_command() {
         assert!(is_compact("/compact") && is_compact(" /compact keep the plan "));
         assert!(!is_compact("/compaction") && !is_compact("please /compact"));
+    }
+
+    #[test]
+    fn a_message_names_who_wrote_it_and_a_command_goes_bare() {
+        assert_eq!(signed(Some("U1"), "my PRs?".into()), "<@U1>: my PRs?");
+        assert_eq!(signed(None, "my PRs?".into()), "my PRs?");
+        assert_eq!(signed(Some("U1"), "/compact".into()), "/compact");
     }
 
     #[test]
