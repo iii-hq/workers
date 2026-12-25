@@ -283,16 +283,6 @@ pub struct AgentChanges {
     pub skills_removed: Vec<String>,
 }
 
-impl AgentChanges {
-    pub fn is_empty(&self) -> bool {
-        self.fields.is_empty()
-            && self.functions_added.is_empty()
-            && self.functions_removed.is_empty()
-            && self.skills_added.is_empty()
-            && self.skills_removed.is_empty()
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct PlanFile {
     /// Logical install path (`agents/<id>.md`, `skills/<handle>/<kit>/…`).

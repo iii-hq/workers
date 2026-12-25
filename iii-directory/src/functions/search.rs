@@ -2613,30 +2613,36 @@ fn catalog_from_entries(
 }
 
 pub async fn fetch_catalog(iii: &IIIClient) -> Result<FetchedCatalog, String> {
-    fetch_catalog_with(|function_id, payload| {
-        let iii = iii.clone();
-        async move {
-            iii.call(CallRequest {
-                function_id: function_id.into(),
-                payload,
-                action: None,
-                timeout_ms: Some(CATALOG_TIMEOUT_MS),
-            })
-            .await
-        }
+    // The ids are fixed text here: `fx::check` reads from it what the worker calls.
+    let list = call_for_catalog(iii.clone(), "engine::functions::list", json!({}));
+    let info = |batch| call_for_catalog(iii.clone(), "engine::functions::info", batch);
+    fetch_catalog_with(list, info).await
+}
+
+async fn call_for_catalog(
+    iii: IIIClient,
+    function_id: &'static str,
+    payload: Value,
+) -> Result<Value, Error> {
+    iii.call(CallRequest {
+        function_id: function_id.into(),
+        payload,
+        action: None,
+        timeout_ms: Some(CATALOG_TIMEOUT_MS),
     })
     .await
 }
 
-/// [`fetch_catalog`] over any `call(function_id, payload)`.
-async fn fetch_catalog_with<C, F>(call: C) -> Result<FetchedCatalog, String>
+/// [`fetch_catalog`] over any answer to the list and to each info batch.
+async fn fetch_catalog_with<C, F>(
+    list: impl Future<Output = Result<Value, Error>>,
+    info: C,
+) -> Result<FetchedCatalog, String>
 where
-    C: Fn(&'static str, Value) -> F,
+    C: Fn(Value) -> F,
     F: Future<Output = Result<Value, Error>> + Send + 'static,
 {
-    let list = call("engine::functions::list", json!({}))
-        .await
-        .map_err(|_| "catalog list failed".to_string())?;
+    let list = list.await.map_err(|_| "catalog list failed".to_string())?;
     let listed = listed_functions(&list)?;
     let mut by_namespace: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (namespace, id) in &listed {
@@ -2668,7 +2674,7 @@ where
             && last_answer.elapsed() < give_up
             && let Some((namespace, payload)) = waiting.next()
         {
-            let response = call("engine::functions::info", payload);
+            let response = info(payload);
             batches.spawn(async move { (namespace, response.await) });
         }
         let Some(joined) = batches.join_next().await else {
@@ -3376,19 +3382,12 @@ mod tests {
         let (list, entries) = many_functions();
         let entries = Arc::new(entries);
         let asked = std::cell::Cell::new(0);
-        let result = fetch_catalog_with(|function_id, payload| {
-            let answer = if function_id == "engine::functions::list" {
-                (0, Ok(list.clone()))
-            } else {
-                let (after, error) = info(asked.replace(asked.get() + 1), &payload);
-                (
-                    after,
-                    error.map_or_else(|| Ok(info_response(&entries, &payload)), Err),
-                )
-            };
+        let result = fetch_catalog_with(async { Ok(list) }, |payload| {
+            let (after, error) = info(asked.replace(asked.get() + 1), &payload);
+            let answer = error.map_or_else(|| Ok(info_response(&entries, &payload)), Err);
             async move {
-                tokio::time::sleep(std::time::Duration::from_millis(answer.0)).await;
-                answer.1
+                tokio::time::sleep(std::time::Duration::from_millis(after)).await;
+                answer
             }
         })
         .await;
@@ -3411,14 +3410,10 @@ mod tests {
         let most = Arc::new(AtomicUsize::new(0));
         let asked = Arc::new(AtomicUsize::new(0));
         let entries = Arc::new(entries);
-        let catalog = fetch_catalog_with(|function_id, payload| {
+        let catalog = fetch_catalog_with(async { Ok(list) }, |payload| {
             let (in_flight, most, asked) = (in_flight.clone(), most.clone(), asked.clone());
-            let (list, entries) = (list.clone(), entries.clone());
+            let entries = entries.clone();
             async move {
-                if function_id == "engine::functions::list" {
-                    return Ok(list);
-                }
-                assert_eq!(function_id, "engine::functions::info");
                 most.fetch_max(in_flight.fetch_add(1, SeqCst) + 1, SeqCst);
                 // Paused time: of the batches in flight, the last answers first.
                 let delay = 1_000 - 10 * asked.fetch_add(1, SeqCst) as u64;

@@ -253,7 +253,7 @@ fn register_update_skill(
             let iii = iii_inner.clone();
             let cache = cache_inner.clone();
             async move {
-                let visible = resolve_visible_skills(&cfg, &cache, &iii, false).await;
+                let visible = resolve_visible_skills(&cfg, &cache).await;
                 let out = update_skill_in(&visible, &req, &cfg.resolved_agents_skills_roots())
                     .map_err(Error::Handler)?;
                 let namespace = out.id.split('/').next().unwrap_or("").to_string();
@@ -290,12 +290,12 @@ fn register_create_skill(
             let iii = iii_inner.clone();
             let cache = cache_inner.clone();
             async move {
-                let visible = resolve_visible_skills(&cfg, &cache, &iii, false).await;
+                let visible = resolve_visible_skills(&cfg, &cache).await;
                 // Mirror the read path: the filter guard only applies when
                 // the filter is on AND the registered set is known — on
                 // daemon-down reads serve unfiltered, so create does too.
                 let registered = if cfg.filter_unregistered {
-                    cache.get_or_fetch(&iii).await
+                    cache.known().await
                 } else {
                     None
                 };
@@ -336,7 +336,7 @@ fn register_delete_skill(
             let iii = iii_inner.clone();
             let cache = cache_inner.clone();
             async move {
-                let visible = resolve_visible_skills(&cfg, &cache, &iii, false).await;
+                let visible = resolve_visible_skills(&cfg, &cache).await;
                 let out = delete_skill_in(&cfg, &visible, &req).map_err(Error::Handler)?;
                 let namespace = out.id.split('/').next().unwrap_or("").to_string();
                 events::send_change(

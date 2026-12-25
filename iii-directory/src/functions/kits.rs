@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::config::{SharedConfig, SkillsConfig};
 use crate::events;
-use crate::functions::skills::RegisteredWorkersCache;
+use crate::functions::skills::{Asked, RegisteredWorkersCache};
 use crate::kits::apply::{ApplyTiming, DecisionInput};
 use crate::kits::auto;
 use crate::kits::compose::EngineCompose;
@@ -194,6 +194,19 @@ struct CellState {
 /// How long a failed engine-version read is remembered before retrying.
 const VERSION_RETRY_AFTER: Duration = Duration::from_secs(30);
 
+/// The engine's version: the one of its own workers in the
+/// `engine::workers::list` answer. A connected worker reports its runtime and
+/// its version itself, but not its id: the engine gives each connection a UUID,
+/// and its own workers have a name there.
+fn engine_version(list: &Value) -> Option<String> {
+    let rows = list.get("workers")?.as_array()?;
+    let is_name = |id: &str| uuid::Uuid::parse_str(id).is_err();
+    rows.iter()
+        .filter(|row| row["runtime"] == "engine" && row["id"].as_str().is_some_and(is_name))
+        .find_map(|row| row["version"].as_str())
+        .map(String::from)
+}
+
 impl RegistryCell {
     pub(super) async fn client_for(
         &self,
@@ -203,14 +216,15 @@ impl RegistryCell {
         self.get_with(cfg, || async {
             let res = iii
                 .call(CallRequest {
-                    function_id: "engine::health::check".into(),
-                    payload: json!({}),
+                    // Open to a sealed worker; `engine::health::check` is not.
+                    function_id: "engine::workers::list".into(),
+                    payload: json!({ "runtime": "engine" }),
                     action: None,
                     timeout_ms: Some(5_000),
                 })
                 .await;
             match res {
-                Ok(v) => v.get("version").and_then(Value::as_str).map(String::from),
+                Ok(v) => engine_version(&v),
                 Err(e) => {
                     tracing::warn!(error = %e, "could not read the engine version; the registry will treat this iii as older than 0.26");
                     None
@@ -332,6 +346,20 @@ impl Ctx {
         }
     }
 
+    /// Read the installed workers again. When another operation holds the
+    /// project, go on in the background until it ends, and then report the
+    /// change of the skills list.
+    async fn refresh_workers(&self, payload: Value) {
+        if self.cache.ask(&self.iii).await == Asked::Busy {
+            let ctx = self.clone();
+            tokio::spawn(async move {
+                if ctx.cache.ask_until_free(&ctx.iii).await == Asked::Answer {
+                    events::send_change(&ctx.iii, events::SKILLS_ON_CHANGE, payload).await;
+                }
+            });
+        }
+    }
+
     /// Call the change functions after a plan was created or applied.
     async fn after(&self, response: &KitPlanResponse, cfg: &SkillsConfig) {
         match response.status {
@@ -340,7 +368,17 @@ impl Ctx {
                 let Some(report) = &response.report else {
                     return;
                 };
+                let moved: Vec<String> = report
+                    .workers_added
+                    .iter()
+                    .chain(&report.workers_updated)
+                    .cloned()
+                    .collect();
                 let payload = json!({ "op": "kit", "kit": report.kit, "plan_id": report.plan_id });
+                // Before the events, so that a list they cause shows the workers.
+                if !moved.is_empty() || !report.workers_removed.is_empty() {
+                    self.refresh_workers(payload.clone()).await;
+                }
                 if report.agents_changed {
                     events::send_change(&self.iii, events::AGENTS_ON_CHANGE, payload.clone()).await;
                 }
@@ -354,15 +392,6 @@ impl Ctx {
                     "kind": report.kind,
                 }))
                 .await;
-                let moved: Vec<String> = report
-                    .workers_added
-                    .iter()
-                    .chain(&report.workers_updated)
-                    .cloned()
-                    .collect();
-                if !moved.is_empty() || !report.workers_removed.is_empty() {
-                    self.cache.invalidate().await;
-                }
                 if !moved.is_empty() {
                     self.download_worker_bundles(cfg.clone(), moved);
                 }
@@ -491,7 +520,6 @@ impl Ctx {
                 }
             }
             if any {
-                ctx.cache.invalidate().await;
                 let payload = json!({ "op": "download", "source": "registry" });
                 events::send_change(&ctx.iii, events::SKILLS_ON_CHANGE, payload.clone()).await;
                 events::send_change(&ctx.iii, events::AGENTS_ON_CHANGE, payload).await;
@@ -907,6 +935,18 @@ fn updates_output(cache: &service::UpdatesCache) -> CheckUpdatesOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn engine_version_is_the_one_of_an_engine_worker() {
+        let list = json!({ "workers": [
+            { "id": uuid::Uuid::new_v4(), "runtime": "node", "version": "1.2.3" },
+            { "id": uuid::Uuid::new_v4(), "runtime": "engine", "version": "9.9.9" },
+            { "id": "iii-observability", "runtime": "engine", "version": "0.28.0" },
+        ] });
+        assert_eq!(engine_version(&list).as_deref(), Some("0.28.0"));
+        assert_eq!(engine_version(&json!({ "workers": [] })), None);
+        assert_eq!(engine_version(&json!({})), None);
+    }
     use crate::kits::registry::KitRegistry;
     use crate::kits::service::{FileSides, KitInfo, KitsListing};
 

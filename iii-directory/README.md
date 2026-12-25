@@ -101,6 +101,9 @@ An acceptance response does not mean the worker is ready. See the
 [container settings example and completion flow](https://github.com/iii-hq/workers/blob/main/harness/README.md#adding-workers-with-container-settings)
 for field behavior, path resolution, and recovery.
 
+This worker does not start sealed (`FX_SEAL_NOT_COMPILED`): it works in the project
+folder, and a seal cannot read `III_COMPOSE_DIR`, which Compose sets.
+
 ---
 
 ## Skills
@@ -150,8 +153,8 @@ function_search_model_download: true   # download the pinned bundle at boot in H
 registry_url: https://api.workers.iii.dev   # workers registry base URL (workers and kits)
 # registry_web_url: https://workers.iii.dev  # registry web app for "open in registry" links; default: registry_url without its leading `api.`
 download_timeout_ms: 60000                   # per git-clone / HTTP request timeout (ms)
-registry_cache_ttl_ms: 60000                 # in-process TTL for registry::workers::* responses
-filter_unregistered: true                    # hide skills whose namespace isn't an installed worker
+registry_cache_ttl_ms: 60000                 # in-process TTL for registry::workers::* responses, and how often the installed workers are read again
+filter_unregistered: true                    # hide skills whose namespace isn't an installed worker (see "Installed workers")
 claude_skills_folder: ~/.claude/skills       # where kits copy their skills for Claude Code; null or "" turns the copy off
 kit_agents_skills_folder: ~/.agents/skills   # where kits copy them for the other coding agents (Codex, OpenCode, …); null or "" turns the copy off
 inject_hint: false                           # observe harness::hook::on-pre-generate with the directory::pre-generate search hint (off: the harness identity prompt already teaches directory-first discovery)
@@ -341,6 +344,14 @@ through `extends` like `model` — the nearest profile that sets it wins, and
 still render, and `directory::skills::get` stays callable when the session's
 policy allows it. A value that is not a YAML boolean makes the profile
 invalid, like `hidden`.
+
+**Installed workers.** `filter_unregistered` uses the workers that
+`compose::status` last gave. The worker reads them again at once when a
+worker connects or goes away (when `up`, `add` or `remove` still runs, some
+seconds after it ends), and each `registry_cache_ttl_ms` (default 60 s) when
+no worker connects. The skill functions only read the last answer, which
+stays until the next one. When Compose has never answered, no skill is
+hidden.
 
 A second, READ-ONLY root — `agents_skills_folder` (default `.agents/skills`
 under the same Compose or standalone base) — serves agent skills. It is
@@ -886,8 +897,8 @@ other adapter.
 
 | Function ID | Description |
 |---|---|
-| `directory::skills::download` | Download directory content. Flexible alias accepting either source set: `{repo, skill, branch?}` (defaults `branch=main`) or `{worker, version?\|tag?}` (defaults `tag=latest`). Prefer the two explicit forms below so the source is unambiguous. |
-| `directory::skills::download_from_repo` | Repo-only form: `{repo, skill, branch?}`. Copies one skill folder out of a GitHub repo; paths under `prompts/` and `agents/` are ignored. |
+| `directory::skills::download` | Download directory content. Flexible alias accepting either source set: `{repo, skill, branch?}` (defaults `branch=main`) or `{worker, version?\|tag?}` (defaults `tag=latest`). Prefer the two explicit forms below so the source is unambiguous. With `repo` it runs the `git clone` of `directory::skills::download_from_repo`, so its effects grade is `unknown` too. |
+| `directory::skills::download_from_repo` | Repo-only form: `{repo, skill, branch?}`. Copies one skill folder out of a GitHub repo; paths under `prompts/` and `agents/` are ignored. Its effects grade is `unknown`: `git clone` connects to the host in `repo`, and an effect type cannot name a host that comes from the request. |
 | `directory::skills::download_from_registry` | Registry-only form: `{worker, version?\|tag?}`. Installs a published worker's bundle from `api.workers.iii.dev`, routing exact `agents/<id>.md` entries to `agents_folder`. |
 | `directory::skills::list` | Enriched listing of every fs-backed skill: `{ id, title, type, function_id, disable_model_invocation, description, bytes, modified_at }` per row. `title` prefers the YAML frontmatter `title:` over the body H1, `type` is lifted from frontmatter `type:` (`null` when absent), `function_id` identifies the documented bus function when present, and `description` is the frontmatter description or first body paragraph — so consumers can render a picker without a follow-up `get` per row. |
 | `directory::skills::get` | Fetch one skill by id. Returns `{ id, title, type, function_id, disable_model_invocation, path, body, modified_at }`. It shares the list row's identity, classification, function, and invocation metadata, but returns the raw markdown `body` and absolute on-disk `path` instead of the teaser and byte count; there is no `description` field. The path's parent directory is the skill's base directory, where payload like `scripts/` and `reference/` lives, and is meaningful only to callers on this worker's machine. Accepts a bare id or the same id prefixed with `iii://`. Pass `raw: true` to additionally get the FULL on-disk file (frontmatter included) as `raw` — the round-trip form `update` takes. |

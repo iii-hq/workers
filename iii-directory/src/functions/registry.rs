@@ -300,9 +300,7 @@ impl RegistryCache {
     }
 
     pub async fn put<T: Serialize>(&self, key: String, value: &T) {
-        let Ok(v) = serde_json::to_value(value) else {
-            return;
-        };
+        let v = serde_json::to_value(value).expect("registry answers are plain data");
         let mut map = self.inner.write().await;
         let now = Instant::now();
         let ttl = Duration::from_millis(self.ttl_ms.load(Ordering::Relaxed));
