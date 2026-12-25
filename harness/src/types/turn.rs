@@ -231,6 +231,10 @@ pub struct TurnOptions {
     pub thinking_level: Option<ThinkingLevel>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_options: Option<BTreeMap<String, Value>>,
+    /// The effort the send named, where the turn runs at another because its
+    /// model lacks it: a client that names it again is not refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_effort: Option<String>,
     #[serde(default)]
     pub output: OutputContract,
     /// The dispatch policy; `None` denies every call.
@@ -963,6 +967,7 @@ pub(crate) mod tests {
                 max_cost_usd: None,
                 budget_root_session_id: None,
                 budget_ledger: None,
+                asked_effort: None,
                 thinking_level: None,
                 provider_options: None,
                 output: OutputContract::Text,
