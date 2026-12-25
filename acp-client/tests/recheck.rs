@@ -491,6 +491,8 @@ async fn an_agent_that_finds_its_sessions_keeps_them_when_its_command_changes() 
     // Another command, as another version in the `npx` arguments is.
     agent.wrapper(lab.dir.path(), "fake-cli");
     assert!(lab.manager.recheck().await);
+    // Its probe opens a session too.
+    lab.probed().await;
     let opened = count("session/new");
     run_turn(&lab.host, "found", lab.folder.path(), "s1", "t2").await;
     let log = agent.log().into_iter();
