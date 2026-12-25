@@ -1,5 +1,11 @@
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it } from 'vitest'
@@ -82,8 +88,7 @@ it('writes a message of several lines as one annotation', () => {
   ).toBe('::warning file=ade/web/src/a%3Ab%2Cc.ts,line=1::100%25%0Asure')
 })
 
-/* Whatever goes wrong, a linter that gives up included. */
-it('never fails with --warn', () => {
+it('never fails with --warn', { timeout: 60_000 }, () => {
   const script = join(import.meta.dirname, 'check-new.mjs')
   const run = (...args) =>
     spawnSync(process.execPath, [script, '--base', 'no-such-commit', ...args], {
@@ -100,14 +105,24 @@ it('never fails with --warn', () => {
   })
 })
 
-/* Biome calls its JSON report unstable: an update that changes it must not
-   turn the check into one that finds nothing. */
-it('reads the report of the Biome that is installed', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'biome-'))
+/* An update that changes a linter's report must not turn the check into one
+   that finds nothing. */
+it('reads the reports of the linters that are installed', {
+  timeout: 60_000,
+}, () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'linters-')))
   try {
     writeFileSync(join(dir, 'a.js'), 'debugger;\n')
     expect(linters.biome(dir)).toMatchObject([
       { file: 'a.js', line: 1, rule: 'lint/suspicious/noDebugger' },
+    ])
+    mkdirSync(join(dir, 'src'))
+    writeFileSync(
+      join(dir, 'src/a.tsx'),
+      'export const a = <span title="x" />\n',
+    )
+    expect(linters.rules(dir)).toMatchObject([
+      { file: 'src/a.tsx', line: 1, rule: 'console/no-native-tooltip' },
     ])
   } finally {
     rmSync(dir, { recursive: true })

@@ -40,6 +40,19 @@ Biome (`pnpm lint`) owns formatting, imports and the general lint. It has old
 findings; `pnpm lint:new` shows only what your branch adds, and CI warns about
 that. Most of it fixes itself: `pnpm exec biome check --write <file>`.
 
+`pnpm lint:new` also runs the console's own rules (`eslint-rules/`):
+
+- `console/no-native-tooltip`: `Tooltip`, not the browser's `title`.
+- `console/no-copied-state`: no effect that only sets state from other state or
+  props. Work it out while drawing, set it where the change happens, or give
+  the component a `key`. An effect that itself measures an element or reads the
+  browser is fine; one that does it through a helper needs a disable comment.
+- `console/suppression-reason`: whoever switches a rule off says why: after
+  `--` in an ESLint comment, right behind `@ts-expect-error`.
+
+It compares numbers per file, so old findings show up as new when a file is
+split.
+
 Worker stylesheets (`<worker>/ui/styles.css`) read the same tokens through
 `var()`: `var(--color-ink)`, `var(--text-sm)`, `var(--radius-md)`. The public
 list is `packages/console-ui/token-names.mjs`.
