@@ -256,6 +256,11 @@ describe('a command of a worker', () => {
     // Asked anew each time.
     expect(await run('/standup Friday')).toBe(true)
     expect(await run('/standup Monday')).toBe(true)
+    // Once it could be looked up, the next outage asks again.
+    listed.mockResolvedValue(null)
+    await run('/standup Monday')
+    listed.mockResolvedValue('unread')
+    expect(await run('/standup Monday')).toBe(true)
   })
 
   it('gives the words back when it fails, or nobody knows which is meant', async () => {

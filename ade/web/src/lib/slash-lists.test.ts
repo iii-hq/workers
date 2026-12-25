@@ -108,6 +108,23 @@ it('says that the lists could not be read', async () => {
   expect(await find('/compact', undefined, [])).toBeNull()
 })
 
+// Prevents: Claude Code's `/cost` held back because a known list is slow to
+// come again.
+it('goes by the list it has while a new one is slow', async () => {
+  const find = await freshPage()
+  expect(await find('/cost', 'claude-code', [])).toBeNull()
+  vi.useFakeTimers({ now: Date.now() + 60_000 })
+  try {
+    call.mockImplementation(() => new Promise(() => {}))
+    const found = find('/cost', 'claude-code', [])
+    await vi.advanceTimersByTimeAsync(3_000)
+    expect(await found).toBeNull()
+    expect(await find('/goal All tests pass', 'other', [])).toBeNull()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('waits a moment for a list, not for ever', async () => {
   const find = await freshPage()
   vi.useFakeTimers()

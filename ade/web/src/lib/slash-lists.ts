@@ -159,6 +159,8 @@ export async function findListedWorkerCommand(
 ): Promise<FoundWorkerCommand | 'unread' | null> {
   const word = leadingCommand(text)?.word
   if (!word || word.startsWith(SKILL_PREFIX)) return null
+  // Nobody has to be asked whose these are.
+  if (takenNames(page, [])?.has(word)) return null
   const agent = agentOf(harness)
   const taken = () =>
     takenNames(page, agent ? listOf(`harness:${agent}`).entries : [])
@@ -178,7 +180,9 @@ export async function findListedWorkerCommand(
   clearTimeout(timer)
   const found = find()
   if (found || taken()?.has(word)) return found
-  const unread = ({ failed, loading }: SlashList<unknown>) => failed || loading
+  // One that is only slow to come again still has what it had.
+  const unread = ({ entries, failed, loading }: SlashList<unknown>) =>
+    failed || (loading && !entries)
   if (unread(listOf(WORKERS))) return 'unread'
   // The agent's names are missing, and a worker has this one.
   const shared = listOf<WorkerCommand>(WORKERS).entries?.some(
