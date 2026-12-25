@@ -167,6 +167,21 @@ async fn what_a_screen_does_is_in_its_project_and_nothing_of_the_machines_moves(
     assert_eq!(kept.len(), 2, "{kept:?}");
 }
 
+/// An agent brings the person's commits into the copy of a fix, which is on a screen and not in use on the machine.
+#[tokio::test]
+async fn what_a_copy_took_of_the_folder_is_known_on_the_screen_that_shows_it() {
+    let s = world().await;
+    let store = &s.h.ctx.store;
+    let copy = |s: &iii_cloud::store::State| s.project.clone().unwrap().workspace.unwrap();
+    let shown = on_a_screen(&s, ENV, async { store.read(copy) }).await;
+    let machines = store.read(copy);
+    let used = store.update(|s| s.took_from_source(&shown.path, "c0ffee"));
+    assert!(!used, "the machine has another copy in use");
+    let after = on_a_screen(&s, ENV, async { store.read(copy) }).await;
+    assert_eq!(after.source_sha.as_deref(), Some("c0ffee"));
+    assert_eq!(store.read(copy), machines);
+}
+
 #[tokio::test]
 async fn a_screen_whose_project_is_not_kept_has_none_and_never_the_machines() {
     let s = world().await;

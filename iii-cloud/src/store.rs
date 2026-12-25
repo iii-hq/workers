@@ -412,12 +412,15 @@ impl State {
     /// The copy has the folder's commits up to `tip`. Whether it is the one in use.
     pub fn took_from_source(&mut self, copy: &str, tip: &str) -> bool {
         self.worktree_source_sha.insert(copy.into(), tip.into());
-        let used = self.project.as_mut().and_then(|p| p.workspace.as_mut());
-        let Some(used) = used.filter(|w| w.path == copy) else {
-            return false;
-        };
-        used.source_sha = Some(tip.into());
-        true
+        // A copy can be in use on more than one screen.
+        for used in self.projects_in_use_mut() {
+            let used = used.workspace.as_mut().filter(|w| w.path == copy);
+            if let Some(used) = used {
+                used.source_sha = Some(tip.into());
+            }
+        }
+        let used = self.project.as_ref().and_then(|p| p.workspace.as_ref());
+        used.is_some_and(|w| w.path == copy)
     }
 
     /// Whether the workspace is on what `check_id` was made for. A check with
