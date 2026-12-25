@@ -110,8 +110,9 @@ impl EventKind {
             }
             EventKind::SessionUpdated => {
                 "A browser tab woke up (page open again), went to sleep (page closed, tab kept), \
-                 or its page's title changed. Returns the SessionUpdatedEvent it is called with. \
-                 No args; filter on input.session_id. Private: only the browser worker calls it."
+                 its page's title changed, or it started or stopped waiting for a dev server. \
+                 Returns the SessionUpdatedEvent it is called with. No args; filter on \
+                 input.session_id. Private: only the browser worker calls it."
             }
             EventKind::Navigated => {
                 "A tab's page committed a navigation. Returns the NavigatedEvent it is called \

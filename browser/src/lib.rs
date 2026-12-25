@@ -13,6 +13,7 @@ pub mod functions;
 pub mod html_render;
 pub mod judge;
 pub mod live;
+pub mod local_server;
 pub mod logging;
 pub mod manifest;
 pub mod native_ui;

@@ -143,6 +143,16 @@ visited pages, back/forward stack) and come back after a worker restart.
   a loopback/private address whose TLS handshake fails (a plain dev server)
   is retried over `http://`, like an address bar does; public hosts never
   downgrade. Pages see a plain Chrome user agent, never `HeadlessChrome`.
+- **A dev server that isn't up yet.** A tab that is told to open an address on
+  localhost (`sessions::start`, `navigate`, `history`, or by waking up) where
+  nothing listens opens it by itself as soon as something does, for 5 minutes.
+  Meanwhile `sessions::list` has `awaited: { url, trying, form_sent }` on it;
+  `trying` is `false` once it gave up. The worker looks twice a second whether
+  that one port is open, sends it no request, and stops when the tab goes
+  elsewhere, sleeps or closes. Only a refused connection is waited on: any
+  other end of a load ends the wait too. A page that was sent a form
+  (`form_sent`) is not opened by itself. A tab with `other_localhost` never
+  waits.
 - **Live view.** Every tab renders in its own headless window (a window
   shows only its active tab, so tabs sharing one would freeze), and the
   console gets frames at up to 30 fps, latest frame first, whatever the bus
@@ -1177,7 +1187,7 @@ with `iii.observe`:
 |---|---|---|---|
 | `browser::on-session-started` | none; filter on `input.session_id` | A tab opened and is ready | `{ session_id, conversation_id?, url, headless, preview, timestamp }` — `conversation_id` is the chat it was opened from; `preview: false` when the opener passed `preview: false` to `sessions::start` (the console's own tab controls do) |
 | `browser::on-session-stopped` | none; filter on `input.session_id` | A tab closed for good | `{ session_id, reason: "stopped" \| "idle" \| "expired" \| "crashed", timestamp }` |
-| `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), or its live page's title changed (`active: true`) | `{ session_id, active, url, title, timestamp }` |
+| `browser::on-session-updated` | none; filter on `input.session_id` | A tab woke (`active: true`), went to sleep (`active: false`), its live page's title changed, or it started or stopped waiting for a dev server (`active: true`) | `{ session_id, active, url, title, timestamp }` |
 | `browser::on-navigated` | none; filter on `input.session_id` | The page committed a navigation | `{ session_id, url, timestamp }` |
 | `browser::on-console-event` | none; filter on `input.session_id` | A console/log/exception entry was captured | `{ session_id, entry }` |
 | `browser::on-network-event` | none; filter on `input.session_id` | A network request completed or failed | `{ session_id, entry }` |

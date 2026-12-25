@@ -83,7 +83,9 @@ on navigation; re-snapshot before acting after any page change.
   traffic through a proxy the operator listed in `allowed_proxies`.
 - `browser::sessions::list` — every tab, live or asleep (`active`), with its
   current URL, whether it is incognito and the chat it was opened from
-  (`conversation_id`).
+  (`conversation_id`). `awaited` is a localhost address where nothing listened:
+  while it is `trying`, the tab opens it by itself once your server is up, so
+  start the server and list again instead of navigating in a loop.
 - `browser::sessions::stop` — close a tab for good; idempotent. An attached
   session closes only a tab it opened and releases an adopted user tab
   untouched.

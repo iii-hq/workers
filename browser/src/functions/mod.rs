@@ -707,13 +707,7 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     })
                     .await
                     .map_err(handler_err)?;
-                let url = session
-                    .page
-                    .url()
-                    .await
-                    .ok()
-                    .flatten()
-                    .unwrap_or_else(|| "about:blank".to_string());
+                let url = session.address().await.unwrap_or_else(|| session.tab.url());
                 sx.emitter
                     .emit(
                         EventKind::SessionStarted,
@@ -768,10 +762,10 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                                 // keeps its recorded title instead of
                                 // holding up the whole list.
                                 let (url, title) = futures::join!(
-                                    session.page.url(),
+                                    session.address(),
                                     timeout(Duration::from_secs(2), session.page.get_title())
                                 );
-                                let url = url.ok().flatten().unwrap_or_default();
+                                let url = url.unwrap_or_default();
                                 let title = title.ok().and_then(|t| t.ok()).flatten();
                                 if !tab.attached || !url.is_empty() {
                                     tab.set_location(&url, title.as_deref());
@@ -800,17 +794,20 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                             ttl_ms: tab.ttl_ms,
                             created_ms: tab.created_ms,
                             last_used_ms: tab.last_used_ms(),
+                            loaded_ms: tab.loaded_ms(),
                             console_entries,
                             handoffs: Vec::new(),
                             other_localhost: !tab.shares_localhost(),
+                            awaited: None,
                         }
                     }
                 }))
                 .await;
                 // Read last: a slow tab holds the answer up, and what waits
-                // for a human must be as of the answer.
+                // for a human or a server must be as of the answer.
                 for tab in &mut out {
                     tab.handoffs = sx.waiting_handoffs(&tab.session_id);
+                    tab.awaited = sx.awaited.of(&tab.session_id);
                 }
                 Ok::<_, Error>(sessions::ListOutput {
                     sessions: out,
@@ -943,6 +940,8 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let session = get_session(&sx, &req.session_id).await?;
                 session.touch();
                 let wait = Duration::from_millis(cfg.clamp_timeout(req.timeout_ms));
+                // Before the lock: a wait for another server ends now.
+                sx.awaited.asked(&session.tab, &req.url);
                 let _navigation = session.navigation_lock.lock().await;
                 session.clear_navigation_error();
 
@@ -969,9 +968,13 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 };
                 // After the title: a page busy past its load answers it only
                 // once done, and may have left (pushState) by then.
-                let url = session.page.url().await.ok().flatten().unwrap_or(req.url);
+                let address = session.address().await;
                 if !downloaded {
-                    session.tab.commit_location(&url, title.as_deref());
+                    // Unknown, it is noted as the page arrives, and not as it
+                    // was typed: that would be a second visit.
+                    if let Some(address) = &address {
+                        session.tab.commit_location(address, title.as_deref());
+                    }
                     if session.tab.persists() {
                         sx.persist();
                     }
@@ -979,7 +982,7 @@ fn register_navigate(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 session.touch();
                 Ok::<_, Error>(navigate::NavigateOutput {
                     ok: error.is_none(),
-                    url,
+                    url: address.unwrap_or(req.url),
                     title,
                     timed_out,
                     error,
@@ -3531,6 +3534,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 let mut committed = None;
                 let moved = match req.action.as_str() {
                     "reload" => {
+                        sx.awaited.asked(&session.tab, &session.tab.url());
                         session
                             .page
                             .execute(cdp_page::ReloadParams::default())
@@ -3597,6 +3601,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                                 if let (Some(frames), Some(within)) = (frames, within) {
                                     committed = Some((frames, within, main));
                                 }
+                                sx.awaited.asked(&session.tab, &entry.url);
                                 session
                                     .page
                                     .execute(cdp_page::NavigateToHistoryEntryParams::new(entry.id))
@@ -3614,6 +3619,7 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                                         .lock()
                                         .unwrap_or_else(|p| p.into_inner())
                                         .set_pending(index);
+                                    sx.awaited.asked(&session.tab, &url);
                                     session.navigate(&url).await.map_err(handler_err)?;
                                     true
                                 }
@@ -3652,13 +3658,17 @@ fn register_history(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 } else {
                     None
                 };
-                let url = session.page.url().await.ok().flatten().unwrap_or_default();
+                let address = session.address().await;
                 if moved {
-                    session.tab.commit_location(&url, title.as_deref());
+                    // Unknown, it is noted as the page arrives.
+                    if let Some(address) = &address {
+                        session.tab.commit_location(address, title.as_deref());
+                    }
                     if session.tab.persists() {
                         sx.persist();
                     }
                 }
+                let url = address.unwrap_or_else(|| session.tab.url());
                 session.touch();
                 Ok::<_, Error>(history::HistoryOutput {
                     ok: true,

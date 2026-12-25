@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{WorkerConfig, normalize_proxy};
+use crate::local_server::AwaitedServer;
 use crate::session::{TabProxy, proxy_engine_check};
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -120,6 +121,9 @@ pub struct SessionInfo {
     pub ttl_ms: Option<u64>,
     pub created_ms: i64,
     pub last_used_ms: i64,
+    /// When the page on show was loaded, 0 before the first. It stays while
+    /// the page only changes its own address, as single-page apps do.
+    pub loaded_ms: i64,
     /// Console entries captured since the page opened; 0 while asleep.
     pub console_entries: u64,
     /// Steps this tab waits for a human to do, oldest first.
@@ -128,6 +132,10 @@ pub struct SessionInfo {
     /// it is in a browser the worker attached to, which can run on another
     /// machine, or its proxy takes loopback addresses too.
     pub other_localhost: bool,
+    /// The dev server this tab was told to open and that wasn't up. Absent
+    /// when the tab waits for none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub awaited: Option<AwaitedServer>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

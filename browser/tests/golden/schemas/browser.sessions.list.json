@@ -29,6 +29,29 @@
       }
     },
     "definitions": {
+      "AwaitedServer": {
+        "description": "The server a tab waits for, as `browser::sessions::list` shows it.",
+        "type": "object",
+        "required": [
+          "form_sent",
+          "trying",
+          "url"
+        ],
+        "properties": {
+          "form_sent": {
+            "description": "The page was sent a form. It is not opened by itself: that would load it without the form, or send the form twice.",
+            "type": "boolean"
+          },
+          "trying": {
+            "description": "True while the tab opens it by itself as soon as something listens there; false once it has given up, after 5 minutes, and with `form_sent`.",
+            "type": "boolean"
+          },
+          "url": {
+            "description": "The address that didn't answer.",
+            "type": "string"
+          }
+        }
+      },
       "SessionInfo": {
         "type": "object",
         "required": [
@@ -39,6 +62,7 @@
           "headless",
           "incognito",
           "last_used_ms",
+          "loaded_ms",
           "other_localhost",
           "read_only",
           "session_id",
@@ -48,6 +72,17 @@
           "active": {
             "description": "True while the tab has its page open. A sleeping tab (false) is listed and usable; the next call on it reopens the page at `url`.",
             "type": "boolean"
+          },
+          "awaited": {
+            "description": "The dev server this tab was told to open and that wasn't up. Absent when the tab waits for none.",
+            "anyOf": [
+              {
+                "$ref": "#/definitions/AwaitedServer"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "console_entries": {
             "description": "Console entries captured since the page opened; 0 while asleep.",
@@ -88,6 +123,11 @@
             "type": "boolean"
           },
           "last_used_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "loaded_ms": {
+            "description": "When the page on show was loaded, 0 before the first. It stays while the page only changes its own address, as single-page apps do.",
             "type": "integer",
             "format": "int64"
           },

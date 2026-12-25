@@ -480,6 +480,177 @@ async fn session_lifecycle_console_and_snapshot() {
     client.shutdown_async().await;
 }
 
+/// A tab told to open a dev server that isn't up yet waits for it, says so,
+/// and opens the address by itself, once.
+#[tokio::test]
+async fn a_tab_opens_its_dev_server_once_it_is_up() {
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let call = |function_id: &str, payload: serde_json::Value| {
+        let client = &client;
+        let request = CallRequest {
+            function_id: function_id.to_string(),
+            payload,
+            action: None,
+            timeout_ms: Some(60_000),
+        };
+        async move { client.call(request).await.expect("call failed") }
+    };
+    let row = |id: String| {
+        let call = &call;
+        async move {
+            let listed = call("browser::sessions::list", json!({})).await;
+            let tabs = listed["sessions"].as_array().expect("sessions array");
+            let row = tabs.iter().find(|tab| tab["session_id"] == id.as_str());
+            row.expect("tab listed").clone()
+        }
+    };
+
+    let port = TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a free port")
+        .port();
+    let url = format!("http://localhost:{port}/");
+    let started = call("browser::sessions::start", json!({ "url": url })).await;
+    let id = started["session_id"].as_str().expect("id").to_string();
+    assert_eq!(started["error"], "net::ERR_CONNECTION_REFUSED", "{started}");
+    assert_eq!(started["url"], url.as_str(), "{started}");
+
+    let mut waiting = row(id.clone()).await;
+    for _ in 0..50 {
+        if !waiting["awaited"].is_null() {
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+        waiting = row(id.clone()).await;
+    }
+    assert_eq!(
+        waiting["awaited"],
+        json!({ "url": url, "trying": true, "form_sent": false }),
+        "{waiting}"
+    );
+    assert_eq!(waiting["url"], url.as_str(), "{waiting}");
+
+    // Typed without the last slash it is still one visit to one address.
+    let typed = url.trim_end_matches('/');
+    let again = call(
+        "browser::navigate",
+        json!({ "session_id": id, "url": typed }),
+    )
+    .await;
+    assert_eq!(again["ok"], false, "{again}");
+    assert_eq!(again["url"], url.as_str(), "{again}");
+    let history = call("browser::history::list", json!({ "session_id": id })).await;
+    let visits = history["visits"].as_array().expect("visits");
+    assert_eq!(visits.len(), 1, "{history}");
+    assert_eq!(visits[0]["url"], url.as_str(), "{history}");
+
+    let pages = Arc::new(AtomicUsize::new(0));
+    let listener = TcpListener::bind(("127.0.0.1", port)).expect("bind the same port");
+    let served = pages.clone();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for mut stream in listener.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let read = stream.read(&mut buf).unwrap_or(0);
+            // The worker's look sends nothing; Chromium asks for an icon too.
+            if !buf[..read].starts_with(b"GET / ") {
+                continue;
+            }
+            served.fetch_add(1, Ordering::SeqCst);
+            let html = "<title>up</title>up";
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+                html.len()
+            );
+        }
+    });
+    let mut open = row(id.clone()).await;
+    for _ in 0..100 {
+        if open["title"] == "up" && open["awaited"].is_null() {
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+        open = row(id.clone()).await;
+    }
+    assert_eq!(open["title"], "up", "{open}");
+    assert!(open["awaited"].is_null(), "{open}");
+    // It does not go on loading a page that is there.
+    sleep(Duration::from_secs(2)).await;
+    assert_eq!(pages.load(Ordering::SeqCst), 1);
+
+    // Chromium opens no page from this port, whoever listens there: nothing
+    // is looked at, and nobody waits.
+    let unsafe_port = json!({ "session_id": id, "url": "http://localhost:6000/" });
+    let refused = call("browser::navigate", unsafe_port).await;
+    assert_eq!(refused["error"], "net::ERR_UNSAFE_PORT", "{refused}");
+    sleep(Duration::from_secs(1)).await;
+    let refused = row(id.clone()).await;
+    assert!(refused["awaited"].is_null(), "{refused}");
+    client.shutdown_async().await;
+}
+
+/// A tab whose browser died has no page to open: it must not go on saying
+/// that it tries.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_lost_browser_ends_the_wait_for_a_dev_server() {
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let call = |function_id: &str, payload: serde_json::Value| {
+        let client = &client;
+        let request = CallRequest {
+            function_id: function_id.to_string(),
+            payload,
+            action: None,
+            timeout_ms: Some(60_000),
+        };
+        async move { client.call(request).await.expect("call failed") }
+    };
+    let port = TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("a free port")
+        .port();
+    let url = format!("http://localhost:{port}/");
+    call("browser::sessions::start", json!({ "url": url })).await;
+    sleep(Duration::from_secs(1)).await;
+    let before = call("browser::sessions::list", json!({})).await;
+    assert_eq!(before["sessions"][0]["awaited"]["trying"], true, "{before}");
+
+    let lock = std::fs::read_link(h.data_dir.join("profile/SingletonLock")).expect("the lock");
+    let lock = lock.to_string_lossy();
+    let pid: i32 = lock
+        .rsplit('-')
+        .next()
+        .and_then(|pid| pid.parse().ok())
+        .expect("a pid");
+    // SAFETY: plain libc call on the Chromium this test's worker launched.
+    unsafe {
+        libc::kill(pid, libc::SIGKILL);
+    }
+    let mut after = before;
+    for _ in 0..100 {
+        sleep(Duration::from_millis(100)).await;
+        after = call("browser::sessions::list", json!({})).await;
+        if after["sessions"][0]["active"] == false {
+            break;
+        }
+    }
+    let tab = &after["sessions"][0];
+    assert_eq!(tab["active"], false, "{after}");
+    assert!(tab["awaited"].is_null(), "{after}");
+    client.shutdown_async().await;
+}
+
 /// The browser model: an incognito tab is listed as such, a page that fails
 /// to load is reported (not thrown) with the tab still usable, history moves
 /// back across that, and clearing all browser data puts the profile away.
