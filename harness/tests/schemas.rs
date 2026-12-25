@@ -64,7 +64,7 @@ fn ask_event_schemas_match_goldens() {
 }
 
 #[test]
-fn ask_relay_needs_you_and_accounts_event_schemas_match_goldens() {
+fn ask_relay_needs_you_notices_and_accounts_event_schemas_match_goldens() {
     for (function_id, format) in [
         (
             harness::events::ON_ASK_RELAY_FN,
@@ -73,6 +73,10 @@ fn ask_relay_needs_you_and_accounts_event_schemas_match_goldens() {
         (
             harness::events::ON_NEEDS_YOU_FN,
             harness::surface::schema_value::<harness::events::NeedsYouEvent>(),
+        ),
+        (
+            harness::notices::ON_CHANGED_FN,
+            harness::surface::schema_value::<harness::notices::ChangedEvent>(),
         ),
         (
             harness::accounts_facade::ON_CHANGED_ID,
@@ -108,6 +112,9 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::ask::list",
             "harness::ask::relay",
             "harness::needs-you::list",
+            "harness::notices::present",
+            "harness::notices::shown",
+            "harness::notices::list",
             "harness::link-card",
             "harness::observe",
             "harness::unobserve",

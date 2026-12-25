@@ -269,6 +269,9 @@ async fn main() -> Result<()> {
     // binding pass, the orphaned-turn pass, and (on announce) the catalog
     // refresh.
     harness::engine_events::register(&deps);
+    // What the person is told of all that, before the gate is asked for its
+    // held calls.
+    harness::notices::register(&deps);
     // approval-gate's held calls in the Needs-you index: its events, and its
     // list at boot and on each engine worker change.
     harness::needs_you::approvals::register(&deps);

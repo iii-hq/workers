@@ -312,6 +312,10 @@ rules:
   - '!harness::folders::delete'
   - '!harness::chat-settings::set'
   - '!harness::chat-settings::on-changed'
+  # Notices: the person's consoles say that they are there and what they
+  # showed; an agent that could would silence what waits on the person. The
+  # change event and cron's word on a run are delivered by iii.
+  - '!harness::notices::*'
   # Chat harnesses: the change event of a harness's model list is delivered
   # by iii to the apps and the console, never called by agents.
   - '!harness::harnesses::on-models-changed'

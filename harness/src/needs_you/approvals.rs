@@ -67,6 +67,8 @@ pub(crate) struct Pending {
     pub records: Vec<Value>,
     /// Every page was read: an item missing from `records` is resolved.
     pub complete: bool,
+    /// The gate said so itself; false when it is not there.
+    pub answered: bool,
 }
 
 /// Whether a call failed because the function is not registered.
@@ -86,6 +88,7 @@ async fn pending(deps: &Deps) -> Option<Pending> {
     let absent = Pending {
         records: Vec::new(),
         complete: true,
+        answered: false,
     };
     if deps.function_known_absent(LIST_PENDING_FN).await {
         return Some(absent);
@@ -132,6 +135,7 @@ async fn pending(deps: &Deps) -> Option<Pending> {
             return Some(Pending {
                 records,
                 complete: true,
+                answered: true,
             });
         }
     }
@@ -142,6 +146,7 @@ async fn pending(deps: &Deps) -> Option<Pending> {
     Some(Pending {
         records,
         complete: false,
+        answered: true,
     })
 }
 
@@ -152,6 +157,9 @@ pub async fn reconcile(deps: &Deps) {
     let Some(pending) = pending(deps).await else {
         return;
     };
+    if !pending.answered {
+        crate::notices::gate_asked(deps, false);
+    }
     let mut items: BTreeMap<String, Item> = BTreeMap::new();
     for record in &pending.records {
         if let Some(draft) = approval_draft(record) {
@@ -183,6 +191,9 @@ pub async fn reconcile(deps: &Deps) {
         AgentMessage::now_ms(),
     );
     super::announce(deps, events).await;
+    if pending.answered {
+        crate::notices::gate_asked(deps, true);
+    }
     tracing::debug!(count, "needs-you: approval items reconciled with the gate");
 }
 
@@ -203,7 +214,7 @@ pub(crate) async fn next_round(kick: &tokio::sync::Notify) {
 
 /// Only the engine's delivery of an observed approval event reaches the
 /// index: a direct call of the target could forge a held call.
-fn is_activation() -> bool {
+pub(crate) fn is_activation() -> bool {
     iii_sdk::current_invocation().is_some_and(|ctx| ctx.activation.is_some())
 }
 

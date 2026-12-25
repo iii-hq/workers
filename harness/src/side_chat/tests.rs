@@ -401,7 +401,8 @@ impl Fake {
                     revision += 1;
                     // Events somebody observes, called through this engine so
                     // that it sees them.
-                    let seen = [RETURNED, NEEDS_YOU].contains(&request["id"].as_str().unwrap());
+                    let seen =
+                        [RETURNED, NEEDS_YOU, NOTICE].contains(&request["id"].as_str().unwrap());
                     let observers = seen.then(|| json!({ "id": "o_1", "target": "test::app" }));
                     let observers: Vec<_> = observers.into_iter().collect();
                     json!({ "type": "functionregistered", "id": request["id"],
@@ -1543,6 +1544,7 @@ async fn words_said_aloud_mark_the_turn_of_a_side_chat_and_no_other() {
 
 const RETURNED: &str = crate::events::ON_MESSAGE_RETURNED_FN;
 const NEEDS_YOU: &str = crate::events::ON_NEEDS_YOU_FN;
+const NOTICE: &str = crate::notices::ON_CHANGED_FN;
 
 impl Fake {
     /// The first event of `function_id`, once it is there.
@@ -2428,4 +2430,59 @@ async fn a_failed_turn_wakes_the_conversation_with_an_observer_still_open() {
         .await
         .unwrap();
     assert_eq!(fake.told(WAKE).await["session_id"], MAIN);
+}
+
+/// A notice (`crate::notices`), from approval-gate to the consoles: it says that
+/// something waits and never what, and it is written down before anybody is told,
+/// so that a restart does not ring again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_waits_reaches_the_consoles_without_a_word_of_the_conversation() {
+    let fake = Fake::with_conversation().await;
+    // Asked in a side chat, told of the conversation the person knows.
+    let side_chat = fake.open().await.session_id;
+    crate::notices::start(fake.deps.clone()).await;
+    gate(&fake, crate::needs_you::approvals::CREATED_FN, &side_chat).await;
+    let event = fake.after_the_patience(NOTICE).await;
+    let notice = &event["notice"];
+    // No console said that it is there, so all of them show it.
+    assert_eq!(
+        event,
+        json!({
+            "op": "show", "show_on": "all",
+            "notice": { "id": notice["id"], "revision": notice["revision"],
+                "news": notice["revision"], "at_ms": notice["at_ms"],
+                "kind": "needs-you", "asks": "approval", "session_id": MAIN },
+        })
+    );
+    let written = fake.written_before(NOTICE);
+    assert_eq!(written["open"][0]["notice"]["id"], notice["id"]);
+}
+
+impl Fake {
+    /// The first call of `function_id`, once the notices' two seconds are over.
+    async fn after_the_patience(&self, function_id: &str) -> Value {
+        for _ in 0..1_000 {
+            if let Some(call) = self.calls_to(function_id).first() {
+                return call.clone();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!("{function_id} was never called");
+    }
+
+    /// What the notices had written down by the first call of `function_id`:
+    /// no word of the conversation.
+    fn written_before(&self, function_id: &str) -> Value {
+        let calls = self.data.lock().unwrap().calls.clone();
+        let made = calls.iter().position(|(id, _)| id == function_id).unwrap();
+        let written = calls[..made]
+            .iter()
+            .rfind(|(_, p)| p["scope"] == crate::notices::SCOPE && !p["value"].is_null())
+            .map(|(_, p)| p["value"].clone())
+            .expect("the state was written");
+        for word in ["orders::refund", "Webhook retries"] {
+            assert!(!written.to_string().contains(word), "{written}");
+        }
+        written
+    }
 }

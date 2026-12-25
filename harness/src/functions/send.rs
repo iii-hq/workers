@@ -568,6 +568,9 @@ async fn handle_with_delivery_lock(
     {
         crate::snooze::wake(deps, id, Some(AgentMessage::now_ms()));
     }
+    if let (Some(_), Some(id)) = (written_at, req.session_id.as_deref()) {
+        crate::notices::person_wrote(deps, id);
+    }
     if let super::harnesses::Route::Foreign(target) = route {
         // A harness that takes `/compact` gets it as its turn's message: its
         // agent compacts its own conversation.

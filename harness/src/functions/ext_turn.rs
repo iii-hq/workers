@@ -1149,6 +1149,7 @@ async fn launch(
         tracing::warn!(session_id, %error, "could not mark the foreign session working");
     }
     let preview = message.and_then(|(message, _)| super::send::message_preview(message));
+    crate::notices::turn_started(deps, session_id);
     deps.events
         .emit_started(
             session_id,
@@ -1741,6 +1742,9 @@ async fn settle(
     // One that holds its message for a retry too: only the person retries it.
     if end.status == TurnStatus::Failed && queued.is_empty() {
         crate::snooze::turn_failed(deps, session_id);
+    }
+    if queued.is_empty() {
+        crate::notices::foreign_turn_ended(deps, &done);
     }
     deps.events
         .emit_completed(
