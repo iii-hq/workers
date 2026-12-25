@@ -428,10 +428,11 @@ puts all of them there, and a send without the field keeps the prior turn's.
 `default`, beats an agent profile's `reasoning_effort` on the send that starts
 the session; later sends no longer read the profile.
 A level that `thinking_level` has no word for, and a speed, need a provider:
-the send's, the profile's or the last turn's. Options iii's own loop does not
-have are ignored. Another harness's worker gets the list as it was sent, in
-`model_options` of `<namespace>::harness::turn`; from a send without one it
-gets the native effort as `reasoning_effort` there, `default` for a reset.
+the send's, the profile's or the last turn's. iii's own loop takes `effort`,
+`fastMode` and `serviceTier` and refuses any other option. Another harness's
+worker gets the list as it was sent, in `model_options` of
+`<namespace>::harness::turn`; from a send without one it gets the native effort
+as `reasoning_effort` there, `default` for a reset.
 
 `options.reasoning: "lowest"` asks the harness to choose the effort instead:
 the first entry other than `none` in the model's `reasoning_efforts`, else
@@ -2393,9 +2394,15 @@ harness can pick, grouped, in the shape of llm-router's catalogue:
   "models": [{ "id": "claude-opus-5-5", "provider": "anthropic",
                "display_name": "Claude Opus 5.5", "context_window": 1000000,
                "supports_thinking": true, "reasoning_efforts": [{ "effort": "high" }],
-               "supports_vision": true, "…": "…" }]
+               "supports_vision": true, "…": "…" }],
+  "model_options": true
 }
 ```
+
+`model_options: true` says that this harness takes `options.model_options` on
+`harness::send`. An older one lists a model's `option_descriptors` too, since it
+passes rows through, but drops the picks: without the field a client uses
+`thinking_level` and `provider_options`.
 
 For `iii` they are llm-router's `router::provider::list` and
 `router::models::list` (chat models), rows passed through in the router's
@@ -2709,7 +2716,7 @@ their text as is.
 Then, in order: `<namespace>::harness::release` (15 s; skipped for a
 harness not listed whose worker registers no release), forget the turn
 record, `session::set-harness` with
-`unset: ["model","thinking_level","speed","account_in_use"]` (the old
+`unset: ["model","model_options","thinking_level","speed","account_in_use"]` (the old
 harness's agent ran on that account), the `harness_switch { from, to }`
 custom entry. A crash between steps leaves a chat that still sends. Callers
 give the call a timeout above the 15 s release (the ADE uses 60 s).

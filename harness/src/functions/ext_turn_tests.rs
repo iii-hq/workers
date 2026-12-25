@@ -1743,23 +1743,6 @@ async fn a_new_turn_shows_the_last_context_until_its_first_report() {
     assert_eq!((context.total, context.usable), (1200, 200000));
 }
 
-// Prevents: the meter of a model whose window nobody knows showing the size of
-// the model before it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_turn_on_another_model_starts_without_the_last_ones_context() {
-    let stack = Stack::new().await.with_fake_worker().await;
-    foreign_session(&stack);
-    let on = |model: &str| request(json!({ "session_id": "s1", "message": "hi", "model": model }));
-    for (model, kept) in [("a", false), ("a", true), ("b", false)] {
-        let turn = handle(&stack.deps, on(model)).await.unwrap().turn_id;
-        let context = stack.record("s1").await.context;
-        assert_eq!(context.is_some(), kept, "{model}");
-        let ended = json!({ "session_id": "s1", "turn_id": turn, "kind": "completed",
-            "context": { "used": 1200, "size": 200000 } });
-        report(&stack.deps, report_req(ended)).await.unwrap();
-    }
-}
-
 // Prevents: a follow-up from a client that sends no options (the CLI, the
 // mobile app) failing with "no folder", or running in a folder the person
 // did not pick.

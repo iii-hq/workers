@@ -167,8 +167,12 @@ interface CatalogModelRow {
   reasoning_efforts?: unknown
 }
 
-/** Reasoning-effort options from a model row; undefined when the model lists none. */
-function parseReasoningEfforts(value: unknown) {
+/**
+ * Reasoning-effort options from a model row; undefined when the model lists none.
+ * Without the row's `default` mark: an agent with no effort of its own gets its
+ * base's or its parent's first, so the form can't say which one Default stands for.
+ */
+export function parseReasoningEfforts(value: unknown) {
   if (!Array.isArray(value)) return undefined
   const efforts = value.flatMap((raw) => {
     if (!raw || typeof raw !== 'object') return []
@@ -178,7 +182,6 @@ function parseReasoningEfforts(value: unknown) {
       {
         effort: row.effort.trim(),
         description: typeof row.description === 'string' && row.description.trim() ? row.description.trim() : undefined,
-        ...(row.default === true ? { default: true } : {}),
       },
     ]
   })

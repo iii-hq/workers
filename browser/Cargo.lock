@@ -230,6 +230,7 @@ dependencies = [
  "judge-contract",
  "libc",
  "opentelemetry",
+ "percent-encoding",
  "psl",
  "regex",
  "reqwest 0.12.28",
