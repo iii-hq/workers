@@ -716,20 +716,21 @@ pub async fn folder_commits(ctx: &Ctx, project: &Project, fetch: bool) -> Folder
         return FolderCommits::default();
     };
     let branch = format!("origin/{}", env.branch);
-    let served = async {
-        let ready = |d: &&Deploy| d.environment_id == env.id && d.outcome == Outcome::Ready;
-        let (served, sent) = ctx.store.read(|s| {
-            let served = s.deploys.iter().find(ready).map(|d| d.commit.sha.clone());
-            (served, sent_as_another(s, &env.id))
-        });
-        not_served(dir, &served?, tip, &sent, fetch).await
+    let ready = |d: &&Deploy| d.environment_id == env.id && d.outcome == Outcome::Ready;
+    let (served, sent) = ctx.store.read(|s| {
+        let served = s.deploys.iter().find(ready).map(|d| d.commit.sha.clone());
+        (served, sent_as_another(s, &env.id))
+    });
+    // First, for it brings the served commit here.
+    let told = match &served {
+        Some(served) => not_served(dir, served, tip, &sent, fetch).await,
+        None => None,
     };
-    let (served, unsent) = tokio::join!(served, crate::check::only_here(dir, tip, &branch));
-    let (not_served, live_as_another) = served.unzip();
+    let (not_served, live_as_another) = told.unzip();
     FolderCommits {
         not_served,
         live_as_another: live_as_another.unwrap_or_default(),
-        unsent,
+        unsent: crate::check::only_here(dir, tip, &branch, served.as_deref(), &sent).await,
     }
 }
 
@@ -755,16 +756,12 @@ pub(crate) async fn not_served(
     sent: &[(String, String)],
     fetch: bool,
 ) -> Option<(Vec<CommitLine>, Vec<CommitLine>)> {
-    let have = async |sha: &str| {
-        let commit = format!("{sha}^{{commit}}");
-        let args = ["cat-file", "-e", &commit];
-        crate::tool::git(checkout, &args).await.is_ok()
-    };
-    if !have(served).await {
+    let have = || crate::check::has_commit(checkout, served);
+    if !have().await {
         if fetch {
             let _ = crate::tool::fetch_commit(checkout, served).await;
         }
-        if !fetch || !have(served).await {
+        if !fetch || !have().await {
             return None;
         }
     }
@@ -772,14 +769,7 @@ pub(crate) async fn not_served(
     if all.is_empty() {
         return Some((all, vec![]));
     }
-    let same = crate::check::in_another_commit(checkout, served, tip).await;
-    let mut there: Vec<String> = same.into_iter().collect();
-    // What another commit changed since is not the same any more: the deployment that took them knows.
-    for (commit, landed) in sent {
-        if crate::check::is_ancestor(checkout, landed, served).await && have(commit).await {
-            there.push(commit.clone());
-        }
-    }
+    let there = crate::check::in_other_commits(checkout, served, tip, sent).await;
     if there.is_empty() {
         return Some((all, vec![]));
     }

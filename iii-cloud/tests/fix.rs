@@ -4183,6 +4183,35 @@ async fn a_ready_fix_says_what_stays_in_the_persons_folder() {
     );
 }
 
+/// D-245: their three commits went live as one of GitHub's, and they brought that one to their folder, as the
+/// Overview says. The next fix leaves none of them out, and a new one over them counts alone.
+#[tokio::test]
+async fn a_ready_fix_leaves_out_nothing_that_is_live_in_another_commit() {
+    let (w, _) = one_ready_on_the_page().await;
+    let folder = &w.repo.checkout;
+    let before = git(folder, &["rev-parse", "HEAD"]);
+    let names =
+        |fix: FixStatus| -> Vec<String> { fix.leaves_out.into_iter().map(|c| c.message).collect() };
+    let all = ["Show the phone", "List the ways to pay", "Say when we open"];
+    for name in all.iter().rev() {
+        w.commits_in_their_folder("site", name);
+    }
+    assert_eq!(names(w.status_with(&before).await), all);
+    let main = git(folder, &["rev-parse", "origin/main"]);
+    let squash = ["commit-tree", "HEAD^{tree}", "-p", &main, "-m", "All (#8)"];
+    let live = git(folder, &squash);
+    let to = format!("{live}:refs/heads/main");
+    git(folder, &["push", "-q", "origin", &to]);
+    let none: Vec<String> = vec![];
+    assert_eq!(names(w.status_with(&live).await), none, "before the pull");
+    let pull = ["pull", "-q", "--no-rebase", "--no-edit", "origin", "main"];
+    git(folder, &pull);
+    assert_eq!(names(w.status_with(&live).await), none);
+
+    w.commits_in_their_folder("zones", "Add the zones");
+    assert_eq!(names(w.status_with(&live).await), ["Add the zones"]);
+}
+
 impl World {
     /// The page has the project of the hand-off that is there, in its worktree.
     fn shows(&self) {

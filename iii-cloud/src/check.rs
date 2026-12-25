@@ -670,26 +670,78 @@ const ON_GITHUB: [&str; 3] = ["--not", "--exclude=origin/iii-cloud/*", "--remote
 /// More than these are not a commit somebody forgot to send.
 const ONLY_HERE_MAX: usize = 50;
 
-/// The commits of `tip` that only this folder has: not on GitHub, and `branch` (the environment's, as
-/// `origin/<name>`) does not have them, nor the same change in another commit. None: not known.
-pub(crate) async fn only_here(dir: &Path, tip: &str, branch: &str) -> Option<Vec<CommitLine>> {
-    let has_branch = git(dir, &["rev-parse", "--verify", "-q", branch])
-        .await
-        .is_ok();
+/// The commits of `tip` that only this folder has: not on GitHub, and neither `branch` (the environment's, as
+/// `origin/<name>`) nor `served` (what is live there) has them, nor the same changes in another commit. `sent`: as
+/// in [`in_other_commits`]. None: not known.
+pub(crate) async fn only_here(
+    dir: &Path,
+    tip: &str,
+    branch: &str,
+    served: Option<&str>,
+    sent: &[(String, String)],
+) -> Option<Vec<CommitLine>> {
+    let mut on = vec![];
+    // The branch, as this folder last heard of it, can be behind what is live.
+    for place in [Some(branch), served].into_iter().flatten() {
+        if has_commit(dir, place).await {
+            on.push(place);
+        }
+    }
     let most = (ONLY_HERE_MAX + 1).to_string();
     let mut args = vec!["log", "--no-merges", "--format=%H%x1f%s", "-n", &most, tip];
     args.extend(ON_GITHUB);
-    args.extend(has_branch.then_some(branch));
+    args.extend(&on);
     let mut lines = commit_lines(&git(dir, &args).await.ok()?);
+    if lines.is_empty() {
+        return Some(lines);
+    }
+    let mut there = vec![];
+    for place in &on {
+        there.extend(in_other_commits(dir, place, tip, sent).await);
+    }
+    if !there.is_empty() {
+        args.extend(there.iter().map(String::as_str));
+        lines = commit_lines(&git(dir, &args).await.ok()?);
+    }
     if lines.len() > ONLY_HERE_MAX {
         return None;
     }
-    if has_branch && !lines.is_empty() {
-        // `- <sha>`: the branch has the same change, as after a squash or a rebase on GitHub.
-        let same = git(dir, &["cherry", branch, tip]).await.ok()?;
-        lines.retain(|c| !same.lines().any(|l| l.strip_prefix("- ") == Some(&c.sha)));
+    for place in on {
+        if !lines.is_empty() {
+            // `- <sha>`: it has the same change, as after a squash or a rebase on GitHub.
+            let same = git(dir, &["cherry", place, tip]).await.ok()?;
+            lines.retain(|c| !same.lines().any(|l| l.strip_prefix("- ") == Some(&c.sha)));
+        }
     }
     Some(lines)
+}
+
+/// Whether the folder has this commit. Local, no fetch.
+pub(crate) async fn has_commit(dir: &Path, sha: &str) -> bool {
+    let commit = format!("{sha}^{{commit}}");
+    git(dir, &["cat-file", "-e", &commit]).await.is_ok()
+}
+
+/// The newest commits of `tip` that `base` has in other ones: all under each of them is there too, whatever its
+/// identifiers say. The one question for "is it live" and "is it on GitHub" (D-237, D-245). `sent`: of
+/// [`crate::status::sent_as_another`], for what another commit changed since is not the same any more, and the
+/// deployment that took them knows.
+pub(crate) async fn in_other_commits(
+    dir: &Path,
+    base: &str,
+    tip: &str,
+    sent: &[(String, String)],
+) -> Vec<String> {
+    let mut there: Vec<String> = in_another_commit(dir, base, tip)
+        .await
+        .into_iter()
+        .collect();
+    for (commit, landed) in sent {
+        if is_ancestor(dir, landed, base).await && has_commit(dir, commit).await {
+            there.push(commit.clone());
+        }
+    }
+    there
 }
 
 /// The newest commit of `tip` that `base` has in another one: a squash or a merge on GitHub leaves one there, and
@@ -1212,8 +1264,11 @@ pub(crate) async fn theirs_to_go(ctx: &Ctx, copy: &Path, env: &EnvironmentInfo) 
     args.extend(theirs.iter().map(String::as_str));
     args.extend(["--not", &branch]);
     // Several of them are one commit there after a squash.
-    let there = in_another_commit(copy, &branch, "HEAD").await;
-    args.extend(there.as_deref());
+    let sent = ctx
+        .store
+        .read(|s| crate::status::sent_as_another(s, &env.id));
+    let there = in_other_commits(copy, &branch, "HEAD", &sent).await;
+    args.extend(there.iter().map(String::as_str));
     let mut lines = commit_lines(&git(copy, &args).await.unwrap_or_default());
     if !lines.is_empty() {
         // `- <sha>`: the branch has the same change, as after a squash or a rebase on GitHub.
@@ -1225,7 +1280,13 @@ pub(crate) async fn theirs_to_go(ctx: &Ctx, copy: &Path, env: &EnvironmentInfo) 
 }
 
 /// Of `commits`, the person's that GitHub does not have: this worker's own branches there say nothing of them.
-async fn unsent(ctx: &Ctx, sel: &Selected, commits: &[CommitLine]) -> Vec<CommitLine> {
+/// `there`: of [`in_other_commits`].
+async fn unsent(
+    ctx: &Ctx,
+    sel: &Selected,
+    commits: &[CommitLine],
+    there: &[String],
+) -> Vec<CommitLine> {
     let Some(newest) = commits.first() else {
         return vec![];
     };
@@ -1236,6 +1297,7 @@ async fn unsent(ctx: &Ctx, sel: &Selected, commits: &[CommitLine]) -> Vec<Commit
     let mut args = vec!["log", "--no-merges", "--format=%H%x1f%s"];
     args.extend(theirs.iter().map(String::as_str));
     args.extend(ON_GITHUB);
+    args.extend(there.iter().map(String::as_str));
     let log = git(&sel.workspace, &args).await.unwrap_or_default();
     let mut lines = commit_lines(&log);
     lines.retain(|c| commits.iter().any(|x| x.sha == c.sha));
@@ -2067,11 +2129,14 @@ pub(crate) async fn check_and(
     problems.extend(here_problems);
     let base = base_head;
     let commits = commits_between(&sel.workspace, &base, &commit).await;
-    let unsent = unsent(ctx, &sel, &commits).await;
-    let went_up = ctx.store.read(|s| {
+    let (went_up, sent) = ctx.store.read(|s| {
         let mut before = s.check.iter().chain(&s.checks);
-        before.any(|c| c.went_up && c.commit == commit && c.environment_id == sel.env.id)
+        let went_up =
+            before.any(|c| c.went_up && c.commit == commit && c.environment_id == sel.env.id);
+        (went_up, crate::status::sent_as_another(s, &sel.env.id))
     });
+    let there = in_other_commits(&sel.workspace, &base, &commit, &sent).await;
+    let unsent = unsent(ctx, &sel, &commits, &there).await;
     let mut check = Check {
         id: new_id(),
         environment_id: sel.env.id.clone(),
