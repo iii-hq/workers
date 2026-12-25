@@ -8,6 +8,7 @@ import {
   $isTextNode,
   $setSelection,
   createEditor,
+  type EditorState,
   HISTORIC_TAG,
   HISTORY_PUSH_TAG,
   type LexicalEditor,
@@ -124,6 +125,7 @@ function writer(editor: LexicalEditor, format?: number): Write {
   return (words, at, follows) => {
     const elsewhere = typesOutside(editor.getRootElement())
     let end = at.from
+    const before = editor.getEditorState()
     editor.update(
       () => {
         const root = $getRoot()
@@ -179,9 +181,18 @@ function writer(editor: LexicalEditor, format?: number): Write {
           : HISTORY_PUSH_TAG,
       },
     )
+    // Lexical reports a write that failed to nobody here, and takes it back.
+    if (words !== '' && editor.getEditorState() === before) {
+      throw new Error('the editor did not take the text')
+    }
     return end
   }
 }
+
+/** Lexical keeps every node that a change leaves alone. */
+const sameNodes = (a: EditorState, b: EditorState): boolean =>
+  a._nodeMap.size === b._nodeMap.size &&
+  [...a._nodeMap].every(([key, node]) => b._nodeMap.get(key) === node)
 
 /** Follow words that were put in, and swap them, until they are changed. */
 function putWords(
@@ -196,15 +207,15 @@ function putWords(
   const shown = () => whole.slice(at.from, at.to)
   const wordings = new Map([[shown(), text]])
   const now = () => (at.to > at.from ? (wordings.get(shown()) ?? null) : null)
-  // Undo and redo go back to exactly these drafts. Their letters alone would
-  // not tell an "uh" that comes back from one the person typed.
-  const states = [{ whole, at }]
+  // Undo and redo go back to exactly these drafts, node by node. Their letters
+  // alone would not tell an "uh" that comes back from one the person typed.
+  const states = [{ draft: editor.getEditorState(), at }]
   const listen = () =>
     editor.registerUpdateListener(({ editorState, prevEditorState, tags }) => {
       const next = editorState.read(() => $flat().text)
       if (next === whole) return
       const known = tags.has(HISTORIC_TAG)
-        ? lastOf(states, (state) => state.whole === next)
+        ? lastOf(states, ({ draft }) => sameNodes(draft, editorState))
         : undefined
       if (known) {
         at = known.at
@@ -226,13 +237,13 @@ function putWords(
     replace(next) {
       if (now() === null) return
       stop()
-      states.push({ whole, at })
+      states.push({ draft: editor.getEditorState(), at })
       const { from, to } = at
       const end = write(next, at, (first, last) => first >= from && last <= to)
       at = { from, to: end }
       whole = read()
       wordings.set(shown(), next)
-      states.push({ whole, at })
+      states.push({ draft: editor.getEditorState(), at })
       stop = listen()
     },
     release: () => stop(),

@@ -81,7 +81,7 @@ describe('capitals', () => {
     ['call the |', 'API now.', 'call the API now.'],
     ['open the |', 'N8 page.', 'open the N8 page.'],
     ['see you on |', 'Monday.', 'see you on Monday.'],
-    ['This is for Yannic. I told |', 'Yannic about it.', 'This is for Yannic. I told Yannic about it.'],
+    ['This is for Mira. I told |', 'Mira about it.', 'This is for Mira. I told Mira about it.'],
     ['ask |', 'Dr. Miller about the log.', 'ask Dr. Miller about the log.'],
     ['Done. |', 'the log is fine.', 'Done. The log is fine.'],
     ['Really? |', 'yes.', 'Really? Yes.'],

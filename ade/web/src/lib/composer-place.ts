@@ -14,6 +14,7 @@ import {
   composerUsedLast,
   forgetComposer,
 } from './composer-insert'
+import { inLines, isInCode, renumbered } from './stored-draft-lines'
 
 export interface PlaceAround {
   before: string
@@ -22,9 +23,10 @@ export interface PlaceAround {
   code: boolean
 }
 
-/** The text was spoken; `heard` is what the recogniser wrote. */
+/** What goes along with spoken text. */
 export interface Dictation {
-  heard: string
+  /** What the recogniser wrote, before a clean-up. */
+  heard?: string
   /**
    * The text was taken and still has nowhere to go: it waited for a queued
    * message to leave the box, and the chat was deleted.
@@ -117,7 +119,13 @@ export interface PlaceKeeper {
 export interface StoredDrafts {
   /** Null when there is no such chat any more. */
   text(chatId: string): string | null
-  write(chatId: string, text: string): void
+  /** Where its files stand in that text, for those that have a place in it. */
+  places(chatId: string): ReadonlyMap<string, number> | undefined
+  write(
+    chatId: string,
+    text: string,
+    places?: ReadonlyMap<string, number>,
+  ): void
 }
 
 interface Held {
@@ -151,6 +159,27 @@ export function connectStoredDrafts(next: StoredDrafts): () => void {
  */
 function placeIn(text: string, saved: SavedPlace | null): SavedPlace | null {
   if (!saved || saved.text === text) return saved
+  const said = saved.text.trim()
+  if (said !== '' && said === text.trim()) {
+    // A file at its edge brings a space that the stored draft doesn't have.
+    const [lead, tail] = text.split(said)
+    const cut = saved.text.indexOf(said)
+    const over = saved.text.length - cut - said.length
+    const within = ({ before, after }: { before: string; after: string }) => {
+      const whole = before + after
+      const at = Math.min(Math.max(before.length, cut), whole.length - over)
+      return {
+        before: lead + whole.slice(cut, at),
+        after: whole.slice(at, whole.length - over) + tail,
+      }
+    }
+    return {
+      text,
+      start: within(saved.start),
+      end: within(saved.end),
+      behind: saved.behind,
+    }
+  }
   const at = saved.text === '' ? -1 : `\n${text}\n`.indexOf(`\n${saved.text}\n`)
   if (at < 0 || text.indexOf(saved.text, at + 1) >= 0) return null
   const lead = text.slice(0, at)
@@ -200,12 +229,8 @@ export function registerPlaceKeeper(
       place.here?.release()
       place.here = null
       place.keeper = null
-      if (place.waiting) {
-        held.delete(place)
-        if (!writeStored(place, place.waiting.text)) {
-          place.waiting.dictation?.lost?.()
-        }
-      }
+      // Another box of the chat can be there, or be about to come.
+      if (place.waiting) setTimeout(() => deliver(place))
     }
   }
 }
@@ -215,13 +240,53 @@ export function flushPlaces(composerId: string): void {
   const keeper = keepers.get(composerId)
   if (!keeper || keeper.subject() !== null) return
   for (const place of [...held]) {
-    if (place.keeper !== keeper || !place.waiting) continue
-    const { text, dictation } = place.waiting
-    held.delete(place)
-    if (!putInEditor(place, text, dictation)) dictation?.lost?.()
-    place.here?.release()
+    if (place.keeper === keeper && place.waiting) putWaiting(place)
   }
 }
+
+/** Words that waited, into the editor that has their draft now. */
+function putWaiting(place: Held): void {
+  if (!place.waiting || !place.here) return
+  const { text, dictation } = place.waiting
+  held.delete(place)
+  // They were fitted to an empty draft; others that waited can stand there now.
+  const joins = /\S$/.test(place.here.around().before) && /^\S/.test(text)
+  if (!putInEditor(place, joins ? ` ${text}` : text, dictation)) {
+    dictation?.lost?.()
+  }
+  place.here.release()
+}
+
+const EDITOR_COMES_MS = 100
+const EDITOR_COMES_TRIES = 50
+
+/**
+ * Words that waited in a box that is gone. A box that shows the chat takes
+ * them: written into the stored draft, its next letter would save over them.
+ */
+function deliver(place: Held, tries = EDITOR_COMES_TRIES): void {
+  if (!place.waiting || !held.has(place)) return
+  const boxes = boxesOf(place)
+  const free = boxes.filter((each) => each.subject() === null)
+  if (place.here || [...free, ...boxes].some((each) => takeOver(place, each))) {
+    if (place.keeper?.subject() === null) putWaiting(place)
+    return
+  }
+  if (boxes.length > 0 && tries > 0) {
+    setTimeout(() => deliver(place, tries - 1), EDITOR_COMES_MS)
+    return
+  }
+  held.delete(place)
+  if (boxes.length > 0 || !writeStored(place, place.waiting.text)) {
+    place.waiting.dictation?.lost?.()
+  }
+}
+
+/** The editors on screen that show the place's chat. */
+const boxesOf = (place: Held): PlaceKeeper[] =>
+  [...keepers.values()].filter(
+    ({ chatId }) => chatId !== undefined && chatId === place.chatId,
+  )
 
 /** Put it into the editor. One that refuses must not take the words with it. */
 function putInEditor(
@@ -269,85 +334,53 @@ function placedIn(
 }
 
 /** What is on either side of the place in the stored draft; null without one. */
-function storedPlace(place: Held): { before: string; after: string } | null {
+function storedPlace(
+  place: Held,
+): { text: string; before: string; after: string; found: boolean } | null {
   const text =
     place.chatId === undefined ? null : (drafts?.text(place.chatId) ?? null)
   if (text === null) return null
   const at = placeIn(text, place.saved)
   return at
-    ? { before: at.start.before, after: at.end.after }
-    : { before: text, after: '' }
+    ? { text, before: at.start.before, after: at.end.after, found: true }
+    : { text, before: text, after: '', found: false }
 }
-
-const ITEM =
-  /^((?:[ \t]*>[ \t]?)*)([ \t]*)(?:[-*+]|(\d{1,9})([.)]))([ \t]+)(\[[ xX]\][ \t]+)?/
-
-/** What the `count`th line below `line` starts with to stay in its list or quote. */
-export function continued(line: string, count = 1): string {
-  const [, quote, indent, number, dot, space, task] = line.match(ITEM) ?? []
-  // Not the item's first line: the same indentation keeps it in there.
-  if (space === undefined) {
-    return line.match(/^(?:[ \t]*>[ \t]?)*[ \t]*/)?.[0] ?? ''
-  }
-  const marker = number
-    ? `${Number(number) + count}${dot}`
-    : line.slice((quote + indent).length)[0]
-  return `${quote}${indent}${marker}${space}${task ? '[ ] ' : ''}`
-}
-
-/** Spoken lines behind `before`, and what is `after` them with its numbers right. */
-function inLines(
-  before: string,
-  words: string,
-  after: string,
-): { lines: string; after: string } {
-  const line = before.slice(before.lastIndexOf('\n') + 1)
-  if (isInCode(before) || continued(line) === '') return { lines: words, after }
-  // An empty item or quoted line would end the list.
-  const [first, ...rest] = words.split(/\n+/)
-  const lines = [first, ...rest.map((each, i) => continued(line, i + 1) + each)]
-  const [, quote = '', indent = '', number] = line.match(ITEM) ?? []
-  if (number === undefined || rest.length === 0) {
-    return { lines: lines.join('\n'), after }
-  }
-  let next = Number(number) + rest.length
-  let listed = true
-  const [own, ...below] = after.split('\n')
-  const numbered = below.map((each) => {
-    const item = each.match(ITEM)
-    const same = item?.[1] === quote && item[2] === indent && item[3]
-    if (listed && same) {
-      next += 1
-      const at = (quote + indent).length
-      return each.slice(0, at) + next + each.slice(at + String(item[3]).length)
-    }
-    // Deeper lines belong to an item; anything else ends the list.
-    listed &&= /^[ \t]/.test(each.slice(quote.length + indent.length))
-    return each
-  })
-  return { lines: lines.join('\n'), after: [own, ...numbered].join('\n') }
-}
-
-const isInCode = (before: string) =>
-  (before.match(/^[ \t]*(```|~~~)/gm)?.length ?? 0) % 2 === 1
 
 function writeStored(place: Held, words: string): boolean {
   const at = storedPlace(place)
   if (!at || place.chatId === undefined || !drafts) return false
-  const { before } = at
+  const { text, before, found } = at
   const { lines, after } = inLines(before, words, at.after)
   const next = before + lines + after
-  drafts.write(place.chatId, next)
+  const written = (before + lines).length
+  const behind = text.length - at.after.length
+  const moved = [...(drafts.places(place.chatId) ?? [])].map(
+    ([id, offset]): [string, number] => [
+      id,
+      !found
+        ? Math.min(offset, text.length)
+        : place.saved?.behind.has(id)
+          ? written + renumbered(at.after, after, offset - behind)
+          : Math.min(offset, before.length),
+    ],
+  )
+  drafts.write(
+    place.chatId,
+    next,
+    moved.length > 0 ? new Map(moved) : undefined,
+  )
   return true
 }
 
 /** The composer drawn with `near`, not another chat's beside it. */
 function keeperBeside(near: Element): string | null {
   for (let at: Element | null = near; at; at = at.parentElement) {
-    for (const [id, keeper] of keepers) {
+    const within = [...keepers].filter(([, keeper]) => {
       const element = keeper.element()
-      if (element && at.contains(element)) return id
-    }
+      return element && at?.contains(element)
+    })
+    // With several in it, it is drawn with none of them.
+    if (within.length > 0) return within.length === 1 ? within[0][0] : null
   }
   return null
 }
@@ -410,9 +443,7 @@ export function holdComposerPlace(near?: Element | null): ComposerPlace | null {
       place.here.release()
       place.here = null
     }
-    const again = [...keepers.values()].filter(
-      ({ chatId }) => chatId !== undefined && chatId === place.chatId,
-    )
+    const again = boxesOf(place)
     if (again.length === 0) return 'no'
     return again.some((each) => takeOver(place, each)) ? 'yes' : 'not yet'
   }
