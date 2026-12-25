@@ -1117,12 +1117,8 @@ async fn launch(
         stopping: false,
         started_at: AgentMessage::now_ms(),
         last_report_at: None,
-        // Until this turn reports its own, the meter shows the last one: not
-        // another model's, which has another size.
-        context: previous
-            .as_ref()
-            .filter(|p| opts.model.is_none() || p.model == opts.model)
-            .and_then(|p| p.context),
+        // Until this turn reports its own, the meter shows the last one.
+        context: previous.as_ref().and_then(|p| p.context),
         model: opts.model.clone(),
         provider: opts.provider.clone(),
         thinking_level: opts.thinking_level,
