@@ -786,8 +786,7 @@ describe('ChatContextPanel', () => {
       expect(ghCalls().filter((c) => c.startsWith('pr list'))).toHaveLength(2)
     })
 
-    it('never changes the question while it is open', async () => {
-      // A push lands between two clicks, and the first answer comes last.
+    it('stops when a newer commit came while the question was open', async () => {
       const heads = ['1111111aaa', '2222222bbb']
       const waiting: (() => void)[] = []
       mocks.call.mockImplementation((fn: string, payload) =>
@@ -801,15 +800,12 @@ describe('ChatContextPanel', () => {
       )
       await open()
       await act(async () => item('Merge when ready')?.click())
-      await act(async () => item('Merge when ready')?.click())
       await settle()
-      expect(waiting).toHaveLength(1)
+      // The question takes the menu's place.
+      expect(item('Merge when ready')).toBeUndefined()
       await act(async () => waiting[0]())
       await settle()
       expect(question()?.textContent).toContain('1111111')
-      await act(async () => item('Merge when ready')?.click())
-      await settle()
-      expect(waiting).toHaveLength(1)
       await answer('Merge when ready')
       // It looks once more, and the push isn't what was asked about.
       await act(async () => waiting[1]())

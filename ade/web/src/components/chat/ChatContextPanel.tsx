@@ -2356,6 +2356,8 @@ function PullRequestMenu({
               disabled={!canWrite || draft || busy}
               aria-label="Merge when ready"
               aria-describedby={mergeReason ? `${ids}-merge` : undefined}
+              // Turning it on opens a question, which takes the menu's place.
+              closeOnClick={!pr.autoMerge}
               onCheckedChange={(on) =>
                 onAction(
                   on === true ? 'merge-when-ready' : 'cancel-merge-when-ready',
