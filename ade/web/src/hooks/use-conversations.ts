@@ -2094,8 +2094,9 @@ export function mergeHydratedTranscript(
     if (rows) rows.push(m)
     else liveByEntry.set(entryId, [m])
   }
+  // Not a row that was kept below and only misses its result: it has its input.
   const isPlaceholder = (m: Message) =>
-    m.role === 'function-call' && m.unloaded === true
+    m.role === 'function-call' && m.unloaded === true && m.input === undefined
   // Window order of entries, for anchoring rows the page does not hold.
   const windowEntries: string[] = []
   for (const m of order) {
