@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { OpenInBrowser } from '../function-call-message/open-in-browser'
+import { resetVisibleChats } from '../lib/visible-chat'
 import { openRequested, panelRequest, resetOpenings } from './panel-request'
 
 vi.mock('@iii-dev/console-ui', () => ({ Button: 'button' }))
@@ -44,6 +45,9 @@ describe('what a caller asks of the page', () => {
     expect(panelRequest({ type: 'saved-set', key: 'k' })).toEqual({ savedSet: 'k' })
     expect(panelRequest({ type: 'new-tab', incognito: true })).toEqual({
       open: { incognito: true },
+    })
+    expect(panelRequest({ type: 'new-tab', url: 'http://localhost:5173/', reuse: true })).toEqual({
+      open: { incognito: false, url: 'http://localhost:5173/', reuse: true },
     })
     for (const other of [null, 'b1', ['b1'], {}, { sessionId: '' }])
       expect(panelRequest(other)).toEqual({})
@@ -107,5 +111,111 @@ describe('a request for a tab', () => {
     expect(openRequested(iii, { id: 1 }, PEARS, null, true)).toBeNull()
     expect(call).not.toHaveBeenCalled()
     expect(openRequested(iii, { id: 2 }, PEARS, null, true)).not.toBeNull()
+  })
+})
+
+describe('a link that is open already', () => {
+  beforeEach(() => {
+    resetOpenings()
+    resetVisibleChats()
+  })
+
+  const DEV = 'http://localhost:5173'
+  const LINK = { incognito: false, url: DEV, reuse: true }
+  const tab = (session_id: string, conversation_id: string | undefined, url: string) => ({
+    session_id,
+    conversation_id,
+    url,
+    headless: true,
+    created_ms: 0,
+    last_used_ms: 0,
+    console_entries: 0,
+  })
+  const engine = (sessions: unknown[] | Error) => {
+    const call = vi.fn(async (id: string, input: { session_id?: string }) => {
+      if (id === 'browser::sessions::list') {
+        if (sessions instanceof Error) throw sessions
+        return { sessions }
+      }
+      if (id === 'session::get')
+        return { meta: { metadata: input.session_id === 'side' ? { side_chat_of: 'A' } : {} } }
+      return { session_id: 'new', url: DEV, headless: true }
+    })
+    const started = () => call.mock.calls.filter(([id]) => id === 'browser::sessions::start').length
+    return { iii: { call } as never, started }
+  }
+  const lands = async (iii: never, conversationId: string | null) =>
+    (await openRequested(iii, { id: 1, conversationId }, LINK, null, false))?.session_id
+
+  it("brings this chat's tab to the front, also for a part of the chat", async () => {
+    const tabs = [tab('other', 'B', `${DEV}/`), tab('mine', 'A', `${DEV}/`)]
+    for (const chat of ['A', 'side']) {
+      resetOpenings()
+      const { iii, started } = engine(tabs)
+      expect(await lands(iii, chat)).toBe('mine')
+      expect(started()).toBe(0)
+    }
+  })
+
+  it('opens one when only another chat, or another page, is there', async () => {
+    const { iii, started } = engine([
+      tab('other', 'B', `${DEV}/`),
+      tab('nobody', undefined, `${DEV}/`),
+      tab('cart', 'A', `${DEV}/cart`),
+      { ...tab('elsewhere', 'A', `${DEV}/`), other_localhost: true },
+      { ...tab('private', 'A', `${DEV}/`), incognito: true },
+    ])
+    expect(await lands(iii, 'A')).toBe('new')
+    expect(started()).toBe(1)
+  })
+
+  it('opens one when the list can’t be read', async () => {
+    const { iii } = engine(new Error('timeout'))
+    expect(await lands(iii, 'A')).toBe('new')
+  })
+
+  it('is opened once by a double click, whose first tab is still on its way', async () => {
+    let answer = (_: unknown) => {}
+    const call = vi.fn(async (id: string) => {
+      if (id === 'browser::sessions::list') return { sessions: [tab('first', 'A', 'about:blank')] }
+      if (id === 'session::get') return { meta: {} }
+      return new Promise((resolve) => (answer = resolve))
+    })
+    const iii = { call } as never
+    const started = () => call.mock.calls.filter(([id]) => id === 'browser::sessions::start').length
+    const click = (id: number, link = LINK, conversationId = 'A') =>
+      openRequested(iii, { id, conversationId }, link, null, false)
+    const first = click(1)
+    const second = click(2, { ...LINK, url: `${DEV}/` })
+    await vi.waitFor(() => expect(started()).toBe(1))
+    answer({ session_id: 'first', url: DEV, headless: true })
+    expect((await first)?.session_id).toBe('first')
+    expect((await second)?.session_id).toBe('first')
+    expect(started()).toBe(1)
+    // Another address, another chat, and later on are clicks of their own.
+    click(3, { ...LINK, url: `${DEV}/cart` })
+    click(4, LINK, 'B')
+    await vi.waitFor(() => expect(started()).toBe(3))
+  })
+
+  it('brings an attached browser to the front only for a page it is on', async () => {
+    const pears = 'https://pears.example/'
+    const attached = { ...tab('attached', 'A', pears), other_localhost: true }
+    const { iii } = engine([attached])
+    const event = { id: 1, conversationId: 'A' }
+    const there = await openRequested(iii, event, { ...LINK, url: pears }, null, false)
+    expect(there?.session_id).toBe('attached')
+  })
+
+  it('opens one for all pages that ask at the same time', async () => {
+    const { iii, started } = engine([])
+    const event = { id: 1, conversationId: 'A' }
+    const [first, second] = await Promise.all([
+      openRequested(iii, event, LINK, 'A', false),
+      openRequested(iii, event, LINK, 'A', false),
+    ])
+    expect(first?.session_id).toBe('new')
+    expect(second?.session_id).toBe('new')
+    expect(started()).toBe(1)
   })
 })

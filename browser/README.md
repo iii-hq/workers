@@ -41,6 +41,11 @@ composer as an actionable ref:
   <img src="https://raw.githubusercontent.com/iii-hq/workers/main/browser/assets/pick.png" alt="pick mode highlighting an element and inserting it into the chat composer" width="100%" />
 </a>
 
+A link in a chat that points to `localhost` opens here, since `localhost` is the
+machine the worker runs on, and so do the other links once **Settings → Chat →
+Open links in** says so. An address that one of the chat's tabs is on already
+brings that tab to the front.
+
 An empty tab lists the programs that listen on this machine's ports, those
 started from this chat first, and one click opens one. The list comes from the
 [`ide`](../ide) worker (`shell::servers::list`) and is only there while both

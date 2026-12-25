@@ -4,42 +4,62 @@
  */
 
 import type { ExtensionIii, PanelContextEvent } from '@iii-dev/console-ui'
-import { type BrowserSessionStart, startBrowserSession } from '../lib/browser'
+import {
+  type BrowserSessionInfo,
+  type BrowserSessionStart,
+  listBrowserSessions,
+  startBrowserSession,
+} from '../lib/browser'
+import { localPort } from '../lib/running-servers'
+import { askVisibleChat, visibleChatNow } from '../lib/visible-chat'
+import { isOwnTab } from './chat-tabs'
 
 export interface PanelRequest {
   /** Show this tab. */
   sessionId?: string
-  /** Open a tab, on `url` or blank (`openRequested`). */
-  open?: { incognito: boolean; url?: string }
+  /** Open a tab, on `url` or blank (`openRequested`). With `reuse`, the
+   * chat's tab that is on `url` already comes to the front instead. */
+  open?: { incognito: boolean; url?: string; reuse?: boolean }
   /** Show this saved set of annotations. */
   savedSet?: string
 }
 
 export function panelRequest(context: unknown): PanelRequest {
   if (!context || typeof context !== 'object' || Array.isArray(context)) return {}
-  const { type, sessionId, url, key, incognito } = context as Record<string, unknown>
+  const { type, sessionId, url, key, incognito, reuse } = context as Record<string, unknown>
   const request: PanelRequest = {}
   if (typeof sessionId === 'string' && sessionId) request.sessionId = sessionId
   if (type === 'saved-set' && typeof key === 'string') request.savedSet = key
   if (type === 'new-tab') {
     request.open = { incognito: incognito === true }
-    if (typeof url === 'string' && url) request.open.url = url
+    if (typeof url === 'string' && url) {
+      request.open.url = url
+      if (reuse === true) request.open.reuse = true
+    }
   }
   return request
 }
+
+/** The tab a request leads to: a new one, or one that was there. */
+export type OpenedTab = Pick<BrowserSessionStart, 'session_id'>
 
 /** The last request a tab was opened for, over all pages. */
 interface Opening {
   id: number
   /** Until it has answered. */
-  tab: Promise<BrowserSessionStart | null> | null
+  tab: Promise<OpenedTab | null> | null
 }
 
 /** Kept outside this module: an updated worker brings a new copy of it, while
  * the console goes on counting its requests, and both start over together
  * when the console is reloaded. */
 const OPENING = Symbol.for('iii.browser-ui.last-opening')
-const kept = globalThis as { [OPENING]?: Opening }
+/** The links on their way to a tab, by chat and address. */
+const LINKS = Symbol.for('iii.browser-ui.opening-links')
+const kept = globalThis as {
+  [OPENING]?: Opening
+  [LINKS]?: Map<string, Promise<OpenedTab | null>>
+}
 
 /**
  * The tab a panel request opens, for the chat the request came from, else the
@@ -55,24 +75,86 @@ export function openRequested(
   open: NonNullable<PanelRequest['open']>,
   conversation: string | null,
   fromAddress: boolean,
-): Promise<BrowserSessionStart | null> | null {
+): Promise<OpenedTab | null> | null {
   const last = kept[OPENING]
   if (last && event.id <= last.id) return event.id === last.id ? last.tab : null
   const opening: Opening = { id: event.id, tab: null }
   kept[OPENING] = opening
   if (!last && fromAddress && reloaded()) return null
   // Asked for on purpose: the page shows it, no preview needed.
-  const tab = startBrowserSession(iii, {
-    ...open,
-    preview: false,
-    conversationId: event.conversationId ?? conversation,
-  })
+  const conversationId = event.conversationId ?? conversation
+  const { reuse, ...options } = open
+  const start = () =>
+    startBrowserSession(iii, { ...options, preview: false, conversationId })
+  const tab = reuse && open.url ? linkTab(iii, open.url, conversationId, start) : start()
   const settled = () => {
     opening.tab = null
   }
   opening.tab = tab
   tab.then(settled, settled)
   return tab
+}
+
+/**
+ * The tab for a link: the one on its address already, else a new one. Until
+ * that one has answered it is on no address yet, so a second click on the link
+ * gets it from here.
+ */
+function linkTab(
+  iii: ExtensionIii,
+  url: string,
+  conversation: string | null,
+  start: () => Promise<OpenedTab | null>,
+): Promise<OpenedTab | null> {
+  const links = (kept[LINKS] ??= new Map())
+  const link = JSON.stringify([conversation, hrefOf(url)])
+  const opening = links.get(link)
+  if (opening) return opening
+  const tab = tabAt(iii, url, conversation).then((there) => there ?? start())
+  links.set(link, tab)
+  const settled = () => {
+    links.delete(link)
+  }
+  tab.then(settled, settled)
+  return tab
+}
+
+/** The chat's tab that is on `url`, asleep or not. Never a private one: what
+ * is done there was meant to stay apart from links. A list that can't be read
+ * is no reason not to open the link. */
+async function tabAt(
+  iii: ExtensionIii,
+  url: string,
+  conversation: string | null,
+): Promise<BrowserSessionInfo | null> {
+  try {
+    const [tabs] = await Promise.all([
+      listBrowserSessions(iii),
+      conversation ? askVisibleChat(iii, conversation) : null,
+    ])
+    const chat = conversation && visibleChatNow(conversation)
+    const at = hrefOf(url)
+    const local = localPort(url) !== null
+    return (
+      tabs.find(
+        (tab) =>
+          isOwnTab(tab, chat) &&
+          hrefOf(tab.url) === at &&
+          !tab.incognito &&
+          !(local && tab.other_localhost),
+      ) ?? null
+    )
+  } catch {
+    return null
+  }
+}
+
+function hrefOf(url: string): string {
+  try {
+    return new URL(url).href
+  } catch {
+    return url
+  }
 }
 
 function reloaded(): boolean {
@@ -83,4 +165,5 @@ function reloaded(): boolean {
 /** Test seam. */
 export function resetOpenings(): void {
   delete kept[OPENING]
+  delete kept[LINKS]
 }

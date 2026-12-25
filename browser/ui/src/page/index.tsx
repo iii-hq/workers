@@ -49,7 +49,7 @@ import { useBrowserSessionsLive } from './useBrowserSessionsLive'
 import { AllTabsSwitch, ElsewhereBar, emptyWords } from './ChatTabsBar'
 import { elsewhereNote, opensFirstTab, UNKNOWN_CHAT } from './chat-tabs'
 import { NewTabServers } from './NewTabServers'
-import { openRequested, panelRequest } from './panel-request'
+import { type OpenedTab, openRequested, panelRequest } from './panel-request'
 import { useChatTabs } from './useChatTabs'
 
 /** Container width (px) below which controls grow to touch size. */
@@ -107,9 +107,11 @@ export function BrowserPage({
 
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState<string | null>(null)
+  // The link that found no browser: the person can still open it in theirs.
+  const [unopened, setUnopened] = useState<string | null>(null)
   const startingRef = useRef(0)
   const showStarted = useCallback(
-    async (tab: ReturnType<typeof startBrowserSession>) => {
+    async (tab: Promise<OpenedTab | null>, url: string | null = null) => {
       startingRef.current += 1
       setStarting(true)
       try {
@@ -119,6 +121,7 @@ export function BrowserPage({
         if (started) selectOpened(started.session_id)
       } catch (err) {
         setStartError(errorMessage(err))
+        setUnopened(url !== null && /^https?:/i.test(url) ? url : null)
       } finally {
         startingRef.current -= 1
         setStarting(startingRef.current > 0)
@@ -157,7 +160,10 @@ export function BrowserPage({
       leave(sessionId)
       void stopBrowserSession(host.iii, sessionId)
         .then(() => refresh())
-        .catch((err: unknown) => setStartError(errorMessage(err)))
+        .catch((err: unknown) => {
+          setStartError(errorMessage(err))
+          setUnopened(null)
+        })
     },
     [host, leave, refresh],
   )
@@ -191,7 +197,7 @@ export function BrowserPage({
     if (savedSet !== undefined) openSavedSets(savedSet)
     if (open) {
       const tab = openRequested(host.iii, panelContext, open, conversation, tabId === '')
-      if (tab) void showStarted(tab)
+      if (tab) void showStarted(tab, open.url)
     }
   }, [
     host,
@@ -452,6 +458,13 @@ export function BrowserPage({
       {banner ? (
         <div className="br-ui-banner" role="alert">
           <StatusPanel variant="alert" headline={banner} />
+          {!error && unopened ? (
+            <Button asChild variant="secondary" size="sm">
+              <a href={unopened} target="_blank" rel="noopener noreferrer">
+                Open in your browser
+              </a>
+            </Button>
+          ) : null}
           <Button
             variant="ghost"
             size="sm"
