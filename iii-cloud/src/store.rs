@@ -150,7 +150,13 @@ pub struct State {
     pub project_deleted: bool,
     pub environment_deleted: bool,
     pub pending_device: Option<(String, u64)>,
+    /// What the machine has in use. For a call of a screen, what that screen is on (`in_use.rs`).
     pub project: Option<Project>,
+    /// What the machine left and a screen may still be on, by environment.
+    pub on_screen: std::collections::BTreeMap<String, crate::in_use::InUse>,
+    /// What the machine has in use, while a call of a screen has another one in its place.
+    #[serde(skip)]
+    pub aside: Option<Box<crate::in_use::InUse>>,
     /// A folder `project::resolve` read while another project is selected:
     /// Setup's add-project steps show it. `project::use` selects it and clears this.
     pub candidate: Option<Project>,
@@ -366,11 +372,18 @@ impl State {
         };
         let mut kept = 0;
         let all = std::mem::take(&mut self.checks);
+        let mut environments = std::collections::BTreeSet::new();
+        // What a screen stays on shows the newest check of its environment.
+        let mut on_a_screen = |s: &State, c: &Check| {
+            let newest = environments.insert(c.environment_id.clone());
+            let its_call = s.aside.is_some() && s.environment_id() == Some(&c.environment_id);
+            newest && (its_call || s.on_screen.contains_key(&c.environment_id))
+        };
         self.checks = all
             .into_iter()
             .filter(|c| {
                 kept += 1;
-                kept <= MAX_CHECKS || referenced(self, c)
+                on_a_screen(self, c) || kept <= MAX_CHECKS || referenced(self, c)
             })
             .collect();
         let kept: std::collections::BTreeSet<&str> =
@@ -429,7 +442,7 @@ impl State {
     pub fn folders(&self) -> std::collections::HashSet<String> {
         let started = self.worktree_started.keys();
         let started = started.map(|k| k.split('\n').next().unwrap_or_default());
-        let own = self.project.iter().map(|p| p.path.as_str());
+        let own = self.projects_in_use().map(|p| p.path.as_str());
         own.chain(self.recent_projects.iter().map(|r| r.path.as_str()))
             .chain(self.handoffs.iter().map(|h| h.workspace_path.as_str()))
             .chain(self.deploy_origins.values().map(|o| o.path.as_str()))
@@ -576,7 +589,8 @@ impl Store {
     }
 
     pub fn read<T>(&self, f: impl FnOnce(&State) -> T) -> T {
-        f(&self.state.lock().unwrap())
+        let mut state = self.state.lock().unwrap();
+        state.as_used(false, |state| f(state))
     }
 
     /// Change the state and persist it atomically.
@@ -585,7 +599,7 @@ impl Store {
         let queues = crate::queue::seen(&state);
         let ended = state.handoffs.iter().filter(|h| crate::leave::has_ended(h));
         let ended: Vec<String> = ended.map(|h| h.id.clone()).collect();
-        let out = f(&mut state);
+        let out = state.as_used(true, f);
         crate::leave::close(&mut state.handoffs, &ended);
         if let Err(e) = self.persist(&state) {
             tracing::warn!(error = %e, "could not write state.json");
@@ -620,7 +634,7 @@ impl Store {
     ) -> std::io::Result<Result<T, E>> {
         let mut state = self.state.lock().unwrap();
         let mut next = state.clone();
-        let out = f(&mut next);
+        let out = next.as_used(true, f);
         if out.is_ok() {
             self.persist(&next)?;
             *state = next;

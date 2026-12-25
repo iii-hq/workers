@@ -758,7 +758,7 @@ fn project_of(ctx: &Ctx, h: &Handoff) -> Option<(Project, Option<String>)> {
     let has_it = |p: &&Project| p.environments.iter().any(|e| e.id == h.environment_id);
     let project = ctx
         .store
-        .read(|s| s.project.as_ref().filter(has_it).cloned());
+        .read(|s| s.projects_in_use().find(has_it).cloned());
     project.map(|p| (p, None))
 }
 

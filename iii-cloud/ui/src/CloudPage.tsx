@@ -2,7 +2,7 @@ import type { Host, PageRenderProps } from '@iii-dev/console-ui'
 import { EmptyState, PageBody, PageMain, PageShell, Skeleton } from '@iii-dev/console-ui'
 import { useContainerNarrow, useDateTimeFormat, usePaneState } from '@iii-dev/console-ui/hooks'
 import { Cloud } from '@iii-workers/icons'
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { ChatDidntStart, LaunchNote } from './AgentRow'
 import { clearAnswered, clearRefusal } from './asked'
 import { ConnectView } from './ConnectView'
@@ -22,6 +22,7 @@ import {
   servingDeploy,
   whoLine,
 } from './model'
+import { placeOf, stayOn } from './onScreen'
 import { openDeploy } from './openDeploy'
 import { ErrorPanel, Guard, Notice, ResetNotice, RetryButton } from './parts'
 import { type AreaProps, defaultRoute, envState, type Route, type RouteAt, routeFromContext } from './route'
@@ -91,10 +92,15 @@ export function CloudPage({
   // console counts its ids from 1 at each load, so the load is part of it.
   const [seen, setSeen] = usePaneState<string | null>(`iii-cloud:context:${paneKey}`, null)
   const { ref, narrow } = useContainerNarrow({ below: NARROW_BELOW })
+  const ctxId = panelContext && `${performance.timeOrigin}:${panelContext.id}`
+  // A new tab comes back to the project this pane was left on, not to the one another screen opened since.
+  useState(() => {
+    const left = stored && 'env' in stored && !(stored.at === 'env' && stored.of) ? stored.env : ''
+    if (left && (!ctxId || ctxId === seen) && !placeOf(host)) stayOn(host, left)
+  })
   const { status: told, error, loaded, refresh } = useStatus(host, { refresh: true })
   const status = useHeld(host, told)
   const { error: actionError, call } = useActions(host)
-  const ctxId = panelContext && `${performance.timeOrigin}:${panelContext.id}`
   // The person sent this pane where it is (`go`, or a new `panels.open`): only then may it select an environment.
   const navigated = useRef(false)
   const go = useCallback(
@@ -148,11 +154,9 @@ export function CloudPage({
       return
     }
     if (!navigated.current) {
-      // The selection moved, not by this tab: the person lands on the selected environment, and is told who
-      // likely did it. An agent at work here, else another tab or window (the worker keeps one selection).
+      // This pane was left on another environment than the one this tab is on now: the person lands on that one, told.
       const now = status?.project?.environment?.name
-      const agent = status?.agent && !['stopped', 'done'].includes(status.agent.state)
-      const note = agent ? `Your agent selected ${now}.` : `${now} was opened in another tab or window.`
+      const note = `${now} was opened in another tab or window.`
       setStored(now ? { at: 'env', env: '', note } : { at: 'env', env: '' })
       return
     }
@@ -166,7 +170,8 @@ export function CloudPage({
     }).then((out) => {
       if (out === null) setStored({ at: 'env', env: '' })
     })
-  }, [want, state])
+    // `stored`: a move to the environment in use is over at once, and asks for nothing when another takes its place.
+  }, [want, state, stored])
 
   let body: React.ReactNode
   if (!status || !route) {

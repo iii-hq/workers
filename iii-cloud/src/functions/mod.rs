@@ -17,6 +17,7 @@ use crate::ctx::{Ctx, ON_CHANGE_FN};
 use crate::error::{CloudError, Res};
 use crate::follow::{ON_LOG_FN, ON_STREAM_FN};
 use crate::generate::{SecretGenerate, SecretGenerated};
+use crate::in_use;
 use crate::options::{EnvironmentOptions, EnvironmentOptionsRequest};
 use crate::said::{Said, SaidLines, SaidLinesRequest, SaidRequest};
 use crate::types::*;
@@ -361,9 +362,12 @@ fn register<Req, Resp, F, Fut>(
         let ctx = ctx.clone();
         let handler = handler.clone();
         async move {
-            crate::power::persons_call(&ctx, id, &crate::power::Caller::asking(&ctx).await).await?;
+            let caller = crate::power::Caller::asking(&ctx).await;
+            crate::power::persons_call(&ctx, id, &caller).await?;
+            let of = |s: &crate::store::State| in_use::of_a_call(s, id, &caller, &payload);
+            let of = ctx.store.read(of);
             let request = parse_request::<Req>(payload)?;
-            match crate::pipe::call(handler(ctx, request)).await {
+            match in_use::on(of, crate::pipe::call(handler(ctx, request))).await {
                 Ok(response) => Ok::<Resp, Error>(response),
                 Err(error) => {
                     tracing::debug!(function = id, code = %error.code, "request refused");

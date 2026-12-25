@@ -126,7 +126,8 @@ clears `refresh_error`. A done hand-off of another environment stays in `status.
 only when its pull request is known to be open. `status.project_missing` and a recent project's `missing` say its
 folder is gone from this machine: put it back or remove the project from the list.
 Read another project by its own path; never `project::use` it to look: that
-switches the page the person is on.
+switches what this machine has in use, for you, the other agents and the CLI. The person's
+screens stay on the projects they opened there.
 
 `E` is `/teams/{team}/environments/{env}`; `P` is `/teams/{team}/projects/{project}`.
 

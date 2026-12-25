@@ -650,7 +650,7 @@ pub(crate) fn follow_the_check(ctx: &Ctx, h: &mut Handoff, over: Option<String>)
             all.any(|id| *id == h.environment_id)
                 || p.environments.iter().any(|e| e.id == h.environment_id)
         };
-        s.project.as_ref().filter(of).cloned()
+        s.projects_in_use().find(of).cloned()
     });
     if let Some(project) = project {
         let fix = followed(ctx, h, project);

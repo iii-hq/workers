@@ -239,6 +239,13 @@ pub fn checkout_of(ctx: &Ctx, workspace: &Path) -> Option<PathBuf> {
             .iter()
             .filter(|h| !h.workspace_path.is_empty() && Path::new(&h.workspace_path) == workspace)
             .find_map(|h| h.live.home.as_ref()?.checkout.clone())
+            .or_else(|| {
+                let is_its = |p: &&Project| {
+                    let copy = p.workspace.as_ref();
+                    copy.is_some_and(|w| Path::new(&w.path) == workspace)
+                };
+                s.projects_in_use().find(is_its).map(|p| p.path.clone())
+            })
             .or_else(|| s.project.as_ref().map(|p| p.path.clone()))
             .map(PathBuf::from)
     })

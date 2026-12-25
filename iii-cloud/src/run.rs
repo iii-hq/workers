@@ -740,12 +740,11 @@ pub async fn start_with(
     let run = exec.run.clone();
     let ctx2 = ctx.clone();
     let wrote_ws = sel.workspace.clone();
-    tokio::spawn(async move {
+    tokio::spawn(crate::in_use::about(&sel.env.id, async move {
         // The workspace is free again however the run ends, a panic included.
         let _guard = guard;
-        let panicked = tokio::spawn(crate::pipe::call(async move { exec.drive().await }))
-            .await
-            .is_err();
+        let drive = crate::in_use::carried(async move { exec.drive().await });
+        let panicked = tokio::spawn(crate::pipe::call(drive)).await.is_err();
         if panicked {
             let updated = update_check(&ctx2, &check_id, |c| {
                 if let Some(run) = c.run.as_mut().filter(|r| r.status == RunStatus::Running) {
@@ -777,7 +776,7 @@ pub async fn start_with(
         if panicked && let Some(before) = &before {
             let _ = set_aside(&ctx2, &wrote_ws, before).await;
         }
-    });
+    }));
     Ok(run)
 }
 
@@ -2633,10 +2632,9 @@ pub async fn recover_runs(ctx: &Arc<Ctx>) -> Stale {
                     .filter(|h| h.environment_id == env)
                     .map(|h| h.workspace_path.clone())
                     .chain(
-                        s.project
-                            .as_ref()
+                        s.projects_in_use()
                             .filter(|p| p.environment.as_ref().is_some_and(|e| e.id == env))
-                            .and_then(|p| p.workspace.as_ref().map(|w| w.path.clone())),
+                            .filter_map(|p| p.workspace.as_ref().map(|w| w.path.clone())),
                     )
                     .filter(|p| !p.is_empty())
                     .collect()

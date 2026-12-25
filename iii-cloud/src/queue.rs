@@ -302,8 +302,9 @@ pub(crate) fn follow(ctx: &Arc<Ctx>, env: &str) {
     if !ctx.busy.lock().unwrap().insert(key.clone()) {
         return;
     }
-    let (ctx, env) = (ctx.clone(), env.to_owned());
-    tokio::spawn(async move {
+    let (ctx, its) = (ctx.clone(), env.to_owned());
+    tokio::spawn(crate::in_use::about(env, async move {
+        let env = its;
         loop {
             tokio::time::sleep(ctx.secs(LOOK_SECONDS)).await;
             if ctx.store.read(|s| is_free(s, &env)) {
@@ -325,5 +326,5 @@ pub(crate) fn follow(ctx: &Arc<Ctx>, env: &str) {
                 return;
             }
         }
-    });
+    }));
 }

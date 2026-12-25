@@ -13,9 +13,11 @@ import { CloudPage } from './src/CloudPage'
 import { createConfigForm } from './src/ConfigForm'
 import { createCloudRenderer } from './src/cards'
 import { PAGE_ID } from './src/model'
+import { onScreen } from './src/onScreen'
 import { CloudOverlay } from './src/ProductionCards'
 
-export default function setup(host: Host) {
+export default function setup(console: Host) {
+  const host = onScreen(console)
   host.pages.register({
     id: PAGE_ID,
     title: 'iii cloud',

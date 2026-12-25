@@ -737,11 +737,19 @@ pub fn follow(ctx: &Arc<Ctx>, id: String) {
     if !ctx.busy.lock().unwrap().insert(key.clone()) {
         return;
     }
+    let its = |d: &&Deploy| d.id == id;
+    let its = |st: &crate::store::State| {
+        st.deploys
+            .iter()
+            .find(its)
+            .map(|d| d.environment_id.clone())
+    };
+    let environment = ctx.store.read(its).unwrap_or_default();
     let ctx = ctx.clone();
-    tokio::spawn(async move {
+    tokio::spawn(crate::in_use::about(&environment, async move {
         follow_loop(&ctx, &id).await;
         ctx.busy.lock().unwrap().remove(&key);
-    });
+    }));
 }
 
 async fn follow_loop(ctx: &Arc<Ctx>, id: &str) {
@@ -1140,10 +1148,11 @@ pub fn learn(ctx: &Arc<Ctx>, team: &str, at: &crate::alerts::Place, id: String) 
                 return;
             }
             let (ctx, team, at) = (ctx.clone(), team.to_string(), at.clone());
-            tokio::spawn(async move {
+            let environment = at.environment_id.clone();
+            tokio::spawn(crate::in_use::about(&environment, async move {
                 read_unknown(&ctx, &team, &at, &id).await;
                 ctx.busy.lock().unwrap().remove(&key);
-            });
+            }));
         }
     }
 }

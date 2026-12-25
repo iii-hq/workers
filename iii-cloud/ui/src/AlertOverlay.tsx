@@ -9,6 +9,7 @@ import type { Host } from '@iii-dev/console-ui'
 import { Button, DropdownMenuItem, IconButton, Kbd } from '@iii-dev/console-ui'
 import { Bot, X } from '@iii-workers/icons'
 import { type ReactNode, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { hubOf } from './hub'
 import { ago, PAGE_ID, plural } from './model'
 import { Dot, Spinner, useNow } from './parts'
 import type { Route } from './route'
@@ -47,13 +48,16 @@ export async function takeUp(host: Host, environment: string, project?: string |
     const s = await host.iii.call<Status>('iii-cloud::status', {})
     const here = s.project?.environments.some((e) => e.id === environment) || s.project?.environment?.id === environment
     const recent = here ? undefined : s.recent_projects?.find((r) => r.cloud_project_id === project)
-    if (recent)
+    if (recent) {
       await host.iii.call('iii-cloud::project::use', {
         path: recent.path,
         cloud_project_id: recent.cloud_project_id,
         environment_id: environment,
         mode: recent.mode,
       })
+      hubOf(host).used(environment)
+      void hubOf(host).refresh(false)
+    }
     return true
   } catch {
     return false
