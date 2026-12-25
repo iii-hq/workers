@@ -116,9 +116,8 @@ struct LoadedSession {
     /// Bytes of the entries' latest lines, newlines included.
     line_bytes: u64,
     /// The file holds a whole line that is not in here: one the replay could
-    /// not read, maybe of another version, or one another store on the same
-    /// folder wrote. A trim would drop it, so there is none until a replay
-    /// reads every line.
+    /// not read, maybe of another version, or one another process wrote. A
+    /// trim would drop it, so there is none until a replay reads every line.
     unread_lines: bool,
     /// Where the line after the last known one starts.
     next_line: u64,
@@ -567,8 +566,8 @@ struct Cache {
     trimming: bool,
     /// The file length to try a session's trim again at, after one failed.
     trim_after: HashMap<String, u64>,
-    /// Another store may take the folder over, or the process stops: no
-    /// trim starts or swaps any more. Set under the cache lock (see
+    /// The folder is left, or the process stops: no trim starts or swaps
+    /// until a store opens the folder again. Set under the cache lock (see
     /// [`FsStore::retire`]); shared, so a running copy sees it without.
     retired: std::sync::Arc<AtomicBool>,
 }
@@ -695,49 +694,71 @@ impl Cache {
     }
 }
 
-/// One lock per folder in this process, whatever spelling of its path a store
-/// was opened with. An append holds it from opening the file to its last byte,
-/// and whoever replaces or removes a session file holds it for that. So no line
-/// goes into a file that another store on the folder has just replaced, and
-/// none is half written when a file is read for the last time.
-///
-/// The order is the cache lock, then this one. No cache lock is taken, no disk
-/// sync made and no transcript copied while it is held.
-type FolderLock = std::sync::Arc<Mutex<()>>;
-
-/// The lock of `dir`, which exists. Kept while a store or a trim uses it. The
-/// first to ask for it also clears what a crash left in the folder.
-fn folder_lock(dir: &Path) -> FolderLock {
-    static OPEN: Mutex<BTreeMap<PathBuf, std::sync::Weak<Mutex<()>>>> = Mutex::new(BTreeMap::new());
+/// The one cache of the stores [`FsStore::open`] opened on `dir`, which exists,
+/// whatever spelling of its path each was given (two mounts of one folder
+/// count as two folders). It lives as long as a store or a trim uses it. When
+/// none does, no trim of this process can reach the folder any more, and what a
+/// crash left of one is cleared.
+fn folder_cache(dir: &Path) -> std::sync::Arc<Mutex<Cache>> {
+    static OPEN: Mutex<BTreeMap<PathBuf, std::sync::Weak<Mutex<Cache>>>> =
+        Mutex::new(BTreeMap::new());
     let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
     let mut open = OPEN.lock().unwrap_or_else(|poison| poison.into_inner());
-    open.retain(|_, lock| lock.strong_count() > 0);
-    if let Some(lock) = open.get(&dir).and_then(std::sync::Weak::upgrade) {
-        return lock;
+    open.retain(|_, cache| cache.strong_count() > 0);
+    if let Some(cache) = open.get(&dir).and_then(std::sync::Weak::upgrade) {
+        drop(open);
+        lock_cache(&cache).retired.store(false, Ordering::SeqCst);
+        return cache;
     }
     remove_leftovers(&dir);
-    let lock = FolderLock::default();
-    open.insert(dir, std::sync::Arc::downgrade(&lock));
-    lock
+    let cache = std::sync::Arc::new(Mutex::new(Cache::new(DEFAULT_INDEX_CACHE_BYTES)));
+    open.insert(dir, std::sync::Arc::downgrade(&cache));
+    cache
 }
 
 /// Remove the copies that trims cut short by a crash left in `dir`. No trim of
 /// this process may run there; one of another process gives up when its copy
 /// is gone.
 fn remove_leftovers(dir: &Path) {
-    let Ok(files) = std::fs::read_dir(dir) else {
-        return;
+    let files = match std::fs::read_dir(dir) {
+        Ok(files) => files,
+        Err(e) => {
+            tracing::warn!(dir = %dir.display(), error = %e, "could not look for leftover trim files");
+            return;
+        }
     };
     for file in files.flatten() {
         let name = file.file_name();
         if name.to_str().is_some_and(|n| n.ends_with(".jsonl.trim")) {
-            let _ = std::fs::remove_file(file.path());
+            remove_leftover(&file.path());
         }
     }
 }
 
-fn lock_folder(folder: &Mutex<()>) -> std::sync::MutexGuard<'_, ()> {
-    folder.lock().unwrap_or_else(|poison| poison.into_inner())
+/// Remove the unfinished copy at `tmp`, if there is one. It can hold the text
+/// of a chat, so a failure is logged; it stops nothing.
+fn remove_leftover(tmp: &Path) {
+    if let Err(e) = std::fs::remove_file(tmp)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(file = %tmp.display(), error = %e, "could not remove a leftover trim file");
+    }
+}
+
+/// Give `copy` the owner, group and mode of `source`. Fails where the worker
+/// may not: a copy that others could read must not take the file's place.
+/// Access lists beyond the mode are not copied.
+fn copy_access(source: &std::fs::File, copy: &std::fs::File) -> std::io::Result<()> {
+    let wanted = source.metadata()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let made = copy.metadata()?;
+        if (made.uid(), made.gid()) != (wanted.uid(), wanted.gid()) {
+            std::os::unix::fs::fchown(copy, Some(wanted.uid()), Some(wanted.gid()))?;
+        }
+    }
+    copy.set_permissions(wanted.permissions())
 }
 
 fn lock_cache(cache: &Mutex<Cache>) -> std::sync::MutexGuard<'_, Cache> {
@@ -768,8 +789,7 @@ struct Trim {
     session: LoadedSession,
     /// `Cache::retired`.
     retired: std::sync::Arc<AtomicBool>,
-    folder: FolderLock,
-    /// The file created at `tmp`, to tell it from another store's.
+    /// The file created at `tmp`, to tell it from another process's.
     own: Option<std::fs::File>,
     #[cfg(test)]
     before_swap: Option<ReplayHook>,
@@ -860,8 +880,9 @@ impl Trim {
         let path = &self.path;
         let err = |e: std::io::Error| StoreError(format!("trim {}: {e}", path.display()));
         let source = open_for_read(path).map_err(err)?;
-        // A new file, never one another store still writes to. Under the lock
-        // `retire` takes: afterwards the path may be the next store's.
+        // A new file, never one somebody still writes to, and only while the
+        // cache lives: without it the path may be another cache's. Nobody else
+        // can read it until it has the access of the old one.
         let out = {
             let stopped = || StoreError(format!("trim {}: stopped", path.display()));
             let cache = cache.upgrade().ok_or_else(stopped)?;
@@ -870,11 +891,14 @@ impl Trim {
                 return Err(stopped());
             }
             let _ = std::fs::remove_file(&self.tmp);
-            std::fs::File::create_new(&self.tmp).map_err(err)?
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            options.open(&self.tmp).map_err(err)?
         };
         self.own = Some(out.try_clone().map_err(err)?);
-        let mode = source.metadata().map_err(err)?.permissions();
-        out.set_permissions(mode).map_err(err)?;
+        copy_access(&source, &out).map_err(err)?;
         let (out, base) = write_snapshot(path, &self.tmp, out, &mut self.session, &self.retired)?;
         out.sync_all().map_err(err)?;
         Ok(TrimCopy {
@@ -886,7 +910,7 @@ impl Trim {
     }
 
     /// Put the copy in the file's place once it holds every line; `false`
-    /// when the file was replaced, deleted or written by another store
+    /// when the file was replaced, deleted or written by another process
     /// meanwhile, or the store is retired or gone.
     fn swap(
         &self,
@@ -909,7 +933,6 @@ impl Trim {
             {
                 return Ok(false);
             }
-            let folder = lock_folder(&self.folder);
             if !names_file(&self.path, &copy.source).map_err(err)? {
                 return Err(StoreError(format!(
                     "trim {}: the file was replaced outside the store",
@@ -917,7 +940,7 @@ impl Trim {
                 )));
             }
             let len = copy.source.metadata().map_err(err)?.len();
-            // Another store wrote a line the cached index lacks.
+            // Another process wrote a line the cached index lacks.
             if let Some(slot) = cache.slots.get(&self.session_id)
                 && (slot.session.unread_lines
                     || !copy.known_up_to(slot.session.next_line, len).map_err(err)?)
@@ -925,7 +948,6 @@ impl Trim {
                 return Ok(false);
             }
             if rounds < TRIM_ROUNDS && len > copy.copied && copy.ends_whole(len).map_err(err)? {
-                drop(folder);
                 drop(cache);
                 copy.catch_up(len).map_err(err)?;
                 copy.out.sync_all().map_err(err)?;
@@ -936,13 +958,12 @@ impl Trim {
             copy.catch_up(len).map_err(err)?;
             if !names_file(&self.tmp, &copy.out).map_err(err)? {
                 return Err(StoreError(format!(
-                    "trim {}: another store took {}",
+                    "trim {}: another process took {}",
                     self.path.display(),
                     self.tmp.display()
                 )));
             }
             std::fs::rename(&self.tmp, &self.path).map_err(err)?;
-            drop(folder);
             self.reindex(&mut cache, copy.base);
             drop(cache);
             // Closing the old file frees its space, which can take a while.
@@ -1304,8 +1325,9 @@ impl ApartSession {
 
 pub struct FsStore {
     dir: PathBuf,
-    folder: FolderLock,
-    /// Shared with a running [`Trim`], which holds it weakly.
+    /// Shared with the other stores opened on the folder, and with a running
+    /// [`Trim`], which holds it weakly. Every write and every rewrite of a
+    /// session file is made under its lock, so none works from an old index.
     cache: std::sync::Arc<Mutex<Cache>>,
     meta_index: std::sync::Arc<MetaIndex>,
     meta_scan: std::sync::Arc<tokio::sync::Mutex<()>>,
@@ -1329,13 +1351,23 @@ pub struct FsStore {
 }
 
 impl FsStore {
-    /// Open (and create if needed) the data directory.
+    /// Open (and create if needed) the data directory. Stores opened on one
+    /// folder share their cache: after an adapter change the old one finishes
+    /// its requests while the next one may be on the same folder.
+    pub fn open(dir: impl Into<PathBuf>) -> Result<Self, StoreError> {
+        let mut store = Self::new(dir)?;
+        store.cache = folder_cache(&store.dir);
+        Ok(store)
+    }
+
+    /// Like [`open`](Self::open), with a cache of its own that knows only what
+    /// the files hold: for a folder that no other store is on, and for tests
+    /// that read back what one wrote.
     pub fn new(dir: impl Into<PathBuf>) -> Result<Self, StoreError> {
         let dir = dir.into();
         std::fs::create_dir_all(&dir)
             .map_err(|e| StoreError(format!("create data_dir {}: {e}", dir.display())))?;
         Ok(Self {
-            folder: folder_lock(&dir),
             dir,
             cache: std::sync::Arc::new(Mutex::new(Cache::new(DEFAULT_INDEX_CACHE_BYTES))),
             meta_index: Default::default(),
@@ -1380,11 +1412,16 @@ impl FsStore {
         cache.evict_over_budget("");
     }
 
-    /// Stop trimming for good, before another store opens the same folder or
-    /// the process ends: a running trim gives up, and once this returns none
-    /// replaces a file. Reads and writes still work.
+    /// Stop trimming, as the folder is left or the process ends: a running
+    /// trim gives up, and once this returns none replaces a file. Reads and
+    /// writes still work. Opening the folder again allows trims again.
     pub fn retire(&self) {
         self.lock().retired.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether both stores were opened on one folder (see [`Self::open`]).
+    pub fn shares_folder_with(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.cache, &other.cache)
     }
 
     #[cfg(test)]
@@ -1667,7 +1704,6 @@ impl FsStore {
     /// Returns where the record's line landed and the number of bytes written.
     fn append_record(&self, session_id: &str, record: &Record) -> Result<(Loc, u64), StoreError> {
         let path = self.file_path(session_id);
-        let _folder = lock_folder(&self.folder);
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .read(true)
@@ -1776,7 +1812,6 @@ impl FsStore {
             rewrites: cache.rewrites(session_id),
             session: cache.session(session_id).clone(),
             retired: cache.retired.clone(),
-            folder: self.folder.clone(),
             own: None,
             #[cfg(test)]
             before_swap: self.before_trim_swap.clone(),
@@ -1812,14 +1847,10 @@ impl FsStore {
         loaded: &mut LoadedSession,
     ) -> Result<(), StoreError> {
         let path = self.file_path(session_id);
-        // Two stores also share the `.tmp` name. Held for the whole rewrite,
-        // which is short: a delete drops the entries first, so none is copied.
-        let _folder = lock_folder(&self.folder);
         // A line the index lacks does not outlive this rewrite.
         loaded.unread_lines = false;
         if loaded.is_empty() {
-            // What a trim cut short by a crash left.
-            let _ = std::fs::remove_file(path.with_extension("jsonl.trim"));
+            remove_leftover(&path.with_extension("jsonl.trim"));
             loaded.next_line = 0;
             return match std::fs::remove_file(&path) {
                 Ok(()) => Ok(()),
@@ -1828,6 +1859,15 @@ impl FsStore {
             };
         }
 
+        // A delete works without the recorded meta line too, say when the file
+        // is gone; it is then written from memory.
+        if let (Some(meta), Some(loc)) = (&loaded.meta, loaded.meta_at)
+            && open_for_read(&path)
+                .and_then(|file| meta_line_at(&file, loc, meta))
+                .is_err()
+        {
+            loaded.meta_at = None;
+        }
         let tmp = path.with_extension("jsonl.tmp");
         let out = std::fs::File::create(&tmp)
             .map_err(|e| StoreError(format!("write {}: {e}", tmp.display())))?;
@@ -1839,6 +1879,7 @@ impl FsStore {
                 path.display()
             ))
         })?;
+        remove_leftover(&path.with_extension("jsonl.trim"));
         Ok(())
     }
 
@@ -2277,9 +2318,6 @@ impl SessionStore for FsStore {
             s.entries.clear();
             s.committed.clear();
             s.pending_legacy_append = false;
-            // The chat is being deleted: nothing of the old file is needed, so
-            // it works without it too.
-            s.meta_at = None;
         })
         .await
     }
@@ -4903,7 +4941,6 @@ mod tests {
                 rewrites: 0,
                 session,
                 retired,
-                folder: store.folder.clone(),
                 own: None,
                 before_swap: None,
             };
@@ -4967,7 +5004,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let link = dir.path().join("same");
             std::os::unix::fs::symlink(dir.path(), &link).unwrap();
-            let mut store = FsStore::new(dir.path()).unwrap();
+            let mut store = FsStore::open(dir.path()).unwrap();
             let (parked, release) = park_trim(&mut store);
             bloat(&store).await;
             touch(&store).await;
@@ -4976,7 +5013,7 @@ mod tests {
                 store.set_index_cache_bytes(0);
             }
 
-            let mut old = FsStore::new(&link).unwrap();
+            let mut old = FsStore::open(&link).unwrap();
             let (hook, opened, write) = park(|_| true);
             old.before_append_write = Some(hook);
             let late = tokio::spawn(async move {
@@ -4985,8 +5022,8 @@ mod tests {
             });
             opened.recv_timeout(PATIENCE).unwrap();
             release.send(()).unwrap();
-            // Long enough for a trim that does not wait. One that does holds
-            // the cache lock, so only the file can be asked.
+            // Long enough for a trim that does not wait. The append holds the
+            // cache lock, so only the file can be asked.
             let path = store.file_path("s_1");
             let size = std::fs::metadata(&path).unwrap().len();
             for _ in 0..100 {
@@ -4999,11 +5036,112 @@ mod tests {
             late.await.unwrap().unwrap();
             trim_finished(&store).await;
 
-            // An index that lacks the line keeps the file as it is.
-            assert_eq!(store.lock().rewrites("s_1"), u64::from(!cached));
+            assert_eq!(store.lock().rewrites("s_1"), 1);
             let fresh = FsStore::new(dir.path()).unwrap();
             let late = fresh.get_entry("s_1", "e_late").await.unwrap();
             assert!(late.is_some(), "cached: {cached}");
+        }
+    }
+
+    // Prevents: a request that an adapter change overlaps failing, or dropping
+    // lines, as the next store on the folder has written or trimmed meanwhile.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stores_opened_on_one_folder_share_their_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("same");
+        std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+        let old = FsStore::open(&link).unwrap();
+        bloat(&old).await;
+        let before = readable(&old).await;
+        old.retire();
+        let store = FsStore::open(dir.path()).unwrap();
+        assert!(store.shares_folder_with(&old));
+
+        // The next store moves every line, and the old one still finds them.
+        touch(&store).await;
+        trim_finished(&store).await;
+        assert_eq!(store.lock().rewrites("s_1"), 1);
+        assert_eq!(readable(&old).await, before);
+
+        // A rewrite by the old store keeps what the next one wrote.
+        store
+            .put_entry("s_1", &entry("e_late", None, "late", 0))
+            .await
+            .unwrap();
+        old.mutate_snapshot("s_1", |s| s.leaf = None).await.unwrap();
+        let fresh = FsStore::new(dir.path()).unwrap();
+        assert!(fresh.get_entry("s_1", "e_late").await.unwrap().is_some());
+        assert_eq!(readable(&fresh).await, readable(&store).await);
+
+        let elsewhere = tempfile::tempdir().unwrap();
+        let other = FsStore::open(elsewhere.path()).unwrap();
+        assert!(!other.shares_folder_with(&store));
+    }
+
+    // Prevents: a trim making a chat readable for others, as the new file would
+    // get the group of the folder or of the worker.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_trim_keeps_who_may_read_the_file() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        bloat(&store).await;
+        let path = store.file_path("s_1");
+        // Another group of whoever runs this. Where there is none it may use,
+        // only the mode is tried.
+        let own = std::fs::metadata(&path).unwrap().gid();
+        let groups = std::process::Command::new("id").arg("-G").output().unwrap();
+        let groups = String::from_utf8(groups.stdout).unwrap();
+        let other = groups
+            .split_whitespace()
+            .filter_map(|group| group.parse::<u32>().ok())
+            .filter(|group| *group != own)
+            .find(|group| std::os::unix::fs::chown(&path, None, Some(*group)).is_ok());
+        println!("the file's group: {own}, changed to {other:?}");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let access = || {
+            let file = std::fs::metadata(&path).unwrap();
+            (file.uid(), file.gid(), file.mode())
+        };
+        let before = access();
+
+        touch(&store).await;
+        trim_finished(&store).await;
+        assert_eq!(store.lock().rewrites("s_1"), 1);
+        assert_eq!(access(), before);
+    }
+
+    // Prevents: a delete that stops halfway dropping a field of the metadata
+    // that a newer version wrote, or one that fails as the file is gone.
+    #[tokio::test]
+    async fn deleting_the_entries_keeps_the_meta_line_where_it_can() {
+        for gone in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let newer = meta("s_1", "newer");
+            let mut line = serde_json::to_value(Record::Meta {
+                meta: newer.clone(),
+            })
+            .unwrap();
+            line["meta"]["later_field"] = "kept".into();
+            std::fs::write(dir.path().join("s_1.jsonl"), format!("{line}\n")).unwrap();
+            let store = FsStore::new(dir.path()).unwrap();
+            store
+                .put_entry("s_1", &entry("e_1", None, "one", 0))
+                .await
+                .unwrap();
+            let path = store.file_path("s_1");
+            if gone {
+                std::fs::remove_file(&path).unwrap();
+            }
+
+            store.delete_entries("s_1").await.unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(text.contains(r#""later_field":"kept""#), !gone, "{text}");
+            let fresh = FsStore::new(dir.path()).unwrap();
+            assert_eq!(fresh.get_meta("s_1").await.unwrap(), Some(newer));
+            assert!(fresh.list_entries("s_1").await.unwrap().is_empty());
         }
     }
 
@@ -5016,13 +5154,17 @@ mod tests {
         std::fs::write(&leftover, "left behind").unwrap();
         seed_session_file(dir.path(), "s_1", "kept", 1);
 
-        let first = FsStore::new(dir.path()).unwrap();
+        let first = FsStore::open(dir.path()).unwrap();
         assert!(!leftover.exists());
         assert_eq!(first.list_entries("s_1").await.unwrap().len(), 1);
 
         std::fs::write(&leftover, "in use").unwrap();
-        let _second = FsStore::new(dir.path()).unwrap();
+        let second = FsStore::open(dir.path()).unwrap();
         assert!(leftover.exists());
+
+        drop((first, second));
+        let _next = FsStore::open(dir.path()).unwrap();
+        assert!(!leftover.exists());
     }
 
     // Prevents: what a crash left of a trim being listed, blocking the next
@@ -5047,6 +5189,8 @@ mod tests {
         std::fs::write(&tmp, "left behind").unwrap();
         store.delete_active_leaf("s_1").await.unwrap();
         store.delete_entries("s_1").await.unwrap();
+        assert!(!tmp.exists());
+        std::fs::write(&tmp, "left behind").unwrap();
         store.delete_meta("s_1").await.unwrap();
         assert!(!tmp.exists());
     }
