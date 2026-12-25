@@ -37,6 +37,7 @@ fn fast() -> AgentOption {
 fn offer() -> Offer {
     Offer {
         agent: "Fake".into(),
+        model: "small".into(),
         options: vec![select("mode", &["default", "auto"]), fast()],
         effort: Some(select("thought_level", &["low", "max"])),
         effort_elsewhere: false,
@@ -134,6 +135,10 @@ fn fast_mode_goes_by_the_agents_own_name() {
     for (options, value) in [(vec![codex], ON), (vec![words], text("on"))] {
         assert_eq!(picks(&sent(ON), &options), list(&[("fast-mode", value)]));
     }
+    // The row shows a switch also where the agent's own `fastMode` has words.
+    let worded = [fast(), select(FAST_MODE, &["off", "on"])];
+    let on = list(&[(FAST_MODE, text("on"))]);
+    assert_eq!(picks(&sent(ON), &worded), on);
     // One without it, and one that has the id itself.
     let own = AgentOption {
         id: FAST_MODE.into(),
@@ -194,10 +199,20 @@ fn a_level_only_another_model_has_is_the_default_and_told_once() {
     );
     let told = ChatRecord {
         ignored: gone.ignored,
+        effort_gone_in: gone.effort_gone_in,
         ..chat(Some(warp.clone()), list(&[]))
     };
     let again = plan(&warp, &told, &moved).unwrap();
     assert_eq!((again.reset_effort, again.notices.len()), (None, 0));
+    // The next model without it has a default of its own.
+    let moved_on = Offer {
+        effort_elsewhere: true,
+        model: "third".into(),
+        ..offer()
+    };
+    let gone = plan(&warp, &told, &moved_on).unwrap();
+    assert_eq!(gone.reset_effort.as_deref(), Some("thought_level"));
+    assert_eq!(gone.notices.len(), 1);
     // Back in a model that has it.
     let has = Offer {
         effort: Some(select("thought_level", &["low", "warp"])),

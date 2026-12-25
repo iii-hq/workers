@@ -1046,7 +1046,7 @@ impl Turn {
     ) -> Result<Option<String>, Failure> {
         let (entry, session_id) = (&self.entry, &self.req.session_id);
         let (before, asked) = (&self.options_before, self.req.model.as_deref());
-        let told = (self.manager)
+        let (told, at_default) = (self.manager)
             .take_model_options(entry, session_id, picks, before, &live.values, asked)
             .await
             .map_err(Failure::Other)?;
@@ -1054,6 +1054,10 @@ impl Turn {
         let waits = (self.manager).chat_record(session_id, &entry.key).waiting;
         if picks.contains_key(EFFORT) || !waits.is_empty() {
             self.lend_effort(live).await;
+        }
+        if at_default {
+            let start = (self.manager).start_effort(&entry.key, &live.values, asked);
+            return Ok(start.await);
         }
         let effort = (self.manager).picked_effort(entry, session_id, picks, &live.values, asked);
         Ok(effort.await)

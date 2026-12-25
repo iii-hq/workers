@@ -44,10 +44,10 @@ fn named_effort<'a>(picks: &'a Picks, effort: Option<&AgentOption>) -> Option<&'
 /// The list with the ids and values `options` have: what the picker calls
 /// `fastMode` goes by the agent's own name from here on.
 fn picks(list: &[ModelOption], options: &[AgentOption]) -> Picks {
-    let has_id = options.iter().any(|option| option.id == FAST_MODE);
-    let fast = options.iter().find(|option| option.fast(true).is_some());
+    let by_id = options.iter().find(|option| option.id == FAST_MODE);
+    let fast = by_id.or_else(|| options.iter().find(|option| option.fast(true).is_some()));
     let own = |pick: &ModelOption| {
-        let option = fast.filter(|_| pick.id == FAST_MODE && !has_id)?;
+        let option = fast.filter(|_| pick.id == FAST_MODE)?;
         let value = match pick.value {
             OptionValue::Bool(on) => option.fast(on)?,
             // Refused later, with what it may be.
@@ -64,6 +64,7 @@ fn picks(list: &[ModelOption], options: &[AgentOption]) -> Picks {
 struct Offer {
     /// As people read it.
     agent: String,
+    model: String,
     options: Vec<AgentOption>,
     effort: Option<AgentOption>,
     /// The effort picked is not one of this model, but of another the agent
@@ -88,6 +89,7 @@ struct Change {
 struct Plan {
     changes: Vec<Change>,
     ignored: BTreeSet<String>,
+    effort_gone_in: Option<String>,
     /// The agent's effort option, to go back to its default.
     reset_effort: Option<String>,
     notices: Vec<String>,
@@ -149,7 +151,8 @@ fn plan(picks: &Picks, record: &ChatRecord, offer: &Offer) -> Result<Plan, Strin
                 ));
             }
             plan.ignored.insert(id.clone());
-            if fresh(id) || !record.ignored.contains(id) {
+            plan.effort_gone_in = Some(offer.model.clone());
+            if fresh(id) || record.effort_gone_in != plan.effort_gone_in {
                 let default = offer.defaults.contains_key(EFFORT);
                 plan.notices.push(level_gone(agent, value, default));
                 plan.reset_effort = default.then(|| effort.id.clone());
@@ -259,7 +262,8 @@ impl Manager {
     /// Takes a turn's list into the chat's record, before the turn sets the
     /// options. `before` is the record as the turn began, `live` what the
     /// session lists in the turn's model, `asked` that model where it lists
-    /// nothing. Answers what to tell the person.
+    /// nothing. Answers what to tell the person, and whether the turn has to
+    /// set the effort's default itself, as the record could not be written.
     pub(crate) async fn take_model_options(
         &self,
         entry: &AgentEntry,
@@ -268,7 +272,7 @@ impl Manager {
         before: &ChatRecord,
         live: &AgentCache,
         asked: Option<&str>,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<(Vec<String>, bool), String> {
         let shared = self.cache(&entry.key).await;
         let shared = shared.unwrap_or_else(|| AgentCache::new(""));
         let (options, effort) = offered(live, &shared);
@@ -290,6 +294,7 @@ impl Manager {
         };
         let offer = Offer {
             agent: entry.name.clone(),
+            model,
             options,
             effort,
             effort_elsewhere,
@@ -300,22 +305,24 @@ impl Manager {
         let unchanged = plan.changes.is_empty()
             && plan.reset_effort.is_none()
             && plan.ignored == record.ignored
+            && plan.effort_gone_in == record.effort_gone_in
             && record.named_since.is_none()
             && record.sent.as_ref() == Some(picks);
         if unchanged {
-            return Ok(plan.notices);
+            return Ok((plan.notices, false));
         }
         let values = record.values;
         let Plan {
             changes,
             ignored,
+            effort_gone_in,
             reset_effort,
             notices,
         } = plan;
-        let effort_only = changes.is_empty()
-            && reset_effort.is_none()
-            && ignored.is_empty()
-            && record.ignored.is_empty();
+        let only_effort = |ids: &BTreeSet<String>| ids.iter().all(|id| id == EFFORT);
+        let effort_only =
+            changes.is_empty() && only_effort(&ignored) && only_effort(&record.ignored);
+        let resets = reset_effort.is_some();
         let written = self
             .write_options(&entry.key, session_id, |record| {
                 for change in changes {
@@ -333,23 +340,24 @@ impl Manager {
                 }
                 record.waiting.extend(reset_effort);
                 record.ignored = ignored;
+                record.effort_gone_in = effort_gone_in;
                 record.sent = Some(picks.clone());
                 record.named_since = None;
             })
             .await;
         let record = match written {
             Ok(record) => record,
-            // It names an effort alone, which is set on the session anyway.
+            // It is about the effort alone, which is set on the session anyway.
             Err(error) if effort_only && error != MOVED => {
                 tracing::warn!(session = %session_id, %error, "a turn's model_options were not kept");
-                return Ok(notices);
+                return Ok((notices, resets));
             }
             Err(error) => return Err(error),
         };
         if record.values != values {
             self.changed(entry, Some(&shared), &record);
         }
-        Ok(notices)
+        Ok((notices, false))
     }
 
     /// The effort of a turn that brought `picks`: the one picked, else the

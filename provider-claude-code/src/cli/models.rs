@@ -380,6 +380,12 @@ pub(crate) fn described(config: &Config, id: &str) -> Option<Listed> {
     find(all(config, answer.as_deref(), false), id)
 }
 
+/// Whether any model has the effort `level`.
+fn any_has(config: &Config, level: &str) -> bool {
+    let mut models = all(config, kept(config).as_deref(), false).into_iter();
+    models.any(|model| model.efforts.iter().any(|own| own == level))
+}
+
 /// The id `claude --model` gets for a name from a turn or the settings: a
 /// listed one as it is, a family's name as the model it stands for now.
 pub(crate) fn id_for(config: &Config, name: &str) -> Option<String> {

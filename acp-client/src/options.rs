@@ -119,6 +119,10 @@ pub struct ChatRecord {
     /// Of those, the ones not taken: options its model lacks.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub ignored: BTreeSet<String>,
+    /// The model that lacked the effort in `ignored`: another one that does is
+    /// told and set anew.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_gone_in: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -330,6 +334,7 @@ impl Manager {
                 record.waiting.extend(dropped.into_keys());
                 record.picks.clear();
                 record.ignored.clear();
+                record.effort_gone_in = None;
             })
             .await?;
         self.changed(&entry, cache.as_ref(), &record);
