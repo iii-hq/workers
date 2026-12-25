@@ -64,6 +64,7 @@ import {
   startingModel,
   unsentDraft,
   visibleConversations,
+  withoutUnsentMessage,
   withServerUpdatedAt,
 } from './use-conversations'
 
@@ -1662,6 +1663,85 @@ describe('completeFailedHydration', () => {
     const current = conversation({ hydrated: true })
 
     expect(completeFailedHydration(current)).toBe(current)
+  })
+})
+
+describe('withoutUnsentMessage', () => {
+  const ask = (id: string) => ({
+    id,
+    role: 'user' as const,
+    content: id,
+    createdAt: 1,
+  })
+  const idle = {
+    id: 's-1',
+    title: 'Chat',
+    model: null,
+    messages: [],
+    status: 'idle',
+    createdAt: 1,
+    updatedAt: 1,
+  } as Conversation
+  const drop = { keepRow: false }
+
+  it('takes the row out and stops waiting for its turn', () => {
+    const next = withoutUnsentMessage(
+      appendMessageToConversation(idle, ask('a')),
+      'a',
+      drop,
+    )
+    expect(next.messages).toEqual([])
+    expect(next.status).toBe('idle')
+  })
+
+  it('gives back what the chat said before, with its reason', () => {
+    const asking = {
+      ...idle,
+      status: 'done',
+      statusReason: 'waiting for your answer',
+    } as Conversation
+    const next = withoutUnsentMessage(
+      appendMessageToConversation(asking, ask('a')),
+      'a',
+      drop,
+    )
+    expect(next).toMatchObject({
+      status: 'done',
+      statusReason: 'waiting for your answer',
+    })
+  })
+
+  it('keeps a row that may have arrived, and stops waiting all the same', () => {
+    const next = withoutUnsentMessage(
+      appendMessageToConversation(idle, ask('a')),
+      'a',
+      { keepRow: true },
+    )
+    expect(next.messages.map((m) => m.id)).toEqual(['a'])
+    expect(next.status).toBe('idle')
+  })
+
+  it('leaves a turn the server has reported since', () => {
+    const working = applyConversationStatusEvent(
+      appendMessageToConversation(idle, ask('a')),
+      {
+        session_id: 's-1',
+        status: 'working',
+        previous_status: 'idle',
+        timestamp: 5,
+      } as Parameters<typeof applyConversationStatusEvent>[1],
+    )
+    expect(withoutUnsentMessage(working, 'a', drop).status).toBe('working')
+  })
+
+  it('leaves the turn a later message waits for', () => {
+    const both = appendMessageToConversation(
+      appendMessageToConversation(idle, ask('a')),
+      ask('b'),
+    )
+    const next = withoutUnsentMessage(both, 'a', drop)
+    expect(next.status).toBe('working')
+    expect(withoutUnsentMessage(next, 'b', drop).status).toBe('idle')
   })
 })
 

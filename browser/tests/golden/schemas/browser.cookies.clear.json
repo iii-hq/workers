@@ -1,6 +1,6 @@
 {
   "function_id": "browser::cookies::clear",
-  "description": "Delete the cookies the tab's current page can see (its site's cookies). Other sites keep theirs; browser::clear-browser-data removes everything.",
+  "description": "Delete the cookies the current page and its frames would send, or with urls those a request to each URL would send. On Obscura it always deletes the whole profile's. browser::clear-browser-data removes everything.",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "CookiesClearInput",
@@ -11,6 +11,19 @@
     "properties": {
       "session_id": {
         "type": "string"
+      },
+      "urls": {
+        "description": "The http(s) URLs whose cookies to delete, as in `browser::cookies::list`: every cookie a request to one of them would send, on whichever site. Partitioned cookies only in the current page's partition. Chromium only. Omitted: the cookies of the current page and its frames. At most 32; no credentials in them.",
+        "default": null,
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 32,
+        "minItems": 1
       }
     }
   },
