@@ -287,8 +287,11 @@ describe('ringForCompletionEvent cross-tab claims', () => {
   it('holds the Web Lock through playback and claims only after success', async () => {
     const storage = memoryStorage()
     let lockHeld = false
-    const audio = fakeAudioContext(['failure', 'success'], () => {
+    let tones = 0
+    const audio = fakeAudioContext(['success'], () => {
       expect(lockHeld).toBe(true)
+      tones += 1
+      if (tones === 1) throw new Error('no sound came out')
     })
     vi.stubGlobal('window', { AudioContext: audio.constructor })
     vi.stubGlobal('localStorage', storage)
@@ -317,7 +320,7 @@ describe('ringForCompletionEvent cross-tab claims', () => {
       ringForCompletionEvent(event, ringableConversation()),
     ).resolves.toBe(true)
     expect(storage.getItem(CLAIMS_KEY)).toContain(event.session_id)
-    expect(audio.stats).toEqual({ resumes: 2, tones: 2 })
+    expect(audio.stats).toEqual({ resumes: 1, tones: 3 })
   })
 
   it('uses one atomic IndexedDB reservation when Web Locks are unavailable', async () => {
@@ -342,7 +345,11 @@ describe('ringForCompletionEvent cross-tab claims', () => {
   })
 
   it('releases a failed IndexedDB reservation for another playable tab', async () => {
-    const audio = fakeAudioContext(['failure', 'success'])
+    let tones = 0
+    const audio = fakeAudioContext(['success'], () => {
+      tones += 1
+      if (tones === 1) throw new Error('no sound came out')
+    })
     vi.stubGlobal('window', { AudioContext: audio.constructor })
     vi.stubGlobal('localStorage', memoryStorage())
     vi.stubGlobal('navigator', {})
@@ -359,7 +366,88 @@ describe('ringForCompletionEvent cross-tab claims', () => {
       ringForCompletionEvent(event, ringableConversation()),
     ])
 
-    expect(results).toEqual([false, true])
-    expect(audio.stats).toEqual({ resumes: 2, tones: 2 })
+    // The one whose sound failed, and the one that waited for it.
+    expect(results.sort()).toEqual([false, true])
+    expect(audio.stats).toEqual({ resumes: 1, tones: 3 })
+  })
+})
+
+describe('a tab nobody has clicked in yet', () => {
+  /** The browser keeps `resume()` waiting for the first click. */
+  function silentUntilClicked() {
+    const audio = fakeAudioContext([])
+    let click = () => {}
+    const clicked = new Promise<void>((resolve) => {
+      click = resolve
+    })
+    class Context extends (audio.constructor as unknown as {
+      new (): { resume(): Promise<void> }
+    }) {
+      async resume() {
+        await clicked
+        await super.resume()
+      }
+    }
+    return { constructor: Context, stats: audio.stats, click }
+  }
+
+  /** One browser: its tabs share the claims and the locks, first come first served. */
+  function browser() {
+    const queues = new Map<string, Promise<unknown>>()
+    vi.stubGlobal('localStorage', memoryStorage())
+    vi.stubGlobal('navigator', {
+      locks: {
+        request: (name: string, callback: () => Promise<boolean>) => {
+          const turn = (queues.get(name) ?? Promise.resolve()).then(callback)
+          queues.set(
+            name,
+            turn.catch(() => {}),
+          )
+          return turn
+        },
+      },
+    })
+    return async (audio: { constructor: unknown }) => {
+      vi.resetModules()
+      const tab = await import('./completion-bell')
+      return (event: StatusChangedEvent) => {
+        vi.stubGlobal('window', { AudioContext: audio.constructor })
+        return tab.ringForCompletionEvent(event, ringableConversation())
+      }
+    }
+  }
+
+  it('keeps no other tab from ringing, and rings no second time once clicked', async () => {
+    const openTab = browser()
+    const waiting = silentUntilClicked()
+    const ready = fakeAudioContext(['success'])
+    const [first, second] = [await openTab(waiting), await openTab(ready)]
+
+    const event = statusEvent('done')
+    const fromFirst = first(event)
+    // The first has got as far as it gets without a click.
+    await new Promise((resolve) => setTimeout(resolve))
+    const heldUp = new Promise((resolve) => setTimeout(resolve, 200, 'held up'))
+    await expect(Promise.race([second(event), heldUp])).resolves.toBe(true)
+    expect(ready.stats.tones).toBe(2)
+
+    waiting.click()
+    await expect(fromFirst).resolves.toBe(false)
+    expect(waiting.stats.tones).toBe(0)
+  })
+
+  it('stays silent about what is long over by its first click', async () => {
+    vi.useFakeTimers()
+    try {
+      const waiting = silentUntilClicked()
+      const ring = await browser()(waiting)
+      const result = ring(statusEvent('done'))
+      await vi.advanceTimersByTimeAsync(60_000)
+      waiting.click()
+      await expect(result).resolves.toBe(false)
+      expect(waiting.stats.tones).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
