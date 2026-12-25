@@ -82,7 +82,7 @@ import {
   sessionHarnessId,
 } from '@/lib/harnesses'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
-import { chatLabel } from '@/lib/mentions/live-views'
+import { chatLabel, chatMentionViews } from '@/lib/mentions/live-views'
 import { findMentions } from '@/lib/mentions/token'
 import {
   getMentionViewState,
@@ -2452,6 +2452,14 @@ export function useConversationOpener(input: {
   }, [])
 }
 
+/** A held chat's title is newer here than where its mentions read it: a rename
+ * reaches them with the next render only. */
+function tellMentionsOfDelete(held: readonly Conversation[], id: string) {
+  const chat = held.find((conversation) => conversation.id === id)
+  const label = chat && chatMentionViews([chat]).get(id)?.label
+  mentionDeleted('session', id, label)
+}
+
 export function useConversations(
   catalogKeysForValidation?: readonly string[],
   catalogReady?: boolean,
@@ -3346,7 +3354,7 @@ export function useConversations(
         onDeleted: (event) => {
           // A deleted chat never comes back as the draft it started as.
           retireChatDraftSeed(event.session_id)
-          mentionDeleted('session', event.session_id)
+          tellMentionsOfDelete(conversationsRef.current, event.session_id)
           forgetArchiveSession(archiveRef.current, event.session_id)
           setArchiveVersion(archiveRef.current.version)
           deletesRef.current.count += 1
@@ -4222,7 +4230,8 @@ export function useConversations(
       // Never infer descendants from the bounded sidebar directory. Only the
       // completed backend snapshot authorizes this operation's local cleanup.
       // First, while their titles are still known.
-      for (const deletedId of deletedIds) mentionDeleted('session', deletedId)
+      for (const deletedId of deletedIds)
+        tellMentionsOfDelete(conversationsRef.current, deletedId)
       setConversations((list) => list.filter((c) => !deletedIds.has(c.id)))
       for (const deletedId of deletedIds) {
         markConversationMissing(deletedId)
