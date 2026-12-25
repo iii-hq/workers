@@ -18,6 +18,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
+use tokio::task::JoinSet;
 
 use super::{SharedProject, fixes, remote};
 use crate::ctx::Ctx;
@@ -68,6 +69,9 @@ pub struct Status {
     /// Every fix the worker has in hand, whatever folders were asked for. `None`: a worker that
     /// does not fix.
     pub fixes: Option<Vec<fixes::Told>>,
+    /// When the worker answered this.
+    #[serde(skip)]
+    pub asked_at: Option<CountedAt>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -94,11 +98,19 @@ pub struct Checkout {
     pub counted_at: Option<CountedAt>,
 }
 
-/// When git counted a folder, in ms. The hour alone is no change: a folder is counted every minute, and
-/// the names are not sealed again for a count that says the same.
+/// When git counted a folder, or the worker answered, in ms. The hour alone is no change: a folder is counted every
+/// minute, and the names are not sealed again for a count that says the same.
 #[derive(Debug, Clone, Copy, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct CountedAt(i64);
+
+impl CountedAt {
+    /// As the other moments of an answer are said.
+    pub(crate) fn says(self) -> Option<String> {
+        let at = chrono::DateTime::from_timestamp_millis(self.0)?;
+        Some(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+    }
+}
 
 impl PartialEq for CountedAt {
     fn eq(&self, _: &Self) -> bool {
@@ -486,10 +498,16 @@ async fn ask(
         })
         .await;
     match answer {
-        Ok(status) => serde_json::from_value(status).map_err(|error| {
-            tracing::warn!(%error, "the iii-cloud worker's answer could not be read");
-            Fail::Quiet
-        }),
+        Ok(status) => match serde_json::from_value::<Status>(status) {
+            Ok(mut status) => {
+                status.asked_at = Some(CountedAt(now_ms()));
+                Ok(status)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the iii-cloud worker's answer could not be read");
+                Err(Fail::Quiet)
+            }
+        },
         Err(Error::Remote { code, .. }) if code == "function_not_found" => Err(Fail::Missing),
         Err(error) => {
             tracing::debug!(%error, "the iii-cloud worker did not say what runs in iii cloud");
@@ -526,6 +544,11 @@ async fn ask_project(
     (id, Ok(all.unwrap_or_default()))
 }
 
+/// Git did not answer in it: nothing is said of the folder.
+fn is_unread(folder: &Folder) -> bool {
+    folder.root.is_none() && folder.why.is_none()
+}
+
 /// What a read says, put beside what was known: a project that was not answered keeps it, and
 /// so does a folder where git did not. A count is kept while the folder is on the same commit.
 fn keep_known(fresh: &mut Status, known: Option<&Status>) {
@@ -534,8 +557,9 @@ fn keep_known(fresh: &mut Status, known: Option<&Status>) {
         let Some(before) = known.folders.iter().find(|f| f.folder == folder.folder) else {
             continue;
         };
-        if folder.root.is_none() && folder.why.is_none() {
+        if is_unread(folder) {
             *folder = before.clone();
+            fresh.asked_at = known.asked_at;
         } else if let (Some(now), Some(before)) = (&mut folder.checkout, &before.checkout)
             && now.counted_at.is_none()
             && before.counted_at.is_some()
@@ -558,15 +582,11 @@ fn forget_old_counts(status: &mut Status, now: i64) {
     }
 }
 
-/// Reads every project of the machine. Gives whether what is known changed.
-async fn read(ctx: &Arc<Ctx>) -> bool {
+/// Each project of the machine with its folders and what the person said of its links.
+async fn to_ask(ctx: &Ctx) -> Vec<(String, Vec<String>, Links)> {
     let projects = super::project_list(ctx).await;
-    if ctx.projects_cache().is_none() {
-        // The harness is not up: which projects there are is not known.
-        return false;
-    }
     let links = links(&ctx.store);
-    let asked: Vec<(String, Vec<String>, Links)> = projects
+    projects
         .iter()
         .filter_map(|p| {
             let id = p["id"].as_str()?.to_owned();
@@ -579,7 +599,46 @@ async fn read(ctx: &Arc<Ctx>) -> bool {
             let of_it = links.get(&id).cloned().unwrap_or_default();
             Some((id, folders, of_it))
         })
-        .collect();
+        .collect()
+}
+
+/// These projects as they are now, for an answer to the person: they commit and ask at once, and the last [`read`] may
+/// be of a minute ago (D-258). One that was not all read within `wait` is not there: [`of`] has what was known of it.
+pub(crate) async fn read_again(
+    ctx: &Arc<Ctx>,
+    projects: &[String],
+    wait: Duration,
+) -> HashMap<String, Status> {
+    let until = tokio::time::Instant::now() + wait;
+    let mut asked = tokio::time::timeout_at(until, to_ask(ctx))
+        .await
+        .unwrap_or_default();
+    asked.retain(|(id, ..)| projects.contains(id));
+    let mut asking = JoinSet::new();
+    for (id, folders, links) in asked {
+        asking.spawn(ask_project(ctx.clone(), id, folders, links));
+    }
+    let mut fresh = HashMap::new();
+    while let Ok(Some(one)) = tokio::time::timeout_at(until, asking.join_next()).await {
+        if let Ok((id, Ok(mut status))) = one
+            && !status.folders.iter().any(is_unread)
+        {
+            status.fixes = None;
+            fresh.insert(id, status);
+        }
+    }
+    // What the screens show is read again too.
+    ctx.federation.cloud.kick();
+    fresh
+}
+
+/// Reads every project of the machine. Gives whether what is known changed.
+async fn read(ctx: &Arc<Ctx>) -> bool {
+    let asked = to_ask(ctx).await;
+    if ctx.projects_cache().is_none() {
+        // The harness is not up: which projects there are is not known.
+        return false;
+    }
     let known = lock(&ctx.federation.cloud.seen).clone();
     let began = now_ms();
     let mut told: Option<Vec<fixes::Told>> = None;

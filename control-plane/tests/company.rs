@@ -8,6 +8,7 @@ mod common;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use common::*;
 use iii_activity::{
@@ -1289,7 +1290,7 @@ async fn only_the_agent_of_the_persons_conversation_hears_what_their_commits_are
     let status = move |request: Value| {
         let folders = request["folders"].as_array().unwrap().iter();
         let folders = folders.map(|folder| match folder == "/work/app" {
-            true => json!({ "folder": folder, "projects": [shop] }),
+            true => json!({ "folder": folder, "root": folder, "projects": [shop] }),
             false => json!({ "folder": folder, "why": "no_github" }),
         });
         let folders: Vec<Value> = folders.collect();
@@ -1398,6 +1399,137 @@ async fn only_the_agent_of_the_persons_conversation_hears_what_their_commits_are
     *answers.lock().unwrap() = false;
     let told = hears(&harness, "in-the-console", person()).await;
     assert_eq!(told, Some(counts));
+}
+
+/// D-258: 24 s after a commit, the agent answered "there are no pending commits", from a read of minutes before. What is
+/// not live is read again for an answer to the person, and one that takes too long says when it is from.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_person_hears_of_a_commit_made_after_the_last_read() {
+    let Some(w) = world().await else { return };
+    let cloud = connect(&w._engine.url, "iii-cloud").await;
+    let on_change = RegisterFunction::new(|event: Value| Ok::<_, Error>(event));
+    cloud.register_function("iii-cloud::on-change", on_change);
+    /// The folder now, how long git takes in it, and how many times it was read.
+    #[derive(Default)]
+    struct Folder {
+        commits: Vec<&'static str>,
+        slow: bool,
+        reads: usize,
+    }
+    let folder: Arc<Mutex<Folder>> = Arc::default();
+    let its = folder.clone();
+    let status = move |request: Value| {
+        let (commits, slow) = {
+            let mut its = its.lock().unwrap();
+            its.reads += usize::from(request["folders"][0] == "/work/app");
+            (its.commits.clone(), its.slow)
+        };
+        async move {
+            if slow {
+                tokio::time::sleep(Duration::from_secs(6)).await;
+            }
+            let named = commits.iter().map(|m| json!({ "sha": m, "message": m }));
+            let not_live = json!({ "served": "abc", "count": commits.len(), "on_github": 0,
+                "commits": named.collect::<Vec<_>>() });
+            let shop = json!({ "id": "a0000000-0000-4000-8000-000000000001", "name": "shop", "team_slug": "acme",
+                "slug": "shop", "how": "repository", "environments": [{
+                    "id": "e1", "name": "production", "production": true, "status": "active", "branch": "main",
+                    "current": { "id": "d", "number": 41 }, "not_live": not_live,
+                }] });
+            let folder = json!({ "folder": "/work/app", "root": "/work/app", "projects": [shop] });
+            Ok::<_, Error>(json!({ "account": "connected", "folders": [folder], "fixes": [] }))
+        }
+    };
+    cloud.register_function(
+        "iii-cloud::project::status",
+        RegisterFunction::new_async(status),
+    );
+    cloud.register_function(
+        "iii-cloud::handoffs",
+        RegisterFunction::new(|_: Value| Ok::<_, Error>(json!({ "handoffs": [] }))),
+    );
+    let harness = connect(&w._engine.url, "harness").await;
+    let known = |_: Value| {
+        let from = json!({ "started_from": "chat", "started_from_ref": null });
+        Ok::<_, Error>(json!({ "meta": { "metadata": { "activity_context": from } } }))
+    };
+    harness.register_function("session::get", RegisterFunction::new(known));
+    let mut row = record("agent.session", "talk", None);
+    row.context.started_from = Some("chat".into());
+    w.put(row).await;
+    w.wait_for(&iii_activity::activity_id(
+        "default",
+        "harness",
+        "agent.session",
+        "talk",
+    ))
+    .await;
+
+    let not_live = |answer: Value| {
+        let projects = answer["projects"].as_array().unwrap().iter();
+        let mut app = projects.filter(|p| p["project_id"] == "p1");
+        app.next().unwrap()["cloud"]["projects"][0]["environment"]["not_live"].clone()
+    };
+    let hears = async || {
+        let request = CallRequest {
+            function_id: "control-plane::summary::get".into(),
+            payload: json!({}),
+            action: None,
+            timeout_ms: Some(20_000),
+        };
+        let marks = json!({ "__harness_session": "talk", "__harness_turn": "person" });
+        let asked = harness.call(request.metadata(marks));
+        not_live(with_context(&agent("talk"), asked).await.unwrap())
+    };
+    let screen = async || {
+        let asked = call(&w.person, "control-plane::summary::get", json!({})).await;
+        not_live(asked.unwrap())
+    };
+    let none = json!({ "count": 0, "on_github": 0 });
+    until(20, || async {
+        let changed = json!({ "kind": "environment" });
+        let _ = call(&cloud, "iii-cloud::on-change", changed).await;
+        (screen().await == none).then_some(())
+    })
+    .await
+    .expect("the first read");
+    // What it said has changed is read by then.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+
+    // They commit, and ask at once.
+    folder.lock().unwrap().commits = vec!["Explain the swaps"];
+    let told = json!({ "count": 1, "on_github": 0, "commits": ["Explain the swaps"] });
+    assert_eq!(hears().await, told);
+    // The screens go by what was read, which is read again for them too.
+    until(20, || async {
+        (screen().await["count"] == 1).then_some(())
+    })
+    .await
+    .expect("the screens have it");
+    // Asking for them reads nothing.
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let reads = folder.lock().unwrap().reads;
+    screen().await;
+    assert_eq!(folder.lock().unwrap().reads, reads);
+
+    // Git takes too long: what was known, and from when.
+    *folder.lock().unwrap() = Folder {
+        commits: vec!["Round it", "Explain the swaps"],
+        slow: true,
+        reads,
+    };
+    let asked = Instant::now();
+    let mut told = hears().await;
+    assert!(asked.elapsed() < Duration::from_secs(5), "{asked:?}");
+    let since = told.as_object_mut().unwrap().remove("not_read_since");
+    let since = since.expect("when it is from");
+    let since = chrono::DateTime::parse_from_rfc3339(since.as_str().unwrap()).unwrap();
+    let ago = iii_activity::now_ms() - since.timestamp_millis();
+    assert!((3_000..60_000).contains(&ago), "{ago} ms");
+    assert_eq!(
+        told,
+        json!({ "count": 1, "on_github": 0, "commits": ["Explain the swaps"] })
+    );
 }
 
 /// The person controls a saved schedule from the Work list and its detail

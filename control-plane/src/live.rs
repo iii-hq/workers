@@ -92,6 +92,20 @@ pub struct NotLive {
     /// `commits`, and is absent when they all are on GitHub.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to_publish_they_write: Option<String>,
+    /// The folder could not be read now, and this is how it was at that time: commits made since are not in it. Say when
+    /// it is from, and never that there is nothing to publish. Only in an answer to the person.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_read_since: Option<String>,
+}
+
+/// Who [`line`] is said to.
+pub enum Reader {
+    Any,
+    /// The person, through the agent of their conversation: what their commits are called is theirs alone to hear.
+    Person {
+        /// The status could not be read again for this answer: when it is from.
+        not_read_since: Option<String>,
+    },
 }
 
 /// Names of commits in one answer.
@@ -134,9 +148,8 @@ pub(crate) fn projects(status: &Status) -> Vec<Project> {
 }
 
 /// The line of a project, or why there is none: the code of the first folder that says one, else
-/// the state of the account (`signed_out`, `api_key`, `unreachable`), else nothing is known. `named`: with what the
-/// commits that are not live are called, which is only for the person ([`has_names`]).
-pub fn line(status: &Status, named: bool) -> Result<Linked, Option<String>> {
+/// the state of the account (`signed_out`, `api_key`, `unreachable`), else nothing is known.
+pub fn line(status: &Status, reader: Reader) -> Result<Linked, Option<String>> {
     let projects = projects(status);
     if projects.is_empty() {
         let folder = status.folders.iter().find_map(|f| f.why.clone());
@@ -158,8 +171,8 @@ pub fn line(status: &Status, named: bool) -> Result<Linked, Option<String>> {
                     .filter(|e| deployed(e) && !environment.as_ref().is_some_and(deployed))
                     .max_by_key(|e| e.current.as_ref().map(|d| d.finished_at.clone()));
                 LinkedProject {
-                    environment: environment.map(|e| said(e, named)),
-                    elsewhere: elsewhere.map(|e| said(e, named)),
+                    environment: environment.map(|e| said(e, &reader)),
+                    elsewhere: elsewhere.map(|e| said(e, &reader)),
                     id: p.id,
                     name: p.name,
                     team_slug: p.team_slug,
@@ -171,11 +184,9 @@ pub fn line(status: &Status, named: bool) -> Result<Linked, Option<String>> {
     })
 }
 
-/// Whether [`line`] has a name to say.
-pub fn has_names(status: &Status) -> bool {
-    let projects = projects(status);
-    let mut all = projects.iter().flat_map(|p| &p.environments);
-    all.any(|e| e.not_live.as_ref().is_some_and(|n| !n.commits.is_empty()))
+/// Whether [`line`] has something to say.
+pub fn is_linked(status: &Status) -> bool {
+    !projects(status).is_empty()
 }
 
 /// The folder [`line`] says is not in iii cloud yet, for putting it there without asking which one it is.
@@ -189,7 +200,7 @@ fn deployed(environment: &Environment) -> bool {
     environment.current.is_some() || environment.latest.is_some()
 }
 
-fn said(environment: Environment, named: bool) -> Production {
+fn said(environment: Environment, reader: &Reader) -> Production {
     Production {
         id: environment.id,
         name: environment.name,
@@ -215,6 +226,10 @@ fn said(environment: Environment, named: bool) -> Production {
             stage: d.stage,
         }),
         not_live: environment.not_live.map(|n| {
+            let (named, not_read_since) = match reader {
+                Reader::Any => (false, None),
+                Reader::Person { not_read_since } => (true, not_read_since.clone()),
+            };
             let mut commits = subjects(&n.commits);
             commits.truncate(NAMES_MAX);
             NotLive {
@@ -222,6 +237,7 @@ fn said(environment: Environment, named: bool) -> Production {
                 on_github: n.on_github,
                 commits: Some(commits).filter(|all| named && !all.is_empty()),
                 to_publish_they_write: n.to_publish_they_write.filter(|_| named),
+                not_read_since,
             }
         }),
     }
@@ -595,9 +611,9 @@ mod tests {
                 { "folder": "/c", "why": "no_git" },
             ],
         }));
-        let said = |named: bool| serde_json::to_value(line(&all, named).unwrap()).unwrap();
+        let said = |reader: Reader| serde_json::to_value(line(&all, reader).unwrap()).unwrap();
         assert_eq!(
-            said(false),
+            said(Reader::Any),
             json!({ "account": "connected", "read_at": "2026-12-22T10:00:00Z", "projects": [
                 { "id": "shop", "name": "Shop", "team_slug": "acme", "slug": "shop", "how": "chosen",
                   "environment": {
@@ -613,13 +629,17 @@ mod tests {
             ] })
         );
         // To the person, what they are called and the words that publish them, and nothing of where they are.
-        assert!(has_names(&all));
-        assert_eq!(
-            said(true)["projects"][0]["environment"]["not_live"],
-            json!({ "count": 7, "on_github": 1,
-                "commits": ["Commit 1", "Commit 2", "Commit 3", "Commit 4", "Commit 5"],
-                "to_publish_they_write": "Publish my commits of Shop" })
-        );
+        let person = |not_read_since: Option<String>| {
+            let said = said(Reader::Person { not_read_since });
+            said["projects"][0]["environment"]["not_live"].clone()
+        };
+        let mut theirs = json!({ "count": 7, "on_github": 1,
+            "commits": ["Commit 1", "Commit 2", "Commit 3", "Commit 4", "Commit 5"],
+            "to_publish_they_write": "Publish my commits of Shop" });
+        assert_eq!(person(None), theirs);
+        let then = "2026-12-22T09:58:00Z";
+        theirs["not_read_since"] = json!(then);
+        assert_eq!(person(Some(then.into())), theirs);
     }
 
     #[test]
@@ -672,7 +692,7 @@ mod tests {
                 &status(json!({
                     "account": "connected", "folders": [{ "folder": "/a", "projects": [project] }],
                 })),
-                false,
+                Reader::Any,
             );
             let project = said.unwrap().projects.remove(0);
             let name = |e: Option<Production>| e.map(|e| e.name);
@@ -715,7 +735,7 @@ mod tests {
         let why = |account: &str, folders: Value| {
             line(
                 &status(json!({ "account": account, "folders": folders })),
-                false,
+                Reader::Any,
             )
             .unwrap_err()
         };

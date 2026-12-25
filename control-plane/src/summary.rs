@@ -3,6 +3,7 @@
 //! model and no threshold: every number is a count of rows.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use iii_sdk::Error;
 use rusqlite::{Connection, named_params, params};
@@ -12,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::authority::Scope;
 use crate::config;
 use crate::ctx::Ctx;
+use crate::live::Reader;
 use crate::resources::usage;
 use crate::store::rows::TERMINAL;
 
@@ -455,9 +457,12 @@ pub fn machine(counts: &HashMap<Key, Counts>) -> MachineSummary {
     }
 }
 
+/// How long an answer to the person waits for what is not live to be read again.
+const READ_AGAIN: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// `control-plane::summary::get`.
 pub async fn get(
-    ctx: &Ctx,
+    ctx: &Arc<Ctx>,
     request: SummaryRequest,
     scope: Option<Scope>,
 ) -> Result<SummaryResponse, Error> {
@@ -496,9 +501,15 @@ pub async fn get(
     }
     let of = |id: &String| Some((id.clone(), crate::federation::cloud::of(ctx, id)?));
     let mut clouds: HashMap<String, _> = ids.iter().filter_map(of).collect();
-    // What the person's commits are called is theirs alone to hear.
-    let named = clouds.values().any(crate::live::has_names)
-        && crate::authority::answers_the_person(ctx).await;
+    let linked = clouds
+        .iter()
+        .filter(|(_, status)| crate::live::is_linked(status));
+    let linked: Vec<String> = linked.map(|(id, _)| id.clone()).collect();
+    let to_the_person = !linked.is_empty() && crate::authority::answers_the_person(ctx).await;
+    let mut again = match to_the_person {
+        true => crate::federation::cloud::read_again(ctx, &linked, READ_AGAIN).await,
+        false => HashMap::new(),
+    };
     let mut projects: Vec<ProjectSummary> = ids
         .into_iter()
         .map(|id| {
@@ -507,10 +518,23 @@ pub async fn get(
             counts.spend.budget_usd = budget(&policy, allowance.as_ref(), &id, &name);
             let (cloud, cloud_why, cloud_folder) = match clouds.remove(&id) {
                 None => (None, None, None),
-                Some(status) => match crate::live::line(&status, named) {
-                    Ok(linked) => (Some(Some(linked)), None, None),
-                    Err(why) => (Some(None), Some(why), crate::live::unlinked(&status)),
-                },
+                Some(known) => {
+                    let (status, not_read_since) = match again.remove(&id) {
+                        Some(now) => (now, None),
+                        None => {
+                            let then = known.asked_at.and_then(|at| at.says());
+                            (known, then)
+                        }
+                    };
+                    let reader = match to_the_person {
+                        true => Reader::Person { not_read_since },
+                        false => Reader::Any,
+                    };
+                    match crate::live::line(&status, reader) {
+                        Ok(linked) => (Some(Some(linked)), None, None),
+                        Err(why) => (Some(None), Some(why), crate::live::unlinked(&status)),
+                    }
+                }
             };
             ProjectSummary {
                 name,

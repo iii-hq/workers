@@ -35,7 +35,9 @@ Install it with `iii call compose::add worker=control-plane`.
   going", "what needs me" or "do I have commits to publish": a project's
   `cloud.projects[].environment.not_live` has how many commits are not live,
   their names and, in `to_publish_they_write`, the words the person writes to
-  publish them. Read it again each time they ask, for they commit meanwhile, and
+  publish them. Read it again each time they ask, for they commit meanwhile. With
+  `not_read_since`, the folder could not be read now: say when the count is
+  from, and never that there is nothing to publish. And
   never push, merge or deploy those commits yourself.
 - `control-plane::resources::summary` — machine pressure and the top consumers.
 - `control-plane::status` — whether the control plane is `starting`,
