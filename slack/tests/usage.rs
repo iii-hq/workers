@@ -8,8 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
-use slack::WorkerConfig;
+use slack::config::ModelRef;
 use slack::usage::{Asked, UsageReq, count, usage};
+use slack::{WorkerConfig, turn};
+use support::standin::{self, Response};
 
 fn asked(user: &str, new: bool) -> Option<Asked> {
     Some(Asked {
@@ -103,4 +105,31 @@ async fn a_day_that_cannot_be_read_is_not_written_over() {
     assert!(count(&deps, "s1", asked("U1", true)).await.is_err());
     let kept = slack::clients::state::get(&deps.iii, "slack", &day, 1_000).await;
     assert_eq!(kept.unwrap(), "not a day");
+}
+
+#[tokio::test]
+async fn a_message_to_a_running_turn_is_not_another_one() {
+    let slack = standin::start(|_| Response::json(json!({ "ok": true, "ts": "9.9" }))).await;
+    let cfg = WorkerConfig {
+        bot_token: "xoxb-bot".into(),
+        api_base_url: format!("{}/api", slack.origin),
+        default_model: Some(ModelRef {
+            id: "m".into(),
+            provider: "p".into(),
+        }),
+        backfill_thread: false,
+        ..WorkerConfig::default()
+    };
+    let (deps, _engine) = bus::deps(cfg, &[], |function, _| {
+        (function == "harness::send")
+            .then(|| json!({ "session_id": "s1", "turn_id": "t1", "accepted": true }))
+    })
+    .await;
+    for user in ["U1", "U2"] {
+        turn::handle_addressed(&deps, None, "D1", "1.0", Some(user), "go on", &[], user)
+            .await
+            .unwrap();
+    }
+    let asked = deps.runtime.asked.get("t1").unwrap();
+    assert_eq!((asked.user.as_str(), asked.new), ("U1", true));
 }
