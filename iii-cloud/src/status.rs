@@ -718,7 +718,7 @@ pub async fn folder_commits(
 
 /// `served..<tip>` in the checkout; `None` when the served commit is not here
 /// and can't be fetched.
-async fn not_served(
+pub(crate) async fn not_served(
     checkout: &Path,
     served: &str,
     tip: &str,

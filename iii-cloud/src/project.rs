@@ -2500,6 +2500,28 @@ async fn merge_commit(wt: &Path, what: &str, message: &str) -> Res<Result<(), Ve
     Ok(Err(files))
 }
 
+/// The newest commit of what the copy takes from the folder, when `commit` has it and the copy did not take it by
+/// a `use`: an agent merged it there. "Moved since" is of commits that the checked one does not have (D-222).
+pub(crate) async fn brought_in(
+    ctx: &Ctx,
+    sel: &crate::check::Selected,
+    commit: &str,
+) -> Option<String> {
+    let copy = sel.workspace.to_string_lossy();
+    let (source, took) = ctx.store.read(|s| {
+        let took = s.worktree_source_sha.get(&*copy)?.clone();
+        Some((s.worktree_source.get(&*copy).cloned(), took))
+    })?;
+    let folder = sel.checkout();
+    let tip = match &source {
+        Some(source) => source_commit(&folder, source).await.ok()?,
+        None => git(&folder, &["rev-parse", "HEAD"]).await.ok()?,
+    };
+    let tip = tip.trim();
+    let has = tip != took && crate::check::is_ancestor(&sel.workspace, tip, commit).await;
+    has.then(|| tip.to_owned())
+}
+
 /// A branch `use {source}` names: local, else `origin/<name>` from origin's refs.
 async fn source_commit(top: &Path, source: &str) -> Res<String> {
     let mut refs = vec![format!("refs/heads/{source}")];

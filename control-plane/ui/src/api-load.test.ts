@@ -70,4 +70,13 @@ describe('fetchWork (A16)', () => {
     const none = { call: async () => ({ items: [], open_count: 0, activities: [], projects: [] }) } as unknown as ExtensionIii
     expect((await fetchWork(none, after)).attention).toEqual([])
   })
+
+  it('starts what was resolved with the last answer, however old its request is (R34)', async () => {
+    const at = (id: string, resolved_at: number) => ({ id, kind: 'approval', activity_id: 'a', waits: true, resolved_at })
+    const newer = Array.from({ length: 12 }, (_, i) => at(`n${i}`, 100 - i))
+    const iii = { call: async () => ({ items: [...newer, at('bob', 200)] }) } as unknown as ExtensionIii
+    const ids = (await fetchResolved(iii)).map((i) => i.id)
+    expect(ids).toHaveLength(12)
+    expect(ids[0]).toBe('bob')
+  })
 })

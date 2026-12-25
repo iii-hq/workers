@@ -110,7 +110,7 @@ const handoffs = (h: { calls: { id: string }[] }) =>
 const marker = { 'iii-cloud::handoff': { id: 'ho-9', marker: '[iii-cloud handoff ho-9]' } }
 const deployButton = () =>
   [...el.querySelectorAll('button:not(.iii-cloud-pipe-step)')].find((b) =>
-    /^(Deploy to \w+|Merge and deploy to \w+)/.test(b.textContent ?? ''),
+    /^(Deploy to \w+|Merge and deploy to \w+|Deploy again)/.test(b.textContent ?? ''),
   )
 /** Every deploy goes through its confirmation: press it (the typed name is for production and unchecked deploys). */
 const confirmDeploy = (label = 'Deploy') =>
@@ -842,6 +842,10 @@ describe('when the check cannot finish', () => {
     expect(tip).toBeTruthy()
     expect(tip?.hasAttribute('disabled')).toBe(false)
     expect(btn('Deploy to dev')?.hasAttribute('disabled')).toBe(true)
+    // Short enough for the narrow column: what stays behind is in the confirmation.
+    expect(
+      [...(facts?.querySelectorAll('button') ?? [])].some((b) => /^Deploy [0-9a-f]{7}$/.test(b.textContent ?? '')),
+    ).toBe(true)
     // The lock says what to do first.
     expect(text()).toMatch(/Check [0-9a-f]{7} first\./)
   })
@@ -995,7 +999,7 @@ describe('the review: what a check that is not ready still offers', () => {
 
   it('"Deploy without it" obeys every lock of the primary deploy: another deployment, signed out, a deploy being sent', async () => {
     const outdated = B('state-outdated')
-    const without = () => deployButtons().find((b) => b.textContent?.startsWith('Deploy the checked commit'))
+    const without = () => deployButtons().find((b) => /^Deploy [0-9a-f]{7}$/.test(b.textContent ?? ''))
     await stage(outdated)
     expect(without()?.hasAttribute('disabled')).toBe(false)
     await stage({ ...outdated, deploys: B('state-busy').deploys })
@@ -3406,7 +3410,7 @@ describe('the check, v7: the check under the agent, one list, a confirmation', (
     ])
   })
 
-  it('production with no pull request: no control deploys, not the main button, not "without it", not the dialog', async () => {
+  it('production with no pull request: no control deploys, and what came after the check has its own way (R13)', async () => {
     const s = B('state-outdated')
     const prod = { ...s.project!, environment: { ...s.project!.environment!, production: true } }
     await stage({ ...s, project: prod, pr: null })
@@ -3414,14 +3418,14 @@ describe('the check, v7: the check under the agent, one list, a confirmation', (
       [...el.querySelectorAll('button:not(.iii-cloud-pipe-step)')].filter((b) =>
         /^(Deploy\b|Merge and deploy)/.test(b.textContent ?? ''),
       )
-    expect(deploys().some((b) => /^Deploy the checked commit/.test(b.textContent ?? ''))).toBe(true)
-    expect(deploys().every((b) => b.hasAttribute('disabled'))).toBe(true)
-    // Not even through the confirmation: it is locked with the reason.
-    await act(
-      async () =>
-        void (deploys().find((b) => /^Deploy the checked commit/.test(b.textContent ?? '')) as HTMLElement).click(),
+    expect(deploys()).toEqual([])
+    // A check of production is refused the folder's commits: nothing offers it.
+    const facts = el.querySelector('.iii-cloud-cs-facts')
+    expect(facts?.textContent).toContain('moved after the check')
+    expect([...(facts?.querySelectorAll('button') ?? [])].map((b) => b.textContent)).toContain(
+      'Publish with your agent',
     )
-    expect(el.querySelector('[role=dialog]')).toBeNull()
+    expect(text()).not.toMatch(/Check [0-9a-f]{7}/)
   })
 
   it('"You can still deploy" only when Deploy is open; with no pull request the next step is said instead', async () => {
@@ -3766,6 +3770,36 @@ describe('the review fixes', () => {
     expect(h.calls.find((c) => c.id === 'iii-cloud::deploy')?.payload).toEqual({ check_id: ready.id, pr: pr.number })
   })
 
+  it('what is live lacks a commit of the folder: the action takes it to production, in one press (R11)', async () => {
+    const p = base.project!
+    const env = p.environment!
+    const mine = { sha: '87a7c60'.padEnd(40, '0'), message: 'Prepare the offers' }
+    const live = {
+      ...base.deploys[0],
+      id: 'dep-live',
+      environment_id: env.id,
+      outcome: 'ready' as const,
+      commit: { sha: ready.commit, message: null },
+    }
+    const project = {
+      ...p,
+      checkout: { ...p.checkout, not_served: [mine], unsent: [mine] },
+      cloud_projects: [{ ...p.cloud_project!, environments: [{ ...env, head: ready.commit }] }],
+    } as typeof p
+    for (const pull of [{ ...pr, state: 'MERGED' as const }, null]) {
+      const h = await stage(
+        { ...base, project, check: { ...ready, commits: [] }, checks: [], pr: pull, deploys: [live], agent: null },
+        { 'iii-cloud::handoff': { id: 'h1', marker: 'iii-cloud hand-off h1', delivered: true, session_id: 's1' } },
+      )
+      expect(text()).toContain('Leaves out your commit Prepare the offers, not on GitHub yet')
+      expect(btn('Deploy to production') ?? btn('Do it for me')).toBeNull()
+      await click(btn('Publish with your agent'))
+      const asked = h.calls.filter((c) => c.id === 'iii-cloud::handoff').map((c) => c.payload)
+      const target = { path: p.path, cloud_project_id: p.cloud_project!.id, environment_id: env.id }
+      expect(asked).toEqual([{ kind: 'ready', target }])
+    }
+  })
+
   it('a merged pull request whose deployment is live offers nothing to deploy', async () => {
     const merged = { ...pr, state: 'MERGED' as const }
     const envId = base.project!.environment!.id
@@ -3779,7 +3813,7 @@ describe('the review fixes', () => {
     }
     await stage({ ...base, check: ready, checks: [], pr: merged, deploys: [live] })
     expect(text()).toContain('merged and live')
-    expect(btn('Deploy to production')?.hasAttribute('disabled')).toBe(true)
+    expect(btn('Deploy to production') ?? btn('Deploy again')).toBeNull()
     expect(text()).toContain('is merged and live: nothing new to deploy')
   })
 
@@ -4146,8 +4180,36 @@ describe('the check as a place of its own', () => {
       expect(el.querySelector('.cl-pagehead .cl-pill')?.textContent).toBe('Live')
       expect(title()).toBe(`dev already serves ${c.commit.slice(0, 7)} (#1)`)
       expect(text()).not.toContain('Not everything was checked here')
-      expect(btn('Deploy to dev')?.hasAttribute('disabled')).toBe(false)
+      // Nothing to publish: no button that says so, and the one that stays is not strong (R14).
+      expect(btn('Deploy to dev')).toBeNull()
+      expect(btn('Deploy again')?.getAttribute('data-variant')).toBe('ghost')
     }
+  })
+
+  it('all of production is live: the page says so, and has no strong button to deploy (R14)', async () => {
+    const p = base.project!
+    const env = p.environment!
+    const live = {
+      ...base.deploys[0],
+      id: 'dep-live',
+      number: 4,
+      environment_id: env.id,
+      outcome: 'ready' as const,
+      commit: { sha: ready.commit, message: null },
+    }
+    const project = {
+      ...p,
+      checkout: { ...p.checkout, not_served: [], unsent: [] },
+      cloud_projects: [{ ...p.cloud_project!, environments: [{ ...env, head: ready.commit }] }],
+    } as typeof p
+    const check = { ...ready, commits: [] }
+    await stage({ ...base, project, check, checks: [], pr: null, deploys: [live], agent: null })
+    expect(text()).toContain('Nothing to deploy: all of main is live.')
+    expect(text()).not.toContain('Deploy it here')
+    const strong = [...el.querySelectorAll('.cl-pagehead button[data-variant=primary]')]
+    expect([strong.map((b) => b.textContent), btn('Deploy to production')]).toEqual([[], null])
+    await click(btn('Deploy again'))
+    expect(el.querySelector('[role=dialog]')).toBeTruthy()
   })
 
   it('with more than a few findings: a pill per kind with its count and a find box narrow the list', async () => {

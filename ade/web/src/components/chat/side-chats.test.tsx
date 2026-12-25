@@ -88,7 +88,7 @@ describe('the fork strip', () => {
         compact: false,
       }),
     ).toMatch(
-      /^Knows the conversation up to the agent's reply at .+ and runs on its model and effort, so it reuses its cache\. Nothing said here goes into Webhook retries, but it works in the same folder: files it changes there can\.$/,
+      /^Knows the conversation up to the agent's reply at .+ and runs on its model and effort\. Nothing said here goes into Webhook retries, but it works in the same folder: files it changes there can\.$/,
     )
     expect(
       forkStripText({
@@ -98,7 +98,7 @@ describe('the fork strip', () => {
         compact: true,
       }),
     ).toMatch(
-      /^Forked from your message at .+\u00a0· same model, effort and folder, cached$/,
+      /^Forked from your message at .+\u00a0· same model, effort and folder$/,
     )
   })
 })

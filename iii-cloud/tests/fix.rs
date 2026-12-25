@@ -574,6 +574,7 @@ async fn a_fix_with_a_target_starts_by_only_reading_and_leaves_the_page_alone() 
     );
     assert_eq!(first["session"]["title"], "Fix #41 · production");
     assert_eq!(first["session"]["metadata"]["project_id"], "proj_1");
+    assert_eq!(first["session"]["metadata"]["title_by"], "iii-cloud");
     assert_eq!(first["session"]["metadata"]["fs_scope"]["root"], json!(ws));
     assert_eq!(
         (&first["provider"], &first["model"]),
@@ -2798,6 +2799,34 @@ async fn what_a_check_asked_for_waits_for_the_person_once_it_is_ready() {
     assert_eq!((told.len(), told[0].state), (1, FixState::Stopped));
 }
 
+/// "Publish with your agent": production serves a fix, and the person's folder has a commit it lacks. One press
+/// takes the commit live, whose copy is the one of the work before it.
+#[tokio::test]
+async fn a_commit_made_after_a_deploy_goes_to_production_with_the_next_press() {
+    let (w, ready) = one_ready_on_the_page().await;
+    w.puts_up(&ready.handoff_id).await.unwrap();
+    w.rests().await;
+    for (file, pull) in [("offers", 42), ("prices", 43)] {
+        w.commits_in_their_folder(file, "The person's");
+        let mine = git(&w.repo.checkout, &["rev-parse", "HEAD"]);
+        let made = w
+            .ask(HandoffRequest {
+                kind: HandoffKind::Ready,
+                target: Some(w.target(PROD)),
+                ..Default::default()
+            })
+            .await;
+        let done = w.sends_as("Get it ready").await;
+        assert_eq!(done.pull_request.as_ref().unwrap().number, pull);
+        let request = deploy_of(&made.id, done.check.unwrap().id, Some(pull));
+        iii_cloud::deploy::deploy(&w.h.ctx, request).await.unwrap();
+        w.rests().await;
+        assert!(w.main_has().contains(file), "{}", w.main_has());
+        // It is theirs: neither moved nor written again.
+        assert_eq!(git(&w.repo.checkout, &["rev-parse", "HEAD"]), mine);
+    }
+}
+
 /// D-197: "Do it for me" ends with a pull request that the person merges, and they may be anywhere by then: it
 /// waits for them as what a check asked for does, and leads to its review.
 #[tokio::test]
@@ -4391,12 +4420,15 @@ async fn a_message_says_which_words_of_it_the_person_typed() {
     let typed = |sent: &Value| sent["options"]["person_text"].clone();
     let all: Vec<Value> = w.sent().iter().map(typed).collect();
     assert_eq!(all, ["", ""]);
-    // What nobody asked it to say is a note in the chat, in a sentence for the person (D-207). What a
-    // button of theirs says stays theirs.
+    // What it writes is a note in the chat, in a sentence for the person (D-207), the twenty lines a
+    // fix begins with too (R10): they came as the person's, again at each fix of the chat.
     let note = |sent: &Value| sent["options"]["worker_note"].clone();
     let all: Vec<Value> = w.sent().iter().map(note).collect();
     let goes_on = "iii cloud told your agent to go on with the fix.";
-    assert_eq!(all, [Value::Null, goes_on.into()]);
+    let begins = "iii cloud asked your agent to fix #41 in production.";
+    assert_eq!(all, [begins, goes_on]);
+    let first = w.sent()[0]["message"].as_str().unwrap().to_owned();
+    assert!(first.starts_with("iii-cloud hand-off "), "{first}");
 
     w.shows();
     let words = "Tente também com um tempo de espera maior, por favor.";
@@ -5313,6 +5345,38 @@ async fn a_pull_request_of_merges_only_says_what_it_fixes() {
     let opened = gh.split("gh pr create").last().unwrap();
     assert!(
         opened.contains("--title Fix deployment 41 of production --body ## iii cloud readiness"),
+        "{opened}"
+    );
+}
+
+/// R17b: with none of the person's commits to send, the chat and the pull request said "Publish commits" of what My
+/// work calls "Prepare the deploy".
+#[tokio::test]
+async fn work_with_none_of_the_persons_commits_is_not_called_publishing_them() {
+    let w = world(&[]).await;
+    hub(&w).await;
+    w.ask(HandoffRequest {
+        kind: HandoffKind::Ready,
+        target: Some(w.target(PROD)),
+        ..Default::default()
+    })
+    .await;
+    let name = "Prepare the deploy · production";
+    assert_eq!(w.sent()[0]["session"]["title"], name);
+    // Its only commit is a merge, whose message is git's: the pull request goes by the name of the work.
+    w.a_colleague_commits_on("main");
+    let ws = w.worktree();
+    git(&ws, &["fetch", "-q", "origin"]);
+    let merge = ["merge", "-q", "--no-commit", "--no-ff", "origin/main"];
+    git(&ws, &merge);
+    w.write("worker-compose.yaml", APP);
+    git(&ws, &["add", "-A"]);
+    git(&ws, &["commit", "-q", "--no-edit"]);
+    w.sends_as("Not used").await;
+    let gh = w.asked_gh();
+    let opened = gh.split("gh pr create").last().unwrap();
+    assert!(
+        opened.contains(&format!("--title {name} --body")),
         "{opened}"
     );
 }

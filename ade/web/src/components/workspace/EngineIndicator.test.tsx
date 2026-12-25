@@ -3,6 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { removeSavedEngine, upsertSavedEngine } from '@/lib/engines'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { describeMachine, forgetSaid } from '@/lib/ui-slots'
 import {
@@ -208,9 +209,12 @@ describe('EngineIndicator', () => {
       const popover = document.querySelector('[data-slot="popover-content"]')
       expect(popover?.textContent).toContain('You are here.')
       expect(popover?.textContent).toContain('127.0.0.1:49134')
-      // The engines are here too: the one in use is ticked, another can be added.
-      expect(popover?.querySelector('[data-engine-row="home"]')).not.toBeNull()
-      expect(popover?.querySelector('[data-engine-add]')).not.toBeNull()
+      // Its engine is the only one: it is this machine, already named above.
+      expect(popover?.querySelector('[data-engine-row]')).toBeNull()
+      expect(popover?.textContent).not.toContain('Switch engine')
+      expect(popover?.querySelector('[data-engine-add]')?.textContent).toBe(
+        'Add engineUse another machine or iii Cloud here',
+      )
       const link = popover?.querySelector('a')
       expect(link?.href).toBe(others.href)
       expect(link?.textContent).toContain('2 other machines')
@@ -229,6 +233,25 @@ describe('EngineIndicator', () => {
       await act(async () => forgetSaid(worker))
     }
     expect(host.querySelector('button')?.textContent).toContain('Local engine')
+  })
+
+  it('lists the engines once there is another one to switch to', async () => {
+    upsertSavedEngine({
+      id: 'e2',
+      name: 'Office',
+      url: 'ws://10.0.0.2:49134',
+      addedAt: 1,
+    })
+    try {
+      await act(async () => root.render(<EngineIndicator />))
+      await act(async () => host.querySelector('button')?.click())
+      const popover = document.querySelector('[data-slot="popover-content"]')
+      expect(popover?.textContent).toContain('Switch engine')
+      expect(popover?.querySelectorAll('[data-engine-row]')).toHaveLength(2)
+      expect(popover?.querySelector('[data-engine-add]')).not.toBeNull()
+    } finally {
+      removeSavedEngine('e2')
+    }
   })
 
   it('renders nothing for a backend without an engine', async () => {

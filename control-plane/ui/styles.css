@@ -309,7 +309,8 @@
 
 
 [data-iii-ui='control-plane'] .cp-ui-tokens { display: flex; flex-wrap: wrap; gap: 8px; }
-[data-iii-ui='control-plane'] .cp-ui-token { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 10px; border-radius: var(--radius-full); background: var(--color-surface-active); font-size: 12px; }
+[data-iii-ui='control-plane'] .cp-ui-token { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 4px 10px; border-radius: var(--radius-xl); background: var(--color-surface-active); font-size: 12px; }
+[data-iii-ui='control-plane'] .cp-ui-token > svg { flex: none; }
 [data-iii-ui='control-plane'] .cp-ui-token.is-then { background: var(--color-surface-selected); font-weight: var(--font-weight-medium); }
 [data-iii-ui='control-plane'] .cp-ui-use { display: grid; grid-template-columns: minmax(0, 1fr) minmax(40px, 120px) auto auto; align-items: center; gap: 8px; }
 [data-iii-ui='control-plane'] .cp-ui-bar-track { display: block; height: 6px; border-radius: var(--radius-full); background: var(--color-surface-active); overflow: hidden; }

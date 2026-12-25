@@ -55,6 +55,7 @@
   flex: 1;
   align-items: baseline;
   gap: 0.3em;
+  overflow: hidden;
   white-space: nowrap;
 }
 

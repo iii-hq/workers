@@ -101,6 +101,18 @@ it('in the tree what comes waits as a number, and what ends says so where it was
   expect(rows('row')).toEqual(['images', 'new'])
 })
 
+it("a project's own row says how much waits for the person there, folded too (R17)", async () => {
+  await draw([process('sh', 1)], { attention: [approval('first'), approval('second')] })
+  const head = () => box.querySelector('.cp-wk-ph')
+  expect(head()?.textContent).toContain('Shop2 need you')
+  act(() => head()?.querySelector<HTMLElement>('.cp-wk-ph-t')?.click())
+  expect(head()?.textContent).toContain('Shop2 need you')
+  await draw([process('sh', 1)], { attention: [approval('first')] })
+  expect(head()?.textContent).toContain('Shop1 needs you')
+  await draw([process('sh', 1)])
+  expect(head()?.querySelector('.cp-wk-needs-n')).toBeNull()
+})
+
 it('an approval that comes or closes moves no button of Needs you under a hand', async () => {
   const quiet = [process('sh', 1)]
   await draw(quiet, { attention: [approval('first'), approval('second')] })

@@ -1,6 +1,7 @@
 // The commits an environment's branch has that another place doesn't, from iii cloud's `GET /commits` (newest first).
 
 import { hhmm, shortDate } from './asked'
+import { envHead } from './model'
 import type { Check, CloudCommit, CommitLine, Status } from './types'
 
 export const sameCommit = (a: string, b: string) => !!a && !!b && (a.startsWith(b) || b.startsWith(a))
@@ -13,6 +14,16 @@ export function leftOut(s: Status, c: Check | null): CommitLine[] {
   const has = c?.commits
   if (!c || !has || has.length >= LISTED || c.went_up || c.environment_id !== s.project?.environment?.id) return []
   return (s.project.checkout.unsent ?? []).filter((x) => !has.some((y) => sameCommit(x.sha, y.sha)))
+}
+
+/**
+ * The folder's newest commit is not the head of the environment's branch: only a pull request takes it to production.
+ * With the head unknown, the commits that never left the folder say it.
+ */
+export function aheadOf(s: Status, envId: string): boolean {
+  const { not_served, unsent } = s.project?.checkout ?? {}
+  const head = envHead(s, envId)
+  return !!not_served?.length && (head ? !sameCommit(head, not_served[0].sha) : !!unsent?.length)
 }
 
 /** "your commit Explain the swaps, not on GitHub yet", after "Includes" or "Leaves out". Null: none. */

@@ -7,6 +7,10 @@ use serde_json::{Value, json};
 /// sentence that says it to the person. The harness refuses it to an agent.
 const WORKER_NOTE: &str = "worker_note";
 
+/// The mark of a message a worker, or a screen, wrote around the person's words (`options.person_text` of
+/// `harness::send`): the words, which are all of it that is theirs.
+const PERSON_TEXT: &str = "person_text";
+
 /// What the harness puts on the origin of each. `harness::send` takes no origin, so no message that
 /// somebody sends can have one.
 const NOTES: [&str; 7] = [
@@ -35,6 +39,22 @@ pub fn worker_note(worker: &str, says: &str) -> Option<Value> {
 /// What a worker's own message says to the person: shown in place of the message, and as no word of theirs.
 pub fn said_by_a_worker(origin: Option<&Value>) -> Option<&str> {
     origin?.get(WORKER_NOTE)?.as_str()
+}
+
+/// The origin of a message that has more in it than `words`, which are the person's.
+pub fn around_the_persons(words: &str) -> Option<Value> {
+    let words = words.trim();
+    (!words.is_empty()).then(|| json!({ PERSON_TEXT: words }))
+}
+
+/// The person's words in a message with more in it: shown in its place, as theirs.
+pub fn words_of_the_person(origin: Option<&Value>) -> Option<&str> {
+    origin?.get(PERSON_TEXT)?.as_str()
+}
+
+/// Whether a `user` message with this origin is the person's: one that came as they wrote it has none.
+pub fn is_the_persons(origin: Option<&Value>) -> bool {
+    origin.is_none() || words_of_the_person(origin).is_some()
 }
 
 /// Whether the harness, or a worker by itself, wrote the message of an entry with this origin. False is
@@ -107,6 +127,10 @@ mod tests {
         ] {
             assert!(!harness_wrote(Some(&other)), "{other}");
         }
+        let theirs = around_the_persons(" Ship it ").unwrap();
+        assert!(!harness_wrote(Some(&theirs)) && is_the_persons(Some(&theirs)));
+        assert_eq!(words_of_the_person(Some(&theirs)), Some("Ship it"));
+        assert_eq!(around_the_persons(" "), None);
         assert!(!harness_wrote(None));
         let note = worker_note("iii-cloud", " It told\n your agent. ").unwrap();
         assert_eq!(said_by_a_worker(Some(&note)), Some("It told your agent."));

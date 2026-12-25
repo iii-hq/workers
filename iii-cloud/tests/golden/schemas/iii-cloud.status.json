@@ -2486,6 +2486,13 @@
             "description": "`iii-cloud::handoff::stop {id}` ends it, from anywhere, in one call.",
             "type": "string"
           },
+          "name": {
+            "description": "What its chat is called, as Activity and iii cloud show it, where `title` is only the error it is about.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "now": {
             "description": "It may act there now. False: it was stopped or done, or it goes less far by now.",
             "type": "boolean"

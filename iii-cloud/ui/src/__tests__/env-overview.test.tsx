@@ -552,6 +552,31 @@ describe('the next-action card: when two states apply, the first of the order wi
     expect(state([newer])).toBe('failed')
   })
 
+  it('a commit of the folder that production lacks goes by a pull request: its button takes it there (R11)', () => {
+    const p = base.project!
+    const mine = { sha: '87a7c60'.padEnd(40, '0'), message: 'Prepare the offers' }
+    const s = (head: string | null, unsent = [mine]): Status => ({
+      ...base,
+      check: null,
+      pr: null,
+      agent: null,
+      project: {
+        ...p,
+        checkout: { ...p.checkout, changed_files: [], not_served: [mine], unsent },
+        cloud_projects: [{ ...p.cloud_project!, environments: [{ ...ENV, head }] }],
+      } as NonNullable<Status['project']>,
+    })
+    const at = (x: Status) => nextAction(x, ENV.id, { live: { id: 'x', sha: 'a'.repeat(40) } })
+    for (const one of [at(s('a'.repeat(40))), at(s(null))]) {
+      expect(one.title).toContain("isn't on production · 87a7c60 Prepare the offers")
+      expect(one.detail).toBe('Your agent checks it here and opens the pull request. You deploy it.')
+      expect(one.action).toEqual({ label: 'Publish with your agent', kind: 'publish' })
+    }
+    // The branch has it: a check takes it from there, as it does with nothing known.
+    for (const one of [at(s(mine.sha)), at(s(null, []))])
+      expect(one.action).toEqual({ label: 'Deploy to production', kind: 'check' })
+  })
+
   it('a pull request beats the folder when nothing is live, and never when something is', () => {
     const s: Status = {
       ...base,

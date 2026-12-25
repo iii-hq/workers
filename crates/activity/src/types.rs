@@ -925,6 +925,10 @@ pub struct TranscriptMessage {
     /// `person` or `agent`; `system` is a note of this machine, such as what a worker told the agent.
     pub role: String,
     pub text: String,
+    /// The whole message the agent read, when `text` is only what the person reads of it: a note, or their
+    /// own words out of a message with more in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told: Option<String>,
     pub at: i64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub calls: Vec<String>,

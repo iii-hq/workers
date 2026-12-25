@@ -141,12 +141,13 @@ impl Ready {
         seen.iter().find(|e| e.id == self.environment)
     }
 
-    /// The words of the worker's own title of the chat. None while the environment's name is not known.
+    /// The words of the worker's own title of the chat, by what goes. None while the environment's name is not known.
     fn name(&self, seen: &[Environment]) -> Option<String> {
         let place = &self.environment(seen)?.name;
         let what = match self.number {
             Some(number) => format!("Fix #{number}"),
-            None if self.unpublished() => "Publish commits".to_owned(),
+            None if self.unpublished() && self.commits.is_some() => "Publish commits".to_owned(),
+            None if self.unpublished() => "Prepare the deploy".to_owned(),
             None if self.incident.is_some() => "Fix the live app".to_owned(),
             None if self.deployment.is_some() => return None,
             None => "Fix errors".to_owned(),
@@ -1120,6 +1121,7 @@ mod tests {
             let all = store.with_conn(raised).unwrap();
             (all[0].title.clone(), all[0].description.clone())
         };
+        let name = || store.with_conn(raised).unwrap()[0].of.name.clone().unwrap();
         let both = |title: &str, description: &str| (title.to_owned(), description.to_owned());
         // Whatever the folder has that is not live.
         place["not_live"] =
@@ -1132,6 +1134,7 @@ mod tests {
         );
         let goes = "Checked on this machine. Deploy it to put your commits live in production.";
         assert_eq!(said(), both("Ready to deploy · Ignora .venv/", goes));
+        assert_eq!(name(), "Publish commits · production");
         assert_eq!(button(&store), ("deploy".into(), "Deploy".into()));
         let three = of(&["Ignora .venv/", "Add coupons", "Fix"], 3);
         let next = told(
@@ -1148,7 +1151,7 @@ mod tests {
                 &format!("{goes} Leaves out your commit Later, not on GitHub yet."),
             )
         );
-        // None of theirs goes: it has the name of the work, and says what stays.
+        // None of theirs goes: it has the name of the work, which says no commit of theirs goes, and says what stays.
         let four = of(&["One", "Two", "Three"], 4);
         told(&store, "unpublished", ready(Value::Null, four), &place);
         assert_eq!(
@@ -1158,6 +1161,7 @@ mod tests {
                 "Checked on this machine. Deploy it to put the change live in production. Leaves out your 4 commits, not on GitHub yet: One, Two, Three and 1 more.",
             )
         );
+        assert_eq!(name(), "Prepare the deploy · production");
         // A fix is a fix, whatever else waits in the folder.
         told(&store, FAILED, a_ready(1, "b"), &place);
         assert_eq!(items(&store)[1], open("Fix ready · 1 file"));

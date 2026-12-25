@@ -250,7 +250,10 @@ fn items(
                         lines.push(format!("attachment: {name}"));
                     }
                 }
-                push(lines.join("\n"), entry.origin.is_none());
+                push(
+                    lines.join("\n"),
+                    iii_activity::is_the_persons(entry.origin.as_ref()),
+                );
             }
             (Some(AgentMessage::Assistant(assistant)), _) if !assistant.streaming => {
                 let provider = &assistant.provider;

@@ -2185,7 +2185,7 @@ async fn start_session(ctx: &Ctx, h: &Handoff, message: &str) -> Option<String> 
         })?
         .to_string();
     let (provider, name) = model.split_once("::")?;
-    let mut metadata = json!({ "model": model });
+    let mut metadata = json!({ "model": model, "title_by": crate::fix::NAMED });
     if !h.workspace_path.is_empty() {
         metadata["fs_scope"] = json!({ "root": h.workspace_path });
     }
@@ -2193,13 +2193,11 @@ async fn start_session(ctx: &Ctx, h: &Handoff, message: &str) -> Option<String> 
         metadata["project_id"] = json!(project);
     }
     // Activity and iii cloud know a chat by its title alone.
-    let what = match h.kind {
-        HandoffKind::LiveFix => "Fix the live app",
-        _ => "iii cloud",
-    };
-    let title = match &h.env {
-        Some(env) => format!("{what} · {}", env.name),
-        None => what.to_string(),
+    let title = match (h.kind, &h.env) {
+        (HandoffKind::LiveFix, env) => crate::live::name(env.as_ref().map(|e| e.name.as_str())),
+        (HandoffKind::Ask, Some(env)) => format!("iii cloud · {}", env.name),
+        (_, Some(env)) => ctx.store.read(|s| crate::fix::name(s, h, env)),
+        (_, None) => "iii cloud".into(),
     };
     let mut request = json!({
         "message": message,

@@ -28,6 +28,7 @@ import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { newMessageId, newSessionId } from '@/lib/session-id'
 import { fetchTranscript, fetchTranscriptRange } from '@/lib/sessions/api'
+import { personTextOf } from '@/lib/sessions/entry-mapper'
 import { type ModelId, SPEED_STANDARD, THINKING_LOWEST } from '@/types/chat'
 import type { PendingApprovalRecord } from '@/types/iii-agent-event'
 import {
@@ -239,6 +240,17 @@ export function buildMessageInput(
   }
 }
 
+/** `context` on lines of its own, on top of the message. */
+function withContext(
+  message: ReturnType<typeof buildMessageInput>,
+  context: string | undefined,
+): typeof message {
+  if (!context) return message
+  if (typeof message === 'string') return `${context}\n${message}`
+  const lines = { type: 'text' as const, text: context }
+  return { ...message, content: [lines, ...message.content] }
+}
+
 /**
  * Assemble the `harness::send` request shared by the stream kickoff and the
  * mid-stream queue path — model/provider resolution, thinking level, the
@@ -275,11 +287,14 @@ async function buildSendRequest(
     }
   }
 
-  const message = buildMessageInput(
-    prompt,
-    opts?.attachedBlocks ?? [],
-    opts?.attachedImages ?? [],
-    opts?.attachedFiles ?? [],
+  const message = withContext(
+    buildMessageInput(
+      prompt,
+      opts?.attachedBlocks ?? [],
+      opts?.attachedImages ?? [],
+      opts?.attachedFiles ?? [],
+    ),
+    opts?.context,
   )
 
   return {
@@ -292,6 +307,7 @@ async function buildSendRequest(
     session: { metadata: { surface: 'console' } },
     options: {
       functions: functionPolicy,
+      ...(opts?.context ? { person_text: prompt } : {}),
       ...(opts?.agent ? { agent: opts.agent } : {}),
       ...toSystemPromptOptions(opts?.systemPrompt),
       ...toSkillOptions(opts?.skills),
@@ -583,10 +599,12 @@ async function realListQueued(
   const status = await getTurnStatus(client, sessionId).catch(() => null)
   return (status?.queued ?? []).map((row) => ({
     id: row.entry_id,
-    text: (row.message.content ?? [])
-      .filter((b) => b.type === 'text' && typeof b.text === 'string')
-      .map((b) => b.text)
-      .join('\n'),
+    text:
+      personTextOf(row.origin) ??
+      (row.message.content ?? [])
+        .filter((b) => b.type === 'text' && typeof b.text === 'string')
+        .map((b) => b.text)
+        .join('\n'),
     queuedAt: row.queued_at,
     channel: row.channel,
     origin: row.origin,

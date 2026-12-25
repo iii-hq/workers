@@ -33,6 +33,7 @@ import { PaneConfigurationProvider } from '@/lib/pane-configuration'
 import { requestPanelOpen, requestScreenOpen } from '@/lib/panel-context'
 import { rememberPage } from '@/lib/remembered-pages'
 import { acquireScreenWakeLock } from '@/lib/screen-wake-lock'
+import { saveDraftContext } from '@/lib/storage'
 import { requestThinkingLevelChange } from '@/lib/thinking-level-request'
 import { ExtensionScopeProvider } from '@/lib/ui-scope'
 import {
@@ -449,6 +450,7 @@ function makeHost(
           ? conversationAdapter.openDraft(draft, options)
           : conversationAdapter.openDraft(draft)
       },
+      setDraftContext: saveDraftContext,
       registerSessionChip(chip) {
         const Chip = chip.render
         return track(

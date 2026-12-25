@@ -259,6 +259,12 @@ pub async fn clear(ctx: &Arc<Ctx>, id: String) -> Res<()> {
         })
 }
 
+/// What a fix of the live app is called everywhere: in its chat, in Activity, in My work and in a notice.
+pub fn name(env: Option<&str>) -> String {
+    let what = "Fix the live app";
+    env.map_or(what.into(), |env| format!("{what} · {env}"))
+}
+
 /// The first words of a live fix the person started with a click.
 pub fn first_words(place: &Site) -> String {
     let project = place.home.project.as_deref().unwrap_or("the project");

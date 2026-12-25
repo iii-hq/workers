@@ -110,7 +110,8 @@ fn by_fix(messages: &[TranscriptMessage]) -> HashMap<String, Vec<Answer>> {
     let (mut now, mut to) = (None, "");
     for message in messages {
         if message.role != "agent" {
-            let mark = message.text.strip_prefix(MARKED);
+            let told = message.told.as_ref().unwrap_or(&message.text);
+            let mark = told.strip_prefix(MARKED);
             now = mark.and_then(|mark| mark.get(..MARK)).or(now);
             to = &message.id;
         } else if let (Some(fix), Some(line)) = (now, last_sentence(&message.text)) {
@@ -764,6 +765,7 @@ mod tests {
             id: text.chars().take(6).collect(),
             role: role.into(),
             text: text.into(),
+            told: None,
             at: 0,
             calls: vec![],
             failed: vec![],
@@ -781,10 +783,14 @@ mod tests {
             says("agent", "It was `brindes.py`."),
             says("person", "Fix #10 too."),
             says("agent", "The fix of #10 is next in line."),
-            says(
-                "person",
-                "iii-cloud hand-off bbbbbbbb\nFix #10 in production.",
-            ),
+            // A note says it in the person's language: the mark is in what the agent read (R10).
+            TranscriptMessage {
+                told: Some("iii-cloud hand-off bbbbbbbb\nFix #10 in production.".into()),
+                ..says(
+                    "system",
+                    "iii cloud asked your agent to fix #10 in production.",
+                )
+            },
             says("agent", ""),
             says("agent", "If #2 is merged first, #3 shows one change."),
         ]);

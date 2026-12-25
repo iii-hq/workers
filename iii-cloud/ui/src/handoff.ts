@@ -114,7 +114,7 @@ export async function handOff(
             : more.problems?.length
               ? scopedMessage(status, more.problems)
               : handoffMessage(status))
-  const plain = [sentence, HANDOFF_POINTER].join('\n')
+  const plain = [HANDOFF_POINTER, sentence].join('\n')
   setLaunch({ kind: 'launching' })
   let made: HandoffResult | undefined
   try {
@@ -204,13 +204,13 @@ export async function handOff(
     setLaunch({ kind: 'waiting', check: status.check?.id })
     return true
   }
-  const marked = [made?.marker, plain].filter(Boolean).join('\n')
+  const context = [made?.marker, HANDOFF_POINTER].filter(Boolean).join('\n')
   // A retry is the person's click: never the automatic one.
   const retry = () => void handOff(host, status, kind, deploy, choice, text, { ...more, auto: false })
   try {
     // The work goes by this name in the chat, in Activity and in My work, for as long as it lasts.
     const title = kind === 'auto' || kind === 'ready' ? workName(status) : sentence
-    const ok = await launchChat(host, status, marked, title, !!more.auto, id, answerBack)
+    const ok = await launchChat(host, status, { context, sentence }, title, !!more.auto, id, answerBack)
     setLaunch(ok ? { kind: 'started' } : { kind: 'error', retry })
   } catch {
     setLaunch({ kind: 'error', retry })
@@ -227,19 +227,24 @@ const FIX_TIMEOUT_MS = 120_000
 /** The fix is kept, and the agent it waits for has a question open. */
 const AFTER_THE_ANSWER = 'Answer it in the chat first. This fix starts by itself when your agent ends what it is on.'
 
+/** The commits of the person's folder that production doesn't have (`PublishButton`). */
+export const publish = async (host: Host, status: Status): Promise<boolean> =>
+  hasAgentContext(status) && !isLaunching() && startFix(host, status, 'ready')
+
 /**
- * The fix of a deployment that failed or that its plan blocks, or of what is live, in one press: the same request iii cloud sends (`target`). The
+ * The fix of a deployment that failed or that its plan blocks, or of what is live, or the person's commits on their
+ * way, in one press: the same request iii cloud sends (`target`). The
  * worker starts the chat itself, in the project, reads the failure before anything changes, and follows the fix until
  * it is ready to deploy ("Fix ready" in Needs you). No draft: there is nothing for the person to send.
  */
 async function startFix(
   host: Host,
   status: Status,
-  kind: 'deploy_fix' | 'live_fix',
-  deploy: Deploy | undefined,
-  text: string | undefined,
-  live: LiveFix | undefined,
-  pressed: boolean | undefined,
+  kind: 'deploy_fix' | 'live_fix' | 'ready',
+  deploy?: Deploy,
+  text?: string,
+  live?: LiveFix,
+  pressed?: boolean,
 ): Promise<boolean> {
   const p = status.project
   const env = live?.env ?? deploy?.environment_id ?? p?.environment?.id
@@ -350,7 +355,8 @@ const drafts = new Map<string, string>()
 async function launchChat(
   host: Host,
   status: Status,
-  text: string,
+  /** `sentence` is the person's to read and change; `context` says to the agent where its brief is. */
+  { context, sentence }: { context: string; sentence: string },
   title: string,
   auto = false,
   handoffId?: string,
@@ -361,6 +367,9 @@ async function launchChat(
   if (!compose) return false
   const folder = workFolder(status)
   const chat = host.chat as NonNullable<Host['chat']>
+  // An older console has no place for what is the agent's alone: it goes in the text.
+  const whole = [context, sentence].join('\n')
+  const text = chat.setDraftContext ? sentence : whole
   const refused = (r: unknown) => r === 'ambiguous' || r === 'unavailable'
   // An automatic hand-off never takes the person's place: the console focuses the composer on every compose,
   // so the focus goes back to where it was (only when it moved).
@@ -372,6 +381,7 @@ async function launchChat(
     // (a) a draft chat, moved into the worktree: a click's holds the message, the automatic one's is sent
     const id = chat.openDraft({ text: auto ? '' : text, title }, { show: !auto })
     if (typeof id === 'string' && id) {
+      chat.setDraftContext?.(id, context)
       if (!auto && handoffId) drafts.set(handoffId, id)
       // The worker follows this chat by its id from its first send, and looks for no marker (an older worker has no bind).
       if (handoffId)
@@ -414,7 +424,7 @@ async function launchChat(
   }
   // (b) the chat in front of the person, wherever it is
   void named()
-  const sent = await compose({ text, submit: auto, beside: 'ext:iii-cloud' })
+  const sent = await compose({ text: whole, submit: auto, beside: 'ext:iii-cloud' })
   restore()
   if (auto && !refused(sent)) markChatBeside()
   return !refused(sent)

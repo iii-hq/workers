@@ -150,7 +150,10 @@ pub struct SendOptions {
     pub voice: Option<crate::side_chat::voice::SpokenMessage>,
     /// What the person typed, when a worker sends their words inside a message
     /// of its own: the language the agent answers in comes from it, and never
-    /// from the rest. Empty when nothing in the message is a person's.
+    /// from the rest. Empty when nothing in the message is a person's. When the
+    /// message has more in it than these words, every chat shows them alone,
+    /// as the person's (`person_text` on the entry's origin); that is nothing
+    /// in a send that an agent makes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub person_text: Option<String>,
     /// The message is a worker's own word to the agent, and no person's: one
@@ -656,9 +659,10 @@ pub(crate) async fn handle_from_invoke(
     caller_session_id: &str,
     caller_holds_session_lock: bool,
 ) -> Result<SendResponse, HarnessError> {
-    // An agent speaks for no worker.
+    // An agent speaks for no worker, and for no person.
     if let Some(options) = req.options.as_mut() {
         options.worker_note = None;
+        options.person_text = None;
     }
     let caller_holds_target_session_lock = caller_holds_target_session_lock(
         caller_session_id,
@@ -766,29 +770,50 @@ pub(super) fn expiry_origin(key: Option<&str>) -> Option<serde_json::Value> {
         .then(|| serde_json::json!({ "ask_expired": true }))
 }
 
-/// The origin of the entry a send becomes: the harness's own notice, or the
-/// note of the worker that sends it ([`SendOptions::worker_note`]).
+/// The origin of the entry a send becomes: the harness's own notice, the
+/// note of the worker that sends it ([`SendOptions::worker_note`]), or the
+/// person's words in a message with more in it ([`SendOptions::person_text`]).
 pub(super) fn origin_of(
     key: Option<&str>,
+    message: &AgentMessage,
     options: Option<&SendOptions>,
 ) -> Option<serde_json::Value> {
     let noted = || {
         let says = options?.worker_note.as_deref()?;
         worker_note(&iii_sdk::current_invocation()?, says)
     };
-    expiry_origin(key).or_else(noted)
+    let around = || {
+        let words = options?.person_text.as_deref()?;
+        persons_words(&iii_sdk::current_invocation()?, message, words)
+    };
+    expiry_origin(key).or_else(noted).or_else(around)
+}
+
+fn by_an_agent(ctx: &iii_sdk::InvocationCtx) -> bool {
+    let stamp = crate::clients::engine::SESSION_STAMP;
+    ctx.metadata
+        .as_ref()
+        .is_some_and(|metadata| metadata.get(stamp).is_some())
 }
 
 fn worker_note(ctx: &iii_sdk::InvocationCtx, says: &str) -> Option<serde_json::Value> {
-    let stamp = |metadata: &Value| {
-        metadata
-            .get(crate::clients::engine::SESSION_STAMP)
-            .is_some()
-    };
-    let by_an_agent = ctx.metadata.as_ref().is_some_and(stamp);
     // The engine names the worker of the calling connection, which a caller cannot set.
     let worker = ctx.caller.as_ref()?.worker_name.as_deref()?;
-    (!by_an_agent).then(|| iii_activity::worker_note(worker, says))?
+    (!by_an_agent(ctx)).then(|| iii_activity::worker_note(worker, says))?
+}
+
+/// `words`, when the message has more in it: only then is it not shown as it is.
+fn persons_words(
+    ctx: &iii_sdk::InvocationCtx,
+    message: &AgentMessage,
+    words: &str,
+) -> Option<serde_json::Value> {
+    let AgentMessage::User(user) = message else {
+        return None;
+    };
+    let whole = ContentBlock::join_text(&user.content);
+    let more = whole.trim() != words.trim();
+    (more && !by_an_agent(ctx)).then(|| iii_activity::around_the_persons(words))?
 }
 
 /// The text a person typed, as the `command` row keeps it.
@@ -1492,7 +1517,11 @@ async fn start_with_delivery_lock(
         .idempotency_key
         .as_ref()
         .map(|k| ids::idem_user_entry_id(k));
-    let origin = origin_of(req.idempotency_key.as_deref(), req.options.as_ref());
+    let origin = origin_of(
+        req.idempotency_key.as_deref(),
+        &message,
+        req.options.as_ref(),
+    );
 
     // Queue path: a `Running` step may be streaming — park the message as a
     // durable queue row the loop drains after the stream ends, instead of
@@ -1819,10 +1848,12 @@ pub async fn edit_queued(
         return Ok(EditQueuedResponse { updated: false });
     };
     let original = std::mem::replace(&mut row.message, normalize_message(req.message)?);
-    // Written over one of the harness's own notes, it is not the harness's any more.
-    row.origin = row
-        .origin
-        .filter(|origin| !iii_activity::harness_wrote(Some(origin)));
+    // Written over one of the harness's own notes, it is not the harness's any more, and over the
+    // person's words, it is all theirs.
+    row.origin = row.origin.filter(|origin| {
+        let around = iii_activity::words_of_the_person(Some(origin)).is_some();
+        !around && !iii_activity::harness_wrote(Some(origin))
+    });
     // Whoever writes over it says it now.
     row.by_person = Some(in_a_client(iii_sdk::current_invocation().as_ref()));
     crate::state::enqueue_message(&deps.iii, &row, timeout).await?;
@@ -3819,6 +3850,20 @@ mod tests {
         let agents = Some(crate::clients::engine::session_stamp("s2"));
         assert_eq!(worker_note(&ctx(agents, Some("harness")), says), None);
         assert_eq!(worker_note(&ctx(None, None), says), None);
+        // R10: the person's words out of a message with more in it, and never out of an agent's.
+        let whole = normalize_message(MessageInput::Text("Details: x\nShip it".into())).unwrap();
+        let typed = |stamp, words| persons_words(&ctx(stamp, Some("browser:1")), &whole, words);
+        let origin = typed(None, "Ship it");
+        assert_eq!(
+            iii_activity::words_of_the_person(origin.as_ref()),
+            Some("Ship it")
+        );
+        assert!(!iii_activity::harness_wrote(origin.as_ref()));
+        let agents = Some(crate::clients::engine::session_stamp("s2"));
+        let nothing_around = "Details: x\nShip it";
+        for (stamp, words) in [(agents, "Ship it"), (None, ""), (None, nothing_around)] {
+            assert_eq!(typed(stamp, words), None, "{words:?}");
+        }
     }
 
     // Prevents: a session a person's client creates having no origin, or a

@@ -577,7 +577,8 @@ export interface SessionTurnSummaryProps {
 }
 
 /**
- * A compact per-session summary rendered immediately above the composer.
+ * A compact per-session summary rendered immediately above the composer: a
+ * pill at the right, or the whole row when its element has `data-chat-wide`.
  * Duplicate `id`: last registration wins.
  */
 export interface SessionTurnSummaryRegistration {
@@ -777,8 +778,10 @@ export interface TranscriptRendererRegistration {
  * component positions itself (`position: fixed`) and opts back into
  * pointer events (the layer itself lets clicks through); it renders for as
  * long as the script is loaded, so it decides on its own when to show
- * something and when to render nothing. Duplicate `id`: last registration
- * wins.
+ * something and when to render nothing. On a phone, an element with
+ * `data-overlay-strip` at `top: var(--overlay-strip-top)` has a 44px line
+ * above the pane, which the console makes room for. Duplicate `id`: last
+ * registration wins.
  */
 export interface OverlayRegistration {
   /** kebab-case; convention `<worker>-<name>`. */
@@ -976,6 +979,15 @@ export interface Host {
      * 'chat:<id>' })` beside its page).
      */
     openDraft?(draft: { text: string; title?: string }, options?: { show?: boolean }): string | void
+    /**
+     * Lines for the agent alone, which go on top of the next message the
+     * chat sends (a chat of `openDraft`, by its id): where to read a brief, or
+     * an id the worker looks for. Neither the composer nor the message shows
+     * them, only the words the person sent; a draft they empty goes without.
+     * Absent on older consoles, where such lines have to be in the text;
+     * feature-detect.
+     */
+    setDraftContext?(sessionId: string, context: string): void
     /**
      * Hand text and files to a chat's composer, the way a drop or a paste
      * would, and put the caret there: the only chat open, else the one used

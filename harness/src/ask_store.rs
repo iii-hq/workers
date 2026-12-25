@@ -1730,7 +1730,8 @@ fn message_after(
     let Some(AgentMessage::User(user)) = &entry.message else {
         return None;
     };
-    if entry.origin.is_some() || is_ask_delivery(&entry.entry_id) || user.timestamp <= asked_at {
+    let theirs = iii_activity::is_the_persons(entry.origin.as_ref());
+    if !theirs || is_ask_delivery(&entry.entry_id) || user.timestamp <= asked_at {
         return None;
     }
     let text = crate::types::content::ContentBlock::join_text(&user.content);

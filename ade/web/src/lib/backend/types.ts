@@ -176,6 +176,8 @@ export interface ChatStreamOptions {
    * (chat harnesses M2). Absent on an engine without the catalogue.
    */
   harness?: string
+  /** Lines for the agent alone, on top of the prompt: the entry keeps the prompt as what the person typed. */
+  context?: string
   /** First-send skill curation. Undefined/empty means all skills. */
   skills?: string[]
   /**

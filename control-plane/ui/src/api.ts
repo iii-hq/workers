@@ -204,7 +204,13 @@ export function respond(iii: ExtensionIii, itemId: string, actionId: string, inp
 export function fetchResolved(iii: ExtensionIii): Promise<AttentionItem[]> {
   return iii
     .call<{ items: AttentionItem[] }>('control-plane::attention::list', { state: 'resolved', limit: 50 })
-    .then((r) => r.items.filter((i) => !isTogether(i)).slice(0, 12))
+    .then((r) =>
+      r.items
+        .filter((i) => !isTogether(i))
+        // They come by when they were asked: a person looks for what was answered last.
+        .sort((a, b) => (b.resolved_at ?? 0) - (a.resolved_at ?? 0))
+        .slice(0, 12),
+    )
 }
 
 /** What the machine recorded of these items: open again, or closed, how and by whom. */

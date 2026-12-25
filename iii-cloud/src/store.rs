@@ -409,6 +409,17 @@ impl State {
         })
     }
 
+    /// The copy has the folder's commits up to `tip`. Whether it is the one in use.
+    pub fn took_from_source(&mut self, copy: &str, tip: &str) -> bool {
+        self.worktree_source_sha.insert(copy.into(), tip.into());
+        let used = self.project.as_mut().and_then(|p| p.workspace.as_mut());
+        let Some(used) = used.filter(|w| w.path == copy) else {
+            return false;
+        };
+        used.source_sha = Some(tip.into());
+        true
+    }
+
     /// Whether the workspace is on what `check_id` was made for. A check with
     /// no record (or of another environment than the selected one) passes.
     pub fn source_unchanged(&self, check_id: &str) -> bool {

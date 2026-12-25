@@ -85,10 +85,12 @@ export function RecentlyResolved({ host, activities }: { host: Host; activities:
         {items.map((item) => (
           <span key={item.id} className="cp-ui-token">
             <Check size={16} />
-            <b>{askLine(item) ?? item.title ?? attentionKindWord(item.kind)}</b>
-            <span className="cp-ui-faint">
-              {resultText(item, activities)}
-              {item.resolved_at ? ` · ${formatRelative(item.resolved_at)}` : ''}
+            <span>
+              <b>{askLine(item) ?? item.title ?? attentionKindWord(item.kind)}</b>{' '}
+              <span className="cp-ui-faint">
+                {resultText(item, activities)}
+                {item.resolved_at ? ` · ${formatRelative(item.resolved_at)}` : ''}
+              </span>
             </span>
           </span>
         ))}
