@@ -117,7 +117,7 @@ export function MergeButton({
                 <span aria-hidden className="invisible col-start-1 row-start-1">
                   {short}
                 </span>
-                <span className="col-start-1 row-start-1 max-w-72 truncate">
+                <span className="col-start-1 row-start-1 max-w-64 truncate">
                   {label ?? short}
                 </span>
               </span>

@@ -157,7 +157,7 @@ it('only joins the queue where the branch has one', async () => {
   expect(label()).toBe('Add aaaaaaa to the merge queue of main?')
   await show({ queues: true, does: 'turn-on-auto-merge' })
   await click()
-  expect(label()).toBe('Add to the queue of main when checks pass?')
+  expect(label()).toBe('When checks pass, add to the queue of main?')
 })
 
 it('leaves the question to a dialog where there is one', async () => {
@@ -170,7 +170,7 @@ it('turns auto-merge on the same way', async () => {
   await show({ does: 'turn-on-auto-merge' })
   expect(label()).toBe('Auto-merge (squash and merge)')
   await click()
-  expect(label()).toBe('Auto-merge into main, later pushes too?')
+  expect(label()).toBe('Auto-merge, later pushes too, into main?')
   await click()
   expect(onConfirm).toHaveBeenCalledTimes(1)
 })
