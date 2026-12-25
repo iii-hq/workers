@@ -17,6 +17,7 @@
     "lint:design:prune": "eslint src --prune-suppressions",
     "test": "vitest run",
     "test:watch": "vitest",
+    "bench": "vitest bench --run",
     "test:e2e": "playwright test",
     "test:e2e:workers": "playwright test --config e2e/workers-harness/playwright.config.ts",
     "test:e2e:autocompact": "playwright test --config e2e/autocompact-harness/playwright.config.ts",
