@@ -3,6 +3,7 @@
 //!
 //! * [`context`]: the Execution Context of a session, stored at creation and
 //!   restored for every turn step.
+//! * [`opener`]: who opened a session that was made before its first message.
 //! * this module: provider `harness`, kind `agent.session`. A session is one
 //!   activity, `external_id` = its id. The snapshot lists every session that
 //!   is not finished (and those finished since `since_ms`); an `upsert` goes
@@ -18,6 +19,7 @@ pub mod admission;
 pub mod attention;
 pub mod context;
 pub mod conversation;
+pub(crate) mod opener;
 pub mod record;
 pub mod start;
 

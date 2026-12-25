@@ -1781,7 +1781,7 @@ async fn person_stamps_since(deps: &Deps) -> Result<i64, HarnessError> {
 /// ([`crate::types::turn::IdemRecord::person`]); `seen` keeps the answers
 /// of one pass. Nothing else on the row can tell: an agent's send to
 /// another session and a side chat's summary prompt carry no origin either.
-async fn stamped_by_person(
+pub(crate) async fn stamped_by_person(
     deps: &Deps,
     session_id: &str,
     entry_id: &str,

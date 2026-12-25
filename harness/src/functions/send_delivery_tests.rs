@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 
 #[path = "send_held_tests.rs"]
 mod held;
+#[path = "send_opener_tests.rs"]
+mod opened;
 
 #[derive(Default)]
 struct Data {
@@ -74,6 +76,15 @@ impl Data {
             |(_, children): &(&String, &Vec<String>)| children.iter().any(|child| child == session);
         if let Some((parent, _)) = self.children.iter().find(is_child) {
             metadata["parent_session_id"] = json!(parent);
+        }
+        metadata
+    }
+
+    /// [`Self::of_child`], with what `session::patch-meta` wrote over it.
+    fn with_patches(&self, session: &str, metadata: &Value) -> Value {
+        let mut metadata = self.of_child(session, metadata);
+        for (key, value) in self.patched.get(session).into_iter().flatten() {
+            metadata[key] = value.clone();
         }
         metadata
     }
@@ -188,12 +199,7 @@ impl Data {
             }
             "session::get" if self.gone => Ok(Value::Null),
             "session::get" => {
-                let mut metadata = self.of_child(session, &self.metadata);
-                if let Some(patched) = self.patched.get(session) {
-                    for (key, value) in patched {
-                        metadata[key] = value.clone();
-                    }
-                }
+                let metadata = self.with_patches(session, &self.metadata);
                 Ok(
                     json!({"meta":{"session_id":session,"metadata":metadata,"harness":self.harness,"status":self.status,"status_reason":self.status_reason,"updated_at":self.updated_at,"forked_from":self.forked_from.get(session)}}),
                 )
@@ -204,7 +210,7 @@ impl Data {
                 Ok(json!({}))
             }
             "session::ensure" => Ok(
-                json!({"created":false,"meta":{"session_id":session,"metadata":self.of_child(session, &json!({})),"harness":self.harness}}),
+                json!({"created":false,"meta":{"session_id":session,"metadata":self.with_patches(session, &json!({})),"harness":self.harness}}),
             ),
             "session::create" => Ok(json!({"session_id":"created-child"})),
             "session::list" => {
@@ -1272,6 +1278,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
             inherits_prompt,
             budget_ledger: None,
             voice: None,
+            opener: None,
         };
         seed_or_merge(&stack.deps, &cfg, "ext", stale.clone(), &d, false)
             .await
@@ -1314,6 +1321,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
         inherits_prompt: true,
         budget_ledger: None,
         voice: None,
+        opener: None,
     };
     seed_or_merge(&stack.deps, &cfg, "ext", other.clone(), &d, false)
         .await
@@ -3421,6 +3429,7 @@ async fn deliver_on_ledger(
             inherits_prompt: false,
             budget_ledger: Some(id),
             voice: None,
+            opener: None,
         },
     )
     .await
@@ -6352,6 +6361,7 @@ mod sent_again_after_a_crash {
                 inherits_prompt: true,
                 budget_ledger: None,
                 voice: None,
+                opener: None,
             };
             let (outcome, _) = deliver(&stack.deps, &cfg, "s", options, copy)
                 .await

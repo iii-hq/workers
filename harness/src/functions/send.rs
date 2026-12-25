@@ -8,6 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::activity::opener::{self, Opener};
 use crate::clients::session::MetaPatch;
 use crate::config::WorkerConfig;
 use crate::deps::Deps;
@@ -558,6 +559,14 @@ fn typed_by_the_person(ctx: Option<&iii_sdk::InvocationCtx>, req: &SendRequest) 
     from_person(ctx, req) && in_a_client(ctx)
 }
 
+/// Where the person typed a send, `None` for one that is not their words: in a
+/// client of theirs, or in iii cloud, which counts as the Chat here.
+pub(super) fn typed_in(said_by_person: Option<bool>) -> Option<&'static str> {
+    let ctx = iii_sdk::current_invocation();
+    let client = || caller_of(ctx.as_ref()).and_then(client_of);
+    (said_by_person == Some(true)).then(|| client().unwrap_or("chat"))
+}
+
 /// Whether the person makes this call, in a client of theirs.
 pub(crate) fn in_a_client(ctx: Option<&iii_sdk::InvocationCtx>) -> bool {
     !is_automated(ctx) && caller_of(ctx).and_then(client_of).is_some()
@@ -737,7 +746,7 @@ async fn handle_with_delivery_lock(
                 serde_json::json!({ "harness": target.harness, "what": "compact" }),
             ));
         }
-        return super::ext_turn::send(deps, req, target, stored).await;
+        return super::ext_turn::send(deps, req, target, stored, said.by_person).await;
     }
     if let Some(command) = command_of(&req) {
         return start_compaction(deps, req, command).await;
@@ -1375,8 +1384,9 @@ async fn start_with_delivery_lock(
         is_side_chat,
     );
     // What the session is created under (a workflow node, a parent session),
-    // for the local control plane: applied only when this send creates the
-    // session, so a person's chat an agent writes to later is not its child.
+    // for the local control plane: applied when this send creates the session,
+    // or writes the first message of one made before it ([`Opener`]), so a
+    // person's chat an agent writes to later is not its child.
     let metadata = crate::activity::context::with_creation_context(
         metadata,
         &iii_activity::ExecutionContext::current(),
@@ -1393,8 +1403,15 @@ async fn start_with_delivery_lock(
     if let Some(id) = req.session_id.as_deref() {
         super::delete_session_tree::ensure_live(deps, id).await?;
     }
-    let session_id = match &req.session_id {
-        Some(id) if require_existing => id.clone(),
+    let opened_by = |stored: &serde_json::Map<String, Value>| {
+        let origin = metadata.as_ref();
+        let origin = origin.and_then(|m| m.get(crate::activity::context::METADATA_KEY));
+        Opener::of(stored, origin.cloned(), typed_in(said.by_person))
+    };
+    let (session_id, opener) = match &req.session_id {
+        Some(id) if require_existing => {
+            (id.clone(), existing_metadata.as_ref().and_then(opened_by))
+        }
         Some(id) => {
             let ensured = session
                 .ensure(
@@ -1406,6 +1423,7 @@ async fn start_with_delivery_lock(
                 )
                 .await?;
             super::harnesses::check_session_harness(req.harness.as_deref(), id, &ensured.harness)?;
+            let opener = opened_by(&ensured.metadata);
             // Console materialises its draft before calling harness::send, so
             // ensure cannot apply the authoritative Directory snapshot, nor a
             // response language pinned by this send, on creation. Merge them
@@ -1451,17 +1469,18 @@ async fn start_with_delivery_lock(
                     Ok(()) => {}
                 }
             }
-            id.clone()
+            (id.clone(), opener)
         }
         None => {
-            session
+            let id = session
                 .create(
                     super::harnesses::III,
                     title.as_deref(),
                     metadata.as_ref(),
                     kind.as_deref(),
                 )
-                .await?
+                .await?;
+            (id, None)
         }
     };
     tag_failed_send_with_session(
@@ -1558,6 +1577,7 @@ async fn start_with_delivery_lock(
                     .and_then(|options| options.budget_ledger.as_ref())
                     .map(|ledger| ledger.id.as_str()),
                 voice: voice.as_ref(),
+                opener: opener.as_ref(),
             },
         )
         .await,
@@ -1678,6 +1698,7 @@ pub async fn inject(
             inherits_prompt: true,
             budget_ledger: None,
             voice: None,
+            opener: None,
         },
     )
     .await
@@ -2036,6 +2057,8 @@ async fn try_enqueue(
         ..*d
     };
     record_recall_delivery(deps, session_id, &d).await?;
+    // Before the turn that runs can take the message in.
+    opener::note(deps, session_id, d.opener, &entry_id).await;
     let mut row = crate::state::QueuedMessage {
         id,
         session_id: session_id.to_string(),
@@ -2289,6 +2312,8 @@ pub(crate) struct Delivery<'a> {
     pub budget_ledger: Option<&'a str>,
     /// The person said it aloud, in a side chat.
     pub voice: Option<&'a crate::side_chat::voice::SpokenMessage>,
+    /// Who opened the session, when it does not say and this message may.
+    pub opener: Option<&'a Opener>,
 }
 
 impl Delivery<'_> {
@@ -2416,6 +2441,7 @@ pub(crate) async fn deliver(
                 // As in ordinary delivery: topology guards liveness and the
                 // append, not the seed's enqueue retries.
                 drop(topology);
+                opener::note(deps, session_id, d.opener, &appended).await;
                 let outcome = seed_or_merge(deps, cfg, session_id, options, &d, false).await?;
                 Ok((outcome, appended))
             },
@@ -2430,6 +2456,7 @@ pub(crate) async fn deliver(
         .append(session_id, d.message, d.entry_id, None, d.origin)
         .await?;
     drop(topology);
+    opener::note(deps, session_id, d.opener, &appended).await;
     // Every whole-record seed/merge writer uses the turn loop's session lock.
     // An in-turn send targeting its own session already holds that
     // non-reentrant lock; every other target acquires it here.

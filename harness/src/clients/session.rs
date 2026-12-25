@@ -972,6 +972,14 @@ impl SessionClient {
             }))
     }
 
+    /// The entry id of the session's first message, whoever wrote it; `None`
+    /// when there is none yet.
+    pub async fn first_entry_id(&self, session_id: &str) -> Result<Option<String>, HarnessError> {
+        let payload = json!({ "session_id": session_id, "limit": 1, "content": "usage" });
+        let page = self.call("session::messages", payload).await?;
+        Ok(page["messages"][0]["entry_id"].as_str().map(str::to_owned))
+    }
+
     /// Load the **entire** active path, oldest first. `include_custom`
     /// interleaves `kind: custom` entries (where the compaction record lives).
     ///

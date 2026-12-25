@@ -1571,6 +1571,7 @@ async fn words_written_down_as_an_approval_opens_come_back_too() {
             written_at: None,
             by_person: None,
             voice: Some(&voice),
+            opener: None,
             keyed: false,
         },
     )
