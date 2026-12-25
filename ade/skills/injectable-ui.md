@@ -275,24 +275,37 @@ Never bundle Monaco, CodeMirror, a diff renderer, or an ANSI parser; use
 ### Broadcast mode
 
 Somebody who shares their screen can hide personal details. The console then
-paints over emails, phone numbers, IP addresses, keys, tokens, passwords and
-amounts of money in worker pages too, shadow roots included, and blanks
-pictures, videos, canvases, terminals and embedded pages. A page does nothing
-for that. `<html data-broadcast>` is there for as long as it is on, for what
-the console can't know:
+paints over what it finds by its form in the text of worker pages too, open
+shadow roots included: emails, IP addresses, phone numbers with a country
+code, amounts of money, keys and tokens with a known prefix, and what stands
+behind a label such as `password:` in the same line. Pictures, videos,
+canvases, embedded pages and xterm.js terminals go blank.
 
-- A detail without a pattern, such as a customer's name or an account's ID:
-  cover it while the attribute is set, and don't show it on hover either.
-- A picture set as a CSS background isn't blanked: hide it if somebody can be
-  recognised in it.
+It can't know the rest, so a page covers that itself for as long as
+`<html data-broadcast>` is there, and doesn't show it on hover either:
+
+- a detail without such a form: a customer's name, an account's ID, a phone
+  number without its country, a key of a plain hex string;
+- a secret whose label is in another line or cell, such as `<dt>Password</dt>`
+  beside its `<dd>`, and one split over the lines of `AnsiText` or
+  `TerminalStream`, which are text like any other;
+- a CSS background and an SVG `<image>` in which somebody can be recognised.
+
+Two attributes say it the other way round, or for a field:
+
 - `data-broadcast-safe` on an `<img>`, `<video>` or `<canvas>` with nothing
   personal in it (a logo, a waveform) keeps it visible.
 - `data-broadcast-field` on a field whose secret can be shown keeps it covered.
 
-Follow it in the style sheet (`html[data-broadcast] .mywork-customer`), or
-with a `MutationObserver` on the attribute where a script has to know. Only
-the console sets it. Hide by style alone: what is copied and sent stays the
-same.
+Follow it in the style sheet, or with a `MutationObserver` on the attribute
+where a script has to know. Only the console sets it. Hide by style alone:
+what is copied and sent stays the same.
+
+```css
+[data-iii-ui="mywork"] .mywork-customer:is([data-broadcast] *) {
+  visibility: hidden;
+}
+```
 
 ### Lazy modules
 
