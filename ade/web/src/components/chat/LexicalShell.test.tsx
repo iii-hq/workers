@@ -533,6 +533,35 @@ describe('composer keyboard submission with a typeahead', () => {
     expect(markdown(editor)).toContain('shell::exec')
   })
 
+  // Prevents: "/side why" typed fast, and Enter does nothing at all.
+  it.each(['/co', '@sh'])(
+    'Enter sends when the text went on before the %s menu was drawn',
+    async (query) => {
+      const { editor, editable, onSubmit } = await renderComposer({
+        functionEntries,
+        content: () => $paragraph('x'),
+      })
+      await settle()
+      const write = (text: string) =>
+        editor.update(
+          () => {
+            $getRoot().clear()
+            $paragraph(text)
+            $getRoot().selectEnd()
+          },
+          { discrete: true },
+        )
+      // One act: React draws nothing in between.
+      await act(async () => {
+        write(query)
+        write(`${query} why`)
+      })
+      await settle()
+      await pressEnter(editable, {})
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+    },
+  )
+
   it('the / menu offers /compact, and Enter picks it', async () => {
     const { editor, editable, onSubmit } = await renderComposer({
       content: () => $paragraph('/comp'),
