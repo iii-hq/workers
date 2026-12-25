@@ -1700,6 +1700,9 @@ pub struct Handoff {
     /// "Continue" messages the worker posted in the chat (at most 3).
     #[serde(default)]
     pub continues: u32,
+    /// The commit the last of them went out for: an agent that ends on it again changed nothing for it.
+    #[serde(default)]
+    pub continued_on: Option<String>,
     /// When the worker last tried a "continue" (sent or refused): until the
     /// session works again, or a stall passes, it tries no other.
     #[serde(default)]
