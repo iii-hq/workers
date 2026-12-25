@@ -72,6 +72,7 @@ function ctx(ids: string[], activeId: string | null) {
   const conversations = ids.map(conversation)
   return {
     conversations,
+    archivedConversations: { chats: [], below: [] },
     activeId,
     active: conversations.find((c) => c.id === activeId) ?? null,
     watchConversation: vi.fn(() => vi.fn()),

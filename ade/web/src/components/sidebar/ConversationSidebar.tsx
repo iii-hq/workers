@@ -27,20 +27,25 @@ import {
 import { UsageFooter } from '@/components/chat/UsageFooter'
 import { ProjectMenu } from '@/components/projects/ProjectMenu'
 import { Button } from '@/components/shadcn/button'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
+import type { ArchivedConversations } from '@/hooks/use-archived-conversations'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import type { OlderConversations } from '@/hooks/use-older-conversations'
 import { useStableActions } from '@/hooks/use-stable-actions'
 import { useUnsentRows, useUnsentTexts } from '@/hooks/use-unsent-rows'
+import { isChildSession } from '@/lib/archive-calls'
+import { archiveHolds } from '@/lib/archive-hold'
 import type { ChatProject } from '@/lib/backend/projects'
-import { hideSideChats } from '@/lib/chat-aside'
+import { hideSideChats, sideChatOf } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
 import { moveBeside, useChatListArrangement } from '@/lib/chat-list-arrangement'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import {
   ARCHIVED_GROUP_KEY,
+  type ConversationGroup,
   type ConversationGrouping,
   capProjectRoots,
   countConversations,
@@ -91,16 +96,18 @@ import {
   sidebarProviderEntries,
   usedHarnessIds,
 } from './conversation-thread'
+import { FiledHereLine } from './FiledHereLine'
 import {
   type ConversationRowActions,
   ListedConversationRow,
 } from './ListedConversationRow'
 import { ListedConversations } from './listed-conversations'
-import { OlderChats } from './OlderChats'
+import { ArchiveEnd, OlderChats } from './OlderChats'
 import { SidebarDraftRow } from './thread-row/SidebarDraftRow'
 import { draftCardHeight } from './thread-row/sidebarRowLines'
 import { refuseStrayFiles } from './thread-row/workspaceFileDrop'
 import { UndoNotice } from './UndoNotice'
+import { useFiledHere, useForgetArchivedElsewhere } from './use-filed-here'
 import { useUndoableList } from './use-undoable-list'
 import './conversation-tree.css'
 
@@ -112,6 +119,8 @@ interface ConversationSidebarProps {
   conversations: Conversation[]
   /** The chats past the end of `conversations`, read as the list is scrolled. */
   older?: OlderConversations
+  /** The archive the engine keeps. */
+  archive?: ArchivedConversations
   activeId: string | null
   /** Touch-sized rows and always-visible actions when the list is the whole narrow page. */
   narrow?: boolean
@@ -182,6 +191,29 @@ const LIST_VIEW_KEY = 'iii-chat-list-view'
 const DRAG_MIME = 'application/x-iii-chat-list-item'
 /** The drag scope of the project headers themselves. */
 const GROUPS_SCOPE = '__groups__'
+const NO_CHATS: Conversation[] = []
+
+/** An archive that could not be read has a section to say so in. */
+function withArchiveSection(
+  groups: ConversationGroup[],
+  failed: boolean,
+): ConversationGroup[] {
+  if (!failed || groups.some(({ key }) => key === ARCHIVED_GROUP_KEY))
+    return groups
+  const { length } = groups.filter((group) => !group.archived)
+  return [
+    ...groups.slice(0, length),
+    { key: ARCHIVED_GROUP_KEY, label: 'Archived', roots: [], archived: true },
+    ...groups.slice(length),
+  ]
+}
+
+/** How many are archived, as far as the archive was read. */
+const archiveCount = (
+  count: number,
+  { hasMore, failed }: ArchivedConversations,
+) => (hasMore ? `${count}+` : failed && count === 0 ? '' : String(count))
+
 /** Collapse-set entries that mean the opposite: an archived section opened. */
 const OPEN_PREFIX = 'open:'
 
@@ -296,6 +328,7 @@ function loadListView(): ConversationListView {
 export function ConversationSidebar({
   conversations,
   older,
+  archive,
   activeId,
   narrow = false,
   toggleGutter = false,
@@ -410,7 +443,20 @@ export function ConversationSidebar({
   const filing = useChatListArrangement()
   const { arrangement, archivedChats, archivedGroups, moveRow, moveGroup } =
     filing
-  const undoable = useUndoableList(pins, filing)
+  const undoable = useUndoableList(pins, filing, archive)
+  /* The Archived section holds the engine's archive and what this browser
+     filed by itself. */
+  const inArchive = archive?.available ? archive.chats : NO_CHATS
+  /* Their sub-agents and side chats go with them, a kept side chat too. */
+  const belowArchived = archive?.available ? archive.below : NO_CHATS
+  const archivedIds = useMemo(
+    () =>
+      new Set([
+        ...[...inArchive, ...belowArchived].map((c) => c.id),
+        ...archivedChats,
+      ]),
+    [inArchive, belowArchived, archivedChats],
+  )
 
   /* Pinned chats, a project's chats and the projects themselves rearrange by
  drag, each within its own scope (a pin never lands among a project's chats).
@@ -498,20 +544,24 @@ export function ConversationSidebar({
         : savedPinned,
     [preview, savedPinned],
   )
+  const filed = useMemo(
+    () => ({ ...arrangement, archivedChats: [...archivedIds] }),
+    [arrangement, archivedIds],
+  )
   const shownArrangement = useMemo(
     () =>
       !preview || preview.scope === PINNED_GROUP_KEY
-        ? arrangement
+        ? filed
         : preview.scope === GROUPS_SCOPE
-          ? { ...arrangement, groupOrder: preview.order }
+          ? { ...filed, groupOrder: preview.order }
           : {
-              ...arrangement,
+              ...filed,
               rowOrder: {
                 ...arrangement.rowOrder,
                 [preview.scope]: preview.order,
               },
             },
-    [arrangement, preview],
+    [filed, arrangement.rowOrder, preview],
   )
   const reorderFor = useCallback(
     (
@@ -620,24 +670,30 @@ export function ConversationSidebar({
   /* What was written and never sent leads the list, whatever it is filtered
  or grouped by. */
   const unsent = useUnsentRows(conversations, activeId)
-  const unsentText = useUnsentTexts(conversations, activeId)
 
   /* A chat joins the list itself on its first send. The kind filter runs on the flat
  list before the tree is built, judging each row by its root's kind, so
  hiding a kind hides whole subtrees and search matches inside them alike. */
-  const started = useMemo(
-    // A side chat (and what it spawned) lives in its conversation's side
-    // panel until it is kept.
-    () => hideSideChats(conversations.filter((c) => !c.draft)),
-    [conversations],
+  const held = useMemo(
+    () => [
+      ...conversations.filter((c) => !c.draft),
+      ...inArchive,
+      ...belowArchived,
+    ],
+    [conversations, inArchive, belowArchived],
   )
+  // Archived chats too: nothing else says that words wait in one.
+  const unsentText = useUnsentTexts(held, activeId)
+  // A side chat (and what it spawned) lives in its conversation's side
+  // panel until it is kept.
+  const started = useMemo(() => hideSideChats(held), [held])
   const visible = useMemo(
     () => filterConversationsByKind(started, view.kinds),
     [started, view.kinds],
   )
   const byId = useMemo(
-    () => new Map(conversations.map((c) => [c.id, c])),
-    [conversations],
+    () => new Map([...held, ...conversations].map((c) => [c.id, c])),
+    [held, conversations],
   )
   /* Pinned chats show however old they are, so the ones past the end of the
      list are read by themselves. */
@@ -656,6 +712,64 @@ export function ConversationSidebar({
     [visible, view.sort],
   )
 
+  /* What speaks against archiving each chat. Without the engine's archive a
+     chat is only filed here, and still seen; until that is known, it counts. */
+  const canArchiveInEngine = archive?.available === true
+  const mayArchiveInEngine =
+    archive !== undefined && archive.available !== false
+  const holds = useMemo(
+    () => archiveHolds(mayArchiveInEngine ? held : NO_CHATS),
+    [mayArchiveInEngine, held],
+  )
+  const [askArchive, setAskArchive] = useState<{
+    id: string
+    title: string
+  } | null>(null)
+  const toggleArchive = (id: string) => {
+    if (holds.get(id) === 'asks' && !archivedIds.has(id))
+      setAskArchive({ id, title: byId.get(id)?.title ?? '' })
+    else undoable.archive(id)
+  }
+  /* Filed in this browser before the engine's archive was used here. */
+  useForgetArchivedElsewhere(archive, archivedChats, filing.archiveChat)
+  const filedOnlyHere = useMemo(() => {
+    const engineHas = new Set(inArchive.map((c) => c.id))
+    return [...archivedChats].filter((id) => {
+      const c = byId.get(id)
+      return c && !engineHas.has(id) && !isChildSession(c)
+    })
+  }, [archivedChats, inArchive, byId])
+  const filedHere = useFiledHere({
+    engine: archive,
+    filed: filedOnlyHere,
+    held: useCallback((id: string) => holds.get(id) !== undefined, [holds]),
+    file: filing.archiveChat,
+  })
+  /* Those past the end of the list are read by themselves, once the section is
+     open: what is gone, or archived in the engine by now, isn't found. */
+  const archiveOpen =
+    canArchiveInEngine && !isFolded({ key: ARCHIVED_GROUP_KEY, archived: true })
+  useEffect(() => {
+    if (archiveOpen && older?.hasMore)
+      older.read([...archivedChats].filter((id) => !byId.has(id)))
+  }, [archiveOpen, older, archivedChats, byId])
+
+  const filedShown = filedHere.shown
+  /* The section's end stays once it was used, as the list's does
+     (OlderChats): the keyboard keeps its place when the last page is in. */
+  const [archiveReadOn, setArchiveReadOn] = useState(false)
+
+  /* The folded section says it when one of its chats needs the person. */
+  const inEngineArchive = new Set(
+    [...inArchive, ...belowArchived].map((c) => c.id),
+  )
+  const asksInArchive = started.filter((c) => {
+    if (!inEngineArchive.has(c.id) || holds.get(c.id) !== 'asks') return false
+    // Counted with the chat it belongs to, if that is here.
+    const above = c.parentId ?? sideChatOf(c)
+    return !above || !byId.has(above)
+  }).length
+
   /* What the Archived header counts: its chats and its projects. */
   const archivedCount = useMemo(() => {
     const groups = groupConversationRoots(
@@ -664,28 +778,32 @@ export function ConversationSidebar({
       0,
       pinned,
       projectsMode ? chatProjects : undefined,
-      arrangement,
+      filed,
     ).filter((group) => group.archived)
     return groups.reduce(
       (total, group) =>
         total + (group.key === ARCHIVED_GROUP_KEY ? group.roots.length : 1),
       0,
     )
-  }, [roots, grouping, pinned, projectsMode, chatProjects, arrangement])
+  }, [roots, grouping, pinned, projectsMode, chatProjects, filed])
 
   /* `Date.now()` is read here rather than held in state: the bucket a chat
  falls into is only ever read beside its own relative timestamp, which the
  row computes the same way, and both refresh on the next conversation
  update. */
+  const archiveFailed = archive?.available === true && archive.failed
   const sections = useMemo(
     () =>
-      groupConversationRoots(
-        roots,
-        grouping,
-        Date.now(),
-        pinned,
-        projectsMode ? chatProjects : undefined,
-        shownArrangement,
+      withArchiveSection(
+        groupConversationRoots(
+          roots,
+          grouping,
+          Date.now(),
+          pinned,
+          projectsMode ? chatProjects : undefined,
+          shownArrangement,
+        ),
+        archiveFailed,
       )
         // An archived project shows only inside an opened Archived section.
         .filter(
@@ -733,6 +851,7 @@ export function ConversationSidebar({
       isFolded,
       shownArrangement,
       archivedCount,
+      archiveFailed,
       collapsedNodes,
       inactiveShown,
       activeId,
@@ -740,8 +859,11 @@ export function ConversationSidebar({
     ],
   )
   /* The flat list has one section and no header to collapse it by — unless
- pins split it, when both halves need naming. */
-  const headers = grouping !== 'none' || pinned.size > 0
+ pins or the archive split it, when both halves need naming. */
+  const headers =
+    grouping !== 'none' ||
+    pinned.size > 0 ||
+    sections.some(({ group }) => group.archived)
 
   /* Windowed: only the rows around the viewport are mounted, in normal flow,
  with a spacer for each run of the others. Sections are flattened for it, and
@@ -825,6 +947,16 @@ export function ConversationSidebar({
                 },
               ]
             : []),
+          ...(group.key === ARCHIVED_GROUP_KEY && !folded && filedShown
+            ? [
+                {
+                  kind: 'filed-here' as const,
+                  key: 'filed-here',
+                  group,
+                  project,
+                },
+              ]
+            : []),
           ...rows.map((row, position) => ({
             kind: 'row' as const,
             // Not by section: a chat changing bucket keeps its menu or dialog.
@@ -875,6 +1007,23 @@ export function ConversationSidebar({
                 },
               ]
             : []),
+          // Where the pages read so far end.
+          ...(group.key === ARCHIVED_GROUP_KEY &&
+          !folded &&
+          archive?.available &&
+          (archive.hasMore ||
+            archive.loading ||
+            archive.failed ||
+            archiveReadOn)
+            ? [
+                {
+                  kind: 'archive-end' as const,
+                  key: 'archive-end',
+                  group,
+                  project,
+                },
+              ]
+            : []),
         ]
       }),
     ],
@@ -886,6 +1035,9 @@ export function ConversationSidebar({
       projectsExpanded,
       rowViewOf,
       runningSubagents,
+      archive,
+      archiveReadOn,
+      filedShown,
     ],
   )
   /* Once a one-line row ends in a sub-agent caret, all of them keep that column
@@ -1034,7 +1186,7 @@ export function ConversationSidebar({
     dropFiles: (id, files) => onDropFiles?.(id, files),
     toggleTree: toggleNode,
     togglePin: undoable.pin,
-    toggleArchive: undoable.archive,
+    toggleArchive,
     reorder: (groupKey, id) => {
       const roots = sections.find(({ group }) => group.key === groupKey)?.group
         .roots
@@ -1107,7 +1259,17 @@ export function ConversationSidebar({
         unsentText={unsentText.get(c.id)}
         pinned={pinned.has(c.id)}
         canPin={!group.archived}
-        archived={depth === 0 && archivedChats.has(c.id)}
+        archived={depth === 0 && archivedIds.has(c.id)}
+        archivedWith={
+          depth !== 0 || !mayArchiveInEngine
+            ? undefined
+            : // One filed in this browser by itself can still be taken out here.
+              isChildSession(c) && !archivedChats.has(c.id)
+              ? 'Goes with its main chat'
+              : holds.get(c.id) === 'work' && !archivedIds.has(c.id)
+                ? 'Still working'
+                : undefined
+        }
         reorderIn={reorderable ? group.key : undefined}
         dragging={drag?.scope === group.key && drag.id === c.id}
         canMoveUp={reorderable && group.roots[0].conversation.id !== c.id}
@@ -1154,6 +1316,11 @@ export function ConversationSidebar({
         label={harness?.name ?? group.label}
         title={group.title}
         count={item.count}
+        countText={
+          group.key === ARCHIVED_GROUP_KEY && archive?.available
+            ? archiveCount(item.count, archive)
+            : undefined
+        }
         harness={harness}
         collapsed={isFolded(group)}
         onToggle={() => toggleGroup(group.key, group.archived)}
@@ -1161,6 +1328,7 @@ export function ConversationSidebar({
         project={item.project}
         chatProject={group.chatProject}
         archived={group.archived}
+        asks={group.key === ARCHIVED_GROUP_KEY ? asksInArchive : 0}
         reorder={reorder}
         onCreateIn={group.archived ? undefined : onCreateInProject}
         menu={
@@ -1286,6 +1454,22 @@ export function ConversationSidebar({
             {item.expanded ? 'Show less' : `${item.hidden} more`}
           </span>
         </Pressable>
+      ) : item.kind === 'filed-here' ? (
+        <FiledHereLine
+          filed={filedHere}
+          // The keyboard goes on from the section's header.
+          onGone={() =>
+            listRef.current
+              ?.querySelector<HTMLElement>(
+                '.conversation-group-header[data-archived]',
+              )
+              ?.focus({ preventScroll: true })
+          }
+        />
+      ) : item.kind === 'archive-end' ? (
+        archive && (
+          <ArchiveEnd archive={archive} onUse={() => setArchiveReadOn(true)} />
+        )
       ) : item.kind === 'header' ? (
         renderHeader(item)
       ) : (
@@ -1478,6 +1662,23 @@ export function ConversationSidebar({
         ) : null}
       </div>
       <UndoNotice />
+      <ConfirmDialog
+        open={askArchive !== null}
+        onOpenChange={(open) => {
+          if (!open) setAskArchive(null)
+        }}
+        title="Archive a chat that waits for you?"
+        description={
+          <>
+            “{askArchive?.title}” asks for an answer or an approval. Its
+            question stays open, and Archived shows that it waits.
+          </>
+        }
+        confirmLabel="Archive"
+        onConfirm={() => {
+          if (askArchive) undoable.archive(askArchive.id)
+        }}
+      />
       {/* Claude Code accounts' week (chat-projects §4.3.3): whenever the
           list shows, on an engine with the whole feature. */}
       <UsageFooter />

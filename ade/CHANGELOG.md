@@ -4,6 +4,13 @@
 
 ### Changed
 
+- **Archive in the chat list archives the chat, on every device.** It only filed the chat in that
+  browser. Archive, Unarchive and Undo now go through `session::archive` and `session::unarchive`, and
+  the Archived section shows what any device archived, the last one first. A chat that works, or whose
+  sub-agent does, can't be archived; one that waits for you asks first, and the folded section says
+  when a chat in it waits. Writing in an archived chat brings it back. What a browser had filed by
+  itself stays there: a line in the section counts it and offers to archive it everywhere. Archived
+  projects are still per browser. A session-manager without the two functions: as before.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP

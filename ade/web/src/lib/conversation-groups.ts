@@ -373,6 +373,14 @@ export function groupConversationRoots(
       pinnedRoots.push(node)
     else rest.push(node)
   }
+  // The one archived last leads. A chat of an archived project was not filed
+  // itself and follows.
+  const filedAt = new Map(
+    arrangement.archivedChats.map((id, index) => [id, index]),
+  )
+  const place = (node: ConvNode) =>
+    filedAt.get(node.conversation.id) ?? filedAt.size
+  archivedRoots.sort((a, b) => place(a) - place(b))
   // The set iterates in pin order, which the reader arranges by dragging.
   const pinOrder = new Map([...pinned].map((id, index) => [id, index]))
   pinnedRoots.sort(

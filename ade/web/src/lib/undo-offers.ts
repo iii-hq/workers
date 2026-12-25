@@ -118,12 +118,18 @@ function releaseShortcut(): void {
   window.removeEventListener('beforeinput', releaseShortcut, true)
 }
 
-/** Offer to undo what was just done. Each new offer starts the time again. */
-export function offerUndo(offer: UndoOffer): void {
+/** Offer to undo what was just done. Each new offer starts the time again.
+ *  What it returns takes the offer back: it wasn't done after all. */
+export function offerUndo(offer: UndoOffer): () => void {
   offers = [...offers, offer]
   claimShortcut()
   refresh(offer.focus)
   countDown()
+  return () => {
+    if (!offers.includes(offer)) return
+    offers = offers.filter((other) => other !== offer)
+    refresh()
+  }
 }
 
 /** The pointer or the focus is on the notice: it stays until both are gone. */

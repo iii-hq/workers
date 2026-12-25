@@ -109,6 +109,8 @@ interface ConversationRowProps {
   archived?: boolean
   /** Archive or unarchive from the row's menu. */
   onToggleArchive?: () => void
+  /** Why it can't be archived by itself (`ArrangeMenuItems`). */
+  archivedWith?: string
   /** What waits unsent in its composer: its first words, or its files. */
   unsentText?: string
   /** `keyboard`: the button had the focus, and is gone with the draft. */
@@ -146,6 +148,7 @@ export function ConversationRow({
   failureSeen = false,
   archived = false,
   onToggleArchive,
+  archivedWith,
   unsentText,
   onDiscardDraft,
   onDropFiles,
@@ -320,6 +323,7 @@ export function ConversationRow({
             move={reorder}
             archived={archived}
             onToggleArchive={onToggleArchive}
+            archivedWith={archivedWith}
           />
           <DropdownMenuSeparator className="my-1.5" />
           <ChatMenuItem variant="destructive" onClick={onRemove}>

@@ -137,6 +137,48 @@ async function readListPage(
   return { sessions: resp?.sessions ?? [], end: resp?.next_cursor || null }
 }
 
+const ARCHIVE_PAGE_LIMIT = 50
+
+/**
+ * A page of the archived conversations, the one archived last first. Ask only
+ * an engine with `session::archive`: one from before it ignores `archived`
+ * and answers with every chat.
+ */
+export async function listArchivedSessions(
+  cursor?: string,
+): Promise<{ sessions: SessionMeta[]; end: string | null }> {
+  const client = await getIiiClient()
+  const resp = await client.call<{
+    sessions?: SessionMeta[]
+    next_cursor?: string | null
+  }>(
+    'session::list',
+    {
+      limit: ARCHIVE_PAGE_LIMIT,
+      order: 'archived_desc',
+      archived: 'only',
+      roots: true,
+      side_chats: false,
+      ...(cursor ? { cursor } : {}),
+    },
+    { timeoutMs: 10_000 },
+  )
+  return { sessions: resp?.sessions ?? [], end: resp?.next_cursor || null }
+}
+
+/** Archive a conversation for every device, or bring it back. */
+export async function setSessionArchived(
+  sessionId: string,
+  archived: boolean,
+): Promise<void> {
+  const client = await getIiiClient()
+  await client.call(
+    archived ? 'session::archive' : 'session::unarchive',
+    { session_id: sessionId },
+    { timeoutMs: 10_000 },
+  )
+}
+
 /** A half-open `[start, end)` slice of a string, in UTF-16 code units. */
 export type TextRange = readonly [number, number]
 

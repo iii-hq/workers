@@ -25,7 +25,7 @@ const HEADER = {
 /** What the height of a list item depends on. */
 export type ListItemShape =
   | { kind: 'header'; project: boolean; group: { harnessId?: string } }
-  | { kind: 'more' | 'empty' }
+  | { kind: 'more' | 'empty' | 'archive-end' | 'filed-here' }
   | { kind: 'toggle'; stacked: boolean }
   | { kind: 'row'; height: number; stacked: boolean }
   /** `last`: the line that sets the drafts off comes after it. */

@@ -15,7 +15,7 @@ const RETRY_AT_MOST_MS = 60_000
  * doorbell: one read and one subscription for the whole list. Empty on a
  * backend (or an older harness) that cannot say.
  */
-function useNeedsYou(
+export function useNeedsYou(
   backend: Pick<ChatBackend, 'listNeedsYou' | 'onNeedsYouChanged'>,
   enabled: boolean,
 ): ReadonlyMap<string, ChatNeed> {
@@ -81,10 +81,8 @@ export function withNeedsYou(
 /** The list with what each chat needs from the person, while it is shown. */
 export function useConversationsWithNeeds(
   conversations: Conversation[],
-  backend: Pick<ChatBackend, 'listNeedsYou' | 'onNeedsYouChanged'>,
-  enabled: boolean,
+  needs: ReadonlyMap<string, ChatNeed>,
 ): Conversation[] {
-  const needs = useNeedsYou(backend, enabled)
   return useMemo(
     () => withNeedsYou(conversations, needs),
     [conversations, needs],

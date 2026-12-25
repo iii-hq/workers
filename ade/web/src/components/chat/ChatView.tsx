@@ -165,6 +165,7 @@ import {
   limitDismissed,
 } from '@/lib/limit-card'
 import { linkedExtra, linkedItems, linkHolder } from '@/lib/linked-items'
+import { tellListFailure } from '@/lib/list-failure'
 import { onDraftReplaced } from '@/lib/live-drafts'
 import { useMentionProviderRefresh } from '@/lib/mentions/providers'
 import {
@@ -1720,12 +1721,11 @@ export function ChatView({
   // created here). Matches iii.session.id on every span so the traces UI can
   // group by it.
   const sessionId = conversation.id
-  const approvalConversationsRef = useRef(
-    conversationsCtx?.conversations ?? [conversation],
-  )
-  approvalConversationsRef.current = conversationsCtx?.conversations ?? [
-    conversation,
-  ]
+  // An archived chat's sub-agents are not listed, and still ask in it.
+  const approvalConversations = conversationsCtx?.conversationRecords ??
+    conversationsCtx?.conversations ?? [conversation]
+  const approvalConversationsRef = useRef(approvalConversations)
+  approvalConversationsRef.current = approvalConversations
   const approvalSessionMatcher = useCallback(
     (approval: {
       session_id: string
@@ -1738,9 +1738,7 @@ export function ChatView({
       ),
     [sessionId],
   )
-  const approvalTreeRevision = (
-    conversationsCtx?.conversations ?? [conversation]
-  )
+  const approvalTreeRevision = approvalConversations
     .map((item) => `${item.id}:${item.parentId ?? ''}`)
     .join('|')
 
@@ -2703,6 +2701,7 @@ export function ChatView({
   const sideLocked = Boolean(side?.locked)
   const sideLockedModel = side?.locked?.model ?? null
   const beginFirstSend = conversationsCtx?.beginFirstSend
+  const archive = conversationsCtx?.archivedConversations
   const submit = useCallback(
     async (submitted: ComposerSubmitPayload) => {
       const conversationId = conversation.id
@@ -2873,6 +2872,17 @@ export function ChatView({
         }
         workingDirForSend = reconciled
       }
+
+      // Writing in an archived chat takes it out of the archive: from then on
+      // it is a chat like any other. The message waits for nothing, and when
+      // that fails the list says where the chat still is.
+      if (archive?.chats.some((chat) => chat.id === conversationId))
+        void archive.set(conversationId, false).then((result) => {
+          if (result?.error !== undefined)
+            tellListFailure(
+              `The chat you wrote in is still archived: ${errText(result.error)}`,
+            )
+        })
 
       // `harness::send` carries `idempotency_key: messageId`, so the harness
       // appends the user message with the deterministic entry id
@@ -3709,6 +3719,7 @@ export function ChatView({
       sideLockedModel,
       harnessSwitch.followMove,
       beginFirstSend,
+      archive,
       conversation.draft,
     ],
   )

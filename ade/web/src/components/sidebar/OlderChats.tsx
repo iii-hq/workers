@@ -1,5 +1,6 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/shadcn/button'
+import type { ArchivedConversations } from '@/hooks/use-archived-conversations'
 import type { OlderConversations } from '@/hooks/use-older-conversations'
 
 /** How far above the list's end the next page is asked for. */
@@ -88,6 +89,44 @@ export function OlderChats({
               : hasMore
                 ? 'Show older chats'
                 : 'No older chats'}
+        </span>
+      </Button>
+    </div>
+  )
+}
+
+/** The end of the archived chats read so far. */
+export function ArchiveEnd({
+  archive: { hasMore, loading, failed, load },
+  onUse,
+}: {
+  archive: Pick<
+    ArchivedConversations,
+    'hasMore' | 'loading' | 'failed' | 'load'
+  >
+  onUse: () => void
+}) {
+  const more = hasMore || failed
+  return (
+    <div aria-live="polite" className="px-0.5">
+      <Button
+        variant="quiet"
+        size="sm"
+        className="max-w-full"
+        aria-disabled={loading || !more}
+        onClick={() => {
+          onUse()
+          if (more) load()
+        }}
+      >
+        <span className="truncate">
+          {loading
+            ? 'Loading archived chats…'
+            : failed
+              ? 'Archived chats could not be read. Try again'
+              : hasMore
+                ? 'Show more archived chats'
+                : 'No more archived chats'}
         </span>
       </Button>
     </div>
