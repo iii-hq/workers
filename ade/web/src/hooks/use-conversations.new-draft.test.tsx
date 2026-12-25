@@ -206,6 +206,32 @@ describe('the new chat across a browser restart', () => {
     expect(setSessionDraft).toHaveBeenLastCalledWith(id, null, ['a_next'])
   })
 
+  it('saves the text a new chat came back with when something else starts it', async () => {
+    await boot()
+    await act(async () => api.setDraftText(newChat().id, 'half a thought'))
+    await boot()
+    const { id } = newChat()
+    const meta: SessionMeta = {
+      session_id: id,
+      title: 'from elsewhere',
+      description: '',
+      status: 'idle',
+      metadata: {},
+      created_at: 1,
+      updated_at: 1,
+      message_count: 0,
+    }
+    vi.mocked(ensureSession).mockResolvedValue({ meta } as never)
+    vi.mocked(getSession).mockResolvedValue(meta)
+    // Nothing went through the composer, so its text is still there.
+    await act(async () => api.ensureSession(id, 'from elsewhere'))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 600)))
+    expect(vi.mocked(setSessionDraft).mock.calls.at(-1)?.slice(0, 2)).toEqual([
+      id,
+      'half a thought',
+    ])
+  })
+
   it('saves nothing when nothing was written meanwhile', async () => {
     await writeWhileItStarts(() => {})
     expect(setSessionDraft).not.toHaveBeenCalled()

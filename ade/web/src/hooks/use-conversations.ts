@@ -2565,7 +2565,9 @@ export function useConversations(
      and edits) always wins over the boot snapshot. */
   const draftTextsRef = useRef(new Map<string, string>())
   /** Set below, for `ensureSession`, which stands before what it needs. */
-  const saveNewDraftRef = useRef<((id: string) => void) | null>(null)
+  const saveNewDraftRef = useRef<
+    ((id: string, seed: string | undefined) => void) | null
+  >(null)
   /* The chips, same idea: one live list per conversation, so the composer is
      re-seeded with the very objects it held (a `File` and its thumbnail are
      not persisted anywhere else). For server-backed sessions each chip is
@@ -4713,7 +4715,7 @@ export function useConversations(
         forgetNewChatDraft(id)
         retireChatDraftSeed(id)
         saveDraftText(id, '')
-        saveNewDraftRef.current?.(id)
+        saveNewDraftRef.current?.(id, conv.draftText)
         patchConversation(id, (c) => ({
           ...mergeConversationMeta(
             { ...c, draft: false, hydrated: false },
@@ -4909,9 +4911,10 @@ export function useConversations(
 
   // Written or attached while the session was being made: it had nowhere to go
   // yet, and nothing else saves it. The message itself left the composer when
-  // it was sent, so what is there now is the next one.
-  saveNewDraftRef.current = (id) => {
-    const text = draftTextsRef.current.get(id)
+  // it was sent, so what is there now is the next one. `seed` is the text the
+  // chat opened with, which counts until the composer changes it.
+  saveNewDraftRef.current = (id, seed) => {
+    const text = draftTextsRef.current.get(id) ?? seed
     if (text) queueDraftSave(id, { text })
     if (draftAttachmentsRef.current.get(id)?.length) storeDraftAttachments(id)
   }
