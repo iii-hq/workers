@@ -1,7 +1,7 @@
 //! Transport adapters implementing [`crate::adapter::QueueAdapter`].
 
 pub mod builtin;
-#[cfg(feature = "test-adapters")]
+#[cfg(test)]
 pub mod memory;
 #[cfg(feature = "rabbitmq")]
 pub mod rabbitmq;

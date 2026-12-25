@@ -69,15 +69,15 @@ impl Missed {
 impl Drop for Missed {
     fn drop(&mut self) {
         let mut all = self.all.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(function) = all.get_mut(&self.key) else {
-            return;
-        };
-        function.messages -= 1;
-        function.dropped = now_ms();
-        if self.there {
-            function.since = function.dropped;
-            if function.messages == 0 {
-                all.remove(&self.key);
+        // Always there: an entry stays as long as a message counts in it.
+        if let Some(function) = all.get_mut(&self.key) {
+            function.messages -= 1;
+            function.dropped = now_ms();
+            if self.there {
+                function.since = function.dropped;
+                if function.messages == 0 {
+                    all.remove(&self.key);
+                }
             }
         }
     }
@@ -266,12 +266,11 @@ impl Insiders {
             action: None,
             timeout_ms: Some(LIST_TIMEOUT.as_millis() as u64),
         };
-        let answer = tokio::time::timeout(LIST_TIMEOUT, self.iii.call(request)).await;
-        known.stale = !matches!(answer, Ok(Ok(_)));
+        let answer = self.iii.call(request).await;
+        known.stale = answer.is_err();
         match answer {
-            Ok(Ok(answer)) => known.functions = Functions::read(&answer),
-            Ok(Err(error)) => tracing::debug!(%error, "the engine's functions were not read"),
-            Err(_) => tracing::debug!("the engine's functions were not read in time"),
+            Ok(answer) => known.functions = Functions::read(&answer),
+            Err(error) => tracing::debug!(%error, "the engine's functions were not read"),
         }
     }
 }

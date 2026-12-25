@@ -211,11 +211,9 @@ async fn swap_adapter(
 ) -> anyhow::Result<()> {
     let new_adapter = boot::build_adapter(next, invoker).await?;
     let old_adapter = adapter.current().await;
-    adapter
-        .replace_adapter(new_adapter, boot::adapter_identity_name(next))
-        .await;
+    let name = boot::adapter_identity_name(next).to_string();
+    subscribers.take_over(adapter, new_adapter, name).await;
     old_adapter.shutdown().await;
-    subscribers.resubscribe_all().await;
     Ok(())
 }
 
@@ -356,6 +354,7 @@ mod tests {
     use crate::config::AdapterEntry;
     use crate::store::TopicStats;
     use crate::subscribers::{RegisteredSubscriber, SubscriberSpec};
+    use crate::test_invoker::{TestInvoker, test_invoker};
     use async_trait::async_trait;
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -368,6 +367,12 @@ mod tests {
 
     #[async_trait]
     impl QueueAdapter for MockAdapter {
+        fn function_queues(
+            self: std::sync::Arc<Self>,
+        ) -> Option<std::sync::Arc<dyn crate::adapter::FunctionQueues>> {
+            Some(self)
+        }
+
         async fn enqueue(
             &self,
             _topic: &str,
@@ -411,6 +416,33 @@ mod tests {
             Ok(false)
         }
 
+        async fn redrive_dlq_messages(
+            &self,
+            _topic: &str,
+            _message_ids: &[String],
+            _within: Duration,
+        ) -> anyhow::Result<crate::adapter::Found<String>> {
+            Ok(Vec::new().into())
+        }
+
+        async fn discard_dlq_messages(
+            &self,
+            _topic: &str,
+            _message_ids: &[String],
+            _within: Duration,
+        ) -> anyhow::Result<crate::adapter::Found<String>> {
+            Ok(Vec::new().into())
+        }
+
+        async fn dlq_find(
+            &self,
+            _topic: &str,
+            _message_ids: &[String],
+            _within: Duration,
+        ) -> anyhow::Result<crate::adapter::Found<Value>> {
+            Ok(Vec::new().into())
+        }
+
         async fn dlq_count(&self, _topic: &str) -> anyhow::Result<u64> {
             Ok(0)
         }
@@ -428,14 +460,70 @@ mod tests {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    #[async_trait::async_trait]
+    impl crate::adapter::FunctionQueues for MockAdapter {
+        async fn note_stage(&self, _: &str, _: u64, _: crate::adapter::Stage) {}
+
+        #[allow(clippy::too_many_arguments)]
+        async fn publish_to_function_queue(
+            &self,
+            _: &str,
+            _: &str,
+            _: serde_json::Value,
+            _: &str,
+            _: u32,
+            _: u64,
+            _: Option<String>,
+            _: Option<String>,
+            _: Option<String>,
+            _: Option<u8>,
+        ) -> anyhow::Result<()> {
+            anyhow::bail!("function queue publishing is not supported by this adapter")
+        }
+
+        async fn setup_function_queue(
+            &self,
+            _: &str,
+            _: &crate::adapter::FunctionQueueConfig,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn consume_function_queue(
+            &self,
+            _: &str,
+            _: u32,
+        ) -> anyhow::Result<tokio::sync::mpsc::Receiver<crate::adapter::QueueMessage>> {
+            anyhow::bail!("function queue consumption is not supported by this adapter")
+        }
+
+        async fn stop_function_queue_consumer(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn forget_function_queue(&self, _: &str) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn ack_function_queue(&self, _: &str, _: u64) -> anyhow::Result<()> {
+            Ok(())
+        }
+
+        async fn nack_function_queue(&self, _: &str, _: u64, _: u32, _: u32) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
     struct NoopInvoker;
 
     #[async_trait]
-    impl Invoker for NoopInvoker {
+    impl TestInvoker for NoopInvoker {
         async fn call(&self, _function_id: &str, _payload: Value) -> Result<Option<Value>, String> {
             Ok(None)
         }
     }
+    test_invoker!(NoopInvoker);
 
     fn noop_invoker() -> Arc<dyn Invoker> {
         Arc::new(NoopInvoker)
@@ -532,7 +620,7 @@ mod tests {
         // The registration is still tracked and was re-subscribed onto the
         // new adapter (a builtin adapter has no externally observable
         // subscribe counter, so this is asserted end-to-end in
-        // `subscribers::tests::resubscribe_all_attaches_every_registration_to_the_new_adapter`
+        // `subscribers::tests::take_over_attaches_every_registration_to_the_new_adapter`
         // -- here we only assert the registration survived the swap).
         assert_eq!(subscribers.registrations().await.len(), 1);
     }

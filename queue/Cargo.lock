@@ -1343,7 +1343,6 @@ dependencies = [
  "iii-function-titles",
  "iii-helpers",
  "iii-native-ui",
- "iii-queue",
  "iii-sdk",
  "iii-worker-paths",
  "lapin",

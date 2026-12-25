@@ -18,7 +18,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::StreamExt;
-use iii_queue::adapter::{FunctionQueueConfig, LOOK, QueueAdapter, QueueMessage, SwappableAdapter};
+use iii_queue::adapter::{
+    FunctionQueueConfig, FunctionQueues, LOOK, QueueAdapter, QueueMessage, SwappableAdapter,
+};
 use iii_queue::adapters::rabbitmq::RabbitMQAdapter;
 use iii_queue::overview::{OverviewInput, Recorder, overview};
 use iii_queue::subscriber_config::SubscriberQueueConfig;
@@ -26,7 +28,7 @@ use iii_queue::subscribers::{Invoker, Subscriber};
 use lapin::BasicProperties;
 use lapin::message::Delivery;
 use lapin::options::{
-    BasicCancelOptions, BasicConsumeOptions, BasicGetOptions, BasicNackOptions,
+    BasicAckOptions, BasicCancelOptions, BasicConsumeOptions, BasicGetOptions, BasicNackOptions,
     BasicPublishOptions, BasicQosOptions, ConfirmSelectOptions, ExchangeDeleteOptions,
     QueueDeleteOptions,
 };
@@ -39,6 +41,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use common::docker::{self, RabbitMqContainer};
+use common::test_invoker::{TestInvoker, test_invoker};
 
 const DEAD: usize = 50;
 
@@ -71,11 +74,12 @@ async fn broker(version: &str, limit: Option<i32>) -> RabbitMqContainer {
 struct FailingInvoker;
 
 #[async_trait]
-impl Invoker for FailingInvoker {
+impl TestInvoker for FailingInvoker {
     async fn call(&self, _subscriber: &str, _payload: Value) -> Result<Option<Value>, String> {
         Err("boom".to_string())
     }
 }
+test_invoker!(FailingInvoker);
 
 /// Fails every job until it is `well`, and then counts what each one ran.
 #[derive(Default)]
@@ -85,7 +89,7 @@ struct Recovering {
 }
 
 #[async_trait]
-impl Invoker for Recovering {
+impl TestInvoker for Recovering {
     async fn call(&self, subscriber: &str, payload: Value) -> Result<Option<Value>, String> {
         if !self.well.load(Ordering::SeqCst) {
             return Err("boom".to_string());
@@ -96,6 +100,7 @@ impl Invoker for Recovering {
         Ok(None)
     }
 }
+test_invoker!(Recovering);
 
 async fn adapter(container: &RabbitMqContainer) -> RabbitMQAdapter {
     adapter_with(container, Arc::new(FailingInvoker)).await
@@ -288,6 +293,42 @@ async fn hold(container: &RabbitMqContainer, queue: &str) -> (Connection, Channe
     let cancelled = channel.basic_cancel(tag.as_str(), BasicCancelOptions::default());
     cancelled.await.unwrap();
     (connection, channel, held)
+}
+
+/// Takes `n` messages of a queue away with a client of its own, a page at a
+/// time, and gives their ids. A look at so many can take longer than it may.
+async fn take_away(container: &RabbitMqContainer, queue: &str, n: usize) -> Vec<String> {
+    const PAGE: usize = 1_000;
+    let connection =
+        Connection::connect(&container.amqp_url(), ConnectionProperties::default()).await;
+    let connection = connection.unwrap();
+    let channel = connection.create_channel().await.unwrap();
+    let qos = BasicQosOptions::default();
+    channel.basic_qos(PAGE as u16, qos).await.unwrap();
+    let options = BasicConsumeOptions::default();
+    let consumer = channel.basic_consume(queue, "", options, FieldTable::default());
+    let mut consumer = consumer.await.unwrap();
+    let mut ids = Vec::new();
+    while ids.len() < n {
+        let next = tokio::time::timeout(Duration::from_secs(30), consumer.next()).await;
+        let next = next.unwrap_or_else(|_| panic!("only {} came", ids.len()));
+        let delivery = next.unwrap().unwrap();
+        ids.push(
+            delivery
+                .properties
+                .message_id()
+                .clone()
+                .unwrap()
+                .to_string(),
+        );
+        if ids.len() % PAGE == 0 || ids.len() == n {
+            let all = BasicAckOptions { multiple: true };
+            delivery.ack(all).await.unwrap();
+        }
+    }
+    connection.close(0, "").await.unwrap();
+    ids.sort();
+    ids
 }
 
 /// What a dead letter is, without what the broker counts on it.
@@ -1236,14 +1277,16 @@ async fn a_look_at_more_than_are_turned_round_leaves_them_all() {
         for _ in 1..=8 {
             assert_eq!(seen(&adapter, &queue).await.len(), 300);
         }
-        let last = [format!("m-{:05}", MANY - 1)];
+        // One of them is not there, so it goes through all.
+        let last = format!("m-{:05}", MANY - 1);
+        let wanted = [last.clone(), "nobody".to_string()];
         let while_busy = Duration::from_secs(60);
-        let found = adapter.dlq_find(&queue, &last, while_busy).await.unwrap();
-        assert_eq!(ids_in_order(&found.found), last);
+        let found = adapter.dlq_find(&queue, &wanted, while_busy).await.unwrap();
+        assert_eq!(ids_in_order(&found.found), [last]);
+        assert!(found.short.is_none(), "{version}: it went through all");
         until_dead(&adapter, &queue, MANY).await;
-        let mut there = ids(&adapter.dlq_peek(&queue, 0, u64::MAX).await.unwrap());
-        there.dedup();
-        assert_eq!(there.len(), MANY, "{version}");
+        let there = take_away(&broker, &dlq_of(&queue), MANY).await;
+        assert!(there == many_ids(MANY), "{version}: each is there once");
         adapter.shutdown().await;
     }
 }

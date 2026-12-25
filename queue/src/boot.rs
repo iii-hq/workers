@@ -229,7 +229,7 @@ pub async fn build_adapter(
                  with the `rabbitmq` feature enabled"
             )
         }
-        #[cfg(feature = "test-adapters")]
+        #[cfg(test)]
         "memory" => Ok(Arc::new(crate::adapters::memory::MemoryAdapter::new(
             invoker,
         ))),
@@ -365,6 +365,7 @@ struct BuiltinAdapterConfig {
 mod tests {
     use super::*;
     use crate::config::AdapterEntry;
+    use crate::test_invoker::{TestInvoker, test_invoker};
     use serde_json::json;
     use uuid::Uuid;
 
@@ -407,6 +408,43 @@ mod tests {
     #[test]
     fn no_match_when_workers_missing() {
         assert!(!builtin_iii_queue_active(&json!({})));
+    }
+
+    /// A restart of the worker routes each topic as the last process did.
+    #[tokio::test]
+    async fn build_adapter_restores_the_subscribers_of_the_last_start() {
+        let dir = std::env::temp_dir().join(format!("queue_restart_{}", uuid::Uuid::new_v4()));
+        let config = QueueConfig {
+            adapter: Some(AdapterEntry {
+                name: "builtin".to_string(),
+                config: Some(json!({
+                    "store_method": "file_based",
+                    "file_path": dir.to_string_lossy(),
+                })),
+            }),
+            ..QueueConfig::default()
+        };
+        let paused = crate::subscriber_config::SubscriberQueueConfig {
+            concurrency: Some(0),
+            ..Default::default()
+        };
+        let first = build_adapter(&config, noop_invoker()).await.unwrap();
+        let subscriber = crate::subscribers::Subscriber::new("a");
+        first
+            .subscribe("orders", "a", subscriber, Some(paused))
+            .await;
+        first.shutdown().await;
+        drop(first);
+        let second = build_adapter(&config, noop_invoker()).await.unwrap();
+        second
+            .enqueue("orders", json!(1), None, None)
+            .await
+            .unwrap();
+        second.shutdown().await;
+        drop(second);
+        let store = build_store(&config).await.unwrap();
+        assert_eq!(store.topic_stats("orders::a").await.depth, 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -452,7 +490,7 @@ mod tests {
     struct NoopInvoker;
 
     #[async_trait::async_trait]
-    impl Invoker for NoopInvoker {
+    impl TestInvoker for NoopInvoker {
         async fn call(
             &self,
             _function_id: &str,
@@ -461,6 +499,7 @@ mod tests {
             Ok(None)
         }
     }
+    test_invoker!(NoopInvoker);
 
     fn noop_invoker() -> Arc<dyn Invoker> {
         Arc::new(NoopInvoker)
@@ -525,16 +564,6 @@ mod tests {
         );
     }
 
-    // NOTE: this test never actually runs under plain `cargo test`, even with
-    // `--no-default-features`. The dev-dependency self-reference
-    // (`iii-queue = { path = ".", features = ["test-adapters"] }` above)
-    // doesn't set `default-features = false`, so Cargo's feature unification
-    // pulls the default `rabbitmq` feature back in for the whole test build
-    // regardless of what the outer `cargo test` invocation requested. The
-    // `#[cfg(not(feature = "rabbitmq"))]` guard is therefore always false in
-    // practice; this only compiles/runs if something changes the dev-dep to
-    // disable default features. Same gap as the engine's equivalent test
-    // (`engine/Cargo.toml:168-171`) — left unfixed here to stay 1:1 with it.
     #[cfg(not(feature = "rabbitmq"))]
     #[tokio::test]
     async fn build_adapter_rabbitmq_without_feature_mentions_the_feature() {
@@ -559,7 +588,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "test-adapters")]
     #[tokio::test]
     async fn build_adapter_selects_memory_test_adapter() {
         let config = QueueConfig {

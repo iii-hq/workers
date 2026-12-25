@@ -11,9 +11,7 @@
 //! factory dispatches on a `match` arm per adapter, not a name registry) —
 //! wrapping a fresh [`BuiltinAdapter`] over its own [`InMemoryStore`] and
 //! delegating every [`QueueAdapter`] method straight through. Only compiled
-//! for this crate's own test targets (`#[cfg(feature = "test-adapters")]`,
-//! enabled via the dev-dependency self-reference in `Cargo.toml`), never for
-//! a normal build.
+//! for the unit tests of this crate (`#[cfg(test)]`).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,7 +21,7 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 
 use crate::adapter::{
-    Abilities, FixData, Found, FunctionQueueConfig, LeftBehind, QueueAdapter, QueueMessage,
+    Abilities, FixData, Found, FunctionQueueConfig, LeftBehind, QueueAdapter, QueueMessage, Stage,
     TopicInfo,
 };
 use crate::store::{InMemoryStore, Look, TopicStats, Waiting};
@@ -50,6 +48,12 @@ impl MemoryAdapter {
 
 #[async_trait]
 impl QueueAdapter for MemoryAdapter {
+    fn function_queues(
+        self: std::sync::Arc<Self>,
+    ) -> Option<std::sync::Arc<dyn crate::adapter::FunctionQueues>> {
+        Some(self)
+    }
+
     async fn enqueue(
         &self,
         topic: &str,
@@ -134,22 +138,16 @@ impl QueueAdapter for MemoryAdapter {
         self.inner.dlq_find(topic, message_ids, within).await
     }
 
-    async fn left_behind(&self) -> anyhow::Result<Vec<LeftBehind>> {
+    async fn left_behind(&self) -> Vec<LeftBehind> {
         self.inner.left_behind().await
     }
 
-    async fn waiting(&self, topic: &str, look: Look<'_>) -> anyhow::Result<Option<Waiting>> {
+    async fn waiting(&self, topic: &str, look: Look<'_>) -> Option<Waiting> {
         self.inner.waiting(topic, look).await
     }
 
     async fn is_only_a_queue(&self, topic: &str) -> bool {
         self.inner.is_only_a_queue(topic).await
-    }
-
-    async fn note_failures(&self, queue_name: &str, delivery_id: u64, failed: Vec<Try>) {
-        self.inner
-            .note_failures(queue_name, delivery_id, failed)
-            .await;
     }
 
     async fn dlq_count(&self, topic: &str) -> anyhow::Result<u64> {
@@ -171,11 +169,20 @@ impl QueueAdapter for MemoryAdapter {
     async fn shutdown(&self) {
         self.inner.shutdown().await;
     }
+}
 
-    // -- Function queue transport methods: same defaults as `BuiltinAdapter`
-    // (unimplemented/no-op) -- delegated for completeness rather than relying
-    // on the trait's own defaults, so a future override on `BuiltinAdapter`
-    // is inherited here automatically.
+#[allow(clippy::too_many_arguments)]
+#[async_trait::async_trait]
+impl crate::adapter::FunctionQueues for MemoryAdapter {
+    async fn note_stage(&self, queue_name: &str, delivery_id: u64, stage: Stage) {
+        self.inner.note_stage(queue_name, delivery_id, stage).await;
+    }
+
+    async fn note_failures(&self, queue_name: &str, delivery_id: u64, failed: Vec<Try>) {
+        self.inner
+            .note_failures(queue_name, delivery_id, failed)
+            .await;
+    }
 
     async fn publish_to_function_queue(
         &self,
@@ -252,7 +259,7 @@ impl QueueAdapter for MemoryAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::subscribers::Invoker;
+    use crate::test_invoker::{TestInvoker, test_invoker};
     use async_trait::async_trait;
     use serde_json::json;
     use std::time::Duration;
@@ -264,7 +271,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl Invoker for RecordingInvoker {
+    impl TestInvoker for RecordingInvoker {
         async fn call(&self, function_id: &str, payload: Value) -> Result<Option<Value>, String> {
             self.calls
                 .lock()
@@ -273,6 +280,7 @@ mod tests {
             Ok(None)
         }
     }
+    test_invoker!(RecordingInvoker);
 
     #[tokio::test]
     async fn enqueue_and_subscribe_deliver_like_builtin() {

@@ -2,41 +2,95 @@
   "worker": "queue",
   "source": {
     "../crates/config-client/src/initialization.rs": "sha256:3cfafb98530e0d04ca7c5c7d3e138bbd82618421fef314ce90fe5580d1dcfcd4",
+    "../crates/console-ui/src/ui_build.rs": "sha256:5f9222cc97eb1b429f6f7f8e2f5575f552037edf8f12137569a5cc2733b5919f",
+    "../crates/native-ui/Cargo.toml": "sha256:bee665875c107772ce2b371d654edff61646b752029bdc54f0bd1eb05488cd1b",
+    "../crates/native-ui/src/lib.rs": "sha256:f86441f99dc0a08d44bcfee9291f9ac228fed5ce047f7797306c973269e2d9cc",
     "../crates/worker-paths/Cargo.toml": "sha256:15a671ffafeebbeeb9716467aa376da2d8f1b42ad29dc5ab85f6ed4cbec045e2",
-    "../crates/worker-paths/src/lib.rs": "sha256:606255d1ad1b5398a905670e3a98d3a0179b1f9c508710da0533d431c3d1cb69",
-    "Cargo.lock": "sha256:3fce53ce43343457c9eb12860578d426302d9918981d9d2955ffa298a157ba1a",
-    "Cargo.toml": "sha256:3bc4f7806d5e6ffbaa52c36a8b01295374459c0f2c4e03b0b68099c610f40325",
-    "cases.json": "sha256:f15aee38cd6c1a4b1c16ee16c2a9d977ca52628cbcce5323e70a3925e09a4939",
-    "iii.worker.yaml": "sha256:22037193e1043a8e5b1fe1e1918d64e68b9d9f1ad4e0f321f55010d63caf2b4d",
-    "src/adapter.rs": "sha256:dc2314f46254c9252992b7db22fd028c988a9c0f6e4018c26bc66ff9beaf99ff",
-    "src/adapters/builtin.rs": "sha256:a310ab3a6d24c2b7503e9593db169f3f9e0ce790bd1ac64a116d112782f313be",
-    "src/adapters/memory.rs": "sha256:1b71d442936939540ee6f2de7004402890e90556cc7b5770c12da7b90936ce12",
-    "src/adapters/mod.rs": "sha256:7d69bc5c3eb993e41857a136928d4cbbece29521466fcd71be7945e384f6522e",
-    "src/adapters/rabbitmq/adapter.rs": "sha256:1dd8a0eba38bceb9666301385ed88cfe5e8de57a7a7f27479a47955efcb0650b",
+    "../crates/worker-paths/src/lib.rs": "sha256:246b79d79874f234c33f5f771b8fb6da5ff9a107ee00c8c160fc97475818d4fe",
+    "Cargo.lock": "sha256:a694241ef27d06447c3dd5e13921db9d0647bd8d09c27bac06b99ceb0012908d",
+    "Cargo.toml": "sha256:733648ee7903becf963e86c31968790eab794dd528b9a74b723b2e1df296f112",
+    "build.rs": "sha256:79e08c51b5d7fad6e75e43ca61cb5c928b9199cedc21ed08b453fb8372240454",
+    "cases.json": "sha256:ac4c71ce427078aeacd5f0f42af4ddbd005959b5ead30125527ee1229901ede1",
+    "fx/dead-letters/queue_store.json": "sha256:88d146d9946116b48beca7e9d76fa15e7bf688b5087698ae8e08db78da955017",
+    "fx/many-connections.generated.json": "sha256:74be5b5c4b44d84d5af8201cfa2771bc4286766db00c02446bdce83d5fd5c424",
+    "fx/old-store/queue_store.journal": "sha256:faccae37ab425362ae40d6944da45e798cf51f332cd4abc4c084f29db87b1b82",
+    "fx/old-store/queue_store.journal.13": "sha256:6d57bd0e984d5dedeb8ad865315d0c9bd2a5487211a2fb5cbd075686faf8195b",
+    "fx/old-store/queue_store.json": "sha256:27f7412e219b017abf983b73b30b40cc500044bb8a97ce2466aa013481202af0",
+    "fx/rabbitmq-3-7-definitions.json": "sha256:3e63c04dc44c669e0861950df57b2c177b724c612253843916e98ad74490a509",
+    "fx/rabbitmq-3-7-events.erl": "sha256:b4478e958999487633c807b2618e88bfdc611cc0528cf00dbc903fea7b19d452",
+    "fx/rabbitmq-3-7.conf": "sha256:0e94d8c85fb092fb473fa5d3e707de20e9bc3c1a7f4f22997eb4ee974d20ed2d",
+    "fx/rabbitmq-4-3-definitions.json": "sha256:8a085c637a1de81eff992dc48fbcfee5c80dbfecd2beacbdf7c981f2ba2744d0",
+    "fx/rabbitmq-4-3-events.erl": "sha256:5f04cfaef12543cf698207b24919fd3874cb875b25562160483be644ee597f44",
+    "fx/rabbitmq-4-3-messages.jsonl": "sha256:d782b15147337c6fbfc416d78e3177f0e07cbd4253618ab9a0fa2b52c0076b64",
+    "fx/rabbitmq-4-3.conf": "sha256:7005627dba5bca9c542317468e70607daf15447b4687517fefb081f19f7f041c",
+    "fx/rabbitmq-config-definitions.json": "sha256:a90240a4457c3df51f3e8f69fcd2cfb035728b90f352a83d5b7fe1b82331239d",
+    "fx/rabbitmq-config-events.erl": "sha256:587052bb537abe6664f7f3991e576366d5301705a9382b284c8bb8b0e20a6aa2",
+    "fx/rabbitmq-definitions.json": "sha256:86384c4eb6012bd9b4fedc8232c7a71eab5923d218c6e2400711cd3b90f34dcb",
+    "fx/rabbitmq-events.erl": "sha256:0a6db310f4c514d74e4a0563447912b26181ec00b50cff4c8aec5ffa89f4bf0f",
+    "fx/rabbitmq-later.json": "sha256:335d86355e22032516572c41d9316a6e4ddd27eea6a7392d0e090e2ea6f7e619",
+    "fx/rabbitmq-low-memory-definitions.json": "sha256:5b5bfda987736a68d2293319d86d0e6b8eeaba4333910c58b10b1f147b67e352",
+    "fx/rabbitmq-low-memory-events.erl": "sha256:6dffef92489f2d74225fd8f168982716ac96df74f4523533f3a822c36a0e6e35",
+    "fx/rabbitmq-low-memory-messages.jsonl": "sha256:2d1d400fa6826fa09bb64ed1dbdf41ddd78178fa92f3b6abab94815ab30cb264",
+    "fx/rabbitmq-low-memory.conf": "sha256:7005627dba5bca9c542317468e70607daf15447b4687517fefb081f19f7f041c",
+    "fx/rabbitmq-messages.jsonl": "sha256:8ac411406b31e6ad152d8470ce99dedb591c6fc829260c7a01d193bc35c0f1ea",
+    "fx/rabbitmq-seed.sh": "sha256:7be086f7864d01c7ffdcfe73649ff443956e78f3f02c229c770dfdd5621a0a0b",
+    "fx/rabbitmq-turn-events.erl": "sha256:63e42b6795cce1f3cc09aab879e3718ef1c1965a89d826ab44f1dbab0b89b99c",
+    "fx/rabbitmq.conf": "sha256:652292da4544d3069fb59e346f8a046509e5c6339cf06b3baef7b235a0c4199b",
+    "fx/redis-start.sh": "sha256:7eaf8ba2c268687ea7443ea8fc30827bee221eefa0cb421fce5987f9ca1c22f1",
+    "fx/routes/queue_routes.json": "sha256:1ba1a2bbe1e76edd1530823b31061c4b8d30a8ba4b693ba728ebcdc8515163e5",
+    "iii.worker.yaml": "sha256:200b659f89a5a7c01124a838dfbb1c404433c5468368147a7386d4c1df0a40b7",
+    "native-ui/build.mjs": "sha256:ab2ca7596b0268527d29e4ee07d76e90f48dd47aa7412819869295a1e101befd",
+    "native-ui/package.json": "sha256:eb42f94c76d0bed793a45b7a894f8709000a24feadcac06a9271be8c1e57f95c",
+    "native-ui/src/actions.ts": "sha256:ba1446eec6a828a468e7c45e8c9c54e3bc006044da871daebde08e84d28ba3c4",
+    "native-ui/src/aim.ts": "sha256:25522df11a50b5fde7540c751dd504ae09279df032dfd750e2b0277f24345ff3",
+    "native-ui/src/model/api.ts": "sha256:5e733e3ba3a0aafbc653a13fad53d5f12e596bfa1e7d66f3873802f879742e75",
+    "native-ui/src/model/letters.ts": "sha256:0e6edc663cd71217521e3cd6565304ab8253fe81b14313504c9d80a81fbbe704",
+    "native-ui/src/model/pace.ts": "sha256:bedcf95f56aa79827f06134ca4b20dd80141c6b491da210044f1b51ad7adb255",
+    "native-ui/src/model/rules.ts": "sha256:44ef3d68e71f9ea525c50a5ce2cb8f9570a697e2d0d9433cec972826c4dea321",
+    "native-ui/src/model/table.ts": "sha256:0b3574e87579383cfabf261295616488b527e687efb0c02c69fd70f92febe366",
+    "native-ui/src/model/time.ts": "sha256:5d7da05b2dd546dc6cf724b010a4e2c97a8af0e37a3e3c165a9e2a335049c23f",
+    "native-ui/src/model/tries.ts": "sha256:04fda3560b1480b4a399a25b8c4221a02ad00a243aefe1c816a1cd0982082982",
+    "native-ui/src/picking.ts": "sha256:47989b9debd0d13ce80d5e3d42ba7aab033eb5e56a0968b40dec0683a8bd0d4c",
+    "native-ui/src/store.ts": "sha256:e07101f547f46c7d9c8ce57f9a47dd300e1b3f92b1d1be047613c53952e039e0",
+    "native-ui/tsconfig.json": "sha256:b08cd06a948c0c0b0fc254e6e8f912b30d966dc7978a7d03f10222f73bb05e81",
+    "native-ui/tsconfig.test.json": "sha256:33bbfb549dbde4629e284167f9235ac4a5f267984bfde9110e3623187d8e33cc",
+    "native-ui/vitest.config.mjs": "sha256:270782bb9bb349b8cb27fa162f510ad8b293065e0838796fc0d06ed81389ea3a",
+    "src/adapter.rs": "sha256:5d5d95f9cdb1b32edb6aa817eaee894319f59d107e5172373c10370096f9b465",
+    "src/adapters/builtin.rs": "sha256:ca13e642bf70fa7f6882350e7ca312dacbcbaaf023c508a5b948fe9ed42fdf83",
+    "src/adapters/mod.rs": "sha256:ea6d4378b4f59707d6a86f703b6d3a9e19e2e5dabd950debe08565db78fb60a9",
+    "src/adapters/rabbitmq/adapter.rs": "sha256:54d892c1e4389b2f73e1151305a5dfcd618091d1135fce379f2ed979ddf3e72d",
     "src/adapters/rabbitmq/consumer.rs": "sha256:c9264b99e79530d2156f5b58d2f63cf86ef9cc0c3f88f02e0fdbf763985ab9ec",
-    "src/adapters/rabbitmq/look.rs": "sha256:957046434c17cec78b18ca6749a2d68c9544445332c108b2773e7a410ac6ffd8",
-    "src/adapters/rabbitmq/mod.rs": "sha256:f2c50456ccdfdbbc79bad685b6f594672df7d0eb470e9fedebaa11d4d19af8a0",
+    "src/adapters/rabbitmq/look.rs": "sha256:dc292a9102dbb173d075cd1f4738d52c6366362292e1b1706af3f704df785f2a",
+    "src/adapters/rabbitmq/mod.rs": "sha256:f8949b519d33c6cfea306af69e7c36ae8b8f5130bca3dde1e506c3753812dac2",
     "src/adapters/rabbitmq/naming.rs": "sha256:808056d77ef80bcf891e8fb9bd22b1b5661f0dddbe1977230f8493f9b57d59f7",
-    "src/adapters/rabbitmq/publisher.rs": "sha256:2498ed9d6d696ed4fbf7d9f050a8fd1cd5c08f76a06f364c9ce92e11fa2ab4ab",
+    "src/adapters/rabbitmq/publisher.rs": "sha256:7d78076034c0df4bf9a10fbf437161b9280c839852fed4304965795e6a69e499",
     "src/adapters/rabbitmq/retry.rs": "sha256:c9cffb557bad350607c80f63c775e82b7754a5426e5eb9a59975b5fec9b68569",
-    "src/adapters/rabbitmq/topology.rs": "sha256:c4f916d2cd4eb9b99f3101b941d9cdbd35c51c348096b856b270f83679d2b92b",
+    "src/adapters/rabbitmq/taker.rs": "sha256:d5f66b845e18bf8d6a9c10abcab762663b82bd8b2d45f534049145d54e68451a",
+    "src/adapters/rabbitmq/topology.rs": "sha256:d6ebc228b8693fccfe302dfad532a581cdb6a52da84664e412e0674dcf33073c",
     "src/adapters/rabbitmq/types.rs": "sha256:89cff44133201e91768b0d0b39c65334d1de6b32da51171eb197f921da4983c4",
-    "src/adapters/rabbitmq/worker.rs": "sha256:091056a4045601f06b61d240475c56e30b462fcf3a76e64589c1ff003142f60f",
-    "src/adapters/redis.rs": "sha256:4166ddd0ee9df6492a6130412a76647cc83f5deadd43cfce42bc9fba7fce9012",
-    "src/boot.rs": "sha256:14d8d02991806b59257c2ae60d8aae5a313baa34cd73d79cba09962b378090d6",
-    "src/config.rs": "sha256:5d18ecd54e837471d1c7406c62c22275a2d2a0eecbd39f0b35db1e78a82561db",
-    "src/configuration.rs": "sha256:5688ca75c06a0adbb162dd227a7a996b277e210eacba4ad846f439010a20c71b",
-    "src/functions.rs": "sha256:59e33f54d9275089b56342eb2fea9edb65ce6358da1091eb181a6d64a035d142",
-    "src/fx.rs": "sha256:70a07cf64a20d5b3b72936fbecba39ba03961f03d83c02ae3ed4e195a08bc6a7",
-    "src/lib.rs": "sha256:03dc0b938abfdd524291e8f177007e051c1a5f698bf4a48b36e585b956dcf11e",
-    "src/main.rs": "sha256:51e6230bfff8770ffc23b7dfe1c8056574beff0a502f6e9b45b88320eefd3084",
-    "src/manifest.rs": "sha256:830503ec68bf2ee6307a6f248c443b56e951966ca400644e6831c2a5ad40a98b",
+    "src/adapters/rabbitmq/worker.rs": "sha256:1c728f71b2f80537bb04538b8195c38a5013d857655df88c13c395748f7a786c",
+    "src/adapters/redis.rs": "sha256:c9b9c85e523fc45dc10e862794a924a1f4f2c34d2a8b5b49c049e3b3013b5f9b",
+    "src/boot.rs": "sha256:60d3629f432f2e8776237546d83d42da4cb923059af47b13ef0b15cb992064ab",
+    "src/config.rs": "sha256:b56a8d7b5047da0ccc2d3590b2f28086c451fe61e795bd3b61cdd1eaff1bd6a8",
+    "src/configuration.rs": "sha256:72b212645530bcc56ab4738624fbb3a526b628e2b62c42206e64800423d8c231",
+    "src/cut.rs": "sha256:afbd129c8c2fe869320622d4b97317177f635f7394844e9b33e0e4637e984593",
+    "src/functions.rs": "sha256:aab6a5689c749273abdfc8527fc50ade35d92adb466c8451cb1e160c90a9d9c0",
+    "src/fx.rs": "sha256:123682d323958daca8ca69430ca1657e706e34e3c4610041a9e69bef48c628c3",
+    "src/insiders.rs": "sha256:89e11de6e7a9b33688333ad5871875d5e49b74d1615ea7116caf024a4f11e02b",
+    "src/lib.rs": "sha256:3e0ef95b5b4ea5118918318bf77fd31a5d79a62c4a3733e88986c176e4a8ee25",
+    "src/main.rs": "sha256:fc12fb0de2d3faf490485a2150b4e7b024c9493ed8c90724e2db2c28e283bb57",
+    "src/manifest.rs": "sha256:c6cd989371925bf8518ae91aed610cddcb34b4bd0007fefaf7cde461f8bbaa18",
+    "src/native_ui.rs": "sha256:c1a107da4c0ac25fcf71ed45ee55404d0e4dc6debb46043fc8ddbf22cff1ab6b",
     "src/observability.rs": "sha256:95d399a6b8024ede2f69b9a687d32f3482f15c25ca9879f767ff210845efe876",
-    "src/on_message.rs": "sha256:24a93a1ce0dc78d0571dc380ef03d8d904749c39b8ce62ec581d618bf44b8a27",
-    "src/runtime.rs": "sha256:a82597dac5521ed0b55c8fe19f5fcfb57b2ebb62584ddfaeec3ab5588681a76c",
-    "src/store.rs": "sha256:9db32ec19616237e100a20e591a1021e8e425cd9ba78fb8eb66680ad552ea8c4",
+    "src/on_message.rs": "sha256:343d05621b5a9319213a75f266502b186f3640108947c5f27afb2169f47d2d53",
+    "src/overview.rs": "sha256:9fdcbe864ea3be2365221ed4dfd4df0804fe5944215dc3e6d9e54d42a8892ef0",
+    "src/runtime.rs": "sha256:e940bffdf529bd72be11ce73d84f0b583e6958472b38ac81dac3f84e4466e320",
+    "src/steps.rs": "sha256:d7974cc74a17b82251aa6a6ab65fcb20ecad224d19fa50b95abf3cb4b9d71f43",
+    "src/store.rs": "sha256:e262c918ba614cb6bfa63d5b84e85f91ffbea2a14e7ec669765fcf78d6fe9f21",
     "src/subscriber_config.rs": "sha256:616480d6b089ebfcf160765e2c7128d7eee40b802ee6c7562e95e97d39b37f56",
-    "src/subscribers.rs": "sha256:d8359de573ac5a254deff4bc5c62eb679951a920a90733e540c618bd1538a07c"
+    "src/subscribers.rs": "sha256:fb132d0fcec9fc88af6d9dde64f69206d6934b441fc9da04c5a2529536d7159b",
+    "src/tries.rs": "sha256:6b0a290f3be54238d1b036fca6afbd001eeb4467738cfa1117415d4942768686",
+    "src/zone.rs": "sha256:ebb462715ef9edf0d762ddc2d6fddb1a676deb0826431d461fa3f7aeccfd37dc"
   },
   "build": {},
   "functions": [
@@ -72,9 +126,11 @@
           "DlqMessage": {
             "properties": {
               "error": {
+                "description": "Why its last delivery failed, or that it did when that was not kept.",
                 "type": "string"
               },
               "failed_at": {
+                "description": "When it gave up. For a message that gave up before its tries were kept (no `tries`), when it was sent.",
                 "format": "uint64",
                 "minimum": 0.0,
                 "type": "integer"
@@ -88,13 +144,48 @@
                 "minimum": 0.0,
                 "type": "integer"
               },
+              "sent_at": {
+                "description": "When it was sent, epoch ms. Absent when the transport doesn't say.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": ["integer", "null"]
+              },
               "size_bytes": {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "tries": {
+                "description": "Its failed deliveries, oldest first, the last 20 of them. Absent when they were not kept.",
+                "items": {
+                  "$ref": "#/definitions/Try"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["error", "failed_at", "id", "payload", "retries", "size_bytes"],
+            "type": "object"
+          },
+          "Try": {
+            "description": "One delivery that failed.",
+            "properties": {
+              "at": {
+                "description": "When it began, epoch ms.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "error": {
+                "description": "What the function answered, cut at 500 characters.",
+                "type": "string"
+              },
+              "took_ms": {
                 "format": "uint64",
                 "minimum": 0.0,
                 "type": "integer"
               }
             },
-            "required": ["error", "failed_at", "id", "payload", "retries", "size_bytes"],
+            "required": ["at", "error", "took_ms"],
             "type": "object"
           }
         },
@@ -104,7 +195,7 @@
         "title": "Array_of_DlqMessage",
         "type": "array"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
         {
@@ -116,7 +207,7 @@
             "host": "localhost",
             "port": 5672
           },
-          "evidence": "in code"
+          "evidence": "seen"
         },
         {
           "kind": "write",
@@ -136,7 +227,7 @@
             "config": "adapter.config.file_path",
             "default": "data/queue"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -186,7 +277,7 @@
         "title": "Array_of_DlqTopicInfo",
         "type": "array"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": ["commutative", "idempotent"],
       "effects": [
         {
@@ -198,7 +289,7 @@
             "host": "localhost",
             "port": 5672
           },
-          "evidence": "in code"
+          "evidence": "seen"
         },
         {
           "kind": "read",
@@ -214,7 +305,7 @@
     },
     {
       "id": "engine::queue::enqueue",
-      "description": "Internal provider for CallAction::Enqueue",
+      "description": "Internal provider for CallAction::Enqueue. Data is nested at most 122 levels",
       "request": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "additionalProperties": false,
@@ -259,9 +350,20 @@
         "title": "EnqueueOutput",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
+        {
+          "kind": "connect",
+          "name": "queue:adapter.config.amqp_url",
+          "place": {
+            "config": "adapter.config.amqp_url",
+            "default": "amqp://localhost:5672",
+            "host": "localhost",
+            "port": 5672
+          },
+          "evidence": "seen"
+        },
         {
           "kind": "write",
           "name": "queue:Jobs",
@@ -310,7 +412,7 @@
         "title": "Array_of_TopicInfo",
         "type": "array"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": ["commutative", "idempotent"],
       "effects": [
         {
@@ -322,7 +424,7 @@
             "host": "localhost",
             "port": 5672
           },
-          "evidence": "in code"
+          "evidence": "seen"
         },
         {
           "kind": "read",
@@ -353,7 +455,9 @@
       "response": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "properties": {
-          "config": true,
+          "config": {
+            "description": "The rules of a named queue (`queue::define`'s `config`, whole). `null` for a topic: its rules are in the code of whoever subscribes to it."
+          },
           "consumer_count": {
             "format": "uint64",
             "minimum": 0.0,
@@ -368,6 +472,12 @@
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
+          },
+          "dlq_counted_at": {
+            "description": "When `dlq_depth` was counted, epoch ms, where it can't be counted now: on RabbitMQ, while something goes through the dead letters.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": ["integer", "null"]
           },
           "dlq_depth": {
             "format": "uint64",
@@ -384,7 +494,7 @@
         "title": "TopicStatsOutput",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": ["commutative", "idempotent"],
       "effects": [
         {
@@ -396,7 +506,7 @@
             "host": "localhost",
             "port": 5672
           },
-          "evidence": "in code"
+          "evidence": "seen"
         },
         {
           "kind": "read",
@@ -412,7 +522,7 @@
     },
     {
       "id": "iii::durable::publish",
-      "description": "Enqueue a message onto a queue topic",
+      "description": "Enqueue a message onto a queue topic. Data is nested at most 122 levels",
       "request": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "properties": {
@@ -438,15 +548,37 @@
         ],
         "definitions": {
           "PublishAck": {
-            "description": "Acknowledgement type for `iii::durable::publish`. The function returns `null` on the wire for every message it stored (engine parity \u2014 the builtin returns `Success(None)`), and an error for one it did not; this type exists so the registered response schema is typed instead of `AnyValue`, which the registry publish gate rejects.",
+            "description": "Acknowledgement type for `iii::durable::publish`. A message the transport took returns `null` on the wire (engine parity \u2014 the builtin returns `Success(None)`); this type exists so the registered response schema is typed instead of `AnyValue`, which the registry publish gate rejects.",
             "type": "object"
           }
         },
         "title": "Nullable_PublishAck"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
+        {
+          "kind": "connect",
+          "name": "queue:adapter.config.amqp_url",
+          "place": {
+            "config": "adapter.config.amqp_url",
+            "default": "amqp://localhost:5672",
+            "host": "localhost",
+            "port": 5672
+          },
+          "evidence": "seen"
+        },
+        {
+          "kind": "connect",
+          "name": "queue:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "evidence": "seen"
+        },
         {
           "kind": "write",
           "name": "queue:Jobs",
@@ -495,7 +627,7 @@
         "title": "RedriveSingleResult",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
         {
@@ -507,17 +639,7 @@
             "host": "localhost",
             "port": 5672
           },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "queue:Jobs",
-          "place": {
-            "folder": "data/queue",
-            "config": "adapter.config.file_path",
-            "default": "data/queue"
-          },
-          "evidence": "ran"
+          "evidence": "seen"
         },
         {
           "kind": "delete",
@@ -528,6 +650,16 @@
             "default": "data/queue"
           },
           "evidence": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "seen"
         },
         {
           "kind": "read",
@@ -571,7 +703,7 @@
         "title": "RedriveResult",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
         {
@@ -583,16 +715,6 @@
             "host": "localhost",
             "port": 5672
           },
-          "evidence": "in code"
-        },
-        {
-          "kind": "write",
-          "name": "queue:Jobs",
-          "place": {
-            "folder": "data/queue",
-            "config": "adapter.config.file_path",
-            "default": "data/queue"
-          },
           "evidence": "seen"
         },
         {
@@ -603,7 +725,17 @@
             "config": "adapter.config.file_path",
             "default": "data/queue"
           },
-          "evidence": "in code"
+          "evidence": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "seen"
         },
         {
           "kind": "read",
@@ -653,7 +785,7 @@
         "title": "RedriveSingleResult",
         "type": "object"
       },
-      "grade": "declared",
+      "grade": "confirmed",
       "laws": [],
       "effects": [
         {
@@ -665,7 +797,223 @@
             "host": "localhost",
             "port": 5672
           },
-          "evidence": "in code"
+          "evidence": "seen"
+        },
+        {
+          "kind": "delete",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "seen"
+        },
+        {
+          "kind": "read",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "ran"
+        }
+      ]
+    },
+    {
+      "id": "queue::dead",
+      "description": "The messages of a queue that gave up, whole, with why each try failed. Read-only, and it can hold customers' data",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "limit": {
+            "default": 50,
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "max_bytes": {
+            "default": null,
+            "description": "Stops before the answer is larger than this many bytes, but never before the first message: fewer than `limit` doesn't mean they ended.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": ["integer", "null"]
+          },
+          "offset": {
+            "default": 0,
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "payloads": {
+            "default": true,
+            "description": "`false` leaves out what each one holds: when they were sent and why they gave up is all there is then.",
+            "type": "boolean"
+          },
+          "shorten": {
+            "default": false,
+            "description": "`true`: of a message that holds a lot, only the start, and `cut` says of what. Enough to show it, not to send it on.",
+            "type": "boolean"
+          },
+          "topic": {
+            "type": "string"
+          }
+        },
+        "required": ["topic"],
+        "title": "DeadInput",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "Cut": {
+            "description": "Something of a payload that is there only from its start.",
+            "properties": {
+              "kept": {
+                "description": "So many are in the answer, the first ones: a list's items, an object's fields, or a text's characters.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "of": {
+                "description": "So many there are.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "path": {
+                "description": "Where, from the payload: a field's name, or a place in a list from 0. Empty: the payload itself.",
+                "items": {
+                  "$ref": "#/definitions/Step"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["kept", "of", "path"],
+            "type": "object"
+          },
+          "DeadMessage": {
+            "description": "A message that gave up, as `queue::dead` answers it: a [`DlqMessage`] whose payload can be left out.",
+            "properties": {
+              "cut": {
+                "description": "What of `payload` is here only from its start, as the call asked for; absent when all of it is here.",
+                "items": {
+                  "$ref": "#/definitions/Cut"
+                },
+                "type": "array"
+              },
+              "error": {
+                "description": "Why its last delivery failed, or that it did when that was not kept.",
+                "type": "string"
+              },
+              "failed_at": {
+                "description": "When it gave up, or when it was sent for one without `tries`.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "function_id": {
+                "description": "The function a named queue's message calls, when its payload, which says so, was left out.",
+                "type": ["string", "null"]
+              },
+              "id": {
+                "type": "string"
+              },
+              "payload": {
+                "description": "What it holds; absent when the call asked for none."
+              },
+              "retries": {
+                "format": "uint32",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "sent_at": {
+                "description": "When it was sent, epoch ms. Absent when the transport doesn't say.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": ["integer", "null"]
+              },
+              "size_bytes": {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "tries": {
+                "description": "Its failed deliveries, oldest first, the last 20 of them. Absent when they were not kept.",
+                "items": {
+                  "$ref": "#/definitions/Try"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["error", "failed_at", "id", "retries", "size_bytes"],
+            "type": "object"
+          },
+          "Step": {
+            "anyOf": [
+              {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "Try": {
+            "description": "One delivery that failed.",
+            "properties": {
+              "at": {
+                "description": "When it began, epoch ms.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "error": {
+                "description": "What the function answered, cut at 500 characters.",
+                "type": "string"
+              },
+              "took_ms": {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              }
+            },
+            "required": ["at", "error", "took_ms"],
+            "type": "object"
+          }
+        },
+        "items": {
+          "$ref": "#/definitions/DeadMessage"
+        },
+        "title": "Array_of_DeadMessage",
+        "type": "array"
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "connect",
+          "name": "queue:adapter.config.amqp_url",
+          "place": {
+            "config": "adapter.config.amqp_url",
+            "default": "amqp://localhost:5672",
+            "host": "localhost",
+            "port": 5672
+          },
+          "evidence": "seen"
         },
         {
           "kind": "write",
@@ -685,7 +1033,7 @@
             "config": "adapter.config.file_path",
             "default": "data/queue"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
           "kind": "read",
@@ -701,7 +1049,7 @@
     },
     {
       "id": "queue::define",
-      "description": "Define and start a durable named function queue",
+      "description": "Set the rules of a named queue: how often it tries, how long it waits, how many run at a time. Writes; a field left out goes back to its default",
       "request": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "additionalProperties": false,
@@ -824,7 +1172,7 @@
             "host": "localhost",
             "port": 5672
           },
-          "evidence": "in code"
+          "evidence": "seen"
         },
         {
           "kind": "write",
@@ -834,7 +1182,7 @@
             "config": "adapter.config.file_path",
             "default": "data/queue"
           },
-          "evidence": "in code"
+          "evidence": "seen"
         },
         {
           "kind": "call",
@@ -844,17 +1192,17 @@
         {
           "kind": "call",
           "function": "configuration::get",
-          "evidence": "in code"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "configuration::ensure",
-          "evidence": "in code"
+          "evidence": "seen"
         },
         {
           "kind": "call",
           "function": "configuration::set",
-          "evidence": "in code"
+          "evidence": "seen"
         },
         {
           "kind": "unknown",
@@ -874,6 +1222,566 @@
       ]
     },
     {
+      "id": "queue::discard",
+      "description": "Throw away one message that gave up, for good. Writes: it cannot be brought back",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message_id": {
+            "type": "string"
+          },
+          "queue": {
+            "type": "string"
+          }
+        },
+        "required": ["message_id", "queue"],
+        "title": "RedriveSingleInput",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message_id": {
+            "type": "string"
+          },
+          "queue": {
+            "type": "string"
+          },
+          "redriven": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": ["message_id", "queue", "redriven"],
+        "title": "RedriveSingleResult",
+        "type": "object"
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "connect",
+          "name": "queue:adapter.config.amqp_url",
+          "place": {
+            "config": "adapter.config.amqp_url",
+            "default": "amqp://localhost:5672",
+            "host": "localhost",
+            "port": 5672
+          },
+          "evidence": "seen"
+        },
+        {
+          "kind": "delete",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "seen"
+        },
+        {
+          "kind": "read",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "ran"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::info",
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "queue::discard-messages",
+      "description": "Throw away up to 300 messages that gave up, for good. Writes: they cannot be brought back. Answers which went and which were gone",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "max_ms": {
+            "default": null,
+            "description": "How long it may look for them, in ms: 10,000 when absent, at most 100,000. Only RabbitMQ takes any time, with many dead letters.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": ["integer", "null"]
+          },
+          "message_ids": {
+            "description": "The dead letters' ids, as `queue::dead` gives them: 1 to 300, in the order to do it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "queue": {
+            "type": "string"
+          }
+        },
+        "required": ["message_ids", "queue"],
+        "title": "MessagesInput",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "NotFoundYet": {
+            "description": "The time was over before the end of the dead letters was reached.",
+            "properties": {
+              "looked_at": {
+                "description": "So many were looked at, from the first.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "message_ids": {
+                "description": "The ones that may still be there.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "of": {
+                "description": "About how many there are.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              }
+            },
+            "required": ["looked_at", "message_ids", "of"],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "discarded": {
+            "description": "The ones that were deleted.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "gone": {
+            "description": "The ones that were not among the dead letters any more: nothing was done to them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "not_found_yet": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/NotFoundYet"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The ones that were not found in time; absent when all were looked for to the end. Nothing was done to them. The same call with a larger `max_ms` looks further."
+          },
+          "queue": {
+            "type": "string"
+          }
+        },
+        "required": ["discarded", "gone", "queue"],
+        "title": "DiscardMessagesResult",
+        "type": "object"
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "connect",
+          "name": "queue:adapter.config.amqp_url",
+          "place": {
+            "config": "adapter.config.amqp_url",
+            "default": "amqp://localhost:5672",
+            "host": "localhost",
+            "port": 5672
+          },
+          "evidence": "seen"
+        },
+        {
+          "kind": "delete",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "seen"
+        },
+        {
+          "kind": "read",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "ran"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::info",
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "queue::find",
+      "description": "The messages with these ids among the ones that gave up, wherever they are in the list. Read-only, and it can hold customers' data",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "max_bytes": {
+            "default": null,
+            "description": "These three as in `queue::dead`.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": ["integer", "null"]
+          },
+          "max_ms": {
+            "default": null,
+            "description": "As in `queue::redrive-messages`.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": ["integer", "null"]
+          },
+          "message_ids": {
+            "description": "The dead letters' ids, as `queue::dead` gives them: 1 to 300.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "payloads": {
+            "default": true,
+            "type": "boolean"
+          },
+          "shorten": {
+            "default": false,
+            "type": "boolean"
+          },
+          "topic": {
+            "type": "string"
+          }
+        },
+        "required": ["message_ids", "topic"],
+        "title": "FindInput",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "Cut": {
+            "description": "Something of a payload that is there only from its start.",
+            "properties": {
+              "kept": {
+                "description": "So many are in the answer, the first ones: a list's items, an object's fields, or a text's characters.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "of": {
+                "description": "So many there are.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "path": {
+                "description": "Where, from the payload: a field's name, or a place in a list from 0. Empty: the payload itself.",
+                "items": {
+                  "$ref": "#/definitions/Step"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["kept", "of", "path"],
+            "type": "object"
+          },
+          "DeadMessage": {
+            "description": "A message that gave up, as `queue::dead` answers it: a [`DlqMessage`] whose payload can be left out.",
+            "properties": {
+              "cut": {
+                "description": "What of `payload` is here only from its start, as the call asked for; absent when all of it is here.",
+                "items": {
+                  "$ref": "#/definitions/Cut"
+                },
+                "type": "array"
+              },
+              "error": {
+                "description": "Why its last delivery failed, or that it did when that was not kept.",
+                "type": "string"
+              },
+              "failed_at": {
+                "description": "When it gave up, or when it was sent for one without `tries`.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "function_id": {
+                "description": "The function a named queue's message calls, when its payload, which says so, was left out.",
+                "type": ["string", "null"]
+              },
+              "id": {
+                "type": "string"
+              },
+              "payload": {
+                "description": "What it holds; absent when the call asked for none."
+              },
+              "retries": {
+                "format": "uint32",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "sent_at": {
+                "description": "When it was sent, epoch ms. Absent when the transport doesn't say.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": ["integer", "null"]
+              },
+              "size_bytes": {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "tries": {
+                "description": "Its failed deliveries, oldest first, the last 20 of them. Absent when they were not kept.",
+                "items": {
+                  "$ref": "#/definitions/Try"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["error", "failed_at", "id", "retries", "size_bytes"],
+            "type": "object"
+          },
+          "NotFoundYet": {
+            "description": "The time was over before the end of the dead letters was reached.",
+            "properties": {
+              "looked_at": {
+                "description": "So many were looked at, from the first.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "message_ids": {
+                "description": "The ones that may still be there.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "of": {
+                "description": "About how many there are.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              }
+            },
+            "required": ["looked_at", "message_ids", "of"],
+            "type": "object"
+          },
+          "Step": {
+            "anyOf": [
+              {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "Try": {
+            "description": "One delivery that failed.",
+            "properties": {
+              "at": {
+                "description": "When it began, epoch ms.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "error": {
+                "description": "What the function answered, cut at 500 characters.",
+                "type": "string"
+              },
+              "took_ms": {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              }
+            },
+            "required": ["at", "error", "took_ms"],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "gone": {
+            "description": "The ones that are not there any more.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "messages": {
+            "description": "The ones that are there, the oldest first. With `max_bytes` not always all of them.",
+            "items": {
+              "$ref": "#/definitions/DeadMessage"
+            },
+            "type": "array"
+          },
+          "not_found_yet": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/NotFoundYet"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "As in `queue::redrive-messages`."
+          }
+        },
+        "required": ["gone", "messages"],
+        "title": "FindResult",
+        "type": "object"
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "connect",
+          "name": "queue:adapter.config.amqp_url",
+          "place": {
+            "config": "adapter.config.amqp_url",
+            "default": "amqp://localhost:5672",
+            "host": "localhost",
+            "port": 5672
+          },
+          "evidence": "seen"
+        },
+        {
+          "kind": "write",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "ran"
+        },
+        {
+          "kind": "delete",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "ran"
+        }
+      ]
+    },
+    {
+      "id": "queue::native-ui",
+      "description": "Serve the queue worker's native app bundle for the iii app.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "Input of `<ns>::native-ui`: the app asks for the bundle by its path. Transport fields the engine adds (`_caller_worker_id`) are ignored.",
+        "properties": {
+          "path": {
+            "description": "The descriptor's `bundle.path` (e.g. `browser/native.js`).",
+            "type": "string"
+          }
+        },
+        "required": ["path"],
+        "title": "NativeUiInput",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "Output of `<ns>::native-ui`.",
+        "properties": {
+          "content": {
+            "description": "The bundle's JavaScript source, verbatim.",
+            "type": "string"
+          },
+          "hash": {
+            "description": "sha256 of the UTF-8 bytes of `content`, lower-case hex.",
+            "type": "string"
+          },
+          "size": {
+            "description": "Size of `content` in UTF-8 bytes.",
+            "format": "uint",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": ["content", "hash", "size"],
+        "title": "NativeUiContent",
+        "type": "object"
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": []
+    },
+    {
       "id": "queue::on-config-change",
       "description": "Internal: reload queue configuration from the authoritative store.",
       "request": {
@@ -891,6 +1799,259 @@
         "required": ["ok"],
         "title": "ConfigChangeAck",
         "type": "object"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "connect",
+          "name": "queue:adapter.config.amqp_url",
+          "place": {
+            "config": "adapter.config.amqp_url",
+            "default": "amqp://localhost:5672",
+            "host": "localhost",
+            "port": 5672
+          },
+          "evidence": "seen"
+        },
+        {
+          "kind": "connect",
+          "name": "queue:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "evidence": "seen"
+        },
+        {
+          "kind": "write",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "ran"
+        },
+        {
+          "kind": "read",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "delete",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "queue::on-message",
+          "evidence": "in code"
+        },
+        {
+          "kind": "connect",
+          "name": "queue:adapter.config.amqp_url",
+          "place": {
+            "config": "adapter.config.amqp_url",
+            "default": "amqp://localhost:5672",
+            "host": "localhost",
+            "port": 5672
+          },
+          "from": {
+            "function": "queue::on-message",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "connect",
+          "name": "queue:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "from": {
+            "function": "queue::on-message",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "write",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "from": {
+            "function": "queue::on-message",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "queue::on-message",
+          "from": {
+            "function": "queue::on-message",
+            "grade": "declared"
+          }
+        },
+        {
+          "kind": "call",
+          "function": "configuration::get",
+          "evidence": "seen"
+        },
+        {
+          "kind": "unknown",
+          "function": "an id not known",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::info",
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "queue::on-engine-change",
+      "description": "Internal: wake queue deliveries held on an engine change (a target function registering, an engine restart) when functions or workers come and go.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "EngineChange": {
+            "description": "The engine change itself, the envelope's `output`.",
+            "properties": {
+              "event": {
+                "default": null,
+                "type": ["string", "null"]
+              },
+              "worker_id": {
+                "default": null,
+                "description": "The connection a change of `engine::on-workers-changed` is about.",
+                "type": ["string", "null"]
+              }
+            },
+            "type": "object"
+          }
+        },
+        "description": "What the engine-change target receives: the activation envelope of an `engine::on-functions-changed` / `engine::on-workers-changed` call, the change as its `output` (`capture: ['output']`). A change is only a cue to re-check, so its `functions` are ignored; who came and who left is told to [`Steps`].",
+        "properties": {
+          "output": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/EngineChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "title": "EngineChangeEvent",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        },
+        "required": ["ok"],
+        "title": "EngineChangeAck",
+        "type": "object"
+      },
+      "grade": "declared",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "connect",
+          "name": "queue:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "evidence": "ran"
+        },
+        {
+          "kind": "connect",
+          "name": "queue:adapter.config.amqp_url",
+          "place": {
+            "config": "adapter.config.amqp_url",
+            "default": "amqp://localhost:5672",
+            "host": "localhost",
+            "port": 5672
+          },
+          "evidence": "seen"
+        },
+        {
+          "kind": "delete",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "seen"
+        },
+        {
+          "kind": "read",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "ran"
+        }
+      ]
+    },
+    {
+      "id": "queue::on-message",
+      "private": true,
+      "description": "One call per message published to a durable queue topic, for each subscriber of the topic. Observe it with args { topic, max_retries?, backoff_ms?, queue_config?, group? }: each observer is a subscriber with its own durable queue, retries and dead-letter queue, except that observers naming the same group share one queue and handle each message once. The target receives the published data; returning acks the message, and an error retries it with backoff and then moves it to the topic's DLQ. The target is called through its observer, so the engine's observers.activation_timeout_ms (30 s by default) bounds each delivery: a target that has not answered by then fails it with TIMEOUT and the message is retried; raise that engine setting for targets that run longer. Filters read the message as input; a message they reject is acked without a delivery. Only the queue worker calls it.",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "The data published to the topic, as published.",
+        "title": "QueueMessage",
+        "type": ["null", "boolean", "number", "string", "array", "object"]
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "The data published to the topic, as published.",
+        "title": "QueueMessage",
+        "type": ["null", "boolean", "number", "string", "array", "object"]
       },
       "grade": "declared",
       "laws": [],
@@ -925,7 +2086,64 @@
             "config": "adapter.config.file_path",
             "default": "data/queue"
           },
+          "evidence": "ran"
+        },
+        {
+          "kind": "call",
+          "function": "queue::on-message",
           "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "queue::options",
+      "description": "The queues a widget of the iii app can show. Read-only",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "title": "OptionsInput",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "QueueOption": {
+            "properties": {
+              "label": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": ["label", "value"],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "options": {
+            "items": {
+              "$ref": "#/definitions/QueueOption"
+            },
+            "type": "array"
+          }
+        },
+        "required": ["options"],
+        "title": "OptionsOutput",
+        "type": "object"
+      },
+      "grade": "confirmed",
+      "laws": ["commutative", "idempotent"],
+      "effects": [
+        {
+          "kind": "connect",
+          "name": "queue:adapter.config.amqp_url",
+          "place": {
+            "config": "adapter.config.amqp_url",
+            "default": "amqp://localhost:5672",
+            "host": "localhost",
+            "port": 5672
+          },
+          "evidence": "seen"
         },
         {
           "kind": "read",
@@ -935,7 +2153,456 @@
             "config": "adapter.config.file_path",
             "default": "data/queue"
           },
+          "evidence": "ran"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::list",
           "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "queue::overview",
+      "description": "Every queue with what waits, what gave up, its rules and what its last five minutes were. Read-only; no message is in it",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "time_zone": {
+            "default": null,
+            "description": "The IANA name of the timezone the reader writes times in, for `clock`.",
+            "type": ["string", "null"]
+          }
+        },
+        "title": "OverviewInput",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "Abilities": {
+            "description": "What a transport can tell of its queues, and do to a dead letter. A screen shows what this one can and says the rest.",
+            "properties": {
+              "dead": {
+                "description": "It retries, and keeps the messages that gave up.",
+                "type": "boolean"
+              },
+              "replace": {
+                "description": "It can put a dead letter back with other data in one step (`queue::replace`).",
+                "type": "boolean"
+              },
+              "totals": {
+                "description": "`delivered` and `failed` count; otherwise both are always zero.",
+                "type": "boolean"
+              },
+              "waiting": {
+                "description": "It can say what waits without taking it (`queue::waiting`).",
+                "type": "boolean"
+              }
+            },
+            "required": ["dead", "replace", "totals", "waiting"],
+            "type": "object"
+          },
+          "Clock": {
+            "description": "A timezone's clock from a year ago to a month ahead: local time = instant + the offset of the last entry that starts at or before it.",
+            "properties": {
+              "now": {
+                "description": "The worker's time when it answered, epoch ms.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "offsets": {
+                "description": "In order; the first covers everything before it too.",
+                "items": {
+                  "$ref": "#/definitions/ClockOffset"
+                },
+                "type": "array"
+              },
+              "timezone": {
+                "description": "The IANA name. `UTC` when the one asked for is not known.",
+                "type": "string"
+              }
+            },
+            "required": ["now", "offsets", "timezone"],
+            "type": "object"
+          },
+          "ClockOffset": {
+            "description": "A stretch during which a timezone's clock keeps one offset.",
+            "properties": {
+              "from": {
+                "description": "Where it starts, epoch ms. It ends where the next one starts.",
+                "format": "int64",
+                "type": "integer"
+              },
+              "seconds": {
+                "description": "Seconds to add to UTC to read the clock.",
+                "format": "int64",
+                "type": "integer"
+              }
+            },
+            "required": ["from", "seconds"],
+            "type": "object"
+          },
+          "LeftCounts": {
+            "description": "What a topic's store queues hold that nobody takes from.",
+            "properties": {
+              "depth": {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "dlq_depth": {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              }
+            },
+            "required": ["depth", "dlq_depth"],
+            "type": "object"
+          },
+          "OverviewQueue": {
+            "properties": {
+              "apart": {
+                "description": "It is the engine's or another worker's own, and nothing in it asks for a person: nothing gave up, no listener left messages behind, and what waits moves or waits for one that runs. A screen keeps it out of the counts. Absent when it is somebody's, and when one of these is not so or can't be told.",
+                "type": "boolean"
+              },
+              "config": {
+                "description": "The rules of a named queue; absent for a topic."
+              },
+              "delivered": {
+                "description": "Totals since the store began; `null` when the transport doesn't count, and for a topic nobody listens to.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": ["integer", "null"]
+              },
+              "depth": {
+                "description": "What waits, also for its next try or for a function that nobody runs now. `null` when the transport doesn't say (Redis).",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": ["integer", "null"]
+              },
+              "dlq_counted_at": {
+                "description": "When `dlq_depth` was counted, epoch ms, where it can't be counted now: on RabbitMQ, while something goes through the dead letters.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": ["integer", "null"]
+              },
+              "dlq_depth": {
+                "description": "What gave up; `null` when the transport doesn't say.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": ["integer", "null"]
+              },
+              "failed": {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": ["integer", "null"]
+              },
+              "internal": {
+                "description": "Only the engine itself listens to this topic, for its own usage counts: nothing a person made.",
+                "type": "boolean"
+              },
+              "internal_to": {
+                "description": "The worker that keeps the steps of its own work here: every function its messages go to is one that worker marked internal. Absent for a queue somebody made, and when nothing tells.",
+                "type": ["string", "null"]
+              },
+              "left_behind": {
+                "anyOf": [
+                  {
+                    "$ref": "#/definitions/LeftCounts"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Of `depth` and `dlq_depth`, what was for listeners that are gone. Absent when there is none."
+              },
+              "name": {
+                "type": "string"
+              },
+              "no_listener": {
+                "description": "Nobody listens to this topic now, or this named queue is not set up: it is here for what the store still holds of it. Put back, a message waits until its listener is back.",
+                "type": "boolean"
+              },
+              "nobody_runs": {
+                "description": "The functions that messages of this named queue wait for: nobody runs them now. They go on when somebody does. Absent when there is none.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "nobody_runs_since": {
+                "description": "Since when messages wait for one of `nobody_runs`, epoch ms: the one missing for longest counts. It starts anew once the function was there, and with this worker. Absent when there is none.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": ["integer", "null"]
+              },
+              "recent": {
+                "anyOf": [
+                  {
+                    "$ref": "#/definitions/Recent"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The last five minutes; absent until there are two readings, and on a transport without totals."
+              },
+              "running": {
+                "description": "How many run: their function is called and did not answer yet. `null` when the transport doesn't say.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": ["integer", "null"]
+              },
+              "running_since": {
+                "description": "When the oldest of the running ones began, epoch ms. Absent when none runs, and when the transport doesn't say.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": ["integer", "null"]
+              }
+            },
+            "required": ["name"],
+            "type": "object"
+          },
+          "Recent": {
+            "description": "How many arrived, were done and gave up in each stretch, oldest first.",
+            "properties": {
+              "arrived": {
+                "description": "What came in, the ones put back among them. At most 30 stretches: fewer after the worker started.",
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "done": {
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "every_ms": {
+                "description": "How long each stretch is.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "gave_up": {
+                "items": {
+                  "format": "uint64",
+                  "minimum": 0.0,
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              "there_before": {
+                "default": 0,
+                "description": "How many were there when the first stretch began, waiting or running. While none was done and none gave up since, these are still there.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "until": {
+                "description": "Where the last stretch ends, epoch ms.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              }
+            },
+            "required": ["arrived", "done", "every_ms", "gave_up", "until"],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "adapter": {
+            "description": "`builtin`, `rabbitmq` or `redis`.",
+            "type": "string"
+          },
+          "can": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/Abilities"
+              }
+            ],
+            "description": "What this one can tell and do."
+          },
+          "clock": {
+            "$ref": "#/definitions/Clock"
+          },
+          "queues": {
+            "items": {
+              "$ref": "#/definitions/OverviewQueue"
+            },
+            "type": "array"
+          }
+        },
+        "required": ["adapter", "can", "clock", "queues"],
+        "title": "OverviewOutput",
+        "type": "object"
+      },
+      "grade": "confirmed",
+      "laws": ["commutative", "idempotent"],
+      "effects": [
+        {
+          "kind": "connect",
+          "name": "queue:adapter.config.amqp_url",
+          "place": {
+            "config": "adapter.config.amqp_url",
+            "default": "amqp://localhost:5672",
+            "host": "localhost",
+            "port": 5672
+          },
+          "evidence": "seen"
+        },
+        {
+          "kind": "read",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "ran"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::list",
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "queue::publish",
+      "description": "Send a message to everyone who listens to a topic. Writes: each listener is called. A named queue is no topic: it is refused. Wait for the answer: when the caller leaves before, the message may not be stored. iii::durable::publish stores it. Data is nested at most 122 levels",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "data": true,
+          "topic": {
+            "description": "Topic to publish to. `queue` is accepted for the migration worker API.",
+            "type": "string"
+          }
+        },
+        "required": ["data", "topic"],
+        "title": "PublishInput",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "anyOf": [
+          {
+            "$ref": "#/definitions/PublishAck"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "definitions": {
+          "PublishAck": {
+            "description": "Acknowledgement type for `iii::durable::publish`. A message the transport took returns `null` on the wire (engine parity \u2014 the builtin returns `Success(None)`); this type exists so the registered response schema is typed instead of `AnyValue`, which the registry publish gate rejects.",
+            "type": "object"
+          }
+        },
+        "title": "Nullable_PublishAck"
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "connect",
+          "name": "queue:adapter.config.amqp_url",
+          "place": {
+            "config": "adapter.config.amqp_url",
+            "default": "amqp://localhost:5672",
+            "host": "localhost",
+            "port": 5672
+          },
+          "evidence": "seen"
+        },
+        {
+          "kind": "connect",
+          "name": "queue:adapter.config.redis_url",
+          "place": {
+            "config": "adapter.config.redis_url",
+            "default": "redis://localhost:6379",
+            "host": "localhost",
+            "port": 6379
+          },
+          "evidence": "seen"
+        },
+        {
+          "kind": "write",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "seen"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::info",
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "queue::redrive",
+      "description": "Put back every message of a queue that gave up. Writes: each is tried again from the first try",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "queue": {
+            "type": "string"
+          }
+        },
+        "required": ["queue"],
+        "title": "RedriveInput",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "queue": {
+            "type": "string"
+          },
+          "redriven": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": ["queue", "redriven"],
+        "title": "RedriveResult",
+        "type": "object"
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "connect",
+          "name": "queue:adapter.config.amqp_url",
+          "place": {
+            "config": "adapter.config.amqp_url",
+            "default": "amqp://localhost:5672",
+            "host": "localhost",
+            "port": 5672
+          },
+          "evidence": "seen"
         },
         {
           "kind": "delete",
@@ -945,17 +2612,27 @@
             "config": "adapter.config.file_path",
             "default": "data/queue"
           },
-          "evidence": "in code"
+          "evidence": "ran"
         },
         {
-          "kind": "unknown",
-          "function": "an id not known",
-          "evidence": "in code"
+          "kind": "write",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "seen"
         },
         {
-          "kind": "call",
-          "function": "configuration::get",
-          "evidence": "in code"
+          "kind": "read",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "ran"
         },
         {
           "kind": "call",
@@ -964,89 +2641,701 @@
         },
         {
           "kind": "call",
-          "function": "queue::on-message",
+          "function": "engine::functions::list",
           "evidence": "in code"
         },
         {
           "kind": "call",
-          "function": "engine::functions::info",
+          "function": "engine::workers::info",
           "evidence": "in code"
         }
       ]
     },
     {
-      "id": "queue::on-engine-change",
-      "description": "Internal: wake queue deliveries held on an engine change (a target function registering, an engine restart) when functions or workers come and go.",
+      "id": "queue::redrive-message",
+      "description": "Put back one message that gave up. Writes: it is tried again from the first try",
       "request": {
         "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message_id": {
+            "type": "string"
+          },
+          "queue": {
+            "type": "string"
+          }
+        },
+        "required": ["message_id", "queue"],
+        "title": "RedriveSingleInput",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "message_id": {
+            "type": "string"
+          },
+          "queue": {
+            "type": "string"
+          },
+          "redriven": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": ["message_id", "queue", "redriven"],
+        "title": "RedriveSingleResult",
+        "type": "object"
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "connect",
+          "name": "queue:adapter.config.amqp_url",
+          "place": {
+            "config": "adapter.config.amqp_url",
+            "default": "amqp://localhost:5672",
+            "host": "localhost",
+            "port": 5672
+          },
+          "evidence": "seen"
+        },
+        {
+          "kind": "delete",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "seen"
+        },
+        {
+          "kind": "read",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "ran"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::info",
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "queue::redrive-messages",
+      "description": "Put back up to 300 messages that gave up, in the order given. Writes: each is tried again from the first try. Answers which went and which were gone",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "max_ms": {
+            "default": null,
+            "description": "How long it may look for them, in ms: 10,000 when absent, at most 100,000. Only RabbitMQ takes any time, with many dead letters.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": ["integer", "null"]
+          },
+          "message_ids": {
+            "description": "The dead letters' ids, as `queue::dead` gives them: 1 to 300, in the order to do it.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "queue": {
+            "type": "string"
+          }
+        },
+        "required": ["message_ids", "queue"],
+        "title": "MessagesInput",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
         "definitions": {
-          "EngineChange": {
-            "description": "The engine change itself, the envelope's `output`.",
+          "NotFoundYet": {
+            "description": "The time was over before the end of the dead letters was reached.",
             "properties": {
-              "event": {
-                "default": null,
-                "type": ["string", "null"]
+              "looked_at": {
+                "description": "So many were looked at, from the first.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "message_ids": {
+                "description": "The ones that may still be there.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "of": {
+                "description": "About how many there are.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
               }
             },
+            "required": ["looked_at", "message_ids", "of"],
             "type": "object"
           }
         },
-        "description": "What the engine-change target receives: the activation envelope of an `engine::on-functions-changed` / `engine::on-workers-changed` call, the change as its `output` (`capture: ['output']`). Only the advisory event tag is read; the larger fields (`functions`, `worker_id`) are ignored because a change is only a cue to re-check.",
         "properties": {
-          "output": {
+          "gone": {
+            "description": "The ones that were not among the dead letters any more: nothing was done to them.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "not_found_yet": {
             "anyOf": [
               {
-                "$ref": "#/definitions/EngineChange"
+                "$ref": "#/definitions/NotFoundYet"
               },
               {
                 "type": "null"
               }
+            ],
+            "description": "The ones that were not found in time; absent when all were looked for to the end. Nothing was done to them. The same call with a larger `max_ms` looks further."
+          },
+          "queue": {
+            "type": "string"
+          },
+          "redriven": {
+            "description": "The ones that went back in line, in that order.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": ["gone", "queue", "redriven"],
+        "title": "RedriveMessagesResult",
+        "type": "object"
+      },
+      "grade": "confirmed",
+      "laws": [],
+      "effects": [
+        {
+          "kind": "connect",
+          "name": "queue:adapter.config.amqp_url",
+          "place": {
+            "config": "adapter.config.amqp_url",
+            "default": "amqp://localhost:5672",
+            "host": "localhost",
+            "port": 5672
+          },
+          "evidence": "seen"
+        },
+        {
+          "kind": "delete",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "seen"
+        },
+        {
+          "kind": "read",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "ran"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::info",
+          "evidence": "in code"
+        }
+      ]
+    },
+    {
+      "id": "queue::replace",
+      "description": "Put back one message that gave up with some of its data changed, in one step. Writes: the values it had are gone, and it is tried again from the first try. Data is nested at most 122 levels",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "Change": {
+            "description": "One value of a message's data, put in place of what is there.",
+            "properties": {
+              "path": {
+                "description": "Where, from the data the function gets (a named queue's messages are in an envelope: from its `data`): a field's name, or an item's place in a list from 0. Empty: the whole data. A field that is not there is added; whatever it is in has to be there.",
+                "items": {
+                  "$ref": "#/definitions/Step"
+                },
+                "type": "array"
+              },
+              "value": true
+            },
+            "required": ["path", "value"],
+            "type": "object"
+          },
+          "Step": {
+            "anyOf": [
+              {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              }
             ]
           }
         },
-        "title": "EngineChangeEvent",
+        "properties": {
+          "changes": {
+            "description": "What is changed in it. Everything else goes back as it is stored.",
+            "items": {
+              "$ref": "#/definitions/Change"
+            },
+            "type": "array"
+          },
+          "message_id": {
+            "description": "The dead letter's id, as `queue::dead` gives it.",
+            "type": "string"
+          },
+          "queue": {
+            "type": "string"
+          }
+        },
+        "required": ["changes", "message_id", "queue"],
+        "title": "ReplaceInput",
         "type": "object"
       },
       "response": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "properties": {
-          "ok": {
+          "message_id": {
+            "type": "string"
+          },
+          "queue": {
+            "type": "string"
+          },
+          "replaced": {
+            "description": "`false`: it was not among the dead letters any more, and nothing changed.",
             "type": "boolean"
           }
         },
-        "required": ["ok"],
-        "title": "EngineChangeAck",
+        "required": ["message_id", "queue", "replaced"],
+        "title": "ReplaceResult",
         "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "queue::on-engine-change: src/subscribers.rs:167 did not run, and the check found no effect in its code: the check cannot read what its code does"
-      ],
+      "grade": "confirmed",
       "laws": [],
-      "effects": []
+      "effects": [
+        {
+          "kind": "read",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "ran"
+        },
+        {
+          "kind": "write",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "seen"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::info",
+          "evidence": "in code"
+        }
+      ]
     },
     {
-      "id": "queue::on-message",
-      "private": true,
-      "description": "One call per message published to a durable queue topic, for each subscriber of the topic. Observe it with args { topic, max_retries?, backoff_ms?, queue_config?, group? }: each observer is a subscriber with its own durable queue, retries and dead-letter queue, except that observers naming the same group share one queue and handle each message once. The target receives the published data; returning acks the message, and an error retries it with backoff and then moves it to the topic's DLQ. The target is called through its observer, so the engine's observers.activation_timeout_ms (30 s by default) bounds each delivery: a target that has not answered by then fails it with TIMEOUT and the message is retried; raise that engine setting for targets that run longer. Filters read the message as input; a message they reject is acked without a delivery. Only the queue worker calls it.",
+      "id": "queue::stats",
+      "description": "What waits in a queue, what gave up, what it did so far and its rules. Read-only",
       "request": {
         "$schema": "http://json-schema.org/draft-07/schema#",
-        "description": "The data published to the topic, as published.",
-        "title": "QueueMessage",
-        "type": ["null", "boolean", "number", "string", "array", "object"]
+        "properties": {
+          "topic": {
+            "type": "string"
+          }
+        },
+        "required": ["topic"],
+        "title": "TopicStatsInput",
+        "type": "object"
       },
       "response": {
         "$schema": "http://json-schema.org/draft-07/schema#",
-        "description": "The data published to the topic, as published.",
-        "title": "QueueMessage",
-        "type": ["null", "boolean", "number", "string", "array", "object"]
+        "properties": {
+          "config": {
+            "description": "The rules of a named queue (`queue::define`'s `config`, whole). `null` for a topic: its rules are in the code of whoever subscribes to it."
+          },
+          "consumer_count": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "delivered": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "depth": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "dlq_counted_at": {
+            "description": "When `dlq_depth` was counted, epoch ms, where it can't be counted now: on RabbitMQ, while something goes through the dead letters.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": ["integer", "null"]
+          },
+          "dlq_depth": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "failed": {
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": ["consumer_count", "delivered", "depth", "dlq_depth", "failed"],
+        "title": "TopicStatsOutput",
+        "type": "object"
       },
-      "grade": "unknown",
-      "errors": [
-        "queue::on-message: src/on_message.rs:125 did not run, and the check found no effect in its code: the check cannot read what its code does"
-      ],
-      "laws": [],
-      "effects": []
+      "grade": "confirmed",
+      "laws": ["commutative", "idempotent"],
+      "effects": [
+        {
+          "kind": "connect",
+          "name": "queue:adapter.config.amqp_url",
+          "place": {
+            "config": "adapter.config.amqp_url",
+            "default": "amqp://localhost:5672",
+            "host": "localhost",
+            "port": 5672
+          },
+          "evidence": "seen"
+        },
+        {
+          "kind": "read",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "ran"
+        }
+      ]
+    },
+    {
+      "id": "queue::topics",
+      "description": "The queues and topics there are, with their broker type. Read-only",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "description": "Input for `engine::queue::list_topics`. The function takes no parameters; any provided fields are ignored (engine parity). The empty struct keeps the registered request schema typed for the registry publish gate.",
+        "title": "ListTopicsInput",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "TopicInfo": {
+            "properties": {
+              "broker_type": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "subscriber_count": {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              }
+            },
+            "required": ["broker_type", "name", "subscriber_count"],
+            "type": "object"
+          }
+        },
+        "items": {
+          "$ref": "#/definitions/TopicInfo"
+        },
+        "title": "Array_of_TopicInfo",
+        "type": "array"
+      },
+      "grade": "confirmed",
+      "laws": ["commutative", "idempotent"],
+      "effects": [
+        {
+          "kind": "connect",
+          "name": "queue:adapter.config.amqp_url",
+          "place": {
+            "config": "adapter.config.amqp_url",
+            "default": "amqp://localhost:5672",
+            "host": "localhost",
+            "port": 5672
+          },
+          "evidence": "seen"
+        },
+        {
+          "kind": "read",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "ran"
+        }
+      ]
+    },
+    {
+      "id": "queue::waiting",
+      "description": "Which messages wait in a queue, when each is tried next, and how many run now. Read-only; with `payloads` it can hold customers' data",
+      "request": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {
+          "limit": {
+            "default": 50,
+            "description": "At most 200.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "message_ids": {
+            "description": "Only the ones with these ids (at most 300), wherever they are in the line: `limit` doesn't count then, and `running` has only these too. One that is in neither doesn't wait and doesn't run.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "payloads": {
+            "default": false,
+            "description": "Also what each one holds.",
+            "type": "boolean"
+          },
+          "queue": {
+            "type": "string"
+          },
+          "shorten": {
+            "default": false,
+            "description": "As in `queue::dead`: of one that holds a lot, only the start.",
+            "type": "boolean"
+          }
+        },
+        "required": ["queue"],
+        "title": "WaitingInput",
+        "type": "object"
+      },
+      "response": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+          "Cut": {
+            "description": "Something of a payload that is there only from its start.",
+            "properties": {
+              "kept": {
+                "description": "So many are in the answer, the first ones: a list's items, an object's fields, or a text's characters.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "of": {
+                "description": "So many there are.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "path": {
+                "description": "Where, from the payload: a field's name, or a place in a list from 0. Empty: the payload itself.",
+                "items": {
+                  "$ref": "#/definitions/Step"
+                },
+                "type": "array"
+              }
+            },
+            "required": ["kept", "of", "path"],
+            "type": "object"
+          },
+          "Step": {
+            "anyOf": [
+              {
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "WaitingMessage": {
+            "properties": {
+              "cut": {
+                "description": "What of `payload` is here only from its start, as the call asked for.",
+                "items": {
+                  "$ref": "#/definitions/Cut"
+                },
+                "type": "array"
+              },
+              "id": {
+                "type": "string"
+              },
+              "next_at": {
+                "description": "When it is handed out next, epoch ms: a past time means as soon as one of the running ones ends, or somebody runs its function.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "payload": true,
+              "sent_at": {
+                "description": "Epoch ms.",
+                "format": "uint64",
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              "tries": {
+                "description": "The deliveries that failed so far.",
+                "format": "uint32",
+                "minimum": 0.0,
+                "type": "integer"
+              }
+            },
+            "required": ["id", "next_at", "sent_at", "tries"],
+            "type": "object"
+          }
+        },
+        "properties": {
+          "messages": {
+            "description": "The ones that wait for their next try first, the soonest first, then the others in line.",
+            "items": {
+              "$ref": "#/definitions/WaitingMessage"
+            },
+            "type": "array"
+          },
+          "queue": {
+            "type": "string"
+          },
+          "retrying": {
+            "description": "How many of `waiting` failed before.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "running": {
+            "description": "The ids of the ones that run, at most 200: their function is called and did not answer yet.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "waiting": {
+            "description": "How many wait, also past `limit`.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": ["messages", "queue", "retrying", "running", "waiting"],
+        "title": "WaitingOutput",
+        "type": "object"
+      },
+      "grade": "confirmed",
+      "laws": ["commutative", "idempotent"],
+      "effects": [
+        {
+          "kind": "read",
+          "name": "queue:Jobs",
+          "place": {
+            "folder": "data/queue",
+            "config": "adapter.config.file_path",
+            "default": "data/queue"
+          },
+          "evidence": "ran"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::functions::list",
+          "evidence": "in code"
+        },
+        {
+          "kind": "call",
+          "function": "engine::workers::info",
+          "evidence": "in code"
+        }
+      ]
     }
   ]
 }

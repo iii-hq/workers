@@ -35,16 +35,16 @@ use std::time::Duration;
 use anyhow::Context;
 use async_trait::async_trait;
 use futures::StreamExt;
-use iii_sdk::fx::{Connect, Fx};
+use iii_sdk::fx::{Call, Connect, Fx};
 use redis::{AsyncCommands, Client, aio::ConnectionManager};
 use serde_json::Value;
-use tokio::sync::{Mutex, RwLock, mpsc};
+use tokio::sync::{Mutex, RwLock};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
-use crate::adapter::{QueueAdapter, QueueMessage, TopicInfo};
+use crate::adapter::{Found, QueueAdapter, TopicInfo};
 use crate::config::broker_address;
-use crate::fx::Redis;
+use crate::fx::{OnMessage, Redis};
 use crate::subscriber_config::SubscriberQueueConfig;
 use crate::subscribers::{Invoker, Subscriber};
 
@@ -68,28 +68,23 @@ struct SubscriptionInfo {
 }
 
 impl RedisAdapter {
-    /// Connects to Redis eagerly, exact engine parity: same timeout
-    /// constant and same error messages
-    /// (`engine/src/workers/queue/adapters/redis_adapter.rs:48-63`).
+    /// Connects to Redis eagerly, with the timeout of the engine's adapter
+    /// (`engine/src/workers/queue/adapters/redis_adapter.rs:48-63`). The errors
+    /// differ: they name the broker by host and port only.
     pub async fn new(redis_url: String, invoker: Arc<dyn Invoker>) -> anyhow::Result<Self> {
         let client = Client::open(redis_url.as_str())?;
 
-        let manager = timeout(
-            DEFAULT_REDIS_CONNECTION_TIMEOUT,
-            client.get_connection_manager().fx::<Connect<Redis>>(),
-        )
-        .await
-        .map_err(|_| {
-            anyhow::anyhow!(
+        // The manager waits more than 6 s between its tries before it gives an
+        // error of its own, so this limit always comes first.
+        let connect = client.get_connection_manager().fx::<Connect<Redis>>();
+        let connected = timeout(DEFAULT_REDIS_CONNECTION_TIMEOUT, connect).await;
+        let Ok(Ok(manager)) = connected else {
+            anyhow::bail!(
                 "Redis connection timed out after {:?}. Please ensure Redis is running at: {}",
                 DEFAULT_REDIS_CONNECTION_TIMEOUT,
                 broker_address(&redis_url)
-            )
-        })?
-        .map_err(|e| {
-            let address = broker_address(&redis_url);
-            anyhow::anyhow!("Failed to connect to Redis at {address}: {e}")
-        })?;
+            );
+        };
 
         Ok(Self {
             publisher: Arc::new(Mutex::new(manager)),
@@ -151,6 +146,7 @@ impl QueueAdapter for RedisAdapter {
         let mut conn = publisher.lock().await;
         conn.publish::<_, _, ()>(topic, &json)
             .await
+            .fx::<Connect<Redis>>()
             .with_context(|| format!("the message was not published to Redis topic '{topic}'"))?;
         tracing::debug!(topic = %topic, "Published to Redis queue");
         Ok(())
@@ -198,7 +194,11 @@ impl QueueAdapter for RedisAdapter {
                 }
             };
 
-            if let Err(e) = pubsub.subscribe(&topic_for_task).await {
+            if let Err(e) = pubsub
+                .subscribe(&topic_for_task)
+                .await
+                .fx::<Connect<Redis>>()
+            {
                 tracing::error!(error = %e, topic = %topic_for_task, "Failed to subscribe to Redis channel");
                 return;
             }
@@ -264,7 +264,11 @@ impl QueueAdapter for RedisAdapter {
                 let topic_for_call = topic_for_task.clone();
 
                 tokio::spawn(async move {
-                    if let Err(e) = subscriber.deliver(invoker.as_ref(), data).await {
+                    if let Err(e) = subscriber
+                        .deliver(invoker.as_ref(), data)
+                        .await
+                        .fx::<Call<OnMessage>>()
+                    {
                         tracing::error!(
                             error = %e,
                             subscriber = %subscriber.id(),
@@ -309,6 +313,33 @@ impl QueueAdapter for RedisAdapter {
         Err(anyhow::anyhow!(DLQ_NOT_SUPPORTED))
     }
 
+    async fn redrive_dlq_messages(
+        &self,
+        _topic: &str,
+        _message_ids: &[String],
+        _within: Duration,
+    ) -> anyhow::Result<Found<String>> {
+        Err(anyhow::anyhow!(DLQ_NOT_SUPPORTED))
+    }
+
+    async fn discard_dlq_messages(
+        &self,
+        _topic: &str,
+        _message_ids: &[String],
+        _within: Duration,
+    ) -> anyhow::Result<Found<String>> {
+        Err(anyhow::anyhow!(DLQ_NOT_SUPPORTED))
+    }
+
+    async fn dlq_find(
+        &self,
+        _topic: &str,
+        _message_ids: &[String],
+        _within: Duration,
+    ) -> anyhow::Result<Found<Value>> {
+        Ok(Vec::new().into()) // as `dlq_peek`
+    }
+
     async fn abilities(&self) -> crate::adapter::Abilities {
         crate::adapter::Abilities::default()
     }
@@ -322,69 +353,6 @@ impl QueueAdapter for RedisAdapter {
     // back to the trait's default bodies (`TopicStats::default()` /
     // `Ok(vec![])`) — same as the engine falling back to its own trait
     // defaults for this adapter.
-
-    #[allow(clippy::too_many_arguments)]
-    async fn publish_to_function_queue(
-        &self,
-        queue_name: &str,
-        function_id: &str,
-        data: Value,
-        message_id: &str,
-        _max_retries: u32,
-        _backoff_ms: u64,
-        traceparent: Option<String>,
-        baggage: Option<String>,
-        namespace: Option<String>,
-        // RabbitMQ-only feature; the redis pub/sub adapter ignores it, same
-        // as the engine.
-        _priority: Option<u8>,
-    ) -> anyhow::Result<()> {
-        let channel = format!("__queue::{}", queue_name);
-        let publisher = Arc::clone(&self.publisher);
-
-        let envelope = serde_json::json!({
-            "__trace": {
-                "traceparent": traceparent,
-                "baggage": baggage,
-            },
-            "function_id": function_id,
-            "message_id": message_id,
-            "data": data,
-            "namespace": namespace,
-        });
-
-        let json = serde_json::to_string(&envelope).map_err(|err| {
-            anyhow::anyhow!("failed to serialize function queue message for '{queue_name}': {err}")
-        })?;
-
-        tracing::debug!(queue = %queue_name, function_id = %function_id, "Publishing to Redis function queue channel");
-
-        let mut conn = publisher.lock().await;
-
-        conn.publish::<_, _, ()>(&channel, &json)
-            .await
-            .map_err(|err| {
-                anyhow::anyhow!(
-                    "failed to publish to Redis function queue channel '{channel}': {err}"
-                )
-            })
-    }
-
-    async fn setup_function_queue(
-        &self,
-        _queue_name: &str,
-        _config: &crate::adapter::FunctionQueueConfig,
-    ) -> anyhow::Result<()> {
-        anyhow::bail!("Redis does not support durable function queues")
-    }
-
-    async fn consume_function_queue(
-        &self,
-        _queue_name: &str,
-        _prefetch: u32,
-    ) -> anyhow::Result<mpsc::Receiver<QueueMessage>> {
-        anyhow::bail!("Redis does not support durable function queues")
-    }
 
     async fn list_topics(&self) -> anyhow::Result<Vec<TopicInfo>> {
         // This worker's `TopicInfo` has no
@@ -413,17 +381,50 @@ impl QueueAdapter for RedisAdapter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_invoker::{TestInvoker, test_invoker};
     use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    struct Nobody;
+    #[async_trait]
+    impl TestInvoker for Nobody {
+        async fn call(&self, _: &str, _: Value) -> Result<Option<Value>, String> {
+            Ok(None)
+        }
+    }
+    test_invoker!(Nobody);
+
+    /// The server says no at once, each time. When a new version of the client
+    /// gives up before the limit, this fails: then its error has to be told.
+    #[tokio::test]
+    async fn the_limit_ends_a_connect_before_the_client_gives_up() {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = server.local_addr().unwrap();
+        let refused = tokio::spawn(async move {
+            for refused in 1.. {
+                let (mut client, _) = server.accept().await.unwrap();
+                let _ = client.read(&mut [0; 1024]).await;
+                let _ = client.write_all(b"-WRONGPASS no such user\r\n").await;
+                if refused == 3 {
+                    return;
+                }
+            }
+        });
+        let start = tokio::time::Instant::now();
+        let connect = RedisAdapter::new(format!("redis://:no@{address}"), Arc::new(Nobody)).await;
+        assert!(start.elapsed() >= DEFAULT_REDIS_CONNECTION_TIMEOUT);
+        assert!(refused.is_finished(), "it tried again");
+        assert_eq!(
+            connect.err().unwrap().to_string(),
+            format!(
+                "Redis connection timed out after 5s. Please ensure Redis is running at: {address}"
+            )
+        );
+    }
 
     #[tokio::test]
     async fn a_failed_connect_has_no_user_and_no_password_in_its_error() {
-        struct Nobody;
-        #[async_trait]
-        impl Invoker for Nobody {
-            async fn call(&self, _: &str, _: Value) -> Result<Option<Value>, String> {
-                Ok(None)
-            }
-        }
         // Port 1: nothing listens.
         let url = "redis://user:made-up@127.0.0.1:1".to_string();
         let connect = RedisAdapter::new(url, Arc::new(Nobody)).await;
@@ -461,7 +462,7 @@ mod tests {
 
     #[test]
     fn dlq_not_supported_message_is_exact_engine_string() {
-        // Single source of truth for all four DLQ-family trait methods —
+        // Single source of truth for all six DLQ methods that refuse —
         // see the module doc's testability note.
         assert_eq!(
             DLQ_NOT_SUPPORTED,

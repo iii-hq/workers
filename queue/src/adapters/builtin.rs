@@ -70,7 +70,7 @@
 use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
 use std::sync::{
-    Arc,
+    Arc, Weak,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::Duration;
@@ -88,10 +88,12 @@ use tokio::time::Instant;
 use crate::adapter::{
     FixData, Found, FunctionQueueConfig, LeftBehind, QueueAdapter, QueueMessage, Stage, TopicInfo,
 };
+use crate::fx::OnMessage;
 use crate::store::{Job, Look, QueueStore, TopicRoutes, TopicStats};
 use crate::subscriber_config::SubscriberQueueConfig;
 use crate::subscribers::{Invoker, Subscriber, topic_of};
 use crate::tries::{self, Delivery, Try};
+use iii_sdk::fx::{Call, Fx};
 
 /// `engine/src/builtins/queue.rs` `QueueConfig::default()` (max_attempts).
 const DEFAULT_MAX_RETRIES: u32 = 3;
@@ -132,7 +134,7 @@ struct Retention {
     /// `(topic, id)`.
     generation: u64,
     deadline: Instant,
-    timer: JoinHandle<()>,
+    timer: JoinHandle<Option<()>>,
 }
 
 type SubscriptionKey = (String, String);
@@ -150,7 +152,8 @@ pub struct BuiltinAdapter {
     /// (`format!("{topic}::{id}")`) for fan-out enqueue and all DLQ/stat ops.
     topic_subscriptions: Arc<Mutex<TopicRoutes>>,
     /// Held while the routes are written to the store ([`save_routes`]).
-    saving_routes: Arc<Mutex<()>>,
+    /// `true` after a write that failed.
+    saving_routes: Arc<Mutex<bool>>,
     /// The unsubscribed subscriptions the topic still routes to, until their
     /// retention ends.
     retained: Arc<Mutex<HashMap<SubscriptionKey, Retention>>>,
@@ -264,13 +267,24 @@ fn stop_routing(routes: &mut TopicRoutes, topic: &str, id: &str) {
     }
 }
 
-/// Keep the routes for the next process. Called after each change of `routes`,
+/// Keep the routes for the next process. Called after each change of `routes`
+/// (`changed`), and again at a later call when the last write failed,
 /// one write at a time and each of the routes as they are then, so the last
 /// write holds the last change.
-async fn save_routes(store: &dyn QueueStore, routes: &Mutex<TopicRoutes>, saving: &Mutex<()>) {
-    let _saving = saving.lock().await;
+async fn save_routes(
+    store: &dyn QueueStore,
+    routes: &Mutex<TopicRoutes>,
+    saving: &Mutex<bool>,
+    changed: bool,
+) {
+    let mut unsaved = saving.lock().await;
+    if !changed && !*unsaved {
+        return;
+    }
     let routes = routes.lock().await.clone();
-    if let Err(error) = store.save_routes(&routes).await {
+    let saved = store.save_routes(&routes).await;
+    *unsaved = saved.is_err();
+    if let Err(error) = saved {
         tracing::error!(error = %error, "the topics' subscribers were not saved: until they are, a restart of the queue worker does not know the latest of them");
     }
 }
@@ -283,23 +297,26 @@ async fn end_retention(
     deadline: Instant,
     key: SubscriptionKey,
     generation: u64,
-    retained: Arc<Mutex<HashMap<SubscriptionKey, Retention>>>,
+    retained: Weak<Mutex<HashMap<SubscriptionKey, Retention>>>,
     routes: Arc<Mutex<TopicRoutes>>,
     store: Arc<dyn QueueStore>,
-    saving: Arc<Mutex<()>>,
-) {
+    saving: Arc<Mutex<bool>>,
+) -> Option<()> {
     tokio::time::sleep_until(deadline).await;
+    // Gone with its adapter: the routes are another adapter's to write.
+    let retained = retained.upgrade()?;
     {
         let mut retained = retained.lock().await;
         if retained.get(&key).map(|retention| retention.generation) != Some(generation) {
-            return;
+            return None;
         }
         let mut routes = routes.lock().await;
         retained.remove(&key);
         stop_routing(&mut routes, &key.0, &key.1);
     }
-    save_routes(store.as_ref(), &routes, &saving).await;
+    save_routes(store.as_ref(), &routes, &saving, true).await;
     tracing::debug!(topic = %key.0, id = %key.1, "Retention ended; the topic stops routing to the subscription's queue");
+    Some(())
 }
 
 impl BuiltinAdapter {
@@ -309,7 +326,7 @@ impl BuiltinAdapter {
             invoker,
             subscriptions: Mutex::new(HashMap::new()),
             topic_subscriptions: Arc::new(Mutex::new(TopicRoutes::new())),
-            saving_routes: Arc::new(Mutex::new(())),
+            saving_routes: Arc::new(Mutex::new(false)),
             retained: Arc::new(Mutex::new(HashMap::new())),
             retention_counter: AtomicU64::new(1),
             function_queue_configs: RwLock::new(HashMap::new()),
@@ -362,7 +379,7 @@ impl BuiltinAdapter {
             deadline,
             key.clone(),
             generation,
-            Arc::clone(&self.retained),
+            Arc::downgrade(&self.retained),
             Arc::clone(&self.topic_subscriptions),
             Arc::clone(&self.store),
             Arc::clone(&self.saving_routes),
@@ -377,11 +394,12 @@ impl BuiltinAdapter {
         );
     }
 
-    async fn save_routes(&self) {
+    async fn save_routes(&self, changed: bool) {
         save_routes(
             self.store.as_ref(),
             &self.topic_subscriptions,
             &self.saving_routes,
+            changed,
         )
         .await;
     }
@@ -402,6 +420,12 @@ impl BuiltinAdapter {
 
 #[async_trait]
 impl QueueAdapter for BuiltinAdapter {
+    fn function_queues(
+        self: std::sync::Arc<Self>,
+    ) -> Option<std::sync::Arc<dyn crate::adapter::FunctionQueues>> {
+        Some(self)
+    }
+
     async fn enqueue(
         &self,
         topic: &str,
@@ -496,9 +520,7 @@ impl QueueAdapter for BuiltinAdapter {
             .entry(topic.to_string())
             .or_default()
             .insert(id.to_string());
-        if new_route {
-            self.save_routes().await;
-        }
+        self.save_routes(new_route).await;
 
         let subscriber_id = subscriber.id().to_string();
         let cfg = PollerConfig {
@@ -556,10 +578,11 @@ impl QueueAdapter for BuiltinAdapter {
                 retention.timer.abort();
             }
             stop_routing(&mut *self.topic_subscriptions.lock().await, topic, id);
-            self.save_routes().await;
+            self.save_routes(true).await;
             tracing::debug!(topic = %topic, id = %id, "Unsubscribed from queue");
         } else {
             self.retain_route(&mut retained, key, retain);
+            self.save_routes(false).await;
             tracing::debug!(topic = %topic, id = %id, ?retain, "Unsubscribed from queue; its queue keeps receiving the topic");
         }
     }
@@ -648,7 +671,7 @@ impl QueueAdapter for BuiltinAdapter {
         Ok(found.into())
     }
 
-    async fn left_behind(&self) -> anyhow::Result<Vec<LeftBehind>> {
+    async fn left_behind(&self) -> Vec<LeftBehind> {
         // Before the routes: a subscriber that arrives meanwhile is seen.
         let holding = self.store.holding().await;
         let mut taken_from: HashSet<String> = self
@@ -663,37 +686,19 @@ impl QueueAdapter for BuiltinAdapter {
             taken_from.insert(topic.clone());
             taken_from.extend(ids.iter().map(|id| internal_queue_name(topic, id)));
         }
-        Ok(holding
+        holding
             .into_iter()
             .filter(|queue| !taken_from.contains(queue))
             .map(|queue| LeftBehind {
                 topic: topic_of(&queue).to_string(),
                 queue,
             })
-            .collect())
-    }
-
-    async fn note_failures(&self, _queue_name: &str, delivery_id: u64, failed: Vec<Try>) {
-        self.failures.lock().await.insert(delivery_id, failed);
+            .collect()
     }
 
     async fn is_only_a_queue(&self, topic: &str) -> bool {
         let named = self.function_queue_configs.read().await.contains_key(topic);
         named && !self.topic_subscriptions.lock().await.contains_key(topic)
-    }
-
-    async fn note_stage(&self, queue_name: &str, delivery_id: u64, stage: Stage) {
-        let deliveries = self.function_deliveries.lock().await;
-        let Some(delivery) = deliveries.get(&delivery_id).cloned() else {
-            return;
-        };
-        drop(deliveries);
-        let _operation = delivery.operation.lock().await;
-        // Settled, the job may be another delivery's already.
-        if !delivery.settled.load(Ordering::Acquire) {
-            self.store
-                .runs(queue_name, &delivery.job.id, stage == Stage::Runs);
-        }
     }
 
     async fn abilities(&self) -> crate::adapter::Abilities {
@@ -705,16 +710,10 @@ impl QueueAdapter for BuiltinAdapter {
         }
     }
 
-    async fn waiting(
-        &self,
-        topic: &str,
-        look: Look<'_>,
-    ) -> anyhow::Result<Option<crate::store::Waiting>> {
+    async fn waiting(&self, topic: &str, look: Look<'_>) -> Option<crate::store::Waiting> {
         let mut all = crate::store::Waiting::default();
         for queue_name in self.store_queues(topic).await {
-            let Some(one) = self.store.waiting(&queue_name, look).await else {
-                return Ok(None);
-            };
+            let one = self.store.waiting(&queue_name, look).await;
             all.running.extend(one.running);
             all.running_since = all.running_since.into_iter().chain(one.running_since).min();
             all.waiting += one.waiting;
@@ -730,7 +729,7 @@ impl QueueAdapter for BuiltinAdapter {
         if let Look::First(limit) = look {
             all.jobs.truncate(limit);
         }
-        Ok(Some(all))
+        Some(all)
     }
 
     async fn replace_dlq_message(
@@ -903,6 +902,28 @@ impl QueueAdapter for BuiltinAdapter {
             tracing::error!(error = %err, "failed to requeue builtin function queue deliveries during shutdown");
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[async_trait::async_trait]
+impl crate::adapter::FunctionQueues for BuiltinAdapter {
+    async fn note_failures(&self, _queue_name: &str, delivery_id: u64, failed: Vec<Try>) {
+        self.failures.lock().await.insert(delivery_id, failed);
+    }
+
+    async fn note_stage(&self, queue_name: &str, delivery_id: u64, stage: Stage) {
+        let deliveries = self.function_deliveries.lock().await;
+        let Some(delivery) = deliveries.get(&delivery_id).cloned() else {
+            return;
+        };
+        drop(deliveries);
+        let _operation = delivery.operation.lock().await;
+        // Settled, the job may be another delivery's already.
+        if !delivery.settled.load(Ordering::Acquire) {
+            self.store
+                .runs(queue_name, &delivery.job.id, stage == Stage::Runs);
+        }
+    }
 
     async fn publish_to_function_queue(
         &self,
@@ -917,21 +938,7 @@ impl QueueAdapter for BuiltinAdapter {
         namespace: Option<String>,
         priority: Option<u8>,
     ) -> anyhow::Result<()> {
-        if !self
-            .function_queue_configs
-            .read()
-            .await
-            .contains_key(queue_name)
-        {
-            anyhow::bail!("function queue '{queue_name}' has not been set up");
-        }
-        if function_id.trim().is_empty() {
-            anyhow::bail!("function_id is required");
-        }
-        if message_id.trim().is_empty() {
-            anyhow::bail!("message_id is required");
-        }
-
+        // The runtime has checked the ids, and holds the lock that a definition needs.
         let envelope = FunctionQueueEnvelope {
             function_id: function_id.to_string(),
             data,
@@ -1137,16 +1144,13 @@ async fn run_function_queue_consumer(
     let outstanding = Arc::new(Semaphore::new(tx.max_capacity()));
     let ready = store.ready_signal(&queue_name);
     loop {
-        if tx.is_closed() {
-            break;
-        }
-
         let permit = tokio::select! {
+            // A closed channel wins over a free permit: no job is taken for it.
+            biased;
             _ = tx.closed() => break,
-            permit = outstanding.clone().acquire_owned() => match permit {
-                Ok(permit) => permit,
-                Err(_) => break,
-            },
+            permit = outstanding.clone().acquire_owned() => {
+                permit.expect("the semaphore is never closed")
+            }
         };
 
         // Register before cleanup as well as dequeue: a naturally stopped
@@ -1428,10 +1432,9 @@ async fn run_concurrent(
         let permit = tokio::select! {
             biased;
             _ = &mut cancelled => break,
-            permit = Arc::clone(&semaphore).acquire_owned() => match permit {
-                Ok(permit) => permit,
-                Err(_) => break, // semaphore closed; subscription is being torn down
-            },
+            permit = Arc::clone(&semaphore).acquire_owned() => {
+                permit.expect("the semaphore is never closed")
+            }
         };
 
         // Registered before the dequeue so a concurrent enqueue cannot slip
@@ -1486,7 +1489,8 @@ async fn process_job(
     let result = cfg
         .subscriber
         .deliver(invoker.as_ref(), job.payload.clone())
-        .await;
+        .await
+        .fx::<Call<OnMessage>>();
 
     let settled = match result {
         Ok(_) => store.ack_job(&cfg.queue_name, &job.id).await,
@@ -1507,7 +1511,9 @@ async fn process_job(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::InMemoryStore;
+    use crate::adapter::FunctionQueues;
+    use crate::store::{FixPayload, InMemoryStore, Waiting};
+    use crate::test_invoker::{TestInvoker, test_invoker};
     use serde_json::json;
     use std::future::Future;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -2120,7 +2126,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl Invoker for FakeInvoker {
+    impl TestInvoker for FakeInvoker {
         async fn call(&self, function_id: &str, payload: Value) -> Result<Option<Value>, String> {
             self.calls
                 .lock()
@@ -2133,6 +2139,7 @@ mod tests {
             }
         }
     }
+    test_invoker!(FakeInvoker);
 
     /// Signals when an invocation starts, then parks it until `release` —
     /// for pinning what teardown does with an in-flight delivery.
@@ -2144,7 +2151,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl Invoker for GatedInvoker {
+    impl TestInvoker for GatedInvoker {
         async fn call(&self, _function_id: &str, payload: Value) -> Result<Option<Value>, String> {
             self.started.notify_one();
             self.release.notified().await;
@@ -2152,6 +2159,7 @@ mod tests {
             Ok(None)
         }
     }
+    test_invoker!(GatedInvoker);
 
     #[derive(Default)]
     struct FaultInjectingStore {
@@ -2214,16 +2222,12 @@ mod tests {
             self.inner.next_ready_delay(topic).await
         }
 
-        async fn list_topics(&self) -> Vec<String> {
-            self.inner.list_topics().await
-        }
-
         async fn topic_stats(&self, topic: &str) -> TopicStats {
             self.inner.topic_stats(topic).await
         }
 
-        async fn dlq_topics(&self) -> Vec<(String, u64)> {
-            self.inner.dlq_topics().await
+        async fn holding(&self) -> Vec<String> {
+            self.inner.holding().await
         }
 
         async fn dlq_messages(&self, topic: &str, limit: u64) -> Vec<Job> {
@@ -2240,6 +2244,43 @@ mod tests {
 
         async fn discard_dlq_message(&self, topic: &str, job_id: &str) -> anyhow::Result<bool> {
             self.inner.discard_dlq_message(topic, job_id).await
+        }
+
+        async fn redrive_dlq_messages(
+            &self,
+            topic: &str,
+            job_ids: &[String],
+        ) -> anyhow::Result<Vec<String>> {
+            self.inner.redrive_dlq_messages(topic, job_ids).await
+        }
+
+        async fn discard_dlq_messages(
+            &self,
+            topic: &str,
+            job_ids: &[String],
+        ) -> anyhow::Result<Vec<String>> {
+            self.inner.discard_dlq_messages(topic, job_ids).await
+        }
+
+        async fn find_dlq_messages(&self, topic: &str, job_ids: &[String]) -> Vec<Job> {
+            self.inner.find_dlq_messages(topic, job_ids).await
+        }
+
+        async fn replace_dlq_message(
+            &self,
+            topic: &str,
+            job_id: &str,
+            fixed: &FixPayload<'_>,
+        ) -> anyhow::Result<bool> {
+            self.inner.replace_dlq_message(topic, job_id, fixed).await
+        }
+
+        async fn waiting(&self, topic: &str, look: Look<'_>) -> Waiting {
+            self.inner.waiting(topic, look).await
+        }
+
+        fn runs(&self, topic: &str, job_id: &str, runs: bool) {
+            self.inner.runs(topic, job_id, runs);
         }
     }
 
@@ -2355,7 +2396,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl Invoker for ConcurrencyGateInvoker {
+    impl TestInvoker for ConcurrencyGateInvoker {
         async fn call(&self, _function_id: &str, _payload: Value) -> Result<Option<Value>, String> {
             let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
             self.max_seen.fetch_max(now, Ordering::SeqCst);
@@ -2364,6 +2405,7 @@ mod tests {
             Ok(Some(json!({"ok": true})))
         }
     }
+    test_invoker!(ConcurrencyGateInvoker);
 
     /// Records the order (and payload) of every `call`, sleeping a jittered
     /// delay first so a broken fifo poller (e.g. one that spawns handlers
@@ -2380,7 +2422,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl Invoker for OrderRecordingInvoker {
+    impl TestInvoker for OrderRecordingInvoker {
         async fn call(&self, _function_id: &str, payload: Value) -> Result<Option<Value>, String> {
             let n = payload.as_i64().unwrap_or_default();
             sleep(Duration::from_millis(jitter_ms(n as u64))).await;
@@ -2388,6 +2430,7 @@ mod tests {
             Ok(Some(json!({"ok": true})))
         }
     }
+    test_invoker!(OrderRecordingInvoker);
 
     fn config(overrides: SubscriberQueueConfig) -> Option<SubscriberQueueConfig> {
         Some(overrides)
@@ -2419,7 +2462,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl Invoker for SignalingInvoker {
+    impl TestInvoker for SignalingInvoker {
         async fn call(&self, _function_id: &str, payload: Value) -> Result<Option<Value>, String> {
             self.call_times.lock().await.push(std::time::Instant::now());
             self.payloads.lock().await.push(payload);
@@ -2435,6 +2478,7 @@ mod tests {
             }
         }
     }
+    test_invoker!(SignalingInvoker);
 
     fn mode_config(fifo: bool) -> SubscriberQueueConfig {
         SubscriberQueueConfig {
@@ -2968,7 +3012,7 @@ mod tests {
                 .unwrap();
             wait_until(|| async { adapter.dlq_count(topic).await.unwrap_or(0) == 1 }).await;
         }
-        assert!(adapter.left_behind().await.unwrap().is_empty());
+        assert!(adapter.left_behind().await.is_empty());
 
         adapter
             .unsubscribe("orders", "observer:a::b", Duration::ZERO)
@@ -2979,7 +3023,7 @@ mod tests {
         // As before for the older ids.
         assert!(adapter.list_topics().await.unwrap().is_empty());
         assert_eq!(adapter.dlq_count("orders").await.unwrap(), 0);
-        let left = adapter.left_behind().await.unwrap();
+        let left = adapter.left_behind().await;
         let named: Vec<_> = left
             .iter()
             .map(|left| (left.topic.as_str(), left.queue.as_str()))
@@ -3003,7 +3047,7 @@ mod tests {
                 once(),
             )
             .await;
-        assert_eq!(adapter.left_behind().await.unwrap(), left[1..]);
+        assert_eq!(adapter.left_behind().await, left[1..]);
         assert_eq!(adapter.dlq_count("orders").await.unwrap(), 1);
         adapter.shutdown().await;
     }
@@ -3661,6 +3705,78 @@ mod tests {
         adapter.shutdown().await;
     }
 
+    #[tokio::test]
+    async fn a_damaged_routes_file_is_kept_and_does_not_stop_the_start() {
+        let restarts = Restarts::new();
+        std::fs::create_dir_all(&restarts.dir).unwrap();
+        // What a power loss can leave of a file that was renamed and not synced.
+        std::fs::write(restarts.dir.join("queue_routes.json"), "").unwrap();
+        let store: Arc<dyn QueueStore> = Arc::new(
+            crate::store::FileStore::open_dir(&restarts.dir, 60_000)
+                .await
+                .unwrap(),
+        );
+        let adapter = BuiltinAdapter::new(store, restarts.invoker.clone());
+        adapter
+            .restore_routes(Duration::from_secs(30))
+            .await
+            .expect("the worker starts: its messages are intact");
+        let kept: Vec<_> = std::fs::read_dir(&restarts.dir)
+            .unwrap()
+            .filter_map(|entry| entry.unwrap().file_name().into_string().ok())
+            .filter(|name| name.starts_with("queue_routes.damaged-"))
+            .collect();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+    }
+
+    #[tokio::test]
+    async fn routes_that_were_not_saved_are_saved_at_the_next_change() {
+        let restarts = Restarts::new();
+        let (adapter, _) = restarts.start(Duration::from_secs(30)).await;
+        // The write fails while a directory stands where the new file goes.
+        let tmp = restarts.dir.join("queue_routes.json.tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        adapter
+            .subscribe("orders", "a", Subscriber::new("a"), None)
+            .await;
+        std::fs::remove_dir(&tmp).unwrap();
+        adapter
+            .subscribe("orders", "b", Subscriber::new("b"), None)
+            .await;
+        adapter.unsubscribe("orders", "b", Duration::ZERO).await;
+        adapter.shutdown().await;
+        drop(adapter);
+        let (adapter, _) = restarts.start(Duration::from_secs(30)).await;
+        assert!(routes_to(&adapter, "orders", "a").await);
+    }
+
+    // An adapter that a failed change of the configuration drops without
+    // `shutdown` (runtime.rs, `apply_config_locked`, the two first error ways).
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_adapter_writes_no_routes_later() {
+        let restarts = Restarts::new();
+        let (adapter, _) = restarts.start(Duration::from_secs(30)).await;
+        adapter
+            .subscribe("orders", "x", Subscriber::new("x"), None)
+            .await;
+        adapter.shutdown().await;
+        drop(adapter);
+
+        let (dropped, _) = restarts.start(Duration::from_secs(30)).await;
+        drop(dropped);
+        let (adapter, _) = restarts.start(Duration::from_secs(30)).await;
+        for id in ["x", "y"] {
+            adapter
+                .subscribe("orders", id, Subscriber::new(id), None)
+                .await;
+        }
+        sleep(Duration::from_secs(31)).await;
+        adapter.shutdown().await;
+        drop(adapter);
+        let (adapter, _) = restarts.start(Duration::from_secs(30)).await;
+        assert!(routes_to(&adapter, "orders", "y").await);
+    }
+
     // Shutdown ends a pending retention's timer without waiting for it.
     #[tokio::test(start_paused = true)]
     async fn shutdown_cancels_a_pending_retention() {
@@ -3668,16 +3784,16 @@ mod tests {
         adapter
             .unsubscribe("demo", "sub1", Duration::from_secs(3_600))
             .await;
-        // The adapter's and the timer's.
-        assert_eq!(Arc::strong_count(&adapter.retained), 2);
+        // The timer's, which does not keep its adapter's map.
+        assert_eq!(Arc::weak_count(&adapter.retained), 1);
 
         let started = Instant::now();
         adapter.shutdown().await;
         assert_eq!(started.elapsed(), Duration::ZERO);
         assert!(adapter.retained.lock().await.is_empty());
         assert_eq!(
-            Arc::strong_count(&adapter.retained),
-            1,
+            Arc::weak_count(&adapter.retained),
+            0,
             "the timer task is gone"
         );
     }

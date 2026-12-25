@@ -5,9 +5,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use iii_queue::adapter::QueueAdapter;
+use iii_queue::adapter::{QueueAdapter, SwappableAdapter};
 use iii_queue::adapters::redis::RedisAdapter;
-use iii_queue::subscribers::{Invoker, Subscriber};
+use iii_queue::functions;
+use iii_queue::subscribers::Subscriber;
 use iii_sdk::RegisterFunction;
 use iii_sdk::errors::Error;
 use serde_json::{Value, json};
@@ -18,6 +19,7 @@ use uuid::Uuid;
 use common::docker;
 use common::engine;
 use common::invoker::FunctionInvoker;
+use common::test_invoker::{TestInvoker, test_invoker};
 
 async fn wait_for_fires(fires: &AtomicUsize, expected: usize) {
     let deadline = Instant::now() + Duration::from_secs(3);
@@ -33,8 +35,8 @@ async fn wait_for_fires(fires: &AtomicUsize, expected: usize) {
     );
 }
 
-/// Records `(subscriber, payload)` per delivery: the default
-/// [`Invoker::deliver`] calls [`Invoker::call`] with the subscriber id.
+/// Records `(subscriber, payload)` per delivery: the `deliver` of a test
+/// invoker calls [`TestInvoker::call`] with the subscriber id.
 #[derive(Default)]
 struct RecordingInvoker {
     fires: AtomicUsize,
@@ -42,7 +44,7 @@ struct RecordingInvoker {
 }
 
 #[async_trait]
-impl Invoker for RecordingInvoker {
+impl TestInvoker for RecordingInvoker {
     async fn call(&self, subscriber: &str, payload: Value) -> Result<Option<Value>, String> {
         self.deliveries
             .lock()
@@ -52,6 +54,7 @@ impl Invoker for RecordingInvoker {
         Ok(None)
     }
 }
+test_invoker!(RecordingInvoker);
 
 /// Boots a `RedisAdapter` directly against a live engine connection and a
 /// docker-backed Redis, bypassing `boot::start`/`QueueConfig` — the redis
@@ -199,6 +202,20 @@ async fn dlq_operations_return_not_supported_connect_or_skip() {
             .await
             .expect("redis adapter should connect");
 
+    // Redis has no function queues.
+    assert!(
+        Arc::new(
+            RedisAdapter::from_config(
+                Some(&json!({"redis_url": container.redis_url()})),
+                Arc::new(FunctionInvoker::new(iii.clone()))
+            )
+            .await
+            .expect("redis adapter should connect")
+        )
+        .function_queues()
+        .is_none()
+    );
+
     const NOT_SUPPORTED: &str = "RedisAdapter does not support DLQ operations (pub/sub only)";
 
     let topic = format!("e2e-redis-dlq-{}", Uuid::new_v4());
@@ -223,4 +240,58 @@ async fn dlq_operations_return_not_supported_connect_or_skip() {
 
     adapter.shutdown().await;
     iii.shutdown_async().await;
+}
+
+/// The same for many dead letters: an error for the first one that is asked
+/// for. There are none to find.
+#[tokio::test]
+#[serial]
+async fn many_dead_letters_are_not_supported_connect_or_skip() {
+    let Some(container) = docker::start_redis() else {
+        return; // skip: docker not reachable
+    };
+    const NOT_SUPPORTED: &str = "RedisAdapter does not support DLQ operations (pub/sub only)";
+    const LOOK: Duration = Duration::from_secs(5);
+    let adapter = RedisAdapter::from_config(
+        Some(&json!({"redis_url": container.redis_url()})),
+        Arc::new(RecordingInvoker::default()),
+    )
+    .await
+    .expect("redis adapter should connect");
+    let adapter: Arc<dyn QueueAdapter> = Arc::new(adapter);
+    let of_the_worker = Arc::new(SwappableAdapter::new(adapter.clone(), "redis"));
+
+    for asked in [vec![], vec!["a"], vec!["a", "a"]] {
+        let ids: Vec<String> = asked.iter().map(|id| id.to_string()).collect();
+        for many in [
+            adapter.redrive_dlq_messages("t", &ids, LOOK).await,
+            adapter.discard_dlq_messages("t", &ids, LOOK).await,
+        ] {
+            assert_eq!(many.unwrap_err().to_string(), NOT_SUPPORTED);
+        }
+        let found = adapter.dlq_find("t", &ids, LOOK).await.unwrap();
+        assert_eq!(found, Vec::new().into());
+
+        // What a caller of the functions gets.
+        let input = || serde_json::from_value(json!({ "queue": "t", "message_ids": ids })).unwrap();
+        let back = functions::redrive_messages(of_the_worker.clone(), input()).await;
+        let away = functions::discard_messages(of_the_worker.clone(), input()).await;
+        let find = serde_json::from_value(json!({ "topic": "t", "message_ids": ids })).unwrap();
+        let found = functions::find(of_the_worker.clone(), find).await;
+        let (refused, found_none) = match ids.is_empty() {
+            true => {
+                let none_asked = "handler error: message_ids takes 1 to 300 ids";
+                (none_asked, Err(none_asked.to_string()))
+            }
+            false => (
+                "handler error: RedisAdapter does not support DLQ operations (pub/sub only)",
+                Ok(json!({ "messages": [], "gone": ["a"] })),
+            ),
+        };
+        assert_eq!(back.unwrap_err().to_string(), refused);
+        assert_eq!(away.unwrap_err().to_string(), refused);
+        let found = found.map(|found| serde_json::to_value(found).unwrap());
+        assert_eq!(found.map_err(|error| error.to_string()), found_none);
+    }
+    adapter.shutdown().await;
 }
