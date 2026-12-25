@@ -740,7 +740,21 @@ pub fn listening(cfg: &WorkerConfig, facts: &Facts, language: Option<&str>) -> S
     });
 
     let mut live = Vec::from_iter(live_source(cfg, facts));
+    let language_models = cfg
+        .speech
+        .languages
+        .values()
+        .any(|l| l.transcribe.is_some());
     for option in &mut options {
+        if language_models
+            && option.kind == Kind::Service
+            && option.types_model != Some(true)
+            && let Some(where_to) = &mut option.goes_to
+        {
+            where_to.says.push_str(
+                " A language-specific transcription model can send audio to another provider instead.",
+            );
+        }
         let alone = models::find(option.id.trim_start_matches("engine:"))
             .is_some_and(|spec| spec.kind == ModelKind::StreamingTransducer);
         if option.kind != Kind::Off && !alone {
@@ -780,6 +794,15 @@ pub fn reading(cfg: &WorkerConfig, facts: &Facts, language: Option<&str>) -> Sid
     options.push(own_server(cfg, Side::Reading, chosen.as_ref()));
     options.push(host(cfg, facts, language));
     options.push(piper(cfg, facts, language));
+    if cfg.speech.languages.values().any(|l| l.speak.is_some()) {
+        for option in &mut options {
+            if let Some(where_to) = &mut option.goes_to {
+                where_to.says.push_str(
+                    " A matching language preset can send text to a speech provider instead.",
+                );
+            }
+        }
+    }
     options.push(Choice {
         id: Pick::Off.id(),
         name: "Off".into(),
@@ -1593,7 +1616,7 @@ fn put(stored: &mut Value, section: &str, path: &[&str], value: Value) {
 pub struct Removal {
     pub option: String,
     pub name: String,
-    /// Voice let go of it.
+    /// Voice cleared the default choices listed in `goes`.
     pub applied: bool,
     /// What goes, in the order to do it: Voice does `choice`, the app the
     /// others.
@@ -1636,7 +1659,28 @@ pub enum Kept {
     Worker,
     Key,
     Account,
+    SpeechSettings,
     Recordings,
+}
+
+/// Unqualified models can change providers with the router catalogue.
+fn speech_may_use(cfg: &WorkerConfig, provider: &str) -> bool {
+    let may_use = |model: &str| {
+        model
+            .trim()
+            .split_once("::")
+            .is_none_or(|(id, _)| id == provider)
+    };
+    cfg.speech.languages.values().any(|language| {
+        language
+            .transcribe
+            .as_ref()
+            .is_some_and(|model| may_use(&model.final_model))
+    }) || cfg.speech.presets.values().any(|preset| {
+        preset.chain.iter().any(|entry| {
+            entry.place != Some(crate::speech_settings::Place::Device) && may_use(&entry.model)
+        })
+    })
 }
 
 /// What Voice's screens put on this engine goes with the service; what was
@@ -1690,9 +1734,7 @@ pub fn removal(cfg: &WorkerConfig, facts: &Facts, pick: &Pick) -> Option<Removal
                 None => there.then_some("the engine did not say whether the Chat uses them"),
             };
             if let Some(why) = chat {
-                keeps(format!(
-                    "{worker} and its key stay: {why}. Only Voice stops using it."
-                ));
+                keeps(format!("{worker} and its key stay: {why}."));
             } else {
                 if there && !ours {
                     keeps(match our_key {
@@ -1719,6 +1761,12 @@ pub fn removal(cfg: &WorkerConfig, facts: &Facts, pick: &Pick) -> Option<Removal
                         worker,
                     });
                 }
+            }
+            if speech_may_use(cfg, id) {
+                stays.push(Staying {
+                    kind: Kept::SpeechSettings,
+                    says: "Language overrides and presets stay. They may still send audio or text to this service. Check voice::settings::get.".into(),
+                });
             }
             if !on_engine.is_some_and(|p| p.local) {
                 stays.push(Staying {
@@ -1884,6 +1932,48 @@ mod tests {
     fn find<'a>(side: &'a SideChoices, id: &str) -> &'a Choice {
         let found = side.options.iter().find(|option| option.id == id);
         found.unwrap_or_else(|| panic!("{id} is not in {side:?}"))
+    }
+
+    #[test]
+    fn a_default_choice_does_not_promise_the_route_of_every_language() {
+        let facts = engine_with_eleven(true);
+        let cfg = WorkerConfig {
+            speech: serde_json::from_value(json!({
+                "languages":{"en":{"speak":"read","transcribe":{"final":"other::listen"}}},
+                "presets":{"read":{"chain":[{"model":"other::read"}]}}
+            }))
+            .unwrap(),
+            ..WorkerConfig::default()
+        };
+        let voices = reading(&cfg, &facts, None);
+        let speech = find(&voices, "engine:host").goes_to.as_ref().unwrap();
+        assert!(speech.says.contains("preset"));
+        assert!(
+            speech
+                .says
+                .starts_with("The text read aloud stays on your engine.")
+        );
+        let service = find(&voices, "service:elevenlabs")
+            .goes_to
+            .as_ref()
+            .unwrap();
+        assert!(
+            service
+                .says
+                .starts_with("The text read aloud goes to ElevenLabs, under your own account.")
+        );
+        assert!(service.says.contains("preset"));
+        let listeners = listening(&cfg, &facts, None);
+        let sound = find(&listeners, "service:elevenlabs")
+            .goes_to
+            .as_ref()
+            .unwrap();
+        assert!(
+            sound
+                .says
+                .starts_with("What you say goes to ElevenLabs, under your own account.")
+        );
+        assert!(sound.says.contains("another provider"));
     }
 
     /// Choose `pick` as the function does, from the settings of `cfg`.

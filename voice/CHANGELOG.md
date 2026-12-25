@@ -95,6 +95,11 @@
 - **Models are not downloaded or removed by a step** of `fp::pipe` or
   `fp::batch`: call `voice::models::download` and `voice::models::remove` by
   themselves.
+- **Voice chat pins the router provider** shown when you turn it on.
+  An empty model keeps the provider's default. A bare ID needs a single
+  provider. If Voice cannot identify one, the button says why it is disabled.
+  Choose `provider::model` or read manually. Automatic presets need a worker
+  voice and qualified models for every reachable attempt, including fallbacks.
 
 ### Fixed
 

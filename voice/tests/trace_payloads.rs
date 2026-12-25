@@ -119,11 +119,18 @@ impl Engine {
                 }
                 Some("invocationresult") => self.answers.lock().unwrap().push(frame),
                 Some("invokefunction") if frame["invocation_id"].is_string() => {
+                    // Voice reads the deployment and its speech policy
+                    // separately. This test starts with no language presets.
+                    let value = match frame["data"]["id"].as_str() {
+                        Some("voice") => self.configuration.clone(),
+                        Some(id) if id.starts_with("voice-speech-") => json!({"speech": {}}),
+                        _ => Value::Null,
+                    };
                     let answer = json!({
                         "type": "invocationresult",
                         "invocation_id": frame["invocation_id"],
                         "function_id": frame["function_id"],
-                        "result": { "value": self.configuration },
+                        "result": { "value": value },
                     });
                     let _ = ws.send(WsMessage::Text(answer.to_string().into())).await;
                 }
@@ -264,6 +271,7 @@ async fn no_sound_and_no_words_go_to_the_traces() {
         // Asked to keep payloads and to log more: neither may bring them back.
         .env("III_DISABLE_TRACE_PAYLOADS", "0")
         .env("RUST_LOG", "debug")
+        .env_remove("III_CONFIG_NAME")
         .env_remove("OTEL_ENABLED")
         .env("NO_PROXY", "127.0.0.1")
         .env("HOME", env!("CARGO_TARGET_TMPDIR"))
@@ -324,6 +332,41 @@ async fn no_sound_and_no_words_go_to_the_traces() {
             "voice::speak",
             json!({ "text": "Hi", "text_format": WORDS }),
             "`text_format` is not valid",
+        ),
+        (
+            "voice::speak",
+            json!({ "text": "Hi", "preset": WORDS }),
+            "unknown preset",
+        ),
+        (
+            "voice::presets::get",
+            json!({ "id": WORDS }),
+            "no preset with this id",
+        ),
+        (
+            "voice::presets::set",
+            json!({ "id": "a", "preset": { "chain": [], (WORDS): 1 } }),
+            "`preset` is not valid",
+        ),
+        (
+            "voice::presets::set",
+            json!({ "id": WORDS, "preset": { "chain": [{"model": "sample"}] } }),
+            "preset id",
+        ),
+        (
+            "voice::settings::set",
+            json!({ "settings": { "languages": { "en": { "speak": WORDS } } } }),
+            "speak",
+        ),
+        (
+            "voice::settings::set",
+            json!({ "settings": { "presets": { (WORDS): { "chain": false } } } }),
+            "`settings` is not valid",
+        ),
+        (
+            "voice::settings::set",
+            json!({ "settings": [0, 1.0, null, { (WORDS): false }] }),
+            "`settings` is not valid",
         ),
         // The service refuses this voice, and repeats the text as it does.
         (
@@ -390,13 +433,24 @@ async fn no_sound_and_no_words_go_to_the_traces() {
             "speak",
             "choices::check",
             "voices::sample",
+            "settings::get",
+            "settings::set",
+            "presets::list",
+            "presets::get",
+            "presets::set",
+            "presets::remove",
         ] {
             assert!(sealed(&format!("voice::{id}")), "{id}");
         }
         for id in ["start", "push", "cut", "stop"] {
             assert!(sealed(&format!("voice::call::{id}")), "{id}");
         }
-        for id in ["voice::on-transcript", "voice::on-call", "voice::doctor"] {
+        for id in [
+            "voice::on-transcript",
+            "voice::on-call",
+            "voice::doctor",
+            "voice::on-settings-changed",
+        ] {
             assert!(!sealed(id), "{id}");
         }
     }
@@ -411,6 +465,12 @@ async fn no_sound_and_no_words_go_to_the_traces() {
             refused,
             "{function_id}: {answer}"
         );
+        if refused {
+            assert!(
+                !answer.to_string().contains(WORDS),
+                "{function_id} repeated the input"
+            );
+        }
         answers.push(answer);
     }
     // The yes to a pipe is no yes to who hears the person, nor to a download,
@@ -418,6 +478,16 @@ async fn no_sound_and_no_words_go_to_the_traces() {
     let step = json!({ "worker_id": "c-fp", "worker_name": "fp" });
     let choice = json!({ "for": "listening", "option": "off" });
     let calls_of_a_step = [
+        ("voice::settings::get", json!({}), true),
+        ("voice::settings::set", json!({"settings":{}}), true),
+        ("voice::presets::list", json!({}), true),
+        ("voice::presets::get", json!({"id":"test"}), true),
+        (
+            "voice::presets::set",
+            json!({"id":"test","preset":{"chain":[]}}),
+            true,
+        ),
+        ("voice::presets::remove", json!({"id":"test"}), true),
         ("voice::choices::set", choice.clone(), true),
         ("voice::choices::check", choice.clone(), true),
         ("voice::choices::remove", json!({ "option": "off" }), true),

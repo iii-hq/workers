@@ -12,3 +12,5 @@ rules:
   - voice::choices::list
   - voice::voices::list
   - voice::doctor
+  # Speech settings and preset reads and writes require approval.
+  - '!voice::on-settings-changed'

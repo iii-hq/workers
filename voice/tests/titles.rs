@@ -32,6 +32,7 @@ async fn every_public_function_has_a_title() {
             cfg: cfg.clone(),
             engine,
             emitter,
+            settings: Arc::default(),
             steps: Steps::new(iii.clone()),
             desk: Arc::default(),
         });

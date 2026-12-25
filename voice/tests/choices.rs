@@ -178,6 +178,7 @@ impl World {
         let sessions = Sessions::new(iii.clone(), engine.clone(), emitter.clone(), cfg.clone());
         let state = AppState {
             sessions: Arc::new(sessions),
+            settings: Arc::default(),
             steps: Steps::new(iii.clone()),
             calls: Arc::new(Calls::default()),
             speaker: Arc::new(Speaker::new(emitter.clone())),
@@ -363,6 +364,51 @@ fn option<'a>(side: &'a Value, id: &str) -> &'a Value {
     options
         .find(|option| option["id"] == id)
         .unwrap_or_else(|| panic!("no {id} in {side}"))
+}
+
+#[tokio::test]
+async fn removing_a_service_reports_routes_that_can_still_use_it() {
+    let world = World::new(json!({
+        "stt": {"backend": "router", "router": {"model": "openai::whisper"}}
+    }))
+    .await;
+    world.eleven(true);
+    for (speech, warn) in [
+        (
+            json!({"languages":{"de":{"transcribe":{"final":"elevenlabs::scribe"}}}}),
+            true,
+        ),
+        (
+            json!({"presets":{"en":{"chain":[{"model":"openai::tts"},{"model":"elevenlabs::voice"}]}}}),
+            true,
+        ),
+        (json!({"presets":{"en":{"chain":[{"model":"bare"}]}}}), true),
+        (
+            json!({"presets":{"en":{"chain":[{"model":"openai::tts"},{"model":"elevenlabs::voice","where":"device"}]}}}),
+            false,
+        ),
+    ] {
+        let settings = serde_json::from_value(speech).unwrap();
+        Arc::make_mut(&mut *world.state.cfg.write().await).speech = settings;
+        let before = world.state.cfg.read().await.speech.clone();
+        for apply in [false, true] {
+            let req = choices::RemoveRequest {
+                option: ELEVEN.into(),
+                apply,
+            };
+            let removal = choices::remove(&world.state, req).await.unwrap();
+            assert_eq!(removal.applied, apply);
+            let stays = serde_json::to_value(removal.stays).unwrap();
+            let rows = stays.as_array().unwrap();
+            assert_eq!(
+                rows.iter().any(|row| row["kind"] == "speech_settings"),
+                warn
+            );
+            assert!(!stays.to_string().contains("Only Voice stops"));
+            assert_eq!(world.state.cfg.read().await.speech, before);
+            assert_eq!(world.kept()["stt"]["router"]["model"], "openai::whisper");
+        }
+    }
 }
 
 #[tokio::test]
@@ -1405,6 +1451,57 @@ async fn with_yes(world: &World, agreed: Option<&[&str]>) -> [Option<Problem>; 3
 const SENDS: [&str; 2] = ["router::speak", "router::transcribe"];
 
 #[tokio::test]
+async fn the_language_override_and_every_possible_reader_need_a_yes() {
+    let world = World::new(json!({
+        "stt": { "backend": "router", "live_words": false,
+            "router": { "language": "de-CH", "model": "openai::whisper" } },
+        "tts": { "backend": "host" }
+    }))
+    .await;
+    {
+        let mut cfg = world.state.cfg.write().await;
+        Arc::make_mut(&mut cfg).speech = serde_json::from_value(json!({
+            "languages": { "de-CH": { "transcribe": {"final": "elevenlabs::scribe"}, "speak": "reader" } },
+            "presets": { "reader": { "chain": [{"model":"openai::tts"}, {"model":"elevenlabs::voice"}] } }
+        })).unwrap();
+    }
+    let refused = with_yes(&world, Some(&["openai"])).await;
+    for problem in refused {
+        let problem = problem.expect("the selected route needs another yes");
+        assert_eq!(problem.code, "not_agreed");
+        assert_eq!(problem.service.unwrap().id, "elevenlabs");
+    }
+    for id in SENDS {
+        assert!(world.bus.asked(id).is_empty());
+    }
+    let _ = with_yes(&world, Some(&["openai", "elevenlabs"])).await;
+    let audio = world.bus.asked("router::transcribe");
+    assert_eq!(audio.len(), 1);
+    assert_eq!(audio[0]["model"], "elevenlabs::scribe");
+    assert_eq!(audio[0]["provider"], "elevenlabs");
+    // No provider answers, so both attempts reach the loopback router.
+    let text = world.bus.asked("router::speak");
+    assert_eq!(text.len(), 2);
+    assert_eq!(text[0]["provider"], "openai");
+    assert_eq!(text[1]["provider"], "elevenlabs");
+}
+
+#[tokio::test]
+async fn queued_default_reading_pins_the_provider_on_the_wire() {
+    let world = World::new(json!({
+        "tts": { "backend": "router", "router": { "model": "openai::tts" } }
+    }))
+    .await;
+    let request = speak::Request {
+        text: "Example".to_string(),
+        require_provider: true,
+        ..Default::default()
+    };
+    let _ = speak::handle(&world.state, request).await;
+    assert_eq!(world.bus.asked("router::speak")[0]["provider"], "openai");
+}
+
+#[tokio::test]
 async fn nothing_goes_to_a_service_the_person_did_not_say_yes_to() {
     let router = |model: &str| json!({ "backend": "router", "router": { "model": model } });
     let world = World::new(json!({
@@ -2240,6 +2337,37 @@ async fn the_service_that_failed_is_the_one_that_is_named() {
     }
 }
 
+#[tokio::test]
+async fn missing_services_are_reported_for_the_preset_and_language_override() {
+    let world = World::new(json!({
+        "stt": { "backend": "router", "live_words": false,
+            "router": { "language": "de-CH", "model": "openai::whisper" } },
+        "tts": { "backend": "router", "router": { "model": "openai::tts" } }
+    }))
+    .await;
+    Arc::make_mut(&mut *world.state.cfg.write().await).speech = serde_json::from_value(json!({
+        "languages": { "de-CH": { "transcribe": {"final": "elevenlabs::scribe"}, "speak": "reader" } },
+        "presets": { "reader": { "chain": [{"model":"sarvam::voice"}] } }
+    })).unwrap();
+    world
+        .bus
+        .answer("router::provider::list", json!({"providers":[]}));
+    world
+        .bus
+        .answer("engine::functions::list", json!({"functions":[]}));
+    for id in SENDS {
+        world
+            .bus
+            .fail(id, "router/no_provider_for_model: no matching model");
+    }
+    let [read, heard, _] = with_yes(&world, None).await;
+    for (failure, id) in [(read, "sarvam"), (heard, "elevenlabs")] {
+        let problem = failure.unwrap();
+        assert_eq!(problem.code, "worker_away", "{problem}");
+        assert_eq!(problem.service, Some(Service::of(id)));
+    }
+}
+
 /// A sentence that is tidied has a limit, and the end of its dictation waits
 /// for it.
 #[tokio::test]
@@ -2347,4 +2475,157 @@ async fn a_model_that_is_removed_is_told_to_every_screen() {
     }
     assert!(remove("whisper-tiny").await);
     assert_eq!(world.events(), [("options".to_string(), String::new())]);
+}
+
+#[tokio::test]
+async fn voice_chat_pins_the_reported_default_without_resolving_each_chunk() {
+    for model in ["", "voice"] {
+        let world = World::new(json!({
+            "tts": { "backend": "router", "router": { "model": model } }
+        }))
+        .await;
+        world.bus.answer(
+            "router::provider::list",
+            json!({
+                "providers":[{"id":"second"}, {"id":"first"}]
+            }),
+        );
+        let catalog = |provider: &str| {
+            world.bus.answer(
+                "router::models::list",
+                json!({
+                    "models":[{"provider":"second", "id":"non-default"},
+                              {"provider":"absent", "id":"offline"},
+                              {"provider":provider, "id":"voice"}]
+                }),
+            )
+        };
+        let report = async || {
+            voice::functions::doctor::handle(&world.state, Default::default())
+                .await
+                .unwrap()
+        };
+        catalog("first");
+        let first = report().await;
+        assert_eq!(first.chat_router_provider.as_deref(), Some("first"));
+        assert!(first.chat_problem.is_none());
+        let request = || speak::Request {
+            text: "Example".into(),
+            require_provider: true,
+            if_router_provider: first.chat_router_provider.clone(),
+            if_instance: Some(first.worker_instance.clone()),
+            if_tts_revision: Some(first.tts_revision),
+            ..Default::default()
+        };
+        let refused = speak::Request {
+            agreed: Some(vec!["second".into()]),
+            ..request()
+        };
+        assert!(speak::handle(&world.state, refused).await.is_err());
+        let looks = world.bus.asked("router::provider::list").len();
+        let before = world.bus.asked("router::models::list").len();
+        for provider in ["first", "second"] {
+            catalog(provider);
+            let _ = speak::handle(&world.state, request()).await;
+        }
+        assert_eq!(world.bus.asked("router::models::list").len(), before);
+        let sent = world.bus.asked("router::speak");
+        assert_eq!(sent.len(), 2);
+        assert_eq!(world.bus.asked("router::provider::list").len(), looks);
+        for payload in sent {
+            assert_eq!(payload["provider"], "first");
+            if model.is_empty() {
+                assert!(payload["model"].is_null());
+            } else {
+                assert_eq!(payload["model"], "voice");
+            }
+        }
+        assert_eq!(
+            report().await.chat_router_provider.as_deref(),
+            Some("second")
+        );
+        assert!(speak::handle(&world.state, request()).await.is_err());
+        world
+            .bus
+            .answer("router::models::list", json!({"models":[]}));
+        assert!(report().await.chat_problem.is_some());
+        catalog("first");
+        let again = report().await;
+        assert_eq!(again.chat_router_provider, first.chat_router_provider);
+        assert_ne!(again.tts_revision, first.tts_revision);
+        assert!(speak::handle(&world.state, request()).await.is_err());
+        assert_eq!(world.bus.asked("router::speak").len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn voice_chat_never_guesses_between_owners_of_a_bare_model() {
+    let world = World::new(json!({
+        "tts": { "backend": "router", "router": { "model": "shared" } }
+    }))
+    .await;
+    world.bus.answer(
+        "router::models::list",
+        json!({
+            "models":[{"provider":"second","id":"shared"},{"provider":"first","id":"shared"}]
+        }),
+    );
+    let report = voice::functions::doctor::handle(&world.state, Default::default())
+        .await
+        .unwrap();
+    assert!(report.chat_router_provider.is_none());
+    assert!(report.chat_problem.is_some());
+    let guessed = speak::Request {
+        text: "Example".into(),
+        require_provider: true,
+        if_router_provider: Some("first".into()),
+        ..Default::default()
+    };
+    assert!(speak::handle(&world.state, guessed).await.is_err());
+    assert!(world.bus.asked("router::speak").is_empty());
+}
+
+#[tokio::test]
+async fn voice_chat_reports_the_explicit_provider_only_when_the_default_can_read() {
+    let world = World::new(json!({
+        "tts": {"backend": "router", "router": {"model": "explicit::voice"}}
+    }))
+    .await;
+    let report = async || {
+        voice::functions::doctor::handle(&world.state, Default::default())
+            .await
+            .unwrap()
+    };
+    for models in [json!([]), json!([{"provider":"other","id":"voice"}])] {
+        world
+            .bus
+            .answer("router::models::list", json!({"models":models}));
+        let choice = report().await;
+        assert_eq!(choice.chat_router_provider.as_deref(), Some("explicit"));
+        assert!(choice.chat_problem.is_none());
+        let _ = speak::handle(
+            &world.state,
+            speak::Request {
+                text: "Example".into(),
+                require_provider: true,
+                if_router_provider: choice.chat_router_provider,
+                if_instance: Some(choice.worker_instance),
+                if_tts_revision: Some(choice.tts_revision),
+                ..Default::default()
+            },
+        )
+        .await;
+    }
+    let sent = world.bus.asked("router::speak");
+    assert_eq!(sent.len(), 2);
+    for call in sent {
+        assert_eq!(call["provider"], "explicit");
+        assert_eq!(call["model"], "explicit::voice");
+    }
+    Arc::make_mut(&mut *world.state.cfg.write().await).speech = serde_json::from_value(json!({
+        "languages": {"en":{"speak":"only"}},
+        "presets": {"only":{"chain":[{"model":"preset::voice"}]}}
+    }))
+    .unwrap();
+    assert!(report().await.chat_router_provider.is_none());
 }

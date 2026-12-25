@@ -72,6 +72,27 @@ struct WireSpeech {
     audio_base64: String,
     #[serde(default)]
     mime: Option<String>,
+    #[serde(default)]
+    voice: Option<String>,
+    #[serde(default)]
+    duration_secs: Option<f64>,
+    #[serde(default)]
+    words: Option<Value>,
+    #[serde(default)]
+    characters_billed: Option<u64>,
+}
+
+/// What `router::speak` produced.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Speech {
+    pub audio: Vec<u8>,
+    pub mime: String,
+    pub provider: String,
+    pub model: String,
+    pub voice: Option<String>,
+    pub duration_secs: Option<f64>,
+    pub words: Option<Value>,
+    pub characters_billed: Option<u64>,
 }
 
 /// One speech model the router lists.
@@ -182,6 +203,39 @@ struct WireModels {
     models: Vec<RouterSpeechModel>,
 }
 
+/// The SDK wraps handler errors in `invocation_failed`. As in the router's
+/// voice listing, recover a leading code only. Providers may follow it with
+/// an HTTP status and then a response body that quotes the request, so this is
+/// all of a failure that may be logged.
+fn speech_failure(code: &str, message: &str) -> String {
+    let mut reason = code;
+    let mut detail = message;
+    if code.eq_ignore_ascii_case("invocation_failed")
+        && let Some((prefix, rest)) = message
+            .strip_prefix("handler error: ")
+            .unwrap_or(message)
+            .split_once(':')
+        && let Some(name) = prefix
+            .strip_prefix("provider/")
+            .or_else(|| prefix.strip_prefix("router/"))
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+    {
+        reason = prefix;
+        detail = rest.trim_start();
+    }
+    if let Some(status) = detail.strip_prefix("HTTP ")
+        && let Some(status) = status.split(':').next()
+        && matches!(status.as_bytes(), [b'1'..=b'5', b'0'..=b'9', b'0'..=b'9'])
+    {
+        return format!("{reason}: HTTP {status}");
+    }
+    reason.to_string()
+}
+
 fn describe(err: &Error, function_id: &str) -> String {
     match err {
         Error::Remote { code, .. } if code.eq_ignore_ascii_case("function_not_found") => {
@@ -289,8 +343,12 @@ fn problem_of(side: Side, model: &str, function_id: &str, error: &Error) -> Prob
 
 fn failed(side: Side, service: Service, function_id: &str, error: &Error) -> Problem {
     let text = text_of(error);
-    let code = code_in(&text).unwrap_or("no code");
-    tracing::warn!(function_id, code, "a speech service failed");
+    let code = match error {
+        Error::Remote { code, message, .. } => speech_failure(code, message),
+        Error::Handler(message) => speech_failure("invocation_failed", message),
+        _ => "no code".to_string(),
+    };
+    tracing::warn!(function_id, code = %code, "a speech service failed");
     Problem::service(side, service, fault(&text))
 }
 
@@ -440,6 +498,29 @@ fn non_empty(value: &str) -> Option<&str> {
     (!trimmed.is_empty()).then_some(trimmed)
 }
 
+/// The model and language hint for one `router::transcribe` call: the
+/// caller's language, else `stt.router.language`; that language's final
+/// model from the speech settings, else `stt.router.model`.
+fn transcribe_target<'a>(
+    cfg: &'a WorkerConfig,
+    language: Option<&str>,
+) -> (Option<&'a str>, Option<String>) {
+    let language = crate::language_choice::normalized(language)
+        .or_else(|| crate::language_choice::normalized(Some(&cfg.stt.router.language)));
+    let model = language
+        .as_deref()
+        .and_then(|l| cfg.speech.transcribe_model(l))
+        .or_else(|| non_empty(&cfg.stt.router.model));
+    (model, language)
+}
+
+/// The session sets its requested language before picking its final
+/// model. Without a request, the deployment language applies. `None`
+/// lets the router pick.
+pub fn dictation_model(cfg: &WorkerConfig) -> Option<&str> {
+    transcribe_target(cfg, None).0
+}
+
 /// `router::transcribe_live`, one call a sentence.
 pub struct LiveSpeech {
     iii: Arc<IIIClient>,
@@ -460,7 +541,8 @@ impl LiveSpeech {
             iii,
             model: cfg.stt.router.model.trim().to_string(),
             only: cfg.stt.router.only.clone(),
-            language: language.or_else(|| non_empty(&cfg.stt.router.language).map(str::to_string)),
+            language: language
+                .or_else(|| crate::language_choice::normalized(Some(&cfg.stt.router.language))),
         }
     }
 }
@@ -534,9 +616,7 @@ pub async fn transcribe_within(
     timeout_ms: u64,
 ) -> Result<(Transcript, String), String> {
     let wav = audio::encode_wav(samples, TARGET_SAMPLE_RATE)?;
-    let language = language
-        .and_then(non_empty)
-        .or_else(|| non_empty(&cfg.stt.router.language));
+    let (model, language) = transcribe_target(cfg, language);
     let router = &cfg.stt.router;
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let reply = invoke(
@@ -544,7 +624,7 @@ pub async fn transcribe_within(
         "router::transcribe",
         for_one(
             json!({
-                "model": non_empty(&router.model),
+                "model": model,
                 "audio_base64": base64::engine::general_purpose::STANDARD.encode(wav),
                 "mime": "audio/wav",
                 "language": language,
@@ -557,14 +637,14 @@ pub async fn transcribe_within(
     let reply = match reply {
         Ok(reply) => reply,
         Err(e) => {
-            let asked = (router.model.as_str(), &router.only);
+            let asked = (model.unwrap_or_default(), &router.only);
             let function_id = "router::transcribe";
             let why = untaken(iii, Side::Listening, asked, function_id, &e, deadline);
             return Err(why.await.into());
         }
     };
     let wire: WireTranscript = serde_json::from_value(reply)
-        .map_err(|e| format!("router::transcribe answered an unexpected shape: {e}"))?;
+        .map_err(|_| "router::transcribe answered an unexpected shape")?;
     let duration_secs = wire
         .duration_secs
         .map(|d| d as f32)
@@ -603,71 +683,113 @@ pub async fn transcribe_within(
 /// fields fall back to the `tts.router` configuration or the provider.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SpeakOptions<'a> {
+    /// Model in place of `tts.router.model` (a preset's chain entry).
+    pub model: Option<&'a str>,
     /// Voice id or name as the provider knows it.
     pub voice: Option<&'a str>,
     /// BCP-47 language hint for multilingual voices.
     pub language: Option<&'a str>,
     /// Speaking-rate multiplier; 1.0 is the voice's own pace.
     pub speed: Option<f64>,
+    /// Provider-specific voice settings.
+    pub settings: Option<&'a serde_json::Map<String, Value>>,
+    /// Ask for per-word timings.
+    pub words: bool,
+}
+
+/// Explicitly name the provider even when the catalog no longer lists it.
+/// Otherwise the router may interpret the whole id as another provider's model.
+pub(crate) fn speech_provider(model: &str) -> Option<&str> {
+    let (provider, id) = model.trim().split_once("::")?;
+    (!provider.is_empty() && provider == provider.trim() && !id.trim().is_empty())
+        .then_some(provider)
 }
 
 /// The `router::speak` payload for `text` under `cfg` and `opts`. Absent
 /// hints stay off the wire, so a provider that ignores them sees the same
 /// request as before.
-fn speak_payload(cfg: &WorkerConfig, text: &str, opts: SpeakOptions<'_>) -> Value {
-    let voice = opts
-        .voice
-        .and_then(non_empty)
-        .or_else(|| non_empty(&cfg.tts.router.voice));
+fn speak_payload(cfg: &WorkerConfig, text: &str, opts: SpeakOptions<'_>) -> Result<Value, String> {
+    // A chain entry names its own model, so the configured voice (chosen for
+    // the configured model) does not apply to it.
+    let (model, voice) = match opts.model {
+        Some(model) => (non_empty(model), opts.voice.and_then(non_empty)),
+        None => (
+            non_empty(&cfg.tts.router.model),
+            opts.voice
+                .and_then(non_empty)
+                .or_else(|| non_empty(&cfg.tts.router.voice)),
+        ),
+    };
     let mut payload = json!({
-        "model": non_empty(&cfg.tts.router.model),
+        "model": model,
         "text": text,
         "voice": voice,
         "format": non_empty(&cfg.tts.router.format).unwrap_or("mp3"),
     });
-    if let Some(language) = opts.language.and_then(non_empty) {
+    if let Some(language) = crate::language_choice::normalized(opts.language) {
         payload["language"] = json!(language);
     }
     if let Some(speed) = opts.speed {
         payload["speed"] = json!(speed);
     }
-    for_one(payload, &cfg.tts.router.only)
+    let provider = opts.model.and_then(speech_provider);
+    if let Some(provider) = provider {
+        payload["provider"] = json!(provider);
+    }
+    if let Some(settings) = opts.settings.filter(|s| !s.is_empty()) {
+        provider.ok_or("voice settings require a provider::model id")?;
+        payload["settings"] = Value::Object(settings.clone());
+    }
+    if opts.words {
+        payload["words"] = json!(true);
+    }
+    Ok(for_one(payload, &cfg.tts.router.only))
 }
 
-/// Speak `text` through `router::speak`. Returns the audio bytes, their
-/// MIME type and the `provider::model` that produced them.
+/// Speak `text` through `router::speak`.
 pub async fn speak(
     iii: &IIIClient,
     cfg: &WorkerConfig,
     text: &str,
     opts: SpeakOptions<'_>,
-) -> Result<(Vec<u8>, String, String), String> {
+) -> Result<Speech, String> {
+    // The service that is asked, which a chain entry names by itself.
+    let model = opts.model.unwrap_or(&cfg.tts.router.model);
     let deadline = Instant::now() + Duration::from_millis(SPEAK_TIMEOUT_MS);
     let reply = invoke(
         iii,
         "router::speak",
-        speak_payload(cfg, text, opts),
+        speak_payload(cfg, text, opts)?,
         SPEAK_TIMEOUT_MS,
     )
     .await;
     let reply = match reply {
         Ok(reply) => reply,
         Err(e) => {
-            let asked = (cfg.tts.router.model.as_str(), &cfg.tts.router.only);
+            let asked = (model, &cfg.tts.router.only);
             let why = untaken(iii, Side::Reading, asked, "router::speak", &e, deadline);
             return Err(why.await.into());
         }
     };
-    let wire: WireSpeech = serde_json::from_value(reply)
-        .map_err(|e| format!("router::speak answered an unexpected shape: {e}"))?;
+    parse_speech(reply)
+}
+
+fn parse_speech(reply: Value) -> Result<Speech, String> {
+    let wire: WireSpeech =
+        serde_json::from_value(reply).map_err(|_| "router::speak answered an unexpected shape")?;
     let audio = base64::engine::general_purpose::STANDARD
         .decode(wire.audio_base64.trim())
         .map_err(|e| format!("router::speak returned audio that is not base64: {e}"))?;
-    Ok((
+    Ok(Speech {
         audio,
-        wire.mime.unwrap_or_else(|| "audio/mpeg".to_string()),
-        format!("{}::{}", wire.provider, wire.model),
-    ))
+        mime: wire.mime.unwrap_or_else(|| "audio/mpeg".to_string()),
+        provider: wire.provider,
+        model: wire.model,
+        voice: wire.voice,
+        duration_secs: wire.duration_secs,
+        words: wire.words,
+        characters_billed: wire.characters_billed,
+    })
 }
 
 /// The answer of a function that only looks; null when there is none.
@@ -811,7 +933,14 @@ pub async fn models(iii: &IIIClient, modality: &str) -> Result<Vec<RouterSpeechM
 
 /// What stands in the way of the router engine, in one sentence, or `None`.
 pub async fn problem(iii: &IIIClient, modality: &str) -> Option<String> {
-    match models(iii, modality).await {
+    model_problem(&models(iii, modality).await, modality)
+}
+
+pub(crate) fn model_problem(
+    models: &Result<Vec<RouterSpeechModel>, String>,
+    modality: &str,
+) -> Option<String> {
+    match models {
         Ok(list) if list.is_empty() => Some(format!(
             "llm-router lists no {} models; install a speech provider (for example \
              provider-elevenlabs) and add its key in Settings",
@@ -822,7 +951,7 @@ pub async fn problem(iii: &IIIClient, modality: &str) -> Option<String> {
             }
         )),
         Ok(_) => None,
-        Err(e) => Some(e),
+        Err(e) => Some(e.clone()),
     }
 }
 
@@ -830,6 +959,94 @@ pub async fn problem(iii: &IIIClient, modality: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::problem::WayOut::{self, Again, Choose, Install, Key};
+
+    #[test]
+    fn a_router_refusal_leaves_out_the_spoken_text() {
+        let error = Error::Remote {
+            code: "INVALID_REQUEST".into(),
+            message: "Cannot read private words".into(),
+            stacktrace: None,
+        };
+        for (side, function) in [
+            (Side::Reading, "router::speak"),
+            (Side::Listening, "router::transcribe"),
+        ] {
+            let problem = problem_of(side, "edge::voice", function, &error);
+            assert_eq!(problem.code, "service_failed");
+            assert!(!problem.to_string().contains("private"), "{problem}");
+        }
+        assert_eq!(
+            speech_failure("INVALID_REQUEST", "Cannot read private words"),
+            "INVALID_REQUEST"
+        );
+        let invalid = parse_speech(json!({"provider": ["private words"]})).unwrap_err();
+        assert_eq!(invalid, "router::speak answered an unexpected shape");
+    }
+
+    #[test]
+    fn handler_refusals_keep_only_a_leading_reason_and_status() {
+        for (message, expected) in [
+            (
+                "handler error: provider/auth_expired: HTTP 401: private words",
+                "provider/auth_expired: HTTP 401",
+            ),
+            (
+                "provider/not_configured: private words",
+                "provider/not_configured",
+            ),
+            (
+                "handler error: router/no_speech_provider: private words",
+                "router/no_speech_provider",
+            ),
+            (
+                "provider/upstream: HTTP 5000: private words",
+                "provider/upstream",
+            ),
+            ("provider/private words: HTTP 401", "invocation_failed"),
+            (
+                "private words: provider/auth_expired: HTTP 401",
+                "invocation_failed",
+            ),
+        ] {
+            assert_eq!(speech_failure("invocation_failed", message), expected);
+        }
+        assert_eq!(
+            speech_failure("provider/rate_limited", "HTTP 429: private words"),
+            "provider/rate_limited: HTTP 429"
+        );
+    }
+
+    #[test]
+    fn a_language_with_its_own_final_model_transcribes_with_it() {
+        let mut cfg = WorkerConfig::default();
+        cfg.stt.router.model = "openai::whisper-1".into();
+        cfg.speech = serde_json::from_value(json!({
+            "languages": { "de": { "transcribe": { "final": "elevenlabs::scribe_v2" } } }
+        }))
+        .unwrap();
+        assert_eq!(
+            transcribe_target(&cfg, Some("de_CH")),
+            (Some("elevenlabs::scribe_v2"), Some("de-CH".into()))
+        );
+        assert_eq!(
+            transcribe_target(&cfg, Some("en")),
+            (Some("openai::whisper-1"), Some("en".into()))
+        );
+        assert_eq!(
+            transcribe_target(&cfg, None),
+            (Some("openai::whisper-1"), None)
+        );
+        cfg.stt.router.language = "auto".into();
+        assert_eq!(
+            transcribe_target(&cfg, Some("auto")),
+            (Some("openai::whisper-1"), None)
+        );
+        cfg.stt.router.language = "de_DE".into();
+        assert_eq!(
+            transcribe_target(&cfg, None),
+            (Some("elevenlabs::scribe_v2"), Some("de-DE".into()))
+        );
+    }
 
     #[test]
     fn speak_sends_language_and_speed_when_asked() {
@@ -842,8 +1059,10 @@ mod tests {
                 voice: Some("v1"),
                 language: Some(" de "),
                 speed: Some(1.25),
+                ..SpeakOptions::default()
             },
-        );
+        )
+        .unwrap();
         assert_eq!(
             payload,
             json!({
@@ -1122,6 +1341,83 @@ mod tests {
     }
 
     #[test]
+    fn a_chain_entry_names_its_own_model_settings_and_words() {
+        let mut cfg = WorkerConfig::default();
+        cfg.tts.router.model = "configured".into();
+        let settings = json!({ "stability": 1.0 });
+        let payload = speak_payload(
+            &cfg,
+            "Hi",
+            SpeakOptions {
+                model: Some("elevenlabs::eleven_v3"),
+                voice: Some("abc"),
+                settings: settings.as_object(),
+                words: true,
+                ..SpeakOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(payload["model"], "elevenlabs::eleven_v3");
+        assert_eq!(payload["settings"], settings);
+        assert_eq!(payload["provider"], "elevenlabs");
+        for model in ["bare", "::id", "provider::"] {
+            assert!(
+                speak_payload(
+                    &cfg,
+                    "Hi",
+                    SpeakOptions {
+                        model: Some(model),
+                        settings: settings.as_object(),
+                        ..SpeakOptions::default()
+                    }
+                )
+                .is_err()
+            );
+        }
+        assert_eq!(payload["words"], true);
+    }
+
+    #[test]
+    fn a_chain_entry_without_a_voice_gets_the_provider_default() {
+        let mut cfg = WorkerConfig::default();
+        cfg.tts.router.voice = "configured".into();
+        let payload = speak_payload(
+            &cfg,
+            "Hi",
+            SpeakOptions {
+                model: Some("elevenlabs::eleven_v3"),
+                ..SpeakOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(payload["voice"].is_null());
+        assert_eq!(payload["provider"], "elevenlabs");
+    }
+
+    #[test]
+    fn the_whole_speech_reply_is_kept() {
+        let speech = parse_speech(json!({
+            "provider": "edge", "model": "edge", "audio_base64": "AAEC", "mime": "audio/mpeg",
+            "voice": "en-US-AndrewNeural", "duration_secs": 1.5,
+            "words": [ { "text": "Hi", "start": 0.0, "end": 0.4 } ], "characters_billed": 2
+        }))
+        .unwrap();
+        assert_eq!(speech.audio, vec![0, 1, 2]);
+        assert_eq!(
+            (speech.provider.as_str(), speech.model.as_str()),
+            ("edge", "edge")
+        );
+        assert_eq!(speech.voice.as_deref(), Some("en-US-AndrewNeural"));
+        assert_eq!(speech.duration_secs, Some(1.5));
+        assert_eq!(speech.words.unwrap()[0]["text"], "Hi");
+        assert_eq!(speech.characters_billed, Some(2));
+        let bare =
+            parse_speech(json!({ "provider": "p", "model": "m", "audio_base64": "" })).unwrap();
+        assert_eq!(bare.mime, "audio/mpeg");
+        assert!(bare.words.is_none());
+    }
+
+    #[test]
     fn speak_leaves_absent_hints_off_the_wire() {
         let mut cfg = WorkerConfig::default();
         cfg.tts.router.voice = "configured".into();
@@ -1132,9 +1428,12 @@ mod tests {
                 language: Some("  "),
                 ..SpeakOptions::default()
             },
-        );
+        )
+        .unwrap();
         assert_eq!(payload["voice"], "configured");
         assert!(payload.get("language").is_none());
         assert!(payload.get("speed").is_none());
+        assert!(payload.get("settings").is_none());
+        assert!(payload.get("words").is_none());
     }
 }

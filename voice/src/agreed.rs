@@ -82,7 +82,7 @@ impl BySide {
 /// A provider of the router gets it only after a yes to it, one at an address
 /// of the engine's own machine too: what answers there may send it on. The
 /// refusal has the name that the router knows it by.
-async fn may_have(
+pub(crate) async fn may_have(
     iii: &IIIClient,
     side: Side,
     agreed: &Agreed,

@@ -9,9 +9,11 @@
  */
 
 import type { ExtensionIii, Host, JsonValue } from '@iii-dev/console-ui'
-import { useCallback, useEffect, useId, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { patchConfig, setPath } from './config'
 import { problemOf } from './format'
+import { readingRoute } from './reading-route'
+import type { DoctorResponse } from './types'
 
 export type Side = 'listening' | 'reading'
 
@@ -156,14 +158,22 @@ export const problemMessage = (err: unknown) => problemOf(err).message
 /** The options a side shows, live: another tab, an app or a provider that came or went changes them. */
 export function useChoices(host: Host) {
   const [choices, setChoices] = useState<Choices | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [listError, setListError] = useState<string | null>(null)
+  // Apart from the list's own error: a reload in the background must not hide why a choice failed.
+  const [failure, setFailure] = useState<string | null>(null)
   const instance = useId().replace(/[^a-zA-Z0-9]/g, '')
-  const refresh = useCallback(async () => {
+  const latest = useRef(0)
+  /** `background`: nobody asked for it, so what failed stays on the screen. */
+  const refresh = useCallback(async (background = false) => {
+    const request = ++latest.current
+    if (!background) setFailure(null)
     try {
-      setChoices(await choicesList(host.iii))
-      setError(null)
+      const next = await choicesList(host.iii)
+      if (request !== latest.current) return
+      setChoices(next)
+      setListError(null)
     } catch (err) {
-      setError(problemMessage(err))
+      if (request === latest.current) setListError(problemMessage(err))
     }
   }, [host.iii])
 
@@ -175,10 +185,8 @@ export function useChoices(host: Host) {
         setChoices((current) => current && withProgress(current, event))
         return
       }
-      if (event.state === 'failed' && event.problem) setError(event.problem.message)
-      void refresh().then(() => {
-        if (event.state === 'failed' && event.problem) setError(event.problem.message)
-      })
+      if (event.state === 'failed' && event.problem) setFailure(event.problem.message)
+      void refresh(event.state === 'failed' || event.state === 'options')
     })
     let offObserver: (() => void) | null = null
     try {
@@ -192,7 +200,7 @@ export function useChoices(host: Host) {
     }
   }, [host.iii, instance, refresh])
 
-  return { choices, error, refresh }
+  return { choices, error: failure ?? listError, refresh }
 }
 
 export function withProgress(choices: Choices, event: ChoiceEvent): Choices {
@@ -203,6 +211,24 @@ export function withProgress(choices: Choices, event: ChoiceEvent): Choices {
 
 export const optionOf = (side: SideChoices | undefined, id: string | null | undefined): Choice | undefined =>
   side?.options.find((option) => option.id === id)
+
+/** Who listens and who reads aloud, by the names of the choices, after what the speech settings put before them. */
+export function whoSpeaks(choices: Choices | null, report: Pick<DoctorResponse, 'stt' | 'tts'> | null): string {
+  if (!choices) return 'Speech to text and text to speech'
+  const { listening, reading } = choices
+  const listens = optionOf(listening, listening.chosen)
+  const reads = optionOf(reading, reading.chosen)
+  const presets = report !== null && report.tts.backend !== 'off' && readingRoute(report.tts).presetLanguages > 0
+  if (!listens && !reads && !presets) return 'Not set up yet'
+  const stt = report?.stt
+  // The model of a language stands in for the one of the choice.
+  const instead = stt?.backend === 'router' && stt.dictation_model !== stt.model ? stt.dictation_model : undefined
+  const reader = reads ? (reads.kind === 'off' ? 'reading aloud off' : `${reads.name} reads aloud`) : 'nobody reads aloud yet'
+  return [
+    listens ? (listens.kind === 'off' ? 'Listening off' : `${instead ?? listens.name} listens`) : 'Nobody listens yet',
+    presets ? `language presets read first, else ${reader}` : reader,
+  ].join(' · ')
+}
 
 /** Who may show words while they are said with this option. */
 export const liveSourcesOf = (side: SideChoices, option: Choice): LiveSource[] =>

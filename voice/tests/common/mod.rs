@@ -13,9 +13,26 @@ use tokio::net::TcpListener;
 use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
+/// The envelope a handler receiving an iii_sdk::Observed deserializes.
+pub fn observed(function_id: &str, event: &Value) -> Value {
+    json!({
+        "observer_id": "observer-1",
+        "activation_id": "activation-1",
+        "function_id": function_id,
+        "invocation_id": "source-1",
+        "status": "success",
+        "started_at_ms": 1,
+        "duration_ms": 0.5,
+        "input": event,
+        "output": event,
+    })
+}
+
 /// What the engine answers, and what it was asked.
 pub struct Bus {
     pub configuration: Mutex<Value>,
+    /// Simulate a write between the startup read and observer activation.
+    pub speech_at_activation: Mutex<Option<Value>>,
     /// Answers by function; a function that is not here does not exist.
     answers: Mutex<HashMap<String, Value>>,
     asked: Mutex<Vec<(String, Value)>>,
@@ -141,8 +158,9 @@ impl Bus {
             .filter(|(source, _, events)| source == function_id && hears(events, &event));
         let mut heard = 0;
         for (_, target, _) in targets {
-            let activation = json!({ "input": event, "output": event });
-            self.call_as(Value::Null, target, activation).await;
+            let activation = observed(function_id, &event);
+            let answer = self.call_as(Value::Null, target, activation).await;
+            assert!(answer["error"].is_null(), "{target}: {answer}");
             heard += 1;
         }
         heard
@@ -154,6 +172,19 @@ impl Bus {
         let mut configuration = self.configuration.lock().unwrap();
         let mut lost_the_schema = self.lost_the_schema.lock().unwrap();
         match function_id {
+            "configuration::get"
+                if data["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("voice-speech-")) =>
+            {
+                let speech = self.speech_at_activation.lock().unwrap();
+                if self.observes("configuration::on-updated")
+                    && let Some(value) = speech.as_ref()
+                {
+                    return Ok(json!({"value": {"speech": value}}));
+                }
+                Ok(json!({"value": {"speech": {}}}))
+            }
             "configuration::get" => Ok(json!({ "value": *configuration })),
             "configuration::ensure" => {
                 *lost_the_schema = false;
@@ -182,6 +213,7 @@ impl Bus {
     pub async fn start(configuration: Value) -> (Arc<Self>, String) {
         let bus = Arc::new(Self {
             configuration: Mutex::new(configuration),
+            speech_at_activation: Mutex::default(),
             answers: Mutex::default(),
             asked: Mutex::default(),
             slow: Mutex::default(),
@@ -269,6 +301,7 @@ impl Bus {
                 let mut observers = self.observers.lock().unwrap();
                 let events = frame["source"]["filters"]["input.event"].to_string();
                 observers.insert((of("source"), of("target"), events));
+                return Some(json!({"type":"observeresult","id":frame["id"],"state":"active"}));
             }
             "invocationresult" => {
                 let mut answered = self.answered.lock().unwrap();

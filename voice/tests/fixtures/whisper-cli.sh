@@ -1,4 +1,5 @@
 #!/bin/sh
+sounds='{"text":"Bom dia."}'
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --model)
@@ -10,7 +11,7 @@ while [ "$#" -gt 0 ]; do
             shift
             ;;
         --output-file)
-            printf '%s\n' '{"transcription":['"${sounds:-{\"text\":\"Bom dia.\"\}}"']}' > "$2.json"
+            printf '{"transcription":[%s]}\n' "$sounds" > "$2.json"
             exit
             ;;
     esac

@@ -6,6 +6,8 @@
 
 #![cfg(unix)]
 
+mod common;
+
 use std::collections::HashMap;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -29,6 +31,10 @@ const GONE: &str = "function_not_found";
 struct Seen {
     /// The settings of the worker.
     configuration: Value,
+    speech: Value,
+    transcriptions: Vec<Value>,
+    pause_models: bool,
+    models_reply: Option<Value>,
     registered: Vec<String>,
     /// The frames that ask for an observer.
     observers: Vec<Value>,
@@ -54,12 +60,13 @@ struct Harness {
 }
 
 impl Harness {
-    async fn start(configuration: Value) -> Self {
+    async fn start(configuration: Value, speech: Value) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let (to_worker, mut from_test) = mpsc::unbounded_channel::<Value>();
         let seen = Arc::new(Mutex::new(Seen {
             configuration,
+            speech,
             ..Seen::default()
         }));
         let shared = seen.clone();
@@ -121,6 +128,14 @@ impl Harness {
             answers.find(|a| a["invocation_id"] == id).cloned()
         })
         .await
+    }
+
+    async fn configuration_changed(&self) {
+        let changed = common::observed(
+            "configuration::on-updated",
+            &json!({ "id": "voice", "event_type": "configuration:updated" }),
+        );
+        self.call("voice::on-config-change", changed).await;
     }
 
     /// An event of the harness, as iii delivers it to whoever observes it.
@@ -195,6 +210,10 @@ impl Seen {
                             json!({ "code": "invocation_failed", "message": message.to_string() })
                     }
                 }
+                if self.pause_models && function_id == "router::models::list" {
+                    self.models_reply = Some(answer);
+                    return None;
+                }
                 frame["invocation_id"].is_string().then_some(answer)
             }
             _ => None,
@@ -231,7 +250,22 @@ impl Seen {
                 self.events.push(data.clone());
                 Value::Null
             }
-            _ => json!({ "value": self.configuration }),
+            "router::models::list" => json!({ "models": [
+                { "provider": "elevenlabs", "id": "scribe" }
+            ] }),
+            "router::transcribe" => {
+                self.transcriptions
+                    .push(json!([data["model"], data["provider"]]));
+                json!({ "provider": "elevenlabs", "model": "scribe", "text": "Bom dia." })
+            }
+            "configuration::get" => match data["id"].as_str() {
+                Some("voice") => json!({ "value": self.configuration }),
+                Some(id) if id.starts_with("voice-speech-") => {
+                    json!({ "value": { "speech": self.speech } })
+                }
+                _ => json!({ "value": null }),
+            },
+            _ => json!({}),
         })
     }
 }
@@ -340,8 +374,18 @@ async fn talk_read_at(reads: &str, agreed: Value) -> Talk {
 
 /// With a server that listens as well, or the Whisper fixture.
 async fn talk_between(listens: Option<&str>, reads: &str, agreed: Value) -> Talk {
+    talk_with(listens, reads, agreed, json!({}), None).await
+}
+
+async fn talk_with(
+    listens: Option<&str>,
+    reads: &str,
+    agreed: Value,
+    speech: Value,
+    router: Option<&str>,
+) -> Talk {
     let tts = json!({ "backend": "openai", "openai": { "base_url": reads } });
-    let (harness, worker, dir) = voice(listens, tts).await;
+    let (harness, worker, dir) = voice_with(listens, tts, speech, router).await;
     let call = harness.call("voice::call::start", start(&agreed)).await;
     Talk {
         harness,
@@ -354,20 +398,34 @@ async fn talk_between(listens: Option<&str>, reads: &str, agreed: Value) -> Talk
 /// The worker with these settings for the voice that reads, in a project of
 /// Compose, ready to begin a call.
 async fn voice(listens: Option<&str>, tts: Value) -> (Harness, Worker, tempfile::TempDir) {
+    voice_with(listens, tts, json!({}), None).await
+}
+
+async fn voice_with(
+    listens: Option<&str>,
+    tts: Value,
+    speech: Value,
+    router: Option<&str>,
+) -> (Harness, Worker, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     let model = dir.path().join("model.bin");
     std::fs::write(&model, b"custom weights").unwrap();
     let whisper = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/whisper-cli.sh");
     let backend = listens.map_or("whisper_cpp", |_| "openai");
-    let harness = Harness::start(json!({
+    let mut configuration = json!({
         "stt": { "backend": backend,
                  "whisper_cpp": { "model": model, "command": whisper },
                  "openai": { "base_url": listens.unwrap_or_default(), "model": "whisper-1" } },
         "tts": tts,
-    }))
-    .await;
+    });
+    if let Some(model) = router {
+        configuration["stt"]["backend"] = json!("router");
+        configuration["stt"]["router"] = json!({ "model": model });
+    }
+    let harness = Harness::start(configuration, speech).await;
     let worker = Command::new(env!("CARGO_BIN_EXE_voice"))
         .env("III_URL", &harness.url)
+        .env_remove("III_CONFIG_NAME")
         .env("OTEL_ENABLED", "false")
         .env("III_COMPOSE_NAMESPACE", "stack")
         .env("NO_PROXY", "127.0.0.1")
@@ -545,8 +603,7 @@ async fn the_answers_of_a_call_go_to_no_server_there_was_no_yes_to() {
         assert_eq!(first, ("127.0.0.1".into(), "Two runs passed.".into()));
         talk.harness.seen.lock().unwrap().configuration["tts"]["openai"]["base_url"] =
             json!(at("localhost"));
-        let changed = json!({ "id": "voice" });
-        talk.harness.call("voice::on-config-change", changed).await;
+        talk.harness.configuration_changed().await;
         let second = says(1, "One is still running.").await;
         assert_eq!(second, (then.into(), "One is still running.".into()));
     }
@@ -576,8 +633,7 @@ async fn a_yes_for_one_side_of_a_call_is_none_for_the_other() {
             seen.configuration["stt"]["openai"]["base_url"] = json!(at(mouth, hears));
             seen.configuration["tts"]["openai"]["base_url"] = json!(at(ear, reads));
         }
-        let changed = json!({ "id": "voice" });
-        harness.call("voice::on-config-change", changed).await;
+        harness.configuration_changed().await;
         // The stretch ends here, and the next one looks at who listens now.
         microphone.push(harness, &[0; 1_600], true).await;
         harness.words(0).await;
@@ -850,14 +906,103 @@ async fn a_new_call_without_that_yes_takes_back_what_was_being_said() {
         microphone.says(harness, 0.0).await;
         // By now a model on the engine listens.
         harness.seen.lock().unwrap().configuration["stt"]["backend"] = json!("whisper_cpp");
-        let changed = json!({ "id": "voice" });
-        harness.call("voice::on-config-change", changed).await;
+        harness.configuration_changed().await;
         harness.call("voice::call::start", start(&agreed)).await;
         let ended = microphone.stops(harness, false).await;
         assert_eq!(ended["reason"], "replaced", "{agreed}: {ended}");
         let turns = ended["turns"].as_array().unwrap();
         let asked = listened.lock().unwrap().asked;
         assert_eq!((asked, turns.len()), (sent, sent), "{agreed}: {ended}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_language_listener_needs_listening_consent_even_if_it_can_read() {
+    let talk = talk_with(
+        None,
+        "http://localhost:9/v1",
+        Value::Null,
+        json!({ "languages": { "pt-BR": { "transcribe": { "final": "elevenlabs::scribe" } } } }),
+        Some("openai::whisper"),
+    )
+    .await;
+    let request = start(&json!({
+        "listening": ["openai"],
+        "reading": ["address:localhost", "elevenlabs"]
+    }));
+    let refused = talk.harness.ask("voice::call::start", request).await;
+    let message = refused["error"]["message"].as_str().unwrap();
+    for part in ["not_agreed", r#""for":"listening""#, "elevenlabs"] {
+        assert!(message.contains(part), "{message}");
+    }
+    assert!(talk.harness.seen.lock().unwrap().transcriptions.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replacement_checks_the_language_listener_of_the_unfinished_sentence() {
+    let answers_only = json!({
+        "listening": ["openai"],
+        "reading": ["address:localhost", "elevenlabs"]
+    });
+    let allowed = json!(["address:localhost", "elevenlabs"]);
+    for (model, agreed, sent) in [
+        (
+            "elevenlabs::scribe",
+            json!(["address:localhost", "openai"]),
+            false,
+        ),
+        ("elevenlabs::scribe", allowed.clone(), true),
+        ("elevenlabs::scribe", answers_only, false),
+        ("scribe", allowed, true),
+    ] {
+        let mut talk = talk_with(
+            None,
+            "http://localhost:9/v1",
+            Value::Null,
+            json!({ "languages": { "pt-BR": { "transcribe": { "final": model } } } }),
+            Some("openai::whisper"),
+        )
+        .await;
+        let (harness, microphone) = (&talk.harness, &mut talk.microphone);
+        assert_eq!(microphone.call["model"], model);
+        microphone.says(harness, 0.0).await;
+        harness.seen.lock().unwrap().configuration["stt"]["backend"] = json!("whisper_cpp");
+        harness.configuration_changed().await;
+        let mut replacement = start(&agreed);
+        replacement["language"] = json!("en");
+        let replace = harness.call("voice::call::start", replacement);
+        if model == "scribe" {
+            // Send the old call a final chunk while the router is resolving
+            // the bare model. It must not open another listening session.
+            harness.seen.lock().unwrap().pause_models = true;
+            let late = async {
+                let reply = harness
+                    .until("model lookup", |seen| seen.models_reply.clone())
+                    .await;
+                let (answer, ()) = tokio::join!(biased;
+                    microphone.pushes(harness, &[0; 1600], true),
+                    async { harness.to_worker.send(reply).unwrap() },
+                );
+                let error = answer["error"]["message"].as_str().unwrap();
+                assert!(error.contains("call_ended"), "{error}");
+            };
+            tokio::join!(replace, late);
+        } else {
+            replace.await;
+        }
+        let ended = microphone.stops(harness, false).await;
+        assert_eq!(ended["reason"], "replaced");
+        let expected = if sent {
+            json!([["elevenlabs::scribe", "elevenlabs"]])
+        } else {
+            json!([])
+        };
+        assert_eq!(
+            json!(harness.seen.lock().unwrap().transcriptions),
+            expected,
+            "{agreed}"
+        );
+        assert_eq!(ended["turns"].as_array().unwrap().len(), usize::from(sent));
     }
 }
 
@@ -873,8 +1018,7 @@ async fn nobody_hears_the_rest_once_listening_is_turned_off() {
         microphone.says(harness, 0.0).await;
         let listens = async |backend: &str| {
             harness.seen.lock().unwrap().configuration["stt"]["backend"] = json!(backend);
-            let changed = json!({ "id": "voice" });
-            harness.call("voice::on-config-change", changed).await;
+            harness.configuration_changed().await;
         };
         listens("off").await;
         if goes_on {
@@ -1058,8 +1202,7 @@ async fn a_call_that_nobody_would_read_says_what_can_be_done() {
             seen.configuration["tts"] = tts;
             seen.others = others;
         }
-        let changed = json!({ "id": "voice" });
-        harness.call("voice::on-config-change", changed).await;
+        harness.configuration_changed().await;
         let mut asked = start(&Value::Null);
         if said == "Piper is not installed" {
             // With one, the voice to download comes first.
