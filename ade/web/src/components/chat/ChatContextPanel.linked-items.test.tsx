@@ -212,17 +212,22 @@ describe('what a chat is linked to, in the Context panel', () => {
       title: 'Retry webhook deliveries',
       state: { category: 'merged' },
     }
+    const onShowInConversation = vi.fn()
+    const mention = { repo: 'acme/web', number: 482, source: 'mentioned' }
     const section = await render([{ ...pull, ...known }], {
+      onShowInConversation,
       items: parseContextItems({
         session_id: 'main',
-        pull_requests: [
-          { repo: 'acme/web', number: 482, url: pull.url, source: 'mentioned' },
-        ],
+        pull_requests: [{ ...mention, url: pull.url, entry_id: 'e-1' }],
       }),
     })
     expect(section?.textContent).toContain('#482Retry webhook deliveries')
     expect(section?.textContent).toContain('Merged')
     expect(section?.querySelectorAll('[aria-label^="#482"]')).toHaveLength(1)
+    await choose(section, '#482', 'Show in conversation')
+    expect(onShowInConversation).toHaveBeenCalledWith(
+      expect.objectContaining({ entryId: 'e-1' }),
+    )
   })
 
   it('reads every linked pull request once, the newest open one first', async () => {

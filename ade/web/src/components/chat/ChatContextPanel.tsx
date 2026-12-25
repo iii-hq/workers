@@ -1606,6 +1606,7 @@ export function ChatContextPanel({
           {linkedRows.shown.map((item) => {
             const { url } = item
             const open = url ? () => openExternal(url) : undefined
+            const pr = githubPullRequest(item)
             const named = namedLinks.filter((link) => isPageOf(item, link.url))
             // A link to one of its comments has a text about the comment.
             const own = named.find(
@@ -1620,12 +1621,10 @@ export function ChatContextPanel({
                 actions={
                   <LinkedItemMenu
                     item={item}
-                    entries={showEntry(named[0] ?? null)}
+                    entries={showEntry(named[0] ?? (pr && prOrigin(pr)))}
                     onOpen={open}
                     onUnlink={
-                      canLink
-                        ? () => void unlink(item.id, githubPullRequest(item))
-                        : undefined
+                      canLink ? () => void unlink(item.id, pr) : undefined
                     }
                   />
                 }
