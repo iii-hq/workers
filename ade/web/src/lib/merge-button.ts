@@ -55,34 +55,59 @@ const METHODS: Record<string, string> = {
   'fast-forward': 'Fast-forward merge',
 }
 
-export const methodLabel = (method: string) => METHODS[method] ?? 'Merge'
+/** `name`: the service's own, for a way that isn't known here. */
+export const methodLabel = (method: string, name?: string) =>
+  METHODS[method] ?? name ?? method
 
-export const autoMergeLabel = (method?: string | null) =>
-  method ? `Auto-merge (${methodLabel(method).toLowerCase()})` : 'Auto-merge'
+export const autoMergeLabel = (method?: string | null, name?: string) =>
+  method
+    ? `Auto-merge (${methodLabel(method, name).toLowerCase()})`
+    : 'Auto-merge'
 
 export type MergeStep = 'merge' | 'turn-on-auto-merge'
 
+const VERBS: Record<string, string> = {
+  merge: 'merge',
+  squash: 'squash',
+  rebase: 'rebase',
+  'fast-forward': 'fast-forward',
+}
+
+export interface Merging {
+  /** Whole; it is shown short. */
+  commit: string
+  base: string
+  method: string
+  /** The service's own word for the method. */
+  methodName?: string
+  /** `github`, `gitlab`: they differ in what a push does to auto-merge. */
+  provider: string
+  /** The branch has a merge queue: that is where it goes. */
+  queues?: boolean
+}
+
 /**
- * Before the second click. It names what goes in: a phone has no tooltip. On
- * GitHub auto-merge can't promise the commit. The branch comes last: a long
- * name is cut off on a phone, and nothing else.
+ * Before the second click. It names what goes in and how: a phone has no
+ * tooltip. On GitHub auto-merge can't promise the commit. The branch comes
+ * last: a long name is cut off on a phone, and nothing else.
  */
 export function sureLabel(
   does: MergeStep,
-  commit: string,
-  base: string,
-  provider: string,
-  /** The branch has a merge queue: that is where it goes. */
-  queues?: boolean,
+  { commit, base, method, methodName, provider, queues }: Merging,
 ): string {
-  if (queues)
-    return does === 'merge'
-      ? `Add ${commit.slice(0, 7)} to the merge queue of ${base}?`
-      : `When checks pass, add to the queue of ${base}?`
-  if (does === 'turn-on-auto-merge' && provider !== 'gitlab')
-    return `Auto-merge, later pushes too, into ${base}?`
-  const verb = does === 'merge' ? 'Merge' : 'Auto-merge'
-  return `${verb} ${commit.slice(0, 7)} into ${base}?`
+  const short = commit.slice(0, 7)
+  const verb = VERBS[method] ?? 'merge'
+  if (does === 'turn-on-auto-merge') {
+    const what = provider === 'gitlab' ? ` ${short}` : ', later pushes too,'
+    // The queue has a method of its own.
+    return queues
+      ? `Auto-queue${what} for ${base}?`
+      : `Auto-${verb}${what} into ${base}?`
+  }
+  if (queues) return `Add ${short} to the merge queue of ${base}?`
+  if (!VERBS[method] && methodName)
+    return `${methodName}: ${short} into ${base}?`
+  return `${verb.charAt(0).toUpperCase()}${verb.slice(1)} ${short} into ${base}?`
 }
 
 /** The one chosen here, or the one auto-merge has, or the last one anywhere. */
@@ -119,8 +144,8 @@ export function keepLastMethod(method: string): void {
  * Said before it is turned on, and while it is: GitHub keeps it on after a
  * push, so commits nobody has looked at go in; GitLab turns it off.
  */
-export const autoMergeWaits = (provider: string) =>
-  `It is merged by itself once nothing is missing. ${
+export const autoMergeWaits = (provider: string, queues?: boolean) =>
+  `It ${queues ? 'joins the merge queue' : 'is merged'} by itself once nothing is missing. ${
     provider === 'gitlab'
       ? 'A push turns that off again.'
       : 'What is pushed until then goes in too.'
@@ -131,16 +156,21 @@ export const QUEUE_WAITS =
 
 const IN_QUEUE: Record<string, string> = {
   queued: 'waiting',
+  awaiting_checks: 'awaiting checks',
   mergeable: 'ready to merge',
   unmergeable: 'cannot merge',
   locked: 'locked',
 }
 
 /** Its place in a merge queue, 1 is next, and how it stands there. */
-export const queueLabel = (position?: number | null, state?: string | null) =>
-  position
-    ? `Queued (#${position}, ${IN_QUEUE[state ?? ''] ?? 'awaiting checks'})`
-    : 'In the merge queue'
+export function queueLabel(
+  position?: number | null,
+  state?: string | null,
+): string {
+  if (!position) return 'In the merge queue'
+  const how = IN_QUEUE[state ?? '']
+  return `Queued (#${position}${how ? `, ${how}` : ''})`
+}
 
 const HINTS = {
   merge:

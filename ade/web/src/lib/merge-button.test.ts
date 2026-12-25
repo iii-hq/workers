@@ -5,6 +5,7 @@ import {
   chooseMethod,
   type MergeFacts,
   mainButton,
+  methodLabel,
   queueLabel,
   refusal,
   sureLabel,
@@ -66,11 +67,25 @@ it('names what auto-merge will do', () => {
   expect(autoMergeWaits('gitlab')).toContain('turns that off')
   expect(queueLabel(3, 'mergeable')).toBe('Queued (#3, ready to merge)')
   expect(queueLabel(1, 'awaiting_checks')).toBe('Queued (#1, awaiting checks)')
+  expect(queueLabel(2)).toBe('Queued (#2)')
   expect(queueLabel()).toBe('In the merge queue')
-  // A push turns it off there, so the commit is what goes in.
-  expect(sureLabel('turn-on-auto-merge', 'aaaaaaaaa', 'main', 'gitlab')).toBe(
-    'Auto-merge aaaaaaa into main?',
+})
+
+it('asks with what goes in, how, and where', () => {
+  const merging = { commit: 'aaaaaaaaa', base: 'main', provider: 'gitlab' }
+  const sure = (method: string, methodName?: string) =>
+    sureLabel('merge', { ...merging, method, methodName })
+  expect(sure('squash')).toBe('Squash aaaaaaa into main?')
+  expect(sure('semi-linear', 'Rebase, then merge')).toBe(
+    'Rebase, then merge: aaaaaaa into main?',
   )
+  expect(methodLabel('semi-linear', 'Rebase, then merge')).toBe(
+    'Rebase, then merge',
+  )
+  // A push turns it off there, so the commit is what goes in.
+  expect(
+    sureLabel('turn-on-auto-merge', { ...merging, method: 'squash' }),
+  ).toBe('Auto-squash aaaaaaa into main?')
 })
 
 it('passes on the service’s reason, or says what to look at', () => {
