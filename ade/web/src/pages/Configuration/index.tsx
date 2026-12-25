@@ -55,6 +55,7 @@ import {
 } from '@/lib/configuration-family'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import { parseNextPromptSetting } from '@/lib/next-prompt'
 import { useExtConfigForms, useUiAssetsStatus } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
 import { SettingsPageTransition } from './components/motion'
@@ -330,6 +331,7 @@ export function Configuration({
   ).visible
   const chatSettings = useChatSettings(getDefaultBackend().id === 'real')
   const worktrees = chatSettings.worktrees !== null
+  const nextPrompt = parseNextPromptSetting(chatSettings.settings) !== null
   const chatSearch = useMemo(
     () => ({
       projects: chatCaps.projects,
@@ -337,6 +339,7 @@ export function Configuration({
       claudeAccounts: chatCaps.harnessRetry,
       skipPermissions,
       worktrees,
+      nextPrompt,
       autocompact: chatCaps.autocompact && chatCaps.chatSettings,
       harnesses: chatCaps.harnesses,
     }),
@@ -347,6 +350,7 @@ export function Configuration({
       chatCaps.harnessRetry,
       skipPermissions,
       worktrees,
+      nextPrompt,
       chatCaps.autocompact,
       chatCaps.harnesses,
     ],

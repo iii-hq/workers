@@ -31,6 +31,7 @@ export function lexicalComposerProps(host: ComposerHost): MappedProps {
     blocked: chat.blocked,
     blockedPlaceholder: chat.blockedPlaceholder,
     idlePlaceholder: chat.idlePlaceholder,
+    suggestion: chat.suggestion,
     inputLabel: chat.inputLabel,
     autoFocus: chat.autoFocus,
     compact: chat.compact,

@@ -18,6 +18,7 @@ export function RichComposerFromProps(props: Props) {
       blocked: props.blocked ?? false,
       blockedPlaceholder: props.blockedPlaceholder,
       idlePlaceholder: props.idlePlaceholder,
+      suggestion: props.suggestion,
       inputLabel: props.inputLabel,
       autoFocus: props.autoFocus ?? false,
       compact: props.compact,

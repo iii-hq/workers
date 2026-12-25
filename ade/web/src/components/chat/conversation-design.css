@@ -1109,6 +1109,10 @@
     min-height: 44px;
   }
 
+  .composer-shell .composer-card:has([data-next-prompt]) .composer-editor {
+    min-height: 72px;
+  }
+
   .composer-suggestions {
     display: none;
   }

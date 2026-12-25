@@ -33,6 +33,7 @@
  *   ACP agent's own options stay open and apply from the next message.
  */
 import type { ReactNode } from 'react'
+import type { NextPrompt } from '@/hooks/use-next-prompt'
 import type { DraftAttachmentChange } from '@/lib/attachments/draft-attachments'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
@@ -76,6 +77,8 @@ export interface ComposerChatHost {
   blocked: boolean
   blockedPlaceholder?: string
   idlePlaceholder?: string
+  /** What the person might write next, in the placeholder's place. */
+  suggestion?: NextPrompt
   /** The editor's accessible name when it is not the chat's own composer. */
   inputLabel?: string
   autoFocus: boolean

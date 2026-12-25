@@ -20,6 +20,10 @@
 
 ### Added
 
+- **The empty composer suggests what you might write next.** After a reply it stands there in grey:
+  Tab, →, or the arrow on a phone takes it as text, Escape or typing is rid of it, and nothing is
+  sent for you. On by default with a harness that has `harness::next-prompt`; Settings › Chat turns
+  it off.
 - **Start in background.** Cmd+Enter (Ctrl+Enter elsewhere) in a new chat sends the message and opens
   the next new chat at once, with the same project, model and agent. Cmd+Alt+Enter does it
   too, also where Cmd+Enter is the send key and in a chat that has started. On a phone it stands in

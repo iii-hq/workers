@@ -33,6 +33,11 @@ import { StarterPrompts } from '../../StarterPrompts'
 import { useFileDrop } from '../../use-file-drop'
 import { useModelChords } from '../../use-model-chords'
 import type { ComposerHost } from '../host'
+import {
+  suggestionPlaceholder,
+  UseSuggestion,
+} from '../next-prompt/NextPromptHint'
+import { useNextPromptKeys } from '../next-prompt/use-next-prompt-keys'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
 import { SendButton } from './SendButton'
@@ -123,6 +128,13 @@ export function RichComposer({ host }: { host: ComposerHost }) {
         : 'Generating a response…'
       : (chat.idlePlaceholder ?? GENERIC_COMPOSER_PLACEHOLDER)
 
+  const { suggestion } = chat
+  const acceptSuggestion = (text: string) => {
+    editorRef.current?.insertText(text)
+    editorRef.current?.focus()
+  }
+  useNextPromptKeys(shellRef, suggestion, acceptSuggestion)
+
   const { folder } = files
   const tray = folder.shown || folder.pending
   const oneRow = phone && chat.compact === true
@@ -134,6 +146,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       initialText={host.draft.initialText ?? ''}
       initialChips={host.draft.initialAttachments ?? []}
       placeholder={placeholder}
+      {...(suggestion && suggestionPlaceholder(suggestion, acceptSuggestion))}
       ariaLabel={chat.inputLabel ?? 'message composer'}
       disabled={state.blocked}
       autoFocus={chat.autoFocus && !state.blocked}
@@ -268,6 +281,11 @@ export function RichComposer({ host }: { host: ComposerHost }) {
               className={cn('composer-editor-slot', oneRow && 'min-w-0 flex-1')}
             >
               {draftEditor}
+              <UseSuggestion
+                suggestion={suggestion}
+                shown={!state.hasContent}
+                accept={acceptSuggestion}
+              />
             </div>
             {oneRow ? (
               <span className="flex" onPointerDown={keepCaret}>

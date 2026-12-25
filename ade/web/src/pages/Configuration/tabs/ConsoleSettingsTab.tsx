@@ -77,6 +77,7 @@ import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { AskProjectRow } from './AskProjectRow'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
+import { NextPromptRow } from './NextPromptRow'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 import { WorktreeRows } from './WorktreeRows'
 
@@ -477,6 +478,7 @@ export function ConsoleSettingsTab({
               (claude-code-skip-permissions §5). */}
           <SkipPermissionsRow />
           <WorktreeRows />
+          <NextPromptRow />
           {chatCaps.autocompact && chatCaps.chatSettings ? (
             <SettingsRow
               id={GENERAL_ANCHOR.autocompact}

@@ -90,6 +90,8 @@ interface ChatPanelProps {
    * active chat.
    */
   paneKey?: string
+  /** False while the workspace keeps the pane mounted behind another one. */
+  visible?: boolean
   /** Outer edge occupied by this pane in a split workspace. */
   panelSide?: PanelSide
   /** Close the hosting pane — the header's standard ✕ when present. */
@@ -129,6 +131,7 @@ export function ChatPanel({
   density = 'route',
   conversationId,
   paneKey,
+  visible = true,
   panelSide = 'left',
   onRequestClose,
   commands,
@@ -879,6 +882,7 @@ export function ChatPanel({
             modelOptions={modelOptions}
             catalogLoading={catalogLoading}
             density={density}
+            visible={visible}
             // The header is the chat's title: no tab row. Chats switch from
             // the sidebar or the palette (⌘K), so the title gets the room.
             panelTitle={displayedConversation.title || 'New chat'}

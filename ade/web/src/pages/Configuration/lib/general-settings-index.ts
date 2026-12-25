@@ -24,6 +24,7 @@ export const GENERAL_ANCHOR = {
   skipPermissions: 'settings-general-skip-permissions',
   worktrees: 'settings-general-worktrees',
   worktreesFromRemote: 'settings-general-worktrees-from-remote',
+  nextPrompt: 'settings-general-next-prompt',
   autocompact: 'settings-general-autocompact',
   harnesses: 'settings-general-harnesses',
   harnessDefault: 'settings-general-harness-default',
@@ -227,6 +228,18 @@ const WORKTREE_FIELDS: SettingsSearchField[] = [
   },
 ]
 
+/** Chat › Suggest the next prompt, on a harness with `harness::next-prompt`. */
+const NEXT_PROMPT_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'next-prompt',
+    label: 'Suggest the next prompt',
+    trail: ['Chat'],
+    description: 'After a reply, show what you might write next.',
+    keywords: ['suggestion', 'prediction', 'tab', 'autocomplete', 'composer'],
+    anchor: A.nextPrompt,
+  },
+]
+
 /** Chat › Auto-compact, on a harness with `harness::autocompact::models` (chat-projects §3.3.1). */
 const AUTOCOMPACT_FIELDS: SettingsSearchField[] = [
   {
@@ -385,6 +398,7 @@ export function generalSearchFields(
     claudeAccounts?: boolean
     skipPermissions?: boolean
     worktrees?: boolean
+    nextPrompt?: boolean
     autocompact?: boolean
     harnesses?: boolean
   } = {},
@@ -397,6 +411,7 @@ export function generalSearchFields(
     ...(chat.claudeAccounts ? CLAUDE_ACCOUNT_FIELDS : []),
     ...(chat.skipPermissions ? SKIP_PERMISSION_FIELDS : []),
     ...(chat.worktrees ? WORKTREE_FIELDS : []),
+    ...(chat.nextPrompt ? NEXT_PROMPT_FIELDS : []),
     ...(chat.autocompact ? AUTOCOMPACT_FIELDS : []),
     ...(approvalGateAvailable ? PERMISSION_FIELDS : []),
     ...TRAILING_FIELDS,
