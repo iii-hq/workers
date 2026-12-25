@@ -15,7 +15,7 @@ use iii_cloud::config::Config;
 use iii_cloud::ctx::{Ctx, IiiPlatform};
 use iii_cloud::power::{Caller, Reach, persons_call};
 use iii_cloud::store::Store;
-use iii_sdk::{Error, IIIClient, RegisterFunction, Source};
+use iii_sdk::{CallRequest, Error, IIIClient, RegisterFunction, Source};
 use serde_json::{Value, json};
 use support::live::*;
 use support::real_engine::{RealEngine, call};
@@ -875,6 +875,33 @@ async fn this_machines_workers_ask_for_the_person_and_the_harness_calls_its_hook
         next(&seen).await,
         (Caller::Relay("harness".into()), "PERSON_ONLY".into())
     );
+    // It calls a hook through the observer of whoever hears it, and is named there too: who typed the words of a step is
+    // its word (`heard::as_the_harness_says`), and "Deploy the fix" goes by it.
+    const HOOK: &str = "test::hook";
+    harness.register_function(
+        HOOK,
+        RegisterFunction::new_async(|input: Value| async { Ok::<Value, Error>(input) }),
+    );
+    harness.on_observation_deliver_for(HOOK, |_, _| async { Ok::<Value, Error>(Value::Null) });
+    engine.function(&harness, HOOK).await;
+    let hears = iii.observe(Source::function(HOOK), "test::who");
+    tokio::time::timeout(Duration::from_secs(120), hears.ready())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut heard = vec![];
+    for _ in 0..200 {
+        heard = harness.observers(HOOK);
+        if !heard.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let step = CallRequest::observer(&heard[0], json!({ "by_person": true }));
+    harness.call(step).await.unwrap();
+    let (caller, _) = next(&seen).await;
+    let said = iii_cloud::heard::as_the_harness_says(json!({ "by_person": true }), &caller);
+    assert_eq!(said["by_person"], true, "{caller:?}");
 }
 
 /// The engine calls an observer's target in its own name: who made the observer is asked of it.

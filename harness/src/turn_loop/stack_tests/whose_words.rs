@@ -52,7 +52,18 @@ fn marks(calls: &[(String, Value)]) -> Vec<&Value> {
     marks.map(|(_, marks)| &marks["__harness_turn"]).collect()
 }
 
+/// What the hook before the step says of its turn.
+fn heard(calls: &[(String, Value)]) -> Vec<&Value> {
+    let of_hook = |(function, _): &&(String, Value)| function == "harness::hook::on-pre-generate";
+    calls
+        .iter()
+        .filter(of_hook)
+        .map(|(_, input)| &input["by_person"])
+        .collect()
+}
+
 /// The step reads everything from the stored record, as after a restart, and what waited in the queue.
+/// Who hears it before the agent (`harness::hook::on-pre-generate`) is told the same.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_call_says_whose_words_came_last() {
     let cases: [(bool, &[Option<bool>], &str); 8] = [
@@ -69,11 +80,12 @@ async fn each_call_says_whose_words_came_last() {
     ];
     for (before, rows, says) in cases {
         let reply = hold_reply()["message"].clone();
+        let hears = json!({"harness::hook::on-pre-generate": {"decision": "continue"}});
         let (result, calls, turn) = run_on_fake_engine(
             json!({}),
             json!([]),
             Some(reply),
-            json!({}),
+            hears,
             |deps| async move {
                 go_by(&deps, before).await;
                 wait(&deps, rows).await;
@@ -85,6 +97,7 @@ async fn each_call_says_whose_words_came_last() {
         assert_eq!(marks(&calls), [says], "{before} {rows:?}");
         let by_person = says == "person";
         assert_eq!(turn["by_person"] == true, by_person, "{before} {rows:?}");
+        assert_eq!(heard(&calls), [by_person], "{before} {rows:?}");
     }
 }
 

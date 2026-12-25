@@ -65,7 +65,8 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
   that it is live. `control-plane::attention::list` has each ready fix, with its `name`
   ("Fix #10 · production") and its `project` as the screen shows them. One is ready: it is the one they mean. More than one, and
   their words do not say which: ask, naming each. None: say so, and what there is. In a hand-off's chat you
-  never do it, whoever asks: say that they press it on the page, in Activity or in iii cloud.
+  never do it, whoever asks: there the person's own words are the press, the worker makes it before you read them,
+  and it tells you what to say. When it told you nothing, nothing went: say that they press "Deploy the fix", or write only that.
 - Work in the worktree `iii-cloud::project::use` made, not in the person's checkout.
   Before an import there is none: see step 2 of `iii-cloud/onboarding`.
 - Push only your fix branch (`worktree.branch` of the brief), with

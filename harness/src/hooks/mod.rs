@@ -91,7 +91,7 @@ impl HookPoint {
                 "Synchronous hook: first step of a turn, before any model spend. May veto. Observe it with args { sessions?, priority?, timeout_ms?, on_error? }. Each matching observer's target is called with the hook input { point, session_id, turn_id, step, depth, own_namespace, metadata?, agent_id? } and answers { decision, reason?, mutations?, annotations? }; the harness gets back the merged outcome { decision, reason? }."
             }
             HookPoint::PreGenerate => {
-                "Synchronous hook: after context assembly, before generation. May extend the system prompt, append messages, or veto. Each matching observer's target is called with the hook input plus `generate` { system_prompt, messages, model, provider, functions_generation, tools, expose } as the previous target left it, and on a sub-agent's turn `parent` / `parent_session_id` as harness::on-turn-completed reports them; the harness gets back the merged outcome { decision, reason?, system_prompt?, append_messages?, annotations? }. An observer whose contribution is static passes it as args.inject_prompt; it joins the prompt before assembly of the turns its `sessions` globs and filters select, and its target is not called. A target that reads a few fields lists them as args.input (dotted paths, `[]` maps a list) and gets those plus the envelope."
+                "Synchronous hook: after context assembly, before generation. May extend the system prompt, append messages, or veto. Each matching observer's target is called with the hook input plus `generate` { system_prompt, messages, model, provider, functions_generation, tools, expose } as the previous target left it, `by_person` (the person typed the last words the turn took in), and on a sub-agent's turn `parent` / `parent_session_id` as harness::on-turn-completed reports them; the harness gets back the merged outcome { decision, reason?, system_prompt?, append_messages?, annotations? }. An observer whose contribution is static passes it as args.inject_prompt; it joins the prompt before assembly of the turns its `sessions` globs and filters select, and its target is not called. A target that reads a few fields lists them as args.input (dotted paths, `[]` maps a list) and gets those plus the envelope."
             }
             HookPoint::PostGenerate => {
                 "Synchronous hook: after the final assistant message update. Observe only: each matching observer's target is called with the hook input plus `generated` { message }; the harness gets back { decision: continue }."
@@ -174,6 +174,12 @@ pub struct PreGenerateInput {
     #[serde(flatten)]
     pub turn: HookTurn,
     pub generate: GenerateInput,
+    /// Whether the person typed the last words this turn took in, in a client
+    /// of theirs or in iii cloud: what each call of its agent says too
+    /// (`__harness_turn`). A target that does what those words ask for goes by
+    /// it, as an entry of the conversation does not say who sent it.
+    #[serde(default)]
+    pub by_person: bool,
     /// The spawning call, on a sub-agent's turn; as `harness::on-turn-completed` reports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<crate::types::turn::ParentLink>,

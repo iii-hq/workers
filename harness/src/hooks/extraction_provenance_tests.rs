@@ -435,6 +435,7 @@ async fn external_hook_call_and_wrong_registry_actor_cannot_ack_or_project() {
     let forged = json!({"point":"pre_generate","session_id":"s","turn_id":"forged",
         "_caller_worker_id":"harness", "caller":{"worker_name":"harness"},
         "metadata":{"internal":true,"worker_name":"harness"},
+        "by_person":true,
         "recall_context":{"version":1,"session_id":"s","turn_id":"forged",
             "source":{"kind":"direct","entry_id":"opaque-a"},
             "extraction_history":{"version":1,"rows":[{"policy":"on"}]}},
@@ -457,6 +458,11 @@ async fn external_hook_call_and_wrong_registry_actor_cannot_ack_or_project() {
         stack.data.lock().unwrap().hooks.last().unwrap()["recall_context"]
             .get("extraction_history")
             .is_none()
+    );
+    // Nor is anybody the person because the call says so.
+    assert_eq!(
+        stack.data.lock().unwrap().hooks.last().unwrap()["by_person"],
+        false
     );
 
     // Engine-side owner mismatch cannot be repaired by JSON caller claims.

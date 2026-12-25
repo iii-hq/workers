@@ -978,7 +978,7 @@ pub(super) fn shown(
 // --- taking one back -----------------------------------------------------------------------------
 
 /// Where a fix is told, and the project it is of.
-pub(super) fn conversation_of(ctx: &Ctx, handoff: &str) -> Option<(String, Option<String>)> {
+pub(crate) fn conversation_of(ctx: &Ctx, handoff: &str) -> Option<(String, Option<String>)> {
     ctx.store
         .with_conn(|conn| {
             conn.query_row(
@@ -995,7 +995,7 @@ pub(super) fn conversation_of(ctx: &Ctx, handoff: &str) -> Option<(String, Optio
 }
 
 /// The environment and the `about` of a fix of this conversation: with them, a deploy is of that one only.
-pub(super) fn place_of(ctx: &Ctx, activity: &str, handoff: &str) -> Option<(String, String)> {
+pub(crate) fn place_of(ctx: &Ctx, activity: &str, handoff: &str) -> Option<(String, String)> {
     ctx.store
         .with_conn(|conn| {
             conn.query_row(
@@ -1096,12 +1096,12 @@ pub(crate) async fn check_again(
 // --- "Deploy the fix" -------------------------------------------------------------------------------
 
 /// Puts the fix of a conversation live (§6.2.6): only what the worker says is ready now, and one
-/// deploy however many times it is asked for. `Ok`: it is on its way, or was before.
+/// deploy however many times it is asked for. `Ok`: it is on its way, or was before. With a `commit`, that
+/// one goes or none does.
 pub(crate) async fn deploy(
     ctx: &Arc<Ctx>,
     activity: &str,
-    environment: Option<&str>,
-    about: Option<&str>,
+    (environment, about, commit): (Option<&str>, Option<&str>, Option<&str>),
 ) -> Result<(), String> {
     let rows: Vec<(Row, bool)> = ctx
         .store
@@ -1141,6 +1141,7 @@ pub(crate) async fn deploy(
     let fix = now
         .into_iter()
         .find(|f| f.handoff_id == row.last.handoff_id && f.state == "ready")
+        .filter(|f| commit.is_none_or(|commit| f.commit.as_deref() == Some(commit)))
         .ok_or("not_ready")?;
     let check = fix.check_id.ok_or("not_ready")?;
     let going = Last {

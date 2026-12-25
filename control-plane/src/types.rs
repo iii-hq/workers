@@ -411,6 +411,14 @@ pub struct AttentionRespondRequest {
     pub input: Option<Value>,
 }
 
+/// `attention::put_live`: the fix that waits, by the words of the person in its own chat.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AttentionPutLiveRequest {
+    pub handoff_id: String,
+    /// The commit that was ready when they wrote: no other goes.
+    pub commit: String,
+}
+
 // --- providers, policies, status --------------------------------------------
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]

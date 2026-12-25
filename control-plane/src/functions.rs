@@ -652,6 +652,17 @@ fn attention(iii: &IIIClient, ctx: &Arc<Ctx>) {
             out.map(Json)
         },
     );
+    register_async(
+        iii,
+        ctx,
+        "attention::put_live",
+        "Presses the button of a ready fix for the person who typed so in its own chat. Only the iii-cloud worker, which hears them there before the agent does.",
+        |ctx, req: AttentionPutLiveRequest| async move {
+            crate::attention::said_in_its_chat(&ctx, &req)
+                .await
+                .map(Json)
+        },
+    );
 }
 
 fn state(iii: &IIIClient, ctx: &Arc<Ctx>) {

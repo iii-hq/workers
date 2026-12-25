@@ -153,6 +153,10 @@ async fn send_it(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPush
         ),
         false => nothing.unwrap_or_else(|| next(&done, is_ready, &h, &env)),
     };
+    if let (true, Some(chat)) = (done.next.contains(WRITES), &h.agent.session_id) {
+        let heard = matches!(crate::power::elsewhere(ctx, chat).await, Ok(None));
+        done.next = as_heard(done.next, heard);
+    }
     Ok(done)
 }
 
@@ -889,8 +893,7 @@ pub(crate) fn by_one_press(h: &Handoff) -> bool {
 }
 
 /// What is left to the person once a fix is ready, for its agent to tell them: they were asked to merge the pull
-/// request and then to deploy it, and one button does both (D-239). None: it has no such button. In the fix's own
-/// chat only the button does it: its agent deploys nothing, whatever is written there.
+/// request and then to deploy it, and one button does both (D-239). None: it has no such button.
 fn one_press(h: &Handoff, env: &EnvironmentInfo) -> Option<String> {
     let merges = match env.production {
         true => " It merges the pull request and deploys it, so never ask them to merge.",
@@ -898,9 +901,24 @@ fn one_press(h: &Handoff, env: &EnvironmentInfo) -> Option<String> {
     };
     by_one_press(h).then(|| {
         format!(
-            "one press is all that is left to them: “Deploy the fix”, in this chat, in Activity on this machine or in iii cloud.{merges} Writing “Deploy the fix” does the same in any other conversation of theirs, and not in this one"
+            "one press is all that is left to them: “Deploy the fix”, in this chat, in Activity on this machine or in iii cloud.{merges} {WRITES}"
         )
     })
+}
+
+/// The words are the press in the fix's own chat too, where this worker hears them before the agent does
+/// (`heard::its_own_fix`)...
+const WRITES: &str =
+    "Writing “Deploy the fix” does the same, in this chat or in any other of theirs";
+/// ...but for an agent of another program, which has no such step.
+const NOT_HERE: &str = "Writing “Deploy the fix” does the same in any other conversation of theirs, and not in this one";
+
+/// The answer, in a chat where the words are heard or not.
+fn as_heard(next: String, heard: bool) -> String {
+    match heard {
+        true => next,
+        false => next.replace(WRITES, NOT_HERE),
+    }
 }
 
 /// What the agent does with the answer.
@@ -1023,11 +1041,19 @@ mod tests {
                     "Tell the person what you changed",
                     "one press is all that is left to them: “Deploy the fix”",
                     "in this chat, in Activity on this machine or in iii cloud",
-                    "in any other conversation of theirs, and not in this one",
+                    "Writing “Deploy the fix” does the same, in this chat or in any other of theirs.",
                 ] {
                     assert!(told.contains(says), "{kind} {says}: {told}");
                 }
                 assert!(!told.contains("on the page"), "{told}");
+                // In Claude Code and the like nobody hears the words before the agent.
+                assert_eq!(&as_heard(told.clone(), true), told);
+                let elsewhere = as_heard(told.clone(), false);
+                assert!(
+                    elsewhere.contains("in any other conversation of theirs, and not in this one.")
+                        && !elsewhere.contains("in this chat or in any other"),
+                    "{elsewhere}"
+                );
             }
             assert!(live.contains(
                 "It merges the pull request and deploys it, so never ask them to merge."

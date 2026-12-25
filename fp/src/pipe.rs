@@ -476,6 +476,7 @@ fn forbidden_unprefixed_step(
             | "control-plane::federation::set"
             | "control-plane::remote::execute"
             | "control-plane::remote::order"
+            | "control-plane::attention::put_live"
             | "control-plane::resources::request"
             | "control-plane::resources::release"
             | "control-plane::work::start"
@@ -1428,6 +1429,7 @@ mod tests {
             ("control-plane::attention::respond", "control-plane"),
             ("control-plane::remote::execute", "control-plane"),
             ("control-plane::remote::order", "control-plane"),
+            ("control-plane::attention::put_live", "control-plane"),
             ("harness::activities::command", "control-plane"),
             ("shell::activities::snapshot", "control-plane"),
             ("system::processes::stop", "control-plane"),

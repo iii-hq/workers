@@ -181,6 +181,7 @@ impl HookRegistry {
         // Memory's header must match what its turn-end does with
         // `harness::on-turn-completed`: the same fields from the same record.
         if point == HookPoint::PreGenerate {
+            v["by_person"] = Value::Bool(record.by_person);
             crate::events::put_parent(
                 &mut v,
                 record.parent.as_ref(),
@@ -840,12 +841,18 @@ async fn memory_target_owned(iii: &IIIClient, timeout_ms: u64) -> bool {
 
 /// The deliver hook of every hook function: run `point`'s chain over the
 /// observers whose filters match the call, and return the merged outcome.
+///
+/// Whoever calls the function wrote its input, and the observers' targets get
+/// it from the harness: `by_person` is the turn loop's alone to say.
 pub(super) async fn deliver(
     iii: Arc<IIIClient>,
     point: HookPoint,
-    call: Call,
+    mut call: Call,
     observers: Vec<Observer>,
 ) -> Value {
+    if let Some(said) = call.input.get_mut("by_person") {
+        *said = Value::Bool(false);
+    }
     serde_json::to_value(deliver_outcome(iii, point, call, observers, None).await)
         .unwrap_or(Value::Null)
 }

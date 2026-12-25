@@ -166,7 +166,7 @@ pub(crate) const LIVE: &[&str] = &[
 ];
 
 /// Whether a text begins with one of the words, whole.
-fn begins_with(text: &str, words: &[&str]) -> bool {
+pub(crate) fn begins_with(text: &str, words: &[&str]) -> bool {
     words.iter().any(|w| {
         text.strip_prefix(w)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(|c: char| !c.is_alphanumeric()))
@@ -373,9 +373,13 @@ pub async fn send(ctx: &Arc<Ctx>, request: AgentSendRequest) -> Res<AgentSent> {
         request.handoff_id.as_deref(),
     )?
     .ok_or_else(no_agent)?;
-    let intent = request
-        .intent
-        .unwrap_or_else(|| intent_of(text, h.agent.intent));
+    // "Deploy the fix" is the press of its button, wherever they write it, and no work for its agent.
+    let intent = match crate::heard::on_the_page(ctx, &h, text) {
+        true => Intent::Ask,
+        false => request
+            .intent
+            .unwrap_or_else(|| intent_of(text, h.agent.intent)),
+    };
     // The chat of a question holds no fix yet: one of a deployment begins there as every fix does.
     // So does the one of another deployment than the chat's, when they name it, and the one of a check that came
     // after what this chat put up. All that is of the environment in use: in another, the one below starts it.

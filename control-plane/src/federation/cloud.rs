@@ -278,6 +278,17 @@ pub(super) async fn fixes_now(ctx: &Ctx) -> Result<Vec<fixes::Told>, &'static st
     }
 }
 
+/// Reads the fixes, and nothing else, for an answer that can't wait for the next [`run`].
+pub(crate) async fn read_fixes(ctx: &Ctx) -> Result<(), &'static str> {
+    let began = now_ms();
+    let told = fixes_now(ctx).await?;
+    let seen = lock(&ctx.federation.cloud.seen).clone().unwrap_or_default();
+    ctx.store
+        .with_tx(|conn| fixes::keep(conn, &told, &seen, began))
+        .map_err(|_| "failed")?;
+    Ok(())
+}
+
 /// What a set says of one repository of a project (§6.1.5). Never the path of a folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(super) struct Place {

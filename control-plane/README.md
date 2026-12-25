@@ -28,7 +28,7 @@ All `control-plane::…`, with schemas generated from the Rust types (`src/types
 | Inventory | `activities::list`, `::get`, `::graph`, `::history`, `::explain`, `relations::add`, `::remove`, `projects::list` |
 | Control | `commands::preview`, `::execute`, `::get`, `::list` |
 | Resources | `resources::summary`, `::usage`, `::reservations`, `::request`, `::release` |
-| Attention | `attention::list`, `::get`, `::respond` |
+| Attention | `attention::list`, `::get`, `::respond`, `::put_live` (only the `iii-cloud` worker) |
 | State | `providers::list`, `::snapshot`, `policies::get`, `authority::of` (whether a conversation is the person's), `status`, `configuration-id`, `ui-content` |
 | Messages | `messages::received` (only a channel's worker), `::thread`, `::send` (the person's answer; the activity's `message`) |
 | Company view | `summary::get`, `summary::seen`, `work::start`, `::started`, `::opened`, `activities::result`, `activities::transcript`, `chat::open`, `chat::get`, `activities::origin`, `channels::list`, `::set`, `::test`, `::connect`, `::unpair`, `::accept`, `::refuse`, `::change`, `::destination`, `::pair`, `::reply`, `federation::others` |
@@ -133,6 +133,9 @@ activity carries it out.
 * `attention::respond` is people-only: items of the control plane are handled here (approve, deny,
   keep, stop, dismiss); the others go to `<provider>::activities::respond` with who answered. To `deploy` it answers
   `completed` when the deploy began, which is not live yet and may still fail: `message` says so in words.
+* `attention::put_live {handoff_id, commit}` is that same press, made by the `iii-cloud` worker when the person types
+  "Deploy the fix" in the chat of that very fix, whose agent may never press it. Any other caller hears `FORBIDDEN`. It reads the
+  fixes again first and presses only for the fix of that hand-off, at that commit: anything else is `refused`, with why.
 
 ## Recovery (phase 3)
 
@@ -262,7 +265,7 @@ places:
 | `conflict` | independent root agent sessions work at the same moment in the same folder or one inside the other (`workspace_key` / `workspace_ancestors`, never a path); one item for the place, with the id of each session in its own, separated by a vertical bar | all but one stop working, or move | Dismiss |
 | `orphan` | an active activity lost its owner (§4.7) | Keep, or it ends | Stop (a preview), Keep |
 | `message` | a channel's worker reports a message addressed to the person (below); one item per thread while a message is unanswered, a burst updates it | answered (in the Console, in iii cloud or in the channel itself), dismissed | Reply, Draft a reply, Let the agent reply, Dismiss, Move |
-| `action_required` | an agent's fix for iii cloud passed its check and the person puts it live ("Fix ready · 3 files"), or tells the agent of a conversation they opened to, in words they typed: no other agent can, nor what another agent, a worker or a channel wrote there, or the commits that never went up are ("Ready to deploy · Add coupons"); what "Do it for me" has ready is one of these, and its button opens its review on the cloud's page; one item per fix, and the same one after a restart or a refused deploy | it is on its way, the person stops the agent, or another deployment put it right ("Live again since #43"; a rollback does not) | Deploy the fix (Deploy both fixes, or Deploy 3 fixes, when it has the commits of others; Deploy, for commits), or, when the agent can solve why it was refused, Ask to check it again; Dismiss |
+| `action_required` | an agent's fix for iii cloud passed its check and the person puts it live ("Fix ready · 3 files"), or tells the agent of a conversation they opened to, in words they typed, or types it in the chat of that very fix: no other agent can, nor what another agent, a worker or a channel wrote there, or the commits that never went up are ("Ready to deploy · Add coupons"); what "Do it for me" has ready is one of these, and its button opens its review on the cloud's page; one item per fix, and the same one after a restart or a refused deploy | it is on its way, the person stops the agent, or another deployment put it right ("Live again since #43"; a rollback does not) | Deploy the fix (Deploy both fixes, or Deploy 3 fixes, when it has the commits of others; Deploy, for commits), or, when the agent can solve why it was refused, Ask to check it again; Dismiss |
 
 
 A shell job that fails inside an agent's work raises nothing: the agent handles it. Only a person

@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use iii_activity::{
     AttentionAction, AttentionOpen, AttentionRecord, AttentionSeverity, AttentionState,
-    AttentionSubject, Authority, now_ms,
+    AttentionSubject, Authority, CallerCheck, IIICLOUD_REFERENCE, Origin, now_ms,
 };
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
@@ -22,7 +22,7 @@ use crate::federation::cloud::{self, Environment};
 use crate::federation::fixes::{self as worker, Commits, Press};
 use crate::ingest::{ATTENTION, Emit};
 use crate::store::rows;
-use crate::types::AttentionEvent;
+use crate::types::{AttentionEvent, AttentionPutLiveRequest};
 
 /// What the id of the item of a fix begins with.
 pub const PREFIX: &str = "control-plane:fix:";
@@ -95,6 +95,14 @@ struct Raised {
     closed_at: i64,
     why: Option<String>,
     of: Of,
+}
+
+impl Raised {
+    /// Its button puts it live, with nothing before that.
+    fn deploys(&self) -> bool {
+        let actions: Vec<Value> = serde_json::from_str(&self.actions).unwrap_or_default();
+        actions.iter().any(|a| a["id"] == "deploy")
+    }
 }
 
 impl Ready {
@@ -755,18 +763,73 @@ fn on_its_way(name: Option<&str>) -> String {
     )
 }
 
-const ONLY_YOU_DEPLOY: &str = "Only the person puts a fix live, or the agent of a conversation they opened when they ask for it there in their own words. The person presses \"Deploy the fix\" in Activity on this machine, or in iii cloud.";
+const ONLY_YOU_DEPLOY: &str = "Only the person puts a fix live, or the agent of a conversation they opened when they ask for it there in their own words. The agent of a fix never does: the person writes \"Deploy the fix\" in its chat, and that is the press, or they press it in Activity on this machine, or in iii cloud.";
 
 /// "Deploy the fix", from the item: the person's, on the screen or in words to the agent of their conversation.
 pub(super) async fn deploy(ctx: &Arc<Ctx>, id: &str, by: &Authority) -> Value {
     if let Err(error) = crate::authority::person_or_their_agent(ctx, ONLY_YOU_DEPLOY).await {
         return no(error);
     }
-    let item = item_of(ctx, id);
+    press(ctx, item_of(ctx, id), None, by).await
+}
+
+/// The same press, by the words the person typed in the chat of that very fix. Its agent has no such power, whoever
+/// opened the chat: the `iii-cloud` worker hears them before the agent does, with the harness's word that the person
+/// typed them, and nobody else calls this. The commit is the one that was ready then.
+pub(crate) async fn said_in_its_chat(
+    ctx: &Arc<Ctx>,
+    req: &AttentionPutLiveRequest,
+) -> Result<Value, iii_sdk::Error> {
+    CallerCheck::new(IIICLOUD_REFERENCE)
+        .require(&ctx.iii)
+        .await?;
+    // The turn that brought the words may have hidden the fix: the item is as the worker has it now.
+    if let Err(code) = cloud::read_fixes(ctx).await {
+        return Ok(refused(code, &refusal(code, None).words()));
+    }
+    fixes(ctx).await;
+    let place = worker::conversation_of(ctx, &req.handoff_id).and_then(|(activity, _)| {
+        let (environment, about) = worker::place_of(ctx, &activity, &req.handoff_id)?;
+        Some((activity, environment, about))
+    });
+    let its = |i: &Raised| {
+        place
+            .as_ref()
+            .is_some_and(|(activity, environment, about)| {
+                i.activity == *activity && i.of.environment == *environment && i.of.about == *about
+            })
+            && i.of.commit == req.commit
+    };
+    let mut all = ctx.store.with_conn(raised).unwrap_or_default();
+    all.retain(its);
+    // One that is on its way already is closed, and asked for again it is on its way still.
+    let open = all.iter().position(|i| i.state == "open").unwrap_or(0);
+    if all.is_empty() {
+        return Ok(refused("not_ready", NOT_SHOWN));
+    }
+    let item = all.swap_remove(open);
+    if item.state == "open" && !item.deploys() {
+        // Its review comes first, or its agent has to check it again: the item says which.
+        return Ok(refused("not_this_way", &item.description));
+    }
+    let mut by = crate::authority::current();
+    by.origin = Origin::Local;
+    Ok(press(ctx, Some(item), Some(&req.commit), &by).await)
+}
+
+const NOT_SHOWN: &str = "This machine doesn't show it as ready now. When it does, press \"Deploy the fix\" in Activity on this machine or in iii cloud, or write it here again.";
+
+/// `commit`: no other goes.
+async fn press(
+    ctx: &Arc<Ctx>,
+    item: Option<Raised>,
+    commit: Option<&str>,
+    by: &Authority,
+) -> Value {
     let sent = match &item {
         Some(i) => {
-            let (environment, about) = (Some(&*i.of.environment), Some(&*i.of.about));
-            put_live(ctx, &i.activity, environment, about, by).await
+            let of = (Some(&*i.of.environment), Some(&*i.of.about), commit);
+            put_live(ctx, &i.activity, of, by).await
         }
         None => Err("not_ready".into()),
     };
@@ -778,7 +841,8 @@ pub(super) async fn deploy(ctx: &Arc<Ctx>, id: &str, by: &Authority) -> Value {
         }
         Err(code) => {
             // The item says it with the name of the branch.
-            let said = item_of(ctx, id)
+            let said = item
+                .and_then(|i| item_of(ctx, &i.id))
                 .filter(|i| i.state == "open")
                 .map_or_else(|| refusal(&code, None).words(), |i| i.description);
             json!({ "status": "refused", "message": said, "reason": code })
@@ -791,8 +855,7 @@ pub(super) async fn deploy(ctx: &Arc<Ctx>, id: &str, by: &Authority) -> Value {
 pub(crate) async fn put_live(
     ctx: &Arc<Ctx>,
     activity: &str,
-    environment: Option<&str>,
-    about: Option<&str>,
+    (environment, about, commit): (Option<&str>, Option<&str>, Option<&str>),
     by: &Authority,
 ) -> Result<(), String> {
     let mut open = ctx.store.with_conn(raised).unwrap_or_default();
@@ -806,7 +869,8 @@ pub(crate) async fn put_live(
     if let [one] = &open[..] {
         close_and_tell(ctx, &one.id, by, "resolved").await;
     }
-    let sent = crate::federation::fixes::deploy(ctx, activity, environment, about).await;
+    let of = (environment, about, commit);
+    let sent = crate::federation::fixes::deploy(ctx, activity, of).await;
     fixes(ctx).await;
     sent
 }
