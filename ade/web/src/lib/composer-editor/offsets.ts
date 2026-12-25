@@ -75,8 +75,10 @@ export function pmToFlat(map: RichDocMap, pmPos: number): number {
   return Math.max(0, Math.min(best, map.docLength))
 }
 
-// Moves an offset into a parsed `value` past the blank lines its serialization inserted,
-// treating other differences as same-length rewrites. When the two
+const isBlank = (char: string) => char === ' ' || char === '\t'
+
+// Moves an offset into a parsed `value` past the blank lines its serialization inserted
+// and the indentation it changed, treating other differences as same-length rewrites. When the two
 // strings do not align that way end to end, the offset is returned unmapped.
 export function serializedMarkdownOffset(
   value: string,
@@ -87,10 +89,21 @@ export function serializedMarkdownOffset(
   let index = 0
   let mapped = 0
   let target = -1
+  // Only blanks so far in the line: an item's later lines get its own indentation.
+  let leads = true
   while (index < value.length && mapped < serialized.length) {
     if (index === offset && target < 0) target = mapped
-    if (value[index] === serialized[mapped] || serialized[mapped] !== '\n')
+    const from = value[index]!
+    const to = serialized[mapped]!
+    if (leads && from !== to && isBlank(from) !== isBlank(to) && to !== '\n') {
+      if (isBlank(from)) index += 1
+      else mapped += 1
+      continue
+    }
+    if (from === to || to !== '\n') {
+      leads = from === '\n' || (leads && isBlank(from))
       index += 1
+    }
     mapped += 1
   }
   if (index !== value.length || mapped !== serialized.length) return offset

@@ -35,7 +35,7 @@
 }
 
 .composer-rich h2 {
-  font-size: 1.125rem;
+  font-size: var(--text-lg);
 }
 
 .composer-rich ul {
@@ -97,7 +97,7 @@
 
 .composer-rich :not(pre) > code {
   padding: 0.05em 0.25em;
-  border-radius: 0.3em;
+  border-radius: var(--radius-xs);
   background: var(--color-surface);
   font-family: var(--font-code);
   font-size: 0.875em;
@@ -110,6 +110,7 @@
   border-radius: var(--radius-sm);
   background: var(--color-surface);
   font-family: var(--font-code);
+  /* As in the classic composer. */
   font-size: 12.5px;
   line-height: 1.55;
   white-space: pre;

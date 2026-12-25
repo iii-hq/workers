@@ -58,6 +58,10 @@ export function composerTextDirections(
   doc.forEach((block, offset) => {
     if (block.type.spec.code) {
       blocks.push('ltr')
+      // The editor's root turns with the caret's line, code doesn't.
+      decorations.push(
+        Decoration.node(offset, offset + block.nodeSize, { dir: 'ltr' }),
+      )
       return
     }
     const dir = blockDirection(block) ?? previous

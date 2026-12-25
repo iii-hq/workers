@@ -55,8 +55,17 @@ function editSelectedLines(
     width: number
     parent: number
     root: number
+    /** Its tab makes it no child of a narrower item above, which spaces would:
+     *  what stands behind the parent's own indent, kept as it is. */
+    behind: string | null
   }> = []
-  const open: Array<{ index: number; width: number; root: number }> = []
+  const open: Array<{
+    index: number
+    width: number
+    root: number
+    indent: string
+    literal: boolean
+  }> = []
   let flatBullets = true
   let endLine = 0
   let endFromLineEnd = 0
@@ -82,19 +91,39 @@ function editSelectedLines(
         const line = value.slice(lineStart, lineEnd)
         if (parsed || !continuesListItem(line)) open.length = 0
       } else {
-        const width = indentWidth(parsed.marker.indent)
-        while (open.length > 0 && open[open.length - 1]!.width >= width)
+        const { indent } = parsed.marker
+        const width = indentWidth(indent)
+        // A draft is read by what an indent starts with, not by how wide it is,
+        // which differs once there is a tab in one of them.
+        const isUnder = (above: (typeof open)[number]) =>
+          above.width < width &&
+          (!(above.indent + indent).includes('\t') ||
+            indent.startsWith(above.indent))
+        let literal = false
+        while (open.length > 0) {
+          const above = open[open.length - 1]!
+          if (isUnder(above)) break
+          literal ||= above.width < width
           open.pop()
+        }
         const parent = open[open.length - 1]
+        literal ||= parent?.literal === true
         if (parent)
           children.push({
             index,
             width,
             parent: parent.index,
             root: parent.root,
+            behind: literal ? indent.slice(parent.indent.length) : null,
           })
         else roots.push({ index, width })
-        open.push({ index, width, root: parent?.root ?? index })
+        open.push({
+          index,
+          width,
+          root: parent?.root ?? index,
+          indent,
+          literal,
+        })
       }
     }
     if (nextBreak === -1 || lineStart > end) break
@@ -134,7 +163,7 @@ function editSelectedLines(
       editAt(child.index)
       return
     }
-    if (shift === 0) {
+    if (shift === 0 && child.behind === null) {
       shifts.set(child.index, 0)
       return
     }
@@ -142,9 +171,14 @@ function editSelectedLines(
     known = { index: child.index, start: lineStart }
     const indentEnd =
       lineStart + (next.slice(lineStart).match(/^[ \t]*/)?.[0].length ?? 0)
+    const parentIndent =
+      parseListMarker(currentLine(next, nextLineStart(child.parent)).text)
+        ?.marker.indent ?? ''
     next =
       next.slice(0, lineStart) +
-      ' '.repeat(Math.max(0, child.width + shift)) +
+      (child.behind === null
+        ? ' '.repeat(Math.max(0, child.width + shift))
+        : parentIndent + child.behind) +
       next.slice(indentEnd)
     // Tab padding after the marker can widen or narrow as the line moves, so descendants
     // follow this line's own content column rather than its parent's shift.

@@ -222,6 +222,10 @@ export function convertCodeFenceOnEnter(
   if (!empty || $from.parent.type.name !== 'paragraph' || $from.depth !== 1)
     return false
   if ($from.parentOffset !== $from.parent.content.size) return false
+  // A file in the line has no text, and the code block would take its place.
+  for (let index = 0; index < $from.parent.childCount; index += 1) {
+    if (!$from.parent.child(index).isText) return false
+  }
   const opening = parseOpeningFence(
     serializeSelection(state.doc, $from.start(), $from.end()),
   )
