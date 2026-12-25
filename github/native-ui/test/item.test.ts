@@ -30,25 +30,25 @@ const press = (tag: string) => pressed(host, tag)
 describe('the answers', () => {
   /** What each takes with its words whole: 14 px Inter, its paddings, a check before "Approved". */
   const takes = { ask: 142, merge: 76, 'stop-auto': 172, approve: 89, approved: 122 }
-  type Drawn = { type: string; props?: Json; slots?: Record<string, Drawn[]> }
+  type Drawn = { type: string; props: Json; slots?: Record<string, Drawn[]> }
   const inside = (n: Drawn) => Object.values(n.slots ?? {}).flat()
   /** How wide each button of the row called `answers`, or of those in the column called so, is drawn `wide` across. */
   const drawn = (wide: number) => {
     const all = host.findAll('answers').at(-1) as unknown as Drawn
-    const own = (all.props?.padding ?? 0) === 0 ? 0 : 32
+    const own = (all.props.padding ?? 0) === 0 ? 0 : 32
     const out: Record<string, number> = {}
     for (const row of all.type === 'Row' ? [all] : [...inside(all), all]) {
-      const seen = inside(row).filter((c) => c.type === 'Button' && c.props?.visible !== false)
+      const seen = inside(row).filter((c) => c.type === 'Button' && c.props.visible !== false)
       if (row.type !== 'Row') {
-        for (const c of seen) out[c.props?.testTag] = wide - own
+        for (const c of seen) out[c.props.testTag] = wide - own
         continue
       }
       const words = (c: Drawn) =>
-        takes[c.props?.text === 'Approved' ? 'approved' : (c.props?.testTag as keyof typeof takes)]
-      const heavy = seen.reduce((n, c) => n + (c.props?.weight ?? 0), 0)
-      const still = seen.reduce((n, c) => n + (c.props?.weight ? 0 : words(c)), 0)
-      const left = wide - own - still - (row.props?.gap ?? 0) * (seen.length - 1)
-      for (const c of seen) out[c.props?.testTag] = c.props?.weight ? (left * c.props.weight) / heavy : words(c)
+        takes[c.props.text === 'Approved' ? 'approved' : (c.props.testTag as keyof typeof takes)]
+      const heavy = seen.reduce((n, c) => n + (c.props.weight ?? 0), 0)
+      const still = seen.reduce((n, c) => n + (c.props.weight ? 0 : words(c)), 0)
+      const left = wide - own - still - (row.props.gap ?? 0) * (seen.length - 1)
+      for (const c of seen) out[c.props.testTag] = c.props.weight ? (left * c.props.weight) / heavy : words(c)
     }
     return out
   }
