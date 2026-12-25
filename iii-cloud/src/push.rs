@@ -151,10 +151,12 @@ async fn send_it(ctx: &Arc<Ctx>, request: HandoffPushRequest) -> Res<HandoffPush
             "The branch is on GitHub. While this went, the fix before this one went live in {}, so this one is checked again on that: call this again with `push` of a new `iii-cloud::handoff::brief`. It brings that in by itself, with nothing for you to merge.",
             env.name
         ),
-        false => {
-            nothing.unwrap_or_else(|| told_of_theirs(&h, next(&done, is_ready, &h.branch, &env)))
-        }
+        false => nothing.unwrap_or_else(|| told_of_theirs(&h, next(&done, is_ready, &h, &env))),
     };
+    if let (true, Some(chat)) = (done.next.contains(WRITES), &h.agent.session_id) {
+        let heard = matches!(crate::power::elsewhere(ctx, chat).await, Ok(None));
+        done.next = as_heard(done.next, heard);
+    }
     Ok(done)
 }
 
@@ -899,14 +901,52 @@ fn what_it_fixes(ctx: &Ctx, h: &Handoff, of: &EnvironmentInfo) -> String {
     }
 }
 
+/// Whether it goes live by "Deploy the fix": a fix of a deployment that failed or of the live app.
+pub(crate) fn by_one_press(h: &Handoff) -> bool {
+    h.fix.is_some() && matches!(h.kind, HandoffKind::DeployFix | HandoffKind::LiveFix)
+}
+
+/// What is left to the person once a fix is ready, for its agent to tell them: they were asked to merge the pull
+/// request and then to deploy it, and one button does both (D-239). None: it has no such button.
+fn one_press(h: &Handoff, env: &EnvironmentInfo) -> Option<String> {
+    let merges = match env.production {
+        true => " It merges the pull request and deploys it, so never ask them to merge.",
+        false => "",
+    };
+    by_one_press(h).then(|| {
+        format!(
+            "one press is all that is left to them: “Deploy the fix”, in this chat, in Activity on this machine or in iii cloud.{merges} {WRITES}"
+        )
+    })
+}
+
+/// The words are the press in the fix's own chat too, where this worker hears them before the agent does
+/// (`heard::its_own_fix`)...
+const WRITES: &str =
+    "Writing “Deploy the fix” does the same, in this chat or in any other of theirs";
+/// ...but for an agent of another program, which has no such step.
+const NOT_HERE: &str = "Writing “Deploy the fix” does the same in any other conversation of theirs, and not in this one";
+
+/// The answer, in a chat where the words are heard or not.
+fn as_heard(next: String, heard: bool) -> String {
+    match heard {
+        true => next,
+        false => next.replace(WRITES, NOT_HERE),
+    }
+}
+
 /// What the agent does with the answer.
-fn next(done: &HandoffPushed, ready: bool, branch: &str, env: &EnvironmentInfo) -> String {
+fn next(done: &HandoffPushed, ready: bool, h: &Handoff, env: &EnvironmentInfo) -> String {
+    let branch = &h.branch;
     let again = "call this again with `push` of a new `iii-cloud::handoff::brief`";
     let run = done.check.as_ref().and_then(|c| c.run.as_ref());
     if let Some(pull) = &done.pull_request {
+        let left = one_press(h, env);
         return format!(
-            "Done: the pull request is {}. Tell the person what you changed, and that they merge and deploy it on the page.",
-            pull.url
+            "Done: the pull request is {}. Tell the person what you changed, and that {}.",
+            pull.url,
+            left.as_deref()
+                .unwrap_or("they merge and deploy it on the page")
         );
     }
     if done.error.is_some() {
@@ -919,10 +959,16 @@ fn next(done: &HandoffPushed, ready: bool, branch: &str, env: &EnvironmentInfo) 
             true => format!(
                 "Done: the check is ready, and the person asked for no pull request, so open none. End your turn: tell them what you did, that it is on the branch {branch}, and that its pull request waits for them. Only when they ask for it, {again} and `pull_request: true`."
             ),
-            false => format!(
-                "Done: the check is ready. {} has no pull request: the checked commit is what gets deployed.",
-                env.name
-            ),
+            false => {
+                let left = one_press(h, env);
+                let tell =
+                    left.map(|left| format!(" Tell the person what you changed, and that {left}."));
+                format!(
+                    "Done: the check is ready. {} has no pull request: the checked commit is what gets deployed.{}",
+                    env.name,
+                    tell.unwrap_or_default()
+                )
+            }
         };
     }
     if let Some(run) = run.filter(|r| r.status == RunStatus::Running) {
@@ -942,5 +988,138 @@ fn listed(files: &[String]) -> String {
     match files.len().saturating_sub(NAMED) {
         0 => shown.join(", "),
         more => format!("{} and {more} more", shown.join(", ")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn of(kind: &str, fix: bool) -> Handoff {
+        let checkout = json!({
+            "branch": "main", "head": "x", "dirty": false, "changed_files": [], "ahead": 0, "behind": 0,
+        });
+        let project = json!({
+            "path": "/x", "repository": "ada/shop", "checkout": checkout, "teams": [], "cloud_projects": [],
+            "other_cloud_projects": [], "environments": [], "default_branch": "main", "environment": null,
+            "importable": null, "github_access": null, "workspace": null, "fell_back_from": null,
+            "cloud_project": null, "team": null,
+        });
+        let fix = fix.then(|| {
+            json!({
+                "project": project, "project_id": null, "incident_id": null, "errors_since": null,
+                "worker": null, "evidence": [], "study": null, "pull": null,
+            })
+        });
+        serde_json::from_value(json!({
+            "id": "h1", "marker": "", "environment_id": "e1", "check_id": null, "kind": kind,
+            "deployment_id": "d1", "asked_at_ms": 1, "branch": "iii-cloud/fix-1", "fix": fix,
+            "agent": {
+                "handoff_id": "h1", "session_id": "s1", "state": "working", "started_at": "x",
+                "last_activity_at": null, "steps": 0, "current": null, "question": null,
+            },
+        }))
+        .unwrap()
+    }
+
+    fn told(h: &Handoff, production: bool, pull: bool) -> String {
+        let done = HandoffPushed {
+            commit: "c1".into(),
+            committed: vec![],
+            sent: true,
+            check: None,
+            pull_request: pull.then(|| FixPull {
+                number: 7,
+                url: "https://github.com/ada/shop/pull/7".into(),
+                commit: "c1".into(),
+            }),
+            error: None,
+            next: String::new(),
+        };
+        let env =
+            json!({ "id": "e1", "name": "staging", "production": production, "branch": "main" });
+        next(&done, true, h, &serde_json::from_value(env).unwrap())
+    }
+
+    /// D-239: 13 of 13 fixes ended with "merge the pull request and deploy it from the page", and one button does both.
+    #[test]
+    fn a_ready_fix_leaves_the_person_one_press() {
+        for kind in ["deploy_fix", "live_fix"] {
+            let (live, staging) = (
+                told(&of(kind, true), true, true),
+                told(&of(kind, true), false, false),
+            );
+            for told in [&live, &staging] {
+                for says in [
+                    "Tell the person what you changed",
+                    "one press is all that is left to them: “Deploy the fix”",
+                    "in this chat, in Activity on this machine or in iii cloud",
+                    "Writing “Deploy the fix” does the same, in this chat or in any other of theirs.",
+                ] {
+                    assert!(told.contains(says), "{kind} {says}: {told}");
+                }
+                assert!(!told.contains("on the page"), "{told}");
+                // In Claude Code and the like nobody hears the words before the agent.
+                assert_eq!(&as_heard(told.clone(), true), told);
+                let elsewhere = as_heard(told.clone(), false);
+                assert!(
+                    elsewhere.contains("in any other conversation of theirs, and not in this one.")
+                        && !elsewhere.contains("in this chat or in any other"),
+                    "{elsewhere}"
+                );
+            }
+            assert!(live.contains(
+                "It merges the pull request and deploys it, so never ask them to merge."
+            ));
+            assert!(
+                live.contains("/pull/7") && !staging.contains("merge"),
+                "{staging}"
+            );
+        }
+    }
+
+    /// Outside production the brief sent them to deploy "on the page", against what the answer above says.
+    #[test]
+    fn the_brief_of_a_fix_sends_nobody_to_another_button() {
+        let staging =
+            json!({ "id": "e1", "name": "staging", "production": false, "branch": "main" });
+        let step = |kind| {
+            let mut h = of(kind, true);
+            h.env = serde_json::from_value(staging.clone()).unwrap();
+            crate::handoff::brief(&Default::default(), &h, &[]).next_step
+        };
+        for (kind, first) in [
+            ("deploy_fix", "Read the failure"),
+            ("live_fix", "What is live is not well"),
+        ] {
+            let step = step(kind);
+            assert!(
+                step.starts_with(first) && !step.contains("on the page"),
+                "{step}"
+            );
+            assert!(
+                step.contains("`next` of that call says what is left to the person"),
+                "{step}"
+            );
+        }
+        assert!(step("ready").contains("review and deploy on the page"));
+    }
+
+    /// With no such button, the way there is.
+    #[test]
+    fn what_has_no_button_is_told_the_way_there_is() {
+        for h in [of("ready", true), of("auto", true), of("live_fix", false)] {
+            let live = told(&h, true, true);
+            assert!(
+                live.contains("they merge and deploy it on the page"),
+                "{live}"
+            );
+            assert!(!told(&h, false, false).contains("Deploy the fix"));
+        }
+        // The person asked for no pull request: nothing waits for the button.
+        let none = told(&of("deploy_fix", true), true, false);
+        assert!(none.contains("its pull request waits for them"), "{none}");
+        assert!(!none.contains("Deploy the fix"), "{none}");
     }
 }

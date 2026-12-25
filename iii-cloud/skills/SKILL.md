@@ -54,16 +54,19 @@ Load `iii://iii-cloud/onboarding` only when the work starts from nothing
   deploy it with `iii-cloud::auto::deploy`, never with `iii-cloud::deploy`. Otherwise your job ends when `check {run: true}` passes on the commit:
   tell the person to review and deploy on the page (the "Merge and deploy…"
   button for production, the "Deploy" button for any other environment,
-  or "Confirm deploy" for a deployment that waits). Never call
+  or "Confirm deploy" for a deployment that waits; for the fix of a deployment that failed or of
+  the live app, "Deploy the fix", which merges too). Never call
   `iii-cloud::deploy`, never run `gh pr merge`, never approve, never write
   variables or settings, not even with raw HTTP or `gh`, even when asked.
 - "Deploy the fix", "put it live", in the person's own words, in a conversation they opened that is no
   hand-off's (the Console's chat, the app, a terminal, iii cloud): that is the press of the fix's button, and
   you make it, with no question and no page: `control-plane::attention::respond
-  {item_id, action_id: "deploy"}`. `control-plane::attention::list` has each ready fix, with its `name`
+  {item_id, action_id: "deploy"}`. It answers when the deploy has only begun: say that it is going live now, never
+  that it is live. `control-plane::attention::list` has each ready fix, with its `name`
   ("Fix #10 · production") and its `project` as the screen shows them. One is ready: it is the one they mean. More than one, and
   their words do not say which: ask, naming each. None: say so, and what there is. In a hand-off's chat you
-  never do it, whoever asks: say that they press it on the page, in Activity or in iii cloud.
+  never do it, whoever asks: there the person's own words are the press, the worker makes it before you read them,
+  and it tells you what to say. When it told you nothing, nothing went: say that they press "Deploy the fix", or write only that.
 - Work in the worktree `iii-cloud::project::use` made, not in the person's checkout.
   Before an import there is none: see step 2 of `iii-cloud/onboarding`.
 - Push only your fix branch (`worktree.branch` of the brief), with
@@ -323,6 +326,11 @@ body. Never change a file of another app.
 
 ## Fix loop
 
+When the brief has `takes`, nothing failed: they are the person's own commits,
+and the work is to take them out. See that the app works with them and send them
+as `next_step` says, in the same turn. With nothing broken you change nothing,
+and send them all the same.
+
 1. `iii-cloud::handoff::brief {handoff_id}`.
 2. Work only in `worktree.path`. When it is the person's folder (its path is
    `checkout_path`, or its branch is not `iii-cloud/ready-*`), call
@@ -350,7 +358,7 @@ body. Never change a file of another app.
  "lifecycle": {"expires_in_ms": 900000}}
 ```
 
-10. Done when `check.ready` is true: `next` of the answer says so. Then it depends on the environment. Production (`pushes_directly` false): `pull_request` is open; tell the person its link and the "Merge and deploy…" button. When they asked for none, or denied the call that opens it, tell them what you did, the branch it is on, and that its pull request waits for them. Any other environment (`pushes_directly` true): no pull request; it gets an assisted deploy. Tell the person to deploy on the page (the "Deploy" button); the page sends the checked commit to the environment's own branch. Its first assisted deploy creates `iii-cloud/<env>` and never pushes the default branch.
+10. Done when `check.ready` is true: `next` of the answer says so. Then it depends on the environment. Production (`pushes_directly` false): `pull_request` is open; tell the person its link and the "Merge and deploy…" button. The fix of a deployment that failed, or of the live app, has one button for both, "Deploy the fix": tell them what `next` says of it, and never to merge. When they asked for none, or denied the call that opens it, tell them what you did, the branch it is on, and that its pull request waits for them. Any other environment (`pushes_directly` true): no pull request; it gets an assisted deploy. Tell the person to deploy on the page (the "Deploy" button); the page sends the checked commit to the environment's own branch. Its first assisted deploy creates `iii-cloud/<env>` and never pushes the default branch.
 11. A follow-up with the hand-off marker while you work: finish the current group, then do it.
 
 Ask the person only for `person` items that are not values. A secret never goes through chat. Give each function call a `description`: a plain

@@ -19,6 +19,7 @@ rules:
   # agent-callable surface too.
   - '!control-plane::remote::execute'
   - '!control-plane::remote::order'
+  - '!control-plane::attention::put_live'
   - '!control-plane::resources::request'
   - '!control-plane::resources::release'
   # Where a channel sends what needs the person, and who may answer there, is

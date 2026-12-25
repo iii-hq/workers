@@ -254,6 +254,9 @@ pub struct Ctx {
     pub told: Mutex<Vec<crate::production::InProduction>>,
     /// What a widget's form was last offered as environments (`options.rs`).
     pub environments: Mutex<crate::options::Kept>,
+    /// By chat, the words that the person last wrote on the page to put its fix live (`heard.rs`): they reach the chat
+    /// from this worker, and the harness can't say whose they are.
+    pub live_words: Mutex<HashMap<String, String>>,
     /// How far iii cloud's clock is ahead of this computer's (ms), by its last answer.
     pub cloud_ahead: std::sync::atomic::AtomicI64,
 }
@@ -307,6 +310,7 @@ impl Ctx {
             vigil: Mutex::new(HashMap::new()),
             verified_at: Mutex::new(None),
             linked: crate::linked::Cache::default(),
+            live_words: Mutex::default(),
             fleet: crate::fleet::Fleet::new(
                 tick.map_or(Duration::from_secs(crate::fleet::KEEPALIVE_S), |t| {
                     t * crate::fleet::KEEPALIVE_S as u32

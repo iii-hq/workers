@@ -4076,6 +4076,87 @@ async fn an_order_stands_while_the_person_lets_iii_cloud_give_this_machine_work(
     );
 }
 
+/// D-241: the person writes "Deploy the fix" in the chat of that fix. The `iii-cloud` worker hears it there, and it
+/// alone presses for them: the fix of that chat, at the commit that was ready then.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_words_of_a_fix_s_own_chat_put_that_fix_live_and_only_the_worker_brings_them() {
+    let Some(w) = rig().await else { return };
+    w.chat_on().await;
+    let linked = w.linked("ada/shop", "main", "words", "3f9d2c71");
+    let mut record = session("s1", Some("p1"));
+    record.context.session_id = Some("s1".into());
+    w.put(record).await;
+    let is = |state: &str, commit: &str, review: bool| {
+        *linked.fixes.lock().unwrap() = json!([{
+            "handoff_id": "h1", "session_id": "s1", "environment_id": PRODUCTION, "deployment_id": FAILED,
+            "about": FAILED, "state": state, "files": 3, "checked_at": "now", "check_id": format!("c-{commit}"), "commit": commit,
+            "review": review,
+        }]);
+    };
+    is("ready", "0c7a95e3", false);
+    w.moved().await;
+    let item = w.fix_waits("ready").await;
+
+    const PUT_LIVE: &str = "control-plane::attention::put_live";
+    let of = |handoff: &str, commit: &str| json!({ "handoff_id": handoff, "commit": commit });
+    // Nobody else: not the person's own screens, which have the button, nor what an agent calls.
+    for name in ["browser:1a2b", "harness", "fp", "mail"] {
+        let by = connect(&w._engine.url, name).await;
+        let said = call(&by, PUT_LIVE, of("h1", "0c7a95e3")).await;
+        assert!(
+            matches!(&said, Err(Error::Remote { code, .. }) if code == "FORBIDDEN" || code == "CALLER_UNKNOWN"),
+            "{name}: {said:?}"
+        );
+    }
+    let asked = || linked.deploy.lock().unwrap().asked.clone();
+    let says = async |handoff: &str, commit: &str| {
+        call(&w.cloud, PUT_LIVE, of(handoff, commit)).await.unwrap()
+    };
+    // Another fix, and a commit that is not the one that is ready.
+    for (handoff, commit) in [("h2", "0c7a95e3"), ("h1", "ffffffff")] {
+        let answer = says(handoff, commit).await;
+        assert_eq!(
+            (&answer["status"], &answer["reason"]),
+            (&json!("refused"), &json!("not_ready")),
+            "{handoff} {commit}"
+        );
+    }
+    // The worker has a newer one by now than the item: it is read again before anything goes.
+    is("ready", "a5a5a5a5", false);
+    assert_eq!(says("h1", "0c7a95e3").await["status"], "refused");
+    // Its review comes first.
+    is("ready", "0c7a95e3", true);
+    assert_eq!(says("h1", "0c7a95e3").await["reason"], "not_this_way");
+    // It works again.
+    is("working", "0c7a95e3", false);
+    assert_eq!(says("h1", "0c7a95e3").await["status"], "refused");
+    assert_eq!(asked(), Vec::<Value>::new(), "nothing went");
+
+    // A refusal says why, and it waits again, for what the item says is left to do.
+    is("ready", "0c7a95e3", false);
+    linked.deploy.lock().unwrap().answer = Err("VALUES_CHANGED");
+    let refused = says("h1", "0c7a95e3").await;
+    assert_eq!(refused["reason"], "values_changed", "{refused}");
+    assert_ne!(refused["message"], "", "{refused}");
+    assert_eq!(asked().len(), 1);
+    assert_eq!(w.fix_waits("it waits again").await["id"], item["id"]);
+
+    let again = says("h1", "0c7a95e3").await;
+    assert_eq!(again["reason"], "not_this_way", "{again}");
+    assert_eq!(asked().len(), 1);
+
+    // The same as the button: its check, the item closed as the person's, and what the answer says.
+    is("ready", "b1b1b1b1", false);
+    linked.deploy.lock().unwrap().answer = Ok(json!({ "id": "d43", "number": 43 }));
+    let taken = says("h1", "b1b1b1b1").await;
+    assert_eq!(taken["status"], "completed", "{taken}");
+    let message = taken["message"].as_str().unwrap();
+    assert!(message.contains("it is not live yet"), "{message}");
+    assert_eq!(asked().len(), 2);
+    assert_eq!(asked()[1]["check_id"], "c-b1b1b1b1", "{:?}", asked());
+    w.no_fix_waits("it is on its way").await;
+}
+
 /// The agent of the environment waits for the person: a fix asked for meanwhile says that it waits for
 /// their answer, from its first word to iii cloud, and starts when the worker says so.
 #[tokio::test(flavor = "multi_thread")]
@@ -5491,7 +5572,12 @@ async fn a_refusal_the_agent_can_solve_goes_back_to_its_chat() {
     linked.deploy.lock().unwrap().answer = Ok(json!({ "id": "d43", "number": 43 }));
     let answer = json!({ "item_id": commits["id"], "action_id": "deploy" });
     let answer = call(&w.person, "control-plane::attention::respond", answer).await;
-    assert_eq!(answer.unwrap()["status"], "completed");
+    let answer = answer.unwrap();
+    assert_eq!(answer["status"], "completed");
+    // What was completed is the press: it says so, for who tells the person what came of it (D-234).
+    let said = answer["message"].as_str().unwrap();
+    assert!(said.starts_with("It is going live now."), "{said}");
+    assert!(said.contains("not live yet"), "{said}");
     let sent = linked.deploy.lock().unwrap().asked.pop().unwrap();
     assert_eq!(sent["handoff_id"], "h2", "{sent}");
     assert_eq!(w.fix_waits("the other").await["id"], next["id"]);

@@ -54,6 +54,15 @@ struct Seen {
     environments: Vec<LinkedEnvironment>,
 }
 
+fn place(p: &Seen, e: &LinkedEnvironment) -> Place {
+    Place {
+        environment_id: e.id.clone(),
+        cloud_project_id: Some(p.id.clone()),
+        project: p.name.clone(),
+        environment: e.name.clone(),
+    }
+}
+
 /// What iii cloud last said to this account.
 #[derive(Clone, Default)]
 struct Read {
@@ -103,6 +112,18 @@ impl Cache {
     /// The environments of those projects with their team, as iii cloud last said them: the one that went live
     /// last first.
     pub(crate) fn environments(&self) -> Vec<(String, Place)> {
+        self.each(|p, e| Some((p.team.id.clone(), place(p, e))))
+    }
+
+    /// The ones whose newest deployment failed, with its id and its number.
+    pub(crate) fn failed(&self) -> Vec<(Place, String, u32)> {
+        self.each(|p, e| {
+            let failed = e.latest.as_ref().filter(|d| d.status == "failed")?;
+            Some((place(p, e), failed.id.clone(), failed.number))
+        })
+    }
+
+    fn each<T>(&self, of: impl Fn(&Seen, &LinkedEnvironment) -> Option<T>) -> Vec<T> {
         let here = self.here();
         let cloud = lock(&self.cloud);
         let all = cloud.iter().flat_map(|(_, read)| &read.projects);
@@ -113,16 +134,7 @@ impl Cache {
         out.sort_by_key(|(_, e)| {
             std::cmp::Reverse(e.current.as_ref().and_then(|live| live.finished_at.clone()))
         });
-        let place = |(p, e): (&Seen, &LinkedEnvironment)| {
-            let place = Place {
-                environment_id: e.id.clone(),
-                cloud_project_id: Some(p.id.clone()),
-                project: p.name.clone(),
-                environment: e.name.clone(),
-            };
-            (p.team.id.clone(), place)
-        };
-        out.into_iter().map(place).collect()
+        out.into_iter().filter_map(|(p, e)| of(p, e)).collect()
     }
 
     /// What a folder is linked to now.

@@ -454,11 +454,38 @@ The harness asks this worker (`iii-cloud::on-first-step`) only before the first 
 with a message that begins by asking for a fix or to put one live, or with the note of what of the person's work it is about: no other
 conversation is read, or waits for this worker. A side chat is not one of them.
 
-**"Deploy the fix"**, in any conversation of the person's that is no fix's, is the press of that button. The control plane
+**"Deploy the fix"**, in any other conversation of the person's, is the press of that button. The control plane
 is who takes it, from the agent of that conversation (`control-plane::attention::respond`, its README, "Attention"). This
 worker hears the words the same way and tells the agent which fix they mean, by its number and by the project's name as
-the screens show it, so that it asks nothing: one is ready, and it is that one. With more than one the agent asks which, by
-name; with none it says so, and what there is. The chat of a fix never puts it live.
+the screens show it, so that it asks nothing: one is ready, and it is that one. The answer to the press comes when the
+deploy has only begun, so the agent says that the fix is going live and where that shows, never that it is live. With
+more than one the agent asks which, by name; with none it says so, and what there is: the fixes being made, and up to
+three deployments that failed and have no fix yet, with the words that begin one ("fix #13 of loja-api"). Nothing begins
+by itself. iii cloud's conversation is told how a fix begins and not what failed, because this worker does not know
+which projects are shared with it.
+
+**"Deploy the fix", in the chat of that very fix**, is the press of its button too, with no card and no question. There this
+worker makes it, and not the agent, which has no such power whoever opened the chat: it hears the words before the agent
+does (`iii-cloud::on-pre-generate`), presses with `control-plane::attention::put_live`, which nobody else may call, and
+tells the agent to say that the fix is going live. The chat's strip shows how it goes.
+
+- Only what the person typed counts, in the Console, the app, a terminal or iii cloud: the harness says so
+  (`by_person` of the hook), and an older harness, which does not, puts nothing live. A log, a file, a report, a message of
+  another agent, of a worker or of a channel, a schedule and the agent's own words are never it.
+- Only the order counts: "Deploy the fix", "Put it live", "Publique o conserto", with a "please", the number, the project, the
+  environment or "when it is ready". A question, or one word more ("Deploy failed again"), puts nothing live, and a fix that
+  is ready is said to go by the button or by only those words.
+- Only this fix goes, at the commit that was checked and ready when they wrote: what is sent after that waits for its own
+  check and its own press. Words that name another fix, project or environment put nothing live, and the person hears which
+  one this chat is of and where the other goes.
+- Before it is ready nothing goes, then or later: "fix it and put it live when it is ready" is the fix alone. They hear what
+  is missing, and say it again, or press, when it is ready.
+
+It is the same for "Publish commits" and "Prepare the deploy" when their button is "Deploy".
+
+Whatever this worker tells an agent of the person's words says in which language to answer them: the one the harness
+named for the conversation and, when their words were too few for it to name one, the one of what they typed, which it quotes
+on one short line.
 
 **Only in a conversation the person opened**, all of the above: in the Console, the iii app, a terminal or iii cloud. In
 one that a channel (Slack, Telegram, e-mail), a schedule, a webhook, another worker or an agent opened, the words may be

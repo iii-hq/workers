@@ -1,6 +1,8 @@
 //! What the person writes in the chat of a fix, wherever they write it: this machine's page, the whole
 //! chat or iii cloud. Words that ask for the fix of another deployment begin that one, in its
-//! turn, as they do on the page (`minichat::send`). The harness asks before each step of a turn
+//! turn, as they do on the page (`minichat::send`). "Deploy the fix", typed there, is the press of the
+//! button of that very fix, and this worker makes it: its agent has no such power, and nothing it reads
+//! or writes can ask for it (`its_own_fix`). The harness asks before each step of a turn
 //! (`harness::hook::on-pre-generate`), so this worker reads the words before the agent does, and tells
 //! it that they are not for it; or, when they answer whether a fix goes on, who takes it from there. It
 //! is asked of every step of the chats of fixes, and, of any other conversation, of the first step of a
@@ -25,6 +27,7 @@ use crate::handoff::{
     ask_text, env_values, failed_of, first_text, is_ours, is_sent, named, on_deployment,
 };
 use crate::minichat::{FIX, LIVE, asks_to_fix, asks_to_go_live, numbers};
+use crate::power::Caller;
 use crate::queue::{self, now_ms};
 use crate::types::*;
 
@@ -42,10 +45,21 @@ const READS: Duration = Duration::from_millis(2_000);
 const TAIL: u32 = 12;
 /// The control plane keeps what waits for the person, and decides who puts a fix live.
 const WAITS_FN: &str = "control-plane::attention::list";
+/// The press of a ready fix's button by the words of its own chat, which only this worker may bring it.
+const PUT_LIVE_FN: &str = "control-plane::attention::put_live";
+/// What a step of a chat may take with the press in it. A refusal that comes later is on the screens, as one of the
+/// button is.
+const PRESSES: Duration = Duration::from_millis(2_600);
+/// How long a fix that its own turn hid takes to be seen ready again.
+const SEEN_AGAIN: Duration = Duration::from_millis(250);
+/// Who runs the hooks, and knows who typed what a turn took in.
+const HARNESS: &str = "harness";
 /// What the id of a ready fix begins with there.
 const FIX_ITEM: &str = "control-plane:fix:";
 /// The most that waits is read at once.
 const WAITS_MAX: u32 = 500;
+/// How much of the person's words says which language they are in.
+const WORDS_MAX: usize = 80;
 
 pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
     tokio::spawn(listen(iii.clone(), ctx.store.chats()));
@@ -55,6 +69,7 @@ pub fn register(iii: &IIIClient, ctx: &Arc<Ctx>) {
         HEARD_FN,
         RegisterFunction::new_async(move |step: Value| {
             let ctx = ctx.clone();
+            let step = as_the_harness_says(step, &Caller::now());
             async move { Ok::<Value, Error>(before_step(&ctx, &step).await) }
         })
         .request_format(json!({ "type": "object" }))
@@ -126,9 +141,9 @@ async fn listen(iii: IIIClient, mut chats: tokio::sync::watch::Receiver<BTreeSet
     loop {
         let now = chats.borrow_and_update().clone();
         let next = (!now.is_empty()).then(|| {
-            // Of the step it needs only the ids.
+            // Of the step it needs only the ids, and who typed the words.
             let args = json!({
-                "sessions": now, "input": [], "timeout_ms": TIMEOUT_MS, "on_error": "fail_open",
+                "sessions": now, "input": ["by_person"], "timeout_ms": TIMEOUT_MS, "on_error": "fail_open",
             });
             iii.observe(Source::function(HOOK_FN).args(args), HEARD_FN)
         });
@@ -140,6 +155,15 @@ async fn listen(iii: IIIClient, mut chats: tokio::sync::watch::Receiver<BTreeSet
             return;
         }
     }
+}
+
+/// Whether the person typed the words is the harness's to say. Of anybody else who calls this, an agent through the
+/// harness too, it counts for nothing.
+pub fn as_the_harness_says(mut step: Value, by: &Caller) -> Value {
+    if !matches!(by, Caller::Relay(name) if name == HARNESS) {
+        step["by_person"] = json!(false);
+    }
+    step
 }
 
 /// The answer to the hook of a step of the chat of a fix.
@@ -173,9 +197,13 @@ async fn notes(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
         all.find(|h| h.agent.session_id.as_deref() == Some(session))
             .cloned()
     })?;
-    let until = Instant::now() + READS;
+    let now = Instant::now();
+    let until = now + READS;
     let new = new_words(ctx, session, until).await?;
     let begins = step["step"].as_u64() == Some(0);
+    if let Some(told) = its_own_fix(ctx, &h, step, &new, (until, now + PRESSES)).await {
+        return Some(vec![told, their_language(ctx, &new)]);
+    }
     let mut notes = vec![];
     for entry in new.iter().filter(|entry| is_typed(entry)) {
         let text = first_text(&entry["message"]);
@@ -187,25 +215,52 @@ async fn notes(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
     if notes.is_empty() {
         let theirs = begins && new.iter().any(|entry| !is_ours(entry));
         let told = theirs.then(|| crate::fix::after_the_answer(ctx, &h, session))?;
-        return timeout_at(until, told).await.ok()?.map(|told| vec![told]);
+        let told = timeout_at(until, told).await.ok()??;
+        return Some(vec![told, their_language(ctx, &new)]);
     }
     let only = begins && notes.len() == new.len();
     if only {
-        // The turn is not of this fix: what it is, whether it is ready and what was said last of it stay as they were.
-        let ids = new.iter().filter_map(|entry| entry["entry_id"].as_str());
-        let ids: Vec<String> = ids.map(str::to_owned).collect();
         ctx.store.update(|s| {
             let mut all = s.handoffs.iter_mut().chain(&mut s.ready_fixes);
             if let Some(x) = all.find(|x| x.id == h.id) {
-                x.aside = Some(turn.to_owned());
-                // The hook of a step may be asked twice.
-                x.asides.retain(|id| !ids.contains(id));
-                x.asides.extend(ids);
+                set_aside(x, turn, &new);
             }
         });
     }
-    notes.push(tell(only));
+    notes.extend([tell(only), their_language(ctx, &new)]);
     Some(notes)
+}
+
+/// The turn is not of the work of this fix: what it is, whether it is ready and what was said last of it stay as they
+/// were.
+fn set_aside(h: &mut Handoff, turn: &str, words: &[Value]) {
+    let ids = words.iter().filter_map(|entry| entry["entry_id"].as_str());
+    let ids: Vec<String> = ids.map(str::to_owned).collect();
+    h.aside = Some(turn.to_owned());
+    // The hook of a step may be asked twice.
+    h.asides.retain(|id| !ids.contains(id));
+    h.asides.extend(ids);
+}
+
+/// Which one "the language they write in" is, for every order that says so. The harness names none for a message as
+/// short as "Deploy the fix", and the agent guessed it from the names of the projects (D-235): the reference is what
+/// the person typed, on one short line, with no secret and nothing that a client put on top of it.
+fn their_language(ctx: &Ctx, new: &[Value]) -> String {
+    let secrets = env_values(ctx);
+    let typed = new.iter().rev().filter(|entry| is_typed(entry));
+    let mut words = typed.map(|entry| {
+        let text = first_text(&entry["message"]);
+        let text = iii_activity::without_context(&text).trim();
+        crate::moment::clean(text, &secrets, WORDS_MAX)
+    });
+    let says = |words: &String| !words.starts_with(ABOUT) && words.contains(char::is_alphabetic);
+    let of = match words.find(says) {
+        Some(words) => format!("the one of these words of theirs: “{words}”"),
+        None => "the one you have written to them in".to_owned(),
+    };
+    format!(
+        "The language they write in is the response language that the session context names. When it names none, it is {of}. Never take it from a name, as a project's, nor from this message, which is in English whoever they are."
+    )
 }
 
 /// What the agent does with words that were not for it.
@@ -271,6 +326,9 @@ async fn elsewhere(ctx: &Arc<Ctx>, step: &Value) -> Option<Vec<String>> {
         notes.push(tell(only));
     }
     notes.extend(ready);
+    if !notes.is_empty() {
+        notes.push(their_language(ctx, &new));
+    }
     Some(notes)
 }
 
@@ -355,6 +413,8 @@ struct Waits {
     projects: Vec<String>,
     /// The person puts it live as it is. If not, they do something else to it first, on the screen.
     ready: bool,
+    /// The deployment it is the fix of.
+    about: Option<String>,
 }
 
 impl Waits {
@@ -382,6 +442,9 @@ impl Waits {
             name: item["name"].as_str().or(item["title"].as_str())?.to_owned(),
             projects,
             ready: actions.into_iter().any(|a| a["id"] == "deploy"),
+            about: of
+                .as_ref()
+                .and_then(|of| of["about"].as_str().map(str::to_owned)),
         })
     }
 
@@ -445,7 +508,15 @@ async fn to_put_live(
             json!({ "item_id": id, "action_id": "deploy" })
         )
     };
-    let told = "say in one short sentence, in the language they write in, what came of it";
+    // The answer to the press comes while the deploy runs (D-234).
+    let shows = match cloud {
+        Some(_) => "My work in iii cloud",
+        None => "Activity on this machine",
+    };
+    let told = format!(
+        "{} If the answer is a refusal, say that it did not go, and why",
+        going_live(shows)
+    );
     Some(match these.as_slice() {
         [one] => format!(
             "{took} One fix is ready to go live: {}. If that is what they ask for, put it live now with {}: their words are the press of its button, so ask them nothing first and look for nothing else. Then {told}. If they name another project or fix, put nothing live, and say which one is ready.",
@@ -481,15 +552,44 @@ async fn to_put_live(
                 ));
             }
             there.extend(being_made(ctx, cloud.is_some()));
+            if there.is_empty() {
+                there.push(match cloud {
+                    Some(_) => {
+                        "No fix of what is shared with this conversation is ready.".to_owned()
+                    }
+                    None => "No fix is ready or being made.".to_owned(),
+                });
+            }
+            let spoken_of = |number: u32, project: &str| {
+                numbered.contains(&u64::from(number)) || says(&lower, &project.to_lowercase())
+            };
+            let way_out = match cloud {
+                Some(_) => Some(ASK_FOR_ONE.to_owned()),
+                None => to_be_fixed(ctx, &waits, spoken_of),
+            };
+            let (sentences, and) = match &way_out {
+                Some(_) => ("two short sentences", ", and with how a fix begins"),
+                None => ("one short sentence", ""),
+            };
+            there.extend(way_out);
             format!(
-                "{took} The fix they ask to put live is not ready, so nothing went live. {} Say so in one short sentence, in the language they write in, with what there is. Put nothing else live, and look for it nowhere.",
-                match there.is_empty() {
-                    true => "No fix is ready or being made.".to_owned(),
-                    false => there.join(" "),
-                }
+                "{took} The fix they ask to put live is not ready, so nothing went live. {} Say so in {sentences}, in the language they write in, with what there is{and}. Put nothing else live, begin no fix, and look for it nowhere.",
+                there.join(" ")
             )
         }
     })
+}
+
+/// What the agent says of a press that was taken: the answer to it comes when the deploy has only begun (D-234).
+fn going_live(shows: &str) -> String {
+    format!(
+        "say in one short sentence, in the language they write in, what is going live now, by its name and its project, and that how it ends shows in {shows}. The answer comes when the deploy has only begun: it is not live yet and may still fail, so never say that it is live, done or completed, and quote no status."
+    )
+}
+
+/// An agent is at it, or waits for the person's answer to go on.
+fn is_being_made(h: &Handoff) -> bool {
+    crate::fix::at_work(h) || crate::fix::asks_the_person(h)
 }
 
 /// The fixes that agents of this machine are at. iii cloud's own conversation is not told: this worker does not
@@ -502,15 +602,68 @@ fn being_made(ctx: &Ctx, cloud: bool) -> Option<String> {
             let number = crate::fix::number_of(s, h)?;
             let mut all = places.iter().map(|(_, place)| place);
             let place = all.find(|place| place.environment_id == h.environment_id)?;
+            let asks = match crate::fix::asks_the_person(h) {
+                true => ", which waits for their answer in its chat",
+                false => "",
+            };
             Some(format!(
-                "the fix of #{number} of {} · {}",
+                "the fix of #{number} of {} · {}{asks}",
                 place.project, place.environment
             ))
         };
-        let at_work = fixes.filter(|h| crate::fix::at_work(h));
-        at_work.filter_map(named).collect::<Vec<_>>()
+        let made = fixes.filter(|h| is_being_made(h));
+        made.filter_map(named).collect::<Vec<_>>()
     });
     (!cloud && !made.is_empty()).then(|| format!("Still being made: {}.", made.join("; ")))
+}
+
+/// How a fix begins, for a conversation that is not told which deployments failed ([`being_made`]).
+const ASK_FOR_ONE: &str = "Of a deployment that failed, the person begins the fix by writing its number and its project here, as in “fix #<number> of <project>”.";
+/// How many of them the person is told of.
+const FAILED_MAX: usize = 3;
+
+/// The deployments that failed on this machine's projects, with no fix that is ready or on its way: with none to put
+/// live, it is what the person can ask for next, and in which words ([`of_a_project`] takes them). The ones they
+/// spoke of go `first`. Nothing begins by itself.
+fn to_be_fixed(ctx: &Ctx, waits: &[Waits], first: impl Fn(u32, &str) -> bool) -> Option<String> {
+    let mut here = ctx.linked.here();
+    here.retain(|link| !link.other_repository && link.path.is_some());
+    // The ones that have a fix, that is ready, being made or in line for it.
+    let mut taken: BTreeSet<String> = waits.iter().filter_map(|w| w.about.clone()).collect();
+    ctx.store.read(|s| {
+        let made = s
+            .handoffs
+            .iter()
+            .filter(|h| h.fix.is_some() && is_being_made(h));
+        taken.extend(made.filter_map(|h| h.deployment_id.clone()));
+        let in_line = s.fix_queue.iter().filter(|q| q.left_at_ms.is_none());
+        taken.extend(in_line.filter_map(|q| q.request.deployment_id.clone()));
+        let ready = s.ready_fixes.iter().filter_map(|h| h.fix.as_ref());
+        taken.extend(ready.flat_map(|fix| fix.also.iter().cloned()));
+    });
+    let mut failed = ctx.linked.failed();
+    failed.retain(|(place, id, _)| {
+        let project = place.cloud_project_id.as_ref();
+        let begins = here
+            .iter()
+            .any(|link| Some(&link.cloud_project_id) == project);
+        begins && !taken.contains(id)
+    });
+    failed.sort_by_key(|(place, _, number)| !first(*number, &place.project));
+    let (place, _, number) = failed.first()?;
+    let words = format!("fix #{number} of {}", place.project);
+    let all = failed.iter().take(FAILED_MAX);
+    let all: Vec<String> = all
+        .map(|(place, _, n)| format!("#{n} of {} · {}", place.project, place.environment))
+        .collect();
+    let more = match failed.len().saturating_sub(FAILED_MAX) {
+        0 => String::new(),
+        n => format!("; and {n} more"),
+    };
+    Some(format!(
+        "Failed, and with no fix yet: {}{more}. Tell them which, and that writing “{words}” here, in these very words, is all it takes to begin that fix.",
+        all.join("; ")
+    ))
 }
 
 /// The person's words, in no fix's chat, ask for the fix of a failed deployment: it begins, as with its
@@ -624,9 +777,468 @@ async fn of_a_project(ctx: &Arc<Ctx>, message: &str, until: Instant) -> Option<S
     Some(format!("{took} {place} {then}"))
 }
 
+// --- "Deploy the fix", in the chat of that very fix --------------------------------------------------------
+
+/// The words the person typed in the chat of a fix, when they ask to put it live: the press of its button, made here
+/// and now, so that nothing its agent reads, writes or decides has a part in it (D-241). What the agent tells them of
+/// it; `None` when the words are of something else, or for what the fix asked them.
+///
+/// It takes the harness's word that the person typed them, as every other press by words does, and an order that says
+/// nothing else, as nobody reads it over: "Deploy is still failing" begins with the same word. In doubt nothing goes.
+async fn its_own_fix(
+    ctx: &Arc<Ctx>,
+    h: &Handoff,
+    step: &Value,
+    new: &[Value],
+    (reads, answers): (Instant, Instant),
+) -> Option<String> {
+    let (session, turn) = (step["session_id"].as_str()?, step["turn_id"].as_str()?);
+    let on_the_page = ctx.live_words.lock().unwrap().get(session).cloned();
+    let is_the_pages = |entry: &Value| is_ours(entry) && on_the_page == Some(words_of(entry));
+    let theirs = |entry: &Value| is_typed(entry) || is_the_pages(entry);
+    let last = new.last().filter(|entry| theirs(entry))?;
+    let own = Own::of(ctx, h);
+    let asks = |entry: &Value| order_of(&words_of(entry), &own);
+    let mut order = asks(last)?;
+    // Whatever else was asked with it is for its agent to do first.
+    let alone = |entry: &Value| theirs(entry) && asks(entry) == Some(Order::This);
+    if order == Order::This && !new.iter().all(alone) {
+        order = Order::Unclear;
+    }
+    let begins = step["step"].as_u64() == Some(0);
+    let of_it = |x: &&Handoff| x.agent.session_id.as_deref() == Some(session) && x.fix.is_some();
+    // Its own turn hides a fix that was ready until these words are read.
+    let rested = |x: &Handoff| Handoff {
+        agent: AgentState {
+            state: match x.agent.state {
+                AgentPhase::Working if begins => AgentPhase::Done,
+                state => state,
+            },
+            ..x.agent.clone()
+        },
+        ..x.clone()
+    };
+    let is_ready = ctx.store.read(|s| {
+        let mut kept = s.ready_fixes.iter().filter(of_it);
+        let mut mine = s.handoffs.iter().filter(of_it);
+        kept.any(|x| x.fix.as_ref().is_some_and(|fix| fix.up.is_none()))
+            || mine.any(|x| x.went_up.is_none() && crate::fix::ready_by(s, &rested(x)).is_some())
+    });
+    let took = "The worker iii-cloud read the person's message above.";
+    let name = &own.name;
+    let button = "\"Deploy the fix\", in this chat, in Activity on this machine or in iii cloud";
+    match order {
+        Order::Another => {
+            let this = match is_ready {
+                true => format!("{name}, which is ready and did not go live"),
+                false => format!("{name}, which is not ready"),
+            };
+            return Some(format!(
+                "{took} It asks to put live another fix than this conversation's, so nothing went live. This conversation is of {this}. The other one goes live by its own button, in Activity on this machine or in iii cloud, or by the same words in its own chat or in a conversation of theirs that is no fix's. {TELL_BOTH}"
+            ));
+        }
+        Order::Unclear if !is_ready => return None,
+        Order::Unclear => {
+            return Some(format!(
+                "{took} Nothing went live: it says more than to put this fix live, and only those words alone do that. {name} is ready. If that is what they ask for, tell them in one short sentence, in the language they write in, to press {button}, or to write only “Deploy the fix”. You never do it for them. Whatever else they wrote is yours to answer or to do, as always."
+            ));
+        }
+        Order::This => {}
+    }
+    let by_them = step["by_person"] == true || is_the_pages(last);
+    if !by_them || !is_the_persons(ctx, session, true, reads).await {
+        return Some(format!(
+            "{took} It asks to put {name} live, and nothing went live: this machine can't tell that the person typed it. Say so in one short sentence, in the language they write in, and that they press {button}. Do nothing else about it, and end your turn."
+        ));
+    }
+    if !is_ready {
+        return not_ready(ctx, h, name, reads).await;
+    }
+    if begins {
+        ctx.store.update(|s| {
+            for x in s.handoffs.iter_mut().filter(|x| of_it(&&**x)) {
+                x.agent.state = rested(x).agent.state;
+                set_aside(x, turn, new);
+            }
+        });
+    }
+    let pressed = press(ctx, session, &numbers(&words_of(last)), answers).await;
+    let then = "The press of its button was their own words: call nothing, and change, check and send nothing in this turn.";
+    Some(match pressed {
+        Pressed::Taken | Pressed::NoAnswerYet => format!(
+            "{took} It is the press of the button of this conversation's fix, {name}, and the worker made it for them. {then} Now {} Then end your turn.",
+            going_live("this chat, in Activity on this machine and in My work in iii cloud")
+        ),
+        Pressed::Refused(why) => format!(
+            "{took} It is the press of the button of this conversation's fix, {name}, and it did not go: “{why}” {then} Tell them in one or two short sentences, in the language they write in, that it did not go live, why, and what to do. Then end your turn."
+        ),
+        Pressed::Which(all) => format!(
+            "{took} More than one fix of this conversation is ready, so nothing went live: {all}. {then} Ask them in one short sentence, in the language they write in, to write which one, as in “Deploy the fix #<number>”. Then end your turn."
+        ),
+        Pressed::Nobody => format!(
+            "{took} It asks to put {name} live, and nothing went live: this machine can't do it from the chat now. {then} Tell them in one short sentence, in the language they write in, to press the button on the iii cloud page. Then end your turn."
+        ),
+    })
+}
+
+/// The person writes this on the page, in the chat of `h`. Whether it is about putting its fix live: the message goes
+/// to the chat from this worker, and what they wrote is kept, for the press to be theirs there too.
+pub(crate) fn on_the_page(ctx: &Ctx, h: &Handoff, text: &str) -> bool {
+    let Some(session) = h.agent.session_id.clone().filter(|_| h.fix.is_some()) else {
+        return false;
+    };
+    let is_it = matches!(
+        order_of(text, &Own::of(ctx, h)),
+        Some(Order::This | Order::Another)
+    );
+    let mut words = ctx.live_words.lock().unwrap();
+    match is_it {
+        true => words.insert(session, text.to_owned()),
+        false => words.remove(&session),
+    };
+    is_it
+}
+
+/// What somebody wrote, without what a screen or this worker puts around it.
+fn words_of(entry: &Value) -> String {
+    let text = first_text(&entry["message"]);
+    match is_ours(entry) {
+        true => crate::minichat::person_text(&text),
+        false => iii_activity::without_context(&text).to_owned(),
+    }
+}
+
+const TELL_BOTH: &str = "Tell the person both in one or two short sentences, in the language they write in, call nothing for it, and end your turn.";
+
+/// How a press by words ended, as far as it is known.
+enum Pressed {
+    Taken,
+    /// It was asked for, and nobody refused it so far.
+    NoAnswerYet,
+    Refused(String),
+    /// The fixes of this chat that are ready, when there is more than one and the words do not say which.
+    Which(String),
+    /// No control plane on this machine takes it.
+    Nobody,
+}
+
+/// Presses the button of the ready fix of this chat: the commit that is ready now, and no other.
+async fn press(ctx: &Arc<Ctx>, session: &str, numbered: &[u64], until: Instant) -> Pressed {
+    let gone = || Pressed::Refused("It is not ready any more.".into());
+    loop {
+        let Ok(all) = timeout_at(until, crate::fix::list(ctx)).await else {
+            return Pressed::Refused("This machine took too long to say what is ready.".into());
+        };
+        let mut ready = all;
+        ready.retain(|f| f.session_id == session && f.state == FixState::Ready);
+        if ready.len() > 1 && !numbered.is_empty() {
+            let said = |f: &FixStatus| f.deployment_number.is_some_and(|n| numbered.contains(&n));
+            ready.retain(said);
+        }
+        let asked = match ready.as_slice() {
+            [] => return gone(),
+            [one] => json!({ "handoff_id": one.handoff_id, "commit": one.commit }),
+            many => {
+                let name = |f: &FixStatus| match f.deployment_number {
+                    Some(number) => format!("the fix of #{number}"),
+                    None => "one that is of no deployment".to_owned(),
+                };
+                return Pressed::Which(many.iter().map(name).collect::<Vec<_>>().join("; "));
+            }
+        };
+        // It goes on when nobody waits for its answer any more.
+        let (plat, sent) = (ctx.plat.clone(), asked);
+        let answer = tokio::spawn(async move { plat.call(PUT_LIVE_FN, sent).await });
+        let answer = match timeout_at(until, answer).await {
+            Err(_) => return Pressed::NoAnswerYet,
+            Ok(Err(_)) => return Pressed::Nobody,
+            Ok(Ok(Err(error))) => {
+                tracing::warn!(%error, "a press by words was not taken");
+                return Pressed::Nobody;
+            }
+            Ok(Ok(Ok(answer))) => answer,
+        };
+        if answer["status"] == "completed" {
+            return Pressed::Taken;
+        }
+        let hidden = answer["reason"] == "not_ready" && Instant::now() + SEEN_AGAIN < until;
+        if !hidden {
+            let why = answer["message"].as_str().unwrap_or_default();
+            return Pressed::Refused(crate::moment::clean(why, &env_values(ctx), 400));
+        }
+        tokio::time::sleep(SEEN_AGAIN).await;
+    }
+}
+
+/// They ask for it before it is ready. Nothing is kept of it: they say it again, or press, when it is.
+async fn not_ready(ctx: &Ctx, h: &Handoff, name: &str, until: Instant) -> Option<String> {
+    let took = "The worker iii-cloud read the person's message above.";
+    if h.went_up.is_some() {
+        return Some(format!(
+            "{took} It asks to put {name} live, which went live already: nothing new goes. Tell them so in one short sentence, in the language they write in, call nothing for it, and end your turn."
+        ));
+    }
+    // What it waits for is their answer, and that is what they are told (`fix::after_the_answer`).
+    if crate::fix::asks_the_person(h) {
+        return None;
+    }
+    let lacks = timeout_at(until, crate::fix::lacks(ctx, h, false)).await;
+    let lacks = lacks.ok().flatten().map(|lacks| lacks.line.1);
+    let lacks = lacks.unwrap_or_else(|| "Its check has not passed yet.".to_owned());
+    Some(format!(
+        "{took} It asks to put {name} live, and it is not ready, so nothing went live and nothing goes live by itself later. {lacks} Tell them first, in one short sentence and in the language they write in, that it did not go live and what is still missing, and that when it is ready they press \"Deploy the fix\" or write it here again. Then go on with what is yours of it."
+    ))
+}
+
+/// What a chat's own fix is known by.
+struct Own {
+    /// "“Fix #13 · production” of loja-api".
+    name: String,
+    /// The deployments that the fixes of this chat are of.
+    numbers: Vec<u64>,
+    /// Its project, as the screens call it.
+    called: Vec<String>,
+    environment: Option<String>,
+    /// The other projects and environments there are.
+    others: Vec<String>,
+    production: bool,
+}
+
+impl Own {
+    fn of(ctx: &Ctx, h: &Handoff) -> Self {
+        let project = project_of(ctx, h).map(|(project, _)| project);
+        let environment = h.env.as_ref().map(|e| e.name.clone());
+        let cloud = project.as_ref().and_then(|p| p.cloud_project.as_ref());
+        let linked = ctx.linked.here();
+        let its = |l: &&LinkedHere| cloud.is_some_and(|c| c.id == l.cloud_project_id);
+        let mut called: Vec<String> = cloud.iter().map(|c| c.name.clone()).collect();
+        for link in linked.iter().filter(its) {
+            called.extend([
+                link.cloud_project_name.clone(),
+                link.cloud_project_slug.clone(),
+            ]);
+        }
+        let title = called.first().cloned();
+        let environments = project.iter().flat_map(|p| &p.environments);
+        let mut others: Vec<String> = environments.map(|e| e.name.clone()).collect();
+        for link in linked.iter().filter(|l| !its(l)) {
+            others.extend([
+                link.cloud_project_name.clone(),
+                link.cloud_project_slug.clone(),
+            ]);
+        }
+        let called: Vec<String> = called.iter().map(|name| name.to_lowercase()).collect();
+        let others = others.iter().map(|name| name.to_lowercase());
+        let its = environment.as_ref().map(|name| name.to_lowercase());
+        // A project may be called "live".
+        let others = others.filter(|name| !called.contains(name) && its.as_ref() != Some(name));
+        let others =
+            others.filter(|name| ![ORDER, PRODUCTION].iter().any(|w| w.contains(&&**name)));
+        let session = &h.agent.session_id;
+        let (name, numbers): (_, Vec<u64>) = ctx.store.read(|s| {
+            let all = s.handoffs.iter().chain(&s.ready_fixes);
+            let mine = all.filter(|x| x.agent.session_id == *session);
+            let numbers = mine.filter_map(|x| crate::fix::number_of(s, x)).collect();
+            let name = match &h.env {
+                Some(env) => crate::fix::name(s, h, env),
+                None => "The fix".to_owned(),
+            };
+            (name, numbers)
+        });
+        let of = title
+            .map(|title| format!(" of {title}"))
+            .unwrap_or_default();
+        Self {
+            name: format!("“{name}”{of}"),
+            numbers,
+            others: others.collect(),
+            called,
+            environment: its,
+            production: h.env.as_ref().is_some_and(|e| e.production),
+        }
+    }
+}
+
+/// What words that speak of going live ask for, in the chat of a fix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Order {
+    /// That this fix goes live now, and nothing else.
+    This,
+    /// The same of another one.
+    Another,
+    /// It may be that, or anything else that begins alike.
+    Unclear,
+}
+
+/// Verbs that put a thing anywhere: they ask for this only with where it goes.
+const PUTS: &[&str] = &[
+    "put",
+    "coloque",
+    "coloca",
+    "ponha",
+    "põe",
+    "bote",
+    "bota",
+    "suba",
+    "sobe",
+    "pode colocar",
+    "pode pôr",
+    "pode subir",
+];
+/// What may come before the order.
+const POLITE: &[&str] = &[
+    "please", "ok", "okay", "yes", "great", "good", "perfect", "sim", "então", "ótimo", "perfeito",
+    "beleza", "por", "favor",
+];
+/// The words an order is made of, with the ones it begins with, in English and in Portuguese. One more, and it says
+/// something else.
+const ORDER: &[&str] = &[
+    "go",
+    "it",
+    "the",
+    "this",
+    "that",
+    "my",
+    "your",
+    "fix",
+    "deploy",
+    "live",
+    "now",
+    "to",
+    "in",
+    "on",
+    "of",
+    "for",
+    "me",
+    "again",
+    "thanks",
+    "thank",
+    "you",
+    "just",
+    "o",
+    "a",
+    "esse",
+    "este",
+    "essa",
+    "esta",
+    "seu",
+    "sua",
+    "conserto",
+    "correção",
+    "no",
+    "ar",
+    "ao",
+    "pro",
+    "em",
+    "na",
+    "da",
+    "do",
+    "de",
+    "para",
+    "pra",
+    "mim",
+    "agora",
+    "já",
+    "novamente",
+    "obrigado",
+    "obrigada",
+    "valeu",
+];
+const PRODUCTION: &[&str] = &["production", "produção", "prod"];
+const COMMITS: &[&str] = &["commits", "commit", "os", "them"];
+/// The one condition an order may have: it is met, or nothing goes.
+const WHEN_READY: &[&str] = &[
+    "when it is ready",
+    "when it's ready",
+    "when ready",
+    "once it is ready",
+    "once it's ready",
+    "once ready",
+    "as soon as it is ready",
+    "as soon as it's ready",
+    "if it is ready",
+    "if it's ready",
+    "if ready",
+    "quando ficar pronto",
+    "quando ficar pronta",
+    "quando estiver pronto",
+    "quando estiver pronta",
+    "assim que ficar pronto",
+    "assim que ficar pronta",
+    "assim que estiver pronto",
+    "assim que estiver pronta",
+    "se estiver pronto",
+    "se estiver pronta",
+];
+
+/// What the words ask for of going live, in the chat of `own`. `None`: something else.
+fn order_of(text: &str, own: &Own) -> Option<Order> {
+    // Both at once: the fix comes first, and going live is still theirs to say.
+    if asks_to_fix(text) {
+        return None;
+    }
+    let mut lower = text.to_lowercase();
+    let its = own.environment.as_deref().is_some_and(|e| says(&lower, e));
+    let elsewhere = own.others.iter().any(|name| says(&lower, name))
+        || numbers(text).iter().any(|n| !own.numbers.contains(n));
+    let numbers: Vec<String> = own.numbers.iter().map(|n| format!("#{n}")).collect();
+    let known = own.called.iter().chain(&own.environment).chain(&numbers);
+    let known = known.map(|name| &**name);
+    for known in known.chain(WHEN_READY.iter().copied()) {
+        lower = without(&lower, known);
+    }
+    let words = lower.split(|c: char| !c.is_alphanumeric());
+    let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
+    let production = words.iter().any(|word| PRODUCTION.contains(word));
+    let live = its || production || words.iter().any(|word| ["live", "ar"].contains(word));
+    let order = words.iter().skip_while(|word| POLITE.contains(word));
+    let order = order.copied().collect::<Vec<_>>().join(" ");
+    let puts = crate::minichat::begins_with(&order, PUTS);
+    let begins = puts || crate::minichat::begins_with(&order, LIVE);
+    if puts && !live || !begins && !asks_to_go_live(text) {
+        return None;
+    }
+    if elsewhere || production && !own.production {
+        return Some(Order::Another);
+    }
+    let verbs = || LIVE.iter().chain(PUTS).flat_map(|verb| verb.split(' '));
+    let known = |word: &&str| {
+        let all = [ORDER, POLITE, PRODUCTION];
+        all.iter().any(|all| all.contains(word)) || verbs().any(|verb| verb == *word)
+    };
+    // What takes the person's commits up is called so on its button's screen.
+    let known = |word: &&str| known(word) || own.numbers.is_empty() && COMMITS.contains(word);
+    // "Both" is one more than this chat's.
+    let is_one = begins && !text.contains('?') && !words.contains(&"both");
+    Some(match is_one && words.iter().all(known) {
+        true => Order::This,
+        false => Order::Unclear,
+    })
+}
+
+/// The text without this name or phrase, wherever it is whole.
+fn without(text: &str, phrase: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut from = 0;
+    for (at, _) in text.match_indices(phrase).filter(|_| !phrase.is_empty()) {
+        let end = at + phrase.len();
+        if text[..at].ends_with(of_a_name) || text[end..].starts_with(of_a_name) {
+            continue;
+        }
+        out.push_str(&text[from..at]);
+        out.push(' ');
+        from = end;
+    }
+    out + &text[from..]
+}
+
+/// What a name is made of.
+fn of_a_name(c: char) -> bool {
+    c.is_alphanumeric() || c == '-' || c == '_'
+}
+
 /// Whether the words have this name, whole: "shop" is not in "shop-api".
 fn says(text: &str, name: &str) -> bool {
-    let of_a_name = |c: char| c.is_alphanumeric() || c == '-' || c == '_';
     let whole = |(at, _): (usize, &str)| {
         !text[..at].ends_with(of_a_name) && !text[at + name.len()..].starts_with(of_a_name)
     };

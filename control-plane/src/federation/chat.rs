@@ -1355,7 +1355,8 @@ async fn deploy_fix(asked: &Asked<'_>) -> Done {
         (environment, about) = (Some(place.0), Some(place.1));
     }
     let (environment, about) = (environment.as_deref(), about.as_deref());
-    match crate::attention::put_live(ctx, activity, environment, about, &by).await {
+    let of = (environment, about, None);
+    match crate::attention::put_live(ctx, activity, of, &by).await {
         Ok(()) => Done::new(activity, ok()),
         Err(code) => Done::refused(activity, &code),
     }
