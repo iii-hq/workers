@@ -33,6 +33,7 @@ import { StarterPrompts } from '../../StarterPrompts'
 import { useFileDrop } from '../../use-file-drop'
 import { useModelChords } from '../../use-model-chords'
 import type { ComposerHost } from '../host'
+import { useSendLock } from '../send-lock/use-send-lock'
 import { ComposerMenu, type ComposerMenuHandle } from './ComposerMenu'
 import { DraftEditor, type DraftEditorHandle } from './DraftEditor'
 import { SendButton } from './SendButton'
@@ -74,7 +75,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
 
-  const state = useDraftState(host, editorRef)
+  const lock = useSendLock(chat.sessionId)
+  const sendLocked = lock?.on === true
+  const state = useDraftState(host, editorRef, sendLocked)
   // The menu and the height follow the editor on the page.
   const [editor, setEditor] =
     useState<ReturnType<DraftEditorHandle['editor']>>(null)
@@ -137,6 +140,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       chips={chips}
       keys={{
         sendKey,
+        sendLocked,
         submit,
         menu: (event) => menuRef.current?.onKey(event) ?? false,
         history: state.history,
@@ -153,6 +157,7 @@ export function RichComposer({ host }: { host: ComposerHost }) {
       hasContent={state.hasContent}
       queues={send.queueWhileStreaming}
       disabled={!state.canSend}
+      lock={lock}
       onSend={submit}
       onStop={send.stop}
     />
@@ -265,7 +270,9 @@ export function RichComposer({ host }: { host: ComposerHost }) {
               {draftEditor}
             </div>
             {oneRow ? (
-              <span className="flex" onPointerDown={keepCaret}>
+              // Room for the send lock's shackle: the card cuts off what
+              // stands out of it.
+              <span className="flex pt-1.5" onPointerDown={keepCaret}>
                 {sendButton}
               </span>
             ) : (

@@ -11,6 +11,8 @@ import {
 } from '@/components/shadcn/tooltip'
 import { formatBinding, shortcutPlatform } from '@/lib/keybindings/bindings'
 import { sendBinding, useSendKey } from '@/lib/send-key'
+import { SendLockLatch, SendLockStrike } from '../send-lock/SendLockLatch'
+import type { SendLock } from '../send-lock/use-send-lock'
 
 interface SendButtonProps {
   streaming: boolean
@@ -19,6 +21,7 @@ interface SendButtonProps {
   /** With something written, a running turn takes it into its queue. */
   queues: boolean
   disabled: boolean
+  lock?: SendLock
   onSend: () => void
   onStop: () => void
 }
@@ -30,25 +33,28 @@ export function SendButton({
   hasContent,
   queues,
   disabled,
+  lock,
   onSend,
   onStop,
 }: SendButtonProps) {
   const sendKey = useSendKey()
   if (streaming && !(queues && hasContent)) {
     return (
-      <Action
-        label={stopping ? 'stopping' : 'stop generating'}
-        tooltip={stopping ? 'Stopping' : 'Stop generating'}
-        variant="destructive"
-        disabled={stopping}
-        onClick={onStop}
-      >
-        {stopping ? (
-          <Loader2 aria-hidden className="animate-spin" />
-        ) : (
-          <Square aria-hidden className="fill-current" />
-        )}
-      </Action>
+      <SendLockLatch lock={lock} sends={false}>
+        <Action
+          label={stopping ? 'stopping' : 'stop generating'}
+          tooltip={stopping ? 'Stopping' : 'Stop generating'}
+          variant="destructive"
+          disabled={stopping}
+          onClick={onStop}
+        >
+          {stopping ? (
+            <Loader2 aria-hidden className="animate-spin" />
+          ) : (
+            <Square aria-hidden className="fill-current" />
+          )}
+        </Action>
+      </SendLockLatch>
     )
   }
   const platform = shortcutPlatform()
@@ -56,15 +62,24 @@ export function SendButton({
     platform === 'mac' ? '' : '+',
   )
   return (
-    <Action
-      label={streaming ? 'queue message' : 'send message'}
-      tooltip={`${streaming ? 'Queue message' : 'Send message'} · ${keys}`}
-      variant={hasContent ? 'default' : 'secondary'}
-      disabled={disabled}
-      onClick={onSend}
-    >
-      {streaming ? <ListPlus aria-hidden /> : <ArrowUp aria-hidden />}
-    </Action>
+    <SendLockLatch lock={lock}>
+      <Action
+        label={
+          lock?.on
+            ? 'sending is locked'
+            : streaming
+              ? 'queue message'
+              : 'send message'
+        }
+        tooltip={`${streaming ? 'Queue message' : 'Send message'} · ${keys}`}
+        variant={hasContent ? 'default' : 'secondary'}
+        disabled={disabled || lock?.on === true}
+        onClick={onSend}
+      >
+        {streaming ? <ListPlus aria-hidden /> : <ArrowUp aria-hidden />}
+        <SendLockStrike />
+      </Action>
+    </SendLockLatch>
   )
 }
 

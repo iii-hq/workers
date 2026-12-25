@@ -29,6 +29,8 @@ import { hasAncestor } from './input-rules'
 /** What the composer around the editor does with a key; true = it took it. */
 export interface ComposerKeyHandlers {
   sendKey: SendKey
+  /** The send lock is closed: what would send adds a line. */
+  sendLocked?: boolean
   submit: () => void
   /** An open menu's keys come first: arrows, Enter, Tab, Escape. */
   menu: (event: KeyboardEvent) => boolean
@@ -128,7 +130,7 @@ export function handleComposerKey(
     !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey
   switch (event.key) {
     case 'Enter':
-      if (isSendEvent(handlers.sendKey, event)) {
+      if (!handlers.sendLocked && isSendEvent(handlers.sendKey, event)) {
         handlers.submit()
         return true
       }

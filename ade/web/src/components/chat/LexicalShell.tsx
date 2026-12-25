@@ -86,6 +86,8 @@ interface LexicalShellProps {
   /** Called on the chosen send key (see `lib/send-key`); the send button is
  the other way in. */
   onSubmit: () => void
+  /** The send lock is closed: what would send adds a line. */
+  sendLocked?: boolean
   placeholder?: string
   /**
    * The textbox's accessible name (default `message composer`); its
@@ -192,9 +194,11 @@ function ChangePlugin({ onChange }: { onChange: (text: string) => void }) {
  */
 function ComposerEnterPlugin({
   onSubmit,
+  sendLocked,
   menuOpenRef,
 }: {
   onSubmit: () => void
+  sendLocked: boolean
   menuOpenRef: React.MutableRefObject<boolean>
 }) {
   const [editor] = useLexicalComposerContext()
@@ -209,7 +213,7 @@ function ComposerEnterPlugin({
         // break the line.
         if (event.isComposing || event.keyCode === 229) return true
         if (menuOpenRef.current) return false
-        if (!isSendEvent(sendKey, event)) return false
+        if (sendLocked || !isSendEvent(sendKey, event)) return false
         event.preventDefault()
         onSubmit()
         return true
@@ -223,7 +227,11 @@ function ComposerEnterPlugin({
           event?.preventDefault()
           return true
         }
-        if (!event || !isNewLineEvent(sendKey, event)) return false
+        if (!event) return false
+        const addsLine =
+          isNewLineEvent(sendKey, event) ||
+          (sendLocked && isSendEvent(sendKey, event))
+        if (!addsLine) return false
         const selection = $getSelection()
         if (!$isRangeSelection(selection)) return false
         // Opening a fence and adding a code line are caret operations; with a
@@ -272,7 +280,7 @@ function ComposerEnterPlugin({
       offSend()
       offNewLine()
     }
-  }, [editor, onSubmit, menuOpenRef, sendKey])
+  }, [editor, onSubmit, sendLocked, menuOpenRef, sendKey])
   return null
 }
 
@@ -665,6 +673,7 @@ export function LexicalShell({
   lexicalEditorRef,
   onChange,
   onSubmit,
+  sendLocked = false,
   placeholder = 'Send a message…',
   ariaLabel = 'message composer',
   disabled,
@@ -740,7 +749,11 @@ export function LexicalShell({
         <ComposerTabPlugin />
         <ComposerListExitPlugin />
         <ComposerPastePlugin />
-        <ComposerEnterPlugin onSubmit={onSubmit} menuOpenRef={menuOpenRef} />
+        <ComposerEnterPlugin
+          onSubmit={onSubmit}
+          sendLocked={sendLocked}
+          menuOpenRef={menuOpenRef}
+        />
         <PillArrowNavPlugin />
         <HistoryNavPlugin onNav={onHistoryNav} menuOpenRef={menuOpenRef} />
         {/* After HistoryNavPlugin on purpose: same priority, later registration. */}
