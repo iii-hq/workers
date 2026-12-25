@@ -262,6 +262,37 @@ pub(crate) fn for_message(status: &Status, base: Option<&str>) -> Option<Vec<Val
     })
 }
 
+/// The deployment that went live, or that failed, since an agent read `before`, in words: "#6 went live". Both are the
+/// `cloud` of a message's context. The live one is said before the one that failed, and production before the rest.
+/// Of an environment that was not read then, nobody can tell what is new.
+pub(crate) fn news(before: &Value, now: &Value) -> Option<String> {
+    let before = before.as_array()?;
+    now.as_array()?.iter().find_map(|e| {
+        let same = |b: &&Value| {
+            ["of", "project", "environment"]
+                .iter()
+                .all(|k| b[*k] == e[*k])
+        };
+        let read: Vec<&Value> = before.iter().filter(same).collect();
+        let is_new = |state: &str| {
+            let number = e[state]["deployment"].as_u64()?;
+            let known = |b: &&Value| b[state]["deployment"] == number;
+            (!read.is_empty() && !read.iter().any(known)).then_some(number)
+        };
+        let live = is_new("live").map(|number| (number, "went live"));
+        let (number, how) = live.or(is_new("last_failed").map(|number| (number, "failed")))?;
+        let project = match e["of"].is_string() {
+            true => format!("{} ", e["project"].as_str().unwrap_or_default()),
+            false => String::new(),
+        };
+        let place = match e["production"] == json!(true) {
+            true => String::new(),
+            false => format!(" on {}", e["environment"].as_str().unwrap_or_default()),
+        };
+        Some(format!("{project}#{number} {how}{place}"))
+    })
+}
+
 fn subjects(commits: &[Commit]) -> Vec<String> {
     commits
         .iter()
@@ -553,6 +584,47 @@ mod tests {
                   "environment": null, "elsewhere": null },
             ] })
         );
+    }
+
+    #[test]
+    fn what_is_new_since_a_context_was_read_is_a_deployment_that_ended() {
+        let of = |name: &str, live: Value, failed: Value| {
+            json!({ "project": "shop", "environment": name, "production": name == "production",
+                "live": { "deployment": live }, "last_failed": { "deployment": failed } })
+        };
+        let read = json!([
+            of("production", json!(5), json!(6)),
+            of("staging", json!(2), Value::Null)
+        ]);
+        let now = |production: Value, staging: Value| news(&read, &json!([production, staging]));
+        let same = || of("staging", json!(2), Value::Null);
+        let production = |live: u32, failed: Value| of("production", json!(live), failed);
+        assert_eq!(now(production(5, json!(6)), same()), None);
+        // What began, or is over with nothing new, is no news.
+        assert_eq!(now(production(5, Value::Null), same()), None);
+        let live = now(
+            production(7, json!(8)),
+            of("staging", json!(3), Value::Null),
+        );
+        assert_eq!(live.as_deref(), Some("#7 went live"));
+        let failed = now(production(5, json!(8)), same());
+        assert_eq!(failed.as_deref(), Some("#8 failed"));
+        let there = now(
+            production(5, json!(6)),
+            of("staging", json!(3), Value::Null),
+        );
+        assert_eq!(there.as_deref(), Some("#3 went live on staging"));
+        // One that was not read then, and a context with nothing of iii cloud.
+        let other = json!([of("preview", json!(1), Value::Null)]);
+        assert_eq!(news(&read, &other), None);
+        assert_eq!(news(&Value::Null, &read), None);
+        // Of several projects, it is said of which.
+        let mut read = json!([production(5, Value::Null)]);
+        read[0]["of"] = json!("Shop");
+        let mut now = json!([production(7, Value::Null)]);
+        assert_eq!(news(&read, &now), None, "another project's");
+        now[0]["of"] = json!("Shop");
+        assert_eq!(news(&read, &now).as_deref(), Some("shop #7 went live"));
     }
 
     /// D-138: a project live in its test environment only read "Nothing live".

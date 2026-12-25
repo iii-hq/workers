@@ -1005,7 +1005,7 @@ async fn the_answer_to_is_it_live_is_about_the_change_that_was_asked() {
 
     // Not up yet; then on its way, and up, with no brief made again.
     let coupons = json!({ "about": "the coupons", "commit": "bbb" });
-    let (id, _, waiting) = asked("Are the coupons of my-app live?", coupons).await;
+    let (id, send, waiting) = asked("Are the coupons of my-app live?", coupons).await;
     assert_eq!(waiting["live"]["answer"], "not_live", "{waiting}");
     assert_eq!(waiting["live"]["commit"]["title"], "Add coupons");
     assert_eq!(waiting["reply"], "Not yet.");
@@ -1047,10 +1047,157 @@ async fn the_answer_to_is_it_live_is_about_the_change_that_was_asked() {
     let live = link.change(&w, now_says("live")).await;
     assert_eq!(live["reply"], "Yes, it is up.");
     assert_eq!(live["live"]["deployment"], 43);
-    assert_eq!(w.sends(6).await.len(), 6, "nobody asked the agent again");
+    let sends = w.sends(6).await;
+    let of_it = sends
+        .iter()
+        .filter(|s| s["session_id"] == send["session_id"]);
+    assert_eq!(of_it.count(), 2, "the brief and the draft, and no more");
 }
 
 /// D-76: the change is looked for in the project the message names, not in the conversation's first.
+/// D-255: Bob asked whether something was up while its deployment had failed, and the brief went on saying that it was
+/// not, long after the fix went live. A deployment that ends has the message read again, once; until then, and while
+/// there is a draft that the person may be editing, the old sentence says of when it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_waits_is_read_again_when_a_deployment_ends() {
+    let Some(w) = world().await else { return };
+    let link = Link::of(&w).await;
+    link.told(&w, true).await;
+    let id = w
+        .receive(inbound("T:D:1", "m1", "Is the freight of my-app up?"))
+        .await;
+    let session = w.sends(1).await[0]["session_id"].clone();
+    let session = session.as_str().unwrap();
+    let writes = async |turn: usize, matters: &str| {
+        let result = json!({ "project_id": "p1", "wants": "Bob asks if the freight is up.",
+            "matters": matters, "reply": "What the agent believes." });
+        w.turn_done(session, &format!("turn-{turn}"), result).await;
+    };
+    let fails = async |turn: usize| {
+        w.briefing(&id).await;
+        let event = json!({ "session_id": session, "turn_id": format!("turn-{turn}"),
+            "status": "failed", "terminal": true });
+        let told = call(&w.person, "harness::on-turn-completed", event).await;
+        told.unwrap();
+    };
+    // A deployment ends in iii cloud, until the machine knows it: `health` changes with it.
+    let ends = async |number: u32, status: &str| {
+        let health = format!("after {number}");
+        {
+            let production = &mut link.said.lock().unwrap().1;
+            let of_it = json!({ "id": format!("d{number}"), "number": number, "sha": "bbb",
+                "status": status, "commits": [{ "sha": "bbb", "message": "Add coupons" }] });
+            let live = status == "ready";
+            production["latest"] = if live { Value::Null } else { of_it.clone() };
+            if live {
+                production["current"] = of_it;
+            }
+            production["health"] = json!(health);
+        }
+        let known = async |w: &World| {
+            let summary = call(&w.person, "control-plane::summary::get", json!({})).await;
+            let production = &summary.unwrap()["projects"][0]["cloud"]["projects"][0];
+            (production["environment"]["health"] == health).then_some(())
+        };
+        link.change(&w, known).await
+    };
+    let says = async |matters: &str| {
+        until(10, || async {
+            let thread = w.thread(&id).await;
+            (thread["brief"]["matters"] == matters).then_some(thread)
+        })
+        .await
+        .unwrap_or_else(|| panic!("the brief does not say {matters}"))
+    };
+    w.briefing(&id).await;
+    writes(1, "The freight table is not up yet.").await;
+    let thread = says("The freight table is not up yet.").await;
+    assert_eq!(thread["brief"]["reply"], "What the agent believes.");
+
+    ends(43, "ready").await;
+    let thread = says("Before #43 went live: The freight table is not up yet.").await;
+    assert_eq!(thread["brief_state"], "preparing");
+    assert_eq!(thread["brief"]["reply"], Value::Null, "it was of before");
+    let sends = w.sends(2).await;
+    let request = sends[1]["message"].as_str().unwrap();
+    assert!(request.contains("Since your last brief of it, #43 went live:"));
+    assert!(request.contains(r#""deployment":43"#), "{request}");
+    assert_ne!(sends[0]["idempotency_key"], sends[1]["idempotency_key"]);
+
+    // Another ends while the agent writes: what it wrote is of before that one.
+    w.briefing(&id).await;
+    w.harness_seen.lock().unwrap().status = json!({ "status": "running", "turn_id": "turn-2" });
+    ends(44, "failed").await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    writes(2, "It is up since #43.").await;
+    // The brief looks as it comes: the next reading of iii cloud is three seconds after the last one.
+    let old = says("Before #44 failed: It is up since #43.");
+    let thread = tokio::time::timeout(std::time::Duration::from_secs(2), old).await;
+    let thread = thread.expect("it says so at once");
+    assert_eq!(thread["brief_state"], "preparing");
+    w.sends(3).await;
+    w.briefing(&id).await;
+    writes(3, "It is up, and #44 failed.").await;
+    let thread = says("It is up, and #44 failed.").await;
+    assert_eq!(thread["brief_state"], "ready");
+    assert_eq!(thread["brief"]["reply"], "What the agent believes.");
+    assert!(thread["brief"].get("before").is_none(), "{thread}");
+
+    // Once for each deployment: the agent gave no brief of this one, and the one there was stays, with its hour.
+    ends(45, "ready").await;
+    w.sends(4).await;
+    fails(4).await;
+    let old = "Before #45 went live: It is up, and #44 failed.";
+    assert_eq!(w.brief_state(&id, "ready").await["brief"]["matters"], old);
+    link.said.lock().unwrap().1["url"] = json!("https://shop.example/new");
+    let read = async |w: &World| {
+        let context = call(&w.person, "control-plane::summary::get", json!({})).await;
+        let production = &context.unwrap()["projects"][0]["cloud"]["projects"][0];
+        (production["environment"]["url"] == "https://shop.example/new").then_some(())
+    };
+    link.change(&w, read).await;
+    assert_eq!(w.sends(4).await.len(), 4);
+
+    // A message that comes asks for one of its own: none takes its place, and no deployment asks for it again.
+    w.receive(inbound("T:D:1", "m2", "Any news of my-app?"))
+        .await;
+    w.sends(5).await;
+    fails(5).await;
+    w.brief_state(&id, "failed").await;
+    ends(46, "ready").await;
+    let thread = says("Before #46 went live: It is up, and #44 failed.").await;
+    assert_eq!(thread["brief_state"], "failed");
+    w.receive(inbound("T:D:1", "m3", "Is my-app up?")).await;
+    assert_eq!(w.sends(6).await.len(), 6);
+    w.briefing(&id).await;
+    writes(6, "It is up since #46.").await;
+    says("It is up since #46.").await;
+
+    // With a draft there, nothing is made again under the person's hands.
+    let item = w.items("open").await[0]["id"].as_str().unwrap().to_owned();
+    w.respond(&item, "draft", Value::Null).await;
+    w.sends(7).await;
+    let drafted = until(10, || async {
+        w.turn_done(session, "turn-7", json!({ "text": "Yes, Bob." }))
+            .await;
+        let thread = w.thread(&id).await;
+        (thread["draft"] == "Yes, Bob.").then_some(())
+    });
+    drafted.await.expect("the draft is there");
+    ends(47, "ready").await;
+    let old = "Before #47 went live: It is up since #46.";
+    let thread = says(old).await;
+    assert_eq!(thread["brief_state"], "ready");
+    assert_eq!(thread["draft"], "Yes, Bob.");
+
+    // Answered, it waits for nothing: no deployment is news to it.
+    w.respond(&item, "reply", json!("Yes, Bob.")).await;
+    assert_eq!(w.items("open").await.len(), 0);
+    ends(48, "ready").await;
+    assert_eq!(w.thread(&id).await["brief"]["matters"], old);
+    assert_eq!(w.sends(7).await.len(), 7);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn is_it_live_is_answered_from_the_project_the_message_names() {
     let Some(w) = world().await else { return };

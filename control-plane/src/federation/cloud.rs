@@ -664,8 +664,9 @@ pub async fn run(ctx: Arc<Ctx>) {
             // The Console shows more of it than the view has.
             ctx.federation.announce_again();
         }
-        // Always: what a fix waits for changes without a change in the link.
+        // Always: what a fix waits for changes without a change in the link, and a draft may be gone.
         crate::attention::fixes(&ctx).await;
+        crate::messages::brief::after_deploys(&ctx).await;
     }
 }
 

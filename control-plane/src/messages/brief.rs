@@ -367,7 +367,23 @@ pub fn said(ctx: &Ctx, thread: &Thread) -> Option<Value> {
         brief["reply"] = reply_for(&brief["live"], &live["answer"]);
         brief["live"] = live;
     }
-    Some(brief)
+    Some(dated(brief))
+}
+
+/// A brief that a deployment came after ([`after_deploy`]) says of when its sentence of the project is, and suggests no
+/// reply but the one chosen by what is live now.
+fn dated(mut brief: Value) -> Value {
+    let before = brief.as_object_mut().and_then(|b| b.remove("before"));
+    let Some(deploy) = before.as_ref().and_then(|b| b["deploy"].as_str()) else {
+        return brief;
+    };
+    if let Some(matters) = brief["matters"].as_str() {
+        brief["matters"] = json!(format!("Before {deploy}: {matters}"));
+    }
+    if !brief["live"].is_object() {
+        brief["reply"] = Value::Null;
+    }
+    brief
 }
 
 /// The projects the messages that wait are about, `(id, name)`, the conversation's first: the ones
@@ -460,8 +476,7 @@ fn repeats(text: &str, sent: &[String]) -> bool {
 async fn apply_brief(ctx: &Arc<Ctx>, thread: &Thread, result: Option<Value>) {
     let result = object_of(result).unwrap_or(Value::Null);
     let Some(mut brief) = brief_of(&result, &received(ctx, thread), &sent(ctx, thread)) else {
-        set(ctx, &thread.id, "brief_state = 'failed'", params![]);
-        refresh(ctx, &thread.id).await;
+        gave_up(ctx, &thread.id, "failed").await;
         return;
     };
     // From the context the agent read, so the facts and its words say the same.
@@ -502,6 +517,19 @@ async fn apply_brief(ctx: &Arc<Ctx>, thread: &Thread, result: Option<Value>) {
         thread::publish(ctx, &thread.id).await;
     }
     refresh(ctx, &thread.id).await;
+    // One may have ended while the agent wrote.
+    after_deploy(ctx, &thread.id).await;
+}
+
+/// No brief came. One made again only for a deployment leaves the one there was, which says of when it is.
+async fn gave_up(ctx: &Arc<Ctx>, thread_id: &str, state: &str) {
+    let thread = thread::get(ctx, thread_id);
+    let state = match thread.as_ref().and_then(came_after) {
+        Some(_) => "ready",
+        None => state,
+    };
+    set(ctx, thread_id, "brief_state = ?2", params![state]);
+    refresh(ctx, thread_id).await;
 }
 
 /// Ends the mode of a draft asked for again, because the first one repeated an answer.
@@ -619,6 +647,79 @@ pub fn schedule(ctx: &Arc<Ctx>, thread_id: &str) {
     });
 }
 
+/// What iii cloud runs may have changed: a deployment that went live, or that failed, can make false what the brief of
+/// a message says of the project (D-255). Each message that still waits for an answer is looked at.
+pub async fn after_deploys(ctx: &Arc<Ctx>) {
+    let waiting: Vec<String> = ctx
+        .store
+        .with_conn(|c| {
+            c.prepare(
+                "SELECT t.id FROM message_threads t JOIN attention a ON a.activity_id = t.id
+                 WHERE t.brief IS NOT NULL AND a.source = 'control-plane' AND a.kind = ?1 AND a.state = 'open'",
+            )?
+            .query_map([super::ITEM_KIND], |r| r.get(0))?
+            .collect()
+        })
+        .unwrap_or_default();
+    for id in waiting {
+        after_deploy(ctx, &id).await;
+    }
+}
+
+/// With a deployment the agent did not read of, the brief says of when it is and is made again, once: the next one is
+/// compared with what the agent reads now. Not while there is a draft, which the person may be editing, nor in the
+/// place of one that could not be made.
+async fn after_deploy(ctx: &Arc<Ctx>, thread_id: &str) {
+    let Some(thread) = thread::get(ctx, thread_id) else {
+        return;
+    };
+    let (Some(read), Some(_)) = (&thread.context, &thread.brief) else {
+        return;
+    };
+    if thread.brief_state.as_deref() == Some("preparing") {
+        return;
+    }
+    let projects = read_for(&thread);
+    let statuses = projects.iter().map(|(id, _)| cloud::of(ctx, id)).collect();
+    let mut now = json!({ "changes": [], "unread": [] });
+    let base = None;
+    put_cloud(ctx, &mut now, &projects, &CloudNow { base, statuses });
+    let Some(deploy) = live::news(&read["cloud"], &now["cloud"]) else {
+        return;
+    };
+    let drafted = thread.draft.is_some() || thread.draft_state.as_deref() == Some("preparing");
+    let again = !drafted && thread.brief_state.as_deref() == Some("ready");
+    let marked = thread.brief.as_ref().map(|b| &b["before"]["deploy"]);
+    if !again && marked.is_some_and(|m| *m == deploy) {
+        return;
+    }
+    let before = match thread.brief_state.as_deref() {
+        Some("ready") => json!({ "deploy": deploy, "of": of(&thread) }),
+        _ => json!({ "deploy": deploy }),
+    };
+    set(
+        ctx,
+        thread_id,
+        "brief = json_set(brief, '$.before', json(?2))",
+        params![before.to_string()],
+    );
+    if again {
+        schedule(ctx, thread_id);
+    }
+    refresh(ctx, thread_id).await;
+}
+
+/// What a brief is of: a message that comes, or another project, asks for another.
+fn of(thread: &Thread) -> Value {
+    json!([thread.last_at, thread.project_id])
+}
+
+/// The deployment that came after the brief was written, while the brief is still of these messages in this project.
+fn came_after(thread: &Thread) -> Option<&str> {
+    let before = &thread.brief.as_ref()?["before"];
+    (before["of"] == of(thread)).then(|| before["deploy"].as_str())?
+}
+
 /// How long a brief may take before it counts as failed.
 const BRIEF_DEADLINE: Duration = Duration::from_secs(15 * 60);
 
@@ -633,12 +734,13 @@ async fn prepare(ctx: &Arc<Ctx>, thread_id: &str) {
         return;
     };
     let message = brief_message(ctx, &thread).await;
-    // The same messages in another project are another brief.
+    // The same messages in another project, or after another deployment, are another brief.
     let key = format!(
-        "cp-brief:{}:{}:{}",
+        "cp-brief:{}:{}:{}{}",
         thread.id,
         thread.last_at,
-        thread.project_id.as_deref().unwrap_or_default()
+        thread.project_id.as_deref().unwrap_or_default(),
+        came_after(&thread).map_or(String::new(), |deploy| format!(":{deploy}"))
     );
     let mut mine = String::new();
     let schema = brief_schema(speaks_of_cloud(
@@ -656,8 +758,7 @@ async fn prepare(ctx: &Arc<Ctx>, thread_id: &str) {
             refresh(ctx, thread_id).await;
         }
         Err(state) => {
-            set(ctx, thread_id, "brief_state = ?2", params![state]);
-            refresh(ctx, thread_id).await;
+            gave_up(ctx, thread_id, state).await;
             return;
         }
     }
@@ -681,8 +782,7 @@ async fn prepare(ctx: &Arc<Ctx>, thread_id: &str) {
             look(ctx, &current).await;
         }
     }
-    set(ctx, thread_id, "brief_state = 'failed'", params![]);
-    refresh(ctx, thread_id).await;
+    gave_up(ctx, thread_id, "failed").await;
 }
 
 /// The machine's default model, as `<provider>::<id>` split in two.
@@ -926,6 +1026,9 @@ async fn brief_message(ctx: &Arc<Ctx>, thread: &Thread) -> String {
         (None, None) => "none yet: say which project it is about, if one".to_owned(),
     };
     let context = thread.context.clone().unwrap_or(Value::Null);
+    let since = came_after(thread).map_or(String::new(), |deploy| {
+        format!("\n\nSince your last brief of it, {deploy}: what that one said of the project may be false now. Write another from what is below.")
+    });
     let several = if read_for(thread).len() > 1 {
         format!("\n\n{SEVERAL_RULE}")
     } else {
@@ -951,7 +1054,7 @@ async fn brief_message(ctx: &Arc<Ctx>, thread: &Thread) -> String {
         String::new()
     };
     format!(
-        "A message came to the person on {} ({}).\n\nProjects on this machine:\n{list}\nProject of this conversation: {linked}{several}\n\nWhat the machine knows of the project now (JSON):\n{}\n\nThe conversation:\n{}\n\n{BRIEF_RULES}\n\n{QUESTIONS_RULE}\n\n{cloud}Set project_id to the id of the project the conversation is about, among those listed, or null. Read with your functions when the context is not enough.\n\n{LANGUAGE_RULE}",
+        "A message came to the person on {} ({}).{since}\n\nProjects on this machine:\n{list}\nProject of this conversation: {linked}{several}\n\nWhat the machine knows of the project now (JSON):\n{}\n\nThe conversation:\n{}\n\n{BRIEF_RULES}\n\n{QUESTIONS_RULE}\n\n{cloud}Set project_id to the id of the project the conversation is about, among those listed, or null. Read with your functions when the context is not enough.\n\n{LANGUAGE_RULE}",
         thread.channel_label,
         thread.why.as_deref().unwrap_or("addressed to them"),
         for_agent(&context),
