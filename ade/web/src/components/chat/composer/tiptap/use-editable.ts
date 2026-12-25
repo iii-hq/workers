@@ -8,7 +8,8 @@ import { useEffect, useRef } from 'react'
 export function useEditable(editor: Editor | null, disabled: boolean): void {
   const resume = useRef(false)
   useEffect(() => {
-    if (!editor) return
+    // One that TipTap took away; the next one comes with this state.
+    if (!editor || editor.isDestroyed) return
     const { dom } = editor.view
     const page = dom.ownerDocument
     if (disabled && editor.isEditable) resume.current = editor.view.hasFocus()
