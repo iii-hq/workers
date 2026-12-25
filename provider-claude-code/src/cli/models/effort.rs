@@ -151,7 +151,21 @@ impl Worker {
                 effort: Some(level),
                 told: None,
             }),
-            Some(level) => fit(&level, self.described(id, model).as_ref()),
+            Some(level) => {
+                let model = self.described(id, model);
+                match (fit(&level, model.as_ref()), model) {
+                    // The conversation came from a model that has it, so it is
+                    // no typo.
+                    (Err(_), Some(model)) if super::any_has(&self.config, &level) => Ok(Fit {
+                        effort: Some(DEFAULT.to_string()),
+                        told: Some(format!(
+                            "{} has no \"{level}\" effort, so it runs at its default.",
+                            model.name
+                        )),
+                    }),
+                    (fit, _) => fit,
+                }
+            }
             None => Ok(Fit::default()),
         }
     }
