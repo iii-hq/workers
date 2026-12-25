@@ -125,15 +125,22 @@ describe('parseFileDiff', () => {
     ).toBeNull()
   })
 
-  it.each(['\n', '\r\n'])(
-    'counts a line of 1,000 characters without its line end %j',
-    (end) => {
-      // Pierre still marks the words in it.
-      const row = (mark: string) =>
-        lines(100, () => `${mark},`.repeat(500).concat(end))
-      expect(parse(row('a'), row('b')).simplified).toBe('words')
-    },
-  )
+  it.each([
+    [999, '\n', 'words'],
+    [999, '\r\n', 'words'],
+    [1000, '\n', 'words'],
+    [1000, '\r\n', 'words'],
+    // Pierre marks no words in these, so there is nothing to give up.
+    [1001, '\n', null],
+    [1001, '\r\n', null],
+  ])('counts %i characters without the line end %j', (length, end, said) => {
+    const row = (mark: string) =>
+      lines(100, () => `${mark.repeat(length)}${end}`)
+    const { simplified, tokenizeMaxLineLength } = parse(row('a'), row('b'))
+    expect(simplified).toBe(said)
+    // The code colours have the same limit.
+    expect(tokenizeMaxLineLength).toBe(said ? 200 : undefined)
+  })
 
   it('leaves the code colours off long lines only where there are many', () => {
     const wide = (count: number) => lines(count, () => `${'a,'.repeat(490)}\n`)
