@@ -48,6 +48,11 @@ const shown = () =>
   document
     .querySelector('.composer-shell [data-permission-button]')
     ?.getAttribute('aria-label') ?? null
+/** Its page with the choice, or the settings behind it. */
+const sheetIsOpen = () =>
+  /Control when functions require your approval|Chat settings/.test(
+    document.body.textContent ?? '',
+  )
 const press = async (label: string) => {
   const button = [
     ...document.querySelectorAll<HTMLElement>('button, label, [role="radio"]'),
@@ -79,19 +84,19 @@ it('opens on the choice, and is done once it is made', async () => {
   )
   await press('Auto')
   expect(pick).toHaveBeenCalledExactlyOnceWith('auto')
-  expect(document.body.textContent).not.toContain(
-    'Control when functions require your approval.',
-  )
+  expect(sheetIsOpen()).toBe(false)
 })
 
 it('is done with the mode that holds already, too', async () => {
   await render()
   await press('Permissions: Manual')
-  await press('Manual')
-  expect(pick).not.toHaveBeenCalled()
-  expect(document.body.textContent).not.toContain(
-    'Control when functions require your approval.',
+  await act(async () =>
+    document
+      .querySelector<HTMLInputElement>('input[type="radio"]:checked')
+      ?.click(),
   )
+  expect(pick).not.toHaveBeenCalled()
+  expect(sheetIsOpen()).toBe(false)
 })
 
 it('says that the mode is loading instead of guessing it', async () => {
