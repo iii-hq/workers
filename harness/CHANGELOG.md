@@ -14,7 +14,11 @@
   {session_id, on_their_way?}`, internal, holds those messages the same way and
   then stops the turn. In an iii chat `harness::stop` is unchanged. In a chat
   another harness runs, every stop now holds what waits, a parent's stop of its
-  sub-agent too: its end used to start the next message.
+  sub-agent too: its end used to start the next message, so the agent went on.
+  A client without a Resume needs no change: the person's next typed message
+  sends what is held. A parent that stopped its sub-agent sends a task again
+  that is still wanted; what a caller wants to run after a stop, it sends after
+  the stop.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
