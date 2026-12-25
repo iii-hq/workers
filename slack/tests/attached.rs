@@ -48,7 +48,11 @@ async fn world(pdf: Option<Value>) -> (Deps, StandIn, impl Sized) {
         let named = |id: &str| r.path.contains(id) || asked.contains(id);
         match r.path.split('?').next().unwrap() {
             "/api/files.info" if named("FCSV") => info("text/csv", CSV.as_bytes(), json!({})),
-            "/api/files.info" if named("FPNG") => info("image/png", PNG, json!({})),
+            "/api/files.info" if named("FPNG") => info(
+                "image/png",
+                PNG,
+                json!({ "original_w": 20, "original_h": 10 }),
+            ),
             // A phone's picture, and one with too many pixels: the preview is sent.
             "/api/files.info" if named("FHEIC") => info(
                 "image/heic",
@@ -58,7 +62,14 @@ async fn world(pdf: Option<Value>) -> (Deps, StandIn, impl Sized) {
             "/api/files.info" if named("FWIDE") => info(
                 "image/png",
                 PNG,
-                json!({ "original_w": 9000, "thumb_1024": at("preview") }),
+                json!({ "original_w": 9000, "original_h": 10, "thumb_1024": at("preview") }),
+            ),
+            // One that Slack could not open: it would break the conversation.
+            "/api/files.info" if named("FBAD") => info("image/png", PNG, json!({})),
+            "/api/files.info" if named("FBIG") => info(
+                "image/png",
+                &[0; 100_000],
+                json!({ "original_w": 20, "original_h": 10, "thumb_480": at("preview") }),
             ),
             "/api/files.info" if named("FPDF") => info(
                 "application/pdf",
@@ -138,7 +149,7 @@ async fn pictures_go_along_in_a_format_models_take() {
             file("FPNG", "a.png", "image/png", 15),
             file("FHEIC", "b.heic", "image/heic", 8),
             file("FWIDE", "c.png", "image/png", 15),
-            file("FGONE", "d.png", "image/png", 15),
+            file("FBAD", "d.png", "image/png", 15),
         ],
     )
     .await;
@@ -150,10 +161,9 @@ async fn pictures_go_along_in_a_format_models_take() {
             image("image/jpeg", JPEG)
         ])
     );
-    assert!(
-        got.text
-            .contains("path=\"c.png\" id=\"FWIDE\" type=\"image/png\" bytes=\"15\" picture=\"3\">")
-    );
+    assert!(got.text.contains(
+        "path=\"c.png\" id=\"FWIDE\" type=\"image/png\" bytes=\"15\" picture=\"3\">\n[A smaller preview of the picture of 9000x10 pixels.]"
+    ));
     assert!(
         got.text
             .ends_with("bytes=\"15\" read-with=\"slack::files::read\" />")
@@ -201,6 +211,9 @@ async fn a_file_of_the_thread_is_read_by_its_id() {
     );
     let picture = read(&deps, asked("FPNG", 0)).await.unwrap();
     assert_eq!(content(picture), json!([image("image/png", PNG)]));
+    // More than the harness lets through in a result.
+    let preview = read(&deps, asked("FBIG", 0)).await.unwrap();
+    assert_eq!(content(preview)[1], image("image/jpeg", JPEG));
     let error = read(&deps, asked("FZIP", 0)).await.unwrap_err().to_string();
     assert!(error.contains("slack::files::download"), "{error}");
 }

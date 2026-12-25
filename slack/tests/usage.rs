@@ -9,8 +9,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 use slack::WorkerConfig;
-use slack::kv;
-use slack::usage::{UsageReq, count, usage};
+use slack::usage::{Asked, UsageReq, count, usage};
+
+fn asked(user: &str, new: bool) -> Option<Asked> {
+    Some(Asked {
+        user: user.into(),
+        new,
+    })
+}
 
 #[tokio::test]
 async fn each_turn_is_counted_once_for_who_asked() {
@@ -25,9 +31,12 @@ async fn each_turn_is_counted_once_for_who_asked() {
             "harness::metrics" => {
                 assert_eq!(data["root_session_id"], "s1");
                 let n = now.load(Ordering::SeqCst);
-                Some(json!({ "totals": { "input_tokens": n, "output_tokens": 1,
-                    "cache_read_tokens": n * 10, "cache_write_tokens": null,
-                    "cost_usd": n as f64 / 4.0 } }))
+                Some(json!({ "totals": { "cost_usd": null, "by_model": [
+                    { "input_tokens": n, "output_tokens": 1, "cache_read_tokens": n * 10,
+                        "cache_write_tokens": null, "cost_usd": n as f64 / 4.0 },
+                    // A sub-agent on a model without a price.
+                    { "input_tokens": 7, "cost_usd": null },
+                ] } }))
             }
             "session::get" if data["session_id"] == "child" => {
                 Some(json!({ "meta": { "metadata": { "parent_session_id": "s1" } } }))
@@ -40,44 +49,42 @@ async fn each_turn_is_counted_once_for_who_asked() {
 
     spent.store(2, Ordering::SeqCst);
     // Its sub-agent ends first: the same conversation.
-    count(&deps, "child").await.unwrap();
-    count(&deps, "s1").await.unwrap();
-    // Somebody else goes on in the thread.
-    kv::set_thread_session(&deps, Some("T1"), "D1", "1.0", "s1", Some("U2"))
-        .await
-        .unwrap();
+    count(&deps, "child", None).await.unwrap();
+    count(&deps, "s1", asked("U1", true)).await.unwrap();
+    // Somebody else goes on in the thread, and then a timer does.
+    spent.store(9, Ordering::SeqCst);
+    count(&deps, "s1", asked("U2", false)).await.unwrap();
     spent.store(10, Ordering::SeqCst);
-    count(&deps, "s1").await.unwrap();
+    count(&deps, "s1", None).await.unwrap();
     // A conversation of another app.
-    count(&deps, "elsewhere").await.unwrap();
+    count(&deps, "elsewhere", None).await.unwrap();
 
     let got = usage(&deps, UsageReq { days: Some(1) }).await.unwrap();
     let expected: Value = json!({
         "people": [
-            { "user": "U2", "turns": 1, "tokens": 88, "cost_usd": 2.0 },
-            { "user": "U1", "turns": 1, "tokens": 23, "cost_usd": 0.5 },
+            { "user": "U2", "turns": 1, "tokens": 77, "cost_usd": 1.75 },
+            { "user": "U1", "turns": 1, "tokens": 41, "cost_usd": 0.75, "unpriced_tokens": 7 },
         ],
-        "total": { "turns": 2, "tokens": 111, "cost_usd": 2.5 }
+        "total": { "turns": 2, "tokens": 118, "cost_usd": 2.5, "unpriced_tokens": 7 }
     });
     assert_eq!(serde_json::to_value(got).unwrap(), expected);
 }
 
 #[tokio::test]
-async fn tokens_without_a_price_are_said_and_not_free() {
+async fn what_a_thread_cost_before_is_not_charged_to_who_goes_on() {
     let target = json!({ "team": "T1", "channel": "D1", "thread_ts": "1.0",
         "recipient_user_id": "U1" });
     let (deps, _engine) = bus::deps(
         WorkerConfig::default(),
         &[("session:s1:target", target)],
-        |_, _| Some(json!({ "totals": { "input_tokens": 7, "cost_usd": null } })),
+        |_, _| Some(json!({ "totals": { "by_model": [{ "input_tokens": 7, "cost_usd": 40.0 }] } })),
     )
     .await;
-    count(&deps, "s1").await.unwrap();
-    count(&deps, "s1").await.unwrap();
+    count(&deps, "s1", asked("U2", false)).await.unwrap();
     let got = usage(&deps, UsageReq::default()).await.unwrap();
     assert_eq!(
         serde_json::to_value(got).unwrap()["total"],
-        json!({ "turns": 2, "tokens": 7, "cost_usd": 0.0, "unpriced_tokens": 7 })
+        json!({ "turns": 1, "tokens": 0, "cost_usd": 0.0 })
     );
 }
 
@@ -90,10 +97,10 @@ async fn a_day_that_cannot_be_read_is_not_written_over() {
     let (deps, _engine) = bus::deps(
         WorkerConfig::default(),
         &[("session:s1:target", target), (&day, json!("not a day"))],
-        |_, _| Some(json!({ "totals": { "input_tokens": 1 } })),
+        |_, _| Some(json!({ "totals": { "by_model": [{ "input_tokens": 1 }] } })),
     )
     .await;
-    assert!(count(&deps, "s1").await.is_err());
+    assert!(count(&deps, "s1", asked("U1", true)).await.is_err());
     let kept = slack::clients::state::get(&deps.iii, "slack", &day, 1_000).await;
     assert_eq!(kept.unwrap(), "not a day");
 }

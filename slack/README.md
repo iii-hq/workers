@@ -181,7 +181,7 @@ turn, for example by asking about a page or a pull request.
 
 **Files:** a picture sent with a message goes to the model as a picture, and a
 small text file or a PDF as text (a PDF needs the `pdf` worker; of a scanned one
-the model sees the first page). A picture over 3.5 MB or in a format models do
+the model sees the first page). A picture over 1 MB or in a format models do
 not take, such as a phone's HEIC, goes as Slack's preview of it. Of any other
 file, and of those said earlier in the thread, the model gets the name and the
 id, and opens it with `slack::files::read`.
@@ -198,7 +198,7 @@ manifest, not in this worker:
 ```
 
 **Who uses it:** when a turn ends, its tokens and cost (sub-agents included) are
-added to the person who last addressed the bot in the thread. `slack::usage
+added to the person whose message started it. `slack::usage
 { days? }` returns them per person, the most expensive first. Whoever may have
 the bot call it sees everybody's.
 
@@ -242,8 +242,8 @@ group DMs of the person who authorized the user token, call it with
 `use_user_token: true` and `types: "public_channel,private_channel,im,mpim"`.
 
 `slack::files::read { file, workspace?, offset? }` returns `{ content }`, blocks a
-model can use: the text of a text file or a PDF, 100,000 characters at a time
-(`offset` goes on), or a picture.
+model can use: the text of a text file or a PDF, 60 KB at a time (`offset` goes
+on), or a picture of at most 95 KB, else Slack's largest preview that fits.
 
 `slack::files::download { file, workspace?, use_user_token?, max_bytes? }` returns
 `{ name, mimetype, size, content_base64 }`. It reads the file's

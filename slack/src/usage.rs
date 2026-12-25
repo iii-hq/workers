@@ -1,6 +1,6 @@
 //! Who uses the bot, how much and at what cost. When a turn ends, what its
 //! conversation (sub-agents included) cost since the last count goes to the
-//! person who spoke to the bot last, in one state record per UTC day.
+//! person whose message started it, in one state record per UTC day.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, IIIClient};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::clients::state;
 use crate::deps::{Deps, STATE_SCOPE};
@@ -31,9 +31,9 @@ pub struct Counters {
     pub turns: u64,
     /// Read, written and cached, all together.
     pub tokens: u64,
-    /// Of the turns whose conversation has a price.
+    /// Of the models iii has a price for.
     pub cost_usd: f64,
-    /// Tokens left out of `cost_usd`: iii has no price for their model.
+    /// Tokens of the other models, not in `cost_usd`.
     #[serde(skip_serializing_if = "is_zero")]
     pub unpriced_tokens: u64,
 }
@@ -49,6 +49,15 @@ impl Counters {
         self.cost_usd += other.cost_usd;
         self.unpriced_tokens += other.unpriced_tokens;
     }
+}
+
+/// A message that started a turn.
+#[derive(Debug, Clone)]
+pub struct Asked {
+    /// Slack user id.
+    pub user: String,
+    /// The first message of its conversation.
+    pub new: bool,
 }
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
@@ -83,35 +92,42 @@ fn today() -> u64 {
         / DAY_SECS
 }
 
-/// A record of `T`, empty when there is none. A failed read is an error: what
-/// is written back would lose the record.
-async fn load<T: Default + serde::de::DeserializeOwned>(
+/// The record, if there is one. A failed read is an error: what is written back
+/// would lose the record.
+async fn load<T: serde::de::DeserializeOwned>(
     deps: &Deps,
     key: &str,
     timeout_ms: u64,
-) -> Result<T, Error> {
-    match state::get(&deps.iii, STATE_SCOPE, key, timeout_ms).await? {
-        Value::Null => Ok(T::default()),
-        value => serde_json::from_value(value).map_err(|e| Error::Handler(format!("{key}: {e}"))),
-    }
+) -> Result<Option<T>, Error> {
+    let value = state::get(&deps.iii, STATE_SCOPE, key, timeout_ms).await?;
+    serde_json::from_value(value).map_err(|e| Error::Handler(format!("{key}: {e}")))
 }
 
-/// A turn of this session ended.
-pub async fn count(deps: &Deps, session_id: &str) -> Result<(), Error> {
+/// A turn of this session ended. `asked` is the message that started it; a
+/// sub-agent's turn, and one that a timer started, has none.
+pub async fn count(deps: &Deps, session_id: &str, asked: Option<Asked>) -> Result<(), Error> {
     let Some((root, target)) = kv::root_target(deps, session_id).await else {
         return Ok(());
     };
-    let Some(user) = target.recipient_user_id else {
+    let (turns, new) = (u64::from(asked.is_some()), asked.as_ref().map(|a| a.new));
+    let Some(user) = asked.map(|a| a.user).or(target.recipient_user_id) else {
         return Ok(());
     };
     let timeout = deps.cfg().await.timeout_ms;
     let _one_at_a_time = deps.runtime.counting.lock().await;
     let spent = spent(deps, &root).await?;
     let (seen_key, day_key) = (format!("usage-seen:{root}"), format!("usage:{}", today()));
-    let seen: Counters = load(deps, &seen_key, timeout).await?;
-    let mut day: Day = load(deps, &day_key, timeout).await?;
+    let seen: Counters = match (load(deps, &seen_key, timeout).await?, new) {
+        (Some(seen), _) => seen,
+        (None, Some(true)) => Counters::default(),
+        // It began before anything was counted: from here on.
+        (None, Some(false)) => spent,
+        // The message that says which of the two it is has not been answered yet.
+        (None, None) => return Ok(()),
+    };
+    let mut day: Day = load(deps, &day_key, timeout).await?.unwrap_or_default();
     day.entry(user).or_default().add(&Counters {
-        turns: u64::from(root == session_id),
+        turns,
         tokens: spent.tokens.saturating_sub(seen.tokens),
         cost_usd: (spent.cost_usd - seen.cost_usd).max(0.0),
         unpriced_tokens: spent.unpriced_tokens.saturating_sub(seen.unpriced_tokens),
@@ -128,31 +144,37 @@ async fn spent(deps: &Deps, root: &str) -> Result<Counters, Error> {
         action: None,
         timeout_ms: Some(METRICS_TIMEOUT_MS),
     };
-    let totals = deps.iii.call(request).await?["totals"].take();
-    let tokens = ["input", "output", "cache_read", "cache_write"]
-        .iter()
-        .filter_map(|kind| totals[format!("{kind}_tokens")].as_u64())
-        .sum();
-    let cost = totals["cost_usd"].as_f64();
-    Ok(Counters {
-        turns: 0,
-        tokens,
-        cost_usd: cost.unwrap_or_default(),
-        unpriced_tokens: if cost.is_none() { tokens } else { 0 },
-    })
+    let answer = deps.iii.call(request).await?;
+    // By model: the total has no cost at all once one model has no price.
+    let models = answer["totals"]["by_model"].as_array();
+    let mut sum = Counters::default();
+    for model in models.into_iter().flatten() {
+        let tokens = ["input", "output", "cache_read", "cache_write"]
+            .iter()
+            .filter_map(|kind| model[format!("{kind}_tokens")].as_u64())
+            .sum();
+        let cost = model["cost_usd"].as_f64();
+        sum.add(&Counters {
+            turns: 0,
+            tokens,
+            cost_usd: cost.unwrap_or_default(),
+            unpriced_tokens: if cost.is_none() { tokens } else { 0 },
+        });
+    }
+    Ok(sum)
 }
 
 pub async fn usage(deps: &Deps, req: UsageReq) -> Result<UsageResponse, Error> {
     let timeout = deps.cfg().await.timeout_ms;
     let (today, days) = (today(), req.days.unwrap_or(DEFAULT_DAYS));
-    let days: Vec<Day> =
+    let days: Vec<Option<Day>> =
         try_join_all((0..days.clamp(1, MAX_DAYS)).map(|ago| async move {
             load(deps, &format!("usage:{}", today - ago), timeout).await
         }))
         .await?;
     let mut sums = Day::new();
     let mut total = Counters::default();
-    for (user, counters) in days.into_iter().flatten() {
+    for (user, counters) in days.into_iter().flatten().flatten() {
         total.add(&counters);
         sums.entry(user).or_default().add(&counters);
     }

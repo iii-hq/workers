@@ -16,12 +16,15 @@ use super::download::{Found, find};
 use crate::clients::slack::Route;
 use crate::deps::Deps;
 
-/// Characters of text in one answer.
-const WINDOW: usize = 100_000;
-/// The largest picture sent as it is, in bytes and in pixels a side. Model
-/// providers refuse more than 5 MB of base64, and a refused picture would stay
-/// in the conversation; of a larger one Slack's preview is sent.
-const PICTURE_BYTES: u64 = 3_500_000;
+/// Bytes of text, and of a picture, in one answer. The harness drops a result of
+/// more than 256 KB, with the content counted twice, and the model gets no more
+/// than 80 KB of a text.
+const RESULT_TEXT: usize = 60_000;
+const RESULT_PICTURE: u64 = 95_000;
+/// The largest picture that goes with a message. The pictures of a conversation
+/// are sent again on each turn, and a provider refuses the turn when they pass
+/// 32 MB together or one of them this many pixels a side.
+pub const MESSAGE_PICTURE: u64 = 1_000_000;
 const PICTURE_EDGE: u64 = 8_000;
 /// Slack's previews of a picture, the largest first.
 const PREVIEWS: [&str; 5] = [
@@ -31,7 +34,7 @@ const PREVIEWS: [&str; 5] = [
     "thumb_480",
     "thumb_360",
 ];
-const PDF_TIMEOUT_MS: u64 = 60_000;
+const PDF_TIMEOUT_MS: u64 = 30_000;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ReadReq {
@@ -77,21 +80,27 @@ fn fail(message: impl std::fmt::Display) -> Error {
 }
 
 pub async fn read(deps: &Deps, req: ReadReq) -> Result<ReadResponse, Error> {
-    let content = content(deps, &req.file, req.workspace).await?;
+    let content = content(deps, &req.file, req.workspace, RESULT_PICTURE).await?;
     let mut blocks = Vec::new();
     if !content.text.is_empty() || content.picture.is_none() {
-        let text = window(&content.text, req.offset);
+        let text = window(&content.text, req.offset, RESULT_TEXT);
         blocks.push(Block::Text { text });
     }
     blocks.extend(content.picture);
     Ok(ReadResponse { content: blocks })
 }
 
-/// `text` from character `offset` on, and where the rest starts.
-pub fn window(text: &str, offset: usize) -> String {
-    let mut out: String = text.chars().skip(offset).take(WINDOW).collect();
+/// At most `bytes` of `text` from character `offset` on, and where the rest starts.
+pub fn window(text: &str, offset: usize, bytes: usize) -> String {
+    let mut out = String::new();
+    for c in text.chars().skip(offset) {
+        if out.len() + c.len_utf8() > bytes {
+            break;
+        }
+        out.push(c);
+    }
     let total = text.chars().count();
-    let end = offset.saturating_add(WINDOW);
+    let end = offset.saturating_add(out.chars().count());
     if end < total {
         out.push_str(&format!(
             "\n[cut at character {end} of {total}: slack::files::read goes on from offset {end}]"
@@ -109,7 +118,13 @@ pub fn is_pdf(mime: &str) -> bool {
     mime == "application/pdf"
 }
 
-pub async fn content(deps: &Deps, file: &str, workspace: Option<String>) -> Result<Content, Error> {
+/// What the file holds, with a picture of at most `max_picture` bytes.
+pub async fn content(
+    deps: &Deps,
+    file: &str,
+    workspace: Option<String>,
+    max_picture: u64,
+) -> Result<Content, Error> {
     let route = Route {
         workspace,
         use_user_token: false,
@@ -117,15 +132,12 @@ pub async fn content(deps: &Deps, file: &str, workspace: Option<String>) -> Resu
     let found = find(deps, file, &route).await?;
     let mime = found.text("mimetype").unwrap_or_default();
     if is_picture(mime) {
-        return Ok(Content {
-            text: String::new(),
-            picture: Some(picture(deps, &found).await?),
-        });
+        return picture(deps, &found, max_picture).await;
     }
     let max = deps.cfg().await.max_download_bytes;
     let bytes = found.original(deps, max).await?;
     if is_pdf(mime) {
-        return pdf(deps, &found, &bytes).await;
+        return pdf(deps, &found, &bytes, max_picture).await;
     }
     let text = String::from_utf8(bytes).map_err(|_| {
         fail("it is not text, a PDF or a picture; slack::files::download returns its bytes")
@@ -136,16 +148,22 @@ pub async fn content(deps: &Deps, file: &str, workspace: Option<String>) -> Resu
     })
 }
 
-/// The picture itself, or the largest preview of one that is too large or in a
-/// format models do not take (HEIC).
-async fn picture(deps: &Deps, found: &Found) -> Result<Block, Error> {
-    let side = |key: &str| found.file.get(key).and_then(Value::as_u64).unwrap_or(0);
+/// The picture itself, or the largest preview that fits of one that is too large
+/// or in a format models do not take (HEIC). Slack says the size of each picture
+/// it could open: without one the file may be broken, and a provider would refuse
+/// it on every later turn.
+async fn picture(deps: &Deps, found: &Found, max: u64) -> Result<Content, Error> {
+    let side = |key: &str| found.file.get(key).and_then(Value::as_u64);
+    let size = side("original_w").zip(side("original_h"));
     let mut last = fail("Slack has no preview of this picture");
-    if side("original_w").max(side("original_h")) <= PICTURE_EDGE {
-        match found.original(deps, PICTURE_BYTES).await {
+    if size.is_some_and(|(w, h)| w.max(h) <= PICTURE_EDGE) {
+        match found.original(deps, max).await {
             Ok(bytes) => {
                 if let Some(block) = image(&bytes) {
-                    return Ok(block);
+                    return Ok(Content {
+                        text: String::new(),
+                        picture: Some(block),
+                    });
                 }
             }
             Err(error) => last = error,
@@ -153,10 +171,14 @@ async fn picture(deps: &Deps, found: &Found) -> Result<Block, Error> {
     }
     for key in PREVIEWS {
         if found.text(key).is_some() {
-            match found.get(deps, key, PICTURE_BYTES).await {
+            match found.get(deps, key, max).await {
                 Ok(bytes) => {
                     if let Some(block) = image(&bytes) {
-                        return Ok(block);
+                        let of = size.map_or(String::new(), |(w, h)| format!(" of {w}x{h} pixels"));
+                        return Ok(Content {
+                            text: format!("[A smaller preview of the picture{of}.]"),
+                            picture: Some(block),
+                        });
                     }
                 }
                 Err(error) => last = error,
@@ -196,7 +218,7 @@ fn image(bytes: &[u8]) -> Option<Block> {
     })
 }
 
-async fn pdf(deps: &Deps, found: &Found, bytes: &[u8]) -> Result<Content, Error> {
+async fn pdf(deps: &Deps, found: &Found, bytes: &[u8], max_picture: u64) -> Result<Content, Error> {
     let request = CallRequest {
         function_id: "pdf::to-markdown".into(),
         payload: json!({ "bytes_base64": STANDARD.encode(bytes), "max_chars": 0 }),
@@ -221,7 +243,7 @@ async fn pdf(deps: &Deps, found: &Found, bytes: &[u8]) -> Result<Content, Error>
                 "[A PDF of {} page(s) with no text in it, such as a scan. The picture is its first page.]",
                 answer["page_count"]
             ),
-            picture: match found.get(deps, "thumb_pdf", PICTURE_BYTES).await {
+            picture: match found.get(deps, "thumb_pdf", max_picture).await {
                 Ok(bytes) => image(&bytes),
                 Err(_) => None,
             },
@@ -241,7 +263,7 @@ pub fn register(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         iii,
         deps,
         "slack::files::read",
-        "Read a Slack file by its id: the text of a text file or a PDF, or a picture to look at.",
+        "Read a Slack file by its id: the text of a text file or a PDF, or a small version of a picture. A picture sent with the message itself arrives larger.",
         |d, req: ReadReq| async move { read(&d, req).await },
     );
 }
@@ -252,11 +274,11 @@ mod tests {
 
     #[test]
     fn a_long_text_says_where_it_goes_on() {
-        let text = "é".repeat(WINDOW + 3);
-        let first = window(&text, 0);
-        assert!(first.starts_with('é') && first.ends_with(&format!("from offset {WINDOW}]")));
-        assert_eq!(window(&text, WINDOW), "ééé");
-        assert_eq!(window("abc", 9), "");
+        let first = window("ééééé", 1, 5);
+        assert!(first.starts_with("éé\n[cut at character 3 of 5"));
+        assert!(first.ends_with("from offset 3]"));
+        assert_eq!(window("ééééé", 3, 5), "éé");
+        assert_eq!(window("abc", 9, 5), "");
     }
 
     #[test]

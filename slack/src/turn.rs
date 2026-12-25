@@ -12,6 +12,7 @@ use crate::deps::Deps;
 use crate::functions::read::Block;
 use crate::kv::{self, PendingMsg};
 use crate::types::SlackFile;
+use crate::usage::Asked;
 
 const CHANNEL_CONTEXT: &str = include_str!("../prompts/channel-context.txt");
 
@@ -121,6 +122,14 @@ pub async fn handle_addressed(
         }
     };
 
+    if let Some(user) = user_id {
+        // A message to a turn that runs already is not another one.
+        let asked = deps.runtime.asked.entry(resp.turn_id);
+        asked.or_insert_with(|| Asked {
+            user: user.to_string(),
+            new: is_new,
+        });
+    }
     kv::set_thread_session(deps, team, channel, thread_ts, &resp.session_id, user_id).await?;
 
     // Best-effort "thinking" indicator (valid only in assistant threads).

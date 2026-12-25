@@ -8,7 +8,7 @@ use crate::deps::Deps;
 use crate::functions::read::{self, Block};
 use crate::types::SlackFile;
 
-/// Largest text file whose content goes with the message.
+/// Largest text file whose content goes with the message, and most of a PDF's text.
 const INLINE_BYTES: u64 = 100 * 1024;
 /// Most files whose content goes with one message.
 const INLINE_FILES: usize = 5;
@@ -29,7 +29,7 @@ pub async fn attached(deps: &Deps, files: &[SlackFile]) -> Attached {
             if !wanted {
                 return None;
             }
-            match read::content(deps, &file.id, None).await {
+            match read::content(deps, &file.id, None, read::MESSAGE_PICTURE).await {
                 Ok(content) => Some(content),
                 Err(error) => {
                     tracing::warn!(%error, file = file.id, "an attached file could not be read");
@@ -55,7 +55,8 @@ pub async fn attached(deps: &Deps, files: &[SlackFile]) -> Attached {
         };
         out.text.push_str(&format!(
             "\n<attached-file {attributes}{picture}>\n{}\n</attached-file>",
-            read::window(&content.text, 0).replace("</attached-file", "<\\/attached-file")
+            read::window(&content.text, 0, INLINE_BYTES as usize)
+                .replace("</attached-file", "<\\/attached-file")
         ));
     }
     out

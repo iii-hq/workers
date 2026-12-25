@@ -11,6 +11,7 @@ use tokio::sync::{Mutex, RwLock};
 use crate::configuration::ConfigCell;
 use crate::kv::Target;
 use crate::secrets::{Fetch, SecretCache, bus_fetch};
+use crate::usage::Asked;
 
 pub const STATE_SCOPE: &str = "slack";
 
@@ -97,6 +98,8 @@ pub struct RuntimeState {
     pub steps: DashMap<String, Step>,
     /// Held calls a click is deciding right now.
     pub deciding: DashSet<String>,
+    /// turn_id -> the message that started it.
+    pub asked: DashMap<String, Asked>,
     /// Held while the usage of a turn is added to its day.
     pub counting: Mutex<()>,
     /// Sessions asked for the reply their last turn ended without.
