@@ -42,7 +42,11 @@ export function MultiFileDiff({ newFile }: { newFile: FileContents }) {
 
 /** Enough of a parsed diff for the stub below. */
 export function processFile(_: string, { newFile }: { newFile: FileContents }) {
-  return { additionLines: [newFile.contents], hunks: [] }
+  return {
+    deletionLines: [],
+    additionLines: [newFile.contents],
+    hunks: [],
+  }
 }
 
 export const cloneFileDiffMetadata = <T,>(fileDiff: T) => fileDiff
