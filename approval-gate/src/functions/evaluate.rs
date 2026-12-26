@@ -163,6 +163,9 @@ fn hold_reason(function_id: &str, cause: HoldCause) -> String {
         HoldCause::AgentAsked => {
             format!("{function_id} requires human approval: the agent asked for it")
         }
+        HoldCause::OwnEntry => format!(
+            "{function_id} requires human approval every time: it changes approval-gate's own configuration"
+        ),
         HoldCause::Marked => format!(
             "{function_id} requires human approval every time: its worker says a person must allow it"
         ),
@@ -234,6 +237,7 @@ mod tests {
             HoldCause::PolicyAllowedProbe,
             HoldCause::ForeignSpawn,
             HoldCause::AgentAsked,
+            HoldCause::OwnEntry,
             HoldCause::Marked,
             HoldCause::MarkedEachTime { description: None },
         ];

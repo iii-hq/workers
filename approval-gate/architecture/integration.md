@@ -61,7 +61,8 @@ masked. For a function marked `needs_human: "each_time"`,
 `each_time` is `true` and `summary` is the first paragraph of the function's own
 description. Both are missing on a `filesystem_access` hold, when
 `needs_no_human` lists the function and when the mark could not be read in time;
-`summary` also when the function has no description. The optional
+`summary` also when the function has no description. `each_time` is `true` as well
+for a write to the gate's own configuration entry. The optional
 `approved` field is `true` only while `approval::resolve` resumes an allowed
 `function` call, so a later gate binding of the same call in the same turn
 continues; it is absent (false) on a new hold.
@@ -210,7 +211,8 @@ the gate hold/deny.
   entry. The gate's backstop is partial: `human_only_function` denies
   `approval::*` in every mode, and the floor guard denies the
   `configuration::*` writes only while `never`, `always_ask` or
-  `needs_no_human` lists anything. Keep both off agent allow-lists.
+  `needs_no_human` lists anything; without them only a write to the gate's own
+  entry waits for a person. Keep both off agent allow-lists.
 - **Don't give agents `list_pending` / `get_pending` either**: read-only and
   redacted, but they enumerate held calls **across sessions** (same
   multi-tenant leak caveat as `session::list`).

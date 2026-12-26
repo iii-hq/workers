@@ -334,6 +334,8 @@ async fn hold(
         }
         _ => (false, None),
     };
+    // Whatever held it, no "always" covers the next one either.
+    let each_time = each_time || ladder::writes_own_entry(&call.function_id, &call.arguments);
 
     let pending_at = now_ms();
     let record = PendingApprovalRecord {
@@ -846,6 +848,26 @@ mod tests {
             let record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
             assert_eq!(record["each_time"], json!(true));
             assert_eq!(record["summary"], json!("Empties the mailbox."));
+        })
+        .await;
+    }
+
+    // No "always" covers a write to the gate's own entry, also where the call
+    // waits anyway; other entries are ordinary calls.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_held_write_to_the_gates_own_entry_says_that_no_always_counts() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            for (call, entry, each_time) in [
+                ("c_1", crate::configuration::config_id(), json!(true)),
+                ("c_2", "mail", serde_json::Value::Null),
+            ] {
+                let mut input = test_hook_input("s_1", call, "configuration::set");
+                input["call"]["arguments"] = json!({ "id": entry, "value": {} });
+                let input = serde_json::from_value(input).unwrap();
+                assert_eq!(handle(&stack.deps, input).await.unwrap(), HookOutput::Hold);
+                let record = state_get(&stack.iii, PENDING_SCOPE, &format!("s_1/{call}")).await;
+                assert_eq!(record["each_time"], each_time, "{record}");
+            }
         })
         .await;
     }
