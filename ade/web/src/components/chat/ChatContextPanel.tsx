@@ -40,10 +40,12 @@ import {
   Fragment,
   forwardRef,
   type ReactNode,
+  type RefObject,
   useContext,
   useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
 } from 'react'
 import { observerDisplayName } from '@/components/observer-activity/model'
@@ -135,6 +137,7 @@ import {
   useHiddenSections,
 } from '@/lib/context-groups'
 import { openChatFile } from '@/lib/file-navigation'
+import { saveKeepFolderRow, useKeepFolderRow } from '@/lib/folder-row'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { requestPanelOpen } from '@/lib/panel-context'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
@@ -159,6 +162,7 @@ import {
   resolveSubagentAppearance,
   type SubagentVisualStatus,
 } from './active-subagents'
+import { type FolderRequest, focusProjectControl } from './ComposerFolderButton'
 import { ContextTrackingBody, useContextTracking } from './ContextTracking'
 import { ChecklistGroups } from './checklist/ChecklistDock'
 import {
@@ -178,6 +182,7 @@ import {
   shareEntry,
   subagentStatusText,
 } from './context-items-rows'
+import { DirectoryPicker, type FolderPickerProps } from './DirectoryPicker'
 import {
   ObserverDetailDialog,
   ObserverStatus,
@@ -198,6 +203,15 @@ const SECTION_CAP = 3
 const CHECKLIST_CAP = 5
 /** One row of the four-across strip: three pictures and a "+N". */
 const IMAGE_CAP = 3
+
+/** The composer's folder choice, offered in the panel too. */
+export interface ChatFolderChoice {
+  picker: FolderPickerProps
+  /** Why it can't be changed right now. */
+  lockReason: string | null
+  /** The workers' controls that belong to the folder (its branch). */
+  controls?: ReactNode
+}
 
 interface ChatContextPanelProps {
   conversation: Conversation
@@ -228,6 +242,11 @@ interface ChatContextPanelProps {
    * chat's composer for the person to send.
    */
   onAskAgent?: (text: string, send: boolean) => void
+  /** Changing the folder and the branch; absent where the chat has no choice. */
+  folder?: ChatFolderChoice
+  /** What is to open there, until the Project section has taken it (null). */
+  folderAsk?: FolderRequest['part'] | null
+  onFolderAsk?: (ask: FolderRequest['part'] | null) => void
   /** Stop listing a pull request in this chat's panel (`repo#number`). */
   onDismissPullRequest?: (key: string) => void
   /** Start (a baseline) or stop (null) auto-fix on a PR (`repo#number`). */
@@ -361,6 +380,9 @@ export function ChatContextPanel({
   landBlocked,
   active = true,
   onAskAgent,
+  folder,
+  folderAsk = null,
+  onFolderAsk,
   onDismissPullRequest,
   onAutoFixChange,
   items = null,
@@ -372,6 +394,16 @@ export function ChatContextPanel({
   useDateTimeFormat()
   const [filter, setFilter] = useState<ContextFilter>('all')
   const workingDir = conversation.workingDir ?? null
+  const keepFolderRow = useKeepFolderRow()
+  const projectFolded = useFoldedGroups().has('project')
+  const folderRowRef = useRef<HTMLDivElement>(null)
+  // The menu gives the focus to the picker it opened, not back to its row.
+  const pickingFolder = useRef(false)
+  const chooseFolder = () => onFolderAsk?.('folder')
+  // A phone's filter chip may leave the Project section out.
+  useEffect(() => {
+    if (folderAsk) setFilter('all')
+  }, [folderAsk])
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const toggle = (key: string) =>
     setExpanded((current) => ({ ...current, [key]: !current[key] }))
@@ -1107,67 +1139,119 @@ export function ChatContextPanel({
             </span>
           ) : null
         }
+        // A worker's control that is making a worktree still moves the chat
+        // there after this is folded.
+        keepMounted={Boolean(folder?.controls)}
+        // Nor does a phone's filter drop it.
+        hidden={filter !== 'all'}
       >
+        {folder ? (
+          <ProjectFolderPicker
+            folder={folder}
+            anchor={folderRowRef}
+            ask={active && !projectFolded ? folderAsk : null}
+            onTaken={() => onFolderAsk?.(null)}
+          />
+        ) : null}
         {workingDir ? (
           <>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Row
-                  icon={<FolderGlyph />}
-                  label={basename(workingDir)}
-                  suffix={parentDir(workingDir)}
-                  suffixIsPath
-                  title={workingDir}
-                  description={
-                    worktreeOf ? <WorktreeOf checkout={worktreeOf} /> : null
-                  }
-                  ariaLabel={`Folder ${workingDir}${worktreeOf ? `, worktree of ${worktreeOf}` : ''}`}
-                  meta={<ChevronDown aria-hidden className="size-4" />}
-                />
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="start">
-                <DropdownMenuItem
-                  onSelect={() =>
-                    requestPanelOpen({
-                      pageId: 'ide',
-                      context: {
-                        type: 'agent-terminal',
-                        cwd: workingDir,
-                        command: '',
-                      },
-                    })
-                  }
-                >
-                  <SquareTerminal
-                    aria-hidden
-                    className="size-4 text-ink-faint"
+            <div ref={folderRowRef} className="flex min-w-0 flex-col">
+              <DropdownMenu
+                onOpenChange={(open) => {
+                  if (open) pickingFolder.current = false
+                }}
+              >
+                <DropdownMenuTrigger asChild>
+                  <Row
+                    icon={<FolderGlyph />}
+                    label={basename(workingDir)}
+                    suffix={parentDir(workingDir)}
+                    suffixIsPath
+                    title={workingDir}
+                    description={
+                      worktreeOf ? <WorktreeOf checkout={worktreeOf} /> : null
+                    }
+                    ariaLabel={`Folder ${workingDir}${worktreeOf ? `, worktree of ${worktreeOf}` : ''}`}
+                    meta={<ChevronDown aria-hidden className="size-4" />}
                   />
-                  Open in terminal
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={() => void copyTextToClipboard(workingDir)}
+                </DropdownMenuTrigger>
+                <DropdownMenuContent
+                  align="start"
+                  finalFocus={() => !pickingFolder.current}
                 >
-                  <Copy aria-hidden className="size-4 text-ink-faint" />
-                  Copy path
-                </DropdownMenuItem>
-                {repo ? (
-                  <>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem
-                      onSelect={() =>
-                        openExternal(`https://github.com/${repo}`)
-                      }
-                    >
-                      <ExternalLink
-                        aria-hidden
-                        className="size-4 text-ink-faint"
-                      />
-                      Open repository on GitHub
-                    </DropdownMenuItem>
-                  </>
-                ) : null}
-              </DropdownMenuContent>
-            </DropdownMenu>
+                  {folder ? (
+                    <>
+                      <DropdownMenuItem
+                        disabled={folder.lockReason !== null}
+                        onSelect={() => {
+                          pickingFolder.current = true
+                          chooseFolder()
+                        }}
+                      >
+                        <FolderOpen
+                          aria-hidden
+                          className="size-4 text-ink-faint"
+                        />
+                        <span className="flex flex-col">
+                          Change folder…
+                          {folder.lockReason ? (
+                            <span className="text-xs">{folder.lockReason}</span>
+                          ) : null}
+                        </span>
+                      </DropdownMenuItem>
+                      <DropdownMenuCheckboxItem
+                        box
+                        checked={keepFolderRow}
+                        onCheckedChange={saveKeepFolderRow}
+                      >
+                        Always show above the composer
+                      </DropdownMenuCheckboxItem>
+                      <DropdownMenuSeparator />
+                    </>
+                  ) : null}
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      requestPanelOpen({
+                        pageId: 'ide',
+                        context: {
+                          type: 'agent-terminal',
+                          cwd: workingDir,
+                          command: '',
+                        },
+                      })
+                    }
+                  >
+                    <SquareTerminal
+                      aria-hidden
+                      className="size-4 text-ink-faint"
+                    />
+                    Open in terminal
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() => void copyTextToClipboard(workingDir)}
+                  >
+                    <Copy aria-hidden className="size-4 text-ink-faint" />
+                    Copy path
+                  </DropdownMenuItem>
+                  {repo ? (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        onSelect={() =>
+                          openExternal(`https://github.com/${repo}`)
+                        }
+                      >
+                        <ExternalLink
+                          aria-hidden
+                          className="size-4 text-ink-faint"
+                        />
+                        Open repository on GitHub
+                      </DropdownMenuItem>
+                    </>
+                  ) : null}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
             {gitLoading ? (
               <div className="flex flex-col gap-2 px-3 py-1.5" aria-hidden>
                 <Skeleton className="h-3 w-40" />
@@ -1219,6 +1303,14 @@ export function ChatContextPanel({
                 </DropdownMenuContent>
               </DropdownMenu>
             ) : null}
+            {folder?.controls ? (
+              <div
+                data-project-controls=""
+                className="flex min-w-0 flex-wrap items-center gap-1 px-2"
+              >
+                {folder.controls}
+              </div>
+            ) : null}
             {summary && summary.changed > 0 ? (
               <Row
                 icon={<FileDiff aria-hidden />}
@@ -1264,12 +1356,22 @@ export function ChatContextPanel({
             ) : null}
           </>
         ) : (
-          <EmptyState
-            compact
-            icon={FolderOpen}
-            title="No folder"
-            description="Pick a folder in the composer to see its branch and changes here."
-          />
+          <div ref={folderRowRef}>
+            <EmptyState
+              compact
+              icon={FolderOpen}
+              title="No folder"
+              description={
+                folder?.lockReason ??
+                'Pick a folder to see its branch and changes here.'
+              }
+              action={
+                folder && !folder.lockReason
+                  ? { label: 'Choose folder', onClick: chooseFolder }
+                  : undefined
+              }
+            />
+          </div>
         )}
       </Section>
     ),
@@ -2041,7 +2143,9 @@ export function ChatContextPanel({
 
         {order.map((section) =>
           hiddenSections.has(section.id) ||
-          (filter !== 'all' && section.id !== filter) ? null : (
+          (filter !== 'all' &&
+            section.id !== filter &&
+            !(section.id === 'project' && folder?.controls)) ? null : (
             <Fragment key={section.id}>{groups[section.id] ?? null}</Fragment>
           ),
         )}
@@ -2399,6 +2503,52 @@ function plural(parts: [number, string, string][]): string | null {
 const SectionMover = createContext<
   ((id: string, target: ReorderTarget) => void) | null
 >(null)
+
+/**
+ * The folder picker of the Project section, at the folder's row. An ask made
+ * while the section is folded or out of sight waits (`ask` is null then).
+ */
+function ProjectFolderPicker({
+  folder,
+  anchor,
+  ask,
+  onTaken,
+}: {
+  folder: ChatFolderChoice
+  anchor: RefObject<HTMLDivElement | null>
+  ask: FolderRequest['part'] | null
+  onTaken: () => void
+}) {
+  const [openRequest, setOpenRequest] = useState(0)
+  const onTakenRef = useRef(onTaken)
+  onTakenRef.current = onTaken
+  useEffect(() => {
+    if (!ask) return
+    let frame = 0
+    const take = () => {
+      // A drawer that stayed mounted while closed is still hidden for a
+      // moment, and nothing hidden takes the focus.
+      if (anchor.current?.closest('[hidden]')) {
+        frame = requestAnimationFrame(take)
+        return
+      }
+      onTakenRef.current()
+      if (ask === 'folder') setOpenRequest((n) => n + 1)
+      else focusProjectControl(anchor.current?.closest('section') ?? null)
+    }
+    take()
+    return () => cancelAnimationFrame(frame)
+  }, [ask, anchor])
+  return (
+    <DirectoryPicker
+      {...folder.picker}
+      anchor={anchor}
+      openRequest={openRequest}
+      disabled={folder.lockReason !== null}
+      popoverAlign="start"
+    />
+  )
+}
 
 /**
  * A section card whose header folds it. Folded, the header keeps a one-line

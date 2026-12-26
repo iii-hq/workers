@@ -7,6 +7,7 @@ import { TooltipProvider } from '@/components/shadcn/tooltip'
 import { seedChatProjectsForTests } from '@/hooks/use-chat-projects'
 import { seedChatSettingsForTests } from '@/hooks/use-chat-settings'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import { loadKeepFolderRow } from '@/lib/folder-row'
 import {
   ALL_HARNESS_CAPABILITIES,
   BUILT_IN_HARNESS,
@@ -86,6 +87,20 @@ describe('Settings › Chat on a phone (390 px)', () => {
         .getElementById(GENERAL_ANCHOR.autocompact)
         ?.getAttribute('data-layout'),
     ).toBe('auto')
+  })
+})
+
+describe('Settings › Chat › Keep folder and branch above the composer', () => {
+  it('is off until it is switched on, and is remembered', () => {
+    const control = document.querySelector<HTMLElement>(
+      `#${GENERAL_ANCHOR.folderRow} [role="switch"]`,
+    )
+    expect(control?.getAttribute('aria-checked')).toBe('false')
+    act(() => control?.click())
+    expect(control?.getAttribute('aria-checked')).toBe('true')
+    expect(loadKeepFolderRow()).toBe(true)
+    act(() => control?.click())
+    expect(loadKeepFolderRow()).toBe(false)
   })
 })
 

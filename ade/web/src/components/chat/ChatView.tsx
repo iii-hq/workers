@@ -13,6 +13,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react'
 import { flushSync } from 'react-dom'
 import { FilesystemAccessDialog } from '@/components/permissions/FilesystemAccessDialog'
@@ -36,6 +37,7 @@ import { StatusPanel } from '@/components/ui/StatusPanel'
 import { useApprovalSettings } from '@/hooks/use-approval-settings'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
+import { useClaudePermissionMode } from '@/hooks/use-claude-permission-mode'
 import { harnessStartingModel, uid } from '@/hooks/use-conversations'
 import { useFilesystemGrants } from '@/hooks/use-filesystem-grants'
 import { useFunctionsCatalog } from '@/hooks/use-functions-catalog'
@@ -121,6 +123,7 @@ import {
   SideChatRepliesContext,
   selectionQuote,
   sideChatMessages,
+  sideChatOf,
   sideChatQuote,
   sideChatQuotes,
   sideChatRows,
@@ -128,8 +131,16 @@ import {
 } from '@/lib/chat-aside'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { handoffMessage, summarizeForHandoff } from '@/lib/chat-handoff'
+import {
+  claudeCodePermissions,
+  NO_APPROVAL_WORKER,
+  projectDecides,
+  settingSkips,
+} from '@/lib/chat-permissions'
 import { ACCOUNT_ROW_LABEL, globalRefusal } from '@/lib/claude-accounts-words'
+import { useComposerChoice } from '@/lib/composer-choice'
 import { claimDraftSend, requestComposerFocus } from '@/lib/composer-insert'
+import { useHiddenSections } from '@/lib/context-groups'
 import {
   chatAccountResolution,
   lockedAccountOf,
@@ -146,6 +157,11 @@ import type { FileMentionRef } from '@/lib/file-mention-token'
 import { expandFileMentions, parseFileMentions } from '@/lib/file-mentions'
 import { ChatFileNavigation, openChatFile } from '@/lib/file-navigation'
 import { createWorkspaceFileSearch } from '@/lib/file-search'
+import {
+  folderLockReason,
+  shouldShowFolderRow,
+  useKeepFolderRow,
+} from '@/lib/folder-row'
 import { formatStopReason } from '@/lib/format-stop-reason'
 import {
   ALL_HARNESS_CAPABILITIES,
@@ -177,6 +193,7 @@ import { ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
+import { CLAUDE_CODE_HARNESS_ID } from '@/lib/skip-permissions'
 import {
   expandSlashInvocations,
   loadedSkillIds,
@@ -279,11 +296,8 @@ import {
   QuoteChip,
   SelectionToolbar,
 } from './ChatAside'
-import {
-  Composer,
-  type ComposerSubmitPayload,
-  composerControlNodes,
-} from './Composer'
+import type { ChatFolderChoice } from './ChatContextPanel'
+import type { FolderRequest } from './ComposerFolderButton'
 import { ContextUsage } from './ContextUsage'
 import {
   ConversationDetailsDialog,
@@ -294,7 +308,11 @@ import { ChecklistDock, ChecklistStatus } from './checklist/ChecklistDock'
 import { checklistRefreshKey, checklistShown } from './checklist/checklist'
 import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
+import { ChatComposer } from './composer/ChatComposer'
+import type { ComposerHost, ComposerSubmitPayload } from './composer/host'
+import { composerControlNodes } from './composer/worker-controls'
 import { bindComposerHandoff } from './composer-handoff'
+import { basename } from './FolderBrowser'
 import { HarnessMark } from './HarnessMark'
 import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
@@ -309,6 +327,12 @@ import { isPersonQueuedRow } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
 import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
 import { effectiveSpeed, speedOptionsFor } from './SpeedControl'
+import {
+  beginStop,
+  endStop,
+  isStopGoingOut,
+  onStopGoingOut,
+} from './stop-going-out'
 import {
   draftWithPulledBack,
   filesWithPulledBack,
@@ -494,6 +518,9 @@ const NO_PROVIDERS: ProviderListEntry[] = []
  */
 const stops = new Map<string, number>()
 
+/** How long a Stop waits for a queue the console has not read. */
+const STOP_READS_QUEUE_MS = 2_000
+
 /**
  * The composer clears itself right after it hands a message over. One turned
  * away at once waits for that, or it would be cleared with the draft it is
@@ -522,6 +549,16 @@ const unsureCopies = new Map<
  * view that is gone put back.
  */
 const composerRefills = new Map<string, Set<() => void>>()
+
+/**
+ * At once: a key pressed before the composer is replaced would save the old
+ * one's text over what was just put back.
+ */
+function refillComposers(conversationId: string): void {
+  flushSync(() => {
+    for (const refill of composerRefills.get(conversationId) ?? []) refill()
+  })
+}
 
 /** Coordinate a conversation's composer, transcript and file navigation using its own workspace. */
 export function ChatView({
@@ -576,6 +613,7 @@ export function ChatView({
   // This chat's composer on the insert bus: its own palette row focuses it,
   // not whichever chat beside it was used last.
   const composerId = useId()
+  const composerChoice = useComposerChoice()
   const viewRef = useRef<HTMLElement>(null)
   const [isStreaming, setIsStreaming] = useState(false)
   // Pre-content phase of this tab's in-flight send, for the thinking
@@ -588,6 +626,7 @@ export function ChatView({
   const [modelPickerOpenRequest, setModelPickerOpenRequest] = useState<
     number | undefined
   >(undefined)
+  const [chatOptionsRequest, setChatOptionsRequest] = useState<number>()
   const handleOpenModelPicker = useCallback(() => {
     if (readOnly) return
     setModelPickerOpenRequest((current) => (current ?? 0) + 1)
@@ -639,6 +678,9 @@ export function ChatView({
   // The pane in sight (the column or the phone drawer), for the header's
   // button and the context items' refresh rules (chat-projects §1.2.4).
   const [asideVisible, setAsideVisible] = useState(false)
+  // The pane is closed or shows a side chat. Only once it has said so: no
+  // folder button that shows and goes again.
+  const [contextHidden, setContextHidden] = useState(false)
   const realBackend = backend.id === 'real'
   const chatCaps = useChatCapabilities(realBackend)
   // The harness that runs this conversation (chat harnesses M2): its chip,
@@ -1052,6 +1094,20 @@ export function ChatView({
     promise: Promise<string | null | undefined>
   } | null>(null)
   const [workingDirResolving, setWorkingDirResolving] = useState(false)
+  // What is wrong with the chat's folder, for as long as it is `dir`.
+  // `moved`: the old one is gone and iii put the chat here; the next
+  // message, or a pick, settles that.
+  const [folderProblem, setFolderProblem] = useState<{
+    dir: string | null
+    message: string
+    moved?: boolean
+  } | null>(null)
+  const folderProblemRef = useRef(folderProblem)
+  folderProblemRef.current = folderProblem
+  const folderError =
+    folderProblem && folderProblem.dir === conversationWorkingDir
+      ? folderProblem.message
+      : null
   const harnessBlocked = conversationsCtx
     ? isChatBlockedByHarness(conversationsCtx.harnessStatus)
     : false
@@ -1150,6 +1206,13 @@ export function ChatView({
   // a while). The override lifts once the server reports idle, or when the
   // stop RPC itself fails and the turn is genuinely still running.
   const [stopRequested, setStopRequested] = useState(false)
+  // A Stop of this chat, from any view, is still going out: an Enter waits in
+  // the composer until it has.
+  const stopGoingOut = useSyncExternalStore(
+    onStopGoingOut,
+    () => isStopGoingOut(conversation.id),
+    () => false,
+  )
   useEffect(() => {
     if (!serverWorking && !isStreaming) setStopRequested(false)
   }, [serverWorking, isStreaming])
@@ -1235,15 +1298,26 @@ export function ChatView({
   const [composerGeneration, setComposerGeneration] = useState(0)
   const composerGenerationRef = useRef(composerGeneration)
   composerGenerationRef.current = composerGeneration
-  // The composer a returned message came back in takes the caret only from
-  // the one it replaces: whoever writes elsewhere goes on writing there.
-  const [refilled, setRefilled] = useState({ generation: 0, hadCaret: false })
+  // The composer a returned message came back in takes the caret from the one
+  // it replaces, and otherwise as a chat that opens does, but never from
+  // somebody who is elsewhere by then.
+  const [refilled, setRefilled] = useState({
+    generation: 0,
+    caret: 'free' as 'box' | 'free' | 'elsewhere',
+  })
   useEffect(() => {
     const refill = () => {
-      const caret = document.activeElement?.closest('.composer-editor')
+      const { activeElement: at, body } = document
+      const shell = at?.closest('.composer-shell')
+      const free =
+        !at || at === body || viewRef.current?.contains(shell ?? null)
       setRefilled({
         generation: composerGenerationRef.current + 1,
-        hadCaret: Boolean(caret && viewRef.current?.contains(caret)),
+        caret: !free
+          ? 'elsewhere'
+          : at?.closest('.composer-editor')
+            ? 'box'
+            : 'free',
       })
       setComposerGeneration((generation) => generation + 1)
     }
@@ -1285,8 +1359,10 @@ export function ChatView({
   const sendQueuedEditRef = useRef<
     (payload: QueuedEditPayload, reason: KeptReason) => void
   >(() => {})
-  const conversationIdRef = useRef(conversation.id)
-  conversationIdRef.current = conversation.id
+  const caret =
+    composerGeneration > 0 && refilled.generation === composerGeneration
+      ? refilled.caret
+      : 'free'
   // Messages that were not sent, back in the chat's draft with their files,
   // ahead of what is there by now.
   const putBack = useCallback(
@@ -1318,9 +1394,7 @@ export function ChatView({
     ) => {
       if (!conversationsCtx) return
       putBack(conversationId, [{ id: 'queued-edit', ...payload }])
-      if (conversationIdRef.current === conversationId) {
-        setComposerGeneration((generation) => generation + 1)
-      }
+      refillComposers(conversationId)
       onAppendMessage(
         conversationId,
         makeSystemNotice(
@@ -1343,7 +1417,10 @@ export function ChatView({
         sendQueuedEditRef.current(payload, reason),
       [],
     ),
-    canSend: useCallback(() => !submitBlockedRef.current, []),
+    canSend: useCallback(
+      () => !submitBlockedRef.current && !isStopGoingOut(conversation.id),
+      [conversation.id],
+    ),
     keepAsDraft: keepQueuedAsDraft,
     warn: useCallback(
       (conversationId: string, text: string) =>
@@ -1383,27 +1460,53 @@ export function ChatView({
   // events signal that another tab or a subagent/observer notification parked
   // a row — refetch `harness::status` → `queued` so the strip shows them, not
   // just this tab's drafts. One catch-up fetch on stream start covers rows
-  // queued before the observer was active; cleared when idle (the transcript
-  // owns everything by then).
+  // queued before the observer was active, and one after a reconnect
+  // (`onQueuedMessage`) those of the outage; a fetch that fails is made
+  // again. Cleared when idle (the transcript owns everything by then).
   const [serverQueued, setServerQueued] = useState<QueuedMessagePreview[]>([])
+  // Whether `serverQueued` is what the last fetch found: not while one is
+  // out, nor after one that failed. A Stop then asks for itself.
+  const queueKnownRef = useRef(true)
+  useEffect(() => {
+    if (connectionState !== undefined && connectionState !== 'connected') {
+      queueKnownRef.current = false
+    }
+  }, [connectionState])
   useEffect(() => {
     const listQueued = backend.listQueued
     if (!streamingIndicator || !listQueued) {
       setServerQueued([])
       return
     }
-    let alive = true
+    // Only the newest fetch counts: one from before an outage may answer
+    // late, or never.
+    let newest = 0
+    let failures = 0
+    let retry: ReturnType<typeof setTimeout> | undefined
     // The conversation id IS the engine session_id (see `sessionId` below).
-    const refresh = () =>
-      listQueued(conversation.id)
-        .then((rows) => {
-          if (alive) setServerQueued(rows)
-        })
-        .catch(() => {})
-    void refresh()
-    const off = backend.onQueuedMessage?.(conversation.id, () => void refresh())
+    const refresh = () => {
+      clearTimeout(retry)
+      const mine = ++newest
+      queueKnownRef.current = false
+      listQueued(conversation.id).then(
+        (rows) => {
+          if (mine !== newest) return
+          failures = 0
+          queueKnownRef.current = true
+          setServerQueued(rows)
+        },
+        () => {
+          if (mine !== newest) return
+          retry = setTimeout(refresh, Math.min(1_000 * 2 ** failures, 30_000))
+          failures += 1
+        },
+      )
+    }
+    refresh()
+    const off = backend.onQueuedMessage?.(conversation.id, refresh)
     return () => {
-      alive = false
+      newest += 1
+      clearTimeout(retry)
       off?.()
     }
   }, [
@@ -1939,7 +2042,10 @@ export function ChatView({
   // `submit` re-checks an imported session itself, so the ref keeps the execution blocks
   // only (see `executionBlocked`), plus a model or harness switch in flight.
   submitBlockedRef.current =
-    executionBlocked || modelSwitch.pending || harnessSwitch.pending
+    executionBlocked ||
+    modelSwitch.pending ||
+    harnessSwitch.pending ||
+    stopGoingOut
 
   const contextWindow = useMemo(() => {
     const match = modelOptions.find((o) => o.id === effectiveModel)
@@ -2233,6 +2339,62 @@ export function ChatView({
       : false)
   const approvalSettings = useApprovalSettings(sessionId, approvalEnabled)
 
+  // What this chat really runs on; `harnessId` is iii's in a side chat, which
+  // runs on its parent's harness.
+  const runsOn = harnessUi
+    ? harnessId
+    : (conversation.harness ?? DEFAULT_HARNESS_ID)
+  const onClaudeCode = realBackend && runsOn === CLAUDE_CODE_HARNESS_ID
+  const claudeMode = useClaudePermissionMode(
+    onClaudeCode && conversation.draft !== true ? conversation.id : null,
+    `${streamingIndicator}:${conversation.messages.length}`,
+    backend.onAskChanged,
+  )
+  // A side chat runs by its conversation's project of today, not by the one it
+  // was copied with.
+  const sideOf = sideChatOf(conversation)
+  const main = sideOf
+    ? (listedConversations?.find(({ id }) => id === sideOf) ?? sideChatParent)
+    : null
+  const ruledBy = (main ?? conversation).projectId
+  const rulingProject =
+    chatProjects.projects.find((project) => project.id === ruledBy) ?? null
+  const permissionNote = useMemo(() => {
+    if (onClaudeCode) {
+      const inProject = ruledBy && ruledBy !== NO_PROJECT
+      // A sub-agent never skips by a setting; its worker's word counts alone.
+      const skips = conversation.parentId
+        ? null
+        : settingSkips(
+            inProject && !rulingProject && !chatProjects.loaded
+              ? undefined
+              : rulingProject,
+            chatSettings.claudeCode?.skipPermissions ?? null,
+          )
+      return claudeCodePermissions(
+        claudeMode,
+        skips,
+        conversation.parentId ? null : projectDecides(rulingProject),
+      )
+    }
+    return realBackend &&
+      runsOn === DEFAULT_HARNESS_ID &&
+      conversationsCtx?.approvalGateMissing === true
+      ? NO_APPROVAL_WORKER
+      : null
+  }, [
+    onClaudeCode,
+    claudeMode,
+    rulingProject,
+    chatProjects.loaded,
+    chatSettings.claudeCode,
+    ruledBy,
+    conversation.parentId,
+    realBackend,
+    runsOn,
+    conversationsCtx?.approvalGateMissing,
+  ])
+
   const handleApprovalEvent = useCallback(
     (event: ApprovalStreamEvent) => {
       if (event.kind === 'fcall-start') {
@@ -2416,11 +2578,34 @@ export function ChatView({
             (result.status === 'recovered' ||
               (result.status === 'unavailable' && result.missing))
           ) {
+            setFolderProblem({
+              dir,
+              message: 'This folder is gone. Choose another one.',
+            })
             return undefined
           }
           const next = result.path
-          if (result.status === 'unavailable') return next
-          if (result.status === 'recovered') setDefaultWorkingDir(next)
+          if (result.status === 'unavailable') {
+            setFolderProblem({
+              dir,
+              message: result.missing
+                ? 'This folder is gone. Choose another one.'
+                : "This folder can't be reached.",
+            })
+            return next
+          }
+          if (result.status === 'recovered') {
+            setDefaultWorkingDir(next)
+            setFolderProblem({
+              dir: next,
+              message:
+                next === null
+                  ? `${basename(dir)} is gone. Choose a folder.`
+                  : `${basename(dir)} is gone. The chat works here now.`,
+              moved: true,
+            })
+          } else
+            setFolderProblem((current) => (current?.moved ? current : null))
           if (next !== null) void syncEditorWorkspace(next)
           if (result.status === 'recovered' || next !== dir) {
             workingDirRef.current = next
@@ -2666,13 +2851,7 @@ export function ChatView({
         attachments: shiftOffsets(payload.attachments, -lead),
       }
       putBack(conversation.id, [copy])
-      // At once: a key pressed before the composer is replaced would save
-      // the old one's text over what was just put back.
-      flushSync(() => {
-        for (const refill of composerRefills.get(conversation.id) ?? []) {
-          refill()
-        }
-      })
+      refillComposers(conversation.id)
       return copy
     },
     [conversationsCtx, putBack, conversation.id],
@@ -2683,7 +2862,7 @@ export function ChatView({
   const sideLockedModel = side?.locked?.model ?? null
   const submit = useCallback(
     async (payload: ComposerSubmitPayload) => {
-      if (submitBlockedRef.current) {
+      if (submitBlockedRef.current || isStopGoingOut(conversation.id)) {
         await composerCleared()
         restoreDraft(payload)
         onAppendMessage(
@@ -2816,6 +2995,7 @@ export function ChatView({
 
       let workingDirForSend = conversation.workingDir
       if (workingDirEnabled && workingDirForSend) {
+        const saidBefore = folderProblemRef.current
         const reconciled = await reconcileWorkingDir(workingDirForSend)
         if (reconciled === undefined) {
           // A sub-agent's folder is gone: nothing is sent, the text goes
@@ -2831,6 +3011,11 @@ export function ChatView({
           return
         }
         workingDirForSend = reconciled
+        // Said before this message, so it was seen. A folder found gone only
+        // now says so until the next one.
+        setFolderProblem((current) =>
+          current?.moved && current === saidBefore ? null : current,
+        )
       }
 
       // `harness::send` carries `idempotency_key: messageId`, so the harness
@@ -3698,8 +3883,19 @@ export function ChatView({
     },
     [submit, sideQuote, onQuoteSent],
   )
+  // A send is under way. Between the session's creation and the message in
+  // the transcript the chat still looks new.
+  const [sending, setSending] = useState(false)
   const handleSubmit = useMemo(
-    () => withScreenWakeLock(submitWithQuote),
+    () =>
+      withScreenWakeLock(async (payload: ComposerSubmitPayload) => {
+        setSending(true)
+        try {
+          await submitWithQuote(payload)
+        } finally {
+          setSending(false)
+        }
+      }),
     [submitWithQuote],
   )
 
@@ -3733,6 +3929,8 @@ export function ChatView({
 
   const handleStop = useCallback(() => {
     if (readOnly || stopRequestedRef.current) return
+    // One is enough: a second would stop what waits for the first.
+    if (isStopGoingOut(conversation.id)) return
     stopRequestedRef.current = true
     stopSeenRef.current = true
     stops.set(conversation.id, (stops.get(conversation.id) ?? 0) + 1)
@@ -3757,17 +3955,56 @@ export function ChatView({
     // the chat as a message nothing will answer.
     const removeQueued = backend.removeQueued
     const queued = stopPullBackRef.current
-    if (!removeQueued || !conversationsCtx || queued.length === 0) {
+    const listQueued = queueKnownRef.current ? undefined : backend.listQueued
+    if (
+      !removeQueued ||
+      !conversationsCtx ||
+      (queued.length === 0 && !listQueued)
+    ) {
       stopServer()
       return
     }
     const conversationId = conversation.id
+    // Asked while the connection is down, the queue would only time out.
+    const online = Promise.resolve(backend.connected?.())
+    const takeBack = (rows: typeof queued) =>
+      online.then(() =>
+        pullBackQueued(rows, (id) => removeQueued(conversationId, id)),
+      )
+    // What the console does not know of, after an outage: read now, but Stop
+    // does not wait long for it once it can go out itself. A message being
+    // edited is the composer's.
+    const known = [...queued, ...queuedDraftsRef.current].map((row) => row.id)
+    const takeBackUnknown = async () => {
+      await online
+      const rows = await Promise.race([
+        listQueued?.(conversationId).catch(() => []),
+        new Promise<undefined>((resolve) =>
+          setTimeout(resolve, STOP_READS_QUEUE_MS),
+        ),
+      ])
+      const seen = new Set([...known, ...messagesRef.current.map((m) => m.id)])
+      return takeBack(
+        (rows ?? []).filter(
+          (row) => isPersonQueuedRow(row) && !seen.has(row.id),
+        ),
+      )
+    }
     // Out of the strip now: the indicator just went idle, and the end-of-turn
     // flush would show them in the chat as sent.
     const pulling = new Set(queued.map((row) => row.id))
     setQueuedDrafts((drafts) => drafts.filter((d) => !pulling.has(d.id)))
-    void pullBackQueued(queued, (id) => removeQueued(conversationId, id))
-      .then((outcome) => {
+    // A message sent before the stop is out would be stopped with the rest.
+    beginStop(conversationId)
+    void Promise.all([
+      takeBack(queued),
+      ...(listQueued ? [takeBackUnknown()] : []),
+    ])
+      .then((parts) => {
+        const outcome = {
+          restored: parts.flatMap((part) => part.restored),
+          kept: parts.flatMap((part) => part.kept),
+        }
         const isBack = (row: QueuedRow) => backInComposer.has(row.id)
         const kept = outcome.kept.filter(
           (row) => !isBack(row) && !unsureCopies.has(row.id),
@@ -3802,14 +4039,17 @@ export function ChatView({
         if (back.length === 0) return
         if (restored.length > 0) {
           putBack(conversationId, restored)
-          setComposerGeneration((generation) => generation + 1)
+          refillComposers(conversationId)
         }
         onAppendMessage(
           conversationId,
           makeSystemNotice(pulledBackNotice(back.length)),
         )
       })
-      .finally(stopServer)
+      .finally(() => {
+        stopServer()
+        endStop(conversationId)
+      })
   }, [
     backend,
     sessionId,
@@ -4212,6 +4452,7 @@ export function ChatView({
       const prev = conversation.workingDir ?? null
       // A folder picked for a new chat is the default for the next one.
       if (conversation.draft) saveNewChatNoProject(false)
+      setFolderProblem(null)
       workingDirRef.current = next
       onUpdateWorkingDir(id, next)
       // The editor follows the chat: picking a folder here repoints the
@@ -4260,6 +4501,78 @@ export function ChatView({
       readOnly,
       chooseNoProject,
     ],
+  )
+
+  const folderLock = folderLockReason({
+    working: streamingIndicator,
+    blocked: harnessBlocked,
+  })
+  const projectControls = composerControls?.project.length
+    ? composerControls.project
+    : undefined
+  // The palette's "Change folder" and "Change branch".
+  const offersFolder = workingDirEnabled && !side
+  const offersBranch =
+    offersFolder && conversationWorkingDir !== null && !!projectControls
+  const transcriptLoadFailed = Boolean(
+    conversationsCtx?.conversationLoadErrors?.[conversation.id],
+  )
+  // Above the composer while the chat is new, afterwards in the Context
+  // pane; behind a button here where that is closed or has no Project section.
+  const keepFolderRow = useKeepFolderRow()
+  const folderRow = shouldShowFolderRow({
+    chat: conversation,
+    awaitingSetup: importedAwaitingSetup,
+    undecided:
+      sending ||
+      streamingIndicator ||
+      sessionHydrating ||
+      checkingImportedTurn ||
+      transcriptLoadFailed,
+    folderProblem: folderError !== null,
+    keep: keepFolderRow,
+  })
+  const hiddenSections = useHiddenSections()
+  // The pane comes with the first message: no button for that moment.
+  const folderInPane =
+    (asideEnabled || (asideAvailable && sending)) &&
+    !hiddenSections.has('project')
+  // Closed, or with a side chat in it, the pane has the folder out of sight.
+  const folderButton =
+    !sessionHydrating &&
+    !checkingImportedTurn &&
+    (!folderInPane || (asideEnabled && contextHidden))
+  // Profiles and kits hold only on iii (D2): a harness without them has no
+  // profile picker.
+  const offersAgent =
+    conversationsCtx !== null && !side && harnessControls.profiles
+  const offersMemory =
+    !side && realBackend && (conversationsCtx?.memoryAvailable ?? false)
+  // The new composer alone has "Chat options". On a desktop they list the
+  // agent, the memory and a folder in sight nowhere else; a phone's sheet always
+  // has something.
+  const offersOptions =
+    composerChoice === 'rich' &&
+    !side &&
+    (phoneViewport ||
+      offersAgent ||
+      offersMemory ||
+      (offersFolder && !folderRow && folderButton))
+  const [folderRequest, setFolderRequest] = useState<FolderRequest>()
+  const askFolder = useCallback(
+    (part: FolderRequest['part']) => {
+      if (folderRow || !folderInPane) {
+        setFolderRequest((current) => ({ seq: (current?.seq ?? 0) + 1, part }))
+        return
+      }
+      setAsideRequest((current) => ({
+        seq: (current?.seq ?? 0) + 1,
+        tab: 'context',
+        section: 'project',
+        folder: part,
+      }))
+    },
+    [folderRow, folderInPane],
   )
 
   useEffect(
@@ -4474,6 +4787,42 @@ export function ChatView({
         keywords: ['provider', 'picker', 'llm', 'switch'],
         run: handleOpenModelPicker,
       },
+      ...(offersOptions
+        ? [
+            {
+              id: 'options',
+              title: 'Chat options',
+              enabled: () => !readOnly,
+              detail: "This chat's agent, memory and other choices",
+              keywords: ['settings', 'agent', 'memory', 'permissions', 'menu'],
+              run: () => setChatOptionsRequest((n = 0) => n + 1),
+            },
+          ]
+        : []),
+      ...(offersFolder
+        ? [
+            {
+              id: 'folder',
+              title: 'Change folder',
+              enabled: () => folderLock === null,
+              detail: 'Pick the folder this chat works in',
+              keywords: ['directory', 'project', 'worktree', 'switch', 'cwd'],
+              run: () => askFolder('folder'),
+            },
+          ]
+        : []),
+      ...(offersBranch
+        ? [
+            {
+              id: 'branch',
+              title: 'Change branch',
+              enabled: () => folderLock === null,
+              detail: "Pick the branch of this chat's folder",
+              keywords: ['git', 'worktree', 'checkout', 'switch'],
+              run: () => askFolder('branch'),
+            },
+          ]
+        : []),
       {
         id: 'stop',
         title: 'Stop generating',
@@ -4535,6 +4884,11 @@ export function ChatView({
     commands,
     composerId,
     handleOpenModelPicker,
+    offersOptions,
+    offersFolder,
+    offersBranch,
+    folderLock,
+    askFolder,
     handleStop,
     working,
     streamingIndicator,
@@ -4547,6 +4901,24 @@ export function ChatView({
     conversation.agentProfile?.name,
   ])
 
+  const worktreePicker = worktreeEnabled
+    ? { enabled: true, onPick: handlePickWorktree }
+    : undefined
+  const folderChoice: ChatFolderChoice | undefined = workingDirEnabled
+    ? {
+        picker: {
+          value: conversationWorkingDir,
+          onChange: handleWorkingDirChange,
+          externalError: folderError,
+          defaultDir: defaultWorkingDir,
+          worktrees: worktreePicker,
+          noProject: workingDirNoProject,
+        },
+        lockReason: folderLock,
+        controls: projectControls,
+      }
+    : undefined
+
   const conversationBodyRef = useRef<HTMLDivElement>(null)
   // The welcome is for a chat that has nothing in it yet: a draft, or a
   // session the person opened that never started. A sub-agent's session
@@ -4554,9 +4926,6 @@ export function ChatView({
   // (a read that times out leaves it "hydrated" and empty): both would
   // otherwise read as a blank new chat, inviting a message into a session
   // that is someone else's work.
-  const transcriptLoadFailed = Boolean(
-    conversationsCtx?.conversationLoadErrors?.[conversation.id],
-  )
   const freshChat =
     conversation.draft === true ||
     (conversation.started !== true &&
@@ -4714,29 +5083,165 @@ export function ChatView({
       onConfirm={startHandoff}
     />
   )
-  // Profiles and kits hold only on iii (D2): a harness without them has no
-  // profile picker.
-  const agentPicker =
-    conversationsCtx && !side && harnessControls.profiles ? (
-      <>
-        <AgentProfilePicker
-          key={conversation.id}
-          systemPrompt={effectiveSystemPrompt}
-          onSystemPromptChange={(next) =>
-            conversationsCtx.setSystemPrompt(conversation.id, next)
-          }
-          agentProfile={conversation.agentProfile}
-          onAgentProfileChange={(next, options) =>
-            conversationsCtx.setAgentProfile(conversation.id, next, options)
-          }
-          preselectDefaultAgent={conversation.draft === true && !harnessBlocked}
-          selectionLocked={selectionLocked}
-          onPickInNewChat={canHandoff ? setHandoffProfile : undefined}
+  const agentPicker: ComposerHost['options']['agentPicker'] = offersAgent
+    ? (inMenu) => (
+        <>
+          <AgentProfilePicker
+            key={conversation.id}
+            systemPrompt={effectiveSystemPrompt}
+            onSystemPromptChange={(next) =>
+              conversationsCtx.setSystemPrompt(conversation.id, next)
+            }
+            agentProfile={conversation.agentProfile}
+            onAgentProfileChange={(next, options) =>
+              conversationsCtx.setAgentProfile(conversation.id, next, options)
+            }
+            preselectDefaultAgent={
+              conversation.draft === true && !harnessBlocked
+            }
+            selectionLocked={selectionLocked}
+            onPickInNewChat={canHandoff ? setHandoffProfile : undefined}
+            inMenu={inMenu}
+          />
+          {handoffDialog}
+          {composerControls?.agent}
+        </>
+      )
+    : undefined
+
+  /* All the composer may use of this chat (`composer/host`). */
+  const composerHost: ComposerHost = {
+    chat: {
+      sessionId: conversation.id,
+      composerId,
+      externalInput: !side,
+      harness: harnessUi ? harnessId : undefined,
+      capabilities: harnessControls,
+      blocked: harnessBlocked,
+      blockedPlaceholder: conversationsCtx
+        ? harnessComposerPlaceholder(conversationsCtx.harnessStatus)
+        : undefined,
+      idlePlaceholder:
+        side?.placeholder ??
+        idleComposerPlaceholder(
+          conversation.agentProfile,
+          conversation.messages.length > 0,
+        ),
+      inputLabel: side?.placeholder,
+      autoFocus:
+        (caret === 'box' ||
+          (caret === 'free' &&
+            (side ? side.autoFocus === true : focusComposerOnOpen))) &&
+        !harnessBlocked,
+      compact: side?.compact,
+      showSuggestions: welcome,
+      header: side?.quote ? (
+        <QuoteChip
+          quote={side.quote}
+          onRemove={side.onRemoveQuote}
+          compact={side.compact}
         />
-        {handoffDialog}
-        {composerControls?.agent}
-      </>
-    ) : undefined
+      ) : undefined,
+    },
+    draft: {
+      initialText: composerInitialText,
+      initialAttachments: composerInitialAttachments,
+      syncedAttachments: conversation.draftAttachments,
+      onTextChange: handleComposerTextChange,
+      onAttachmentsChange: handleComposerAttachmentsChange,
+    },
+    models: {
+      selected: effectiveModel ?? side?.locked?.model ?? null,
+      options: modelOptions,
+      loading: catalogLoading,
+      providers: ownModelList ? ownModels.presentProviders : undefined,
+      openRequest: modelPickerOpenRequest,
+      locked:
+        modelSwitch.pending ||
+        harnessSwitch.pending ||
+        (!importedAwaitingSetup && (modelLocked || sessionHydrating)),
+      fixed: side?.locked
+        ? { label: side.locked.label, hint: SIDE_CHAT_LOCK_HINT }
+        : undefined,
+      onSelect: modelSwitch.request,
+      thinkingLevel,
+      onThinkingLevelChange: handleThinkingLevelChange,
+      speed,
+      onSpeedChange: side ? undefined : handleSpeedChange,
+      harnessPicker,
+    },
+    commands: { functions: functionEntries, mentionContext },
+    files: {
+      search: searchFiles,
+      onOpenMention: workingDirEnabled ? handleOpenFileMention : undefined,
+      folder: {
+        shown: workingDirEnabled && !side,
+        pending: workingDirPending && !side,
+        value: conversation.workingDir ?? null,
+        fallback: defaultWorkingDir,
+        color: composerProjectColor,
+        noProject: workingDirNoProject,
+        worktrees: worktreePicker,
+        error: folderError,
+        row: folderRow,
+        inPane: folderInPane,
+        button: folderButton,
+        request: folderRequest,
+        onChange: handleWorkingDirChange,
+      },
+    },
+    send: {
+      submit: handleSubmit,
+      stop: handleStop,
+      streaming: streamingIndicator,
+      stopping: stopping || stopGoingOut,
+      queueWhileStreaming: !!backend.queueMessage,
+      submitBlocked:
+        submitBlocked ||
+        modelSwitch.pending ||
+        harnessSwitch.pending ||
+        stopGoingOut,
+      // An Enter while the transcript still loads (a side chat just
+      // opened) waits for it instead of doing nothing.
+      holdSubmit: sessionHydrating || stopGoingOut,
+      heldSends: heldSendsRef,
+      claimDraftSend: claimComposerSend,
+    },
+    queue: backend.removeQueued
+      ? {
+          messages: queuedForEdit,
+          onEdit: queuedEdits.edit,
+          onReserve: queuedEdits.reserve,
+          onRelease: queuedEdits.release,
+          onAbandon: queuedEdits.abandon,
+        }
+      : undefined,
+    onBrowseQueued: setBrowsedQueuedId,
+    editQueuedRequest,
+    options: {
+      menu: { shown: offersOptions, openRequest: chatOptionsRequest },
+      permissions: {
+        shown: approvalEnabled,
+        mode: approvalSettings.settings.mode,
+        loading: !approvalSettings.loaded,
+        note: permissionNote,
+        onChange: (next) => void approvalSettings.setMode(next),
+      },
+      memory: {
+        shown: offersMemory,
+        bank: conversation.memoryBank ?? null,
+        onChange: (next) =>
+          conversationsCtx?.setMemoryBank(conversation.id, next),
+      },
+      agent: agentOptions,
+      agentPicker,
+    },
+    workers: {
+      actions: composerActions,
+      controls: composerControls?.footer,
+      projectControls,
+    },
+  }
 
   const view = (
     <section
@@ -5097,11 +5602,7 @@ export function ChatView({
                               : undefined
                           }
                           defaultWorkingDir={defaultWorkingDir}
-                          worktreePicker={
-                            worktreeEnabled
-                              ? { enabled: true, onPick: handlePickWorktree }
-                              : undefined
-                          }
+                          worktreePicker={worktreePicker}
                           observersById={observersById}
                           awaitingQuestionIds={awaitingQuestionIds}
                           onQuestionsOffscreen={handleQuestionsOffscreen}
@@ -5319,142 +5820,10 @@ export function ChatView({
                   }
                 />
               ) : null}
-              <Composer
-                attachmentSessionId={conversation.id}
-                projectColor={composerProjectColor}
+              <ChatComposer
                 key={composerGeneration}
-                model={effectiveModel ?? side?.locked?.model ?? null}
-                lockedModel={
-                  side?.locked
-                    ? { label: side.locked.label, hint: SIDE_CHAT_LOCK_HINT }
-                    : undefined
-                }
-                modelOptions={modelOptions}
-                catalogLoading={catalogLoading}
-                modelPickerOpenRequest={modelPickerOpenRequest}
-                modelLocked={
-                  modelSwitch.pending ||
-                  harnessSwitch.pending ||
-                  (!importedAwaitingSetup && (modelLocked || sessionHydrating))
-                }
-                functionEntries={functionEntries}
-                searchFiles={searchFiles}
-                mentionContext={mentionContext}
-                onOpenFileMention={
-                  workingDirEnabled ? handleOpenFileMention : undefined
-                }
-                permissionMode={approvalSettings.settings.mode}
-                permissionModeLoading={!approvalSettings.loaded}
-                showPermissionMode={approvalEnabled}
-                thinkingLevel={thinkingLevel}
-                onThinkingLevelChange={handleThinkingLevelChange}
-                speed={speed}
-                onSpeedChange={side ? undefined : handleSpeedChange}
-                onModelChange={modelSwitch.request}
-                showWorkingDir={workingDirEnabled && !side}
-                workingDirPending={workingDirPending && !side}
-                workingDir={conversation.workingDir ?? null}
-                workingDirNoProject={workingDirNoProject}
-                showMemoryBank={
-                  !side &&
-                  backend.id === 'real' &&
-                  (conversationsCtx?.memoryAvailable ?? false)
-                }
-                memoryBank={conversation.memoryBank ?? null}
-                onMemoryBankChange={(next) =>
-                  conversationsCtx?.setMemoryBank(conversation.id, next)
-                }
-                agentOptions={agentOptions}
-                workingDirLocked={false}
-                defaultWorkingDir={defaultWorkingDir}
-                onWorkingDirChange={handleWorkingDirChange}
-                worktreePicker={
-                  worktreeEnabled
-                    ? { enabled: true, onPick: handlePickWorktree }
-                    : undefined
-                }
-                onPermissionModeChange={(next) =>
-                  void approvalSettings.setMode(next)
-                }
-                initialText={composerInitialText}
-                onTextChange={handleComposerTextChange}
-                initialAttachments={composerInitialAttachments}
-                onAttachmentsChange={handleComposerAttachmentsChange}
-                syncedAttachments={conversation.draftAttachments}
-                composerActions={composerActions}
-                agentPicker={agentPicker}
-                harnessPicker={harnessPicker}
-                harnessControls={harnessControls}
-                harness={harnessUi ? harnessId : undefined}
-                modelProviders={
-                  ownModelList ? ownModels.presentProviders : undefined
-                }
-                showSuggestions={welcome}
-                composerControls={composerControls?.footer}
-                projectControls={composerControls?.project}
-                onSubmit={handleSubmit}
-                onStop={handleStop}
-                stopping={stopping}
-                queuedForEdit={backend.removeQueued ? queuedForEdit : undefined}
-                onEditQueued={
-                  backend.removeQueued ? queuedEdits.edit : undefined
-                }
-                onReserveQueued={
-                  backend.removeQueued ? queuedEdits.reserve : undefined
-                }
-                onReleaseQueued={
-                  backend.removeQueued ? queuedEdits.release : undefined
-                }
-                onAbandonQueued={
-                  backend.removeQueued ? queuedEdits.abandon : undefined
-                }
-                onBrowseChange={setBrowsedQueuedId}
-                editQueuedRequest={editQueuedRequest}
-                isStreaming={streamingIndicator}
-                queueWhileStreaming={!!backend.queueMessage}
-                blocked={harnessBlocked}
-                submitBlocked={
-                  submitBlocked || modelSwitch.pending || harnessSwitch.pending
-                }
-                // An Enter while the transcript still loads (a side chat
-                // just opened) waits for it instead of doing nothing.
-                holdSubmit={sessionHydrating}
-                heldSends={heldSendsRef}
-                claimDraftSend={claimComposerSend}
-                autoFocus={
-                  (composerGeneration > 0 &&
-                  refilled.generation === composerGeneration
-                    ? refilled.hadCaret
-                    : side
-                      ? side.autoFocus === true
-                      : focusComposerOnOpen) && !harnessBlocked
-                }
-                externalInput={!side}
-                composerId={composerId}
-                sessionId={conversation.id}
-                compact={side?.compact}
-                header={
-                  side?.quote ? (
-                    <QuoteChip
-                      quote={side.quote}
-                      onRemove={side.onRemoveQuote}
-                      compact={side.compact}
-                    />
-                  ) : undefined
-                }
-                inputLabel={side?.placeholder}
-                idlePlaceholder={
-                  side?.placeholder ??
-                  idleComposerPlaceholder(
-                    conversation.agentProfile,
-                    conversation.messages.length > 0,
-                  )
-                }
-                blockedPlaceholder={
-                  conversationsCtx
-                    ? harnessComposerPlaceholder(conversationsCtx.harnessStatus)
-                    : undefined
-                }
+                host={composerHost}
+                choice={composerChoice}
               />
             </div>
           </footer>
@@ -5515,6 +5884,7 @@ export function ChatView({
               onSideChatsChanged={contextItems.refresh}
               onShowInConversation={showInConversation}
               onVisibleChange={setAsideVisible}
+              onContextShown={(shown) => setContextHidden(!shown)}
               onJumpToMessage={(id) => {
                 // A source outside the loaded history would leave the jump
                 // pending until some later page happened to load it.
@@ -5523,6 +5893,7 @@ export function ChatView({
                 }
               }}
               onAskAgent={askAgent}
+              folder={folderChoice}
             />
           </>
         ) : null}
