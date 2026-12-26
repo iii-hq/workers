@@ -100,9 +100,10 @@ function stepFunctions(step: PlanStep): string[] {
     case 'remove-workers':
       return ['compose::remove', 'compose::operation']
     case 'store-secret':
+      // `get` too: a key is stored only once its list of readers is read.
       return step.input.mode === 'import'
-        ? ['secrets::import', 'secrets::access']
-        : ['secrets::set', 'secrets::access']
+        ? ['secrets::import', 'secrets::access', 'secrets::get']
+        : ['secrets::set', 'secrets::access', 'secrets::get']
     case 'set-config':
       return ['configuration::list', 'configuration::get', 'configuration::set']
     case 'wait-models':
