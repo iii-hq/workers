@@ -29,7 +29,7 @@ pub fn text(board: &Board, view: Option<&View>, looking: &[Looking], catalog: &C
     text.part(who(board, looking));
     let Some(view) = view else {
         text.part(["It has no views yet: add one with add_view.".to_string()]);
-        return text.0;
+        return text.said;
     };
     text.part(views(board, view));
     text.part(
@@ -47,31 +47,36 @@ pub fn text(board: &Board, view: Option<&View>, looking: &[Looking], catalog: &C
                 .map(|(at, item)| format!("{}. {}", at + 1, widget(item, catalog))),
         ),
     );
-    text.0
+    text.said
 }
 
-/// Paragraphs, up to [`MAX_TEXT`]: one that does not fit says how many of its
-/// lines are left.
+/// Paragraphs, up to [`MAX_TEXT`]: the first that does not fit says how many
+/// of its lines are left, and is the last.
 #[derive(Default)]
-struct Text(String);
+struct Text {
+    said: String,
+    full: bool,
+}
 
 impl Text {
     fn part(&mut self, lines: impl IntoIterator<Item = String>) {
         let lines: Vec<String> = lines.into_iter().collect();
-        if lines.is_empty() {
+        if lines.is_empty() || self.full {
             return;
         }
-        if !self.0.is_empty() {
-            self.0 += "\n";
+        if !self.said.is_empty() {
+            self.said += "\n";
         }
         for (at, line) in lines.iter().enumerate() {
-            if self.0.len() + line.len() + LEFT > MAX_TEXT {
+            if self.said.len() + line.len() + LEFT > MAX_TEXT {
                 let left = lines.len() - at;
-                self.0 += &format!("… and {left} more that do not fit here; home::get has all.\n");
+                self.full = true;
+                self.said +=
+                    &format!("… and {left} more that do not fit here; home::get has all.\n");
                 return;
             }
-            self.0 += line;
-            self.0 += "\n";
+            self.said += line;
+            self.said += "\n";
         }
     }
 }

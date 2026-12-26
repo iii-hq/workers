@@ -307,6 +307,25 @@ async fn home_in_words_says_what_there_is_and_ends_in_time() {
     assert!(shown > 0 && text.ends_with(&left), "{text}");
 }
 
+#[tokio::test]
+async fn home_in_words_ends_in_time_with_many_devices_too() {
+    let there = catalog(json!([])).await;
+    let board = long(60);
+    let looking = (0..15).map(|at| Looking {
+        id: format!("{at:0>64}"),
+        name: "\u{1F3E0}".repeat(30),
+        form: Some("computer".to_string()),
+        view: Some("v1".to_string()),
+    });
+    let looking: Vec<_> = looking.collect();
+    for devices in 0..=looking.len() {
+        let text = look::text(&board, board.views.first(), &looking[..devices], &there);
+        assert!(text.len() <= 6 * 1024, "{devices} devices: {}", text.len());
+        assert_eq!(text.matches("do not fit here").count(), 1);
+        assert!(text.ends_with("home::get has all.\n"), "{text}");
+    }
+}
+
 /// What others wrote cannot pass for what this worker says, nor push it out.
 #[tokio::test]
 async fn home_in_words_has_no_line_that_somebody_else_wrote() {
