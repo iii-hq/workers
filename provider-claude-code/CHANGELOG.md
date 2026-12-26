@@ -4,6 +4,33 @@
 
 ### Added
 
+- **The model picker has Claude Code's own models, with `max`.** The harness
+  asks Claude Code for its models and their efforts instead of listing six
+  fixed ones with four efforts each; a gateway's models are listed when Claude
+  Code finds them (`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY`). Those of the
+  six it does not report, such as Opus 5.5, stay listed after them, unless
+  `availableModels` is set. The six are also the list when Claude Code does not
+  answer.
+- **`harness.models`** in `config.yaml`: models of your own (`id`,
+  `display_name?`, `efforts?`). One with the id of a reported model wins.
+- **Each model has its options in the picker**: `option_descriptors` on a row
+  of `claude-code::harness::models`, with the effort, Ultracode, fast mode,
+  thinking and the context window, where the model has them. Claude Code itself
+  says which it has and what each is at for you, with your `settings.json`.
+- **What you pick reaches Claude Code.** A turn may carry `model_options`
+  (`[{ id, value }]`), read before `thinking_level`, which has no word for
+  `max`; it needs a harness that sends them. From an older client the exact
+  effort comes as `reasoning_effort`. The effort goes to
+  `claude --effort`, the window into the model's name, and the switches into the
+  conversation's own settings file, never into yours. A pick stays until it
+  changes, also through a restart of the worker and a move to another account.
+  Another switch restarts the session once, under the same Claude session id. An
+  option the model does not have is ignored and an effort it does not have is
+  lowered, and the conversation says so; any other wrong value fails the turn.
+  An agent's sub-agent cannot turn on Ultracode or fast mode this way.
+- **A picked effort wins over `CLAUDE_CODE_EFFORT_LEVEL`** in the `env` of your
+  settings, for that conversation. Before, Claude Code ran at the variable's.
+
 - **Files in a reply open on a click.** The note sessions get about iii asks
   for each file a reply names as a link to its absolute path, with the line,
   as `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
@@ -132,6 +159,11 @@
 
 ### Fixed
 
+- **Thinking off no longer fails on Opus 5.6 and Sonnet 5.6.** They always
+  think and refuse `{type: "disabled"}`, but were taken for Opus 5 and
+  Sonnet 5, which accept it. The provider now runs them at the lowest effort
+  with a warning, as it does Opus 5.5, and their model rows say
+  `supports_thinking_off: false`.
 - **A message to a continued conversation is no longer left unsent.** When
   Claude Code had to be continued (after a restart of the computer, say), the
   message could be typed before Claude Code read its input: it stood in the
@@ -286,6 +318,13 @@
   subfolder (`git:push`) are listed as well.
 
 ### Changed
+
+- **No 1M context window for a model nobody described.** Models Claude Code
+  has a smaller window for (Opus 4.6, Sonnet 4.6, the 4.5 ones) get 200k, and
+  a gateway's model none, unless Claude Code's settings size it; the context
+  meter then shows no limit in a conversation that starts on one, and the last
+  model's in one that moves there. `[1m]` stays on a model that needs it to
+  have that window.
 
 - **A command alone in a message takes its whole name.** The Enter picked the
   one most like it from Claude Code's list, so these ran and don't any more:

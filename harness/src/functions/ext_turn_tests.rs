@@ -519,7 +519,10 @@ async fn a_foreign_send_appends_records_and_calls_the_worker() {
         request(json!({
             "session_id": "s1", "message": "hello", "model": "m", "provider": "acp-fake",
             "idempotency_key": "k1",
-            "options": { "thinking_level": "high", "metadata": { "fs_scope": { "root": "/work" } } }
+            "options": {
+                "model_options": [{ "id": "effort", "value": "high" }, { "id": "ultracode", "value": true }],
+                "metadata": { "fs_scope": { "root": "/work" } }
+            }
         })),
     )
     .await
@@ -546,7 +549,9 @@ async fn a_foreign_send_appends_records_and_calls_the_worker() {
         vec![json!({
             "session_id": "s1", "turn_id": record.turn_id, "harness": "acp-fake",
             "message": appended[0]["message"], "user_entry_id": "e_idem_k1",
-            "model": "m", "provider": "acp-fake", "thinking_level": "high", "cwd": "/work"
+            "model": "m", "provider": "acp-fake", "thinking_level": "high",
+            "model_options": [{ "id": "effort", "value": "high" }, { "id": "ultracode", "value": true }],
+            "cwd": "/work"
         })]
     );
     assert_eq!(
@@ -1018,6 +1023,8 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         model: None,
         provider: None,
         thinking_level: None,
+        reasoning_effort: None,
+        model_options: None,
         cwd: None,
         reason: None,
         result_error: None,
@@ -1152,6 +1159,8 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         model: None,
         provider: None,
         thinking_level: None,
+        reasoning_effort: None,
+        model_options: None,
         cwd: None,
         reason: None,
         result_error: None,
@@ -1977,6 +1986,8 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         model: None,
         provider: None,
         thinking_level: None,
+        reasoning_effort: None,
+        model_options: None,
         cwd: None,
         reason: None,
         result_error: None,

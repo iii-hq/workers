@@ -1167,6 +1167,7 @@ mod tests {
             debug: false,
             others_content: Vec::new(),
             engine_url: None,
+            models: Vec::new(),
         };
         std::fs::create_dir_all(&config.state_dir).unwrap();
         let engine = crate::accounts::testing::FakeEngine::new(|id, _| match id {
@@ -1460,6 +1461,7 @@ mod tests {
                 mode_reset: false,
                 waits_ms: None,
                 own_settings: true,
+                options: Default::default(),
             })
         });
         // Another model, while Claude Code works: typed into as it is.
@@ -1467,6 +1469,7 @@ mod tests {
             model: Some("claude-opus-5-5".into()),
             effort: None,
             skip_permissions: None,
+            options: None,
         };
         assert!(matches!(w.ensure_claude("c1", &want).await, Ok(false)));
         let calls = calls(root);

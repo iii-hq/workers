@@ -1,5 +1,5 @@
 {
-  "description": "A provider reconciled its catalog slice. Event: { provider, count }. Takes no args; filter on input.provider.",
+  "description": "A provider reconciled its catalog slice, or a new model file changed how its models read. Event: { provider, count }. Takes no args; filter on input.provider.",
   "function_id": "router::models::on-changed",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

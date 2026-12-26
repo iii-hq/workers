@@ -148,8 +148,8 @@
         },
         "type": "object"
       },
-      "Model": {
-        "description": "The capability record (README § Model descriptor).",
+      "ListedModel": {
+        "description": "A catalog row as a picker reads it: the model, and what can be chosen for it.",
         "properties": {
           "context_window": {
             "format": "uint64",
@@ -183,10 +183,24 @@
               "null"
             ]
           },
+          "legacy": {
+            "description": "An older model, for a picker to fold away.",
+            "type": "boolean"
+          },
           "max_output_tokens": {
             "format": "uint64",
             "minimum": 0.0,
             "type": "integer"
+          },
+          "option_descriptors": {
+            "description": "The model's options in the order to show them, the effort first; a person's picks go to `harness::send` as `options.model_options`. Empty when there is nothing to choose, absent on speech models.",
+            "items": {
+              "$ref": "#/definitions/OptionDescriptor"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "pricing": {
             "anyOf": [
@@ -294,6 +308,155 @@
         ],
         "type": "object"
       },
+      "OptionChoice": {
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "isDefault": {
+            "type": "boolean"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "type": "object"
+      },
+      "OptionDescriptor": {
+        "description": "One option of a model. `options`, `current_value` as text and `prompt_injected_values` belong to a `select`, `current_value` as a boolean to a `boolean`.",
+        "oneOf": [
+          {
+            "properties": {
+              "currentValue": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "options": {
+                "items": {
+                  "$ref": "#/definitions/OptionChoice"
+                },
+                "type": "array"
+              },
+              "promptInjectedValues": {
+                "description": "Choices set by a word in the prompt: shown there, never picked.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "role": {
+                "anyOf": [
+                  {
+                    "$ref": "#/definitions/OptionRole"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "enum": [
+                  "select"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "label",
+              "options",
+              "type"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "currentValue": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "role": {
+                "anyOf": [
+                  {
+                    "$ref": "#/definitions/OptionRole"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": {
+                "enum": [
+                  "boolean"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "label",
+              "type"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "OptionRole": {
+        "oneOf": [
+          {
+            "description": "The reasoning control, whatever its id.",
+            "enum": [
+              "reasoning"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "An agent's own session mode, which can skip approvals.",
+            "enum": [
+              "mode"
+            ],
+            "type": "string"
+          }
+        ]
+      },
       "PriceTier": {
         "description": "The card a request is billed on once its prompt passes `above_prompt_tokens`, USD per million tokens like the base card. A rate left out is the base card's.",
         "properties": {
@@ -384,6 +547,10 @@
       "ReasoningEffort": {
         "description": "One provider-native reasoning effort advertised for a specific model.\n\nValues intentionally remain strings: provider catalogs can add efforts without requiring a router-wide enum release first.",
         "properties": {
+          "default": {
+            "description": "The model runs at this effort when a request names none. On at most one effort of a model, on none when nobody says.",
+            "type": "boolean"
+          },
           "description": {
             "type": [
               "string",
@@ -571,7 +738,7 @@
     "properties": {
       "models": {
         "items": {
-          "$ref": "#/definitions/Model"
+          "$ref": "#/definitions/ListedModel"
         },
         "type": "array"
       }

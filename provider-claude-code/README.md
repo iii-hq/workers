@@ -255,9 +255,42 @@ What the Chat gets:
   transcript, when the worker starts Claude Code again for the conversation,
   or when the worker restarts and finds that conversation's Claude Code gone
   or started after the sub-agent last wrote.
-- **Model and effort.** The models are this provider's (`claude-code/…`). A
-  switch restarts the session as a copy that carries the whole conversation
-  (Claude Code keeps the options a background session started with).
+- **Model and effort.** The models are the ones Claude Code itself reports,
+  a gateway's among them, each with its own efforts up to `max`, and your own
+  (`harness.models`, below). The worker asks Claude Code when it starts and
+  then at most every 10 minutes (after a run that failed, every minute), with
+  no prompt, so it sends nothing to a model; the last answer is served meanwhile. With no answer (no `claude`, or
+  one too old to say) the picker has a fixed list. An effort the model does
+  not have runs at the next one below, and the conversation says so; a word
+  that is no effort fails the turn. A model whose context window nobody said
+  is listed without one. Another model or effort restarts the session as a copy that carries
+  the whole conversation (Claude Code keeps the options a background session
+  started with).
+- **A model's options** (`option_descriptors` on its row; picked with a turn's
+  `model_options`). Each is there only where the model has it, and at what
+  Claude Code does for you when you pick nothing, up to 10 minutes after you
+  change your settings:
+
+  | Option | Who says the model has it | How Claude Code gets the pick |
+  | :- | :- | :- |
+  | `effort` | Claude Code | `--effort`; your `CLAUDE_CODE_EFFORT_LEVEL` is emptied for the conversation, for it would win |
+  | `ultracode` | Claude Code (not with workflows turned off) | the setting `ultracode` |
+  | `fastMode` | Claude Code | the setting `fastMode` |
+  | `thinking` | Claude Code | the setting `alwaysThinkingEnabled` |
+  | `contextWindow` | this worker: Opus 4.6 and Sonnet 4.6 | `--model`, with `[1m]` for the large one |
+
+  The settings go into the conversation's own file, never into yours. A pick
+  stays until it changes: an option a turn's list leaves out goes back to its
+  default, and a turn with no list keeps them all. A switch alone restarts the
+  session once, under the same Claude session id. An option the model does not
+  have is ignored and the conversation says so; a value the option does not
+  have fails the turn. On Opus 5, `xhigh` and `max` need thinking: without it
+  they run at `high`, and the conversation says so. Fast mode is paid from
+  usage credits on a subscription, and Claude Code may turn it off (no credits,
+  or your organization does not allow it). An agent's sub-agent never gets
+  Ultracode or fast mode by a pick: Ultracode starts sub-agents without a limit
+  and, in auto mode, workflows without asking. An `ultracode` or `fastMode` in
+  your own `settings.json` counts there as in any session.
 - **What is typed is the message.** Control characters never reach the
   terminal, and neither do the characters nobody sees that Claude Code takes
   out by itself, such as the marks around a phone number copied on a phone:
@@ -1272,7 +1305,26 @@ harness:
   permissions:
     others_content_patterns: [comment, message, mail, inbox, chat, issue, ticket, thread, channel, review]
                            # MCP tool name parts that read other people's words (others_content)
+  models:                  # your own models, beside the ones Claude Code reports (default: none)
+    - id: acme/large       # what `claude --model` takes
+      display_name: Large  # optional
+      efforts: [low, high, max]  # optional; [] for a model with none to choose
 ```
+
+The models are those Claude Code reports, then those of the fixed list it does
+not report, such as Opus 5.5, unless its settings have `availableModels`.
+
+A model of `models` with the id of a reported one takes its place; what it
+leaves out stays as reported. For a new id, the name is the id and the efforts
+are all of `claude --effort`'s.
+
+Claude Code lists a gateway's models when its settings have
+`CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY` and `ANTHROPIC_BASE_URL` in their
+`env`. It asks the gateway after it answered the worker, so the worker lets
+that run go on for as long as discovery may take
+(`CLAUDE_CODE_GATEWAY_MODEL_DISCOVERY_TIMEOUT_MS`, 3 s by default, 30 s at
+most here). The run reaches the gateway's address only, and directly: one that
+needs a proxy is not found by it, but by the conversations themselves.
 
 `compact` (on by default) declares `capabilities.compact`: harness 1.18.0 and
 later pass the Chat's `/compact` on to a harness declaring it (chat-harnesses
@@ -1349,7 +1401,7 @@ Regenerate the wire-schema goldens with `UPDATE_GOLDENS=1 cargo test`.
 | a `claude-code` turn fails with `Claude Code refused --dangerously-skip-permissions, which harness.claude_args add: …` | `harness.claude_args` hold the flag, and Claude Code's Bypass Permissions warning was never accepted in that folder (or it runs as root) | turn Skip permission prompts on for the project or on the Claude Code screen (the worker then accepts the warning), or remove the flag from `claude_args` |
 | a `claude-code` turn fails with `Claude Code kept showing its Bypass Permissions warning …` | the warning came back after "Yes, I accept" was chosen twice in the session's terminal | send the message again, or turn Skip permission prompts off |
 | the worker logs `the background session is left in the daemon's list: claude rm could delete what it holds`, and a restart continues the conversation under a new id | the session entered a git worktree of its own (EnterWorktree), ran in another folder, or something about it could not be read (the daemon's listing, its job record, its transcript): `claude rm` could delete that worktree, so the worker leaves the stopped session listed | nothing to do; to clear the list, check the worktree its job names (`<folder>/jobs/<id>/state.json`, `worktreePath`), then run `env CLAUDE_CONFIG_DIR=<folder> claude agents --all` and `env CLAUDE_CONFIG_DIR=<folder> claude rm <id>` by hand (`<folder>`: `~/.claude` or the account's folder named in the log); `claude rm` also deletes that worktree when it is clean |
-| the Chat says "Claude Code is still working in the background; the new settings apply when it finishes." | a setting changed (skip permission prompts, account, model, effort) while Claude Code works, waits on a question or a dialog, or runs a sub-agent: the restart waits | answer what it waits on (in the Chat, or in its terminal with `claude attach <id>`); the next message after it is idle restarts it. A sub-agent quiet for 10 minutes stops holding it |
+| the Chat says "Claude Code is still working in the background; the new settings apply when it finishes." | a setting changed (skip permission prompts, account, model, effort or another option) while Claude Code works, waits on a question or a dialog, or runs a sub-agent: the restart waits | answer what it waits on (in the Chat, or in its terminal with `claude attach <id>`); the next message after it is idle restarts it. A sub-agent quiet for 10 minutes stops holding it |
 | a `claude-code` conversation fails with `The folder was not trusted.` | the folder-trust card was refused or dismissed | send again and choose **Trust** on the card |
 | a `claude-code` turn fails with `The Claude Code account for this turn could not be decided.` | the harness asked tmux (or the projects) twice for the turn's account, with no answer | start the tmux worker, then try again |
 | a conversation pinned to an account fails with `The Claude Code account "…" is not signed in …` (or `The sign-in of the Claude Code account "…" has expired …`) | tmux has no sign-in for that account (when the turn started, or when Claude Code sent a request) | sign in to the account again from Claude Code accounts in the iii app or the ADE, then try again |

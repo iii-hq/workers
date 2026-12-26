@@ -833,6 +833,7 @@ async fn the_list_says_bypass_while_claude_code_skips_permission_prompts() {
         mode_reset: false,
         waits_ms: None,
         own_settings: true,
+        options: Default::default(),
     };
     w.record_rule(
         "c1",
@@ -1756,6 +1757,7 @@ fn launched() -> crate::cli::sess::Launch {
         mode_reset: false,
         waits_ms: None,
         own_settings: true,
+        options: Default::default(),
     }
 }
 

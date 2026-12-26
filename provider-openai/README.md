@@ -58,14 +58,32 @@ and costs nothing).
   strict `json_schema` mode; without one, `json_object` mode (the caller
   must mention "JSON" in the prompt per OpenAI's rules). Every curated
   record declares `supports_structured_output: true`.
-- **Reasoning:** `thinking_level` maps to the selected transport's reasoning
-  field per model
-  family (`src/reasoning.rs` — the ladders encode real 400s: o1 and
-  chat-tuned variants take no param, pro is high-only, xhigh is gpt-5.2+).
-  Responses reasoning summaries are relayed as thinking blocks. Chat
+- **Reasoning:** request a level with `thinking_level`, or name one of the
+  model's own with `provider_options: {"openai": {"reasoning_effort": "max"}}`,
+  which wins when both are set. Either goes out as `reasoning.effort`
+  (Responses) or `reasoning_effort` (Chat Completions). Which levels a model
+  takes, and whether it can be turned off, comes from its catalog row, which the
+  router fills from its [model
+  file](https://github.com/iii-hq/workers/blob/main/llm-router/README.md#thinking-levels):
+  OpenAI's `GET /v1/models` lists ids only. A level the model does not take
+  becomes the nearest one it does (below first, never up to `max`), with a
+  warning. A name neither the model nor this worker knows, or a value that is no
+  text, is refused with the levels to choose from. `off` is sent as `none` where
+  the model accepts it, else as its lowest level, with a warning. With no level
+  chosen nothing is sent and the model runs at its own default. OpenAI documents
+  that Chat Completions can refuse `max` for a model that takes it on Responses;
+  it is sent as chosen, and the refusal reaches the caller. A model the file does
+  not name follows the one it is a variant of (`gpt-5.6-cyber` → `gpt-5.6`); the
+  o1 and chat-tuned models, and other models of a compatible server, are sent no
+  level. Responses reasoning summaries are relayed as thinking blocks. Chat
   Completions still exposes only `completion_tokens_details.reasoning_tokens`
-  as `usage.reasoning`. Luna requests with function tools on the legacy path
-  force `reasoning_effort: none`, matching that endpoint's compatibility rule.
+  as `usage.reasoning`. OpenAI's Chat Completions
+  calls functions of models from GPT-5.4 on only with `reasoning_effort: none`,
+  so a request with function tools sends that on the models that take it, with a
+  warning when a named level, or the model's own default, is lost to it. At
+  another endpoint a level somebody named is kept, except on `gpt-6-sol` and the
+  Luna models. An id with the gateway's own prefix (`openai/gpt-5.5`,
+  `openai/gpt-6-sol`) keeps it too and gets no `none` by itself, but for Luna's.
 - **Prompt caching:** automatic on OpenAI's side — no request markers.
   `prompt_cache_key` routes requests that share a prefix to one cache shard:
   a caller's `provider_options.openai.prompt_cache_key` wins, else a key
@@ -91,7 +109,8 @@ and costs nothing).
   so nothing is sent. `prompt_tokens_details.cached_tokens` lands on
   `usage.cache_read`.
 - **Curated snapshot:** `src/curated.rs` carries windows / output ceilings /
-  capability flags / pricing (USD per MTok). Update it against the
+  capability flags / pricing (USD per MTok). Reasoning levels are not in it: they
+  are in the router's `model-manifest.json`. Update it against the
   [official model specifications](https://developers.openai.com/api/docs/models)
   when OpenAI ships new models — discovery only supplies bare ids.
   GPT-5.4 / Pro, GPT-5.5 / Pro, GPT-5.6 / Sol / Terra / Luna,
@@ -102,6 +121,12 @@ and costs nothing).
   context windows.
   All of these models have 128,000-token output ceilings. Context-tiered
   pricing is intentionally omitted from the flat-rate catalog fields.
+
+**Upgrading: update `llm-router` together with this worker.** With a router whose
+model file does not have the OpenAI models yet, the console keeps its general
+list of levels, without `max`; every level in it and Off still work, and `max`
+can be sent by name. With an older worker and a newer router, `max` is offered
+but ignored without a warning: the model runs at its own default.
 
 ## Fast mode
 
