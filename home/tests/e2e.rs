@@ -1,0 +1,586 @@
+//! The worker against an engine and State of its own: see `common/live.rs`.
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use common::live::{Live, call, call_as_agent};
+use iii_home::model::Board;
+use iii_sdk::errors::Error;
+use iii_sdk::{Capture, IIIClient, RegisterFunction, Source};
+use serde_json::{Value, json};
+use serial_test::serial;
+
+type Seen = Arc<Mutex<Vec<Value>>>;
+
+fn code(answer: Result<Value, Error>) -> String {
+    match answer {
+        Err(Error::Remote { code, .. }) => code,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+/// What an observer of `event` is told.
+async fn observe(iii: &IIIClient, event: &str) -> Seen {
+    let seen = Seen::default();
+    let into = seen.clone();
+    let target = format!("test::{}", event.replace("::", "-"));
+    iii.register_function(
+        &target,
+        RegisterFunction::new(move |told: Value| {
+            into.lock().unwrap().push(told["output"].clone());
+            Ok::<_, Error>(json!({}))
+        }),
+    );
+    let source = Source::function(event).capture([Capture::Output]);
+    let observer = iii.observe(source, &target);
+    observer.ready().await.expect("the event is observed");
+    // It lives as long as the connection.
+    std::mem::forget(observer);
+    seen
+}
+
+fn revs(seen: &Seen) -> Vec<u64> {
+    let seen = seen.lock().unwrap();
+    seen.iter()
+        .map(|event| event["rev"].as_u64().unwrap())
+        .collect()
+}
+
+fn board(answer: Value) -> Board {
+    serde_json::from_value(answer).unwrap()
+}
+
+async fn get(iii: &IIIClient) -> Board {
+    board(call(iii, "home::get", json!({})).await.unwrap())
+}
+
+fn mac() -> Value {
+    json!({ "id": "mac", "name": "Ana's Mac", "form": "computer" })
+}
+
+fn today(items: &[&str]) -> Value {
+    let items: Vec<_> = items
+        .iter()
+        .map(|kind| json!({ "id": kind, "kind": kind, "size": "M" }))
+        .collect();
+    json!({ "device": mac(), "items": items, "saved": true })
+}
+
+fn add(kind: &str, id: &str) -> Value {
+    json!({ "ops": [{ "op": "add", "view": "Today", "kind": kind }], "change_id": id })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {
+    let Some(live) = Live::start().await else {
+        return;
+    };
+    let phone = live.connect_to_home("ide-android-1").await;
+    let changes = observe(&phone, "home::on-changed").await;
+    let shown = observe(&phone, "home::on-show").await;
+    assert_eq!(get(&phone).await, Board::default());
+
+    let brought = call(&phone, "home::import", today(&["chat", "tmux"])).await;
+    let brought = brought.unwrap();
+    let view = brought["view"].as_str().unwrap().to_string();
+    assert_eq!(brought["board"]["views"][0]["name"], "Today");
+    assert_eq!(
+        brought["board"]["views"][0]["made_by"]["device"]["name"],
+        "Ana's Mac"
+    );
+
+    // Nobody shows Home yet.
+    let nobody = call(&phone, "home::show", json!({ "view": "Today" })).await;
+    assert_eq!(nobody.unwrap(), json!({ "device": null }));
+    let temp = json!({ "ops": [{ "op": "add_view", "name": "Sync", "temp": true }] });
+    let refused = call_as_agent(&phone, "home::apply", temp.clone()).await;
+    assert_eq!(code(refused), "HOME_BAD_OP");
+
+    let here = json!({ "device": mac(), "view": view, "visible": true });
+    let here = call(&phone, "home::here", here).await.unwrap();
+    assert_eq!(here, json!({ "ok": true }));
+    let look = call_as_agent(&phone, "home::look", json!({}))
+        .await
+        .unwrap();
+    assert_eq!(look["view"], *view);
+    assert_eq!(look["devices"][0]["name"], "Ana's Mac");
+    let text = look["text"].as_str().unwrap();
+    for said in [
+        "Ana's Mac (computer, id mac) shows \"Today\"",
+        "1. chat | Chat (chat) | M",
+    ] {
+        assert!(text.contains(said), "{text}");
+    }
+
+    // An agent changes it.
+    let ops = json!({
+        "ops": [
+            { "op": "add", "view": "today", "kind": "engine", "before": "tmux" },
+            { "op": "resize", "view": "today", "id": "chat", "size": "L" },
+        ],
+        "note": "The engine beside the terminals",
+    });
+    let done = call_as_agent(&phone, "home::apply", ops).await.unwrap();
+    assert_eq!((&done["prev_rev"], &done["rev"]), (&json!(1), &json!(2)));
+    assert_eq!(
+        done["change"]["ops"],
+        json!([
+            { "op": "add", "view": view, "id": "engine", "kind": "engine", "size": "M", "at": 1 },
+            { "op": "resize", "view": view, "id": "chat", "size": "L" },
+        ])
+    );
+    live.until("the change is told", async || revs(&changes) == [1, 2])
+        .await;
+    let told = changes.lock().unwrap()[1].clone();
+    assert_eq!(told["by"], json!({ "kind": "agent", "session_id": "s-1" }));
+    assert_eq!(told["note"], "The engine beside the terminals");
+    assert_eq!(told["ops"], done["change"]["ops"]);
+    assert_eq!(told["views"], done["views"]);
+    assert_eq!(told["order"], json!([view]));
+
+    // Its view for an answer is the device's that looks at Home.
+    let done = call_as_agent(&phone, "home::apply", temp).await.unwrap();
+    assert_eq!(done["views"][0]["temp"]["device"], "mac");
+    let point = json!({ "view": "Today", "widgets": ["engine"], "for_ms": 3000 });
+    let pointed = call_as_agent(&phone, "home::show", point).await.unwrap();
+    assert_eq!(pointed["device"]["id"], "mac");
+    live.until("it is told", async || !shown.lock().unwrap().is_empty())
+        .await;
+    assert_eq!(
+        shown.lock().unwrap()[0],
+        json!({
+            "device": "mac", "view": view, "widgets": ["engine"], "for_ms": 3000,
+            "clear": false, "by": { "kind": "agent", "session_id": "s-1" },
+        })
+    );
+    let wrong = json!({ "widgets": ["storage"] });
+    assert_eq!(
+        code(call(&phone, "home::show", wrong).await),
+        "HOME_UNKNOWN_WIDGET"
+    );
+    assert_eq!(
+        code(call(&phone, "home::show", json!({})).await),
+        "HOME_BAD_OP"
+    );
+
+    // The person takes back the last, then the one before.
+    let undo = json!({ "device": mac() });
+    let undone = call(&phone, "home::undo", undo.clone()).await.unwrap();
+    assert_eq!(undone["order"], json!([view]));
+    call(&phone, "home::undo", undo).await.unwrap();
+    let now = get(&phone).await;
+    let kinds: Vec<_> = now.views[0].items.iter().map(|item| &item.kind).collect();
+    assert_eq!(kinds, ["chat", "tmux"]);
+    assert_eq!(now.views[0].items[0].size, "M");
+    live.until("all is told", async || revs(&changes) == [1, 2, 3, 4, 5])
+        .await;
+    let told = changes.lock().unwrap()[4].clone();
+    assert_eq!(told["undo"], true);
+    assert_eq!(told["by"]["device"]["name"], "Ana's Mac");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_device_is_known_by_its_name() {
+    let Some(live) = Live::start().await else {
+        return;
+    };
+    let iii = live.connect_to_home("ide-android-1").await;
+    let shown = observe(&iii, "home::on-show").await;
+    call(&iii, "home::import", today(&["chat"])).await.unwrap();
+    let phone = json!({ "id": "phone-1", "name": "Ana's phone", "form": "phone" });
+    let here = |device: Value, visible: bool| json!({ "device": device, "visible": visible });
+    call(&iii, "home::here", here(mac(), true)).await.unwrap();
+    call(&iii, "home::here", here(phone.clone(), true))
+        .await
+        .unwrap();
+
+    let show = |device: &str| json!({ "view": "Today", "device": device });
+    for (named, id) in [("ana's mac", "mac"), ("phone-1", "phone-1")] {
+        let shown = call_as_agent(&iii, "home::show", show(named))
+            .await
+            .unwrap();
+        assert_eq!(shown["device"]["id"], id);
+    }
+    // Without a name: who came to Home last.
+    let last = json!({ "clear": true });
+    let last = call_as_agent(&iii, "home::show", last).await.unwrap();
+    assert_eq!(last["device"]["name"], "Ana's phone");
+    live.until("each is told", async || shown.lock().unwrap().len() == 3)
+        .await;
+    let nobodys = call_as_agent(&iii, "home::show", show("Leo's Mac")).await;
+    assert_eq!(code(nobodys), "HOME_BAD_OP");
+
+    let temp = |device: &str| json!({ "ops": [{ "op": "add_view", "name": "Sync", "temp": { "device": device } }] });
+    let done = call_as_agent(&iii, "home::apply", temp("Ana's Mac")).await;
+    assert_eq!(done.unwrap()["views"][0]["temp"]["device"], "mac");
+    let nobodys = call_as_agent(&iii, "home::apply", temp("Leo's Mac")).await;
+    assert_eq!(code(nobodys), "HOME_BAD_OP");
+
+    // One that went away shows nothing.
+    call(&iii, "home::here", here(phone, false)).await.unwrap();
+    let away = call_as_agent(&iii, "home::show", show("phone-1")).await;
+    assert_eq!(code(away), "HOME_BAD_OP", "nothing is kept of it");
+    call(&iii, "home::here", here(mac(), false)).await.unwrap();
+    let away = call_as_agent(&iii, "home::show", show("mac")).await;
+    assert_eq!(away.unwrap(), json!({ "device": null }));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn agents_speak_for_no_device() {
+    let Some(live) = Live::start().await else {
+        return;
+    };
+    let iii = live.connect_to_home("ide-android-1").await;
+    let refused = call_as_agent(&iii, "home::import", today(&["chat"])).await;
+    assert_eq!(code(refused), "HOME_PERSON_ONLY");
+    let here = json!({ "device": mac(), "visible": true });
+    let refused = call_as_agent(&iii, "home::here", here).await;
+    assert_eq!(code(refused), "HOME_PERSON_ONLY");
+    assert_eq!(get(&iii).await.rev, 0);
+
+    // One that runs outside iii says its chat, and is an agent by it.
+    call(&iii, "home::import", today(&["chat"])).await.unwrap();
+    let changes = observe(&iii, "home::on-changed").await;
+    let mut ops = add("tmux", "a");
+    ops["session_id"] = json!("s-9");
+    call(&iii, "home::apply", ops.clone()).await.unwrap();
+    live.until("it is told", async || !changes.lock().unwrap().is_empty())
+        .await;
+    let by = changes.lock().unwrap()[0]["by"].clone();
+    assert_eq!(by, json!({ "kind": "agent", "session_id": "s-9" }));
+    // Nobody speaks for another chat.
+    ops["change_id"] = json!("b");
+    assert_eq!(
+        code(call_as_agent(&iii, "home::apply", ops).await),
+        "HOME_BAD_OP"
+    );
+    // What is no request says what is wrong with it.
+    match call(&iii, "home::apply", json!({ "op": "add" })).await {
+        Err(Error::Remote { code, message, .. }) => {
+            assert_eq!(code, "HOME_BAD_OP");
+            assert!(message.contains("ops"), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn two_devices_at_once_lose_nothing_and_end_the_same() {
+    let Some(live) = Live::start().await else {
+        return;
+    };
+    let one = live.connect_to_home("ide-android-1").await;
+    let two = live.connect("ide-ios-2").await;
+    call(&one, "home::import", today(&["chat"])).await.unwrap();
+    let start = get(&two).await;
+    let changes = observe(&two, "home::on-changed").await;
+
+    let device = |iii: Arc<IIIClient>, name: &'static str| async move {
+        for at in 0..20 {
+            let ops = json!({
+                "ops": [{ "op": "add_view", "name": format!("{name} {at}"), "temp": { "device": format!("{name}{}", at / 3) } }],
+                "change_id": format!("{name}-{at}"), "strict": false,
+            });
+            // Each is sent twice, as after an answer that was lost.
+            let (first, again) = tokio::join!(
+                call(&iii, "home::apply", ops.clone()),
+                call(&iii, "home::apply", ops)
+            );
+            assert_eq!(first.unwrap(), again.unwrap());
+        }
+    };
+    tokio::join!(device(one.clone(), "a"), device(two.clone(), "b"));
+
+    let end = get(&one).await;
+    assert_eq!(end.rev, start.rev + 40);
+    assert_eq!(end.views.len(), 41);
+    live.until("all is told", async || changes.lock().unwrap().len() == 40)
+        .await;
+    // Put on in the order they came, the events make the same board.
+    let mut heard = start;
+    for event in changes.lock().unwrap().iter() {
+        assert_eq!(event["prev_rev"], heard.rev);
+        let views: Vec<iii_home::model::View> =
+            serde_json::from_value(event["views"].clone()).unwrap();
+        for view in views {
+            match heard.views.iter_mut().find(|old| old.id == view.id) {
+                Some(old) => *old = view,
+                None => heard.views.push(view),
+            }
+        }
+        let order: Vec<String> = serde_json::from_value(event["order"].clone()).unwrap();
+        heard.views.retain(|view| order.contains(&view.id));
+        heard
+            .views
+            .sort_by_key(|view| order.iter().position(|id| *id == view.id));
+        heard.rev = event["rev"].as_u64().unwrap();
+    }
+    assert_eq!(heard, end);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn home_outlives_the_worker_the_engine_and_state() {
+    let Some(mut live) = Live::start().await else {
+        return;
+    };
+    let iii = live.connect_to_home("ide-android-1").await;
+    call(&iii, "home::import", today(&["chat"])).await.unwrap();
+    let first = call(&iii, "home::apply", add("tmux", "a")).await.unwrap();
+    let kept = get(&iii).await;
+
+    let changes = observe(&iii, "home::on-changed").await;
+    live.kill_home();
+    live.start_home();
+    live.home_is_there(&iii).await;
+    assert_eq!(get(&iii).await, kept);
+    let again = call(&iii, "home::apply", add("tmux", "a")).await;
+    assert_eq!(again.unwrap(), first);
+    // It may have died before it said the last change, so it says it again.
+    live.until("the last change is told", async || revs(&changes) == [2])
+        .await;
+
+    // State goes: Home is read, and not changed.
+    live.kill_state();
+    live.until("State is gone", async || {
+        call(&iii, "state::get", json!({ "scope": "a", "key": "b" }))
+            .await
+            .is_err()
+    })
+    .await;
+    assert_eq!(get(&iii).await, kept);
+    let refused = call(&iii, "home::apply", add("engine", "b")).await;
+    assert_eq!(code(refused), "HOME_STATE_UNAVAILABLE");
+    live.start_state("file_based");
+    live.until("the change is made once State is back", async || {
+        call(&iii, "home::apply", add("engine", "b")).await.is_ok()
+    })
+    .await;
+    let kept = get(&iii).await;
+    assert_eq!((kept.rev, kept.views[0].items.len()), (3, 3));
+
+    // The whole machine, as a power cut would.
+    live.kill_engine();
+    live.kill_state();
+    live.kill_home();
+    live.start_engine().await;
+    live.start_state("file_based");
+    live.start_home();
+    live.home_is_there(&iii).await;
+    assert_eq!(get(&iii).await, kept);
+    call(&iii, "home::undo", json!({})).await.unwrap();
+    assert_eq!(get(&iii).await.views[0].items.len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_state_that_keeps_nothing_gets_home_again() {
+    let Some(mut live) = Live::new() else { return };
+    live.start_engine().await;
+    live.start_state("in_memory");
+    live.start_home();
+    let iii = live.connect_to_home("ide-android-1").await;
+    call(&iii, "home::import", today(&["chat"])).await.unwrap();
+    live.kill_state();
+    live.start_state("in_memory");
+    let kept = get(&iii).await;
+    live.until("Home is written again", async || {
+        let ask = json!({ "scope": "home_board", "key": "board" });
+        let stored = call(&iii, "home::state::get", ask).await;
+        stored.is_ok_and(|stored| stored["board"] == json!(kept))
+    })
+    .await;
+    live.kill_home();
+    live.start_home();
+    live.home_is_there(&iii).await;
+    assert_eq!(get(&iii).await, kept);
+}
+
+/// A State that stops at the write of the board, for `kill -9` to find the
+/// worker between it and the record of the change.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn killed_between_the_record_and_the_board_it_did_nothing() {
+    let Some(mut live) = Live::new() else { return };
+    live.start_engine().await;
+    let state = live.connect("state").await;
+    let has: Arc<Mutex<std::collections::BTreeMap<String, Value>>> = Arc::default();
+    let stops = Arc::new(Mutex::new(false));
+    let stopped = Arc::new(tokio::sync::Notify::new());
+    let at = |ask: &Value| {
+        format!(
+            "{}/{}",
+            ask["scope"].as_str().unwrap(),
+            ask["key"].as_str().unwrap()
+        )
+    };
+    state.register_function(
+        "state::claim-namespace",
+        RegisterFunction::new(|_: Value| Ok::<_, Error>(json!({ "claimed": true }))),
+    );
+    let records = has.clone();
+    state.register_function(
+        "home::state::get",
+        RegisterFunction::new(move |ask: Value| {
+            let record = records.lock().unwrap().get(&at(&ask)).cloned();
+            Ok::<_, Error>(record.unwrap_or_default())
+        }),
+    );
+    let (records, stop, stopped_at) = (has.clone(), stops.clone(), stopped.clone());
+    state.register_function(
+        "home::state::compare-and-set",
+        RegisterFunction::new_async(move |ask: Value| {
+            let (records, stop, stopped_at) = (records.clone(), stop.clone(), stopped_at.clone());
+            async move {
+                if at(&ask) == "home_board/board" && *stop.lock().unwrap() {
+                    stopped_at.notify_one();
+                    std::future::pending::<()>().await;
+                }
+                let mut records = records.lock().unwrap();
+                let current = records.get(&at(&ask)).cloned().unwrap_or_default();
+                if current != ask["expected"] {
+                    return Ok::<_, Error>(json!({ "swapped": false, "current": current }));
+                }
+                records.insert(at(&ask), ask["value"].clone());
+                Ok(json!({ "swapped": true, "durable": true }))
+            }
+        }),
+    );
+
+    live.start_home();
+    let iii = live.connect_to_home("ide-android-1").await;
+    call(&iii, "home::import", today(&["chat"])).await.unwrap();
+    let before = get(&iii).await;
+    *stops.lock().unwrap() = true;
+    let sender = iii.clone();
+    let lost = tokio::spawn(async move { call(&sender, "home::apply", add("tmux", "a")).await });
+    let reached = tokio::time::timeout(Duration::from_secs(20), stopped.notified()).await;
+    reached.expect("the board is being written");
+    let kept = has.lock().unwrap().len();
+    assert_eq!(kept, 3, "the board, and the records of both changes");
+    live.kill_home();
+    assert!(lost.await.unwrap().is_err());
+
+    *stops.lock().unwrap() = false;
+    live.start_home();
+    live.home_is_there(&iii).await;
+    assert_eq!(get(&iii).await, before);
+    // Another change takes the place of the lost one, which is then sent again.
+    call(&iii, "home::apply", add("engine", "b")).await.unwrap();
+    call(&iii, "home::apply", add("tmux", "a")).await.unwrap();
+    call(&iii, "home::undo", json!({ "change_id": "b" }))
+        .await
+        .unwrap();
+    let now = get(&iii).await;
+    let kinds: Vec<_> = now.views[0].items.iter().map(|item| &item.kind).collect();
+    assert_eq!(kinds, ["chat", "tmux"]);
+    assert_eq!(now.rev, before.rev + 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn the_widgets_of_a_worker_are_there_as_soon_as_it_is() {
+    let Some(live) = Live::start().await else {
+        return;
+    };
+    let iii = live.connect_to_home("ide-android-1").await;
+    call(&iii, "home::import", today(&["chat"])).await.unwrap();
+    let add = json!({ "ops": [{
+        "op": "add", "view": "Today", "kind": "acme/orders", "params": { "shop": "north" },
+    }] });
+    let refused = call(&iii, "home::apply", add.clone()).await;
+    assert_eq!(code(refused), "HOME_UNKNOWN_KIND");
+
+    let acme = live.connect("acme").await;
+    let shop = json!({ "key": "shop", "kind": "from", "label": "Shop", "default": "any", "fn": "acme::shops" });
+    let widget = json!({
+        "id": "orders", "title": "Orders", "icon": "package", "sizes": ["S", "M"], "size": "S",
+        "blurb": "The orders waiting to be sent", "params": [shop],
+    });
+    let mut widgets = vec![widget];
+    widgets.extend(
+        (0..12).map(|at| json!({ "id": format!("stock-{at}"), "title": "Stock", "sizes": ["S"] })),
+    );
+    // Its names are not for agents.
+    acme.register_function(
+        "acme::shops",
+        RegisterFunction::new(|_: Value| {
+            let call = iii_sdk::current_invocation().and_then(|call| call.metadata);
+            let agent = call.is_some_and(|mark| mark["__harness_session"] == "s-1");
+            let names = if agent {
+                vec!["any"]
+            } else {
+                vec!["any", "north"]
+            };
+            let each = names
+                .iter()
+                .map(|name| json!({ "value": name, "label": name }));
+            Ok::<_, Error>(json!({ "options": each.collect::<Vec<_>>() }))
+        }),
+    );
+    acme.register_function(
+        "acme::native-ui",
+        RegisterFunction::new(|_: Value| Ok::<_, Error>(json!({})))
+            .metadata(json!({ "internal": true, "native_ui": { "v": 1, "widgets": widgets } })),
+    );
+    // No wait: a kind nobody knew is looked for once more.
+    live.until("the engine has it", async || {
+        call(
+            &acme,
+            "engine::functions::info",
+            json!({ "function_id": "acme::native-ui" }),
+        )
+        .await
+        .is_ok()
+    })
+    .await;
+    call(&iii, "home::apply", add).await.unwrap();
+
+    let found = call(&iii, "home::widgets", json!({ "search": "orders" }))
+        .await
+        .unwrap();
+    let found = &found["widgets"][0];
+    assert_eq!(
+        (&found["kind"], &found["worker"]),
+        (&json!("acme/orders"), &json!("acme"))
+    );
+    assert_eq!(found["asks"], json!(["me"]), "by the words of its blurb");
+    assert_eq!(found["say"], "Orders: shop {shop}");
+    assert!(found.get("params").is_none());
+
+    // The best ten, for a model to read; more when it asks.
+    let stock = json!({ "search": "what is in stock" });
+    let found = call(&iii, "home::widgets", stock).await.unwrap();
+    assert_eq!(found["widgets"].as_array().unwrap().len(), 10);
+    assert_eq!(found["more"], 2);
+
+    let one = json!({ "kind": "acme/orders" });
+    let person = call(&iii, "home::widgets", one.clone()).await.unwrap();
+    let options = |answer: &Value| {
+        let options = answer["widgets"][0]["params"][0]["options"].as_array();
+        options.unwrap().len()
+    };
+    assert_eq!(options(&person), 2);
+    let agent = call_as_agent(&iii, "home::widgets", one).await.unwrap();
+    assert_eq!(
+        options(&agent),
+        1,
+        "a worker says to an agent what it may know"
+    );
+
+    // The worker goes, and its widget stays on Home.
+    acme.shutdown_async().await;
+    live.until("it is offered no more", async || {
+        let all = call(&iii, "home::widgets", json!({ "limit": 500 })).await;
+        let all = all.unwrap()["widgets"].as_array().unwrap().clone();
+        all.iter().all(|widget| widget["kind"] != "acme/orders")
+    })
+    .await;
+    assert_eq!(get(&iii).await.views[0].items.len(), 2);
+}

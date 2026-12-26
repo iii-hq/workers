@@ -247,6 +247,8 @@ jobs:
       - name: Detect bundled frontends
         id: frontends
         shell: bash
+        env:
+          WORKER: ${{ matrix.worker }}
         run: |
           set -euo pipefail
           roots=(.)
@@ -257,6 +259,8 @@ jobs:
               | sed 's|.*"\.\./||; s|"||' \
               | sort -u
           )
+          # Its end-to-end tests run State, whose build embeds its frontends.
+          if [[ "$WORKER" == home ]]; then roots+=(../state); fi
 
           bundles=()
           for root in "${roots[@]}"; do
@@ -470,8 +474,8 @@ jobs:
 
       # cron: its saved schedules against an engine and a State that the tests
       # kill themselves. Without both the suite above skips them.
-      - name: Install pinned iii engine and build State (cron)
-        if: matrix.worker == 'cron'
+      - name: Install pinned iii engine and build State (cron, home)
+        if: matrix.worker == 'cron' || matrix.worker == 'home'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -496,6 +500,12 @@ jobs:
         env:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e_saved
+
+      - name: End to end (home)
+        if: matrix.worker == 'home'
+        env:
+          III_E2E_REQUIRE: '1'
+        run: cargo test --locked --test e2e
 
       # sandbox-libkrun: --all-features would turn on embed-init and
       # embed-libkrunfw without a built guest init, so it gets its own steps.
@@ -1275,6 +1285,13 @@ jobs:
         # on 4 cores took a script past even the scaled deadline.
         # iii cloud's are in the job below.
         run: pnpm --workspace-concurrency=1 --filter '@iii-workers/*-native-ui' --filter '!@iii-workers/iii-cloud-native-ui' test
+
+      - name: Every widget has its row in the home worker's table
+        # home/src/widgets.json: what a widget answers, the words to find it by
+        # and its settings as one sentence.
+        run: |
+          pnpm --filter '@iii-workers/*-native-ui' exec node build.mjs
+          node home/tests/declared.mjs
 
   # iii cloud's screens open every page in every state and room, 12 minutes here: a job of
   # its own, beside the one above, so that no other app waits for them. Same gate and setup.

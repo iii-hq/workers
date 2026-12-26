@@ -1,0 +1,12 @@
+iii: v1
+name: home
+language: rust
+deploy: binary
+iii_engine_version: ">=0.26.0"
+manifest: Cargo.toml
+license: Apache-2.0
+bin: home
+tags: [home, dashboard, widgets, views, iii-app]
+description: Keeps the Home of the iii app on the engine, its views and the widgets in each, the same on every device. Agents look at it with `home::look`, change it with `home::apply`, and every change can be undone.
+dependencies:
+  state: "latest"

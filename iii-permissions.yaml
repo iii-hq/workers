@@ -747,6 +747,19 @@ rules:
   - cron::schedules::fires
   - cron::schedules::preview
   - cron::runs::list
+  # home: agents look at the Home of the iii app and arrange it: every change
+  # can be undone, and says who made it. The board as the state worker keeps it
+  # is home's own, and what a device says of itself is the device's.
+  - '!home::state::*'
+  - '!home::import'
+  - '!home::here'
+  - '!home::on-engine-change'
+  - home::get
+  - home::look
+  - home::widgets
+  - home::apply
+  - home::undo
+  - home::show
   # canvas: agents draw and answer; a person deletes, sends the notes and
   # chooses who draws.
   # A person decides these: what is deleted for good, the engine's settings,

@@ -1,0 +1,207 @@
+//! This worker's private records in the State worker.
+//!
+//! `state::claim-namespace` reserves scopes for the worker named `home`: they
+//! leave the public `state::*` functions and `state::on-changed`, and State
+//! serves them through `home::state::get` and `compare-and-set`. The last is
+//! the only way to write, so two writers never overwrite each other, and with
+//! `durable` it answers once the scope is on disk.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use iii_sdk::errors::Error;
+use serde_json::{Value, json};
+
+use crate::bus::{Bus, Outgoing};
+
+/// The scope and the key of the board.
+const BOARD: (&str, &str) = ("home_board", "board");
+/// What each change was, in as many places as changes are kept. Apart from
+/// the board, and in several scopes, because State's `kv` adapter writes a
+/// whole scope at a time.
+const CHANGES: &str = "home_changes";
+const CHANGE_SCOPES: u64 = 16;
+/// How many changes are kept: a repeated one is answered as the first time,
+/// and any of them can be undone.
+pub const KEPT: u64 = 200;
+
+/// The namespace is named after this worker: State gives it to no other.
+const PREFIX: &str = "home";
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// State did not do what it was asked, or did not say so.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unavailable {
+    pub why: String,
+    /// Whether a write may have been made all the same.
+    pub perhaps_done: bool,
+}
+
+impl Unavailable {
+    pub fn nothing_done(why: impl Into<String>) -> Self {
+        Self {
+            why: why.into(),
+            perhaps_done: false,
+        }
+    }
+}
+
+/// Only a State, or an engine, that is not there is known to have done
+/// nothing.
+fn absent(error: &Error) -> bool {
+    matches!(error, Error::NotConnected)
+        || matches!(error, Error::Remote { code, .. } if code == "function_not_found")
+}
+
+impl From<Error> for Unavailable {
+    fn from(error: Error) -> Self {
+        Self {
+            perhaps_done: !absent(&error),
+            why: match error {
+                Error::NotConnected => "the engine is away".to_string(),
+                error if absent(&error) => "the state worker is not running".to_string(),
+                error => error.to_string(),
+            },
+        }
+    }
+}
+
+/// What a compare-and-set did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Swap {
+    pub swapped: bool,
+    /// What is stored, when it did not swap: `null` when nothing is.
+    pub current: Value,
+}
+
+impl Swap {
+    /// Whether `value` is what is stored now, by this write or by an earlier
+    /// try of it.
+    pub fn stored(&self, value: &Value) -> bool {
+        self.swapped || self.current == *value
+    }
+}
+
+/// Every scope of ours: State serves what is claimed and nothing else.
+fn scopes() -> Vec<String> {
+    let changes = (0..CHANGE_SCOPES).map(scope);
+    [BOARD.0.to_string()].into_iter().chain(changes).collect()
+}
+
+/// Where the `n`th change is kept: over the one [`KEPT`] before it. Written in
+/// State: neither this nor the constants may change.
+fn place(n: u64) -> (String, String) {
+    let slot = n % KEPT;
+    (scope(slot % CHANGE_SCOPES), format!("{slot:03}"))
+}
+
+fn scope(nth: u64) -> String {
+    format!("{CHANGES}_{nth:02}")
+}
+
+pub struct Records {
+    bus: Arc<dyn Bus>,
+}
+
+impl Records {
+    pub fn new(bus: Arc<dyn Bus>) -> Self {
+        Self { bus }
+    }
+
+    async fn call(&self, function_id: &str, payload: Value) -> Result<Value, Error> {
+        self.bus
+            .call(Outgoing::new(function_id, payload, TIMEOUT))
+            .await
+    }
+
+    /// Calls one of the namespace's functions, which are there once the scopes
+    /// are claimed: a State that starts with nothing has to be told again.
+    async fn ask(&self, function_id: &str, payload: Value) -> Result<Value, Unavailable> {
+        match self.call(function_id, payload.clone()).await {
+            Err(Error::Remote { code, .. }) if code == "function_not_found" => {}
+            answer => return Ok(answer?),
+        }
+        let claim = json!({ "functions_prefix": PREFIX, "scopes": scopes() });
+        // Nothing of ours is written by claiming.
+        let claimed = self.call("state::claim-namespace", claim).await;
+        claimed.map_err(|error| Unavailable {
+            perhaps_done: false,
+            ..error.into()
+        })?;
+        Ok(self.call(function_id, payload).await?)
+    }
+
+    pub async fn get(&self, (scope, key): (&str, &str)) -> Result<Value, Unavailable> {
+        self.ask("home::state::get", json!({ "scope": scope, "key": key }))
+            .await
+    }
+
+    /// Writes `value` if `expected` is what is stored; `null` expects nothing.
+    /// Answers once it is on disk, also when it did not swap: repeating a write
+    /// whose answer was lost makes it durable.
+    pub async fn swap(
+        &self,
+        (scope, key): (&str, &str),
+        expected: &Value,
+        value: &Value,
+    ) -> Result<Swap, Unavailable> {
+        let mut request = json!({ "scope": scope, "key": key, "value": value, "durable": true });
+        if !expected.is_null() {
+            request["expected"] = expected.clone();
+        }
+        let answer = self.ask("home::state::compare-and-set", request).await?;
+        Ok(Swap {
+            swapped: answer["swapped"] == true,
+            current: answer["current"].clone(),
+        })
+    }
+
+    /// The board and what goes with it, `null` when there is none.
+    pub async fn board(&self) -> Result<Value, Unavailable> {
+        self.get(BOARD).await
+    }
+
+    pub async fn swap_board(&self, expected: &Value, value: &Value) -> Result<Swap, Unavailable> {
+        self.swap(BOARD, expected, value).await
+    }
+
+    /// What is kept in the place of the `n`th change: it, an older one, or
+    /// `null`.
+    pub async fn change(&self, n: u64) -> Result<Value, Unavailable> {
+        let (scope, key) = place(n);
+        self.get((&scope, &key)).await
+    }
+
+    /// Keeps the `n`th change. Nothing speaks of it until the board does, so a
+    /// write that was perhaps made is one that was not.
+    pub async fn put_change(&self, n: u64, value: &Value) -> Result<(), Unavailable> {
+        let (scope, key) = place(n);
+        let mut stored = self.change(n).await?;
+        for _ in 0..3 {
+            let swap = self.swap((&scope, &key), &stored, value).await?;
+            if swap.stored(value) {
+                return Ok(());
+            }
+            stored = swap.current;
+        }
+        Err(Unavailable::nothing_done("the change could not be kept"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Changes are found where they were written, by every later version.
+    #[test]
+    fn a_change_stays_in_its_place() {
+        let at = |n| {
+            let (scope, key) = place(n);
+            format!("{scope}/{key}")
+        };
+        assert_eq!(at(0), "home_changes_00/000");
+        assert_eq!(at(17), "home_changes_01/017");
+        assert_eq!(at(199), "home_changes_07/199");
+        assert_eq!(at(200), at(0));
+    }
+}

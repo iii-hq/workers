@@ -2588,6 +2588,18 @@ workers:
         outputs:
         - dist
     publish: true
+  home:
+    source:
+      path: home
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: home
+      targets: *id001
+    publish: true
   control-plane:
     source:
       path: control-plane

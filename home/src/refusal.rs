@@ -1,0 +1,62 @@
+//! What this worker answers when it does not do something: a code for
+//! programs, and a sentence that says what to do.
+
+use iii_sdk::errors::Error;
+
+pub const UNKNOWN_VIEW: &str = "HOME_UNKNOWN_VIEW";
+pub const UNKNOWN_WIDGET: &str = "HOME_UNKNOWN_WIDGET";
+pub const UNKNOWN_KIND: &str = "HOME_UNKNOWN_KIND";
+pub const BAD_SIZE: &str = "HOME_BAD_SIZE";
+pub const BAD_PARAMS: &str = "HOME_BAD_PARAMS";
+pub const BAD_OP: &str = "HOME_BAD_OP";
+pub const LIMIT: &str = "HOME_LIMIT";
+pub const LAST_VIEW: &str = "HOME_LAST_VIEW";
+pub const STALE: &str = "HOME_STALE";
+pub const NOTHING_TO_UNDO: &str = "HOME_NOTHING_TO_UNDO";
+/// Only a device, or whoever holds one, does it.
+pub const PERSON_ONLY: &str = "HOME_PERSON_ONLY";
+pub const STATE_UNAVAILABLE: &str = "HOME_STATE_UNAVAILABLE";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl Refusal {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+pub fn bad_op(message: impl Into<String>) -> Refusal {
+    Refusal::new(BAD_OP, message)
+}
+
+impl From<Refusal> for Error {
+    fn from(refusal: Refusal) -> Self {
+        Error::Remote {
+            code: refusal.code.to_string(),
+            message: refusal.message,
+            stacktrace: None,
+        }
+    }
+}
+
+/// `"a", "b" and "c"`, for a sentence. "none" for an empty list.
+pub fn quoted<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
+    joined(names.into_iter().map(|name| format!("\"{name}\"")))
+}
+
+/// `a, b and c`.
+pub fn joined(words: impl IntoIterator<Item = String>) -> String {
+    let words: Vec<_> = words.into_iter().collect();
+    match words.as_slice() {
+        [] => "none".to_string(),
+        [one] => one.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
