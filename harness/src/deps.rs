@@ -29,6 +29,9 @@ pub struct Deps {
     pub locks: SessionLocks,
     pub cancels: TurnCancels,
     pub topology: Arc<tokio::sync::Mutex<()>>,
+    /// Taken before `topology` by a takeover of a held observer id
+    /// ([`crate::bindings::gc`]), so only one at a time queues for that lock.
+    pub takeovers: Arc<tokio::sync::Mutex<()>>,
     pub deletion_commands: SessionLocks,
     pub turn_activity: SessionLocks,
     pub deletion_changed: Arc<tokio::sync::Notify>,
@@ -91,6 +94,7 @@ impl Deps {
         let deletion_events = crate::deletion_events::DeletionEvents::new(&iii);
         Self {
             topology: Arc::new(tokio::sync::Mutex::new(())),
+            takeovers: Arc::new(tokio::sync::Mutex::new(())),
             deletion_commands: SessionLocks::new(),
             turn_activity: SessionLocks::new(),
             deletion_changed: Arc::new(tokio::sync::Notify::new()),

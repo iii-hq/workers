@@ -29,6 +29,7 @@
 //! exactly two shapes — notify the owner, or call a plain function — and never
 //! creates an agent.
 
+use futures_util::future::BoxFuture;
 use iii_sdk::Observed;
 use iii_sdk::protocol::CallRequest;
 use schemars::JsonSchema;
@@ -304,12 +305,40 @@ impl DeliverResult {
 /// An observed call reached a binding. Never errors: an erroring observer
 /// target only fills the engine's activation failures, so every failure
 /// becomes a recorded non-delivery. `origin` is who made the call ([`admits`]);
-/// `None` for an event sent as itself.
-pub async fn handle(
+/// `None` for an event sent as itself. It is [`fire`]'s own future, so no poll
+/// frame comes on top of a delivery.
+pub fn handle(
     deps: &Deps,
     event: Value,
     metadata: Option<Value>,
     origin: Option<&Origin>,
+) -> impl Future<Output = Result<DeliverResult, crate::error::HarnessError>> {
+    fire(deps, event, metadata, origin, false)
+}
+
+/// [`handle`] for a missed `event` the harness replays itself, and replays
+/// again after a `store` stop. A failed claim sends the owner no notice: the
+/// notice starts a turn when the owner's last one has ended, and would start
+/// one per try.
+///
+/// Boxed here, not at the call: the callers up to the startup sweep would each
+/// hold a whole delivery in their poll frame, which overflows a default thread
+/// stack in debug builds.
+pub(crate) fn replay<'a>(
+    deps: &'a Deps,
+    event: Value,
+    binding_id: &str,
+) -> BoxFuture<'a, Result<DeliverResult, crate::error::HarnessError>> {
+    let metadata = json!({ "__binding": binding_id });
+    Box::pin(fire(deps, event, Some(metadata), None, true))
+}
+
+async fn fire(
+    deps: &Deps,
+    event: Value,
+    metadata: Option<Value>,
+    origin: Option<&Origin>,
+    replayed: bool,
 ) -> Result<DeliverResult, crate::error::HarnessError> {
     let Some(meta) = metadata.and_then(|m| serde_json::from_value::<DeliverMetadata>(m).ok())
     else {
@@ -422,6 +451,13 @@ pub async fn handle(
             return Ok(DeliverResult::stopped(
                 "unknown-binding",
                 "binding retired while this fire was in flight",
+            ));
+        }
+        Err(e) if replayed => {
+            tracing::warn!(binding = %binding.id, error = %e, "claim failed; the replay is tried again");
+            return Ok(DeliverResult::stopped(
+                "store",
+                format!("claim failed: {e}"),
             ));
         }
         Err(e) => {
