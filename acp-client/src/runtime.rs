@@ -202,6 +202,10 @@ pub struct TurnRequest {
     /// where any other one is never a command of the agent's.
     #[serde(default)]
     pub person: bool,
+    /// What was said aloud in the conversation before `message`, for the
+    /// agent to know: a block of its own, after the person's words.
+    #[serde(default)]
+    pub said: Option<String>,
 }
 
 /// `account` of a turn: as `harness::send` resolved it, frozen for the turn.
@@ -265,6 +269,9 @@ pub struct SteerRequest {
     pub message: Value,
     #[serde(default)]
     pub user_entry_id: String,
+    /// As a turn's.
+    #[serde(default)]
+    pub said: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -678,7 +685,7 @@ impl Manager {
         }
         let content = req.message.get("content").and_then(Value::as_array);
         let blocks: Vec<&Value> = content.into_iter().flatten().collect();
-        let prompt = uploads::plain(&blocks, false);
+        let mut prompt = uploads::plain(&blocks, false);
         let blank = |b: &Value| b["text"].as_str().is_none_or(|t| t.trim().is_empty());
         if prompt.iter().all(blank) {
             return refuse("the message is empty");
@@ -686,6 +693,7 @@ impl Manager {
         if crate::turn::may_read_as_slash(&prompt) {
             return refuse("a slash command runs as a turn of its own");
         }
+        prompt.extend(crate::turn::said_block(req.said.as_deref()));
         let (reply, taken) = oneshot::channel();
         let row = Write::User {
             entry_id: req.user_entry_id.clone(),

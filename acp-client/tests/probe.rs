@@ -187,7 +187,7 @@ async fn a_signed_out_answer_to_auth_status_is_sign_in() {
     assert_eq!(logged(&log, "auth/status").unwrap()["params"], json!({}));
     let detail = cache.detail.unwrap();
     let run = if cfg!(unix) {
-        "Sign in from Settings › Harnesses in the ADE, or run `"
+        "Sign in from this harness's settings, or run `"
     } else {
         "Run `"
     };
@@ -354,7 +354,7 @@ async fn minus_32000_on_session_new_is_sign_in() {
     assert_eq!(cache.status, ProbeStatus::SignIn);
     assert_eq!(
         cache.detail.as_deref(),
-        Some("Sign in from Settings › Harnesses in the ADE (Run `fake login` in the terminal)")
+        Some("Sign in from this harness's settings (Run `fake login` in the terminal)")
     );
 }
 

@@ -46,6 +46,8 @@ pub const FRAMING: &str = "This is the earlier part of this conversation, given 
 const EARLIER_OPEN: &str = "<earlier_conversation>";
 const EARLIER_CLOSE: &str = "</earlier_conversation>";
 const LEFT_OUT: &str = "Items left out for size:";
+/// How the block of what was said aloud begins (harness/src/said.rs, `HEAD`).
+pub const SAID_ALOUD: &str = "[Said aloud here since ";
 
 /// The replayed updates kept so far, newest last, with their sizes.
 #[derive(Debug, Default)]
@@ -155,8 +157,12 @@ fn content_item(text: String) -> Value {
 }
 
 /// A piece of the person's message without the note and the earlier
-/// conversation iii put before it; `""` when nothing of the person's is left.
+/// conversation iii put before it, or what was said aloud after it; `""` when
+/// nothing of the person's is left.
 pub fn strip_iii(piece: &str) -> String {
+    if piece.starts_with(SAID_ALOUD) {
+        return String::new();
+    }
     let mut rest = piece;
     let mut cut = false;
     if let Some(after) = rest.strip_prefix(NOTE_HEAD) {

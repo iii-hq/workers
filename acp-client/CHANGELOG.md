@@ -17,6 +17,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   that built-in declares `limits`; no other agent's does.
 - **What a client says of a conversation** (`instructions` of a turn) ends the note
   on iii. The description declares `instructions` where the agent gets that note.
+- **What was said aloud in a conversation** (`said` of a turn and of a steer) is a
+  block of its own after the person's message, for every agent. The description
+  declares `said`.
 - **Files in a reply open on a click.** The note on iii asks for each file a
   reply names as a link to its absolute path, with the line, as
   `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
@@ -114,7 +117,7 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   Linux and macOS the agent's own sign-in command in a terminal that the app
   shows, and its sign-out. Both end in a probe. A chat's kept agent process
   from before a sign-in or sign-out is replaced at the next message. What a
-  signed-out agent's row and chat say points to Settings › Harnesses when the
+  signed-out agent's row and chat say points to that harness's settings when the
   sign-in can run there. See "Signing in and out from the app" in the README.
 - **ACP version 2 for the built-in Codex.** The worker offers version 2 to
   the `codex` built-in and speaks version 1 with every other agent and with
