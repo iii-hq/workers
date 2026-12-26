@@ -2099,10 +2099,13 @@ impl Turn {
         let what = permission::title(&params)
             .map(|title| format!(" to “{title}”"))
             .unwrap_or_default();
-        let message = format!(
-            "{} asked for permission{what} and it could not be shown as a question, so it was declined. The agent's mode decides what it may do without asking.",
+        let mut message = format!(
+            "{} asked for permission{what} and it could not be shown as a question, so it was declined.",
             self.entry.name
         );
+        if !permission::needs_person(&params) {
+            message.push_str(" The agent's mode decides what it may do without asking.");
+        }
         let data = json!({"reason": "permission_declined", "message": message, "tone": "warn"});
         let writes = self.mapper.notice(&format!("declined_{n}"), data);
         self.writer.apply(writes).await;

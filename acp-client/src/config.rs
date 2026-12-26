@@ -99,12 +99,12 @@ pub enum AutoAllow {
     Unread,
     /// Every permission request shows a card.
     Off,
-    /// As the chat's permission mode says: every request in a chat on `full`,
+    /// As the chat's permission mode says: `All` in a chat on `full`,
     /// else none. `Manager::level_now` reads it.
     Chat,
     /// Reads, and file changes inside the chat's folder; the rest shows a card.
     Edits,
-    /// Every permission request.
+    /// Every approval; what only the person answers shows a card.
     All,
 }
 

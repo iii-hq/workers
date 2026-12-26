@@ -87,8 +87,7 @@ fn is_question(params: &Value) -> bool {
 
 /// A form or a link an MCP server sends the person, as Codex's adapter hands
 /// it on: a link by its call's id, a form by its server and MCP's three
-/// answers. The approval of an MCP tool's call is marked as one, and is none
-/// of these.
+/// answers. The approval of an MCP tool's call is none of these.
 fn from_mcp_server(params: &Value) -> bool {
     let answers = |id: &str| {
         let mut options = params["options"].as_array().into_iter().flatten();
@@ -127,7 +126,7 @@ fn mcp_why(params: &Value) -> Option<String> {
     if is_mcp_link(params) {
         let address = input["url"].as_str().filter(|url| {
             // A character that can't be seen, or looks like another, would
-            // show another address than the one that opens.
+            // show the person another address than the server's.
             (1..=MAX_MCP_CHARS).contains(&url.len()) && url.bytes().all(|b| b.is_ascii_graphic())
         })?;
         why = match why.is_empty() {
@@ -202,6 +201,10 @@ pub fn card(params: &Value, name: &str) -> Option<Card> {
         "questions": [{"header": "Permission", "question": question, "options": options}],
         "about": {"class": "security"},
     });
+    // The agent takes one of its options, so typed text would be lost.
+    if needs_person(params) {
+        request["questions"][0]["free_text"] = json!(false);
+    }
     let why = match from_mcp_server(params) {
         true => Some(mcp_why(params)?),
         false => params[wire::V2_DESCRIPTION]
@@ -609,6 +612,7 @@ mod tests {
         for n in [5, 12] {
             let card = card(&choices(n), "Fake").unwrap();
             assert_eq!(card.labels.len(), n);
+            assert_eq!(card.request["questions"][0]["free_text"], false);
             assert_eq!(
                 card.request["questions"][0]["options"][n - 1]["label"],
                 format!("Choice {n}")
@@ -650,6 +654,7 @@ mod tests {
         assert!(!needs_person(&other));
         let shown = card(&form, "Codex").unwrap();
         assert_eq!(shown.request["about"]["why"], "docs: Delete all pages?");
+        assert_eq!(shown.request["questions"][0]["free_text"], false);
         // Shown whole, or not at all.
         let mut long = form.clone();
         let text = "x".repeat(MAX_MCP_CHARS);
@@ -661,7 +666,7 @@ mod tests {
         assert!(needs_person(&long));
         assert!(needs_person(&mcp_link("https://example.com")));
 
-        // The approval of a tool's call carries the mark.
+        // The approval of a tool's call.
         let mut approval = params(vec![
             option("allow_once", "Allow", "allow_once"),
             option("allow_always", "Always allow", "allow_always"),
@@ -669,7 +674,7 @@ mod tests {
         ]);
         approval["_meta"] = json!({"is_mcp_tool_approval": true});
         assert!(!needs_person(&approval));
-        // A link with an approval's options and no mark is still a link.
+        // A link with an approval's options is still a link.
         let mut link = mcp_link("https://example.com");
         link["options"] = approval["options"].clone();
         assert!(needs_person(&link));

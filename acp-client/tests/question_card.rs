@@ -1726,6 +1726,45 @@ fn mcp_link() -> Value {
     }})
 }
 
+/// The three kinds only the person answers, with `auto_allow` on.
+#[tokio::test]
+async fn what_only_the_person_answers_is_cancelled_between_turns() {
+    let always = json!([
+        {"optionId": "always", "name": "Always", "kind": "allow_always"},
+        {"optionId": "reject", "name": "Reject", "kind": "reject_once"},
+    ]);
+    let choices = json!([
+        {"optionId": "a", "name": "Postgres", "kind": "allow_once"},
+        {"optionId": "b", "name": "SQLite", "kind": "allow_once"},
+    ]);
+    let kinds = [
+        permission(always),
+        permission(choices),
+        mcp_link()["params"].clone(),
+    ];
+    let later: Vec<Value> = (kinds.into_iter().enumerate())
+        .map(|(n, mut params)| {
+            params["sessionId"] = json!("fake-1");
+            json!({"jsonrpc": "2.0", "id": format!("bg-{n}"), "method": "session/request_permission", "params": params})
+        })
+        .collect();
+    let script = json!({"prompts": [{"later_delay_ms": 50, "later": later}]});
+    let top = json!({"auto_allow": true});
+    let s = boot_with(script, json!({}), top, fast_run(), None).await;
+    ask_open_echo(&s.host);
+    s.turn("s1", "t1", json!({})).await.unwrap();
+    assert_eq!(s.completed("s1", "t1").await["status"], "completed");
+    let cancelled = json!({"outcome": {"outcome": "cancelled"}});
+    for n in 0..3 {
+        assert_eq!(answer_to(&s, &format!("bg-{n}")).await, cancelled, "{n}");
+    }
+    eventually("the notices are written", || async {
+        entry(&s, "e_t1_after_declined_3").is_some()
+    })
+    .await;
+    assert!(calls_to(&s, OPEN).is_empty());
+}
+
 /// Nobody looks at the chat: no time limit answers for the person.
 #[tokio::test]
 async fn with_auto_allow_on_an_mcp_servers_link_waits_for_the_person() {
