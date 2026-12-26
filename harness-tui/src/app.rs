@@ -298,6 +298,57 @@ pub(crate) enum Decision {
     Deny,
 }
 
+/// The approval card's choices, in order. An allow for the session is a rule
+/// for the function, so a call held for a folder has none: its folder opens
+/// for that call only.
+pub(crate) fn card_choices(approval: &Approval) -> &'static [Decision] {
+    match approval.asks_for_access() {
+        true => &[Decision::Allow, Decision::Deny],
+        false => &[Decision::Allow, Decision::AllowForSession, Decision::Deny],
+    }
+}
+
+/// What a settled decision says. `answer` is the engine's: `resolved` is
+/// false when the call was no longer waiting for one.
+fn decided_text(decision: Decision, approval: &Approval, answer: &Value) -> String {
+    let function_id = &approval.function_id;
+    let late = answer.get("resolved").and_then(Value::as_bool) == Some(false);
+    match (decision, approval.folder()) {
+        (Decision::AllowForSession, _) if late => {
+            format!("Saved the allow rule; this {function_id} call was already decided elsewhere")
+        }
+        _ if late => format!("This {function_id} call was already decided elsewhere"),
+        (Decision::Allow, Some(folder)) => {
+            format!("Allowed {function_id} to open {folder} for this call")
+        }
+        (Decision::Allow, None) => format!("Allowed {function_id}"),
+        (Decision::AllowForSession, _) => format!("Allowed {function_id} for this session"),
+        (Decision::Deny, _) => format!("Denied {function_id}: tell the agent what to do instead"),
+    }
+}
+
+/// What `approval::approve-always`, when `decision` is for the session, and
+/// `approval::resolve` are called with. The gate takes an allow for a call in
+/// another namespace only from a client that names it, as the card does.
+fn decision_payloads(approval: &Approval, decision: Decision) -> (Option<Value>, Value) {
+    let mut resolve = json!({
+        "session_id": approval.session_id,
+        "function_call_id": approval.function_call_id,
+        "decision": if decision == Decision::Deny { "deny" } else { "allow" },
+    });
+    let mut always =
+        json!({ "session_id": approval.session_id, "function_id": approval.function_id });
+    if let Some(namespace) = approval.other_namespace() {
+        resolve["namespace"] = json!(namespace);
+        always["namespace"] = json!(namespace);
+    }
+    if approval.asks_for_access() && decision != Decision::Deny {
+        resolve["access_duration"] = json!("once");
+    }
+    let always = (decision == Decision::AllowForSession).then_some(always);
+    (always, resolve)
+}
+
 /// A live approval event, kept while an `approval::list-pending` read is in
 /// flight and replayed over its snapshot, which may predate it.
 enum ApprovalEvent {
@@ -312,11 +363,14 @@ impl ApprovalEvent {
     fn apply(&self, list: &mut Vec<Approval>) {
         match self {
             Self::Created(approval) => {
-                if !list
-                    .iter()
-                    .any(|a| is_approval(a, &approval.session_id, &approval.function_call_id))
-                {
-                    list.push(approval.clone());
+                let same = |a: &&mut Approval| {
+                    is_approval(a, &approval.session_id, &approval.function_call_id)
+                };
+                match list.iter_mut().find(same) {
+                    // The newest record is the one that waits.
+                    Some(held) if held.pending_at < approval.pending_at => *held = approval.clone(),
+                    Some(_) => {}
+                    None => list.push(approval.clone()),
                 }
             }
             Self::Resolved {
@@ -465,6 +519,8 @@ pub struct App {
     /// The approval the card showed in the last frame: an inline decision
     /// key resolves it only, never one that took its place since.
     approval_card: Option<ApprovalKey>,
+    /// The approval whose `target` the last frame showed in full, with it.
+    pub(crate) approval_seen: Option<(ApprovalKey, Vec<String>)>,
     /// Lines the selected request's arguments are scrolled in :approvals.
     pub approval_detail_scroll: usize,
 
@@ -799,6 +855,7 @@ impl App {
             unqueued: HashSet::new(),
             approval_sel: 0,
             approval_card: None,
+            approval_seen: None,
             approval_detail_scroll: 0,
             sessions: SessionBook::default(),
             sub_agents: sessions::SubAgents::default(),
@@ -1258,17 +1315,43 @@ impl App {
             );
             return;
         }
-        self.approval_sel = 0;
-        let decision = match choice {
-            0 => Decision::Allow,
-            1 => Decision::AllowForSession,
-            _ => Decision::Deny,
+        let Some(&decision) = card_choices(&approval).get(choice) else {
+            return;
         };
+        if !self.may_decide(&approval, decision) {
+            return;
+        }
+        self.approval_sel = 0;
         self.decide(approval, decision);
         if decision == Decision::Deny {
             self.focus = Focus::Composer;
             self.enter_insert();
         }
+    }
+
+    /// Whether `decision` counts: an allow only once the person could read
+    /// what it gives, a deny always. Says why not.
+    pub(crate) fn may_decide(&mut self, approval: &Approval, decision: Decision) -> bool {
+        if decision == Decision::Deny {
+            return true;
+        }
+        if approval.asks_for_access() && approval.folder().is_none() {
+            self.notify(
+                "This client can't show what this call asks for: decide in the console",
+                Tone::Warn,
+            );
+            return false;
+        }
+        let target = approval.target();
+        let seen = self.approval_seen.as_ref();
+        if target.is_empty() || seen == Some(&(approval_key(approval), target)) {
+            return true;
+        }
+        self.notify(
+            "Not allowed yet: where this call runs or what it opens isn't all on screen. Enlarge the terminal or scroll up, then press again",
+            Tone::Warn,
+        );
+        false
     }
 
     /// Send a decision. The approval leaves the screen at once so the next
@@ -1286,16 +1369,9 @@ impl App {
             approval.session_id.clone(),
             approval.function_call_id.clone(),
         ));
-        let resolve = json!({
-            "session_id": approval.session_id,
-            "function_call_id": approval.function_call_id,
-            "decision": if decision == Decision::Deny { "deny" } else { "allow" },
-        });
-        let always = (decision == Decision::AllowForSession).then(
-            || json!({ "session_id": approval.session_id, "function_id": approval.function_id }),
-        );
-        let function_id = approval.function_id;
-        let (session_id, function_call_id) = (approval.session_id, approval.function_call_id);
+        let (always, resolve) = decision_payloads(&approval, decision);
+        let session_id = approval.session_id.clone();
+        let function_call_id = approval.function_call_id.clone();
         let engine = self.engine.clone();
         self.spawn(async move {
             if let Some(payload) = always
@@ -1308,13 +1384,7 @@ impl App {
                 };
             }
             let result = match engine.call("approval::resolve", resolve).await {
-                Ok(_) => Ok(match decision {
-                    Decision::Allow => format!("Allowed {function_id}"),
-                    Decision::AllowForSession => format!("Allowed {function_id} for this session"),
-                    Decision::Deny => {
-                        format!("Denied {function_id}: tell the agent what to do instead")
-                    }
-                }),
+                Ok(answer) => Ok(decided_text(decision, &approval, &answer)),
                 // The rule is stored; only this call is still undecided.
                 Err(e) if decision == Decision::AllowForSession => {
                     Err(format!("Saved the allow rule, but {}", err(e)))
@@ -3828,6 +3898,8 @@ impl App {
                             function_call_id,
                         });
                         self.notify(message, Tone::Info);
+                        // What waits now, as the gate has it.
+                        self.load_approvals();
                     }
                     // The card comes back if the engine still holds it.
                     Err(e) => {
@@ -3998,7 +4070,152 @@ mod tests {
             function_call_id: function_call_id.to_string(),
             function_id: "shell::exec".to_string(),
             arguments: Value::Null,
+            namespace: Some("default".to_string()),
+            implicit_namespace: Some("default".to_string()),
+            ..Approval::default()
         }
+    }
+
+    /// A call held for `folder`.
+    fn folder_approval(folder: &str) -> Approval {
+        Approval {
+            kind: Some("filesystem_access".to_string()),
+            access_request: Some(crate::model::AccessRequest {
+                requested_root: folder.to_string(),
+            }),
+            pending_at: 1,
+            ..approval("s", "c")
+        }
+    }
+
+    /// Draws a frame and gives its text.
+    fn frame(app: &mut App, width: u16, height: u16) -> String {
+        let backend = ratatui::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        app.sync();
+        terminal.draw(|frame| crate::ui::draw(frame, app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        buffer.content.iter().map(|cell| cell.symbol()).collect()
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        app.on_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    #[tokio::test]
+    async fn a_folder_is_allowed_only_from_a_card_that_shows_it() {
+        let (mut app, _rx) = reopened_empty(Some(true));
+        app.approvals = vec![folder_approval("/srv/customer-data")];
+        // Too low for the card's lines.
+        frame(&mut app, 100, 8);
+        press(&mut app, KeyCode::Char('y'));
+        assert!(app.deciding.is_empty());
+        assert!(notice_text(&app).unwrap().starts_with("Not allowed yet"));
+
+        let shown = frame(&mut app, 100, 40);
+        assert!(shown.contains("opens the folder /srv/customer-data"));
+        // No rule for the session, which would be for the function.
+        assert!(!shown.contains("in this session"));
+        press(&mut app, KeyCode::Char('a'));
+        assert!(app.deciding.is_empty());
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(app.deciding.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_card_that_changed_is_shown_before_it_can_be_allowed() {
+        let (mut app, _rx) = reopened_empty(Some(true));
+        app.approvals = vec![approval("s", "c")];
+        frame(&mut app, 100, 40);
+        // The card changes before the next frame.
+        app.record_approval_event(ApprovalEvent::Created(folder_approval("/srv/data")));
+        assert_eq!(app.approvals.len(), 1);
+        press(&mut app, KeyCode::Char('y'));
+        assert!(app.deciding.is_empty());
+        // An older record does not replace it.
+        app.record_approval_event(ApprovalEvent::Created(approval("s", "c")));
+        assert_eq!(app.approvals[0].folder(), Some("/srv/data"));
+    }
+
+    #[tokio::test]
+    async fn the_list_allows_a_folder_only_while_it_shows_it() {
+        let (mut app, _rx) = reopened_empty(Some(true));
+        let mut held = folder_approval("/srv/data");
+        held.arguments = json!((0..60).collect::<Vec<_>>());
+        app.approvals = vec![held];
+        app.popup = Some(Popup::Approvals {
+            key: app.approvals.first().map(approval_key),
+        });
+        assert!(frame(&mut app, 100, 30).contains("opens the folder /srv/data"));
+        press(&mut app, KeyCode::PageDown);
+        assert!(!frame(&mut app, 100, 30).contains("opens the folder"));
+        press(&mut app, KeyCode::Char('y'));
+        assert!(app.deciding.is_empty());
+        press(&mut app, KeyCode::PageUp);
+        frame(&mut app, 100, 30);
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(app.deciding.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn access_this_client_cannot_show_can_only_be_denied() {
+        let (mut app, _rx) = reopened_empty(Some(true));
+        app.approvals = vec![folder_approval("")];
+        frame(&mut app, 100, 40);
+        press(&mut app, KeyCode::Char('y'));
+        assert!(app.deciding.is_empty());
+        assert!(
+            notice_text(&app)
+                .unwrap()
+                .ends_with("decide in the console")
+        );
+        press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.deciding.len(), 1);
+    }
+
+    #[test]
+    fn a_decision_that_came_late_does_not_say_it_counted() {
+        let held = approval("s", "c");
+        let late = json!({ "resolved": false });
+        for decision in [Decision::Allow, Decision::AllowForSession, Decision::Deny] {
+            let text = decided_text(decision, &held, &late);
+            assert!(text.ends_with("already decided elsewhere"), "{text}");
+        }
+        let counted = json!({ "resolved": true });
+        assert_eq!(
+            decided_text(Decision::Allow, &folder_approval("/srv/data"), &counted),
+            "Allowed shell::exec to open /srv/data for this call"
+        );
+    }
+
+    #[test]
+    fn a_folder_opens_for_one_call() {
+        let folder = folder_approval("/srv/data");
+        let (_, resolve) = decision_payloads(&folder, Decision::Allow);
+        assert_eq!(resolve["access_duration"], "once");
+        let (_, resolve) = decision_payloads(&folder, Decision::Deny);
+        assert!(resolve.get("access_duration").is_none());
+    }
+
+    #[test]
+    fn a_decision_names_the_namespace_of_a_call_held_for_another() {
+        let mut held = approval("s", "c");
+        let (always, resolve) = decision_payloads(&held, Decision::AllowForSession);
+        assert_eq!(
+            resolve,
+            json!({ "session_id": "s", "function_call_id": "c", "decision": "allow" })
+        );
+        assert_eq!(
+            always,
+            Some(json!({ "session_id": "s", "function_id": "shell::exec" }))
+        );
+
+        held.namespace = Some("laptop".to_string());
+        let (always, resolve) = decision_payloads(&held, Decision::AllowForSession);
+        assert_eq!(resolve["namespace"], "laptop");
+        assert_eq!(always.unwrap()["namespace"], "laptop");
+        let (always, resolve) = decision_payloads(&held, Decision::Deny);
+        assert_eq!((always, &resolve["decision"]), (None, &json!("deny")));
     }
 
     #[test]

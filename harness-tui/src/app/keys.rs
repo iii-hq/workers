@@ -11,7 +11,7 @@ use serde_json::json;
 use super::paste::{is_image_paste, waits_here};
 use super::{
     App, ComposerOwner, ConfirmAction, Decision, EFFORTS, Focus, Mode, PERMISSION_MODES, Popup,
-    Purpose, View, alt, approval_key, ctrl,
+    Purpose, View, alt, approval_key, card_choices, ctrl,
 };
 use crate::composer::Composer;
 use crate::images;
@@ -598,17 +598,32 @@ impl App {
     }
 
     /// The approval card: 1/y allow once, 2/a allow for the session, 3/n
-    /// deny and tell the agent what to do instead; j/k and Enter too.
+    /// deny and tell the agent what to do instead; j/k and Enter too. A call
+    /// held for a folder has no choice for the session, so 2 denies it.
     fn approval_key(&mut self, key: &KeyEvent) {
+        let choices = self
+            .current_approvals()
+            .first()
+            .map_or(&[][..], |approval| card_choices(approval));
+        let letter = |decision| choices.iter().position(|choice| *choice == decision);
+        let choice = match key.code {
+            KeyCode::Char('1') => Some(0),
+            KeyCode::Char('2') => Some(1),
+            KeyCode::Char('3') => Some(2),
+            KeyCode::Char('y') => letter(Decision::Allow),
+            KeyCode::Char('a') => letter(Decision::AllowForSession),
+            KeyCode::Char('n') => letter(Decision::Deny),
+            _ => None,
+        };
+        if let Some(choice) = choice {
+            return self.resolve_approval(choice);
+        }
         match key.code {
-            KeyCode::Char('1' | 'y') => self.resolve_approval(0),
-            KeyCode::Char('2' | 'a') => self.resolve_approval(1),
-            KeyCode::Char('3' | 'n') => self.resolve_approval(2),
             KeyCode::Up | KeyCode::Char('k') => {
                 self.approval_sel = self.approval_sel.saturating_sub(1)
             }
             KeyCode::Down | KeyCode::Char('j') => {
-                self.approval_sel = (self.approval_sel + 1).min(2)
+                self.approval_sel = (self.approval_sel + 1).min(choices.len().saturating_sub(1))
             }
             KeyCode::Enter => self.resolve_approval(self.approval_sel),
             _ => {}
@@ -1670,6 +1685,8 @@ impl App {
                 }
                 if let Some(decision) = decision {
                     match index.and_then(|i| self.approvals.get(i).cloned()) {
+                        // It stays selected, with why it can't be allowed yet.
+                        Some(approval) if !self.may_decide(&approval, decision) => {}
                         Some(approval) => {
                             self.decide(approval, decision);
                             // The next request takes the decided one's row.
