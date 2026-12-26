@@ -139,10 +139,17 @@ export function MachineStrip({ view, perCore, heavy, line, stopping, stopped, so
     <span className="cp-hot">
       <Gauge size={16} aria-hidden="true" />
       <b>{heavy.title}</b>
+      {heavy.user && <span className="cp-ui-meta cp-ui-trunc">· {heavy.user} ·</span>}
       <span className="cp-hot-n">{heavy.amount}</span>
-      <Button acts={heavy.stop != null} size={phone ? 'lg' : 'sm'} variant="primary" onClick={() => (heavy.stop ? onStop(heavy.stop) : onShow(heavy.sort))}>
-        {heavy.stop ? 'Stop' : 'Show'}
-      </Button>
+      {heavy.details ? (
+        <Button size={phone ? 'lg' : 'sm'} variant="secondary" onClick={() => heavy.details && onOpen(heavy.details.activity_id)}>
+          Details
+        </Button>
+      ) : (
+        <Button acts={heavy.stop != null} size={phone ? 'lg' : 'sm'} variant="primary" onClick={() => (heavy.stop ? onStop(heavy.stop) : onShow(heavy.sort))}>
+          {heavy.stop ? 'Stop' : 'Show'}
+        </Button>
+      )}
     </span>
   ) : null
   // On a phone what is heavy takes the strip: it is what matters now, and the numbers are one tap away.

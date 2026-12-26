@@ -19,6 +19,7 @@ import {
   originLinkWord,
   ownActivityId,
   originChip,
+  outsideDetailPanel,
   outsideFacts,
   previewHeadline,
   progressive,
@@ -235,5 +236,11 @@ describe('a program outside iii (D-140)', () => {
     expect(outsideFacts(program({ user: 'ana', command: 'sh backup.sh', cwd: '/srv' })).map((r) => r.value)).toEqual(['ana', 'sh backup.sh', '/srv'])
     expect(outsideFacts(program({}))).toEqual([{ label: 'User', value: "iii doesn't know whose it is" }])
     expect(outsideFacts(detail({ kind: 'container', management: 'observed' }))).toEqual([])
+  })
+  it("says iii cannot stop another user's, and can stop the person's own (D-336)", () => {
+    const of = (capabilities: string[], attributes: Record<string, unknown> = {}) => outsideDetailPanel({ ...program(attributes), observed_state: 'running', capabilities }).detail
+    expect(of([], { user: 'ana' })).toBe("It belongs to ana on this computer. iii can't stop it.")
+    expect(of([])).toBe("It belongs to another user on this computer. iii can't stop it.")
+    expect(of(['stop'], { user: 'me' })).toContain('iii can stop it')
   })
 })

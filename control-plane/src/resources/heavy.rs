@@ -257,7 +257,8 @@ fn rows_of(
             .then_with(|| a.cmp(b))
     });
     let mut statement = conn.prepare(
-        "SELECT COALESCE(NULLIF(name, ''), label, ''), COALESCE(kind, ''), project_id, capabilities
+        "SELECT COALESCE(NULLIF(name, ''), label, ''), COALESCE(kind, ''), project_id, capabilities,
+                json_extract(attributes, '$.user')
          FROM activities WHERE id = ?1",
     )?;
     let mut out = Vec::new();
@@ -272,6 +273,7 @@ fn rows_of(
                 why: if cpu >= memory { "cpu" } else { "memory" }.into(),
                 cpu_percent: used.0,
                 rss_bytes: used.1,
+                user: r.get(4)?,
                 capabilities: r
                     .get::<_, Option<String>>(3)?
                     .and_then(|text| serde_json::from_str(&text).ok())
@@ -355,7 +357,17 @@ mod tests {
                 .with_conn(|c| rows_of(c, scope.as_ref(), &heavy, Some(GIB), &settings))
                 .unwrap()
         };
+        store
+            .with_conn(|c| {
+                c.execute(
+                    r#"UPDATE activities SET attributes = '{"user":"ana"}' WHERE id = 'out'"#,
+                    [],
+                )
+            })
+            .unwrap();
         let all = list(None);
+        assert_eq!(all[0].user.as_deref(), Some("ana"), "whose it is");
+        assert_eq!(all[2].user, None);
         let names: Vec<&str> = all.iter().map(|h| h.name.as_str()).collect();
         assert_eq!(names, ["ffmpeg", ":80", "Fix it"], "heaviest first");
         assert_eq!(all[2].cpu_percent, 90.0);

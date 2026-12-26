@@ -3,7 +3,8 @@
 //! processes without the trees of the activities (so iii's own workers and
 //! agents never show). This module groups them into apps, decides which are
 //! heavy, and the internal provider `processes` shows them as observed
-//! activities that can be stopped. The criterion is for showing only: the
+//! activities, with a stop when they are of the control plane's own user
+//! (the system refuses the others). The criterion is for showing only: the
 //! control plane never acts on it.
 
 use std::collections::HashMap;
@@ -163,6 +164,23 @@ impl Tracker {
     }
 }
 
+/// Whether the control plane's user may signal process `pid`: its own, or any
+/// when it runs as root. `true` when the machine does not say (off Linux, or
+/// the process has just ended), where a stop still answers by itself.
+fn may_stop(pid: u32) -> bool {
+    match (uid_of("self"), uid_of(&pid.to_string())) {
+        (Some(me), Some(owner)) => me == 0 || me == owner,
+        _ => true,
+    }
+}
+
+/// The user a process was started by.
+fn uid_of(pid: &str) -> Option<u32> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let ids = status.lines().find_map(|l| l.strip_prefix("Uid:"))?;
+    ids.split_whitespace().next()?.parse().ok()
+}
+
 fn external_id(app: &App) -> String {
     format!("{}:{}", app.pid, app.start_time)
 }
@@ -214,7 +232,9 @@ impl ProcessesProvider {
             ActivityRecord::new("default", PROVIDER, KIND, &external_id(app), &app.name);
         record.label = "Process".into();
         record.management = Management::Observed;
-        record.capabilities = vec!["stop".into()];
+        if may_stop(app.pid) {
+            record.capabilities = vec!["stop".into()];
+        }
         record.process = Some(ProcessIdentity {
             pid: app.pid,
             start_time: app.start_time,
@@ -283,6 +303,7 @@ impl ProcessesProvider {
                 record.created_at = old.created_at;
                 record.last_seen_at = old.last_seen_at;
                 record.started_at = old.started_at;
+                record.capabilities = old.capabilities.clone();
                 // The command it was found with: some programs (PostgreSQL)
                 // write what they are doing in it, and would never rest.
                 if let Some(command) = old.attributes.get("command") {
@@ -437,9 +458,30 @@ mod tests {
     }
 
     #[test]
-    fn the_row_is_an_observed_stoppable_process_with_the_attributes_the_console_reads() {
+    fn a_program_of_another_user_has_no_stop() {
+        let app = |pid: u32| App {
+            pid,
+            start_time: 9,
+            name: "sh".into(),
+            cwd: None,
+            user: None,
+            command: None,
+            cpu_percent: 100.0,
+            rss_bytes: 0,
+            process_count: 1,
+        };
+        let can = |pid: u32| ProcessesProvider::record(&app(pid), None).capabilities;
+        assert_eq!(can(std::process::id()), vec!["stop"]);
+        assert_eq!(can(u32::MAX), vec!["stop"], "it ended: nobody says whose");
+        // The first process of the machine is root's, and root stops any.
+        let root = uid_of("self") == Some(0) || uid_of("1") != Some(0);
+        assert_eq!(can(1).is_empty(), !root);
+    }
+
+    #[test]
+    fn the_row_is_an_observed_process_with_the_attributes_the_console_reads() {
         let app = App {
-            pid: 5,
+            pid: std::process::id(),
             start_time: 9,
             name: "ffmpeg".into(),
             cwd: Some("/work/video".into()),

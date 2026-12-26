@@ -227,6 +227,8 @@ export interface Heavy {
   /** Percent of one core. */
   cpu_percent: number
   rss_bytes: number
+  /** Who started a program outside iii; absent when the machine doesn't say. */
+  user?: string | null
   capabilities: string[]
 }
 

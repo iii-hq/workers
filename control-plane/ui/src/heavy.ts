@@ -3,8 +3,8 @@
  * machine strip says it in one chip, with the way out beside it; the flat list says the rest.
  */
 
-import { coresText } from './cores'
 import { formatBytes } from '@iii-dev/console-ui/format'
+import { coresText } from './cores'
 import type { Heavy } from './types'
 
 export interface HeavyChip {
@@ -13,6 +13,10 @@ export interface HeavyChip {
   amount: string
   /** The one thing a stop would touch; null when there are several, or it cannot be stopped from here. */
   stop: Heavy | null
+  /** The one thing that cannot be stopped from here: its detail says why. */
+  details: Heavy | null
+  /** Whose it is, when that is why. */
+  user: string | null
   /** What the list is ordered by when the person asks to see it. */
   sort: 'cpu' | 'memory'
 }
@@ -31,6 +35,14 @@ const amountOf = (list: readonly Heavy[]): { amount: string; sort: 'cpu' | 'memo
 export function heavyChip(heavy: readonly Heavy[]): HeavyChip | null {
   const first = heavy[0]
   if (!first) return null
-  if (heavy.length > 1) return { title: `${heavy.length} heavy`, stop: null, ...amountOf(heavy) }
-  return { title: first.name, stop: first.capabilities.includes('stop') ? first : null, ...amountOf(heavy) }
+  if (heavy.length > 1)
+    return { title: `${heavy.length} heavy`, stop: null, details: null, user: null, ...amountOf(heavy) }
+  const stops = first.capabilities.includes('stop')
+  return {
+    title: first.name,
+    stop: stops ? first : null,
+    details: stops ? null : first,
+    user: stops ? null : (first.user ?? null),
+    ...amountOf(heavy),
+  }
 }

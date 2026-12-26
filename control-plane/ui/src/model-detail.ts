@@ -363,6 +363,7 @@ export function outsideDetailPanel(activity: Pick<ActivityDetail, 'kind' | 'attr
     case 'container':
       return { headline: 'Not from iii compose', detail: "Started by Docker itself or another tool. iii can stop and restart it; its settings stay with Docker." }
     case 'process':
+      if (!activity.capabilities.includes('stop')) return { headline: "iii didn't start this", detail: `It belongs to ${outsideOwner(activity) ?? 'another user'} on this computer. iii can't stop it.` }
       return { headline: "iii didn't start this", detail: 'Found by how much of this machine it uses. iii can stop it, not restart it.' }
     default:
       return { headline: "iii didn't start this", detail: 'Found by the port it holds. iii can stop it, not restart it.' }

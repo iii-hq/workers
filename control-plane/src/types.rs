@@ -325,6 +325,9 @@ pub struct Heavy {
     /// Percent of one core.
     pub cpu_percent: f64,
     pub rss_bytes: u64,
+    /// Who started it, for a program outside iii, when the machine says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
     pub capabilities: Vec<String>,
 }
 
