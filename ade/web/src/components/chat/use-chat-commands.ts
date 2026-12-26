@@ -174,7 +174,9 @@ export function useChatCommands(host: ChatCommandsHost): {
     }
     if ('choices' in found) {
       return refuse(
-        `Several workers have this command: ${found.choices.join(', ')}. Write the one you mean.`,
+        found.choices.length > 1
+          ? `Several workers have this command: ${found.choices.join(', ')}. Write the one you mean.`
+          : `This command is another worker's by now: ${found.choices[0]}. Write it like that if you mean it.`,
       )
     }
     const { command, rest } = found
@@ -211,7 +213,7 @@ export function useChatCommands(host: ChatCommandsHost): {
     if (again) return false
     await host.giveBack(typed)
     host.warn(
-      `Could not look up whether ${leadingCommand(typed.text)?.word} is a command, so nothing was sent. Send it again to send it as text.`,
+      `Could not look up whether ${leadingCommand(typed.text)?.word} is a command, so nothing was sent. Send it again: if it still can't be looked up, it goes out as text.`,
     )
     return true
   }

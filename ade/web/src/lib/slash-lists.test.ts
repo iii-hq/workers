@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const call = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: async () => ({ call }) }))
@@ -177,26 +177,74 @@ it('knows what the agent has itself, also before a menu opened', async () => {
 })
 
 // Prevents: an agent that brings its commands late, or whose list fails, loses
-// its own `/side` for good.
-it('looks again for what the agent did not have, and says when it cannot', async () => {
-  vi.resetModules()
-  const { agentHasCommand } = await import('./slash-lists')
-  let answer: () => Promise<unknown> = async () => ({ commands: [] })
-  call.mockImplementation(async () => answer())
-  const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
-  expect(await agentHasCommand('acp-late', '/side')).toBe(false)
-  now.mockReturnValue(1_002_000)
-  answer = async () => ({ commands: [{ name: 'side' }] })
-  expect(await agentHasCommand('acp-late', '/side')).toBe(true)
-  answer = async () => Promise.reject(new Error('down'))
-  expect(await agentHasCommand('acp-down', '/side')).toBe('unread')
-  // Nor can a harness from before agents had lists.
-  answer = async () =>
-    Promise.reject(
-      Object.assign(new Error('nobody offers it'), {
-        code: 'function_not_found',
-      }),
+// its own `/side`, and `/review` goes to a worker instead of it.
+describe('an agent whose list is empty', () => {
+  let answer: () => Promise<unknown>
+  const nobody = Object.assign(new Error('nobody offers it'), {
+    code: 'function_not_found',
+  })
+  beforeEach(() => {
+    vi.resetModules()
+    vi.useFakeTimers()
+    call.mockImplementation(async (id: string) =>
+      id === WORKERS ? standup : answer(),
     )
-  expect(await agentHasCommand('acp-old', '/side')).toBe('unread')
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it('is asked again before it counts as one without commands', async () => {
+    const { agentHasCommand } = await import('./slash-lists')
+    answer = async () => ({ commands: [] })
+    const late = agentHasCommand('acp-late', '/side')
+    await vi.advanceTimersByTimeAsync(1_000)
+    answer = async () => ({ commands: [{ name: 'side' }] })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(await late).toBe(true)
+
+    answer = async () => ({ commands: [] })
+    const none = agentHasCommand('acp-none', '/side')
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(await none).toBe(false)
+    // Then it is known, and nobody waits for it again.
+    expect(await agentHasCommand('acp-none', '/side')).toBe(false)
+  })
+
+  it('leaves a bare name to nobody until then', async () => {
+    const { findListedWorkerCommand: find } = await import('./slash-lists')
+    answer = async () => ({ commands: [] })
+    const found = find('/standup', 'acp-late', [])
+    await vi.advanceTimersByTimeAsync(1_000)
+    answer = async () => ({ commands: [{ name: 'standup' }] })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(await found).toBeNull()
+  })
+
+  it('is unknown when it cannot be read, or has no such function', async () => {
+    const { agentHasCommand } = await import('./slash-lists')
+    answer = async () => Promise.reject(new Error('down'))
+    expect(await agentHasCommand('acp-down', '/side')).toBe('unread')
+    answer = async () => Promise.reject(nobody)
+    expect(await agentHasCommand('acp-old', '/side')).toBe('unread')
+  })
+})
+
+// Prevents: the words go to a worker that took the name over since the menu.
+it('asks when another worker has the name than a moment ago', async () => {
+  const find = await freshPage()
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
+  await find('/standup', undefined, [])
+  call.mockImplementation(async () => ({
+    functions: [
+      {
+        function_id: 'notes::command::standup',
+        worker_name: 'notes',
+        metadata: { command: { name: 'standup', description: 'x' } },
+      },
+    ],
+  }))
+  now.mockReturnValue(1_031_000)
+  expect(await find('/standup', undefined, [])).toEqual({
+    choices: ['/notes:standup'],
+  })
   now.mockRestore()
 })

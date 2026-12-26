@@ -145,7 +145,8 @@ export function workerCommandText(
 
 export type FoundWorkerCommand =
   | { command: WorkerCommand; rest: string }
-  /** Several workers have it, and nobody said which. */
+  /** Several workers have it, or another one than a moment ago, and nobody said
+   *  which. */
   | { choices: string[] }
 
 const LEADING = /^\s*(\/[\w:-]+)(?:\s+([\s\S]*))?$/
