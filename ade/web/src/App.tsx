@@ -778,6 +778,10 @@ export function WorkspacePanes({
 }: WorkspacePanesProps) {
   const { screenOptions, extPageTitles } = useScreenOptions()
   const { activeTab } = workspace
+  // Until the stored layout has arrived the tab is only the default one, chat
+  // beside traces. Its panes would open for a moment, and the engine would go
+  // through its traces for a screen nobody asked for: the frames stay empty.
+  const layoutPending = workspace.layoutSource === 'pending'
   const columns = tabColumns(activeTab)
   const containerRef = useRef<HTMLElement>(null)
   useEffect(() => {
@@ -1727,7 +1731,7 @@ export function WorkspacePanes({
                   A phone draws none: the pane fills the screen and its own
                   header's hairline is the only line under the app bar. */}
               <div className="workspace-panel-surface flex min-h-0 min-w-full flex-1 flex-col overflow-hidden border-edge bg-panel sm:min-w-[17.5rem] sm:rounded-b-sm sm:border sm:border-t-0">
-                {screen === null ? (
+                {layoutPending ? null : screen === null ? (
                   <EmptyPane
                     screenOptions={emptyPaneOptions}
                     onAttach={(next) =>
