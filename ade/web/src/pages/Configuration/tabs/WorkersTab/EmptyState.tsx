@@ -4,6 +4,8 @@ interface EmptyStateProps {
   title: string
   description: string
   className?: string
+  /** What to do about it, below the explanation. */
+  action?: React.ReactNode
 }
 
 /**
@@ -16,6 +18,7 @@ export function EditorEmptyState({
   title,
   description,
   className,
+  action,
 }: EmptyStateProps) {
   return (
     <div
@@ -28,6 +31,7 @@ export function EditorEmptyState({
       <p className="max-w-md text-pretty text-sm leading-5 text-muted-foreground">
         {description}
       </p>
+      {action ? <div className="mt-3">{action}</div> : null}
     </div>
   )
 }

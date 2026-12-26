@@ -1061,7 +1061,12 @@ export type SetupFn = (
   host: Host,
 ) => void | (() => void) | Promise<void | (() => void)>
 
-export type UiAssetKind = 'script' | 'style' | 'module'
+/**
+ * `script` is imported at mount, `style` mounted as a `<link>`, `module`
+ * imported by `host.importModule`. A `form` is a script imported when someone
+ * opens the settings of the worker its path names, not before.
+ */
+export type UiAssetKind = 'script' | 'style' | 'module' | 'form'
 
 export interface UiAssetRef {
   path: string
