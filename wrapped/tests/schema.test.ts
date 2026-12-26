@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Ajv } from 'ajv'
-import { RESPONSE } from '../src/schema.ts'
+import { REQUEST, RESPONSE } from '../src/schema.ts'
 import { createWrapped } from '../src/wrapped.ts'
 import { answered, at, chat, HOUR, madeUpYear, typed } from './made-up.ts'
 
@@ -15,6 +15,12 @@ const countOf = (chats: ReturnType<typeof chat>[]) =>
         : { messages: chats.find(({ session }) => session.session_id === payload.session_id)?.entries },
     () => at('2026-12-26T12:00:00Z'),
   )({ time_zone: 'Europe/Zurich' })
+
+test('the registered request refuses what the worker refuses', () => {
+  const takes = new Ajv({ strict: true }).compile(REQUEST)
+  assert.ok(takes({ year: 2026, time_zone: 'Europe/Zurich', _caller_worker_id: 'w1' }))
+  assert.ok(!takes({ timezone: 'Europe/Zurich' }))
+})
 
 test('what the worker answers is what it registered', async () => {
   const start = at('2026-05-04T08:00:00Z')

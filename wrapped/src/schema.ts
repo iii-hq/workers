@@ -131,6 +131,9 @@ export const REQUEST = {
     year: { type: 'integer', description: 'Defaults to this year, and in January to the year that ended.' },
     time_zone: { type: 'string', description: 'The person’s IANA time zone. UTC without one.' },
   },
+  // The engine adds fields of its own to every call, such as `_caller_worker_id`.
+  patternProperties: { '^_': {} },
+  additionalProperties: false,
 }
 
 export const RESPONSE = object({

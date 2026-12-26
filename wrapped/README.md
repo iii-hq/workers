@@ -28,6 +28,8 @@ iii call wrapped::report --json '{ "time_zone": "Europe/Zurich" }'
 - `time_zone`: your IANA time zone, so days and hours are yours. UTC without
   one. A zone nobody knows is refused.
 
+Any other field is refused too, so a misspelt one can't go unnoticed.
+
 It answers with:
 
 - `report`: the numbers. A part is missing when there is too little for it, so
@@ -41,8 +43,11 @@ The function is internal: the page and you call it, agents are not offered it.
 ## What counts
 
 - A **prompt** is a message sent from the ADE, iii's terminal app or a chat's
-  Claude Code terminal, but not one into a sub-agent's chat. Messages from agents, observers, scripts and other workers are none, and neither is the
-  answer to a question card. Messages from Slack are left out too: a shared bot
+  Claude Code terminal, but not one into a sub-agent's chat. It is told by the
+  key those clients send, as written down in
+  [`harness/contracts/typed-messages.json`](../harness/contracts/typed-messages.json).
+  Messages from agents, observers, scripts and other workers are none, and
+  neither is the answer to a question card. Messages from Slack are left out too: a shared bot
   would count your colleagues' as yours. A command a harness takes as a message,
   such as `/compact` in Claude Code, counts. Several messages in one chat within
   two seconds of each other are one prompt.

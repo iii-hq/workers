@@ -199,3 +199,7 @@ test('counts a year of real chats', async () => {
 test('refuses a time zone nobody knows', async () => {
   await assert.rejects(call('wrapped::report', { time_zone: 'Europe/Zurch' }), /IANA/)
 })
+
+test('refuses a field it does not know', async () => {
+  await assert.rejects(call('wrapped::report', { timezone: 'Europe/Zurich' }), /timezone/)
+})

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { buildHistory, isOfYear } from '../src/history.ts'
 import { answered, at, chat, HOUR, MINUTE, sent, typed, woke } from './made-up.ts'
@@ -33,18 +34,27 @@ test('a prompt nobody answered yet belongs to the chat’s last model', () => {
 })
 
 test('only what a person typed is a prompt', () => {
-  const keys = ['ask~3Aq1', 'controller~3As1~3Aopen', 'iii-cloud-handoff-1', 'acp_task_1', 'canvas-1', 'slack-C1-1.2']
-  const machines = keys.map((key, n) => ({
-    entry_id: `e_idem_${key}`,
-    message: { role: 'user', timestamp: T + 5 + n },
-  }))
-  const inTerminal = { entry_id: 'e_idem_cc_1', message: { role: 'user', timestamp: T + 40 } }
+  // The senders' own tests hold them to the same lines.
+  const contract = JSON.parse(
+    readFileSync(new URL('../../harness/contracts/typed-messages.json', import.meta.url), 'utf8'),
+  ) as Record<'typed' | 'not_typed', { entry_id: string }[]>
+  const from = (lines: { entry_id: string }[], start: number) =>
+    lines.map(({ entry_id }, n) => ({ entry_id, message: { role: 'user', timestamp: start + n * MINUTE } }))
+  const people = from(contract.typed, T + HOUR)
+  assert.ok(people.length > 0 && contract.not_typed.length > 0)
   const { prompts, turns } = history(
-    chat('a', [typed(T), answered(T + 1), ...machines, sent(T + 20), answered(T + 30), inTerminal]),
+    chat('a', [
+      typed(T),
+      answered(T + 1),
+      ...from(contract.not_typed, T + 5),
+      sent(T + 20),
+      answered(T + 30),
+      ...people,
+    ]),
   )
   assert.deepEqual(
     prompts.map((prompt) => prompt.at),
-    [T, T + 40],
+    [T, ...people.map(({ message }) => message.timestamp)],
   )
   // The agent still worked on what an observer sent it.
   assert.equal(turns.length, 2)

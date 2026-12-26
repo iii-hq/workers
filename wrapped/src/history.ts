@@ -39,6 +39,8 @@ export interface Chat {
  * Whether a person typed the message. A message sent with a key has an entry
  * named after it: `msg-` from the ADE and the terminal app, `cc_` from a chat's
  * Claude Code terminal. Other workers have keys of their own forms, or none.
+ * `harness/contracts/typed-messages.json` is the contract, which the senders'
+ * tests and this worker's hold to.
  */
 const isTyped = (entryId: string) => /^e_idem_(?:msg-|cc_)/.test(entryId)
 
