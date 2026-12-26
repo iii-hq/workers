@@ -65,10 +65,27 @@
         "type": "string"
       },
       "FunctionPolicy": {
-        "description": "The fail-closed dispatch policy (harness.md § Functions). Absent on the send => every call denied (a plain chat loop).",
+        "description": "The fail-closed dispatch policy (harness.md § Functions). Absent on the send => every call denied (a plain chat loop).\n\nA call is judged in this order: `deny` refuses it, `ask_each` asks for it, `allow` runs it, `ask` asks for it, and a function no list reaches is refused.",
         "properties": {
           "allow": {
             "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ask": {
+            "description": "Functions that run only after the person says yes on a card. The card may offer to always allow that function in the conversation. A policy that has this list, even an empty one, stays with the conversation: a later send without it does not replace it.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "ask_each": {
+            "description": "Functions reached by `allow` or `ask` that ask at every call, with no way to always allow them. It grants nothing by itself.",
             "items": {
               "type": "string"
             },

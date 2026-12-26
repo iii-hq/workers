@@ -100,6 +100,8 @@ A sandbox operation answers as the router's `sandbox::<op>` and as the adapter's
 once a read of `sandbox::adapter::info` succeeds, at startup and on each registry change. If it
 fails, for example because RBAC refuses it, the harness logs a warning and the adapter's ids stay
 callable until a later read succeeds.
+Between running a function and refusing it there is asking the person:
+`options.functions.ask` and `ask_each` (see [A conversation's limits](#a-conversations-limits)).
 
 A session whose metadata contains `side_chat_question` is additionally capped by the configured
 `side_chat_functions`, regardless of the policy supplied by a later send. Its default ceiling is
@@ -1660,6 +1662,76 @@ read. A change:
 The ledger takes the new `mtime`, so each change is told once. The ide reports
 `mtime` in whole seconds: a second write within the same second goes unseen.
 
+## A conversation's limits
+
+A function policy can also ask the person:
+
+```json
+"functions": {
+  "allow": ["home::*", "engine::functions::list"],
+  "ask": ["*"],
+  "ask_each": ["shell::exec"],
+  "deny": ["approval::*"]
+}
+```
+
+A call is judged in this order: `deny` refuses it, `ask_each` asks for it every time,
+`allow` runs it, `ask` asks for it, and a function no list reaches is refused. `ask_each`
+grants nothing by itself: it says which of the functions `allow` and `ask` reach are asked
+about at every call. Patterns are those of `allow`. An older harness knows neither list and
+refuses what only they reach, so a policy that must hold there too covers nothing of
+`ask_each` with `allow`.
+
+A call that asks waits for a permission card in the conversation ("The agent asks"), in
+Needs you too, and any device answers it: **Allow once**, **Always allow this here** and
+**Deny**. "Always" is kept for this conversation and that exact function (and its machine),
+in the private state scope `harness_limits/<session id>`; a function `ask_each` names is
+never offered it, one that is denied later is denied all the same, and neither a sub-agent
+nor a new conversation has it. `deny` is read again when the answer comes. Where nobody can
+be asked (`harness::function::call`, an observer that calls a function, its conditions),
+what would ask is refused; an observer set up earlier calls only what runs by itself in the
+policy the conversation has when it fires. The harness's own tools about the turn
+(`harness::ask`, `harness::todo`, `harness::set-description`, `harness::agent::extend`) are
+answered inside it and ask nothing: `deny` takes them away.
+
+**With approval-gate**, or any other `pre_call` hook, the hooks come first. What they deny
+or hold is theirs; a call the person has just allowed on the gate's card is not asked about
+again; one the gate lets through by a rule of its own is, when the policy asks. Releasing a
+call these limits held runs no hook again, for all of them ran before it was held.
+
+**The policy stays.** One that has `ask` (even an empty list) or `ask_each` is the
+conversation's from the message that brings it on, for the turn that is running too. A later
+send whose policy does not ask (a chat client's `allow: ["*"]`), a notification and a queued
+message do not replace it; only another that asks does. No agent sends one
+(`limits_not_yours`), and in such a conversation no agent writes the `harness_*` and
+`approval_*` scopes of the state worker, whatever the policy allows. A sub-agent gets its
+parent's: what it is given on top can only narrow it.
+
+**In another harness** the policy is kept with the conversation's turn record. The worker
+gets `limited: true` with each turn, never the lists. One that declares `limits` lets its
+agent skip none of its own permission questions in such a conversation and puts every shell
+command to `harness::limits::check` before it runs; one that does not declare it runs the
+conversation all the same, and only the agent's own rules hold it. An iii conversation with
+limits starts a sub-agent only in a harness that declares it (`limits_not_held`), and
+`harness::switch` refuses to move one (`not_switchable`).
+
+| Function (internal; never an agent's) | Request | Response |
+|---|---|---|
+| `harness::limits::check` | `{ session_id, command }` | `{ calls_iii, decision: "allow" \| "ask" \| "deny", function_id?, namespace?, reason? }`, or `not_limited` |
+| `harness::limits::get` | `{ session_id }` | `{ limited, always: ["slack::chat::post"] }` |
+| `harness::limits::forget` | `{ session_id }` | `{ forgotten }`: the person is asked about each of them again |
+
+`check` reads what the command does with the `iii` command line. `iii call x::y …` alone on
+its line, every special character inside quotes, is that function and is judged as one;
+`harness::spawn`, `harness::send` and the harness's other controls ask every time, since from
+a shell they carry none of these limits. A call written any other way (a pipe, `&&`, a
+redirect, a variable, a path to iii, `env iii`, `sh -c '…'`, a here-document) is denied, with
+how to write it. Another subcommand or another engine (`iii compose …`, `--engine`,
+`III_URL=…`) asks. `calls_iii: false` is a command that does nothing with iii that can be
+read: the agent's own rules judge it. It reads text, so it does not see a name a script, a
+program with an SDK or a variable hides: it keeps an agent to its word, and what keeps a
+hostile command from running is the agent's own permission question.
+
 ## Side chats
 
 A side chat is a side conversation forked from a point of a conversation. It
@@ -2430,7 +2502,13 @@ one of its turns runs goes into that turn (below). `background` says its
 worker keeps each conversation's background shells and monitors in
 `<id>::background::list|read|stop|on-changed`, with acp-client's wire (the
 Chat's background tray; tech-specs/2026-12-chat-harnesses H26); the harness
-only passes the flag on, and iii's own loop declares none. A capability it does not
+only passes the flag on, and iii's own loop declares none. `instructions` says a send's
+`options.system_prompt` reaches its agent beside the agent's own system prompt, as the
+turn's `instructions` (at most 32 KB, else `instructions_too_long`): the conversation's
+later turns keep the text until a send brings another. Where it is not set the option is
+dropped, as every other option of iii's loop is. `limits` says it holds a conversation to
+a policy that asks the person (see [A conversation's limits](#a-conversations-limits)).
+A capability it does not
 name is one it does not support. The others come ready first, then
 `sign_in`, `install` and `soon`, each by name.
 

@@ -16,7 +16,7 @@ use std::time::Duration;
 use iii_sdk::protocol::CallRequest;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::harnesses::{CANCEL_SUFFIX, ForeignTarget, III, STEER_SUFFIX, TURN_SUFFIX};
 use super::send::{DeliveryChannel, SendRequest, SendResponse};
@@ -31,7 +31,7 @@ use crate::ids;
 use crate::state::QueuedMessage;
 use crate::types::message::AgentMessage;
 use crate::types::model::ThinkingLevel;
-use crate::types::turn::{IdemRecord, TurnFailure, TurnFailureDetails, TurnStatus};
+use crate::types::turn::{FunctionPolicy, IdemRecord, TurnFailure, TurnFailureDetails, TurnStatus};
 
 pub const SCOPE: &str = "harness_ext_turn";
 
@@ -88,6 +88,50 @@ pub struct TurnOpts {
     /// the harness; a send never carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
+    /// `options.system_prompt`, for a harness that declares `instructions`:
+    /// what its agent is told beside its own system prompt. The
+    /// conversation's later turns keep it until a send brings another
+    /// (chat-harnesses H47).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    /// `options.functions` when it asks the person: the conversation's
+    /// limits, which stay with it as an iii conversation's do. The worker
+    /// gets `limited: true` for them and asks `harness::limits::check`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<FunctionPolicy>,
+}
+
+impl TurnOpts {
+    /// What the conversation keeps of its last turn where this one names
+    /// nothing new.
+    fn keep(&mut self, last: &ExtTurnRecord) {
+        // A delegated conversation stays one: a person's send, a notification
+        // or a retry in it still reports to the parent and still runs
+        // delegated.
+        if self.parent_session_id.is_none() {
+            self.parent_session_id = last.parent_session_id.clone();
+        }
+        if self.instructions.is_none() {
+            self.instructions = last.instructions.clone();
+        }
+        if self.limits.is_none() {
+            self.limits = last.limits.clone();
+        }
+    }
+
+    /// As the worker gets them.
+    fn wire(&self) -> Map<String, Value> {
+        let mut own = self.clone();
+        let limited = own.limits.take().is_some();
+        let mut wire = match serde_json::to_value(own) {
+            Ok(Value::Object(wire)) => wire,
+            _ => Map::new(),
+        };
+        if limited {
+            wire.insert("limited".into(), json!(true));
+        }
+        wire
+    }
 }
 
 /// The context window as the owning worker last reported it, in tokens.
@@ -180,6 +224,12 @@ pub struct ExtTurnRecord {
     /// report event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<i64>,
+    /// [`TurnOpts::instructions`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+    /// [`TurnOpts::limits`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<FunctionPolicy>,
 }
 
 impl ExtTurnRecord {
@@ -208,6 +258,8 @@ impl ExtTurnRecord {
             thinking_level: self.thinking_level,
             cwd: self.cwd.clone(),
             parent_session_id: self.parent_session_id.clone(),
+            instructions: self.instructions.clone(),
+            limits: self.limits.clone(),
         }
     }
 
@@ -234,6 +286,8 @@ impl ExtTurnRecord {
             permissions: false,
             delegation: false,
             side_chats: false,
+            instructions: false,
+            limits: false,
         }
     }
 }
@@ -441,8 +495,10 @@ pub(crate) async fn swap_record(
 }
 
 /// `harness::send` for a harness another worker runs (6.3 steps 1 to 5).
-/// Of the send's options only `thinking_level`, `require_existing_session`
-/// and `metadata.fs_scope.root` apply; the rest belong to iii's loop.
+/// Of the send's options only `thinking_level`, `require_existing_session`,
+/// `metadata.fs_scope.root`, `system_prompt` where the harness declares
+/// `instructions`, and a `functions` that asks the person apply; the rest
+/// belong to iii's loop.
 pub async fn send(
     deps: &Deps,
     req: SendRequest,
@@ -510,12 +566,14 @@ pub async fn send(
         .or(init_root)
         .or_else(stored_root)
         .or_else(|| cfg.resolved_default_filesystem_root());
-    let opts = TurnOpts {
+    let mut opts = TurnOpts {
         model: req.model,
         provider: req.provider,
         thinking_level: options.thinking_level,
         cwd: cwd.clone(),
         parent_session_id: None,
+        instructions: instructions(&target, options.system_prompt.as_deref())?,
+        limits: options.functions.filter(FunctionPolicy::asks),
     };
     // Stored with the session it creates, so a follow-up without options
     // runs in the same folder. `session::ensure` keeps an existing session's.
@@ -619,6 +677,11 @@ pub async fn send(
         .as_ref()
         .is_some_and(|r| r.status == TurnStatus::Running);
     let behind = wait_behind(deps, &target, &session_id, &mut last).await?;
+    if behind.is_some()
+        && let Some(record) = last.as_mut()
+    {
+        keep_now(deps, record, &mut opts).await?;
+    }
     let steered = match last
         .as_ref()
         .filter(|r| was_running && behind.as_ref() == Some(&r.turn_id))
@@ -690,6 +753,63 @@ pub async fn send(
     }
     drop(guard);
     Ok(response)
+}
+
+/// The longest `instructions` a turn carries: they are an argument of the
+/// agent's command line.
+const INSTRUCTIONS_MAX: usize = 32 * 1024;
+
+/// A send's system prompt, for a harness that gives it to its agent.
+fn instructions(
+    target: &ForeignTarget,
+    system_prompt: Option<&str>,
+) -> Result<Option<String>, HarnessError> {
+    let text = system_prompt.map(str::trim).filter(|text| !text.is_empty());
+    let Some(text) = text.filter(|_| target.instructions) else {
+        return Ok(None);
+    };
+    if text.len() > INSTRUCTIONS_MAX {
+        return Err(HarnessError::rejected(
+            "instructions_too_long",
+            format!(
+                "{} takes at most {} KB of instructions (options.system_prompt), and these are {} KB.",
+                target.name,
+                INSTRUCTIONS_MAX / 1024,
+                text.len().div_ceil(1024)
+            ),
+            json!({ "harness": target.harness, "max_bytes": INSTRUCTIONS_MAX }),
+        ));
+    }
+    Ok(Some(text.to_string()))
+}
+
+/// What a send that starts no turn of its own brings for the conversation:
+/// it holds from now on, for the running turn and for every message that
+/// waits before it. `opts` is left without it, so that a message which waits
+/// brings nothing older back when its turn comes.
+async fn keep_now(
+    deps: &Deps,
+    record: &mut ExtTurnRecord,
+    opts: &mut TurnOpts,
+) -> Result<(), HarnessError> {
+    let mut next = record.clone();
+    if let Some(instructions) = opts.instructions.take() {
+        next.instructions = Some(instructions);
+    }
+    if let Some(limits) = opts.limits.take() {
+        next.limits = Some(limits);
+    }
+    if next == *record {
+        return Ok(());
+    }
+    if !swap_record(deps, Some(record), Some(&next)).await? {
+        return Err(HarnessError::State(format!(
+            "the turn record of session {} changed while a message joined it",
+            record.session_id
+        )));
+    }
+    *record = next;
+    Ok(())
 }
 
 /// A notification (from an observer, or a harness notice) for a session
@@ -1065,10 +1185,8 @@ async fn launch(
     let (account, mut refused) = turn_account(deps, target, session_id).await;
     let previous = get_record(deps, session_id).await?;
     let mut opts = opts;
-    // A delegated conversation stays one: a person's send, a notification
-    // or a retry in it still reports to the parent and still runs delegated.
-    if opts.parent_session_id.is_none() {
-        opts.parent_session_id = previous.as_ref().and_then(|p| p.parent_session_id.clone());
+    if let Some(previous) = &previous {
+        opts.keep(previous);
     }
     let user_entry_id = message
         .map(|(_, entry_id)| entry_id.to_string())
@@ -1119,6 +1237,8 @@ async fn launch(
         parent_session_id: opts.parent_session_id.clone(),
         user_entry_id,
         ended_at: None,
+        instructions: opts.instructions.clone(),
+        limits: opts.limits.clone(),
     };
     if let Some(send) = previous.as_ref().and_then(ExtTurnRecord::taken) {
         let timeout = deps.cfg().await.session_timeout_ms;
@@ -1176,10 +1296,8 @@ async fn launch(
         }
         None => payload["retry"] = json!(true),
     }
-    if let (Some(payload), Ok(Value::Object(opts))) =
-        (payload.as_object_mut(), serde_json::to_value(&opts))
-    {
-        payload.extend(opts);
+    if let Some(payload) = payload.as_object_mut() {
+        payload.extend(opts.wire());
     }
     if let Some(account) = &account {
         payload["account"] = json!(account.public());

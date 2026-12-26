@@ -1,0 +1,270 @@
+//! What a conversation in another harness is told and held to
+//! (chat-harnesses Part 9): `instructions`, its limits and
+//! `harness::limits::check`, over the foreign-turn mock of
+//! `ext_turn_tests.rs`.
+use super::*;
+use crate::limits::check::{CheckRequest, CheckResponse, Decision, check};
+
+const TURN: &str = "acp-fake::harness::turn";
+
+async fn harness(capabilities: Value) -> Stack {
+    let stack = Stack::new()
+        .await
+        .with_registry(&["acp-fake::harness::describe", TURN])
+        .await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.describe.insert(
+            "acp-fake".into(),
+            json!({ "id": "acp-fake", "name": "Fake", "worker": "fake", "state": "ready",
+                "capabilities": capabilities }),
+        );
+        data.harness = json!("acp-fake");
+    }
+    stack
+}
+
+fn limits() -> Value {
+    json!({ "allow": ["home::*", "engine::functions::list"], "ask": ["*"],
+        "ask_each": ["shell::exec"], "deny": ["home::import", "approval::*"] })
+}
+
+fn chats() -> Value {
+    json!({ "functions": { "allow": ["*"], "deny": [] } })
+}
+
+async fn say(stack: &Stack, text: &str, options: Value) -> SendResponse {
+    let sent = request(json!({ "session_id": "s1", "message": text, "options": options }));
+    handle(&stack.deps, sent).await.unwrap()
+}
+
+/// The running turn ends, as its worker reports it.
+async fn end(stack: &Stack) {
+    let turn_id = stack.record("s1").await.turn_id;
+    let done = json!({ "session_id": "s1", "turn_id": turn_id, "kind": "completed" });
+    assert!(report(&stack.deps, report_req(done)).await.unwrap().ok);
+}
+
+fn last_turn(stack: &Stack) -> Value {
+    stack.calls(TURN).pop().unwrap()
+}
+
+fn policy(value: Value) -> Option<FunctionPolicy> {
+    Some(serde_json::from_value(value).unwrap())
+}
+
+async fn checked(stack: &Stack, command: &str) -> CheckResponse {
+    let request = CheckRequest {
+        session_id: "s1".into(),
+        command: command.into(),
+    };
+    check(&stack.deps, request).await.unwrap()
+}
+
+async fn decided(stack: &Stack, command: &str) -> Decision {
+    let answer = checked(stack, command).await;
+    assert!(answer.calls_iii, "{command}: {answer:?}");
+    answer.decision
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_harness_that_takes_instructions_gets_them_in_every_turn_of_the_conversation() {
+    let stack = harness(json!({ "instructions": true })).await;
+    say(
+        &stack,
+        "hello",
+        json!({ "system_prompt": " You are Home. " }),
+    )
+    .await;
+    assert_eq!(last_turn(&stack)["instructions"], "You are Home.");
+    // One that waits, one from Chats and a notification: nobody names them.
+    say(&stack, "and then", chats()).await;
+    end(&stack).await;
+    assert_eq!(
+        last_turn(&stack)["message"]["content"][0]["text"],
+        "and then"
+    );
+    assert_eq!(last_turn(&stack)["instructions"], "You are Home.");
+    end(&stack).await;
+    let fired = AgentMessage::user_text("[notification] it fired");
+    inject(&stack.deps, "s1", fired, Some("e_1"), None)
+        .await
+        .unwrap();
+    assert_eq!(last_turn(&stack)["instructions"], "You are Home.");
+    // Another text replaces them from the message that brings it on.
+    say(&stack, "new", json!({ "system_prompt": "Be brief." })).await;
+    assert_eq!(
+        stack.record("s1").await.instructions.as_deref(),
+        Some("Be brief.")
+    );
+    end(&stack).await;
+    assert_eq!(last_turn(&stack)["instructions"], "Be brief.");
+    assert_eq!(stack.calls(TURN).len(), 4);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_harness_gets_no_instructions_and_a_text_that_does_not_fit_is_refused() {
+    let stack = harness(json!({})).await;
+    let long = "x".repeat(INSTRUCTIONS_MAX + 1);
+    say(&stack, "hello", json!({ "system_prompt": long })).await;
+    assert!(last_turn(&stack).get("instructions").is_none());
+    assert_eq!(stack.record("s1").await.instructions, None);
+
+    let stack = harness(json!({ "instructions": true })).await;
+    let sent = request(json!({ "session_id": "s1", "message": "hello",
+        "options": { "system_prompt": long } }));
+    let error = handle(&stack.deps, sent).await.unwrap_err();
+    assert_eq!(
+        error.rejected_code().as_deref(),
+        Some("instructions_too_long")
+    );
+    assert!(stack.calls(TURN).is_empty());
+    let blank = json!({ "system_prompt": "  " });
+    say(&stack, "hello", blank).await;
+    assert!(last_turn(&stack).get("instructions").is_none());
+}
+
+// Prevents: a conversation that opened with limits losing them to the policy
+// every client sends, or to a turn nobody sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn limits_stay_with_the_conversation_and_never_reach_the_worker_whole() {
+    let stack = harness(json!({ "limits": true })).await;
+    say(&stack, "hello", json!({ "functions": limits() })).await;
+    let turn = last_turn(&stack);
+    assert_eq!(turn["limited"], true);
+    assert!(turn.get("limits").is_none(), "{turn}");
+    for text in ["queued", "started"] {
+        say(&stack, text, chats()).await;
+        assert_eq!(stack.record("s1").await.limits, policy(limits()), "{text}");
+        end(&stack).await;
+    }
+    end(&stack).await;
+    let fired = AgentMessage::user_text("[notification] it fired");
+    inject(&stack.deps, "s1", fired, Some("e_1"), None)
+        .await
+        .unwrap();
+    assert_eq!(stack.calls(TURN).len(), 4);
+    assert!(stack.calls(TURN).iter().all(|turn| turn["limited"] == true));
+    assert_eq!(stack.record("s1").await.limits, policy(limits()));
+
+    // A conversation without them is no different from before.
+    let stack = harness(json!({ "limits": true })).await;
+    say(&stack, "hello", chats()).await;
+    assert!(last_turn(&stack).get("limited").is_none());
+    assert_eq!(stack.record("s1").await.limits, None);
+}
+
+// Prevents: an older message that waited bringing back what the person has
+// since taken away.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_last_limits_sent_hold_at_once_and_for_what_waits() {
+    let stack = harness(json!({ "limits": true })).await;
+    say(&stack, "hello", json!({ "functions": limits() })).await;
+    let mut narrower = limits();
+    narrower["allow"] = json!([]);
+    say(&stack, "one more", json!({ "functions": limits() })).await;
+    say(&stack, "careful", json!({ "functions": narrower })).await;
+    assert_eq!(decided(&stack, "iii call home::look").await, Decision::Ask);
+    end(&stack).await;
+    let turn = last_turn(&stack);
+    assert_eq!(turn["message"]["content"][0]["text"], "one more");
+    assert_eq!(stack.record("s1").await.limits, policy(narrower));
+    assert_eq!(decided(&stack, "iii call home::look").await, Decision::Ask);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_iii_call_in_a_shell_is_judged_as_that_function() {
+    let stack = harness(json!({ "limits": true })).await;
+    let request = |command: &str| CheckRequest {
+        session_id: "s1".into(),
+        command: command.into(),
+    };
+    say(&stack, "hello", chats()).await;
+    let error = check(&stack.deps, request("iii call home::look")).await;
+    let code = error.unwrap_err().rejected_code();
+    assert_eq!(code.as_deref(), Some("not_limited"));
+
+    say(&stack, "again", json!({ "functions": limits() })).await;
+    let answer = checked(&stack, "iii call home::look --json '{}'").await;
+    let allowed = json!({ "calls_iii": true, "decision": "allow", "function_id": "home::look" });
+    assert_eq!(serde_json::to_value(answer).unwrap(), allowed);
+    for command in [
+        "iii call slack::chat::post text=hi",
+        "iii call shell::exec command=ls",
+        "iii call slack::chat::post -n laptop",
+        "iii compose down",
+        "III_URL=ws://127.0.0.1:1 iii call home::look",
+        // From a shell they would start a conversation without these limits.
+        "iii call harness::spawn --json '{\"task\": \"x\"}'",
+        "iii call harness::send --json '{\"message\": \"x\"}'",
+    ] {
+        assert_eq!(decided(&stack, command).await, Decision::Ask, "{command}");
+    }
+    let laptop = checked(&stack, "iii call slack::chat::post -n laptop").await;
+    assert_eq!(laptop.namespace.as_deref(), Some("laptop"));
+    for command in [
+        "iii call home::import",
+        "iii call approval::set-mode mode=full",
+        // Whatever the lists say: these are the person's own controls.
+        "iii call harness::limits::forget session_id=s1",
+        "iii call harness::ask::answer",
+        "iii call harness::function::resolve",
+        "III_URL=ws://127.0.0.1:1 iii call harness::ask::answer",
+        "iii call home::look | sh",
+        "sh -c 'iii call home::look'",
+        // Its own limits, and the gate's settings, in the engine's state.
+        "iii call state::set scope=harness_turn key=s1 value={}",
+        "iii call state::set --json '{\"scope\": \"harness_turn\", \"key\": \"s1\"}'",
+        "iii call state::update --json '{\"\\u0073cope\": \"\\u0068arness_turn\"}'",
+        "iii call state::delete 'scope=\"approval_settings\"' key=s1",
+    ] {
+        let answer = checked(&stack, command).await;
+        assert_eq!(answer.decision, Decision::Deny, "{command}: {answer:?}");
+        assert!(answer.reason.is_some(), "{command}");
+    }
+    let other = checked(&stack, "cargo test").await;
+    assert!(!other.calls_iii && other.decision == Decision::Ask);
+    assert_eq!(decided(&stack, "iii --help").await, Decision::Allow);
+    let read = "iii call state::get scope=harness_turn key=s1";
+    assert_eq!(decided(&stack, read).await, Decision::Ask);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_the_person_always_allows_is_read_and_forgotten() {
+    use crate::limits::check::{SessionRequest, forget_all, get};
+    let stack = harness(json!({ "limits": true })).await;
+    let session = || SessionRequest {
+        session_id: "s1".into(),
+    };
+    assert!(!get(&stack.deps, session()).await.unwrap().limited);
+    say(&stack, "hello", json!({ "functions": limits() })).await;
+    for function in ["slack::chat::post", "shell::exec"] {
+        crate::limits::keep_always(&stack.deps, "s1", function)
+            .await
+            .unwrap();
+    }
+    let kept = get(&stack.deps, session()).await.unwrap();
+    assert!(kept.limited);
+    assert_eq!(kept.always, ["slack::chat::post", "shell::exec"]);
+    let post = "iii call slack::chat::post text=hi";
+    assert_eq!(decided(&stack, post).await, Decision::Allow);
+    // Asked about every time, and another machine's, all the same.
+    let shell = "iii call shell::exec command=ls";
+    assert_eq!(decided(&stack, shell).await, Decision::Ask);
+    let laptop = "iii call -n laptop slack::chat::post";
+    assert_eq!(decided(&stack, laptop).await, Decision::Ask);
+    let forgotten = forget_all(&stack.deps, session()).await.unwrap();
+    assert_eq!(forgotten.forgotten, 2);
+    assert_eq!(decided(&stack, post).await, Decision::Ask);
+    let again = forget_all(&stack.deps, session()).await.unwrap();
+    assert_eq!(again.forgotten, 0);
+}
+
+#[test]
+fn no_agent_calls_the_limits_themselves() {
+    use crate::functions::observe::agents_never_call;
+    use crate::limits::check::{CHECK_ID, FORGET_ID, GET_ID};
+    for function in [CHECK_ID, GET_ID, FORGET_ID] {
+        assert!(agents_never_call(function), "{function}");
+    }
+}

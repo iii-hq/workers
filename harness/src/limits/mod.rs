@@ -28,6 +28,8 @@ use crate::policy::{CompiledPolicy, Verdict};
 use crate::side_chat::consult::judge as consulted;
 use crate::types::turn::{FunctionPolicy, TurnRecord};
 
+pub mod check;
+pub mod shell;
 #[cfg(test)]
 mod tests;
 

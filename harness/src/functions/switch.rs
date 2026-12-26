@@ -250,9 +250,19 @@ pub async fn handle(deps: &Deps, req: SwitchRequest) -> Result<SwitchResponse, H
             ),
         ));
     }
-    let running = super::ext_turn::get_record(deps, id)
-        .await?
-        .is_some_and(|record| record.status == TurnStatus::Running);
+    let record = super::ext_turn::get_record(deps, id).await?;
+    if record
+        .as_ref()
+        .is_some_and(|record| record.limits.is_some())
+    {
+        return Err(refuse(
+            "not_switchable",
+            format!(
+                "What this chat may do was set where it started, so its harness can't change here. Start a new chat in {to_name} instead."
+            ),
+        ));
+    }
+    let running = record.is_some_and(|record| record.status == TurnStatus::Running);
     if running || session.status(id).await?.as_deref() == Some("working") {
         return Err(refuse(
             "turn_running",

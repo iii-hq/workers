@@ -685,6 +685,14 @@
         ],
         "type": "string"
       },
+      "ExposeMode": {
+        "description": "How allowed functions reach the model (harness.md § Exposure modes).",
+        "enum": [
+          "agent_call",
+          "native"
+        ],
+        "type": "string"
+      },
       "FinishedTodo": {
         "description": "A list the session finished, kept after the agent writes the next one.",
         "properties": {
@@ -703,6 +711,51 @@
           "finished_at_ms",
           "items"
         ],
+        "type": "object"
+      },
+      "FunctionPolicy": {
+        "description": "The fail-closed dispatch policy (harness.md § Functions). Absent on the send => every call denied (a plain chat loop).\n\nA call is judged in this order: `deny` refuses it, `ask_each` asks for it, `allow` runs it, `ask` asks for it, and a function no list reaches is refused.",
+        "properties": {
+          "allow": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "ask": {
+            "description": "Functions that run only after the person says yes on a card. The card may offer to always allow that function in the conversation. A policy that has this list, even an empty one, stays with the conversation: a later send without it does not replace it.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "ask_each": {
+            "description": "Functions reached by `allow` or `ask` that ask at every call, with no way to always allow them. It grants nothing by itself.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "deny": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "expose": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/ExposeMode"
+              }
+            ],
+            "default": "agent_call"
+          }
+        },
         "type": "object"
       },
       "FunctionResultMessage": {
@@ -1536,6 +1589,24 @@
               "string",
               "null"
             ]
+          },
+          "instructions": {
+            "description": "`options.system_prompt`, for a harness that declares `instructions`: what its agent is told beside its own system prompt. The conversation's later turns keep it until a send brings another (chat-harnesses H47).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limits": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/FunctionPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`options.functions` when it asks the person: the conversation's limits, which stay with it as an iii conversation's do. The worker gets `limited: true` for them and asks `harness::limits::check`."
           },
           "model": {
             "type": [
