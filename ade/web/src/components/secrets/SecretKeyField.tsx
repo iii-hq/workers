@@ -261,6 +261,7 @@ export function SecretKeyField({
       <Button
         size="sm"
         variant="destructive"
+        data-agent-confirm="Takes the key out of this provider's settings. The key itself stays where it is stored."
         onClick={() => void remove()}
         disabled={locked}
       >

@@ -116,6 +116,23 @@ describe('telemetry', () => {
     })
   })
 
+  it('masks the words in an attribute of a session replay, and nothing else', async () => {
+    await load()
+    const { maskAttributeFn } = init.mock.calls[0][1].session_recording
+    const mask = (name: string, value: string, localName = 'button') =>
+      maskAttributeFn(name, value, { localName })
+    expect(mask('data-agent-confirm', 'Delete notes.md?')).toBe(
+      '****** *********',
+    )
+    expect(mask('data-file-path', 'a/b.md')).toBe('******')
+    expect(mask('href', 'https://a.b', 'a')).toBe('***********')
+    expect(mask('href', '/app.css', 'link')).toBe('/app.css')
+    expect(mask('aria-label', 'Trip')).toBe('****')
+    expect(mask('title', 'Trip')).toBe('****')
+    expect(mask('class', 'flex gap-2')).toBe('flex gap-2')
+    expect(mask('data-state', 'open')).toBe('open')
+  })
+
   it('loads no per-click capture and no surveys', async () => {
     await load()
     expect(init.mock.calls[0][1]).toMatchObject({

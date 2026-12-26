@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { engineUi } from '@/components/engine/engine-ui'
 import { Button } from '@/components/shadcn/button'
+import { FloatingNotice } from '@/components/ui/FloatingNotice'
 import { getDefaultBackend } from '@/lib/backend'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 
@@ -80,32 +81,32 @@ export function ConnectionNotice({
       ? 'The server is not responding. Check your connection and that the server is running.'
       : 'Waiting for the server. Chats may not be up to date.'
 
-  // A floating note under the menu bar (like TabLimitNotice), never a band
-  // in the flow: every boot passes through "Connecting…", and a band that
-  // comes and goes with it dropped the whole workspace 70px and back.
+  // Never a band in the flow: every boot passes through "Connecting…", and a
+  // band that comes and goes with it dropped the whole workspace 70px and back.
   return (
-    <div
-      role={failed ? 'alert' : 'status'}
-      aria-live={failed ? 'assertive' : 'polite'}
-      className="fixed top-14 left-1/2 z-50 flex w-max max-w-[min(32rem,calc(100vw-2rem))] -translate-x-1/2 flex-wrap items-center justify-between gap-3 rounded-lg bg-popover px-4 py-3 font-sans text-sm text-popover-foreground shadow-md ring-1 ring-popover-edge"
+    <FloatingNotice
+      urgent={failed}
+      actions={
+        <>
+          {/* The engine list stays reachable while no engine answers. */}
+          <Button type="button" variant="secondary" onClick={engineUi.openList}>
+            Switch engine
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => window.location.reload()}
+          >
+            Reload app
+          </Button>
+        </>
+      }
     >
-      <div className="min-w-0 flex-1">
+      {/* On a phone the buttons go below the words, not beside them. */}
+      <div className="min-w-0 grow basis-56">
         <p className="font-medium">{title}</p>
         <p className="text-ink-faint">{detail}</p>
       </div>
-      <div className="flex gap-2">
-        {/* The engine list stays reachable while no engine answers. */}
-        <Button type="button" variant="secondary" onClick={engineUi.openList}>
-          Switch engine
-        </Button>
-        <Button
-          type="button"
-          variant="secondary"
-          onClick={() => window.location.reload()}
-        >
-          Reload app
-        </Button>
-      </div>
-    </div>
+    </FloatingNotice>
   )
 }

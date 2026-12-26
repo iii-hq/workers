@@ -18,12 +18,35 @@
  *
  * No text a user wrote is sent: command ids that can hold paths or titles are
  * reduced to their kind, chat screens to `chat`, URLs lose their hash and
- * query string, and session replay masks every text node and input and blocks
- * media. An exception keeps only its error type and stack frames: its message
- * can hold what a user typed.
+ * query string, and session replay masks every text node and input, link
+ * addresses and the attributes that hold such text, and blocks media. An
+ * exception keeps only its error type and stack frames: its message can hold
+ * what a user typed.
  */
 import posthog, { type CaptureOptions, type CaptureResult } from 'posthog-js'
 import { isChatScreen, type TabScreen } from '@/lib/workspace-tabs'
+
+/** Attributes that can hold what a person wrote or named, such as a chat's
+ * title or a file's path. */
+const TEXT_ATTRIBUTES = new Set([
+  'alt',
+  'aria-description',
+  'aria-label',
+  'aria-valuetext',
+  'data-agent-confirm',
+  'data-file-path',
+  'data-reply-file',
+  'data-working-dir-path',
+  'placeholder',
+  'title',
+])
+
+/** An attribute as session replay records it. */
+function maskAttribute(name: string, value: string, element?: Element): string {
+  // A link's address, but not the address of a stylesheet: the replay needs it.
+  const linked = name === 'href' && element?.localName === 'a'
+  return linked || TEXT_ATTRIBUTES.has(name) ? value.replace(/\S/g, '*') : value
+}
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -107,6 +130,7 @@ export async function initTelemetry(): Promise<void> {
       maskAllInputs: true,
       maskTextSelector: '*',
       blockSelector: 'img, video, canvas, iframe, svg image',
+      maskAttributeFn: maskAttribute,
     },
   })
   enabled = true
