@@ -185,6 +185,12 @@ pub struct ActivityIdRequest {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct GetActivityRequest {
+    /// The activity's id, or the session of a conversation.
+    pub activity_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct GraphRequest {
     pub activity_id: Option<String>,
     pub root_id: Option<String>,

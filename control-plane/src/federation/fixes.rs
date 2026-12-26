@@ -877,6 +877,53 @@ pub(crate) fn deployed_as(conn: &Connection, activity: &str) -> rusqlite::Result
         .map(|number| json!({ "number": number, "at": at })))
 }
 
+/// The deployment that the last work of a conversation went out in, for good: of the work that goes on in it, or
+/// that the person asked for there. None: that one is not over, or was put aside. It says what the machine sent, and
+/// not that it was ever live, which iii cloud knows.
+fn last_out(conn: &Connection, activity: &str) -> rusqlite::Result<Option<(String, Value)>> {
+    let newest: Option<(Row, bool)> = conn
+        .prepare_cached(
+            "SELECT activity_id, environment_id, about, at, last, closed_at FROM fixes f
+              WHERE activity_id = ?1
+                 OR EXISTS (SELECT 1 FROM activities a, json_each(f.last, '$.asked_in') s
+                             WHERE a.id = ?1 AND s.value = a.external_id)
+              ORDER BY at DESC, rowid DESC LIMIT 1",
+        )?
+        .query_row([activity], |r| {
+            Ok((row(r)?, r.get::<_, Option<i64>>("closed_at")?.is_some()))
+        })
+        .optional()?;
+    let Some((row, true)) = newest else {
+        return Ok(None);
+    };
+    let sent = row.last.deploy.filter(|d| d.state == "sent");
+    let Some((id, number)) = sent.and_then(|d| Some((d.deployment_id?, d.number?))) else {
+        return Ok(None);
+    };
+    let fix = row.about != "unpublished";
+    let out = json!({ "deployment_id": id, "number": number, "environment_id": row.environment, "fix": fix });
+    Ok(Some((row.environment, out)))
+}
+
+/// The same, with the project of iii cloud it is in, when a folder of the conversation's project has it.
+pub(crate) fn went_out(ctx: &Ctx, activity: &Value) -> crate::store::Result<Option<Value>> {
+    let id = activity["id"].as_str().unwrap_or_default();
+    let Some((environment, mut out)) = ctx.store.with_conn(|conn| last_out(conn, id))? else {
+        return Ok(None);
+    };
+    let status = activity["project_id"]
+        .as_str()
+        .and_then(|project| cloud::of(ctx, project));
+    let mut projects = status
+        .iter()
+        .flat_map(|s| &s.folders)
+        .flat_map(|f| &f.projects);
+    if let Some(project) = projects.find(|p| p.environments.iter().any(|e| e.id == environment)) {
+        out["cloud_project_id"] = json!(project.id);
+    }
+    Ok(Some(out))
+}
+
 /// The conversations that have a fix of the last 14 days.
 pub(crate) fn conversations(conn: &Connection, now: i64) -> rusqlite::Result<HashSet<String>> {
     conn.prepare_cached("SELECT DISTINCT activity_id FROM fixes WHERE at >= ?1")?
@@ -1496,6 +1543,51 @@ mod tests {
         let detail = |id: &str| crate::queries::get(&store, id, None).unwrap().unwrap();
         assert_eq!(detail("s2")["activity"]["deployed_as"]["number"], 43);
         assert_eq!(detail("s1")["activity"].get("deployed_as"), None);
+    }
+
+    /// D-317: the conversation of a work that went out, and the one it was asked for in, say it for good, however many
+    /// deployments come after it. What is newer in the conversation is what there is to say.
+    #[test]
+    fn a_conversation_knows_the_deployment_its_last_work_went_out_in() {
+        let store = store();
+        let none = BTreeMap::new();
+        let now = now_ms();
+        store
+            .with_tx(|c| {
+                for id in ["s1", "s2", "s3"] {
+                    agent(c, id, "p1");
+                }
+                let mut work = told("h1", "s1", "ready");
+                work.about = "unpublished".into();
+                (work.commit, work.asked_in) = (Some("abc".into()), vec!["s2".into()]);
+                assert!(keep(c, std::slice::from_ref(&work), &none, now)?);
+                assert_eq!(last_out(c, "s1")?, None, "it waits for the person");
+                assert!(keep(c, &[work], &live_with("abc"), now)?);
+                // The worker has another one in hand since, and something else is live.
+                keep(c, &[told("h2", "s3", "working")], &live_with("def"), now + 1)?;
+                let out = json!({ "deployment_id": "d43", "number": 43, "environment_id": ENV, "fix": false });
+                for id in ["s1", "s2"] {
+                    assert_eq!(last_out(c, id)?.unwrap().1, out, "{id}");
+                }
+                assert_eq!(last_out(c, "s3")?, None);
+                keep(c, &[told("h3", "s2", "working")], &live_with("def"), now + 2)?;
+                assert_eq!(last_out(c, "s2")?, None, "it is at another one");
+                Ok(())
+            })
+            .unwrap();
+        // A page of the console knows the conversation by its session.
+        store
+            .with_tx(|c| {
+                c.execute(
+                    "UPDATE activities SET external_id = 'session-3' WHERE id = 's3'",
+                    [],
+                )
+            })
+            .unwrap();
+        for id in ["s3", "session-3"] {
+            let got = crate::queries::get(&store, id, None).unwrap().unwrap();
+            assert_eq!(got["activity"]["id"], "s3");
+        }
     }
 
     /// D-120: a browser reads for whom each one waits and in which place, and the risk as the other's; the

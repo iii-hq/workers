@@ -44,6 +44,14 @@ fn relation_rows(conn: &Connection, sql: &str, id: &str) -> rusqlite::Result<Vec
 /// One activity: its row, its relations (both directions) and its open attention.
 pub fn get(store: &Store, id: &str, scope: Option<&Scope>) -> Result<Option<Value>> {
     store.with_conn(|conn| {
+        // A page of the console knows a conversation by its session alone.
+        let of_session = "SELECT id FROM activities WHERE kind = 'agent.session' AND external_id = ?1
+                          AND NOT EXISTS (SELECT 1 FROM activities WHERE id = ?1)";
+        let found: Option<String> = conn
+            .prepare_cached(of_session)?
+            .query_row([id], |r| r.get(0))
+            .optional()?;
+        let id = found.as_deref().unwrap_or(id);
         let Some(mut row) = rows::activity_json(conn, id)? else {
             return Ok(None);
         };

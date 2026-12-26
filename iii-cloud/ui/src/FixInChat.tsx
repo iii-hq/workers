@@ -4,7 +4,8 @@
 import type { Host, SessionTurnSummaryRegistration } from '@iii-dev/console-ui'
 import { Button } from '@iii-dev/console-ui'
 import { ExternalLink, MessageSquare } from '@iii-workers/icons'
-import type { ReactNode } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
+import { useCloud, useDeployments } from './api'
 import { sameCommit } from './commits'
 import { type FixStatus, fixName, lineOf, NOT_YET, namedFix, turnWord, useFixes } from './fixLine'
 import { isFixOf, useFixWaits } from './fixWaits'
@@ -14,7 +15,7 @@ import { type Mark, MarkIcon } from './marks'
 import { failedStage, isFailedDeploy, needsAction, PAGE_ID, planHeld, sendingTo, stageRows } from './model'
 import { openDeploy } from './openDeploy'
 import { NewTabHint } from './parts'
-import type { Deploy, Status } from './types'
+import type { CloudDeployment, Deploy, Status } from './types'
 
 /**
  * Of the chat's fixes that are ready or went up, the one that goes live for the newest of them: itself, or the one that
@@ -109,6 +110,98 @@ function Bar({
   )
 }
 
+/** It was live, now or before: one that something newer took the place of before all of it ran never was. */
+const wasLive = (d: Pick<CloudDeployment | Deploy, 'status' | 'stages'>) =>
+  d.status === 'ready' ||
+  (d.status === 'replaced' && !!d.stages?.length && d.stages.every((s) => ['passed', 'skipped'].includes(s.status)))
+
+/** The deployment the last work of a conversation went out in, as the machine keeps it once no list has that work. */
+type WentOut = {
+  deployment_id: string
+  number: number
+  environment_id: string
+  /** It fixed something: else it took the person's commits. */
+  fix: boolean
+  cloud_project_id?: string
+}
+
+/**
+ * What a work put live: that it is live, and once something newer is, that it went live and in which deployment, for as
+ * long as it is the last work of its conversation (D-317). Whether it ever was, and what is live now, iii cloud says.
+ */
+function Live({
+  host,
+  status,
+  out,
+  known,
+  title,
+  chat,
+  children,
+}: {
+  host: Host
+  status: Status
+  out: WentOut
+  /** This machine saw it live: that doesn't wait for iii cloud to be read. */
+  known?: boolean
+  title: string
+  chat?: ReactNode
+  /** Where there is nothing to say of it. */
+  children?: ReactNode
+}) {
+  const { deployment_id: id, environment_id: envId, number } = out
+  const list = useDeployments(host, status, envId).data?.deployments
+  const listed = list?.find((d) => d.id === id)
+  // The list has the newest ones.
+  const old = useCloud<CloudDeployment>(host, status, envId, list && !listed && !known ? `/deployments/${id}` : null)
+  const it = listed ?? old.data
+  if (!known && !(it && wasLive(it))) return children
+  const seen = [...status.deploys, ...elsewhere(status).map((r) => r.deploy)]
+  const here = seen.filter((d) => d.environment_id === envId && d.outcome === 'ready').map((d) => d.number)
+  const now = Math.max(list?.find((d) => d.current)?.number ?? 0, ...here)
+  const env = status.project?.environments.find((e) => e.id === envId)
+  const from = elsewhere(status).find((r) => r.deploy.id === id)
+  const place = env?.name ?? from?.environment_name
+  const project = from?.cloud_project_id ?? out.cloud_project_id
+  // A project that isn't the one in use is read as it is: nothing is taken up to show it.
+  const route = env
+    ? { at: 'env', env: envId, deploy: id }
+    : project && { at: 'env', env: envId, cloud_project: project, deployment: number }
+  const open = route ? (
+    <Button
+      size="sm"
+      variant="secondary"
+      onClick={() => host.panels?.open({ pageId: PAGE_ID, context: route as never })}
+    >
+      {now > number ? `Open #${number}` : 'Open'}
+    </Button>
+  ) : null
+  if (now > number)
+    return (
+      <Bar mark="note" title={`${out.fix ? 'The fix' : 'Your commits'} went live in #${number} · #${now} is live now`}>
+        {open}
+        {chat}
+      </Bar>
+    )
+  const { environment } = status.project ?? {}
+  const url = environment?.id === envId ? environment.url : null
+  return (
+    <Bar mark="ok" title={title} detail={`In #${number}${place ? ` · ${place}` : ''}`}>
+      {url ? (
+        <Button asChild size="sm" variant="secondary">
+          <a href={url} target="_blank" rel="noreferrer">
+            Visit
+            <ExternalLink aria-hidden />
+            <NewTabHint />
+          </a>
+        </Button>
+      ) : (
+        open
+      )}
+      {chat}
+    </Bar>
+  )
+}
+
 type Said = { host: Host; status: Status; fixes: readonly FixStatus[] }
 
 /** Work of another conversation while its agent has it: in its own, the conversation itself shows all of this. */
@@ -150,8 +243,18 @@ function AtWork({ fix, chat }: { fix: FixStatus; chat: (label?: string) => React
   )
 }
 
-/** The first of `works` there is something to say of. `own`: it is the conversation's, and the others were asked for in it. */
-function Waits({ host, status, fixes, works, own }: Said & { works: readonly FixStatus[]; own: boolean }) {
+/**
+ * The first of `works` there is something to say of. `own`: it is the conversation's, and the others were asked for in it.
+ * `before`: what is said where none of them has anything.
+ */
+function Waits({
+  host,
+  status,
+  fixes,
+  works,
+  own,
+  before,
+}: Said & { works: readonly FixStatus[]; own: boolean; before: ReactNode }) {
   const [fix, ...rest] = works
   const envId = fix.environment_id
   const item = useFixWaits(host, status, envId, true)
@@ -182,10 +285,18 @@ function Waits({ host, status, fixes, works, own }: Said & { works: readonly Fix
       </Button>
     ) : null
   const other = rest.length ? (
-    <Waits key={rest[0].handoff_id} host={host} status={status} fixes={fixes} works={rest} own={false} />
-  ) : null
-  const { environment } = status.project ?? {}
-  const url = environment?.id === envId ? environment.url : null
+    <Waits
+      key={rest[0].handoff_id}
+      host={host}
+      status={status}
+      fixes={fixes}
+      works={rest}
+      own={false}
+      before={before}
+    />
+  ) : (
+    before
+  )
 
   if (waits && !(waits.going && d)) {
     const { title, detail, next } = namedFix(waits, lineOf(fixes, status, envId, Date.now(), fix.commit)) ?? waits
@@ -246,31 +357,54 @@ function Waits({ host, status, fixes, works, own }: Said & { works: readonly Fix
       </Bar>
     )
   }
-  // Canceled, or something newer took its place: it is no longer this conversation's news.
-  if (d.outcome !== 'ready') return other
+  // It is no longer this conversation's news when it was canceled, or when something newer took its place and the
+  // conversation has newer work too.
+  const later = (x: Deploy) => x.environment_id === envId && x.outcome === 'ready' && x.number > d.number
+  const past = d.outcome === 'replaced' || status.deploys.some(later)
+  const newer = (f: FixStatus) => {
+    const its = deployOfFix(status, f)
+    return its ? its.number > d.number : f.state !== 'failed'
+  }
+  if (!['ready', 'replaced'].includes(d.outcome) || (past && rest.some(newer))) return other
+  const out = { deployment_id: d.id, number: d.number, environment_id: envId, fix: fix.about !== 'unpublished' }
   return (
-    <Bar mark="ok" title={words(fix)[1]} detail={`In ${n}${inPlace}`}>
-      {url ? (
-        <Button asChild size="sm" variant="secondary">
-          <a href={url} target="_blank" rel="noreferrer">
-            Visit
-            <ExternalLink aria-hidden />
-            <NewTabHint />
-          </a>
-        </Button>
-      ) : (
-        open('Open')
-      )}
-      {chat()}
-    </Bar>
+    <Live host={host} status={status} out={out} known={wasLive(d)} title={words(fix)[1]} chat={chat()}>
+      {other}
+    </Live>
   )
+}
+
+/** What a conversation with no work in hand put live last. The machine has it for good, by the conversation's session. */
+function Before({ host, sessionId, at }: { host: Host; sessionId: string; at: unknown }) {
+  const [read, setRead] = useState<{ sessionId: string; out: WentOut | null } | null>(null)
+  useEffect(() => {
+    let on = true
+    host.iii
+      .call<{ activity?: { went_out?: WentOut } } | null>('control-plane::activities::get', { activity_id: sessionId })
+      .then((answer) => on && setRead({ sessionId, out: answer?.activity?.went_out ?? null }))
+      // No control plane, or one that doesn't know the conversation: there is nothing to say.
+      .catch(() => on && setRead({ sessionId, out: null }))
+    return () => {
+      on = false
+    }
+  }, [host, sessionId, at])
+  const out = read?.sessionId === sessionId ? read.out : null
+  return out ? <BeforeLive host={host} out={out} /> : null
+}
+
+function BeforeLive({ host, out }: { host: Host; out: WentOut }) {
+  const status = useStatusSnapshot(host)
+  return status ? (
+    <Live host={host} status={status} out={out} title={out.fix ? 'The fix is live' : 'Your commits are live'} />
+  ) : null
 }
 
 function FixInChat({ host, sessionId }: { host: Host; sessionId: string }) {
   const { fixes } = useFixes(host)
   const fix = fixOfChat(fixes, sessionId)
   const has = fix || fixes.some((f) => f.asked_in?.includes(sessionId))
-  return has ? <WithStatus host={host} fixes={fixes} fix={fix} sessionId={sessionId} /> : null
+  const before = <Before host={host} sessionId={sessionId} at={fixes} />
+  return has ? <WithStatus host={host} fixes={fixes} fix={fix} sessionId={sessionId} before={before} /> : before
 }
 
 /** The status is read only by a conversation that has a fix, or asked for one. */
@@ -279,17 +413,23 @@ function WithStatus({
   fixes,
   fix,
   sessionId,
+  before,
 }: {
   host: Host
   fixes: readonly FixStatus[]
   fix: FixStatus | null
   sessionId: string
+  before: ReactNode
 }) {
   const status = useStatusSnapshot(host)
   if (!status) return null
   const asked = askedIn(fixes, sessionId, status).filter((f) => f !== fix)
   const works = fix ? [fix, ...asked] : asked
-  return works.length ? <Waits host={host} status={status} fixes={fixes} works={works} own={!!fix} /> : null
+  return works.length ? (
+    <Waits host={host} status={status} fixes={fixes} works={works} own={!!fix} before={before} />
+  ) : (
+    before
+  )
 }
 
 export const fixInChat = (host: Host): SessionTurnSummaryRegistration => ({

@@ -283,11 +283,15 @@ fn inventory(iii: &IIIClient, ctx: &Arc<Ctx>) {
         ctx,
         "activities::get",
         "One activity with its relations and open attention items.",
-        |ctx, req: ActivityIdRequest| {
-            queries::get(&ctx.store, &req.activity_id, read_scope(ctx).as_ref())
+        |ctx, req: GetActivityRequest| {
+            let mut got = queries::get(&ctx.store, &req.activity_id, read_scope(ctx).as_ref())
                 .map_err(db)?
-                .ok_or_else(|| not_found("activity"))
-                .map(Json)
+                .ok_or_else(|| not_found("activity"))?;
+            let out = crate::federation::fixes::went_out(ctx, &got["activity"]).map_err(db)?;
+            if let Some(out) = out {
+                got["activity"]["went_out"] = out;
+            }
+            Ok(Json(got))
         },
     );
     register(

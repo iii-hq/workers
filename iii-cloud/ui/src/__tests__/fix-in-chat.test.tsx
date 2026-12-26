@@ -16,6 +16,7 @@ usePage()
 const LIST = 'control-plane::attention::list'
 const GET = 'control-plane::attention::get'
 const RESPOND = 'control-plane::attention::respond'
+const DETAIL = 'control-plane::activities::get'
 const ENV = base.project!.environment!.id
 const CHAT = 'chat-41'
 const fix = (over: Partial<FixStatus> = {}): FixStatus => ({
@@ -190,7 +191,7 @@ describe('the fix of a conversation, with the panel on another project (D-233)',
     expect(text()).toContain('In #44 · live')
     // The next one begins, and what is ready or live before it is still what there is to say.
     await show([fix(), { ...answers, check_id: null }], {}, now)
-    expect(text()).toContain('Fix #41 is live')
+    expect(text()).toContain('The fix went live in #42 · #44 is live now')
   })
 
   it('of the fixes of the conversation, the one that is ready last is said', async () => {
@@ -426,11 +427,78 @@ describe('the fix of a conversation', () => {
     })
   })
 
+  describe('something newer is live since (D-317)', () => {
+    const passed = [stage('build', 'passed'), stage('release', 'skipped')]
+    const listed = (number: number, over: object = {}) => ({ id: `d${number}`, number, status: 'ready', ...over })
+    const now5 = listed(45, { current: true })
+    const cloud =
+      (...deployments: object[]) =>
+      ({ path }: Record<string, unknown>) =>
+        String(path).endsWith('/deployments')
+          ? { status: 200, body: { deployments } }
+          : { status: 200, body: listed(42, { stages: passed }) }
+    const out = { deployment_id: 'd42', number: 42, environment_id: ENV, fix: false }
+    const before = (over: object = {}) => ({ [DETAIL]: { activity: { went_out: { ...out, ...over } } } })
+    const bar = () => el.querySelector('.iii-cloud-fixbar')
+    const title = () => el.querySelector('.iii-cloud-fixbar b')?.textContent
+
+    it('its work still in the list says in which one it went live, in the neutral tone, with the way to it', async () => {
+      const both = { ...quiet, deploys: [{ ...live, id: 'd45', number: 45, check_id: 'other' }, live] }
+      const h = await show([fix({ about: 'unpublished', takes: 1 })], {}, both)
+      expect(title()).toBe('Your commits went live in #42 · #45 is live now')
+      expect(bar()?.getAttribute('data-mark')).toBe('note')
+      await click(btn('Open #42'))
+      expect(h.open.mock.lastCall?.[0]).toEqual({
+        pageId: 'iii-cloud',
+        context: { at: 'env', env: ENV, deploy: 'd42' },
+      })
+      await show([fix()], {}, both)
+      expect(title()).toBe('The fix went live in #42 · #45 is live now')
+    })
+
+    it('once the machine has another work in hand, the conversation still says it, as iii cloud knows it', async () => {
+      const h = await show([], { ...before(), 'iii-cloud::api': cloud(now5, listed(42)) })
+      expect(title()).toBe('Your commits went live in #42 · #45 is live now')
+      expect(btn('Open #42')).toBeTruthy()
+      expect(h.calls.find((c) => c.id === DETAIL)?.payload).toEqual({ activity_id: CHAT })
+      // Older than the ones the list has: it is read by itself.
+      await show([], { ...before({ fix: true }), 'iii-cloud::api': cloud(now5) })
+      expect(title()).toBe('The fix went live in #42 · #45 is live now')
+      // Nothing newer went live.
+      await show([], { ...before(), 'iii-cloud::api': cloud(listed(42, { current: true })) })
+      expect(title()).toBe('Your commits are live')
+    })
+
+    it('what was never live says nothing: it failed, was canceled, or another one came before it ran', async () => {
+      const pending = [stage('build', 'passed'), stage('release', 'pending')]
+      for (const [over, says] of [
+        [{ status: 'replaced', stages: passed }, 'Your commits went live in #42 · #45 is live now'],
+        [{ status: 'replaced', stages: pending }, undefined],
+        [{ status: 'replaced', stages: [] }, undefined],
+        [{ status: 'failed', stages: passed }, undefined],
+        [{ status: 'canceled', stages: [] }, undefined],
+      ] as const) {
+        await show([], { ...before(), 'iii-cloud::api': cloud(now5, listed(42, over)) })
+        expect(title(), JSON.stringify(over)).toBe(says)
+      }
+      const taken = deploy({ status: 'replaced', outcome: 'replaced', stages: pending })
+      await show([fix()], { 'iii-cloud::api': cloud(now5, listed(42, taken)) }, { ...quiet, deploys: [taken] })
+      expect(el.textContent).toBe('')
+    })
+
+    it('newer work of the conversation is what there is to say', async () => {
+      const both = { ...quiet, deploys: [{ ...live, id: 'd45', number: 45, check_id: 'other' }, live] }
+      const next = fix({ handoff_id: 'h50', session_id: 'work', asked_in: [CHAT], state: 'working', commit: null })
+      await show([fix(), { ...next, check_id: null }], {}, both)
+      expect(title()).toBe('An agent is on it')
+    })
+  })
+
   it('says nothing in a conversation without a fix, nor while it is at work, nor of another one', async () => {
     const h = await show([fix({ session_id: 'other' })], { [LIST]: { items: [item()] } })
     expect(el.textContent).toBe('')
     // Nor does it read what it has no use for.
-    expect(new Set(h.calls.map((c) => c.id))).toEqual(new Set(['iii-cloud::project::status']))
+    expect(new Set(h.calls.map((c) => c.id))).toEqual(new Set(['iii-cloud::project::status', DETAIL]))
     await show([fix({ state: 'working', commit: null })], { [LIST]: { items: [item()] } })
     expect(el.textContent).toBe('')
   })

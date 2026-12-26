@@ -379,7 +379,9 @@ An agent that ended has its last sentence in `line` in
 `activities::list` (the 100 that ended last, in memory only), and `unfinished: true`, in the list and in
 `activities::get`, is on what its source says was left undone: a ticket given back with that reason, and the agents
 that had it. `deployed_as {number, at}`, in `activities::get`, is the deployment the last fix of a conversation
-went in and when, once none waits. `activities::list` takes `filter.started_from_ref`: the runs of a
+went in and when, once none waits. `went_out {deployment_id, number, environment_id, fix, cloud_project_id?}`, there too,
+is the one its last work went out in, for good, also in the conversation where the person asked for that work; iii cloud
+says whether it was ever live. `activity_id` takes the session of a conversation as well. `activities::list` takes `filter.started_from_ref`: the runs of a
 schedule are the activities whose origin is its activity id. A schedule a chat made says which one in `chat`
 (`{activity_id, session_id, name}`), in the list and in `activities::get`: the name is the chat's now, and
 `activity_id` and `name` are `null` once its session is no longer here. A `stop` removes it, from the chat too, and
