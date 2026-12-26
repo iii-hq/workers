@@ -27,8 +27,10 @@ const remove = (file) => {
 };
 
 // Changes a lock, or tells why it stays as it is. null: npm finds each folder.
-const change = (folder, file) => {
-  const { size, mode, uid, gid } = fs.statSync(file);
+const change = (folder, file, tries = 10) => {
+  const old = fs.lstatSync(file);
+  const { size, mode, uid, gid } = old;
+  if (!old.isFile()) return null;
   if (size > MOST) return "it is over 16 MiB";
   let text = fs.readFileSync(file, "utf8");
   try {
@@ -49,15 +51,25 @@ const change = (folder, file) => {
   remove(next);
   try {
     const fd = fs.openSync(next, "wx", 0o600);
-    fs.writeFileSync(fd, text);
-    fs.fchownSync(fd, uid, gid);
-    fs.fchmodSync(fd, mode);
-    fs.renameSync(next, file);
+    try {
+      fs.writeFileSync(fd, text);
+      fs.fchownSync(fd, uid, gid);
+      fs.fchmodSync(fd, mode);
+    } finally {
+      fs.closeSync(fd);
+    }
+    // The source sync can put an edit of the host here. That text stays, and changes too.
+    const now = fs.lstatSync(file);
+    if (now.ino === old.ino && now.ctimeMs === old.ctimeMs) {
+      fs.renameSync(next, file);
+      return null;
+    }
   } catch (error) {
     remove(next);
     return `it cannot be written (${error.code})`;
   }
-  return null;
+  remove(next);
+  return tries > 1 ? change(folder, file, tries - 1) : "it changes again and again";
 };
 
 // Whether a lock has a path of the host. In parts, for a large one.
@@ -70,22 +82,35 @@ const hasHostPath = (folder, file) => {
   const longest = Math.max(...words.map((word) => word.length));
   const part = Buffer.alloc(1 << 20);
   const fd = fs.openSync(file, "r");
-  let kept = 0;
-  for (;;) {
-    const read = fs.readSync(fd, part, kept, part.length - kept, null);
-    if (read === 0) return false;
-    const text = part.subarray(0, kept + read);
-    if (words.some((word) => text.includes(word))) return true;
-    // A path can start in this part and end in the next one.
-    kept = Math.min(longest, text.length);
-    text.copy(part, 0, text.length - kept);
+  try {
+    let kept = 0;
+    for (;;) {
+      const read = fs.readSync(fd, part, kept, part.length - kept, null);
+      if (read === 0) return false;
+      const text = part.subarray(0, kept + read);
+      if (words.some((word) => text.includes(word))) return true;
+      // A path can start in this part and end in the next one.
+      kept = Math.min(longest, text.length);
+      text.copy(part, 0, text.length - kept);
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+};
+
+const entriesOf = (folder) => {
+  try {
+    return fs.readdirSync(folder, { withFileTypes: true });
+  } catch {
+    // It does not open, or it is gone: the other folders still count.
+    return [];
   }
 };
 
 // A link is no folder and no file here: only the copy of the worker is read and written.
 const folders = fs.realpathSync(root) === root ? [root] : [];
 for (const folder of folders) {
-  for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+  for (const entry of entriesOf(folder)) {
     const path = join(folder, entry.name);
     if (entry.isDirectory() && entry.name !== "node_modules") folders.push(path);
     if (!entry.isFile() || !LOCKS.includes(entry.name)) continue;
@@ -99,7 +124,7 @@ for (const folder of folders) {
         );
       }
     } catch {
-      // It cannot be read: npm tells why.
+      // It cannot be read, or it is gone: npm tells why.
     }
   }
 }

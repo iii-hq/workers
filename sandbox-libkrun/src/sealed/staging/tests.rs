@@ -967,7 +967,10 @@ fn a_sealed_start_changes_the_npm_locks_before_its_install() {
             .unwrap_or_else(|| panic!("{text}: {start}"))
     });
     assert!(at.is_sorted(), "{at:?}");
-    assert!(!script(true).contains("node -e"));
+    let of_build = script(true);
+    for text in ["SETUP", "node -e", "npm ci"] {
+        assert!(!of_build.contains(text), "{text}: {of_build}");
+    }
 }
 
 /// The guest gets the `SEALED_GUEST_ENV` names of the request, and no other

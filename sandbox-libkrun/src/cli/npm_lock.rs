@@ -424,6 +424,81 @@ mod tests {
         }
     }
 
+    /// As a folder that goes away during the search. Root opens each folder: then it proves less.
+    #[test]
+    fn a_folder_that_does_not_open_does_not_stop_the_next_one() {
+        let Some(guest) = Guest::new() else { return };
+        // Less deep than the lock, so the search is there first.
+        let closed = guest.root.join("ws/closed");
+        fs::create_dir(&closed).unwrap();
+        fs::create_dir(guest.root.join("ws/ui/deep")).unwrap();
+        let host = "../../../../lib's/javascript";
+        let file = guest.write("ws/ui/deep/package-lock.json", &lock(host).to_string());
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+        let said = guest.run();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(said, "");
+        assert_eq!(json_of(&file), moved(host, "../../../lib's/javascript"));
+    }
+
+    /// The source sync of a path worker renames an edit of the host over the lock, or removes the
+    /// lock, while the script has the old text. The hook does it at the last step before the rename.
+    #[test]
+    fn an_edit_of_the_host_during_the_change_stays() {
+        let Some(mut guest) = Guest::new() else {
+            return;
+        };
+        let hook = guest.write(
+            "hook.js",
+            r#"const fs = require("fs");
+const { fchmodSync } = fs;
+const lock = "ws/package-lock.json";
+fs.fchmodSync = (...all) => {
+  fchmodSync(...all);
+  if (fs.existsSync("again")) fs.copyFileSync("again", "edit");
+  if (fs.existsSync("edit")) fs.renameSync("edit", lock);
+  if (fs.existsSync("removed")) fs.unlinkSync(lock);
+};
+"#,
+        );
+        fs::create_dir(guest.root.join("bin")).unwrap();
+        let node = format!(
+            "#!/bin/sh\nPATH=${{PATH#*:}}\nexec node --require {} \"$@\"\n",
+            shell_quote(hook.to_str().unwrap())
+        );
+        let node = guest.write("bin/node", &node);
+        fs::set_permissions(node, fs::Permissions::from_mode(0o755)).unwrap();
+        guest.path = format!("{}:{}", guest.root.join("bin").display(), guest.path);
+
+        let host = "../../lib's/javascript";
+        let edited = |mut lock: Value| {
+            lock["name"] = json!("edited");
+            lock
+        };
+        let edit = edited(lock(host)).to_string();
+        let start = || guest.write("ws/package-lock.json", &lock(host).to_string());
+        let files = || fs::read_dir(guest.root.join("ws")).unwrap().count();
+
+        let file = start();
+        guest.write("edit", &edit);
+        assert_eq!(guest.run(), "");
+        assert_eq!(json_of(&file), edited(moved(host, "../lib's/javascript")));
+        assert_eq!(files(), 2, "a file is left");
+
+        start();
+        guest.write("again", &edit);
+        let why = "it changes again and again";
+        assert_eq!(guest.run(), line("package-lock.json", why));
+        assert_eq!(fs::read_to_string(&file).unwrap(), edit);
+        assert_eq!(files(), 2, "a file is left");
+        fs::remove_file(guest.root.join("again")).unwrap();
+
+        start();
+        guest.write("removed", "");
+        assert_eq!(guest.run(), "");
+        assert_eq!(files(), 1, "the lock is back, or a file is left");
+    }
+
     /// Nothing out of the copy is read or written, and nothing waits.
     #[test]
     fn a_link_is_not_followed_and_a_pipe_is_not_read() {
