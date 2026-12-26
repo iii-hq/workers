@@ -2608,6 +2608,25 @@ export interface MarkdownProps {
 }
 export declare const Markdown: React.ComponentType<MarkdownProps>
 
+export interface InertMarkdownProps {
+  children: string
+  className?: string
+  /** Pictures that belong to the text, as `data:` addresses by name: what
+      `![](attachment:<name>)` shows. */
+  attachments?: Readonly<Record<string, string>>
+}
+/** `Markdown` for text from a file nobody vouches for, shown without a click
+    on it. Mentions, file and storage references stay text; the only pictures
+    drawn are PNG, JPEG, GIF and WebP ones, as `data:` or `attachments`. Any
+    other picture is its name and why it is missing, one from the web also a
+    link; a link leads only to the web or to a mail address, on a click. A
+    text over 10,000 characters, or one that would draw more than 1,500
+    elements, is shown as it is written: hand a longer one over in parts, and
+    add up what you show at once. Absent on older consoles: feature-detect it
+    through a namespace import, and show the text as it is instead. Never fall
+    back to `Markdown`. */
+export declare const InertMarkdown: React.ComponentType<InertMarkdownProps>
+
 export interface MarkdownPreviewProps {
   markdown: string
   className?: string

@@ -16,7 +16,7 @@ const SHELL_LANGUAGES = new Set([
 ])
 
 /** Prism ids for the aliases people actually type after a fence. */
-const LANGUAGE_ALIASES: Record<string, string> = {
+export const LANGUAGE_ALIASES: Record<string, string> = {
   console: 'bash',
   terminal: 'bash',
   js: 'javascript',

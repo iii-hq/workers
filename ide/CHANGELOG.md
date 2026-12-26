@@ -4,6 +4,26 @@
 
 ### Added
 
+- **A CSV or TSV file opens as a table.** A click on one, in a chat or in the
+  explorer, shows its rows and columns with the header in view, instead of
+  the raw text. The delimiter (comma, semicolon, tab or bar) is found from the
+  first records. Arrow keys move a selected cell whose whole value shows below
+  the table. Show source goes to the text, which is still where edits are
+  made, and a link to a line opens it there. A file that is cut short, broken,
+  empty or not text at all says so in a sentence.
+- **Sound, video and font files open.** A click on one showed it as binary
+  text. Sound and video now open in the browser's own player, which waits for
+  a click and keeps its place when another tab is opened. A font shows its
+  characters and a sentence in five sizes. Files up to 64 MB are shown; a
+  larger or damaged one, one the browser cannot play, or a film whose sound or
+  pictures are at another address, says so. A file of plain text, such as a
+  Git LFS pointer, opens in the editor whatever its name, and an open file
+  that is written again is shown again, as what it is then: a Git LFS pointer
+  that becomes its picture leaves the editor, where a save would have ruined
+  it.
+- **A file that stops the page does so only once.** When the page did not get
+  through the preview of a file, it says so after the reload and waits for
+  Open anyway, instead of stopping again.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When
