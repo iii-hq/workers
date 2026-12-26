@@ -787,6 +787,11 @@ async fn the_widgets_of_a_worker_are_there_as_soon_as_it_is() {
     assert_eq!(found["widgets"].as_array().unwrap().len(), 10);
     assert_eq!(found["more"], 2);
 
+    let slip = json!({ "search": "ordres" });
+    let near = call(&iii, "home::widgets", slip).await.unwrap();
+    assert_eq!(near["widgets"], json!([]));
+    assert_eq!(near["nearest"][0]["kind"], "acme/orders");
+
     let one = json!({ "kind": "acme/orders" });
     let person = call(&iii, "home::widgets", one.clone()).await.unwrap();
     let options = |answer: &Value| {

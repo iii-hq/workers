@@ -45,7 +45,8 @@ const LOOK_DESCRIPTION: &str = "What the person's Home shows, in words: who is l
      order, and the widgets of one view with their ids, sizes and settings. Without `view`, the view the person is \
      looking at. Call it before home::apply: it has every id that takes.";
 const WIDGETS_DESCRIPTION: &str = "What can go on Home, from the iii app and from every worker of this engine. `search` \
-     finds widgets by what they show (\"queue stuck\"). `kind` answers one widget with its `params` and the values \
+     finds widgets by what they show (\"queue stuck\") or the question they answer (\"is the shop ok\"); when none does, \
+     `nearest` has the ones with the most similar words. `kind` answers one widget with its `params` and the values \
      they take now: ask before setting any. `view` adds `fits`: the kinds that go with what is in that view.";
 const APPLY_DESCRIPTION: &str = "Changes Home on every device at once: { ops: [{ op: \"add\", view: \"Today\", kind: \
      \"system/machine\", size: \"M\" }] }. One call for one intention, with all its ops: they are done together or \
@@ -121,6 +122,10 @@ pub struct WidgetsAnswer {
     /// How many more there are.
     #[serde(skip_serializing_if = "Option::is_none")]
     more: Option<usize>,
+    /// When nothing answers the `search`: the widgets with the words most like
+    /// its own. They may have nothing to do with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nearest: Option<Vec<Widget>>,
     /// With `view`: up to 8 kinds that go with it and are not in it, the best
     /// first.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -303,6 +308,7 @@ impl Home {
             return Ok(WidgetsAnswer {
                 widgets: vec![widget],
                 more: None,
+                nearest: None,
                 fits,
             });
         }
@@ -311,7 +317,9 @@ impl Home {
         let limit = request.limit.unwrap_or(limit).clamp(1, MAX_LIMIT);
         let more = widgets.len().saturating_sub(limit);
         widgets.truncate(limit);
+        let missed = request.search.as_ref().filter(|_| widgets.is_empty());
         Ok(WidgetsAnswer {
+            nearest: missed.map(|search| self.catalog.nearest(search)),
             widgets,
             more: (more > 0).then_some(more),
             fits,

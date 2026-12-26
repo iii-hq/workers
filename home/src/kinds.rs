@@ -99,14 +99,15 @@ impl Kinds {
     }
 }
 
-/// How alike two kinds are, by the pairs of letters they share, 0 to 1. The
-/// widget's own name counts as much as the whole.
+/// How alike two kinds are, 0 to 1. The widget's own name counts as much as
+/// the whole.
 fn likeness(a: &str, b: &str) -> f64 {
     let own = |kind: &str| kind.rsplit('/').next().unwrap_or(kind).to_string();
     dice(a, b).max(dice(&own(a), &own(b)))
 }
 
-fn dice(a: &str, b: &str) -> f64 {
+/// How alike two words are, by the pairs of letters they share, 0 to 1.
+pub fn dice(a: &str, b: &str) -> f64 {
     let pairs = |word: &str| -> Vec<(char, char)> {
         let letters: Vec<char> = format!(" {} ", word.to_lowercase()).chars().collect();
         letters.windows(2).map(|pair| (pair[0], pair[1])).collect()

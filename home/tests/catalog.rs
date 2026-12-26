@@ -129,7 +129,7 @@ async fn a_search_reads_words_whatever_their_ending() {
         ])
     )]))
     .await;
-    assert_eq!(kinds(&there, "what is failing?"), ["acme/jobs"]);
+    assert_eq!(kinds(&there, "what is failing?")[0], "acme/jobs");
     assert_eq!(kinds(&there, "disk"), ["acme/disks"]);
     assert_eq!(kinds(&there, "REPO"), ["acme/repos"]);
     assert_eq!(kinds(&there, "repository branches"), ["acme/repos"]);
@@ -142,6 +142,63 @@ async fn a_search_reads_words_whatever_their_ending() {
     // Two letters are a word, and not the start of one.
     assert!(kinds(&there, "re").is_empty());
     assert_eq!(kinds(&there, "what is it").len(), kinds(&there, "").len());
+}
+
+#[tokio::test]
+async fn a_search_can_be_a_question_and_one_that_finds_nothing_says_what_is_near() {
+    let there = catalog(json!([
+        app(
+            "queue",
+            json!([
+                widget("needs", "Needs you", "Where messages gave up"),
+                widget("live", "Live", "What arrives in a queue"),
+            ])
+        ),
+        app(
+            "github",
+            json!([
+                widget("waiting", "For you", "The issues and pull requests to read"),
+                widget("release", "Next release", "How much of a milestone is in"),
+            ])
+        ),
+        app(
+            "system",
+            json!([widget("health", "Health", "Of the disks")])
+        ),
+        app("acme", json!([widget("tides", "Tides", "Of the port")])),
+    ]))
+    .await;
+    // By the questions a widget answers, and never the ones that answer none.
+    for (search, first, not) in [
+        ("is the shop ok", "engine", "github/release"),
+        ("what needs me", "queue/needs", "engine"),
+        ("anything for me?", "workers", "engine"),
+        ("tonight's on-call", "engine", "github/release"),
+        ("healthy", "system/health", "github/release"),
+        ("is anything wrong", "engine", "github/release"),
+    ] {
+        let found = kinds(&there, search);
+        assert_eq!(found[0], first, "{search}: {found:?}");
+        assert!(!found.contains(&not.to_string()), "{search}: {found:?}");
+        assert!(
+            !found.contains(&"acme/tides".to_string()),
+            "{search}: {found:?}"
+        );
+    }
+    // What it is about comes before how it is.
+    let release = kinds(&there, "is the release healthy?");
+    assert_eq!(release, ["github/release", "workers"]);
+    let queue = kinds(&there, "queue stuck");
+    assert_eq!(queue, ["queue/needs", "queue/live"]);
+
+    let near = |search: &str| -> Vec<String> {
+        assert!(kinds(&there, search).is_empty(), "{search}");
+        let near = there.nearest(search).into_iter();
+        near.map(|widget| widget.kind).collect()
+    };
+    assert_eq!(near("qeue")[0], "queue/needs");
+    assert_eq!(near("relaese")[0], "github/release");
+    assert_eq!(near("volcano").len(), 5);
 }
 
 #[tokio::test]

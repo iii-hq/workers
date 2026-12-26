@@ -1,7 +1,7 @@
 # Home views: the `home` worker
 
 Status: built on 2026-12-26 (`home` 0.1.0). The apps' side is in `projects/home-views` of the app repository
-(`iii-hq/app`). Decisions H1 to H36 are below, each with the section it belongs to.
+(`iii-hq/app`). Decisions H1 to H37 are below, each with the section it belongs to.
 
 Base: workers `main` at `e87cde3e0`.
 
@@ -43,7 +43,7 @@ By     { kind: "person"|"agent"|"worker", device?: {id, name}, session_id?, harn
 |---|---|---|
 | `home::get` | `{}` | the Board |
 | `home::look` | `{view?}` | `{rev, view, text, devices}`: Home in words for a model (section 6) |
-| `home::widgets` | `{search?, kind?, view?, limit?}` | `{widgets, more?, fits?}`: what can go on Home (section 7) |
+| `home::widgets` | `{search?, kind?, view?, limit?}` | `{widgets, more?, fits?, nearest?}`: what can go on Home (section 7) |
 | `home::apply` | `{ops, change_id?, note?, device?, strict?: true, if_rev?, session_id?}` | `{rev, prev_rev, change: {id, rev, ops}, views, order, skipped: [{index, code, message}]}` |
 | `home::undo` | `{change_id?, device?, session_id?}` | as `apply` |
 | `home::show` | `{view?, widgets?, for_ms?, device?, clear?, session_id?}` | `{device: {id, name} \| null}` (section 5) |
@@ -242,8 +242,14 @@ The declaration's own `asks` and `say` win; then the table's row; then a guess: 
   with what the settings are by themselves, before the workers' lists come and after; `--read` prints them all. In a pull
   request that changes `home` these fail. In any other they are warnings that say which row to add: a widget without one
   works, with what its declaration says.
-- **H26** `limit` is 40 by default, 10 with a `search`, and `more` counts the rest. A widget of the app whose worker isn't on the engine is
-  left out. A search drops words like "what" and "the" and reads the others without their endings.
+- **H26** `limit` is 40 by default, 10 with a `search`, and `more` counts the rest. A widget of the app whose worker isn't on
+  the engine is left out. A search drops words like "what" and "the" and reads the others without their endings, half typed
+  too.
+- **H37 A search can be a question.** Words like "ok", "wrong", "needs", "now" ask one of `me`, `ok` and `run`, and are
+  answered by the widgets that answer it ("is the shop ok"). The other words say what the search is about: once a widget
+  has one of them, only those that do are answered, the ones that answer the question too first ("is the release healthy?").
+  When nothing is found, `widgets` is empty and `nearest` has the five whose words are spelt most like the search's: a slip
+  of the hand, or another language. They may have nothing to do with it, and the field says so.
 - **H27** With `kind`, the answer has `params`, and for a `from` the options its worker gives now (50 at most, 3 s). An
   agent's mark goes along with that call, so a worker that keeps names from agents keeps them here too.
 - **H28** `fits`, with `view`: up to 8 kinds that are not in the view and go with it, three at most of one worker. First
