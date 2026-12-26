@@ -30,6 +30,7 @@ import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
+import { recentFolderPaths } from '@/lib/backend/folders'
 import type { ChatProject } from '@/lib/backend/projects'
 import { hideSideChats } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
@@ -69,6 +70,7 @@ import {
   type KeybindingActionId,
 } from '@/lib/keybindings/registry'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import { projectStartFolder } from '@/lib/new-chat-places'
 import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { usePinnedConversations } from '@/lib/pinned-conversations'
 import { cn } from '@/lib/utils'
@@ -107,7 +109,7 @@ interface ConversationSidebarProps {
   /** Import conversations from a file — a quiet action beside the list title. */
   onImport?: () => void
   /** Start a chat scoped to a project folder — a project header's plus. */
-  onCreateInProject?: (path: string) => void
+  onCreateInProject?: (path: string, orNext?: boolean) => void
   onSelect: (id: string) => void
   onRename: (id: string, title: string) => void
   onRemove: (id: string) => void
@@ -996,6 +998,17 @@ export function ConversationSidebar({
     const harness = group.harnessId
       ? harnessEntry(harnessCatalog, group.harnessId)
       : undefined
+    const createInLast = () => {
+      const folder =
+        group.chatProject &&
+        projectStartFolder(
+          group.chatProject,
+          chatProjects ?? [],
+          recentFolderPaths(),
+        )
+      // Nobody named this folder: when it is gone, the next one will do.
+      if (folder) onCreateInProject?.(folder, true)
+    }
     return (
       <ConversationGroupHeader
         label={harness?.name ?? group.label}
@@ -1010,6 +1023,7 @@ export function ConversationSidebar({
         archived={group.archived}
         reorder={reorder}
         onCreateIn={group.archived ? undefined : onCreateInProject}
+        onCreateInLast={createInLast}
         menu={
           group.chatProject ? (
             <ProjectMenu
@@ -1018,10 +1032,7 @@ export function ConversationSidebar({
               // subagents nested under them (spec §1.3.2, P11).
               conversationCount={group.roots.length}
               narrow={narrow}
-              onNewConversation={() => {
-                const folder = group.chatProject?.folders[0]
-                if (folder) onCreateInProject?.(folder)
-              }}
+              onNewConversation={createInLast}
               onEdit={() =>
                 group.chatProject && onEditProject?.(group.chatProject.id)
               }

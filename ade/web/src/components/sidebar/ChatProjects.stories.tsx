@@ -186,6 +186,7 @@ export const ProjectHeader: Story = {
           onToggle={fn()}
           chatProject={ACME}
           onCreateIn={fn()}
+          onCreateInLast={fn()}
           menu={
             <ProjectMenu
               project={ACME}

@@ -1,17 +1,15 @@
 import { CornerDownLeft, Maximize2 } from '@iii-workers/icons'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { NewChatStart } from '@/components/projects/AskProject'
 import { Button } from '@/components/shadcn/button'
 import { Dialog, DialogContent, DialogTitle } from '@/components/shadcn/dialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { attachmentsFromFiles } from '@/lib/attachments/from-files'
 import { recentFolderPaths } from '@/lib/backend/folders'
+import { effectiveModel } from '@/lib/conversation-provider'
 import { formatBinding } from '@/lib/keybindings/bindings'
 import { isSendEvent, sendBinding, useSendKey } from '@/lib/send-key'
-import {
-  loadLastModel,
-  loadLastThinkingLevel,
-  loadNewChatNoProject,
-} from '@/lib/storage'
+import { loadLastModel, loadLastThinkingLevel } from '@/lib/storage'
 import { useExtComposerActions } from '@/lib/ui-slots'
 import { VOICE_ACTION_ID } from '@/lib/voice-setup'
 import {
@@ -60,6 +58,8 @@ interface NewChatDialogProps {
   onCreate: (draft: NewChatDraft) => void
   /** Carry the dialog's choices into a blank chat, unsent, to finish there. */
   onOpenFull?: (draft: NewChatDraft) => void
+  /** The project picked before the dialog opened, with what was pasted then. */
+  start?: NewChatStart | null
 }
 
 /** The id an injected composer action (the voice worker's mic) is handed
@@ -90,13 +90,28 @@ export function NewChatDialog({
   catalogLoading,
   onCreate,
   onOpenFull,
+  start,
 }: NewChatDialogProps) {
   const [text, setText] = useState('')
   const sendKey = useSendKey()
   // The send key's modifier caps (⌘, ⌥ or ⇧), shown ahead of the Enter cap.
   const sendModifiers = formatBinding(sendBinding(sendKey)).slice(0, -1)
   const [attachments, setAttachments] = useState<Attachment[]>([])
-  const [model, setModel] = useState<ModelId | null>(null)
+  // Only what the person or a profile picked. Without a pick, or while the
+  // picked one is not offered, it is the starting model of the list as it is.
+  // A profile may name its model without the provider.
+  const [named, setModel] = useState<ModelId | null>(null)
+  const pickedModel = named && effectiveModel({ model: named }, modelOptions)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each opening reads the last model again.
+  const model = useMemo(
+    () =>
+      pickedModel &&
+      (modelOptions.length === 0 ||
+        modelOptions.some((option) => option.id === pickedModel))
+        ? pickedModel
+        : startingModel(modelOptions),
+    [open, pickedModel, modelOptions],
+  )
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>(
     DEFAULT_THINKING_LEVEL,
   )
@@ -107,27 +122,60 @@ export function NewChatDialog({
     DEFAULT_SYSTEM_PROMPT_STATE,
   )
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  // Files still being read, and the button pressed meanwhile: the draft
+  // leaves once they are in it.
+  const [reading, setReading] = useState(0)
+  const [leaving, setLeaving] = useState<'create' | 'full' | null>(null)
+  // The same, known at once: a press just as the last file arrives must not
+  // send beside the one that waited.
+  const waiting = useRef<'create' | 'full' | null>(null)
+  const wait = (how: 'create' | 'full' | null) => {
+    waiting.current = how
+    setLeaving(how)
+  }
+  const opening = useRef(0)
+  // It closes a moment after its draft has left: that goes once.
+  const left = useRef(false)
+  const read = async (files: readonly File[]) => {
+    const own = opening.current
+    setReading((count) => count + 1)
+    const found = await attachmentsFromFiles([...files]).catch(() => [])
+    // The dialog was closed: these belong to nothing any more.
+    if (own !== opening.current) return
+    setAttachments((current) => [...current, ...found])
+    setReading((count) => count - 1)
+  }
 
   // Each opening starts from the user's last choices, not from the
-  // previous dialog's leftovers.
+  // previous dialog's leftovers. Only an opening: a model list that is read
+  // again meanwhile must not empty what is being written.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: see above.
   useEffect(() => {
     if (!open) {
       // Cleared on close, not on open: the picker's own default pick lands
       // while the dialog opens and must not be wiped behind it.
       setAgentProfile(undefined)
       setSystemPrompt(DEFAULT_SYSTEM_PROMPT_STATE)
+      setModel(null)
       return
     }
-    setText('')
+    setText(start?.text ?? '')
     setAttachments([])
-    setModel(startingModel(modelOptions))
+    setReading(0)
+    wait(null)
+    left.current = false
+    if (start?.files.length) void read(start.files)
     setThinkingLevel(loadLastThinkingLevel() ?? DEFAULT_THINKING_LEVEL)
-    // A last new chat set to "No project" makes this one start without a
-    // folder too; otherwise the most recent folder.
-    const startUnscoped = loadNewChatNoProject()
-    setNoProject(startUnscoped)
-    setWorkingDir(startUnscoped ? null : (recentFolderPaths()[0] ?? null))
-  }, [open, modelOptions])
+    setNoProject(start?.noProject ?? false)
+    setWorkingDir(
+      start?.workingDir === undefined
+        ? (recentFolderPaths()[0] ?? null)
+        : start.workingDir,
+    )
+    return () => {
+      opening.current++
+    }
+  }, [open])
 
   // A profile brings its model and reasoning effort, as it does in the
   // composer; the pickers below still have the last word.
@@ -142,13 +190,6 @@ export function NewChatDialog({
       setThinkingLevel(next.reasoningEffort ?? DEFAULT_THINKING_LEVEL)
     }
   }
-
-  // A catalogue that arrives after the dialog opened fills an empty pick.
-  useEffect(() => {
-    if (open && model === null && modelOptions.length > 0) {
-      setModel(startingModel(modelOptions))
-    }
-  }, [open, model, modelOptions])
 
   // The voice worker's mic (and any other injected composer action), the
   // same component the composer's toolbar mounts. Dictation types into the
@@ -171,11 +212,6 @@ export function NewChatDialog({
     return nodes
   }, [extActions])
 
-  const attach = (next: Attachment[]) => {
-    if (next.length > 0) setAttachments((current) => [...current, ...next])
-    textareaRef.current?.focus()
-  }
-
   const draft = (): NewChatDraft => ({
     text: text.trim(),
     model,
@@ -188,15 +224,24 @@ export function NewChatDialog({
   })
 
   const ready = text.trim().length > 0
-  const create = () => {
-    if (!ready) return
-    onCreate(draft())
+  const leave = (how: 'create' | 'full') => {
+    if (!open || left.current || (how === 'create' && !ready)) return
+    if (reading > 0) {
+      wait(how)
+      return
+    }
+    wait(null)
+    left.current = true
+    if (how === 'create') onCreate(draft())
+    else onOpenFull?.(draft())
     onOpenChange(false)
   }
-  const openFull = () => {
-    onOpenFull?.(draft())
-    onOpenChange(false)
-  }
+  useEffect(() => {
+    const how = waiting.current
+    if (how === null || reading > 0) return
+    wait(null)
+    leave(how)
+  })
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -235,7 +280,7 @@ export function NewChatDialog({
             <IconButton
               label="Open as a full chat"
               tooltipSide="bottom"
-              onClick={openFull}
+              onClick={() => leave('full')}
               className="ml-auto"
             >
               <Maximize2 className="size-4" aria-hidden />
@@ -256,15 +301,15 @@ export function NewChatDialog({
             if (event.nativeEvent.isComposing) return
             if (isSendEvent(sendKey, event)) {
               event.preventDefault()
-              create()
+              leave('create')
             }
           }}
           // A pasted screenshot or file attaches, as it does in the composer.
-          onPaste={async (event) => {
+          onPaste={(event) => {
             const files = Array.from(event.clipboardData.files)
             if (files.length === 0) return
             event.preventDefault()
-            attach(await attachmentsFromFiles(files))
+            void read(files)
           }}
           rows={6}
           className="min-h-44 w-full resize-none bg-transparent px-4 py-3 text-sm leading-6 text-foreground outline-none placeholder:text-ink-ghost"
@@ -320,11 +365,16 @@ export function NewChatDialog({
           </div>
           <div className="flex shrink-0 items-center gap-1">
             {actions}
-            <AttachmentButton onAttach={attach} />
+            <AttachmentButton
+              onFiles={(files) => {
+                void read(files)
+                textareaRef.current?.focus()
+              }}
+            />
             <Button
               type="button"
-              onClick={create}
-              disabled={!ready}
+              onClick={() => leave('create')}
+              disabled={!ready || leaving !== null}
               className="ml-1 pr-1.5"
             >
               Create
