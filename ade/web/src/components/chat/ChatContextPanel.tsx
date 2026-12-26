@@ -83,6 +83,7 @@ import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
 import { useLiveChecks } from '@/hooks/use-live-checks'
+import { useWatches } from '@/hooks/use-watches'
 import {
   type AutoFixSeen,
   autoFixBaseline,
@@ -151,6 +152,7 @@ import {
   useExtContextSections,
 } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
+import { isWatchEvent } from '@/lib/watches'
 import type { Attachment, Conversation, SystemMessage } from '@/types/chat'
 import type { ContextSectionSummary } from '@/types/injectable-ui'
 import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
@@ -190,6 +192,8 @@ import {
   observerTrigger,
 } from './ObserverDetailDialog'
 import { ReorderHandle, type ReorderTarget } from './ReorderHandle'
+import { WatchRow } from './WatchRow'
+import { WorktreeOf } from './WorktreeOf'
 
 /**
  * Coloured trailing text is a plain span: the tree recipe's `__meta` class
@@ -598,6 +602,7 @@ export function ChatContextPanel({
   const mentionedKey = mentioned.map((pr) => `${pr.repo}#${pr.number}`).join()
   const repo = summary?.repo ?? null
   const branch = summary?.branch ?? null
+  const worktreeOf = summary?.worktreeOf ?? null
   // `gh` for reads and actions: the github worker when it is there,
   // otherwise `gh` in the folder.
   const ghVia = githubAvailable
@@ -972,6 +977,12 @@ export function ChatContextPanel({
       })
     return { rows: [...liveObservers, ...others], eventsOf, ended, live }
   }, [observerEvents, liveObservers, observers, observersListed])
+  const watches = useWatches(observerListing.rows, {
+    sessionId: conversation.id,
+    live: observerListing.live,
+    active: active && connectionState === 'connected',
+    reread: `${observerEvents.filter((event) => isWatchEvent(event.observer?.function_id)).length} ${conversation.status} ${focusTick}`,
+  })
   const [openObserverId, setOpenObserverId] = useState<string | null>(null)
   // The sub-agent whose chat this panel opened last: its row keeps the
   // selected wash, so the person sees which one they are looking at.
@@ -1000,11 +1011,7 @@ export function ChatContextPanel({
   )
   const prRows = capRows(listedPrs, SECTION_CAP, !!expanded.prs)
   const subagentRows = capRows(subagents, SUBAGENT_CAP, !!expanded.subagents)
-  const observerRows = capRows(
-    observerListing.rows,
-    SECTION_CAP,
-    !!expanded.observers,
-  )
+  const observerRows = capRows(watches.rows, SECTION_CAP, !!expanded.observers)
   const linkRows = capRows(links, SECTION_CAP, !!expanded.links)
   const imageRows = capRows(images, IMAGE_CAP, !!expanded.images)
   const fileRows = capRows(files, SECTION_CAP, !!expanded.files)
@@ -1151,7 +1158,10 @@ export function ChatContextPanel({
                   suffix={parentDir(workingDir)}
                   suffixIsPath
                   title={workingDir}
-                  ariaLabel={`Folder ${workingDir}`}
+                  description={
+                    worktreeOf ? <WorktreeOf checkout={worktreeOf} /> : null
+                  }
+                  ariaLabel={`Folder ${workingDir}${worktreeOf ? `, worktree of ${worktreeOf}` : ''}`}
                   meta={<ChevronDown aria-hidden className="size-4" />}
                 />
               </DropdownMenuTrigger>
@@ -1832,7 +1842,7 @@ export function ChatContextPanel({
         <Section
           id="observers"
           label="Observers"
-          count={observerListing.rows.length}
+          count={watches.rows.length}
           brief={
             <span className="truncate font-mono text-ink-ghost">
               {[...new Set(observerListing.rows.map((t) => t.functionId))].join(
@@ -1842,6 +1852,17 @@ export function ChatContextPanel({
           }
         >
           {observerRows.shown.map((observer) => {
+            const watch = watches.byRow.get(observer.id)
+            if (watch)
+              return (
+                <WatchRow
+                  key={watch.key}
+                  watch={watch}
+                  open={openObserverId === observer.id}
+                  onOpen={() => setOpenObserverId(observer.id)}
+                  onTurnOff={watches.turnOff}
+                />
+              )
             const label = observerDisplayName(observer)
             const ended = observerListing.ended.has(observer.id)
             const removable = observerListing.live.has(observer.id)
@@ -1909,7 +1930,7 @@ export function ChatContextPanel({
           <ShowMore
             hidden={observerRows.hidden}
             expanded={!!expanded.observers}
-            total={observerListing.rows.length}
+            total={watches.rows.length}
             cap={SECTION_CAP}
             onToggle={() => toggle('observers')}
           />
@@ -2718,7 +2739,7 @@ const Row = forwardRef<HTMLButtonElement, RowProps>(function Row(
       </span>
       {description ? (
         <span className="flex min-w-0 flex-1 flex-col">
-          {labelNode}
+          {pathLabelNode ?? labelNode}
           <span className="flex min-w-0 items-center gap-1.5 truncate text-meta font-normal text-ink-faint">
             {description}
           </span>
