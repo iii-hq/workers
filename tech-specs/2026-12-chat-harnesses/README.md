@@ -429,9 +429,11 @@ failed its probe and whose file has not changed (for Claude Code through
 A foreign send uses `session_id`, `message`, `model`, `provider`,
 `idempotency_key`, `session` (title, metadata, kind), `harness`,
 `options.thinking_level`, `options.require_existing_session` and
-`options.metadata.fs_scope.root`. Every other option belongs to iii's loop and
-is ignored. The rejections reach the person as the Chat's send-failure row, so
-their messages are written for a person.
+`options.metadata.fs_scope.root`, and since Part 9 `options.system_prompt`
+(where the harness declares `instructions`) and an `options.functions` that asks.
+Every other option belongs to iii's loop and is ignored. The rejections reach
+the person as the Chat's send-failure row, so their messages are written for a
+person.
 
 ### 7. What the owning worker registers
 
@@ -1158,6 +1160,173 @@ OpenAI lets a session last, and its own bill against our count.
 | 4 | In `bypassPermissions`, does the side chat run everything too? Both can then change one folder at once. | Yes, as the conversation does; it is told not to carry on the conversation's work unasked. |
 | 5 | Does a talk end when the side chat's page closes? | No: it goes on, with its clock in sight, until "End", the pause or the limit. |
 
+## Part 9 (2026-12-26): a conversation that asks the person first
+
+A client could give a conversation of iii's a list of functions to run and a
+list to refuse (`options.functions`). It could not say "ask me about these",
+and the list was the last send's: a chat opened in another client replaced it
+with that client's `allow: ["*"]`. In another harness it had no list at all:
+`options.functions` and `options.system_prompt` were dropped, and whatever its
+agent called with `iii call` in a shell ran with the shell's rights.
+
+Part 9 lets the client that starts a conversation say, once, what runs, what
+waits for the person's yes and what is refused; keeps that with the
+conversation in whichever client it goes on; and holds Claude Code and Codex to
+it for what they do with iii. It also lets a client tell another harness's
+agent what the conversation is for.
+
+Its first user is the `home` worker of `2026-12-home-views`, which numbers its
+decisions in the same row (H42 to H46, H50, H59 to H66 and H69 are there).
+Nothing here knows of it.
+
+| # | Decision | Why |
+|---|---|---|
+| H47 | A harness that declares `capabilities.instructions` gets a send's `options.system_prompt` as the turn's `instructions`, beside its agent's own system prompt; the harness keeps the text (32 KB at most) for the conversation's later turns, whoever sends them, until a send brings another. provider-claude-code puts it after its iii note, acp-client at the end of its note, wherever that goes. | A send from another client, a notification or a queued message must not leave the agent without it. An undeclared one is dropped, as before. |
+| H48 | `FunctionPolicy` gains `ask` and `ask_each`. A call is judged `deny`, `ask_each`, `allow`, `ask`, else refused. `ask_each` **grants nothing by itself**: it says which of the functions `allow` and `ask` reach are asked about at every call. | Two short lists instead of a mode per function. An older harness knows neither and refuses what only they reach. |
+| H49 | A policy that has `ask` (an empty list too) or `ask_each` **stays with its conversation**: from the message that brings it on, for the running turn too, until another policy that asks replaces it. No agent sends one (`limits_not_yours`). A sub-agent is held to its parent's. | The policy belongs to the conversation, not to the last client that wrote in it. |
+| H51 | A call that asks waits for a permission card in the conversation, in Needs you too, answered on any device. Where nobody can be asked (`harness::function::call`, an observer's call, its conditions) it is refused. The harness's own tools about the turn (`harness::ask`, `todo`, `set-description`, `agent::extend`) ask nothing; `deny` takes them away. **What no agent may ever call is refused before a card**, since the dispatch refuses it whatever the answer. | One card, the one the clients draw. A yes that is worth nothing must not be asked for. |
+| H52 | The `pre_call` hooks come first. What approval-gate denies or holds is its own; a yes the person gave on its card is not asked for again; a call it lets through by a rule of its own is judged here as any. A call these limits held runs no hook again when it is released. | One yes is enough, and the stricter of the two wins. |
+| H53 | A harness that declares `capabilities.limits` gets `limited: true` with each turn of such a conversation, never the lists, and asks `harness::limits::check` about each shell command. | One parser and one policy, in one worker; a change of policy holds from the next command. |
+| H54 | `iii call x::y …`, alone on its line with every special character in quotes, counts as `x::y`. Any other way to write a call is denied, with how to write it; another subcommand, option or engine asks; a command that does nothing with iii is the agent's own rules' business. | The person's card says what runs. A model writes it right the second time. |
+| H55 | In Claude Code a conversation with limits runs in the mode `default`, never `auto`, never with a skip flag, and its PreToolUse gate blocks a command when it cannot run itself (`onFailure: "block"`, Claude Code 2.1.295). | Its auto mode has no card. |
+| H56 | In Codex it runs in `workspace-write` (or `read-only`), where a command has no network, so whatever calls iii must ask to leave the sandbox; the request goes to `check`, and `auto_allow` allows nothing. Only the built-in `codex` declares `limits`. | The sandbox holds what a parser cannot read. |
+| H57 | Every other ACP agent, and a person's own `codex` entry, declares no `limits`. | Each decides what it asks about; most ask for nothing. |
+| H58 | `harness::switch` refuses such a conversation (`not_switchable`), and an iii conversation with limits starts a sub-agent only in a harness that declares `limits` (`limits_not_held`). | The policy is in the record a switch drops. |
+| H67 | `approval::let-through {session_id, function_ids}` (approval-gate): the person says once which functions need no yes in this conversation. It answers only the hold of a call that `never`, `always_ask`, the mode and the rules left undecided, on an engine with no `policy` function. | In its default setting the gate asks about every call, and the grants it has (`approve-always`) go over the operator's own rules. |
+| H68 | A card of `ask` offers **Always allow this here**: this conversation, this exact function and its machine, any device. Never for `ask_each`. It is kept apart from the policy, and `deny` and `ask_each` still win over it; neither a sub-agent nor a new conversation has it. | A person who meets the same card ten times stops reading cards. |
+
+### The wire
+
+```typescript
+// options.functions of harness::send, kept by the conversation when it asks (H48, H49)
+{ allow?: string[]; ask?: string[]; ask_each?: string[]; deny?: string[]; expose? }
+
+// <ns>::harness::describe: capabilities gains
+instructions?: boolean      // takes a turn's `instructions`
+limits?: boolean            // holds what its agent runs to harness::limits::check
+// <ns>::harness::turn gains
+instructions?: string       // at most 32 KB; only where declared
+limited?: true              // the conversation's policy asks; sent whether or not `limits` is declared
+
+// harness::limits::* (internal, never an agent's)
+check  { session_id, command } -> { calls_iii, decision: "allow" | "ask" | "deny",
+                                    function_id?, namespace?, reason?, choice? }
+always { session_id, function_id, namespace? } -> as get   // the person took `choice`
+get    { session_id } -> { limited, always: string[] }
+forget { session_id } -> { forgotten: number }
+
+// approval::let-through (approval-gate, human only)
+{ session_id, function_ids: string[] }   // the whole list: exact ids, `x::y` or `<namespace>/x::y`, no `*`, ≤ 500
+  -> { settings, stopped: string[] }     // `stopped`: what the deployment still denies or asks about
+
+// harness/rejected
+{"code":"instructions_too_long","harness","max_bytes"}
+{"code":"limits_not_yours"}          an agent's send with a policy that asks
+{"code":"limits_not_held","harness"} a sub-agent in a harness that does not declare `limits`
+{"code":"not_limited","session_id"}  check, on a conversation without limits
+{"code":"asked_every_time","function_id"}
+```
+
+- `calls_iii: false` leaves the command to the agent's own rules. `choice` is an
+  entry of the card's `choices` (`id: "always_here"`); a client finds it by that
+  id in `permission.choices`. On a card of Codex's, which carries no
+  `permission` object, it is an option of the question, by its label.
+- A **bare** id in a list reaches every namespace, `<namespace>/x::y` one.
+  "Always here" holds for the one the call named, and a bare id of `let-through`
+  for the engine's own.
+- `always` lives in the private scope `harness_limits`. In such a conversation no
+  agent writes a `harness_*` or `approval_*` scope with `state::*`, whatever the
+  policy allows.
+- An observer set up before keeps what runs by itself in the policy the
+  conversation has when it fires.
+- The policy is in the conversation's turn record. If that is gone, so is the
+  policy: the next send brings it again.
+- A person's fork is an ordinary chat of its own, without limits.
+
+**When it begins in the middle.** The first limits of a conversation that is
+running hold iii's turn at once and another harness's from its next turn. A
+Claude Code that began before them starts again, under the same session, when it
+is idle; while it is busy the message fails and says so. Codex starts again too.
+With the worker's hooks off a limited turn fails: nothing would hold it.
+
+### Older workers
+
+| Older | What happens |
+|---|---|
+| harness | It drops `ask`, `ask_each` and refuses what only they reach. The policy is the last send's. Other harnesses get neither field |
+| provider-claude-code, acp-client | They declare neither; `limited: true` is ignored and `instructions` are not sent. Nothing holds the agent but its own rules, which `harness::harnesses::list` tells a client by the missing capability |
+| approval-gate | No `let-through`: the gate asks as before |
+| the clients | The card is today's permission card; the new choice is one more of its `choices` |
+
+### What it does not hold
+
+Plainly, since a client may tell the person that a conversation is held:
+
+- **A command that hides what it calls**, where the agent's own rules let it run:
+  a script, a variable, `base64`, `node -e`. Tried: with `Bash(*)` allowed in the
+  person's Claude Code settings, a script that decodes `iii call …` ran it; without
+  that rule Claude Code asked about the script, and the card shows its path, not
+  what it does. In Codex such a script has no network until the person lets it
+  out of the sandbox.
+- **The person's own rules in the agent**: a `prefix_rule` in `~/.codex/rules` that
+  lets a command out of the sandbox with no request; "accept edits", or a mode
+  changed in the terminal; a managed Claude Code policy that turns hooks off;
+  `--bare` or `--safe-mode` in `claude_args`; a Claude Code before 2.1.295 whose
+  gate cannot start.
+- **MCP servers** of Claude Code and Codex, and any other ACP agent.
+- **A function that runs others.** What a function on the `allow` list does is its
+  own affair, and so is what the person says yes to: a shell can write the
+  engine's files, a database call its tables, `harness::spawn` from a shell starts
+  a conversation without a parent. Whoever writes a policy puts these in
+  `ask_each`.
+- **Those who are not agents**: another worker or an operator can call
+  `harness::function::resolve`, and the terminal can open a conversation's Claude
+  Code session after it was deleted here.
+- A process outside Codex's sandbox that the person allowed and Codex later types
+  into; the machine's unix-socket services, which its sandbox may reach (not tried).
+- A side chat of a limited Claude Code conversation is judged by Claude Code's
+  rules (H38), not by these lists.
+
+### Tried on the real agents, 2026-12-26
+
+On an engine of its own (iii 0.28.1), with stand-ins for the models' APIs and no
+account:
+
+- **iii's loop**: a card outlives a restart of the harness and nothing runs
+  meanwhile; of two answers at once one counts; another client's `allow: ["*"]` does
+  not lift the limits; a sub-agent the person allowed waits at a card of its own;
+  approval-gate in its default mode asked about `allow`ed functions until
+  `let-through`, and its card is then the only one.
+- **Claude Code 2.1.358** through provider-claude-code, also with every `Bash`
+  allowed, `bypassPermissions` as the default mode and `disableAllHooks` in the
+  person's settings: allowed calls ran, the others asked or were refused, in each
+  way of writing of H54. A hook's `ask` comes before an allow rule and the skip
+  flag; its `allow` lifts no deny or ask rule; a hook that fails, times out or is gone
+  lets the command go on unless it has `onFailure: "block"`; one that ends well and
+  says nothing lets it go on even then. **The system prompt of a conversation's first request is
+  kept until the conversation is compacted**, also on resume, so other
+  `instructions` reach a running conversation only then.
+- **Codex** (codex-acp 2.13.0) through acp-client: allowed calls ran with no card,
+  the others asked; in the sandbox neither `iii call` nor a script reached the
+  engine. Its refusal often ends the turn, and the agent is never told the
+  reason. Its "don't ask again" writes a rule for every conversation, so the card
+  of an iii call leaves it out.
+
+Not tried: either agent on an account, with its real model.
+
+### Not chosen
+
+- The lists sent to each worker: two parsers of `iii call`, and a change of policy
+  that waits for a restart.
+- Claude Code's own rules (`Bash(iii call x::y:*)`) in its settings: read at its start
+  only, and a pipe or a variable slips by.
+- The limits in a record of their own, set by the client's worker: a lost record
+  would mean no limits, with nobody knowing.
+- `--system-prompt-snapshot off`, by which other instructions would reach a running
+  Claude Code: a client keeps what changes (the policy) out of the text.
+- Reading or acting told by a function's name, or by a new key in every worker's
+  registration.
+
 ## Milestones
 
 The app's project page holds the five milestones of part 1: M1 (this
@@ -1189,6 +1358,11 @@ request.
   of another namespace and a stranger are refused; on a throwaway engine, a
   fake harness worker opens a v2 card, relays `failed`, and `iii observe`
   sees `harness::on-ask-relay` and `harness::on-needs-you`.
+- Part 9: `cargo test` in the four workers (each way of writing an `iii call`, a
+  policy from another client, a steered and a queued message, a notification, an
+  observer, a sub-agent, a restart with a card open, two answers at once, an
+  older worker on either side; acp-client's `tests/limits.rs` against a fake
+  Codex) and the run on the real agents that Part 9 tells of.
 - On a throwaway engine: a fake worker with a describe function shows in the
   list in each of the four states; its `<namespace>::harness::models` answers
   through `harness::harnesses::models`; a change in llm-router reaches an

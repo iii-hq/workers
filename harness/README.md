@@ -1687,7 +1687,9 @@ Needs you too, and any device answers it: **Allow once**, **Always allow this he
 **Deny**. "Always" is kept for this conversation and that exact function (and its machine),
 in the private state scope `harness_limits/<session id>`; a function `ask_each` names is
 never offered it, one that is denied later is denied all the same, and neither a sub-agent
-nor a new conversation has it. `deny` is read again when the answer comes. Where nobody can
+nor a new conversation has it. `deny` is read again when the answer comes. What no agent may
+ever call (`harness::ask::answer`, these functions, another harness's controls) is refused with
+no card, whatever the lists say. Where nobody can
 be asked (`harness::function::call`, an observer that calls a function, its conditions),
 what would ask is refused; an observer set up earlier calls only what runs by itself in the
 policy the conversation has when it fires. The harness's own tools about the turn
