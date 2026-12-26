@@ -19,8 +19,11 @@ export function newEnvironmentWhy(s: Status): string | null {
   return role && /^(owner|admin)$/i.test(role) ? null : `Only Owners and Admins of team ${team?.name ?? ''} add one`
 }
 
-/** `registry-2-staging.iii.cloud`: the selected environment's address, with its name swapped; null when it has none to copy. */
-function addressOf(s: Status): ((name: string) => string | null) | undefined {
+/**
+ * `registry-2-staging.iii.cloud`: the selected environment's address, with its name swapped; null when it has none to copy.
+ * Production has the project's own, `registry-2.iii.cloud`.
+ */
+function addressOf(s: Status): ((name: string, production: boolean) => string | null) | undefined {
   const p = s.project
   const url = p?.environment?.url
   if (!url || !p.cloud_project) return undefined
@@ -30,8 +33,11 @@ function addressOf(s: Status): ((name: string) => string | null) | undefined {
   } catch {
     return undefined
   }
-  const own = `${p.cloud_project.slug}-${p.environment?.name}.`
-  return host.startsWith(own) ? (name) => `${p.cloud_project?.slug}-${name}.${host.slice(own.length)}` : undefined
+  const { slug } = p.cloud_project
+  const own = p.environment?.production ? `${slug}.` : `${slug}-${p.environment?.name}.`
+  return host.startsWith(own)
+    ? (name, production) => `${production ? slug : `${slug}-${name}`}.${host.slice(own.length)}`
+    : undefined
 }
 
 export function NewEnvDialog({

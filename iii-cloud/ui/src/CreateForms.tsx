@@ -214,7 +214,7 @@ export function NewEnvironmentFields({
   /** The repository's default branch: with it, the branch field says whether the environment gets its own branch. */
   baseBranch?: string | null
   /** The address a name would get (`null`: not known); with it the name's hint says so. */
-  address?: (name: string) => string | null
+  address?: (name: string, production: boolean) => string | null
   value: NewEnv
   onChange: (v: NewEnv) => void
   /** The repository's branches to pick from (any other name can be typed); none: a text field. */
@@ -234,7 +234,7 @@ export function NewEnvironmentFields({
         )
       : null
   const badName = !!problem
-  const where = n !== '' && !badName ? address?.(n) : null
+  const where = n !== '' && !badName ? address?.(n, !!value.production) : null
   // One that is not production is deployed after a check, on its own branch when this one is shared.
   const way = deployWay(
     baseBranch ?? null,
@@ -248,6 +248,9 @@ export function NewEnvironmentFields({
       : way.way === 'assisted' && way.own
         ? `Its first checked deploy gives it its own branch, ${way.own}. ${b} is never pushed.`
         : `A deploy sends the checked commit to ${b}. A push to ${b} from anywhere else deploys without the check.`
+  // What was tried is on another branch: production would begin without it (D-358).
+  const from = project.environments?.find((e) => e.id === (value.copy || sources[0]?.id))
+  const tried = value.production && b && from?.branch && from.branch !== b ? from : undefined
   const choices: ChoiceItem[] = [
     ...sources.map((e) => ({
       id: e.id,
@@ -330,6 +333,12 @@ export function NewEnvironmentFields({
           {how ? (
             <span id="iii-cloud-ne-branch-hint" className="iii-cloud-psmall">
               {how}
+            </span>
+          ) : null}
+          {tried ? (
+            <span className="iii-cloud-psmall">
+              {tried.name} runs <Mono>{tried.branch}</Mono>. What is only there doesn't go to production until it is on{' '}
+              <Mono>{b}</Mono>.
             </span>
           ) : null}
         </>,
