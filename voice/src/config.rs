@@ -428,6 +428,28 @@ pub struct SummaryConfig {
     pub timeout_ms: u64,
 }
 
+impl SummaryConfig {
+    /// `model` is shown to whoever asks for the choices, and `instructions` go
+    /// to a model: both are what stands in `written`, the settings with
+    /// `variable` where a variable is, and empty where there is one.
+    pub fn as_written(&mut self, written: &serde_json::Value, variable: &str) {
+        let written = &written["tts"]["summary"];
+        for (field, value) in [
+            ("model", &mut self.model),
+            ("instructions", &mut self.instructions),
+        ] {
+            let it = written[field].as_str().unwrap_or_default();
+            *value = match it.contains(variable) {
+                true => {
+                    tracing::warn!("tts.summary.{field} has a ${{NAME}} in it, and is not read");
+                    String::new()
+                }
+                false => it.to_string(),
+            };
+        }
+    }
+}
+
 fn default_summary_min_chars() -> usize {
     200
 }
@@ -805,8 +827,12 @@ impl WorkerConfig {
     /// configuration worker), then deserializing.
     pub fn from_yaml(yaml: &str) -> Result<Self, String> {
         let expanded = expand_env(yaml);
-        let parsed: Self =
+        let mut parsed: Self =
             serde_yaml_ng::from_str(&expanded).map_err(|e| format!("yaml parse: {e}"))?;
+        // Neither goes into the settings with a variable in its place.
+        let written = expand(yaml, |_, _| A_VARIABLE.into());
+        let written = serde_yaml_ng::from_str(&written).unwrap_or_default();
+        parsed.tts.summary.as_written(&written, A_VARIABLE);
         parsed.validate()
     }
 
@@ -927,10 +953,24 @@ impl WorkerConfig {
     }
 }
 
+/// What stands for a variable in a seed that is read without them.
+const A_VARIABLE: &str = "\u{e000}";
+
 /// Expand `${NAME}` and `${NAME:default}` against the process env. An unset
 /// variable with no default expands to the empty string, matching the
 /// configuration worker's own expansion.
 fn expand_env(input: &str) -> String {
+    expand(input, |name, fallback| match std::env::var(name) {
+        Ok(value) => value,
+        Err(_) => fallback.map(str::to_string).unwrap_or_else(|| {
+            tracing::warn!(var = %name, "config references undefined env var");
+            String::new()
+        }),
+    })
+}
+
+/// `input` with `value` of each `${NAME}` and `${NAME:default}` in its place.
+fn expand(input: &str, value: impl Fn(&str, Option<&str>) -> String) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
     while let Some(start) = rest.find("${") {
@@ -943,13 +983,7 @@ fn expand_env(input: &str) -> String {
                     Some((n, d)) => (n, Some(d)),
                     None => (spec, None),
                 };
-                match (std::env::var(name), fallback) {
-                    (Ok(v), _) => out.push_str(&v),
-                    (Err(_), Some(d)) => out.push_str(d),
-                    (Err(_), None) => {
-                        tracing::warn!(var = %name, "config references undefined env var")
-                    }
-                }
+                out.push_str(&value(name, fallback));
                 rest = &after[end + 1..];
             }
             None => {
@@ -965,6 +999,35 @@ fn expand_env(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_seed_puts_no_variable_into_what_is_shown() {
+        let read = |field: &str, value: &str| {
+            let yaml = format!(
+                "stt:\n  openai:\n    api_key: ${{NOBODY_HAS_IT:demo-9f3c}}\n\
+                 tts:\n  summary:\n    enabled: true\n    {field}: {value}\n"
+            );
+            let cfg = WorkerConfig::from_yaml(&yaml).unwrap();
+            assert_eq!(cfg.stt.openai.api_key, "demo-9f3c", "a key keeps its own");
+            assert!(cfg.tts.summary.enabled);
+            (cfg.tts.summary.model, cfg.tts.summary.instructions)
+        };
+        for value in [
+            "${NOBODY_HAS_IT:demo-9f3c}",
+            "\"a::${NOBODY_HAS_IT:demo-9f3c}\"",
+        ] {
+            for field in ["model", "instructions"] {
+                assert_eq!(read(field, value), Default::default(), "{field}: {value}");
+            }
+        }
+        assert_eq!(read("model", "demoai::small-1").0, "demoai::small-1");
+        assert_eq!(read("instructions", "One sentence.").1, "One sentence.");
+        // All of it from one variable.
+        let whole = "tts: ${NOBODY_HAS_IT:{\"summary\":{\"model\":\"a::demo-9f3c\"\u{7d}}\n";
+        if let Ok(cfg) = WorkerConfig::from_yaml(whole) {
+            assert_eq!(cfg.tts.summary.model, "");
+        }
+    }
 
     #[test]
     fn a_country_is_kept_as_it_is_compared() {

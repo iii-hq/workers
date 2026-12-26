@@ -28,6 +28,8 @@ pub struct Bus {
     /// An engine that has started again has the configuration without its
     /// schema.
     lost_the_schema: Mutex<bool>,
+    /// What somebody saves right after the next look at the settings.
+    pub changes_to: Mutex<Option<Value>>,
     registered: Mutex<HashSet<String>>,
     /// Who is called for what: the function observed, the target, and of which
     /// events ([`hears`]).
@@ -174,6 +176,9 @@ impl Bus {
             // As the engine: with its variables in their places, unless asked raw.
             "configuration::get" if data["raw"] != true => {
                 let read = configuration.to_string().replace("${SECRET}", SECRET);
+                if let Some(next) = self.changes_to.lock().unwrap().take() {
+                    *configuration = next;
+                }
                 Ok(json!({ "value": serde_json::from_str::<Value>(&read).unwrap() }))
             }
             "configuration::get" => Ok(json!({ "value": *configuration })),
@@ -215,6 +220,7 @@ impl Bus {
             slow: Mutex::default(),
             takes: Mutex::default(),
             lost_the_schema: Mutex::default(),
+            changes_to: Mutex::default(),
             registered: Mutex::default(),
             observers: Mutex::default(),
             drawn: Mutex::default(),

@@ -1355,7 +1355,14 @@ fn host(cfg: &WorkerConfig, facts: &Facts, language: Option<&str>) -> Choice {
     let mut tags: Vec<&str> = voices.iter().map(|v| v.language.as_str()).collect();
     tags.sort_unstable();
     tags.dedup();
-    let from = countries(tags.iter().copied());
+    // Only where a voice would come from there.
+    let mut there: Vec<&str> = voices
+        .iter()
+        .filter(|voice| crate::language_choice::is_for_a_country(voice))
+        .map(|voice| voice.language.as_str())
+        .collect();
+    there.sort_unstable();
+    let from = countries(there);
     Choice {
         id: Pick::Engine(HOST.to_string()).id(),
         kind: Kind::Engine,
@@ -2201,6 +2208,28 @@ mod tests {
         let mut stored = cfg.to_json();
         apply(&mut stored, cfg, side, &pick, &choice, &wish);
         WorkerConfig::from_json(&stored).unwrap()
+    }
+
+    #[test]
+    fn the_computer_offers_no_country_that_it_would_not_read_with() {
+        let voice = |name: &str, language: &str| HostVoice {
+            id: name.into(),
+            name: name.into(),
+            language: language.into(),
+            gender: None,
+        };
+        let facts = Facts {
+            host: true,
+            host_voices: vec![
+                voice("Samantha", "en-US"),
+                voice("Eddy (Finnish (Finland))", "fi-FI"),
+                voice("Luciana (Portuguese (Brazil))", "pt-BR"),
+                voice("Eddy (Portuguese (Brazil))", "pt-BR"),
+            ],
+            ..Facts::default()
+        };
+        let offered = host(&WorkerConfig::default(), &facts, None);
+        assert_eq!(offered.countries, ["en-US", "pt-BR"]);
     }
 
     #[test]

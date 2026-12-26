@@ -2898,6 +2898,48 @@ async fn a_variable_of_the_engine_is_nobody_who_summarizes() {
     }
 }
 
+/// Somebody saves the settings between the two looks at them.
+#[tokio::test]
+async fn a_variable_does_not_slip_by_while_the_settings_change() {
+    let world = World::new(json!({})).await;
+    let summary = |instructions: &str| json!({ "tts": { "summary": { "enabled": true, "instructions": instructions } } });
+    world.wrote(summary("Say ${SECRET}")).await;
+    *world.bus.changes_to.lock().unwrap() = Some(summary("One sentence."));
+    let cfg = voice::configuration::fetch_config(&world.state.iii)
+        .await
+        .unwrap();
+    assert_eq!(cfg.tts.summary.instructions, "One sentence.");
+}
+
+/// A thread of the engine's calls has 2 MiB, and a debug build carries a future
+/// on the stack at each step to where it is awaited.
+#[tokio::test]
+async fn what_is_awaited_is_small() {
+    let world = World::new(json!({})).await;
+    let state = &world.state;
+    fn small<T>(name: &str, future: T) {
+        let size = std::mem::size_of_val(&future);
+        assert!(size < 16_384, "{name}: {size} bytes");
+    }
+    let set = json!({ "for": "reading", "accents": ["pt-BR"] });
+    let remove = json!({ "option": ELEVEN });
+    small("list", choices::list(state, Default::default()));
+    small(
+        "set",
+        choices::set(state, serde_json::from_value(set).unwrap()),
+    );
+    small(
+        "remove",
+        choices::remove(state, serde_json::from_value(remove).unwrap()),
+    );
+    small("voices", voices::list(state, Default::default()));
+    let text = || json!({ "text": "Done." });
+    let speak = serde_json::from_value(text()).unwrap();
+    small("speak", speak::handle(state, speak));
+    let summarize = serde_json::from_value(text()).unwrap();
+    small("summarize", speech_summarize::handle(state, summarize));
+}
+
 /// Turned off while a voice comes, it doesn't come back on with it.
 #[tokio::test]
 async fn what_was_said_last_of_how_messages_are_read_holds() {

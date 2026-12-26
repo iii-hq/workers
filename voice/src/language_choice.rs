@@ -123,8 +123,14 @@ pub fn with_region(asked: &str) -> Option<String> {
         (part.len() == 2 && all(char::is_ascii_alphabetic))
             || (part.len() == 3 && all(char::is_ascii_digit))
     };
-    // Behind a letter alone begins what is no region: `en-u-ca-gregory`.
-    let mut parts = asked.split('-').skip(1).take_while(|part| part.len() > 1);
+    // No region stands behind a variant (`de-1901`) or behind a letter alone
+    // (`en-u-ca-gregory`).
+    let before = |part: &&str| match part.len() {
+        1 | 5.. => false,
+        4 => !part.starts_with(|c: char| c.is_ascii_digit()),
+        _ => true,
+    };
+    let mut parts = asked.split('-').skip(1).take_while(before);
     let region = parts.find(is_region)?;
     Some(format!(
         "{}-{}",
@@ -195,6 +201,12 @@ const NOT_FOR_A_COUNTRY: [&str; 27] = [
     "Shelley",
 ];
 
+/// Whether a country may bring `voice` in the place of another.
+pub fn is_for_a_country(voice: &HostVoice) -> bool {
+    let name = voice.name.split(" (").next().unwrap_or_default().trim();
+    !NOT_FOR_A_COUNTRY.contains(&name)
+}
+
 /// The voice of the computer that is from `accent`, when the one that is set is
 /// not: the best of them, as macOS names those that were downloaded. One that
 /// speaks the language stays before another that only does too.
@@ -202,10 +214,6 @@ pub fn computers_voice(voices: &[HostVoice], set: &str, accent: &str) -> Option<
     let close = |voice: &HostVoice| closeness(&[voice.language.as_str()], accent);
     let set = voices.iter().find(|voice| voice.id == set.trim());
     let held = set.map_or(0, close);
-    let fits = |voice: &&HostVoice| {
-        let name = voice.name.split(" (").next().unwrap_or_default().trim();
-        !NOT_FOR_A_COUNTRY.contains(&name)
-    };
     let quality = |voice: &&HostVoice| {
         let better = ["(Premium)", "(Enhanced)"];
         better.iter().position(|it| voice.name.contains(it))
@@ -213,7 +221,7 @@ pub fn computers_voice(voices: &[HostVoice], set: &str, accent: &str) -> Option<
     let best = |wanted: u8| {
         let there = voices.iter().filter(|voice| close(voice) == wanted);
         there
-            .filter(fits)
+            .filter(|voice| is_for_a_country(voice))
             .min_by_key(|voice| quality(voice).unwrap_or(usize::MAX))
     };
     best(2)
@@ -549,6 +557,9 @@ mod tests {
             ("en-u-ca-gregory", None),
             ("en-GB-u-ca-gregory", Some("en-GB")),
             ("en-x-us", None),
+            ("de-1901-DE", None),
+            ("sl-rozaj-SI", None),
+            ("de-DE-1901", Some("de-DE")),
             ("pt", None),
             ("zh-Hant", None),
             ("nonsense", None),

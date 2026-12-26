@@ -133,20 +133,9 @@ pub async fn fetch_config(iii: &IIIClient) -> Result<WorkerConfig, String> {
     // never saves one there, and somebody else may have.
     let summary = &mut cfg.tts.summary;
     if !summary.model.is_empty() || !summary.instructions.is_empty() {
-        let written = stored(iii).await?;
-        let names_one = |field: &str| {
-            let written = written["tts"]["summary"][field].as_str();
-            written.is_some_and(|it| it.contains("${"))
-        };
-        for (field, value) in [
-            ("model", &mut summary.model),
-            ("instructions", &mut summary.instructions),
-        ] {
-            if names_one(field) {
-                tracing::warn!("tts.summary.{field} has a ${{NAME}} in it, and is not read");
-                value.clear();
-            }
-        }
+        // As they are written, and not only looked at there: the settings may
+        // have changed since they were read above.
+        summary.as_written(&stored(iii).await?, "${");
     }
     Ok(cfg)
 }
