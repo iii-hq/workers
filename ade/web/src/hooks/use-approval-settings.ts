@@ -17,8 +17,7 @@ import { errText, isUnanswered } from '@/lib/errors'
 const RETRY_MS = [1_000, 2_000, 5_000, 10_000]
 
 /** What the gate answers to a change of a list. Its mode can be from before a
-    pick that was made meanwhile. What holds is read when the gate says that
-    the settings changed. */
+    pick that was made meanwhile, or written over it by an older gate. */
 const butTheMode =
   (next: ApprovalSettings) =>
   (s: ApprovalSettings): ApprovalSettings => ({
@@ -196,6 +195,8 @@ export function useApprovalSettings(
     return () => {
       cancelled = true
       activeRef.current = ''
+      // A read still waiting to be repeated is not for the next time.
+      refreshRef.current += 1
     }
   }, [sessionId, enabled, refresh])
 
@@ -216,7 +217,11 @@ export function useApprovalSettings(
       setSettings((s) => ({ ...s, mode, mode_set_at: Date.now() }))
       try {
         const next = await setApprovalMode(sessionId, mode)
-        if (!isLast()) return
+        if (!isLast()) {
+          // Stored after a later pick, it may be the one that holds.
+          staleRef.current = true
+          return
+        }
         setModeNotice(null)
         setSettings(next)
         // An earlier pick that failed may still be waiting for its read.
@@ -224,7 +229,10 @@ export function useApprovalSettings(
       } catch (err) {
         console.error('[approval-settings] set_mode failed', err)
         const lost = isUnanswered(err)
-        if (!isLast()) return
+        if (!isLast()) {
+          staleRef.current = true
+          return
+        }
         if (!lost) setModeNotice({ kind: 'refused', reason: errText(err) })
         // Which mode holds is the gate's to say, not what was shown before.
         setLoaded(false)
@@ -243,6 +251,16 @@ export function useApprovalSettings(
   )
 
   const dismissModeNotice = useCallback(() => setModeNotice(null), [])
+
+  const takeLists = useCallback(
+    (next: ApprovalSettings) => {
+      setSettings(butTheMode(next))
+      // An older gate says nothing when settings change, so another mode here
+      // is reason enough to ask.
+      if (next.mode !== shownRef.current) void refresh()
+    },
+    [refresh],
+  )
 
   const addAlwaysAllow = useCallback(
     async (functionId: string) => {
@@ -264,7 +282,7 @@ export function useApprovalSettings(
       })
       try {
         const next = await rpcAddAlwaysAllow(sessionId, functionId)
-        if (activeRef.current === sessionId) setSettings(butTheMode(next))
+        if (activeRef.current === sessionId) takeLists(next)
       } catch (err) {
         console.error('[approval-settings] add_always_allow failed', err)
         const list = previous
@@ -273,7 +291,7 @@ export function useApprovalSettings(
         }
       }
     },
-    [sessionId],
+    [sessionId, takeLists],
   )
 
   const removeAlwaysAllow = useCallback(
@@ -290,7 +308,7 @@ export function useApprovalSettings(
       })
       try {
         const next = await rpcRemoveAlwaysAllow(sessionId, functionId)
-        if (activeRef.current === sessionId) setSettings(butTheMode(next))
+        if (activeRef.current === sessionId) takeLists(next)
       } catch (err) {
         console.error('[approval-settings] remove_always_allow failed', err)
         const list = previous
@@ -299,7 +317,7 @@ export function useApprovalSettings(
         }
       }
     },
-    [sessionId],
+    [sessionId, takeLists],
   )
 
   const approveAlways = useCallback(
@@ -330,7 +348,7 @@ export function useApprovalSettings(
       })
       try {
         const next = await rpcApproveAlways(sessionId, functionId, namespace)
-        if (activeRef.current === sessionId) setSettings(butTheMode(next))
+        if (activeRef.current === sessionId) takeLists(next)
       } catch (err) {
         console.error('[approval-settings] approve_always failed', err)
         const list = previous
@@ -339,7 +357,7 @@ export function useApprovalSettings(
         }
       }
     },
-    [sessionId],
+    [sessionId, takeLists],
   )
 
   return {

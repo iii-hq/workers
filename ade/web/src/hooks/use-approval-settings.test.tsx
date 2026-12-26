@@ -43,6 +43,11 @@ vi.mock('@/lib/backend/approval-settings', async (orig) => ({
 
 let mounted: Root | undefined
 let setEnabled: (enabled: boolean) => Promise<void>
+interface Settle {
+  resolve(settings: ApprovalSettings): void
+  reject(error: unknown): void
+}
+
 /** What the gate calls when the settings of an open chat changed. */
 const told = new Set<() => void>()
 async function mount(renders: boolean[] = []) {
@@ -278,29 +283,79 @@ describe('the mode that shows is the one the gate says', () => {
       await act(async () => get().setMode('full'))
       await act(async () => settle[0]?.(false))
       expect(get().settings.mode).toBe('full')
+      // The answer speaks of the mode of before, so the gate is asked.
+      read.mockResolvedValue({ ...stored, mode: 'full' })
       await act(async () => settle[1]?.(true))
+      expect(get().modeNotice).toBeNull()
       expect(get().settings.mode).toBe('full')
       expect(get().settings.approved_always).toEqual([entry])
       expect(get().settings.always_allow).toEqual([entry])
     },
   )
 
-  it('shows the older mode when it was written over a pick with a list', async () => {
+  describe('with an older gate, which says nothing when settings change', () => {
+    it('shows the older mode that a list wrote over a pick', async () => {
+      const get = await mount()
+      let store: (settings: ApprovalSettings) => void = () => {}
+      vi.mocked(approveAlways).mockReturnValueOnce(
+        new Promise((resolve) => {
+          store = resolve
+        }),
+      )
+      await act(async () => void get().approveAlways('state::list'))
+      set.mockResolvedValueOnce(base)
+      await act(async () => get().setMode('manual'))
+      expect(get().settings.mode).toBe('manual')
+      await act(async () => store(full))
+      expect(get().settings.mode).toBe('full')
+      expect(get().modeNotice).toEqual({ kind: 'late', mode: 'full' })
+    })
+
+    it.each([
+      ['stored', (settle: Settle) => settle.resolve({ ...base, mode: 'full' })],
+      ['lost', (settle: Settle) => settle.reject({ code: 'TIMEOUT' })],
+    ])(
+      'reads after an earlier pick that was %s after the last one',
+      async (_, end) => {
+        const get = await mount()
+        let settle: Settle | undefined
+        set
+          .mockReturnValueOnce(
+            new Promise((resolve, reject) => {
+              settle = { resolve, reject }
+            }),
+          )
+          .mockResolvedValueOnce(base)
+        await act(async () => {
+          void get().setMode('full')
+          await get().setMode('manual')
+        })
+        expect(get().settings.mode).toBe('manual')
+        await act(async () => end(settle as Settle))
+        expect(get().settings.mode).toBe('full')
+        expect(get().modeNotice).toEqual({ kind: 'late', mode: 'full' })
+      },
+    )
+  })
+
+  it('ends a repeated read when the gate goes away', async () => {
     const get = await mount()
-    let store: (settings: ApprovalSettings) => void = () => {}
-    vi.mocked(approveAlways).mockReturnValueOnce(
+    read.mockRejectedValueOnce(new Error('away'))
+    await changed()
+    expect(get().loaded).toBe(false)
+    await setEnabled(false)
+    let answer: (settings: ApprovalSettings) => void = () => {}
+    read.mockReturnValueOnce(
       new Promise((resolve) => {
-        store = resolve
+        answer = resolve
       }),
     )
-    await act(async () => void get().approveAlways('state::list'))
-    set.mockResolvedValueOnce(base)
-    await act(async () => get().setMode('manual'))
-    await act(async () => store(full))
-    expect(get().settings.mode).toBe('manual')
-    await changed()
+    await setEnabled(true)
+    await later(1_000)
+    expect(get().loaded).toBe(false)
+    await act(async () => answer(full))
     expect(get().settings.mode).toBe('full')
-    expect(get().modeNotice).toEqual({ kind: 'late', mode: 'full' })
+    expect(get().modeNotice).toBeNull()
   })
 
   it('shows none between a pick that failed and the next answer', async () => {
@@ -361,6 +416,7 @@ describe('the mode that shows is the one the gate says', () => {
       void get().setMode('auto')
       await get().setMode('manual')
     })
+    read.mockResolvedValue(base)
     await act(async () => refuse(new Error('no')))
     expect(get().loaded).toBe(true)
     expect(get().settings.mode).toBe('manual')

@@ -77,8 +77,9 @@
   too.
 - **A permission mode changes in every window.** `approval-gate` says when a chat's settings changed
   (`approval::on-settings-changed`), so a chat that is open twice shows a mode that was picked in the
-  other window, and a pick that was stored late. An older gate doesn't say so; the mode is then read
-  when the chat opens and when a pick fails.
+  other window, and a pick that was stored late. An older gate doesn't say so. The mode is then read
+  when the chat opens, after a break, when a pick fails, and when an answer speaks of another mode; a
+  pick that got no answer and is stored later shows once the chat is opened again.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out
