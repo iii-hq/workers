@@ -93,7 +93,7 @@ use a view that an earlier one of the same call added.
 - `home::look`: Home in words: who is looking, the views, one view's widgets.
 - `home::widgets`: the widgets there are, by what they show; one with its settings.
 - `home::apply`: changes Home, all ops together.
-- `home::undo`: takes one change back, or puts it back.
+- `home::undo`: takes back your chat's last change, or the one with `change_id`.
 - `home::show`: opens a view on a device and lights widgets for a few seconds.
 - `home::get`: the board as data, for a program.
 

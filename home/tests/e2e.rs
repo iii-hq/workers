@@ -134,6 +134,7 @@ async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {
     );
     live.until("the change is told", async || revs(&changes) == [1, 2])
         .await;
+    let arranged = done["change"]["id"].clone();
     let told = changes.lock().unwrap()[1].clone();
     assert_eq!(told["by"], json!({ "kind": "agent", "session_id": "s-1" }));
     assert_eq!(told["note"], "The engine beside the terminals");
@@ -166,10 +167,14 @@ async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {
         "HOME_BAD_OP"
     );
 
-    // The person takes back the last, then the one before.
-    let undo = json!({ "device": mac() });
-    let undone = call(&phone, "home::undo", undo.clone()).await.unwrap();
-    assert_eq!(undone["order"], json!([view]));
+    // The agent takes back its last. The person's device made neither, so it
+    // says which it takes back.
+    let undone = call_as_agent(&phone, "home::undo", json!({})).await;
+    assert_eq!(undone.unwrap()["order"], json!([view]));
+    let mut undo = json!({ "device": mac() });
+    let refused = call(&phone, "home::undo", undo.clone()).await;
+    assert_eq!(code(refused), "HOME_NOTHING_TO_UNDO");
+    undo["change_id"] = arranged;
     call(&phone, "home::undo", undo).await.unwrap();
     let now = get(&phone).await;
     let kinds: Vec<_> = now.views[0].items.iter().map(|item| &item.kind).collect();
@@ -219,6 +224,20 @@ async fn a_device_is_known_by_its_name() {
     assert_eq!(done.unwrap()["views"][0]["temp"]["device"], "mac");
     let nobodys = call_as_agent(&iii, "home::apply", temp("Leo's Mac")).await;
     assert_eq!(code(nobodys), "HOME_BAD_OP");
+
+    // Without a name it has its form's.
+    for (form, name) in [
+        ("phone", "Phone"),
+        ("tablet", "Tablet"),
+        ("computer", "Computer"),
+    ] {
+        let mut layout = today(&["folders", form]);
+        layout["device"] = json!({ "id": form, "name": " ", "form": form });
+        let brought = call(&iii, "home::import", layout).await.unwrap();
+        let views = brought["board"]["views"].as_array().unwrap();
+        assert_eq!(views.last().unwrap()["name"], name);
+        assert_eq!(views.last().unwrap()["made_by"]["device"]["name"], name);
+    }
 
     // One that went away shows nothing.
     call(&iii, "home::here", here(phone, false)).await.unwrap();
@@ -323,6 +342,16 @@ async fn the_person_is_only_who_is_known_to_be_one_of_their_apps() {
         ("database", &json!("worker")),
     ];
     assert_eq!(who, expected);
+
+    // `iii call` that says no chat takes back only what it names.
+    let refused = live.cli(false, "home::undo", &json!({})).unwrap_err();
+    assert_eq!(refused["code"], "HOME_NOTHING_TO_UNDO");
+    let said = refused["message"].as_str().unwrap();
+    assert!(said.contains("by a worker, just now"), "{said}");
+    assert!(said.contains("change_id \"database\""), "{said}");
+    let named = json!({ "change_id": "tmux" });
+    let undone = live.cli(false, "home::undo", &named).unwrap();
+    assert_eq!(undone["change"]["ops"][0]["id"], "tmux");
 }
 
 fn phone(id: &str) -> Value {
@@ -496,7 +525,8 @@ async fn home_outlives_the_worker_the_engine_and_state() {
     live.start_home();
     live.home_is_there(&iii).await;
     assert_eq!(get(&iii).await, kept);
-    call(&iii, "home::undo", json!({})).await.unwrap();
+    let last = json!({ "change_id": "b" });
+    call(&iii, "home::undo", last).await.unwrap();
     assert_eq!(get(&iii).await.views[0].items.len(), 2);
 }
 

@@ -3,6 +3,8 @@
 
 use iii_sdk::errors::Error;
 
+use crate::words;
+
 pub const UNKNOWN_VIEW: &str = "HOME_UNKNOWN_VIEW";
 pub const UNKNOWN_WIDGET: &str = "HOME_UNKNOWN_WIDGET";
 pub const UNKNOWN_KIND: &str = "HOME_UNKNOWN_KIND";
@@ -16,6 +18,9 @@ pub const NOTHING_TO_UNDO: &str = "HOME_NOTHING_TO_UNDO";
 /// Only a device, or whoever holds one, does it.
 pub const PERSON_ONLY: &str = "HOME_PERSON_ONLY";
 pub const STATE_UNAVAILABLE: &str = "HOME_STATE_UNAVAILABLE";
+
+/// Characters in a message: the names of 24 views fit in it.
+const MAX_MESSAGE: usize = 2_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
@@ -36,11 +41,19 @@ pub fn bad_op(message: impl Into<String>) -> Refusal {
     Refusal::new(BAD_OP, message)
 }
 
+impl Refusal {
+    /// The message for whoever called: it names views, widgets and settings that
+    /// others wrote.
+    pub fn said(&self) -> String {
+        words::line(&self.message, MAX_MESSAGE)
+    }
+}
+
 impl From<Refusal> for Error {
     fn from(refusal: Refusal) -> Self {
         Error::Remote {
             code: refusal.code.to_string(),
-            message: refusal.message,
+            message: refusal.said(),
             stacktrace: None,
         }
     }

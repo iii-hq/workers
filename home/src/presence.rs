@@ -18,10 +18,11 @@ const FORGOTTEN: Duration = Duration::from_secs(150);
 pub struct Device {
     /// The same for as long as the iii app is installed on it.
     pub id: String,
-    /// What the person calls it.
+    /// What the person calls it. Without one, its form is its name: "Phone".
     #[serde(default)]
     pub name: String,
-    /// `phone` for a window under 600 points wide, else `computer`.
+    /// `phone` for a window under 600 points wide, `computer` for any other;
+    /// `tablet` is a computer that is called "Tablet" when it has no name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<String>,
 }

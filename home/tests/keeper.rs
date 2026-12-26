@@ -9,17 +9,35 @@ use common::store::{Fault, Store, Wire};
 use iii_home::change::Answer;
 use iii_home::keeper::{Asked, Keeper, now_ms};
 use iii_home::kinds::Kinds;
-use iii_home::model::{Board, By, Who};
+use iii_home::model::{Board, By, DeviceName, Who};
 use iii_home::presence::Device;
 use iii_home::refusal::{self, Refusal};
 use serde_json::{Value, json};
 
-fn ana() -> By {
+/// Ana, on one of her devices.
+fn on(device: &str) -> By {
     By {
         kind: Who::Person,
-        device: None,
+        device: Some(DeviceName {
+            id: device.into(),
+            name: format!("Ana's {device}"),
+        }),
         session_id: None,
         harness: None,
+    }
+}
+
+fn ana() -> By {
+    on("mac")
+}
+
+/// An agent, in a chat or in none that is known.
+fn agent(chat: Option<&str>) -> By {
+    By {
+        kind: Who::Agent,
+        device: None,
+        session_id: chat.map(str::to_string),
+        harness: chat.map(|_| "codex".into()),
     }
 }
 
@@ -55,6 +73,20 @@ impl Worker {
 
     async fn undo(&self, id: Option<&str>) -> Result<Answer, Refusal> {
         self.keeper.undo(id.map(str::to_string), ana()).await
+    }
+
+    /// "Undo that", said by somebody.
+    async fn undo_by(&self, by: By) -> Result<Answer, Refusal> {
+        self.keeper.undo(None, by).await
+    }
+
+    async fn apply_by(&self, by: By, ops: Value, id: &str, note: &str) {
+        let asked = Asked {
+            by,
+            note: Some(note.into()),
+            ..asked(ops, id)
+        };
+        self.keeper.apply(asked, &Kinds::default()).await.unwrap();
     }
 
     async fn board(&self) -> Board {
@@ -262,6 +294,78 @@ async fn undo_takes_back_the_last_change_then_the_one_before() {
     assert_eq!(kept.skipped[0].code, refusal::LAST_VIEW);
     assert_eq!(kept.prev_rev, kept.rev);
     assert_eq!(code(worker.undo(None).await), refusal::NOTHING_TO_UNDO);
+}
+
+#[tokio::test]
+async fn undo_that_is_about_ones_own_changes_and_no_others() {
+    let store = Arc::new(Store::default());
+    let worker = Worker::on(&store);
+    worker.apply(today(), "a").await.unwrap();
+    worker
+        .apply_by(agent(Some("s-1")), add("engine"), "b", "The engine")
+        .await;
+    worker
+        .apply_by(on("phone"), add("tmux"), "c", "Terminals")
+        .await;
+    worker
+        .apply_by(agent(Some("s-2")), add("folders"), "d", "")
+        .await;
+
+    // Its own, though two came after it, and said twice it takes no other's.
+    let undone = worker.undo_by(agent(Some("s-1"))).await.unwrap();
+    assert_eq!(undone.change.ops[0]["id"], "engine");
+    let refused = worker.undo_by(agent(Some("s-1"))).await.unwrap_err();
+    assert_eq!(refused.code, refusal::NOTHING_TO_UNDO);
+    assert_eq!(
+        refused.message,
+        "none of the changes left to undo is yours. The last change of Home is folders added to \"Today\", \
+         by an agent of codex in the chat s-2, just now, and has the change_id \"d\": give it if that one is meant"
+    );
+    assert_eq!(worker.shows().await, ["Today: chat tmux folders"]);
+    // A device's, after a restart too.
+    let worker = Worker::on(&store);
+    worker.undo_by(on("phone")).await.unwrap();
+    assert_eq!(worker.shows().await, ["Today: chat folders"]);
+    assert_eq!(
+        code(worker.undo_by(on("phone")).await),
+        refusal::NOTHING_TO_UNDO
+    );
+    // Another's, said on purpose.
+    worker.undo(Some("d")).await.unwrap();
+    assert_eq!(worker.shows().await, ["Today: chat"]);
+}
+
+#[tokio::test]
+async fn who_says_no_chat_takes_nothing_back_without_naming_it() {
+    let store = Arc::new(Store::default());
+    let worker = Worker::on(&store);
+    let nobody = worker.undo_by(agent(None)).await.unwrap_err();
+    assert_eq!(
+        nobody.message,
+        "there is nothing to undo: no change of Home is left that was not undone"
+    );
+    worker.apply(today(), "a").await.unwrap();
+    // Not even what it did itself: another may have done it the same way.
+    worker
+        .apply_by(agent(None), add("engine"), "b", "The engine")
+        .await;
+    let a_worker = By {
+        kind: Who::Worker,
+        ..agent(None)
+    };
+    for by in [agent(None), a_worker] {
+        let refused = worker.undo_by(by).await.unwrap_err();
+        assert_eq!(refused.code, refusal::NOTHING_TO_UNDO);
+        let said = &refused.message;
+        assert!(said.contains("session_id"), "{said}");
+        assert!(
+            said.contains("\"The engine\", by an agent, just now, and has the change_id \"b\""),
+            "{said}"
+        );
+    }
+    let named = worker.keeper.undo(Some("b".into()), agent(None)).await;
+    named.unwrap();
+    assert_eq!(worker.shows().await, ["Today: chat"]);
 }
 
 #[tokio::test]
@@ -566,7 +670,6 @@ mod imports {
         let names = [
             ("a", "Today", "tmux", "Today 2"),
             ("b", "  Ana's\nphone ", "engine", "Ana's phone"),
-            ("c", "", "folders", "Home"),
         ];
         for (id, name, kind, named) in names {
             let items = items(&[kind]);

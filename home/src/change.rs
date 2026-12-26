@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::model::{Board, By, View};
+use crate::model::{Board, By, View, Who};
 use crate::reduce::Refused;
 
 /// `home::on-changed`: one call for each change.
@@ -75,7 +75,7 @@ impl From<Refused> for Skipped {
         Self {
             index: refused.index,
             code: refused.why.code.to_string(),
-            message: refused.why.message,
+            message: refused.why.said(),
         }
     }
 }
@@ -93,6 +93,61 @@ pub struct Record {
 }
 
 impl Record {
+    /// What it was, for a sentence: its note, else its first op.
+    pub fn what(&self) -> String {
+        if let Some(note) = &self.changed.note {
+            return format!("\"{note}\"");
+        }
+        let Some(op) = self.changed.ops.first() else {
+            return "a change".to_string();
+        };
+        let view = op["view"].as_str().or(op["id"].as_str());
+        let view = self
+            .changed
+            .views
+            .iter()
+            .find(|own| Some(own.id.as_str()) == view);
+        let view = view.map_or("a view".to_string(), |view| format!("\"{}\"", view.name));
+        let what = match op["op"].as_str().unwrap_or_default() {
+            "add" => format!(
+                "{} added to {view}",
+                op["kind"].as_str().unwrap_or("a widget")
+            ),
+            "remove" => format!("a widget taken off {view}"),
+            "move" => format!("a widget moved in {view}"),
+            "resize" => format!("another size for a widget in {view}"),
+            "params" => format!("other settings for a widget in {view}"),
+            "add_view" => format!("{view} added"),
+            "remove_view" => "a view removed".to_string(),
+            "move_view" => "a view moved".to_string(),
+            _ => format!("{view} changed"),
+        };
+        match self.changed.ops.len() {
+            1 => what,
+            all => format!("{what} and {} more", all - 1),
+        }
+    }
+
+    /// Who made it, for a sentence.
+    pub fn who(&self) -> String {
+        let by = &self.changed.by;
+        let who = match by.kind {
+            Who::Person => "the person".to_string(),
+            Who::Agent => {
+                let harness = by.harness.as_ref();
+                let harness = harness.map_or(String::new(), |named| format!(" of {named}"));
+                let chat = by.session_id.as_ref();
+                let chat = chat.map_or(String::new(), |chat| format!(" in the chat {chat}"));
+                format!("an agent{harness}{chat}")
+            }
+            Who::Worker => "a worker".to_string(),
+        };
+        match &by.device {
+            Some(device) => format!("{who} on {}", device.name),
+            None => who,
+        }
+    }
+
     pub fn answer(self) -> Answer {
         let Changed {
             rev,

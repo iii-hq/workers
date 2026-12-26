@@ -24,6 +24,7 @@ use crate::presence::Device;
 use crate::records::{KEPT, Records, Unavailable};
 use crate::reduce::{MAX_NAME, MAX_OPS, Putting, Reduced, reduce};
 use crate::refusal::{LIMIT, NOTHING_TO_UNDO, Refusal, STALE, STATE_UNAVAILABLE, bad_op};
+use crate::words::{self, ago};
 
 /// Characters in a change's id.
 const MAX_CHANGE_ID: usize = 64;
@@ -70,6 +71,32 @@ struct Kept {
     /// layout that came, a temporary view that went.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     quiet: bool,
+    /// Who means it by "undo that". `None`: nobody can be told to be who made
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    whose: Option<Whose>,
+}
+
+/// Whom a change is one's own to: a chat, whatever agent speaks in it, or a
+/// device.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Whose {
+    Chat(String),
+    Device(String),
+}
+
+impl Whose {
+    fn of(by: &By) -> Option<Self> {
+        match by.kind {
+            Who::Agent => by.session_id.clone().map(Self::Chat),
+            Who::Person => {
+                let device = by.device.as_ref();
+                device.map(|device| Self::Device(device.id.clone()))
+            }
+            Who::Worker => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -216,8 +243,8 @@ fn nothing_to_undo(message: &str) -> Refusal {
     Refusal::new(NOTHING_TO_UNDO, message)
 }
 
-/// A line of up to `most` characters, for a change's id.
-fn line(text: String, what: &str, most: usize) -> Result<String, Refusal> {
+/// A line of up to `most` characters, as it is: a change's id.
+fn exactly(text: String, what: &str, most: usize) -> Result<String, Refusal> {
     let text = text.trim().to_string();
     let fits = !text.is_empty() && text.chars().count() <= most;
     if fits && !text.chars().any(char::is_control) {
@@ -475,6 +502,7 @@ impl Keeper {
             undo_of: meant.undo_of,
             undone: false,
             quiet: meant.quiet,
+            whose: Whose::of(&record.changed.by),
         });
         let most = usize::try_from(KEPT).unwrap_or(usize::MAX);
         next.changes
@@ -499,10 +527,11 @@ impl Keeper {
             return Err(Refusal::new(LIMIT, message));
         }
         let id = match asked.change_id {
-            Some(id) => line(id, "change_id", MAX_CHANGE_ID)?,
+            Some(id) => exactly(id, "change_id", MAX_CHANGE_ID)?,
             None => new_change_id(),
         };
-        let note = asked.note.and_then(|note| short(&note, MAX_NOTE));
+        let note = asked.note.map(|note| words::line(&note, MAX_NOTE));
+        let note = note.filter(|note| !note.is_empty());
 
         let mut held = self.held.lock().await;
         for _ in 0..TRIES {
@@ -561,9 +590,9 @@ impl Keeper {
         })
     }
 
-    /// Takes a change back: the one with the id `target`, else the last one
-    /// that somebody asked for and that still holds. Taking an undo back does
-    /// the change again.
+    /// Takes a change back: the one with the id `target`, else the last one of
+    /// the chat or the device that asks, and never somebody else's. Taking an
+    /// undo back does the change again.
     pub async fn undo(&self, target: Option<String>, by: By) -> Result<Answer, Refusal> {
         let mut held = self.held.lock().await;
         for _ in 0..TRIES {
@@ -574,11 +603,10 @@ impl Keeper {
                         "there is no change \"{id}\" to undo: the last {KEPT} are kept"
                     ))
                 })?,
-                None => stored.last_asked().ok_or_else(|| {
-                    nothing_to_undo(
-                        "there is nothing to undo: no change of Home is left that was not undone",
-                    )
-                })?,
+                None => match stored.last_of(Whose::of(&by).as_ref()) {
+                    Some(own) => own,
+                    None => return Err(self.none_is_own(&stored, &by).await),
+                },
             };
             if kept.undone {
                 let back = stored.changes.iter().rev();
@@ -631,6 +659,31 @@ impl Keeper {
         Err(crowded())
     }
 
+    /// Why an undo without a change's id does nothing. It names the last change
+    /// there is, so that taking back somebody else's is said on purpose.
+    async fn none_is_own(&self, stored: &Stored, by: &By) -> Refusal {
+        let Some(last) = stored.last_asked() else {
+            return nothing_to_undo(
+                "there is nothing to undo: no change of Home is left that was not undone",
+            );
+        };
+        let why = match Whose::of(by) {
+            Some(_) => "none of the changes left to undo is yours",
+            None => {
+                "nobody can tell which changes are yours, as this call says no chat and no device: give session_id, or the change.id that home::apply answered"
+            }
+        };
+        let record = self.record(last.n).await.ok().flatten();
+        let said = record.map_or_else(String::new, |record| {
+            let ago = ago(now_ms().saturating_sub(record.changed.at));
+            format!(" is {}, by {}, {ago}, and", record.what(), record.who())
+        });
+        nothing_to_undo(&format!(
+            "{why}. The last change of Home{said} has the change_id \"{}\": give it if that one is meant",
+            last.id
+        ))
+    }
+
     /// Brings a device's layout of before, once: the view the device opens, one
     /// it shows if there is any, and the board.
     pub async fn import(
@@ -655,7 +708,7 @@ impl Keeper {
             }
             let name = match first {
                 None => "Today".to_string(),
-                Some(_) => short(&device.name, MAX_NAME).unwrap_or_else(|| "Home".to_string()),
+                Some(_) => words::line(&device.name, MAX_NAME),
             };
             let now = now_ms();
             let how = Putting {
@@ -782,15 +835,6 @@ fn crowded() -> Refusal {
     unavailable(Unavailable::nothing_done(why))
 }
 
-/// The first `most` characters of `text`, on one line. `None` when it is empty.
-fn short(text: &str, most: usize) -> Option<String> {
-    let words = text.split(|c: char| c.is_whitespace() || c.is_control());
-    let line: Vec<_> = words.filter(|word| !word.is_empty()).collect();
-    let line: String = line.join(" ").chars().take(most).collect();
-    let line = line.trim_end();
-    (!line.is_empty()).then(|| line.to_string())
-}
-
 /// Whether two views show the same: kinds, sizes and settings, in order.
 fn alike(a: &[Item], b: &[Item]) -> bool {
     let empty = Map::new();
@@ -806,10 +850,19 @@ impl Stored {
         self.changes.iter().rev().find(|kept| kept.id == id)
     }
 
-    /// The last change that somebody asked for, and that still holds.
+    /// The changes that somebody asked for and that still hold, the last first.
+    fn asked(&self) -> impl Iterator<Item = &Kept> {
+        let last = self.changes.iter().rev();
+        last.filter(|kept| !kept.undone && !kept.quiet && kept.undo_of.is_none())
+    }
+
     fn last_asked(&self) -> Option<&Kept> {
-        let mut last = self.changes.iter().rev();
-        last.find(|kept| !kept.undone && !kept.quiet && kept.undo_of.is_none())
+        self.asked().next()
+    }
+
+    /// The last one that is `whose` own.
+    fn last_of(&self, whose: Option<&Whose>) -> Option<&Kept> {
+        whose.and_then(|own| self.asked().find(|kept| kept.whose.as_ref() == Some(own)))
     }
 
     /// `target` holds no more. If it had taken another back, that one holds

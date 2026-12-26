@@ -1,7 +1,7 @@
 # Home views: the `home` worker
 
 Status: built on 2026-12-26 (`home` 0.1.0). The apps' side is in `projects/home-views` of the app repository
-(`iii-hq/app`). Decisions H1 to H29 are below, each with the section it belongs to.
+(`iii-hq/app`). Decisions H1 to H32 are below, each with the section it belongs to.
 
 Base: workers `main` at `e87cde3e0`.
 
@@ -47,8 +47,8 @@ By     { kind: "person"|"agent"|"worker", device?: {id, name}, session_id?, harn
 | `home::apply` | `{ops, change_id?, note?, device?, strict?: true, if_rev?, session_id?}` | `{rev, prev_rev, change: {id, rev, ops}, views, order, skipped: [{index, code, message}]}` |
 | `home::undo` | `{change_id?, device?, session_id?}` | as `apply` |
 | `home::show` | `{view?, widgets?, for_ms?, device?, clear?, session_id?}` | `{device: {id, name} \| null}` (section 5) |
-| `home::import` | `{device: {id, name, form}, items, saved}` | `{rev, view, board}`: a device's layout of before (section 8) |
-| `home::here` | `{device: {id, name, form}, view?, visible, touched?}` | `{ok}` (section 5) |
+| `home::import` | `{device: {id, name?, form?}, items, saved}` | `{rev, view, board}`: a device's layout of before (section 8) |
+| `home::here` | `{device: {id, name?, form?}, view?, visible, touched?}` | `{ok}` (section 5) |
 | `home::on-changed` | the event | itself. Private: observe it |
 | `home::on-show` | `{device, view?, widgets?, for_ms, clear, by}` | itself. Private: observe it |
 
@@ -125,10 +125,16 @@ which the next change writes over: nothing was done. When the board was changed 
 mistake; two for a moment during an update), the worker takes theirs, tells their changes and puts its own on top.
 
 - **H17 One ring serves repeats and undo**, so both reach 200 changes back.
-- **H18 Undo.** Without an id: the last change that is not an undo, not undone, and not the worker's own housekeeping (an
-  import, a temporary view whose time came). The inverse is put on leniently: what later changes took away is left out. An
+- **H18 Undo.** Without an id: the last change of whoever asks (H32) that is not an undo, not undone, and not the worker's
+  own housekeeping (an import, a temporary view whose time came). The inverse is put on leniently: what later changes took away is left out. An
   undo is a change like any other, so undoing it does the change again. A second undo of the same change answers the
   first.
+- **H32 "Undo that" is about one's own.** Without an id, an agent takes back the last change of its chat (`session_id`) and a
+  person's app the last of its device. With none of its own left, `HOME_NOTHING_TO_UNDO`, whose message says the last change
+  there is, who made it, when, and its `change_id`: another's is taken back only by naming it. A call that says no chat and
+  no device (a bare `iii call`, a worker) has no change of its own, not even the one it just made: two such callers can't be
+  told apart, so the first would take back the second's work. It gives the `change.id` that `home::apply` answered, or its
+  `session_id`.
 - **H19 Without State** Home is read from memory and changes are refused with `HOME_STATE_UNAVAILABLE`. When State was
   never read, reading is refused too: an empty board would make the devices import again. A State that comes back empty gets
   Home written to it again (the undo records are lost). A document with a `v` this worker doesn't know is left alone.
@@ -234,7 +240,8 @@ same view.
 - **H31** A saved layout without widgets is ignored when there are views. When there are none it is "Today", empty, as the
   device had it.
 
-- **H29** A device without a name brings a view named "Home". The last 200 devices are remembered.
+- **H29** A device without a name is "Phone", "Tablet" or "Computer" by the `form` it says, and "Device" without one. `form:
+  "tablet"` is only for that name: a tablet shows what a computer does. The last 200 devices are remembered.
 
 ## 9. The devices
 

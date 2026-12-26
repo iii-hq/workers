@@ -25,6 +25,7 @@ use crate::presence::{Device, Looking, Presence, Said};
 use crate::reduce::{find_view, unknown_widget};
 use crate::refusal::{PERSON_ONLY, Refusal, bad_op, quoted};
 use crate::titles;
+use crate::words::line;
 
 pub const GET_FN: &str = "home::get";
 pub const LOOK_FN: &str = "home::look";
@@ -52,7 +53,9 @@ const APPLY_DESCRIPTION: &str = "Changes Home on every device at once: { ops: [{
      set_view, remove_view and move_view. An answer that needs a view of its own is an add_view with temp: true. \
      Remove a view only when the person asks for it.";
 const UNDO_DESCRIPTION: &str = "Takes back a change of Home: the one with `change_id` (the `change.id` that home::apply \
-     answered), or the last one. What later changes took away is left out. Undoing an undo does the change again.";
+     answered), or the last one that your chat made. It never guesses at somebody else's change: when none is yours, \
+     the refusal names the last one there is. What later changes took away is left out. Undoing an undo does the \
+     change again.";
 const SHOW_DESCRIPTION: &str = "Points at Home without changing it: opens `view` on the device that is looking, and \
      lights `widgets` (ids of that view) for a few seconds while the others dim. Answers which device, null when no \
      device shows Home.";
@@ -156,7 +159,8 @@ pub struct ApplyRequest {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct UndoRequest {
-    /// The change to take back. Left out: the last one not undone yet.
+    /// The change to take back. Left out: the last one of your chat, or of
+    /// `device` when a device asks, that was not undone yet.
     change_id: Option<String>,
     /// The device it is done on, when a device does it.
     device: Option<Which>,
@@ -463,26 +467,26 @@ fn open_on<'a>(board: &'a Board, device: Option<&Looking>) -> Option<&'a View> {
     open.or(board.views.first())
 }
 
-/// A device as it says it is, with a name for a sentence.
+/// A device as it says it is, with a name for a sentence: one without a name
+/// has that of its form.
 fn itself(device: Device) -> Result<Device, Refusal> {
     let id = device.id.trim();
     let fits = !id.is_empty() && id.chars().count() <= MAX_DEVICE;
     if !fits || id.chars().any(char::is_control) {
         return Err(bad_op("a device's id is a text of 1 to 64 characters"));
     }
-    let words: Vec<_> = device.name.split_whitespace().collect();
-    let name: String = words
-        .join(" ")
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_DEVICE)
-        .collect();
+    // A tablet shows what a computer does.
+    let (form, plain) = match device.form.as_deref() {
+        Some("phone") => (Some("phone"), "Phone"),
+        Some("tablet") => (Some("computer"), "Tablet"),
+        Some("computer") => (Some("computer"), "Computer"),
+        _ => (None, "Device"),
+    };
+    let name = line(&device.name, MAX_DEVICE);
     Ok(Device {
         id: id.to_string(),
-        name,
-        form: device
-            .form
-            .filter(|form| ["phone", "computer"].contains(&form.as_str())),
+        name: if name.is_empty() { plain.into() } else { name },
+        form: form.map(str::to_string),
     })
 }
 

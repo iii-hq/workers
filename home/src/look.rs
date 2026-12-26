@@ -84,18 +84,10 @@ fn who(board: &Board, looking: &[Looking]) -> Vec<String> {
         };
         format!(
             "{} ({form}, id {}) shows {shows}{last}.",
-            named(device),
-            device.id
+            device.name, device.id
         )
     });
     each.collect()
-}
-
-fn named(device: &Looking) -> &str {
-    match device.name.trim() {
-        "" => "A device",
-        name => name,
-    }
 }
 
 fn views(board: &Board, open: &View) -> Vec<String> {
