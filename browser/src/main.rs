@@ -53,8 +53,14 @@ async fn wait_for_shutdown_signal() -> Result<()> {
     }
 }
 
+fn main() -> Result<()> {
+    // Before anything else: this may be the start of a Chromium, not a worker.
+    browser::own_group::init();
+    run()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn run() -> Result<()> {
     let rust_log = std::env::var("RUST_LOG").ok();
     tracing_subscriber::fmt()
         .with_env_filter(browser::logging::env_filter(rust_log.as_deref()))
@@ -210,8 +216,8 @@ async fn main() -> Result<()> {
     );
     wait_for_shutdown_signal().await?;
     tracing::info!("browser shutting down");
-    scrapling_ctx.http.close_all().await;
-    sessions.stop_all().await;
+    // Together: the logins in the browser's profile wait for nothing else.
+    tokio::join!(scrapling_ctx.http.close_all(), sessions.stop_all());
     iii.shutdown_async().await;
     Ok(())
 }

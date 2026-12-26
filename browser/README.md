@@ -84,11 +84,42 @@ visited pages, back/forward stack) and come back after a worker restart.
   last live tab sleeps, Chromium quits and its profile is flushed to disk;
   the next tab launches it again. `max_sessions` caps *live* tabs: opening
   one more puts the least recently used unwatched tab to sleep first.
+- **Logins stay.** What a regular tab signs in to is still signed in after
+  every tab slept, after a worker restart, and after a Chromium update.
+  That includes logins a site keeps in a cookie without an expiry, which
+  Chromium by itself drops whenever it quits (the worker passes
+  `--restore-last-session`; the pages Chromium had open do not come back,
+  `tabs.json` alone says which tabs there are). A Chromium or a machine that
+  dies without a clean stop can lose the last minute or so, since Chromium
+  writes its cookies only now and then. Chromium runs in a process group of
+  its own, so a supervisor that signals the worker's group does not end it
+  before the worker has closed it. When that cannot be arranged, as when an
+  update removed the running worker's program file, `browser::doctor` says so.
+  A worker that is killed takes its Chromium along on Linux (not one installed
+  as a snap, nor one started by a wrapper script that does not `exec` it);
+  otherwise the next worker ends it when it starts.
+- **Who can read them.** Whoever can read `data_dir` is signed in wherever
+  its tabs are; Chromium's encryption of the cookies in it uses a fixed key.
+  At every start the worker makes `data_dir`, and the profile, downloads and
+  tab list in it, readable by its own user only, so give it a folder of its
+  own: one that is or holds the project or the home folder, or has the sticky
+  bit like `/tmp`, keeps its mode, and the worker logs a warning. In a folder
+  with that bit it doesn't change who can read what belongs to another user.
+  If the worker cannot take the access away, it logs a warning too and runs
+  anyway, and `browser::doctor` lists the issue while other users can get at
+  any of it.
+  On Windows the worker does neither: restrict the folder yourself.
+  This is so on purpose, also for a folder others could read before: access
+  given back by hand is taken again at the next start, `downloads/` included,
+  since what a signed-in tab downloads is as private as its login. For another
+  user or service, copy the files it needs to a folder of its own, or let it
+  ask the worker: `browser::downloads::list`, then `browser::download`.
 - **Incognito.** `browser::sessions::start` with `incognito: true` opens a
   PRIVATE tab in its own throwaway browser context: no shared cookies or
   logins, nothing written under `data_dir`, no history kept, not restored
   after a restart, and inactivity closes it for good instead of putting it
-  to sleep. The console shows it in Chrome's dark private-window palette.
+  to sleep. The console shows it in Chrome's dark private-window palette,
+  with the word Incognito on the tab.
 - **A private tab through a proxy.** An incognito tab can send its traffic
   through its own proxy while every other tab keeps the browser's network
   path: `browser::sessions::start` with `incognito: true` and

@@ -2440,6 +2440,19 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     });
                 }
 
+                let unprotected = chromium_path
+                    .as_deref()
+                    .filter(|_| cfg.engine == crate::config::BrowserEngine::Chromium)
+                    .and_then(crate::own_group::unprotected);
+                if let Some(why) = unprotected {
+                    issues.push(doctor::DoctorIssue {
+                        what: "a login made shortly before the worker is stopped may be lost: the \
+                               next Chromium starts in the worker's own process group"
+                            .to_string(),
+                        enable_how: why.to_string(),
+                    });
+                }
+
                 let active_sessions = sx.live_count() as u64;
                 if active_sessions >= cfg.max_sessions {
                     issues.push(doctor::DoctorIssue {
@@ -2449,6 +2462,22 @@ fn register_doctor(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         ),
                         enable_how: "stop a session with browser::sessions::stop, or raise \
                                      `max_sessions` in the worker config"
+                            .to_string(),
+                    });
+                }
+
+                if let Some(path) =
+                    crate::profile::first_exposed(&sx.data_dir, &sx.login_dirs(), &sx.other_files())
+                {
+                    issues.push(doctor::DoctorIssue {
+                        what: format!(
+                            "other users of this machine can get at '{}', where the browser keeps \
+                             logins, downloads or open tabs",
+                            path.display()
+                        ),
+                        enable_how: "the worker takes that access away when it starts and could \
+                                     not; point `data_dir` at a folder of its own, or give the \
+                                     path to the user the worker runs as, then restart it"
                             .to_string(),
                     });
                 }
