@@ -80,6 +80,12 @@ pub struct FunctionPolicy {
     /// way to always allow them. It grants nothing by itself.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ask_each: Vec<String>,
+    /// Which edition of the policy this is, for a sender that changes it while
+    /// messages sent under an earlier one are still on their way: one that
+    /// asks and has a lower number does not replace the conversation's. One
+    /// without a number does, as over one without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rev: Option<u64>,
     #[serde(default)]
     pub expose: ExposeMode,
 }
@@ -89,6 +95,13 @@ impl FunctionPolicy {
     /// the conversation's own ([`TurnOptions::keep_asking_as`]).
     pub fn asks(&self) -> bool {
         self.ask.is_some() || !self.ask_each.is_empty()
+    }
+
+    /// Whether a message that brings this takes `kept`, the conversation's,
+    /// away from it.
+    pub fn replaces(&self, kept: &Self) -> bool {
+        let older = matches!((self.rev, kept.rev), (Some(sent), Some(kept)) if sent < kept);
+        !kept.asks() || self.asks() && !older
     }
 
     /// The globs that wait for a yes.
@@ -371,10 +384,10 @@ impl TurnOptions {
     /// A policy that asks ([`FunctionPolicy::asks`]) stays with its
     /// conversation: a client sends `functions: { allow: ["*"] }` with every
     /// message, which would otherwise undo it. Only another that asks
-    /// replaces it.
+    /// replaces it, and not an older one ([`FunctionPolicy::replaces`]).
     pub fn keep_asking_as(&mut self, prior: Option<&FunctionPolicy>) {
         if let Some(prior) = prior.filter(|prior| prior.asks())
-            && !self.functions.as_ref().is_some_and(FunctionPolicy::asks)
+            && !(self.functions.as_ref()).is_some_and(|sent| sent.replaces(prior))
         {
             self.functions = Some(prior.clone());
         }

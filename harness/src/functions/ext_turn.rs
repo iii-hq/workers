@@ -119,8 +119,10 @@ impl TurnOpts {
         if self.instructions.is_none() {
             self.instructions = last.instructions.clone();
         }
-        if self.limits.is_none() {
-            self.limits = last.limits.clone();
+        if let Some(kept) = &last.limits
+            && !self.limits.as_ref().is_some_and(|sent| sent.replaces(kept))
+        {
+            self.limits = Some(kept.clone());
         }
     }
 
@@ -813,7 +815,12 @@ async fn keep_now(
     if let Some(instructions) = opts.instructions.take() {
         next.instructions = Some(instructions);
     }
-    if let Some(limits) = opts.limits.take() {
+    if let Some(limits) = opts.limits.take()
+        && next
+            .limits
+            .as_ref()
+            .is_none_or(|kept| limits.replaces(kept))
+    {
         next.limits = Some(limits);
     }
     if next == *record {

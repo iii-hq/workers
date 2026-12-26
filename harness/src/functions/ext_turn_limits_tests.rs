@@ -172,6 +172,41 @@ async fn the_last_limits_sent_hold_at_once_and_for_what_waits() {
     assert_eq!(decided(&stack, "iii call home::look").await, Decision::Ask);
 }
 
+// Prevents: a call that started before the person tightened what the
+// conversation may do, giving it back what it had with every sentence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn limits_older_than_the_conversations_do_not_come_back() {
+    let stack = harness(json!({ "limits": true })).await;
+    let at = |rev: u64, allow: Value| {
+        let mut limits = limits();
+        limits["rev"] = json!(rev);
+        limits["allow"] = allow;
+        limits
+    };
+    let look = async || decided(&stack, "iii call home::look").await;
+    let wide = at(6, json!(["home::*"]));
+    let tight = at(7, json!([]));
+    say(&stack, "hello", json!({ "functions": wide })).await;
+    assert_eq!(look().await, Decision::Allow);
+    say(&stack, "careful", json!({ "functions": tight })).await;
+    // While a turn runs, and in one of its own.
+    say(&stack, "look again", json!({ "functions": wide })).await;
+    assert_eq!(look().await, Decision::Ask);
+    for _ in 0..3 {
+        end(&stack).await;
+        assert_eq!(look().await, Decision::Ask);
+    }
+    say(&stack, "and now", json!({ "functions": wide })).await;
+    assert_eq!(look().await, Decision::Ask);
+    say(
+        &stack,
+        "go on",
+        json!({ "functions": at(8, json!(["home::*"])) }),
+    )
+    .await;
+    assert_eq!(look().await, Decision::Allow);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_iii_call_in_a_shell_is_judged_as_that_function() {
     let stack = harness(json!({ "limits": true })).await;
@@ -215,6 +250,12 @@ async fn an_iii_call_in_a_shell_is_judged_as_that_function() {
         "iii call harness::limits::forget session_id=s1",
         "iii call harness::ask::answer",
         "iii call harness::function::resolve",
+        // What a worker's harness is driven with: as if from the person.
+        "iii call claude-code::harness::steer --json '{\"session_id\": \"s1\"}'",
+        "iii call claude-code::harness::steer -n other",
+        "iii call acp-fake::harness::turn text=hi",
+        "iii call claude-code::background::stop",
+        "iii call acp-fake::harness::options::set",
         "III_URL=ws://127.0.0.1:1 iii call harness::ask::answer",
         "iii call home::look | sh",
         "sh -c 'iii call home::look'",
