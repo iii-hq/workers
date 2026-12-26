@@ -85,14 +85,15 @@ pub async fn write(
         list(router, MODELS_ID, "models"),
     );
     let mut failures: Vec<String> = Vec::new();
-    let (providers, models) = match (providers, models) {
-        (Ok(providers), Ok(models)) => (providers, models),
-        // A chosen model can still answer without the lists.
-        (Err(error), _) | (_, Err(error)) => {
-            failures.push(error);
-            (Vec::new(), Vec::new())
-        }
+    // Each list counts without the other, and a chosen model without both.
+    let mut or_none = |answer: Result<Vec<Value>, String>| {
+        answer.unwrap_or_else(|why| {
+            tracing::warn!(%why, "going on without this list");
+            failures.push(why);
+            Vec::new()
+        })
     };
+    let (providers, models) = (or_none(providers), or_none(models));
     for candidate in candidates(config, &providers, &models)
         .into_iter()
         .take(MAX_MODELS)
@@ -112,6 +113,10 @@ pub async fn write(
                 tracing::warn!(model = %candidate, %why, "this model can't write now");
                 failures.push(format!("{candidate}: {why}"));
             }
+            Err(Failed::Running(why)) => {
+                failures.push(format!("{candidate}: {why}"));
+                break;
+            }
         }
     }
     Err(WritingError::NoModel(if failures.is_empty() {
@@ -125,6 +130,8 @@ pub async fn write(
 enum Failed {
     /// The model gave no whole answer: the next one may.
     Call(String),
+    /// It may still be writing: nobody else is asked, or both are paid for.
+    Running(String),
     /// It answered, twice, without a title.
     Answer(String),
 }
@@ -142,9 +149,7 @@ async fn ask(
         if timeout_ms < LEAST_TIME_MS {
             return Err(Failed::Call("no time left".into()));
         }
-        let answer = complete(router, payload.clone(), timeout_ms)
-            .await
-            .map_err(|error| Failed::Call(reason(&error)))?;
+        let answer = complete(router, payload.clone(), timeout_ms).await?;
         let message = &answer["message"];
         let stop = message["stop_reason"].as_str().unwrap_or("none");
         if message.is_null() || matches!(stop, "error" | "aborted") {
@@ -175,19 +180,24 @@ async fn complete(
     router: &impl Router,
     mut payload: Value,
     timeout_ms: u64,
-) -> Result<Value, Error> {
+) -> Result<Value, Failed> {
     let request_id = format!("writing-{}", Uuid::new_v4());
     payload["request_id"] = json!(request_id);
-    let answer = router.call(COMPLETE_ID, payload, timeout_ms).await;
-    if let Err(error) = &answer
-        && error.code() == Some("TIMEOUT")
-    {
+    let error = match router.call(COMPLETE_ID, payload, timeout_ms).await {
+        Ok(answer) => return Ok(answer),
+        Err(error) => error,
+    };
+    if error.code() == Some("TIMEOUT") {
         let ended = json!({ "request_id": request_id });
         if let Err(error) = router.call(ABORT_ID, ended, ABORT_TIMEOUT_MS).await {
-            tracing::warn!(why = %reason(&error), "can't end a completion that took too long");
+            let why = reason(&error);
+            tracing::warn!(%why, "can't end a completion that took too long");
+            return Err(Failed::Running(format!(
+                "took too long and couldn't be ended ({why})"
+            )));
         }
     }
-    answer
+    Err(Failed::Call(reason(&error)))
 }
 
 /// An error's code, without a message that could repeat the text.
