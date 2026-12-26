@@ -58,6 +58,9 @@ const IDLE_END_MS: u64 = 30_000;
 /// running, and how often it asks.
 const HARNESS_WAIT_MS: u64 = 30_000;
 const HARNESS_POLL_MS: u64 = 500;
+/// How long after the start a turn Claude Code does not run waits for the
+/// harness to hand it over, before it is reported ended.
+const HAND_OVER_MS: u64 = if cfg!(test) { 300 } else { 3_000 };
 /// When a relay the last run left `applying` is surely `failed`: the harness
 /// calls it so 2 minutes after its last word.
 const LEFT_RELAYS_MS: u64 = 150_000;
@@ -339,7 +342,14 @@ impl Worker {
                 Owner::Turn(turn_id) => Some(turn_id.to_string()),
                 Owner::Wake | Owner::Current => None,
             })
-            .or_else(|| self.with(id, |s| s.turn_id()).flatten());
+            // One left behind asks for nothing, and ends meanwhile.
+            .or_else(|| {
+                self.with(id, |s| {
+                    let turn = s.turn.as_ref().filter(|t| !t.left);
+                    turn.map(|t| t.id.clone())
+                })
+                .flatten()
+            });
         if !matches!(owner, Owner::Current) || restart.is_some() {
             self.launch_still_wanted(id, owner, asking.as_deref())?;
         }
@@ -1415,6 +1425,12 @@ impl Worker {
                 tracing::info!(turn = %turn_id, "turn refused: an agent's sub-agent waits on the person's answer to a card");
                 return None;
             }
+            // Its end is on its way to the harness, which would close it under
+            // Claude Code's work. Refused, the message is known undelivered.
+            if s.left_ended.as_deref() == Some(turn_id.as_str()) {
+                tracing::info!(turn = %turn_id, "turn refused: handed over after it ended as one left behind");
+                return None;
+            }
             if let Some(old) = &s.turn {
                 tracing::info!(old = %old.id, new = %turn_id, "turn replaced");
             }
@@ -1996,6 +2012,21 @@ impl Worker {
         extra: Value,
         keep_cards: bool,
     ) {
+        self.end_turn_as(id, expected, false, status, extra, keep_cards)
+            .await;
+    }
+
+    /// [`Self::end_turn_of`]. `left`: only a turn left behind
+    /// (`end_left_turn`) that the person has not stopped, as it is taken.
+    async fn end_turn_as(
+        self: &Arc<Self>,
+        id: &str,
+        expected: Option<&str>,
+        left: bool,
+        status: &str,
+        extra: Value,
+        keep_cards: bool,
+    ) {
         // Claude Code's own end of the turn that failed on its sign-in,
         // late (its Stop after its error entry): the turn waits to run again.
         let waits = self.with(id, |s| {
@@ -2011,7 +2042,7 @@ impl Worker {
         // account's sign-in lives now, once, instead of ending.
         let mut status = status;
         let claimed;
-        let expected = if status != "cancelled" && !keep_cards {
+        let expected = if status != "cancelled" && !keep_cards && !left {
             match self
                 .run_again_after_sign_in(id, expected, status, &extra)
                 .await
@@ -2036,7 +2067,10 @@ impl Worker {
                 if expected.is_some_and(|e| s.turn.as_ref().is_none_or(|t| t.id != e)) {
                     return None;
                 }
-                let turn = s.turn.take()?;
+                let turn = s.turn.take_if(|t| !left || (t.left && !t.stopping))?;
+                if turn.left {
+                    s.left_ended = Some(turn.id.clone());
+                }
                 dropped =
                     status != "cancelled" && !keep_cards && crate::cli::behind::put_back(s, &turn);
                 s.last_end = Some(LastEnd {
@@ -2304,7 +2338,8 @@ impl Worker {
     /// (`Stopped`): the turn ends cancelled (`Worker::run_turn`), and the
     /// next one starts Claude Code as any. For no turn ([`Owner::Wake`]), a
     /// turn that runs and is not the wake (a message's) starts Claude Code
-    /// with its own `want` instead.
+    /// with its own `want` instead; one left behind (`end_left_turn`) starts
+    /// nothing.
     fn launch_still_wanted(
         &self,
         id: &str,
@@ -2314,7 +2349,8 @@ impl Worker {
         if matches!(owner, Owner::Wake) {
             let message = self
                 .with(id, |s| {
-                    s.turn.as_ref().filter(|t| !t.wake).map(|t| t.id.clone())
+                    let turn = s.turn.as_ref().filter(|t| !t.wake && !t.left);
+                    turn.map(|t| t.id.clone())
                 })
                 .flatten();
             if let Some(turn_id) = message {
@@ -2431,8 +2467,9 @@ impl Worker {
     /// same folder has Claude Code read the sign-in anew (a token swapped
     /// under a running process, a revoked one tmux renewed). Once per turn:
     /// a second sign-in error ends it, and so does one in a slash command's
-    /// turn. When it does not run again, its failure says where to sign the
-    /// account in; stopped meanwhile, it ends cancelled.
+    /// turn, or in one left behind. When it does not run again, its failure
+    /// says where to sign the account in; stopped meanwhile, it ends
+    /// cancelled.
     async fn run_again_after_sign_in(
         self: &Arc<Self>,
         id: &str,
@@ -2460,8 +2497,9 @@ impl Worker {
                 if turn.stopping {
                     return Some(Err(turn.id.clone()));
                 }
-                // A slash command's turn is not one `continue` runs again.
-                if turn.slash || turn.sign_in_retried {
+                // A slash command's turn is not one `continue` runs again. One
+                // left behind may be handed over yet, with a message of its own.
+                if turn.slash || turn.left || turn.sign_in_retried {
                     return None;
                 }
                 // Claimed before tmux is asked: another end of this turn
@@ -3044,7 +3082,8 @@ impl Worker {
                 .collect()
         };
         for (id, turn, asking, last_activity, bg_id) in running {
-            if now_ms() - turn.started_at < 5_000 {
+            // One the start found over ends on its own (`end_left_turn`).
+            if turn.left || now_ms() - turn.started_at < 5_000 {
                 continue;
             }
             // A launch owns the session and its pane until it returns: the
@@ -3218,19 +3257,18 @@ impl Worker {
             match running {
                 Ok(false) => {
                     self.give_up_steers(&id, "Claude Code exited").await;
-                    self.end_turn(
+                    self.end_left_turn(
                         &id,
+                        turn_id,
                         "failed",
                         json!({ "reason": "Claude Code exited.", "error_kind": "agent_exited" }),
-                        false,
-                    )
-                    .await;
+                    );
                 }
                 // Idle, unless a message sent into the turn is still to run:
                 // Claude Code may be about to (the liveness pass ends the
                 // turn, and says it lost, if it does not).
                 _ if !on_their_way && self.idle_in_transcript(&id) => {
-                    self.end_turn(&id, "completed", json!({}), false).await;
+                    self.end_left_turn(&id, turn_id, "completed", json!({}));
                 }
                 Ok(true) => {
                     if let Some(b) = &bg_id {
@@ -3265,6 +3303,35 @@ impl Worker {
                 me.close_left_relays(None).await;
             });
         }
+    }
+
+    /// Reports the end of a turn the harness runs and Claude Code does not,
+    /// [`HAND_OVER_MS`] after the start and off its path. The turn may be a
+    /// message sent as this worker started: the harness hands it over under
+    /// the conversation's lock, the handler waits for the start, and a
+    /// report, which needs that lock, would hold the start until the harness
+    /// gave the message up. Handed over meanwhile (`on_turn` put a turn of
+    /// its own there), it goes on; one the person stopped ends on the Stop.
+    /// Handed over later still, it is refused ([`Sess::left_ended`]).
+    fn end_left_turn(
+        self: &Arc<Self>,
+        id: &str,
+        turn_id: &str,
+        status: &'static str,
+        extra: Value,
+    ) {
+        self.with(id, |s| {
+            if let Some(t) = s.turn.as_mut().filter(|t| t.id == turn_id) {
+                t.left = true;
+            }
+        });
+        let (me, id, turn_id) = (self.clone(), id.to_string(), turn_id.to_string());
+        tokio::spawn(async move {
+            me.wait_resumed().await;
+            sleep_ms(HAND_OVER_MS).await;
+            me.end_turn_as(&id, Some(&turn_id), true, status, extra, false)
+                .await;
+        });
     }
 
     /// A Chat conversation was deleted: stop following it. A main
@@ -3890,6 +3957,60 @@ mod tests {
         std::fs::set_permissions(&iii, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(iii_on_path(&path, dir.path()));
         assert!(iii_on_path("bin", dir.path()));
+    }
+
+    // Prevents: a message sent as the worker starts failing after 10 s. The
+    // start took its turn for one the last run left, and its report waited
+    // for the harness, which waited for the start.
+    #[tokio::test]
+    async fn a_message_sent_as_the_worker_starts_is_not_a_turn_left_behind() {
+        use crate::cli::worker::tests_support::{calls, record_calls, reply, worker};
+        for (handed_over, stopped) in [(true, false), (false, false), (false, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let w = worker(dir.path());
+            w.world()
+                .sessions
+                .insert("c1".into(), crate::cli::sess::Sess::new("c1", "/w"));
+            record_calls(&w);
+            reply(
+                &w,
+                "harness::status",
+                |_| json!({ "status": "running", "turn_id": "t1" }),
+            );
+            // The harness takes no report while it hands the message over.
+            reply(
+                &w,
+                "harness::turn::report",
+                |_| json!({ "ok": true, "__wait_ms": 10_000 }),
+            );
+            tokio::time::timeout(std::time::Duration::from_secs(5), w.resume_turns())
+                .await
+                .expect("the start waits for no report");
+            w.mark_resumed();
+            if handed_over {
+                w.with("c1", |s| s.turn = Some(Turn::new("t1", now_ms())));
+            }
+            w.with("c1", |s| s.turn.as_mut().unwrap().stopping = stopped);
+            sleep_ms(HAND_OVER_MS + 700).await;
+            let exited = calls(&w)
+                .iter()
+                .filter(|(f, p)| {
+                    f == "harness::turn::report"
+                        && p["turn_id"] == "t1"
+                        && p["reason"] == "Claude Code exited."
+                })
+                .count();
+            let ends = !handed_over && !stopped;
+            assert_eq!(exited, usize::from(ends));
+            assert_eq!(w.with("c1", |s| s.turn.is_some()), Some(!ends));
+            if ends {
+                // Handed over only now: the harness ends it on that report.
+                let late = json!({ "session_id": "c1", "turn_id": "t1", "message": "hello", "user_entry_id": "e1" });
+                assert_eq!(w.on_turn(late).await, json!({ "accepted": false }));
+                assert_eq!(w.with("c1", |s| s.turn.is_some()), Some(false));
+            }
+            w.stop();
+        }
     }
 
     // `Worker::new` starts tasks on the runtime.

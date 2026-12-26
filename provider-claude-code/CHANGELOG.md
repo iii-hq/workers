@@ -284,6 +284,14 @@
   plugin's folder now, the ones of its skills too, and a command that has no
   description says which plugin it is from. The person's own commands in a
   subfolder (`git:push`) are listed as well.
+- **A message sent as the worker starts is no longer lost.** Sent within
+  about a second of a restart, it failed after 10 s with "Claude Code did not
+  start the turn: invocation timed out". The start took its turn for one the
+  last run had left, and reported it ended; the harness took no report while
+  it handed the message over, and the hand-over waited for the start. The end
+  of a turn left behind is now reported 3 s after the start, and only if the
+  harness has not handed the turn over by then. One handed over later still is
+  refused, so the harness knows the message was not delivered.
 
 ### Changed
 

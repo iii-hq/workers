@@ -5030,6 +5030,82 @@ esac
         }
     }
 
+    // Prevents: a turn the last run left behind, which failed on its sign-in,
+    // that runs again by itself: handed over then, its message was typed
+    // beside that run, or never.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_left_behind_that_failed_on_its_sign_in_ends() {
+        use crate::cli::worker::tests_support::{reply, turn_reports};
+        // Its end comes from the start, or before that from its transcript.
+        for by_the_start in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path().canonicalize().unwrap();
+            std::fs::create_dir_all(root.join("work")).unwrap();
+            fake_claude(&root);
+            let during = During::default();
+            let (w, _) = sign_in_worker_with(
+                &root,
+                Arc::new(std::sync::Mutex::new(Some((
+                    Some("work"),
+                    vec!["personal", "work"],
+                )))),
+                None,
+                during.clone(),
+            );
+            running(&w, ("work", "global"), None);
+            // Claude Code left with its error; the harness still runs t1.
+            w.with("c1", |s| {
+                s.turn = None;
+                s.bg = None;
+                s.cwd = root.join("work").to_string_lossy().into_owned();
+            });
+            record_calls(&w);
+            reply(
+                &w,
+                "harness::status",
+                |_| json!({ "status": "running", "turn_id": "t1" }),
+            );
+            w.resume_turns().await;
+            w.with("c1", |s| {
+                s.failure = Some(Failure::Api {
+                    message: NOT_LOGGED_IN.into(),
+                })
+            });
+            // The harness hands it over while tmux is asked where to sign in.
+            let answer = Arc::new(std::sync::Mutex::new(None));
+            let (me, said) = (Arc::downgrade(&w), answer.clone());
+            let runtime = tokio::runtime::Handle::current();
+            *during.lock().unwrap() = Some(Box::new(move || {
+                let w = me.upgrade().unwrap();
+                let turn = json!({ "session_id": "c1", "turn_id": "t1", "message": "again", "user_entry_id": "e1", "account": { "id": "work", "source": "global" } });
+                // On a thread of its own, and waited for: a task spawned here
+                // would only run after tmux's answer is used.
+                let handed_over = std::thread::spawn(move || runtime.block_on(w.on_turn(turn)));
+                *said.lock().unwrap() = handed_over.join().ok();
+            }));
+            w.mark_resumed();
+            if !by_the_start {
+                w.end_turn("c1", "failed", json!({ "reason": "x" }), false)
+                    .await;
+            }
+            eventually("the turn's end is reported", || {
+                !turn_reports(&w).is_empty()
+            })
+            .await;
+            crate::cli::util::sleep_ms(400).await;
+            // Refused: the harness knows the message did not arrive.
+            assert_eq!(
+                answer.lock().unwrap().take(),
+                Some(json!({ "accepted": false }))
+            );
+            assert_eq!(turn_reports(&w), [("t1".into(), "failed".into())]);
+            assert!(everything_written(&w).contains(&refused_signed_in("Work")));
+            assert_eq!(w.with("c1", |s| s.turn.is_some()), Some(false));
+            assert!(!root.join("out/starts").exists(), "nothing starts");
+            w.stop();
+        }
+    }
+
     /// A worker on `root` whose tmux lists `personal` (global) and `team`,
     /// each with its folder under `root/accounts`, and serves a token for
     /// any account: or, `down`, answers nothing.
