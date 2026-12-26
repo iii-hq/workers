@@ -11,6 +11,37 @@ const file = {
 }
 
 describe('buildMessageInput', () => {
+  // Prevents: Claude Code or an ACP agent answering `/skill:…` with "unknown
+  // command", because the message starts with it; and a chat of iii's named
+  // after the skill's text instead of the person's words.
+  it('puts a skill before a message that starts with it, for other agents', () => {
+    const texts = (prompt: string, harness?: string) => {
+      const message = buildMessageInput(
+        prompt,
+        ['<skill id="a">A</skill>'],
+        [],
+        [],
+        harness,
+      )
+      if (typeof message === 'string') throw new Error('no blocks')
+      return message.content.map((block) => 'text' in block && block.text)
+    }
+    expect(texts('/skill:a do it', 'claude-code')).toEqual([
+      '<skill id="a">A</skill>',
+      '/skill:a do it',
+    ])
+    expect(texts('do /skill:a', 'claude-code')).toEqual([
+      'do /skill:a',
+      '<skill id="a">A</skill>',
+    ])
+    for (const own of [undefined, 'iii']) {
+      expect(texts('/skill:a do it', own)).toEqual([
+        '/skill:a do it',
+        '<skill id="a">A</skill>',
+      ])
+    }
+  })
+
   /* The string form keeps the common send byte-identical to what it always
      was; anything attached switches to the structured message. */
   it('keeps the string sugar only when nothing is attached', () => {
