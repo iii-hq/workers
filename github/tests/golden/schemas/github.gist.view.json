@@ -1,0 +1,202 @@
+{
+  "description": "View one gist by id, with its files' contents: any gist the token can read, other people's public gists included. A file's `encoding` says whether its content is text (utf-8) or base64 (a binary file). GitHub's API returns about 900 KB of content per response: the file it cuts and every file after it come back `truncated`, the later ones with empty content whatever their size (their `encoding` then means nothing, and their `language` is null). raw_url serves a whole file up to 10 MB, and git_pull_url clones larger files and a gist of more than 300 files (the gist's `truncated`). include_content: false returns the metadata, links and per-file flags only; so does a gist whose contents exceed the worker's max_output_bytes, and `content_omitted` says which. At the default 1 MiB, a cut text gist usually comes back with its partial content (about 0.9 MB) and a cut binary gist, inflated by base64 to about 1.3 MB, comes back without contents: check each file's `truncated` either way.",
+  "function_id": "github::gist::view",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "id": {
+        "description": "Gist id (hex).",
+        "pattern": "^[0-9a-fA-F]{1,64}$",
+        "type": "string"
+      },
+      "include_content": {
+        "description": "Return the files' contents (default true). False returns the metadata, links and per-file flags only.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "id"
+    ],
+    "title": "ViewRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "ContentOmitted": {
+        "description": "Why a view returned no file contents.",
+        "oneOf": [
+          {
+            "description": "The request said include_content: false.",
+            "enum": [
+              "not_requested"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The contents exceeded the worker's max_output_bytes.",
+            "enum": [
+              "too_large"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "GistDetail": {
+        "description": "A gist with its files' contents.",
+        "properties": {
+          "comments": {
+            "description": "Number of comments.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "content_omitted": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/ContentOmitted"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the files carry no content, when they carry none."
+          },
+          "created_at": {
+            "description": "When the gist was created (ISO 8601).",
+            "type": "string"
+          },
+          "description": {
+            "description": "Description; null when the gist has none (GitHub sends null or \"\").",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "files": {
+            "description": "The gist's files, by name.",
+            "items": {
+              "$ref": "#/definitions/GistFileContent"
+            },
+            "type": "array"
+          },
+          "git_pull_url": {
+            "description": "The gist's git URL, to clone it whole.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "html_url": {
+            "description": "The gist's page.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Gist id.",
+            "type": "string"
+          },
+          "owner": {
+            "description": "The owner's login; null for an anonymous gist.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "public": {
+            "description": "True for a public gist, false for a secret one.",
+            "type": "boolean"
+          },
+          "truncated": {
+            "description": "True when the gist has more than 300 files and only the first 300 are listed; clone git_pull_url for all of them.",
+            "type": "boolean"
+          },
+          "updated_at": {
+            "description": "When the gist last changed (ISO 8601).",
+            "type": "string"
+          }
+        },
+        "required": [
+          "comments",
+          "created_at",
+          "files",
+          "html_url",
+          "id",
+          "public",
+          "truncated",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "GistFileContent": {
+        "description": "A gist's file with its content.",
+        "properties": {
+          "content": {
+            "description": "The file's content, as `encoding` says; null when GitHub sent none or the view omitted contents.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "encoding": {
+            "description": "How `content` is encoded: \"utf-8\" for text, \"base64\" for a binary file (in 60-column lines, as GitHub sends it). Means nothing when `content` is empty and `truncated`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "language": {
+            "description": "Language GitHub detected; null when it detected none, and for the files past about the first 900 KB of a gist, in lists too.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Filename.",
+            "type": "string"
+          },
+          "raw_url": {
+            "description": "URL of the file's whole raw content.",
+            "type": "string"
+          },
+          "size": {
+            "description": "Size in bytes.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "truncated": {
+            "description": "True when GitHub cut `content` or sent none: it returns about 900 KB of content per response, so this file and every file after it come back truncated, the later ones empty whatever their size. raw_url serves the whole file up to 10 MB; clone git_pull_url for a larger one.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "raw_url",
+          "size",
+          "truncated"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`github::gist::view` response.",
+    "properties": {
+      "value": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/GistDetail"
+          }
+        ],
+        "description": "The gist."
+      }
+    },
+    "required": [
+      "value"
+    ],
+    "title": "ViewResponse",
+    "type": "object"
+  }
+}
