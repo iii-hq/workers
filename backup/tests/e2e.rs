@@ -287,20 +287,37 @@ async fn recovery(world: Arc<World>) {
     let [state, storage] = world.data_workers(&project);
     until(&iii, "state::list_groups", |_| true).await;
     until(&iii, "storage::listBuckets", |_| true).await;
-    let settings = json!({"id":"storage","value":{
-        "providers":{"local":{"data_dir":"data/storage"}},
-        "buckets":{"files":{"provider":"local"}}}});
+    let objects_in = |folder: &str| {
+        json!({"id":"storage","value":{
+            "providers":{"local":{"data_dir":folder}},
+            "buckets":{"files":{"provider":"local"}}}})
+    };
+    let elsewhere = objects_in("elsewhere");
+    call(&iii, "configuration::set", elsewhere).await.unwrap();
+    let files = |list: &Value| list.to_string().contains("files");
+    until(&iii, "storage::listBuckets", files).await;
+
+    // Objects that the snapshot would not hold are not passed over.
+    let worker = world.backup();
+    until(&iii, "backup::status", |_| true).await;
+    let refused = call(&iii, "backup::run", json!({})).await.unwrap_err();
+    assert_eq!(refused.code(), Some("STORAGE_MOVED"), "{refused}");
+    let settings = objects_in("data/storage");
     call(&iii, "configuration::set", settings).await.unwrap();
-    until(&iii, "storage::listBuckets", |list| {
-        list.to_string().contains("files")
-    })
-    .await;
+    // It follows a moment later, so write until an object arrives here.
+    let objects = project.join("data/storage/buckets/files/objects");
+    let arrived = || fs::read_dir(&objects).is_ok_and(|mut list| list.next().is_some());
+    let begin = Instant::now();
+    while !arrived() {
+        assert!(begin.elapsed() < Duration::from_secs(60), "still elsewhere");
+        let object = json!({"bucket":"files","key":"first","body_base64":""});
+        call(&iii, "storage::putObject", object).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let stop = Arc::new(AtomicBool::new(false));
     let writer = tokio::spawn(replace(iii.clone(), stop.clone()));
 
     // Without an external store the worker says so, and writes nothing.
-    let worker = world.backup();
-    until(&iii, "backup::status", |_| true).await;
     let refused = call(&iii, "backup::run", json!({})).await.unwrap_err();
     assert_eq!(refused.code(), Some("EXTERNAL_STORE_REQUIRED"), "{refused}");
     assert!(!project.join(".backup/repository").exists());
@@ -405,10 +422,7 @@ async fn recovery(world: Arc<World>) {
     let order = json!({"scope":"orders","key":"7"});
     let order = call(&iii, "state::get", order).await.unwrap();
     assert_eq!(order, json!({"paid":true}));
-    until(&iii, "storage::listBuckets", |list| {
-        list.to_string().contains("files")
-    })
-    .await;
+    until(&iii, "storage::listBuckets", files).await;
     for key in 0..OBJECTS {
         let object = json!({"bucket":"files","key":format!("k/{key}")});
         let object = call(&iii, "storage::getObject", object).await.unwrap();

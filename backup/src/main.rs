@@ -2,7 +2,7 @@ use anyhow::{Result, ensure};
 use backup::{
     Host, Settings, Status, busy,
     fault::{Explain, Fault, describe, fault},
-    keys, now,
+    keys, now, objects,
     restic::{Mode, Repository},
     save, schedule, snapshot,
 };
@@ -182,6 +182,9 @@ impl Service {
     async fn run(&self, job: Job, status: Status) -> Result<Status> {
         let settings = self.settings().await?;
         let location = self.host.repository(&settings)?;
+        if matches!(job, Job::Backup(Mode::Online | Mode::Prepare)) {
+            objects::check(&self.iii, &self.host).await?;
+        }
         let auth = keys::load(&self.iii, &self.host, &location).await?;
         let host = self.host.clone();
         tokio::task::spawn_blocking(move || {

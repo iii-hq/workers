@@ -78,13 +78,24 @@ Each restic command, and the `BACKUP_PREPARE` executable, may take up to 12 hour
 
 ## What a snapshot holds
 
-The worker stages `worker-compose.yaml`, the optional lockfile, `config`, `skills`, `agents` and `data`. Keep credentials outside these directories. Back up environment settings separately. The worker skips names ending in `.key`, `.tmp` and `-token` outside object storage. A file or stored object that is created, moved or deleted during the copy may be missing. A stored object that is replaced is kept, in its old or its new version. One whose data file is lost fails the run. Relative links to something else in the snapshot are kept as links. Any other link fails the run, because a restore would lack what it points to, except the ones a browser left in its profile. Sockets and pipes are left out. A file named `.db`, `.sqlite` or `.sqlite3` that is not an SQLite database fails the run. A database not in WAL mode whose program was killed in the middle of a write can fail the run too, until that program opens it again. So does one with an index on a collation that its program defines, because the restore check cannot read that index.
+The worker stages `worker-compose.yaml`, the optional lockfile, `config`, `skills`, `agents` and `data`. Keep credentials outside these directories. Back up environment settings separately. The worker skips names ending in `.key`, `.tmp` and `-token` outside object storage. A file or stored object that is created, moved or deleted during the copy may be missing. A stored object that is replaced is kept, in its old or its new version. One whose data file is lost fails the run. Relative links to something else in the snapshot are kept as links. Any other link fails the run, because a restore would lack what it points to, except the ones a browser left in its profile. Sockets and pipes are left out. Objects are read from `data/storage`. The worker asks `storage` for its folder before each copy and refuses if that is another one, unless `BACKUP_OMIT_BUCKETS` names all its local buckets. If `storage` does not run, there is nobody to ask and the check is skipped. A file named `.db`, `.sqlite` or `.sqlite3` that is not an SQLite database fails the run. A database not in WAL mode whose program was killed in the middle of a write can fail the run too, until that program opens it again. So does one with an index on a collation that its program defines, because the restore check cannot read that index.
 
 The profile of a running browser, such as `data/browser/profile` of the `browser` worker, is left out too, because Chromium locks its databases. `left_out` in the status lists such profiles. To back up its logins, close the browser first. One that crashed leaves its lock behind, so start it and close it again.
 
 Each SQLite database is copied as it is at one moment, except one that is itself a stored object, which is copied like any other object. One that is not in WAL mode accepts no writes until its copy is done. Allow disk space for both staging and an isolated restore.
 
 Use `BACKUP_PREPARE` with `BACKUP_EXTRA` for a database server: the executable writes a complete, immutable export, such as a PostgreSQL base backup with its archived WAL, and the export is backed up. Never point `BACKUP_EXTRA` at live PostgreSQL data. The worker checks restored files and SQLite databases. Replaying WAL remains a separate restore drill.
+
+### Objects in another folder
+
+`STORAGE_MOVED` means that `storage` has a `data_dir` other than `data/storage`. It keeps all its objects in the folder `buckets` there. To move them back:
+
+1. Stop the project.
+2. Move `buckets` out of the `data_dir` in use, to a place outside `data`.
+3. If there is still an old `data/storage/buckets`, move it to another place outside `data`. Its objects are out of date.
+4. Move the folder of step 2 to `data/storage/buckets`. It must take that place, not lie inside it. Create `data/storage` first if it is missing.
+5. Remove `data_dir` from the settings of `storage` in `config/<entry>.yaml`. The error names the entry.
+6. Start the project, look at your buckets, and run a backup.
 
 ## Include state and queue
 

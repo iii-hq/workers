@@ -2,6 +2,7 @@
 //! come from the host. Neither RPC inputs nor settings can select source files.
 pub mod fault;
 pub mod keys;
+pub mod objects;
 pub mod restic;
 pub mod schedule;
 pub mod snapshot;

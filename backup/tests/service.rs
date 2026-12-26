@@ -78,6 +78,8 @@ struct Fixture {
     prepare: Option<PathBuf>,
     /// Where the secrets worker keeps its vault, in the project.
     vault: &'static str,
+    /// What the storage worker lists, if it runs, and its settings.
+    storage: Option<(Value, Value)>,
     /// More of the worker's environment.
     env: Vec<(&'static str, String)>,
     /// The settings entry as the worker last registered it.
@@ -109,6 +111,7 @@ impl Fixture {
             destination: "local",
             prepare: None,
             vault: "data/secrets/vault.json",
+            storage: None,
             env: vec![],
             entry: None,
         };
@@ -204,8 +207,14 @@ impl Fixture {
                 let frame: Value = serde_json::from_str(&text).unwrap();
                 if frame["type"] == "invokefunction" && frame["invocation_id"].is_string() {
                     let result = self.answer(frame["function_id"].as_str().unwrap(), &frame["data"]);
-                    let reply = json!({"type":"invocationresult","invocation_id":frame["invocation_id"],
-                        "function_id":frame["function_id"],"result":result});
+                    let mut reply = json!({"type":"invocationresult","invocation_id":frame["invocation_id"],
+                        "function_id":frame["function_id"]});
+                    let missing = result == MISSING;
+                    reply[if missing { "error" } else { "result" }] = if missing {
+                        json!({"code":MISSING,"message":"not here"})
+                    } else {
+                        result
+                    };
                     running
                         .socket
                         .send(Message::Text(reply.to_string().into()))
@@ -229,6 +238,13 @@ impl Fixture {
                 assert!(self.log().is_empty() || self.entry.as_ref() == Some(data));
                 self.entry = Some(data.clone());
                 json!({"action":"preserved"})
+            }
+            "storage::listBuckets" => match &self.storage {
+                Some((list, _)) => list.clone(),
+                None => MISSING.into(),
+            },
+            "configuration::get" if data["id"] == "its-entry" => {
+                json!({"value":self.storage.as_ref().unwrap().1})
             }
             "configuration::get" if self.lost > 0 => {
                 self.lost -= 1;
@@ -310,6 +326,8 @@ impl Fixture {
     }
 }
 
+/// What the engine answers for a function that no worker has.
+const MISSING: &str = "function_not_found";
 const S3: &str = "s3:https://example.invalid/bucket";
 const SFTP: &str = "sftp:user@example.invalid:/backup";
 const VAULT: &str = "12345678-1234-1234-1234-123456789012";
@@ -540,6 +558,61 @@ async fn the_environment_adds_an_export_and_leaves_out_a_bucket() {
     fixture.env = vec![("BACKUP_OMIT_BUCKETS", json!([""]).to_string())];
     let output = fixture.command().output().unwrap();
     assert!(!output.status.success());
+}
+
+#[tokio::test]
+async fn objects_kept_outside_the_copied_folder_are_refused_or_left_out() {
+    let cloud = json!({"name":"cloud","provider":"s3","bucket":"far"});
+    let docs = json!({"name":"docs","provider":"local","bucket":"files"});
+    let list = json!({"config_id":"its-entry","buckets":[cloud, docs]});
+    let kept_in = |folder: &str| {
+        let settings = json!({"providers":{"local":{"data_dir":folder}}});
+        Some((list.clone(), settings))
+    };
+    let mut fixture = Fixture::new().await;
+    // The folder it used before is still there.
+    let old = fixture.project("data/storage/buckets/files");
+    fs::create_dir_all(&old).unwrap();
+    let mut worker = fixture.start().await;
+    let elsewhere = fixture.dir.path().join("elsewhere");
+    let elsewhere = elsewhere.to_str().unwrap();
+    for moved in [elsewhere, "data/objects", "~/objects"] {
+        fixture.storage = kept_in(moved);
+        for function in ["backup::run", "backup::prepare"] {
+            assert_eq!(
+                fixture.call(&mut worker, function).await,
+                Err("STORAGE_MOVED".into())
+            );
+        }
+    }
+    // An older one does not say where its settings are.
+    fixture.storage = Some((json!({"buckets":[docs]}), Value::Null));
+    assert_eq!(
+        fixture.call(&mut worker, "backup::run").await,
+        Err("STORAGE_UNREADABLE".into())
+    );
+    // Nothing was made for a backup that does not happen.
+    assert_eq!(fixture.log(), "");
+    assert!(fixture.secrets.is_empty());
+
+    for good in [
+        kept_in("data/storage"),
+        kept_in("./data/../data/storage"),
+        // Its home lies beside the project.
+        kept_in("~/../project/data/storage"),
+        // Without the setting it is the default, and a cloud bucket has none.
+        Some((list.clone(), json!({}))),
+        Some((json!({"buckets":[cloud]}), Value::Null)),
+    ] {
+        fixture.storage = good;
+        fixture.call(&mut worker, "backup::run").await.unwrap();
+    }
+    worker.terminate();
+
+    fixture.storage = kept_in(elsewhere);
+    fixture.env = vec![("BACKUP_OMIT_BUCKETS", json!(["files"]).to_string())];
+    let mut worker = fixture.start().await;
+    fixture.call(&mut worker, "backup::run").await.unwrap();
 }
 
 #[tokio::test]
