@@ -49,8 +49,10 @@ impl Default for Lines {
 const ARRANGE: [&str; 3] = ["home::apply", "home::undo", "home::show"];
 
 /// Says what there is and changes nothing. Not here, and so asked about: what
-/// is written in other chats, logs and traces (they hold what every call was
-/// given), any file or address of its choosing.
+/// is written in other chats and what the person has not sent there yet
+/// (`session::list` and `session::get` give the draft), what a queue's messages
+/// carry, logs and traces (they hold what every call was given), any file or
+/// address of its choosing.
 const READ: &[&str] = &[
     "home::get",
     "home::look",
@@ -79,8 +81,8 @@ const READ: &[&str] = &[
     "mesh::nodes::list",
     "mesh::nodes::get",
     // What the chats are doing, not what they say.
-    "session::list",
-    "session::get",
+    "session::mention::search",
+    "session::mention::get",
     "session::sizes",
     "harness::status",
     "harness::projects::list",
@@ -110,13 +112,9 @@ const READ: &[&str] = &[
     "queue::overview",
     "queue::topics",
     "queue::stats",
-    "queue::waiting",
-    "queue::dead",
-    "queue::find",
     "engine::queue::list_topics",
     "engine::queue::topic_stats",
     "engine::queue::dlq_topics",
-    "engine::queue::dlq_messages",
     "storage::listBuckets",
     "storage::listObjects",
     "storage::headObject",
@@ -188,8 +186,6 @@ const READ: &[&str] = &[
     "iii-cloud::handoffs",
     "iii-cloud::check::get",
     "iii-cloud::environments::options",
-    "iii-cloud::logs::said",
-    "iii-cloud::logs::lines",
     "iii-cloud::version::changes",
     // Machines.
     "system::snapshot",
@@ -234,42 +230,19 @@ const READ: &[&str] = &[
     "fp::countBy",
 ];
 
-/// Changes something that is there, and that can be changed back or says who
-/// did it.
+/// Changes something on this engine that a person would not mind finding done
+/// while they made coffee: it stops or puts off what goes on, or keeps what is
+/// the person's own in order. What leaves the machine, is seen by others, costs
+/// money, runs later or runs what somebody else wrote is in [`EACH_TIME`],
+/// whatever its name.
 const ACT: &[&str] = &[
-    "queue::redrive",
-    "queue::redrive-message",
-    "queue::redrive-messages",
-    "iii::queue::redrive",
-    "iii::queue::redrive_message",
     "cron::schedules::pause",
     "cron::schedules::skip",
-    "harness::observe",
     "harness::unobserve",
-    "github::pr::create",
-    "github::pr::edit",
-    "github::pr::ready",
-    "github::pr::review",
-    "github::pr::reply",
-    "github::pr::comment",
-    "github::pr::merge",
-    "github::pr::disable-auto-merge",
+    "github::run::cancel",
     "github::pr::viewed",
     "github::pr::watch",
     "github::pr::unwatch",
-    "github::run::rerun",
-    "github::run::cancel",
-    "github::issue::create",
-    "github::issue::edit",
-    "github::issue::comment",
-    "github::issue::close",
-    "github::issue::reopen",
-    "kanban::ticket::create",
-    "kanban::ticket::update",
-    "kanban::ticket::move",
-    "kanban::comment::create",
-    "canvas::notes::add",
-    "canvas::notes::answer",
 ];
 
 /// Asked about at every call, with no "always".
@@ -322,7 +295,35 @@ const EACH_TIME: &[&str] = &[
     "iii-cloud::connect",
     "iii-cloud::deploy",
     "iii-cloud::promote",
-    // Goes out, and cannot be taken back.
+    "github::run::rerun",
+    // A card moved to To do starts the agent it is for, whoever the call says
+    // moved it; a comment wakes who works on it.
+    "kanban::ticket::create",
+    "kanban::ticket::update",
+    "kanban::ticket::move",
+    "kanban::ticket::restore",
+    "kanban::comment::create",
+    "kanban::question::answer",
+    // Written as the person, for an agent to act on.
+    "canvas::notes::add",
+    "canvas::notes::send",
+    "canvas::hand",
+    // Goes out, is seen by others, or cannot be taken back.
+    "github::pr::create",
+    "github::pr::edit",
+    "github::pr::ready",
+    "github::pr::review",
+    "github::pr::dismiss-review",
+    "github::pr::reply",
+    "github::pr::comment",
+    "github::pr::merge",
+    "github::pr::disable-auto-merge",
+    "github::pr::revert",
+    "github::issue::create",
+    "github::issue::edit",
+    "github::issue::comment",
+    "github::issue::close",
+    "github::issue::reopen",
     "email::send",
     "slack::chat::*",
     "slack::files::upload",
@@ -335,7 +336,12 @@ const EACH_TIME: &[&str] = &[
     "tailscale::share",
     "tailscale::serve::add",
     "tailscale::file::send",
-    // Runs what it is given, now or later: the card shows what that is.
+    // Runs what it is given, now or later: the card shows what that is. An
+    // observer calls or wakes this chat at every event from then on, and a
+    // redrive runs what the dead jobs name.
+    "harness::observe",
+    "queue::redrive*",
+    "iii::queue::redrive*",
     "shell::exec*",
     "shell::run",
     "shell::pty::*",
@@ -421,7 +427,10 @@ const DENIED: &[&str] = &[
 /// The policy for the harness (`options.functions`). It says `ask` even when
 /// nothing does: by it the policy stays with the chat, wherever the next
 /// message is sent from.
-pub fn policy(may: &Lines) -> Value {
+///
+/// `rev` is the choice's: a message sent under an earlier one, as each of a call
+/// is, does not bring that one back.
+pub fn policy(may: &Lines, rev: u64) -> Value {
     let (mut allow, mut ask) = (Vec::<&str>::new(), Vec::<&str>::new());
     let (mut ask_each, mut deny) = (Vec::<&str>::new(), DENIED.to_vec());
     let exact = [
@@ -448,19 +457,7 @@ pub fn policy(may: &Lines) -> Value {
     if may.act != May::Never {
         ask = vec!["*"];
     }
-    json!({ "allow": allow, "ask": ask, "ask_each": ask_each, "deny": deny })
-}
-
-/// What the chat does by itself now: exact ids.
-pub fn by_itself(may: &Lines) -> Vec<&'static str> {
-    let exact = [
-        (may.arrange, &ARRANGE[..]),
-        (may.read, READ),
-        (may.act, ACT),
-    ];
-    let own = exact.into_iter().filter(|(may, _)| *may == May::Itself);
-    own.flat_map(|(_, functions)| functions.iter().copied())
-        .collect()
+    json!({ "allow": allow, "ask": ask, "ask_each": ask_each, "deny": deny, "rev": rev })
 }
 
 #[cfg(test)]
@@ -486,7 +483,7 @@ mod tests {
 
     /// What the harness makes of a call (`harness/src/policy.rs`, `verdict`).
     fn verdict(may: &Lines, id: &str) -> &'static str {
-        let policy = policy(may);
+        let policy = policy(may, 1);
         let hit = |key: &str| list(&policy, key).iter().any(|pattern| covers(pattern, id));
         match () {
             () if hit("deny") => "never",
@@ -538,13 +535,13 @@ mod tests {
     #[test]
     fn what_asks_is_never_in_what_runs() {
         for may in every_choice() {
-            let policy = policy(&may);
+            let policy = policy(&may, 7);
+            assert_eq!(policy["rev"], 7);
             let allow = list(&policy, "allow");
             assert!(allow.iter().all(|id| !id.contains('*')), "{allow:?}");
             for id in &allow {
                 assert_eq!(verdict(&may, id), "self", "{id}");
             }
-            assert_eq!(allow, by_itself(&may));
             // Without it the policy would not stay with the chat.
             assert!(policy["ask"].is_array());
         }
@@ -556,11 +553,19 @@ mod tests {
         for (id, is) in [
             ("home::apply", "self"),
             ("home::look", "self"),
-            ("session::list", "self"),
+            ("session::mention::search", "self"),
             ("harness::status", "self"),
-            ("queue::redrive", "ask"),
-            ("github::pr::merge", "ask"),
+            ("queue::overview", "self"),
+            ("github::run::cancel", "ask"),
+            // Messages, drafts, payloads and logs: "always here" is offered.
             ("session::messages", "ask"),
+            ("session::list", "ask"),
+            ("session::get", "ask"),
+            ("queue::dead", "ask"),
+            ("queue::find", "ask"),
+            ("queue::waiting", "ask"),
+            ("engine::queue::dlq_messages", "ask"),
+            ("iii-cloud::logs::lines", "ask"),
             ("web::fetch", "ask"),
             ("shop::refund", "ask"),
             ("email::send", "ask each time"),
@@ -570,6 +575,16 @@ mod tests {
             ("cron::schedules::create", "ask each time"),
             ("cron::schedules::run", "ask each time"),
             ("queue::enqueue", "ask each time"),
+            ("queue::redrive", "ask each time"),
+            ("queue::redrive-messages", "ask each time"),
+            ("iii::queue::redrive_message", "ask each time"),
+            ("harness::observe", "ask each time"),
+            ("github::pr::merge", "ask each time"),
+            ("github::pr::comment", "ask each time"),
+            ("github::issue::create", "ask each time"),
+            ("github::run::rerun", "ask each time"),
+            ("kanban::ticket::move", "ask each time"),
+            ("kanban::comment::create", "ask each time"),
             ("bridge.invoke_async", "ask each time"),
             ("tmux::terminal::open", "ask each time"),
             ("tmux::panes::split", "ask each time"),
@@ -586,13 +601,14 @@ mod tests {
         }
         // Nobody classified it: it asks also when the chat acts by itself.
         let acts = lines(May::Itself, May::Itself, May::Itself, May::Ask);
-        assert_eq!(verdict(&acts, "queue::redrive"), "self");
+        assert_eq!(verdict(&acts, "github::run::cancel"), "self");
+        assert_eq!(verdict(&acts, "queue::redrive"), "ask each time");
         assert_eq!(verdict(&acts, "shop::refund"), "ask");
         assert_eq!(verdict(&acts, "shell::exec"), "ask each time");
         // Not to act: neither does what cannot be told from it.
         let reads = lines(May::Ask, May::Itself, May::Never, May::Ask);
         assert_eq!(verdict(&reads, "home::apply"), "ask");
-        assert_eq!(verdict(&reads, "queue::redrive"), "never");
+        assert_eq!(verdict(&reads, "github::run::cancel"), "never");
         assert_eq!(verdict(&reads, "shop::refund"), "never");
         assert_eq!(verdict(&reads, "email::send"), "ask each time");
         let nothing = lines(May::Never, May::Never, May::Never, May::Never);

@@ -215,6 +215,13 @@ impl Catalog {
             let Some(function_id) = param["fn"].as_str() else {
                 continue;
             };
+            if !gives_options(kind, function_id) {
+                param["no_options"] = json!(format!(
+                    "Home did not ask for the choices: {} is not a function of this widget's worker",
+                    line(function_id, MAX_TITLE)
+                ));
+                continue;
+            }
             let ask = Outgoing::new(function_id, json!({}), OPTIONS_TIMEOUT);
             match self.bus.call(ask.with_metadata(mark.cloned())).await {
                 Ok(answer) => {
@@ -264,6 +271,17 @@ impl Catalog {
         }
         fits.into_iter().map(|widget| widget.kind.clone()).collect()
     }
+}
+
+/// Whether `function_id`, which a widget declares, may be asked for what a
+/// setting of it offers: whoever asks for the widget has it called. A worker
+/// answers for its own, and the engine for its lists.
+fn gives_options(kind: &str, function_id: &str) -> bool {
+    let Some((ns, name)) = function_id.split_once("::") else {
+        return false;
+    };
+    let own = kind.split_once('/').is_some_and(|(worker, _)| worker == ns);
+    own || (ns == "engine" && name.ends_with("::list"))
 }
 
 /// Words of a search that say nothing of what is looked for.

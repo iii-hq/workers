@@ -241,7 +241,11 @@ async fn what_the_app_sends_is_whole() {
     assert_eq!(send["session"]["title"], "Home");
     assert_eq!(
         send["session"]["metadata"],
-        json!({ "home": { "v": 1 }, "title_by": "client", "surface": "home",
+        json!({ "home": { "v": 1, "began": {
+                    "provider": "anthropic", "model": "claude-opus-5-6",
+                    "options": { "thinking_level": "high",
+                        "provider_options": { "anthropic": { "reasoning_effort": "high" } } } } },
+                "title_by": "client", "surface": "home",
                 "model": "anthropic::claude-opus-5-6", "thinking_level": "high" })
     );
     let options = &send["options"];
@@ -250,8 +254,10 @@ async fn what_the_app_sends_is_whole() {
     assert_eq!(options["provider_options"], effort);
     let told = options["system_prompt"].as_str().unwrap();
     assert!(told.contains("You are the chat of Home"), "{told}");
-    // The policy says `ask`, by which it stays with the conversation.
+    // The policy says `ask`, by which it stays with the conversation, and at
+    // which revision it was made.
     assert_eq!(options["functions"]["ask"], json!(["*"]));
+    assert_eq!(options["functions"]["rev"], chat.rev);
     assert!(json!(chat.who)["options"].is_object(), "the default's own");
 
     // Another harness: no model of iii's, and its own way to call.
@@ -263,6 +269,35 @@ async fn what_the_app_sends_is_whole() {
     assert!(told.contains(&claude.session_id), "{told}");
     // Without an effort the one of the message before would stay.
     assert_eq!(send["options"]["provider_options"], json!({}));
+}
+
+/// The model for new chats is for the next one: under way, a chat keeps its own.
+#[tokio::test]
+async fn a_chat_keeps_the_model_it_began_with() {
+    let (_, engine, chats) = world();
+    let first = get(&chats).await;
+    let another =
+        json!({ "default_model": { "model": "openai::gpt-6", "thinking_level": "lowest" } });
+    engine.says("harness::chat-settings::get", another);
+    // No message yet: it begins with what new chats begin with now.
+    engine.says("session::get", Value::Null);
+    let chat = get(&chats).await;
+    assert_eq!(chat.who.model.as_deref(), Some("gpt-6"));
+
+    let metadata = &first.send.session["metadata"];
+    let record = json!({ "meta": { "session_id": first.session_id, "metadata": metadata } });
+    engine.says("session::get", record);
+    let chat = get(&chats).await;
+    assert_eq!((&chat.who, &chat.send), (&first.who, &first.send));
+    // Also when nobody has a model for new chats any more.
+    let none = json!({ "default_model": null });
+    engine.says("harness::chat-settings::get", none);
+    assert_eq!(get(&chats).await.problem, None);
+    // What the person chooses in it wins.
+    let mut request = run_by("iii");
+    request.who.as_mut().unwrap().model = Some("claude-haiku-5-5".into());
+    let chosen = chats.set(request).await.unwrap();
+    assert_eq!(chosen.who.model.as_deref(), Some("claude-haiku-5-5"));
 }
 
 /// The text is told once, as the chat starts, and what it may do can change.
@@ -361,6 +396,12 @@ async fn what_stands_in_the_way_is_said_and_nothing_is_chosen_for_the_person() {
 
     chats.set(run_by("acp-gemini")).await.unwrap();
     assert_eq!(check(&chats).await, problem("harness_gone", "who"));
+    let chat = chats.get(GetRequest { check: Some(true) }).await.unwrap();
+    let said = chat.problem.unwrap().message;
+    assert!(
+        said.starts_with("Gemini is not on this engine now."),
+        "{said}"
+    );
     // Too slow to say is not gone.
     engine.answers("harness::harnesses::list", Err(Error::Timeout));
     assert_eq!(check(&chats).await, None);
@@ -384,18 +425,10 @@ async fn the_app_is_handed_the_call_that_keeps_by_itself_true() {
         panic!("{:?}", chat.gate);
     };
     assert_eq!(function_id, "approval::let-through");
-    assert_eq!(payload["session_id"], chat.session_id);
-    // Exact ids, and no more than the gate takes.
-    let ids = payload["function_ids"].as_array().unwrap();
-    assert!(ids.contains(&json!("home::look")) && ids.len() <= 500);
-    assert!(ids.iter().all(|id| !id.as_str().unwrap().contains('*')));
-    assert!(!ids.contains(&json!("queue::redrive")), "it asks");
-    let acts = chats.set(may(json!({ "act": "self", "read": "ask" })));
-    let Some(Gate::Call { payload, .. }) = acts.await.unwrap().gate else {
-        panic!("the lines changed: it is called again");
-    };
-    let ids = payload["function_ids"].as_array().unwrap();
-    assert!(ids.contains(&json!("queue::redrive")) && !ids.contains(&json!("home::look")));
+    assert_eq!(
+        payload,
+        json!({ "session_id": chat.session_id, "limits": true })
+    );
 
     // What another harness runs never meets the gate.
     let claude = chats.set(run_by("claude-code")).await.unwrap();
@@ -455,6 +488,9 @@ async fn a_call_that_would_come_to_nothing_is_refused_with_what_to_do() {
         told(&refused().await),
         ("HOME_TALK_MISSING", json!("voice"))
     );
+    // One from before there were calls is there, and says so.
+    engine.says("voice::transcribe", json!({}));
+    assert_eq!(told(&refused().await), ("HOME_TALK_OLD", json!("voice")));
     engine.says("voice::talk::start", takes("language"));
     let old = refused().await;
     assert_eq!(told(&old), ("HOME_TALK_OLD", json!("voice")));
@@ -466,6 +502,12 @@ async fn a_call_that_would_come_to_nothing_is_refused_with_what_to_do() {
     engine.says("voice::talk::start", takes("conversation"));
     engine.says("harness::side-chat::said", takes("session_id"));
     assert_eq!(told(&refused().await), ("HOME_TALK_OLD", json!("harness")));
+    engine.answers("harness::side-chat::said", Err(remote("NOT_FOUND", "")));
+    engine.says("harness::send", json!({}));
+    assert_eq!(told(&refused().await), ("HOME_TALK_OLD", json!("harness")));
+    engine.answers("harness::send", Err(remote("NOT_FOUND", "")));
+    let missing = ("HOME_TALK_MISSING", json!("harness"));
+    assert_eq!(told(&refused().await), missing);
     engine.says("harness::side-chat::said", takes("own"));
 
     // The chat itself could not answer.
@@ -483,7 +525,7 @@ async fn a_call_that_would_come_to_nothing_is_refused_with_what_to_do() {
 
 #[tokio::test]
 async fn what_is_always_allowed_is_counted_and_can_be_forgotten() {
-    let (_, engine, chats) = world();
+    let (store, engine, chats) = world();
     let kept = json!({ "limited": true, "always": ["web::fetch", "session::messages"] });
     engine.says("harness::limits::get", kept);
     let chat = get(&chats).await;
@@ -492,7 +534,20 @@ async fn what_is_always_allowed_is_counted_and_can_be_forgotten() {
         forget_always: Some(true),
         ..SetRequest::default()
     };
+    // Refused, so nothing of it is done.
+    engine.says("harness::limits::forget", json!({ "forgotten": 2 }));
+    let stale = SetRequest {
+        if_rev: Some(7),
+        ..forget()
+    };
+    assert_eq!(code(chats.set(stale).await), "HOME_STALE");
+    store.goes_away();
+    let away = chats.set(forget()).await;
+    assert_eq!(code(away), "HOME_STATE_UNAVAILABLE");
+    store.comes_back(false);
+    assert_eq!(engine.asked("harness::limits::forget"), [] as [Value; 0]);
     // The harness did not do it: nobody is told that it is done.
+    engine.answers("harness::limits::forget", Err(Error::Timeout));
     assert_eq!(code(chats.set(forget()).await), "HOME_HARNESS_UNAVAILABLE");
     assert_eq!(engine.told(), []);
     engine.says("harness::limits::forget", json!({ "forgotten": 2 }));

@@ -53,6 +53,20 @@ pub struct Harness {
     pub words: String,
 }
 
+/// A harness by its id, for a sentence about one that nobody lists now:
+/// "Claude Code" for `claude-code`, "Gemini" for `acp-gemini`.
+pub fn name_of(id: &str) -> String {
+    if id == III {
+        return id.to_string();
+    }
+    let words = id.strip_prefix("acp-").unwrap_or(id).split('-');
+    let words = words.filter(|word| !word.is_empty()).map(|word| {
+        let (first, rest) = word.split_at(word.chars().next().map_or(0, char::len_utf8));
+        first.to_uppercase() + rest
+    });
+    line(&words.collect::<Vec<_>>().join(" "), MAX_NAME)
+}
+
 /// Those of `harness::harnesses::list`, in its order.
 pub fn of(answer: &Value) -> Vec<Harness> {
     let entries = answer["harnesses"]
@@ -71,7 +85,7 @@ fn one(entry: &Value, asks: bool) -> Harness {
     let has = |capability: &str| asks && entry["capabilities"][capability] == true;
     let id = text("id", 64);
     let name = Some(text("name", MAX_NAME)).filter(|name| !name.is_empty());
-    let name = name.unwrap_or_else(|| id.clone());
+    let name = name.unwrap_or_else(|| name_of(&id));
     let own = id == III;
     let knows = match own || has("instructions") {
         true => Knows::Told,
@@ -169,6 +183,19 @@ mod tests {
             all[3].knows_words,
             "It isn't told about Home here. An update of acp-client may change that."
         );
+    }
+
+    #[test]
+    fn one_that_is_gone_still_has_a_name() {
+        for (id, name) in [
+            ("claude-code", "Claude Code"),
+            ("codex", "Codex"),
+            ("acp-gemini", "Gemini"),
+            ("iii", "iii"),
+            ("acp-", ""),
+        ] {
+            assert_eq!(name_of(id), name);
+        }
     }
 
     /// The harness does not hand out what it does not know of, whatever its

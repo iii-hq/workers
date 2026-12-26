@@ -60,17 +60,30 @@ const ON_CHANGED_DESCRIPTION: &str = "Home's chat is another conversation, or wh
 const PERSONS: &str =
     "Who runs Home's chat and what it may do is the person's to choose, in the chat itself";
 
+const PERSONS_CALL: &str = "A call is the person's to begin, on their own screen: it costs money and opens \
+     their microphone";
+
 /// The harness that is the harness worker's own loop, chosen until another is.
 pub const III: &str = "iii";
 /// The approval worker's function that keeps "by itself" true where it runs,
 /// and one that it had before.
 const LET_THROUGH_FN: &str = "approval::let-through";
 const GATE_FN: &str = "approval::get-settings";
-/// What a call goes through, and the field by which each takes a chat that is
-/// no side chat.
-const CALLS: [(&str, &str, &str); 2] = [
-    ("voice", "voice::talk::start", "conversation"),
-    ("harness", "harness::side-chat::said", "own"),
+/// What a call goes through: the worker, the function, the field by which it
+/// takes a chat that is no side chat, and a function that the worker had before.
+const CALLS: [(&str, &str, &str, &str); 2] = [
+    (
+        "voice",
+        "voice::talk::start",
+        "conversation",
+        "voice::transcribe",
+    ),
+    (
+        "harness",
+        "harness::side-chat::said",
+        "own",
+        "harness::send",
+    ),
 ];
 /// What the voice is told before the first word, as the person is asked about
 /// it: the text of `home::look`.
@@ -292,8 +305,9 @@ pub struct Call {
     pub talk: Talk,
 }
 
-/// The call that the app makes before the first message of a `session_id` and
-/// after `may` changes, on an engine with approval-gate.
+/// The call that the app makes before the first message of a `session_id`, on an
+/// engine with approval-gate: by it the four lines do the asking, on a card with
+/// "Always allow this here", and not the approval-gate's mode before them.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Gate {
@@ -532,15 +546,11 @@ impl Chats {
                  \"ask\" or \"never\"",
             ));
         }
-        let forget = request.forget_always.unwrap_or_default();
-        if forget {
-            self.forget(request.if_rev).await?;
-        }
         let choice = self
             .change(|own| {
                 stale(request.if_rev, own)?;
                 let mut next = own.clone();
-                let mut reason = forget.then_some(Reason::Always);
+                let mut reason = None;
                 if let Some(talk) = request.talk.as_ref().filter(|talk| **talk != own.talk) {
                     next.talk = talk.clone();
                     reason = Some(Reason::Talk);
@@ -565,22 +575,34 @@ impl Chats {
                 Ok(reason.map(|reason| (next, reason)))
             })
             .await?;
+        let choice = match request.forget_always {
+            Some(true) => self.forget(choice).await?,
+            _ => choice,
+        };
         Ok(self.said(choice, false).await)
     }
 
-    /// The harness keeps what the person always allows, so it goes first: the
-    /// count that others read next is the new one.
-    async fn forget(&self, if_rev: Option<u64>) -> Result<(), Refusal> {
-        let own = self.choice().await?;
-        stale(if_rev, &own)?;
-        let ask = json!({ "session_id": own.session_id });
+    /// Takes away what the person always allows in this chat. The harness keeps
+    /// it, so it does it before anybody is told; and it comes after the rest,
+    /// which can be refused.
+    async fn forget(&self, choice: Choice) -> Result<Choice, Refusal> {
+        let ask = json!({ "session_id": choice.session_id });
         let forgotten = self.ask("harness::limits::forget", ask, LIST).await;
-        forgotten.map(|_| ()).map_err(|error| {
+        if let Err(error) = forgotten {
             let message = format!(
-                "the harness did not say that it forgot what is always allowed in this chat ({error}). Try again"
+                "the harness did not say that it forgot what is always allowed in this chat ({error}). \
+                 Try again; whatever else was asked for is done"
             );
-            Refusal::new(HARNESS_UNAVAILABLE, message)
-        })
+            return Err(Refusal::new(HARNESS_UNAVAILABLE, message));
+        }
+        let told = self.change(|own| Ok(Some((own.clone(), Reason::Always))));
+        Ok(told.await.unwrap_or_else(|refusal| {
+            tracing::warn!(
+                refusal.message,
+                "nobody is told that what was always allowed is forgotten"
+            );
+            choice
+        }))
     }
 
     pub async fn fresh(&self, request: FreshRequest) -> Result<Chat, Refusal> {
@@ -630,8 +652,8 @@ impl Chats {
     /// What a call needs, with `brief` for the voice. Refused before the person
     /// is asked for a yes: nothing would be done of what they say.
     pub async fn call(&self, brief: String) -> Result<Call, Refusal> {
-        for (worker, function_id, takes) in CALLS {
-            self.takes(worker, function_id, takes).await?;
+        for call in CALLS {
+            self.takes(call).await?;
         }
         let choice = self.choice().await?;
         let (chat, all) = tokio::join!(self.said(choice, true), self.harnesses());
@@ -650,36 +672,48 @@ impl Chats {
                 brief,
                 about: TOLD.to_string(),
                 name: "Home".to_string(),
-                harness_name: name.unwrap_or(chat.who.harness),
+                harness_name: name.unwrap_or_else(|| harnesses::name_of(&chat.who.harness)),
             },
             talk: chat.talk,
         })
     }
 
-    /// Whether `function_id` is there and takes `field`. An engine that does
+    /// Whether the function is there and takes the field. An engine that does
     /// not say stops nobody: the call says it then.
-    async fn takes(&self, worker: &str, function_id: &str, field: &str) -> Result<(), Refusal> {
-        let ask = json!({ "function_id": function_id });
-        let refused = |code, message: String| {
-            let mut refusal = Refusal::new(code, message);
-            refusal.data = Some(json!({ "worker": worker }));
-            Err(refusal)
+    async fn takes(
+        &self,
+        (worker, function_id, field, before): (&str, &str, &str, &str),
+    ) -> Result<(), Refusal> {
+        let info = |function_id: &str| {
+            let ask = json!({ "function_id": function_id });
+            self.ask("engine::functions::info", ask, ASK)
         };
-        match self.ask("engine::functions::info", ask, ASK).await {
-            // As the engine says it of a function that nobody registered.
-            Err(Error::Remote { code, .. }) if code == "NOT_FOUND" => refused(
-                TALK_MISSING,
-                format!(
-                    "Talking with Home needs the {worker} worker, and it is not running on this engine"
-                ),
-            ),
-            Ok(info) if info["request_schema"]["properties"][field].is_null() => refused(
+        // As the engine says it of a function that nobody registered.
+        let absent = |answer: &Result<Value, Error>| matches!(answer, Err(Error::Remote { code, .. }) if code == "NOT_FOUND");
+        let there = info(function_id).await;
+        let old = match &there {
+            Ok(info) => info["request_schema"]["properties"][field].is_null(),
+            Err(_) if !absent(&there) => false,
+            Err(_) if absent(&info(before).await) => {
+                return Err(refused(
+                    TALK_MISSING,
+                    worker,
+                    format!(
+                        "Talking with Home needs the {worker} worker, and it is not running on this engine"
+                    ),
+                ));
+            }
+            Err(_) => true,
+        };
+        match old {
+            false => Ok(()),
+            true => Err(refused(
                 TALK_OLD,
+                worker,
                 format!(
                     "Update the {worker} worker to talk with Home: this one is older than that"
                 ),
-            ),
-            _ => Ok(()),
+            )),
         }
     }
 
@@ -690,7 +724,7 @@ impl Chats {
         let (default, always, gate, wrong) = tokio::join!(
             async {
                 match own_loop && choice.who.model.is_none() {
-                    true => Some(self.default_model().await),
+                    true => Some(self.model_of(&choice.session_id).await),
                     false => None,
                 }
             },
@@ -742,6 +776,20 @@ impl Chats {
         }
     }
 
+    /// The model of a chat of iii for which the person chose none: the one it
+    /// began with, and for one that has not begun the one new chats start with.
+    /// Where nobody can say whether it has, no message goes through either.
+    async fn model_of(&self, session_id: &str) -> Result<Option<DefaultModel>, Option<Problem>> {
+        let ask = json!({ "session_id": session_id });
+        let (chat, default) =
+            tokio::join!(self.ask("session::get", ask, ASK), self.default_model());
+        let chat = chat.unwrap_or_default();
+        match DefaultModel::began(&chat["meta"]["metadata"]["home"]) {
+            Some(began) => Ok(Some(began)),
+            None => default,
+        }
+    }
+
     /// The model new chats of iii start with. `Err`: the harness does not say,
     /// and why, when it is not there at all.
     async fn default_model(&self) -> Result<Option<DefaultModel>, Option<Problem>> {
@@ -769,10 +817,7 @@ impl Chats {
         if new {
             return Some(Gate::Call {
                 function_id: LET_THROUGH_FN.to_string(),
-                payload: json!({
-                    "session_id": choice.session_id,
-                    "function_ids": lines::by_itself(&choice.may),
-                }),
+                payload: json!({ "session_id": choice.session_id, "limits": true }),
             });
         }
         any.then_some(Gate::Old { old: true })
@@ -789,7 +834,7 @@ impl Chats {
         let Some(own) = all.iter().find(|harness| harness.id == who.harness) else {
             let message = format!(
                 "{} is not on this engine now. Its worker may be stopped; or choose who runs Home's chat.",
-                who.harness
+                harnesses::name_of(&who.harness)
             );
             return Some(problem("harness_gone", message, "who"));
         };
@@ -823,6 +868,12 @@ impl Chats {
             problem("model_gone", message, "who")
         })
     }
+}
+
+fn refused(code: &'static str, worker: &str, message: String) -> Refusal {
+    let mut refusal = Refusal::new(code, message);
+    refusal.data = Some(json!({ "worker": worker }));
+    refusal
 }
 
 fn no_harness() -> Problem {
@@ -890,7 +941,9 @@ fn checked(mut who: Who) -> Result<Who, Refusal> {
     Ok(who)
 }
 
-/// `default_model` of the Chat settings.
+/// `default_model` of the Chat settings, as a message says it. The first message
+/// writes it in its session, under `home`.
+#[derive(Debug, Deserialize)]
 struct DefaultModel {
     model: String,
     provider: String,
@@ -898,6 +951,10 @@ struct DefaultModel {
 }
 
 impl DefaultModel {
+    fn began(home: &Value) -> Option<Self> {
+        Self::deserialize(&home["began"]).ok()
+    }
+
     /// `{ model: "<provider>::<id>", thinking_level }`.
     fn of(value: &Value) -> Option<Self> {
         let (provider, model) = value["model"].as_str()?.split_once("::")?;
@@ -948,16 +1005,18 @@ fn send(choice: &Choice, who: &Who) -> Send {
         "system_prompt".into(),
         json!(told::text(&who.harness, &choice.session_id)),
     );
-    options.insert("functions".into(), lines::policy(&choice.may));
+    options.insert("functions".into(), lines::policy(&choice.may, choice.rev));
     let mut metadata = json!({
         "home": { "v": 1 },
         // The harness names the chat after its first answer.
         "title_by": "client",
         "surface": "home",
     });
-    // What the composer of Chats opens the conversation with.
     if let (Some(provider), Some(model)) = (&who.provider, &who.model) {
+        // What the composer of Chats opens the conversation with.
         metadata["model"] = json!(format!("{provider}::{model}"));
+        metadata["home"]["began"] =
+            json!({ "provider": provider, "model": model, "options": who.options });
     }
     if let Some(level) = options.get("thinking_level") {
         metadata["thinking_level"] = level.clone();
@@ -1015,6 +1074,7 @@ pub fn register(iii: &IIIClient, home: &Arc<Home>) -> Vec<FunctionRef> {
             TALK_FN,
             TALK_DESCRIPTION,
             |home, request: TalkRequest| async move {
+                home.person(TALK_FN, PERSONS_CALL).await?;
                 let brief = home.brief(request.device.as_deref()).await?;
                 home.chats.call(brief).await
             },

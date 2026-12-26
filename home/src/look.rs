@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::catalog::Catalog;
 use crate::model::{Board, Item, View};
 use crate::presence::Looking;
-use crate::words::line;
+use crate::words::{line, unquoted};
 
 /// Bytes in the whole text.
 const MAX_TEXT: usize = 6 * 1024;
@@ -162,7 +162,7 @@ fn views(board: &Board, open: &View) -> Vec<String> {
 }
 
 fn widget(item: &Item, catalog: &Catalog) -> String {
-    let kind = line(&item.kind, MAX_KIND);
+    let kind = unquoted(&item.kind, MAX_KIND);
     let what = match catalog.title(&item.kind) {
         Some(title) => format!("{} ({kind})", name(&title)),
         None => format!("{kind} (its worker is not here now)"),
@@ -185,13 +185,13 @@ fn widget(item: &Item, catalog: &Catalog) -> String {
 }
 
 fn name(text: &str) -> String {
-    line(text, MAX_NAME)
+    unquoted(text, MAX_NAME)
 }
 
 fn plain(value: &Value) -> String {
     match value {
         Value::String(text) if text.is_empty() => "\"\"".to_string(),
-        Value::String(text) => text.clone(),
+        Value::String(text) => text.replace('"', "’"),
         Value::Array(all) => all.iter().map(plain).collect::<Vec<_>>().join(", "),
         other => other.to_string(),
     }
