@@ -196,6 +196,9 @@ pub struct ExtTurnRecord {
     /// runs is offered to `<namespace>::harness::steer` (chat-harnesses H24).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub steer: bool,
+    /// The harness declared `said` when the turn started.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub said: bool,
     /// The account the turn runs on, or the pinned one that is gone
     /// (chat-harnesses H22): Claude Code's, or its family's (`family`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -292,6 +295,7 @@ impl ExtTurnRecord {
             // `/compact` was settled when it was accepted.
             compact: false,
             steer: self.steer,
+            said: self.said,
             // Read only when a turn is first sent: a delegated session's
             // later turns keep its parent through the record.
             effort: false,
@@ -1131,14 +1135,13 @@ async fn steer_locked(
         return Ok(false);
     }
     let function_id = format!("{}{STEER_SUFFIX}", record.namespace);
-    let said = crate::said::before(deps, &record.session_id, message).await;
     let mut payload = json!({
         "session_id": record.session_id,
         "turn_id": record.turn_id,
         "harness": record.harness,
-        "message": said.as_ref().unwrap_or(message),
         "user_entry_id": entry_id,
     });
+    let said = crate::said::put(deps, &record.session_id, message, record.said, &mut payload).await;
     if person && record.limits.is_some() {
         payload["person"] = json!(true);
     }
@@ -1165,7 +1168,7 @@ async fn steer_locked(
     // The worker has it: an append that fails now fails the send, and the
     // message reached the agent without a transcript row.
     append_user(deps, &record.session_id, message, entry_id, None).await?;
-    if said.is_some() {
+    if said {
         crate::said::told(deps, &record.session_id).await;
     }
     tracing::info!(session_id = %record.session_id, turn_id = %record.turn_id, entry_id, "a send was taken into the running foreign turn");
@@ -1272,6 +1275,7 @@ async fn launch(
             .map(str::to_string),
         retry: target.retry,
         steer: target.steer,
+        said: target.said,
         account: account.clone(),
         skip_permissions,
         failure: None,
@@ -1337,10 +1341,8 @@ async fn launch(
     let mut said = false;
     match message {
         Some((message, entry_id)) => {
-            let told = crate::said::before(deps, session_id, message).await;
-            payload["message"] = json!(told.as_ref().unwrap_or(message));
+            said = crate::said::put(deps, session_id, message, target.said, &mut payload).await;
             payload["user_entry_id"] = json!(entry_id);
-            said = told.is_some();
         }
         None => payload["retry"] = json!(true),
     }

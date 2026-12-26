@@ -255,6 +255,12 @@ pub struct HarnessCapabilities {
     /// for the turn to end.
     #[serde(default)]
     pub steer: bool,
+    /// What was said aloud in the conversation and its agent has not read
+    /// (home-views H63) reaches the agent beside the next message, as the
+    /// turn's or the steer's `said`. Without it that is put at the head of the
+    /// message itself.
+    #[serde(default)]
+    pub said: bool,
     /// The conversation's background shells and monitors, in
     /// `<id>::background::list|read|stop|on-changed` with acp-client's wire
     /// (chat-harnesses H26): the Chat shows its background tray when the
@@ -397,6 +403,7 @@ pub fn iii_entry() -> HarnessEntry {
             accounts: true,
             retry: true,
             steer: true,
+            said: true,
             background: false,
             permissions: false,
             delegation: false,
@@ -1106,6 +1113,9 @@ pub struct ForeignTarget {
     /// The harness declares `steer`: a send while its turn runs is handed to
     /// `<namespace>::harness::steer` before it would be queued.
     pub steer: bool,
+    /// The harness declares `said`: what was said aloud reaches its agent
+    /// beside the message, as the turn's `said`.
+    pub said: bool,
     /// The harness declares `effort`: a turn's `thinking_level` reaches its
     /// effort control.
     pub effort: bool,
@@ -1176,6 +1186,7 @@ pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> 
                 retry: entry.capabilities.retry,
                 compact: entry.capabilities.compact,
                 steer: entry.capabilities.steer,
+                said: entry.capabilities.said,
                 effort: entry.capabilities.effort,
                 permissions: entry.capabilities.permissions,
                 delegation: entry.capabilities.delegation,
@@ -2079,6 +2090,7 @@ mod tests {
                 retry: false,
                 compact: false,
                 steer: false,
+                said: false,
                 effort: false,
                 permissions: false,
                 delegation: false,

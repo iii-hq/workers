@@ -11,6 +11,21 @@ async fn stack() -> Stack {
     stack
 }
 
+/// [`stack`], of a harness that takes what was said apart from the message, in
+/// a turn that runs too.
+async fn apart() -> Stack {
+    let functions = ["describe", "turn", "steer"].map(|name| format!("acp-fake::harness::{name}"));
+    let functions: Vec<_> = functions.iter().map(String::as_str).collect();
+    let stack = Stack::new().await.with_registry(&functions).await;
+    foreign_session(&stack);
+    let describe = json!({ "id": "acp-fake", "name": "Fake", "worker": "fake", "state": "ready",
+        "capabilities": { "stop": true, "steer": true, "said": true } });
+    let mut data = stack.data.lock().unwrap();
+    data.describe.insert("acp-fake".into(), describe);
+    drop(data);
+    stack
+}
+
 async fn aloud(stack: &Stack, id: &str, by: SaidBy, text: &str) -> SaidResponse {
     let request = SaidRequest {
         session_id: "s1".into(),
@@ -98,6 +113,43 @@ async fn what_was_said_and_not_sent_goes_before_the_next_message() {
     end(&stack).await;
     send(&stack, "And now?", "k-2").await.unwrap();
     assert_eq!(got(&stack), "And now?");
+}
+
+// Prevents: the person's own words taken for text they pasted, or typed under
+// a note, as Claude Code marks a message of many lines.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_persons_message_goes_as_they_wrote_it_and_what_was_said_beside_it() {
+    let stack = apart().await;
+    aloud(&stack, "k-w1", SaidBy::Person, "What is on my Home?").await;
+    aloud(&stack, "k-w2", SaidBy::Voice, "Orders and tides.").await;
+    // A command carries nothing, and what is sent into its turn does.
+    let command = json!({ "session_id": "s1", "message": "/status" });
+    handle(&stack.deps, request(command)).await.unwrap();
+    let turn = stack.calls("acp-fake::harness::turn").pop().unwrap();
+    assert!(turn.get("said").is_none(), "{turn}");
+    let steered = send(&stack, "Take the last one off", "k-1").await.unwrap();
+    assert_eq!(steered.merged, Some(true));
+    let steer = stack.calls("acp-fake::harness::steer").pop().unwrap();
+    let shown = stack.appended("s1").pop().unwrap();
+    assert_eq!(steer["message"], shown["message"]);
+    let said = steer["said"].as_str().unwrap();
+    assert!(
+        said.ends_with("\nPerson: What is on my Home?\nVoice: Orders and tides."),
+        "{said}"
+    );
+    assert!(said.starts_with("[Said aloud here"), "acp-client: {said}");
+    end(&stack).await;
+
+    aloud(&stack, "k-w3", SaidBy::Person, "Thanks").await;
+    send(&stack, "And now?", "k-2").await.unwrap();
+    assert_eq!(got(&stack), "And now?");
+    let turn = stack.calls("acp-fake::harness::turn").pop().unwrap();
+    let said = turn["said"].as_str().unwrap();
+    assert!(said.ends_with("]\nPerson: Thanks"), "once: {said}");
+    end(&stack).await;
+    send(&stack, "Good", "k-3").await.unwrap();
+    let turn = stack.calls("acp-fake::harness::turn").pop().unwrap();
+    assert!(turn.get("said").is_none(), "{turn}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
