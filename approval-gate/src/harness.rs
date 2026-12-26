@@ -8,10 +8,12 @@ use iii_sdk::errors::Error;
 use iii_sdk::{CallRequest, IIIClient};
 use serde_json::{Value, json};
 
-/// Releasing a call answers when the call is over. The harness ends one that takes
-/// too long (`dispatch_timeout_ms`, 5 minutes unless configured), so this only has
-/// to outlast it: a wait that ends first reports a running call as a failed release
-/// and puts it back in the inbox.
+use crate::types::Standing;
+
+/// The harness answers once the decision is on its record, and one of before that when the
+/// call it released is over: it ends one that takes too long (`dispatch_timeout_ms`, 5 minutes
+/// unless configured), so this only has to outlast it. A wait that ends first reports a call
+/// that was released as a failed release, and puts it back in the inbox while it runs.
 const RELEASE_TIMEOUT_MS: u64 = 60 * 60 * 1000;
 
 pub async fn function_resolve(iii: &IIIClient, payload: Value) -> Result<Value, Error> {
@@ -24,6 +26,46 @@ fn resolve_request(payload: Value) -> CallRequest {
         payload,
         action: None,
         timeout_ms: Some(RELEASE_TIMEOUT_MS),
+    }
+}
+
+/// The decision that stands for the hold the reply is about, which an older
+/// harness does not say.
+pub fn standing(reply: &Value) -> Option<Standing> {
+    match reply["answer"].as_str()? {
+        "released" => Some(Standing::Approved),
+        "ran" => Some(Standing::Ran),
+        "delivered" => Some(Standing::Denied),
+        _ => None,
+    }
+}
+
+/// The decision that stands for the hold of a call since `pending_at`. `None`
+/// when the harness does not know, or does not answer soon.
+pub async fn read_standing(
+    iii: &IIIClient,
+    session_id: &str,
+    function_call_id: &str,
+    pending_at: i64,
+) -> Option<Standing> {
+    let read = iii.call(CallRequest {
+        function_id: "harness::function::resolve".into(),
+        payload: json!({
+            "session_id": session_id,
+            "turn_id": "",
+            "function_call_id": function_call_id,
+            "action": "read",
+            "hold": pending_at,
+        }),
+        action: None,
+        timeout_ms: Some(5_000),
+    });
+    match read.await {
+        Ok(reply) => standing(&reply),
+        Err(error) => {
+            tracing::warn!(session_id, function_call_id, %error, "could not read the decision that stands");
+            None
+        }
     }
 }
 

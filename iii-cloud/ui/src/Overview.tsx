@@ -3,7 +3,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { Button } from '@iii-dev/console-ui'
-import { ArrowUpRight, FolderOpen, GitBranch, GitCommitHorizontal, ScrollText, Undo2 } from '@iii-workers/icons'
+import { ArrowUpRight, FolderOpen, GitBranch, GitCommitHorizontal, Rocket, ScrollText, Undo2 } from '@iii-workers/icons'
 import { useEffect, useState } from 'react'
 import { useCloud } from './api'
 import { clock } from './asked'
@@ -14,6 +14,7 @@ import { useMembers } from './EnvDeploys'
 import {
   blockedNext,
   crashLoopOf,
+  failedNext,
   liveOf,
   NextCard,
   nextAction,
@@ -27,8 +28,10 @@ import {
   WatchWarn,
 } from './EnvOverview'
 import { PlanIssues, usePlanBlock } from './EnvSide'
-import { blockingCount } from './findings'
+import { blockingCount, type CheckStand, checkStand } from './findings'
+import { FixLineCard, useUnfixed } from './fixLine'
 import { OpenInIde, workspaceDir } from './ide'
+import { useFix } from './miniState'
 import {
   ago,
   barLeft,
@@ -36,6 +39,8 @@ import {
   DOING,
   deployOrigin,
   envPageUrl,
+  failsThereToo,
+  healthNow,
   lapse,
   needsAction,
   plainMessage,
@@ -211,6 +216,16 @@ const DOMAIN: Record<string, [string, cl.CloudTone]> = {
   failed: ['failed', 'alert'],
 }
 
+const CHECK_TONE: Record<CheckStand, cl.CloudTone> = {
+  none: 'idle',
+  running: 'info',
+  live: 'ok',
+  passed: 'ok',
+  fix: 'alert',
+  plan: 'warn',
+  not_ready: 'alert',
+}
+
 /** The five cells under the head: what serves, the check, the workers, the engine and the logs' errors. */
 function EnvKpis({
   status,
@@ -229,6 +244,7 @@ function EnvKpis({
 }) {
   const c = status.check?.environment_id === envId ? status.check : null
   const n = blockingCount(status, envId)
+  const stand = checkStand(status, envId, serving)
   const ws = health?.workers ?? []
   const up = ws.filter((w) => w.ready).length
   const groups = machines?.groups ?? []
@@ -248,17 +264,26 @@ function EnvKpis({
       />
       <cl.Kpi
         label="Check"
-        tone={!c ? 'idle' : c.run?.status === 'running' ? 'info' : c.ready ? 'ok' : 'alert'}
+        tone={CHECK_TONE[stand]}
         value={
           !c
             ? 'Not checked'
-            : c.run?.status === 'running'
+            : stand === 'running'
               ? 'Checking'
-              : c.ready
-                ? `${sha7(c.commit)} passed`
-                : `${sha7(c.commit)} ${n ? plural(n, 'problem') : 'not ready'}`
+              : `${sha7(c.commit)} ${stand === 'fix' ? plural(n, 'problem') : stand === 'plan' ? 'plan passed' : stand === 'not_ready' ? 'not ready' : stand}`
         }
-        sub={c ? `here at ${clock(c.checked_at)}, the way iii cloud runs it` : 'Check before the first deploy'}
+        sub={
+          stand === 'live'
+            ? 'Nothing new to deploy'
+            : stand === 'plan'
+              ? (failsThereToo(c?.run?.error?.code)?.what ??
+                `the local run ${c?.run ? "didn't finish" : "hasn't started"}`)
+              : c
+                ? `here at ${clock(c.checked_at)}, the way iii cloud runs it`
+                : serving
+                  ? 'Check before the next deploy'
+                  : 'Check before the first deploy'
+        }
       />
       <cl.Kpi
         label="Workers"
@@ -550,8 +575,10 @@ export function EnvHome({
   const waiting = status.secrets.some((r) => r.state === 'waiting')
   const values = useValues(host, status, (first || waiting) && c ? { manifest: c.manifest || null } : null)
   const { promote, read: promoteRead, retry: retryPromote } = usePromote(host, status, envId, live)
+  const fix = useFix()
   const next = nextAction(status, envId, {
     promote,
+    fix,
     live,
     cloud: cloud?.deployments,
     members,
@@ -569,12 +596,18 @@ export function EnvHome({
   const loading = !live && !!env && !cloud && feedRead !== 'failed'
   // While the watch is open it reads the health and the machines itself, every 15 s: the page uses those.
   const reads = useEnvReads(host, status, envId, !!live && !watch.open, !!live)
-  const health = watch.open ? watch.health : reads.health.data
+  const health = healthNow(watch.open ? watch.health : reads.health.data, live?.since)
   const machines = watch.open ? watch.machines : reads.machines
   const lines = useEnvLines()
   const [rollingBack, setRollingBack] = useState<CloudDeployment | null>(null)
   const [retrying, setRetrying] = useState<Deploy | null>(null)
   const failed = next.state === 'failed' ? (status.deploys.find((d) => d.id === next.deployId) ?? null) : null
+  // Another fix comes first: the newest failure keeps its own way to be fixed, under it (D-158).
+  const besides = ['fix', 'agent', 'you'].includes(next.state)
+    ? failedNext(status, envId, { live, cloud: cloud?.deployments })
+    : null
+  const unfixed = status.deploys.find((d) => d.id === besides?.deployId)
+  const offer = useUnfixed(status, unfixed)
   const missing = useMissing(host, status, envId, failed, live)
   const target = rollbackTarget(cloud?.deployments)
   // The warning panel shows whenever iii cloud says a worker keeps restarting, in the window or after it; the quiet
@@ -661,6 +694,11 @@ export function EnvHome({
                   buttons={
                     failed ? (
                       <FailedActions host={host} status={status} deploy={failed} go={go} onRetry={setRetrying} />
+                    ) : next.state === 'fix' && fix?.next ? (
+                      <Button variant="primary" size="sm" disabled={fix.next.busy} onClick={fix.next.run}>
+                        {fix.deploys ? <Rocket aria-hidden /> : null}
+                        {fix.next.label}
+                      </Button>
                     ) : next.promote ? (
                       <PromoteAction host={host} status={status} promote={next.promote} />
                     ) : undefined
@@ -686,6 +724,20 @@ export function EnvHome({
                 </NextCard>
               )}
             </Guard>
+            <FixLineCard host={host} status={status} />
+            {besides && unfixed && offer && !restarting ? (
+              <NextCard
+                host={host}
+                status={status}
+                envId={envId}
+                next={besides}
+                go={go}
+                label="Also"
+                buttons={
+                  <FailedActions host={host} status={status} deploy={unfixed} go={go} onRetry={setRetrying} peek />
+                }
+              />
+            ) : null}
             {/* Something else comes first (the check waits for you, a deploy goes): what blocks the branch still shows. */}
             {plan.issues && next.state !== 'blocked' && !restarting ? (
               <NextCard

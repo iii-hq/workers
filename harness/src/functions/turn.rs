@@ -39,6 +39,10 @@ pub async fn handle(deps: &Deps, payload: TurnStepPayload) -> Result<TurnStepRes
         .filter(|p| !p.trim().is_empty());
     let hints = deps.session().await.turn_hints(&session_id).await;
     let session_name = hints.title;
+    // The turn's Execution Context (local control plane): this session is the
+    // activity on whose behalf every call of the step is made, its root is
+    // the root of its tree, and its project rides along.
+    let activity = crate::activity::context::turn_baggage(&session_id, &hints.metadata);
     let is_subagent = payload.depth > 0;
     let kind = if is_subagent {
         "harness.subagent"
@@ -56,6 +60,7 @@ pub async fn handle(deps: &Deps, payload: TurnStepPayload) -> Result<TurnStepRes
         ("iii.tag.kind", kind),
         ("iii.own_namespace", own.as_str()),
     ];
+    baggage.extend(activity.iter().map(|(key, value)| (*key, value.as_str())));
     if let Some(preview) = preview.as_deref() {
         baggage.push(("iii.tag.message", preview));
     }

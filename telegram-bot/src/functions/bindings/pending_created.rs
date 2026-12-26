@@ -6,7 +6,7 @@ use iii_sdk::errors::Error;
 use crate::clients::telegram;
 use crate::deps::Deps;
 use crate::kv;
-use crate::types::PendingApprovalRecord;
+use crate::types::{ApprovalMessage, PendingApprovalRecord};
 
 use super::message_added::BindingAck;
 
@@ -28,7 +28,30 @@ pub async fn handle_internal(
         return Ok(BindingAck { ok: true });
     };
 
-    let token = short_token(&record.function_call_id);
+    // Which hold the message sent shows: only its own end closes it.
+    let keep = async |message_id: i64| {
+        let message = ApprovalMessage {
+            message_id,
+            pending_at: record.pending_at,
+        };
+        let (session, call) = (&record.session_id, &record.function_call_id);
+        kv::set_approval_message(deps, session, call, &message).await
+    };
+
+    // Somebody `bridge_users` lets talk to the agent does not decide for the
+    // person, who is asked where the channel sends.
+    if !crate::channel::may_decide(deps, chat_id).await? {
+        let waits = "This needs the owner of this machine. It goes on when they answer.";
+        keep(telegram::send_message(deps, chat_id, waits, None, None).await?).await?;
+        return Ok(BindingAck { ok: true });
+    }
+
+    // A call can be held again, for something else: each message's buttons
+    // carry the hold it shows.
+    let token = short_token(&match record.pending_at {
+        Some(at) => format!("{}@{at}", record.function_call_id),
+        None => record.function_call_id.clone(),
+    });
     kv::store_approval_callback(
         deps,
         &token,
@@ -37,6 +60,7 @@ pub async fn handle_internal(
             function_call_id: record.function_call_id.clone(),
             function_id: record.function_id.clone(),
             namespace: record.namespace.clone(),
+            pending_at: record.pending_at,
         },
     )
     .await?;
@@ -51,20 +75,13 @@ pub async fn handle_internal(
         vec![("Approve always".into(), format!("w:{token}"))],
     ]);
 
-    let message_id = telegram::send_message(deps, chat_id, &prompt, Some(keyboard), None).await?;
-    kv::set_approval_message_id(
-        deps,
-        &record.session_id,
-        &record.function_call_id,
-        message_id,
-    )
-    .await?;
+    keep(telegram::send_message(deps, chat_id, &prompt, Some(keyboard), None).await?).await?;
     Ok(BindingAck { ok: true })
 }
 
-fn short_token(function_call_id: &str) -> String {
+fn short_token(held: &str) -> String {
     let mut hash: u64 = 0;
-    for b in function_call_id.bytes() {
+    for b in held.bytes() {
         hash = hash.wrapping_mul(31).wrapping_add(u64::from(b));
     }
     format!("{:08x}", hash & 0xffff_ffff)

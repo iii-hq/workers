@@ -29,6 +29,19 @@ pub struct Home {
     pub checkout: Option<String>,
 }
 
+impl Home {
+    pub fn of(p: &Project) -> Self {
+        let known = |t: &String| Some(t.clone()).filter(|t| !t.is_empty());
+        Self {
+            cloud_project_id: p.cloud_project.as_ref().map(|c| c.id.clone()),
+            project: p.cloud_project.as_ref().map(|c| c.name.clone()),
+            project_slug: p.cloud_project.as_ref().and_then(|c| known(&c.slug)),
+            repository: known(&p.repository),
+            checkout: known(&p.path),
+        }
+    }
+}
+
 /// An environment, its team and its project.
 #[derive(Debug, Clone)]
 pub struct Site {
@@ -226,6 +239,13 @@ pub fn checkout_of(ctx: &Ctx, workspace: &Path) -> Option<PathBuf> {
             .iter()
             .filter(|h| !h.workspace_path.is_empty() && Path::new(&h.workspace_path) == workspace)
             .find_map(|h| h.live.home.as_ref()?.checkout.clone())
+            .or_else(|| {
+                let is_its = |p: &&Project| {
+                    let copy = p.workspace.as_ref();
+                    copy.is_some_and(|w| Path::new(&w.path) == workspace)
+                };
+                s.projects_in_use().find(is_its).map(|p| p.path.clone())
+            })
             .or_else(|| s.project.as_ref().map(|p| p.path.clone()))
             .map(PathBuf::from)
     })
@@ -234,23 +254,88 @@ pub fn checkout_of(ctx: &Ctx, workspace: &Path) -> Option<PathBuf> {
 /// `check::selected_for`, for a read of iii cloud: a question about a project whose code is not here reads its
 /// deployments too. Its workspace is then empty, and nothing may use it.
 pub async fn to_read(ctx: &Ctx, handoff_id: Option<&str>) -> Res<crate::check::Selected> {
+    let nowhere = |h: &&Handoff| h.live.home.is_some() && h.workspace_path.is_empty();
     let own = handoff_id.and_then(|id| {
-        ctx.store.read(|s| {
-            let h = s.handoffs.iter().find(|h| h.is(id))?;
-            if h.live.home.is_none() || !h.workspace_path.is_empty() {
-                return None;
-            }
-            Some(crate::check::Selected {
-                workspace: PathBuf::new(),
-                env: h.env.clone()?,
-                team_id: h.team_id.clone(),
-            })
-        })
+        let of = |s: &crate::store::State| s.handoffs.iter().find(|h| h.is(id)).cloned();
+        ctx.store.read(of).filter(|h| nowhere(&h))
     });
-    match own {
-        Some(sel) => Ok(sel),
+    match own.as_ref().and_then(|h| Some((h, h.env.clone()?))) {
+        Some((h, env)) => Ok(crate::check::Selected {
+            workspace: PathBuf::new(),
+            env,
+            team_id: h.team_id.clone(),
+            project: project_of(ctx, h).map(Box::new),
+        }),
         None => crate::check::selected_for(ctx, handoff_id).await,
     }
+}
+
+/// The project a hand-off is of, as a selection has it: the one it was asked for with, the page's while that is its
+/// own, else one of what its `Home` keeps. Never another project than its own.
+pub fn project_of(ctx: &Ctx, h: &Handoff) -> Option<Project> {
+    if let Some(fix) = &h.fix {
+        return Some(fix.project.clone());
+    }
+    ctx.store.read(|s| {
+        let page = s.project.as_ref();
+        let Some(home) = &h.live.home else {
+            return page.cloned();
+        };
+        let path = home.checkout.clone().unwrap_or_default();
+        let is_its = |p: &&Project| {
+            p.cloud_project.as_ref().map(|c| &c.id) == home.cloud_project_id.as_ref()
+                && (path.is_empty() || p.path == path)
+        };
+        if let Some(p) = page.filter(is_its) {
+            return Some(p.clone());
+        }
+        let repository = home.repository.clone().unwrap_or_default();
+        let origin = origin(s, h)?;
+        let teams = s.connection.iter().flat_map(|c| &c.teams);
+        Some(Project {
+            // Another project's default branch says nothing about this one's.
+            default_branch: page
+                .filter(|p| p.repository.eq_ignore_ascii_case(&repository))
+                .and_then(|p| p.default_branch.clone()),
+            team: origin.team_slug.map(|slug| TeamRef {
+                id: h.team_id.clone(),
+                name: teams
+                    .filter(|t| t.id == h.team_id)
+                    .map(|t| t.name.clone())
+                    .next()
+                    .unwrap_or_default(),
+                slug,
+            }),
+            cloud_project: home.cloud_project_id.clone().map(|id| CloudProject {
+                id,
+                name: home.project.clone().unwrap_or_default(),
+                slug: home.project_slug.clone().unwrap_or_default(),
+                created_at: None,
+                last_deployment_at: None,
+            }),
+            path,
+            repository,
+            checkout: Checkout {
+                branch: None,
+                head: String::new(),
+                changed_files: vec![],
+                ahead: 0,
+                not_served: None,
+                live_as_another: vec![],
+                unsent: None,
+                branches: vec![],
+            },
+            teams: vec![],
+            cloud_projects: vec![],
+            other_cloud_projects: vec![],
+            environment: h.env.clone(),
+            environments: vec![],
+            importable: None,
+            github_access: None,
+            workspace: None,
+            fell_back_from: None,
+        })
+    })
 }
 
 /// Where a hand-off's deployment is made from: its own project, as its links and its follower need it.

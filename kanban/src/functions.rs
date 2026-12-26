@@ -77,6 +77,8 @@ pub struct Ctx {
     pub config: ConfigCell,
     /// Board dispatch ([`crate::dispatch`]): poked after every write.
     pub dispatch: crate::dispatch::Dispatcher,
+    /// The activity provider ([`crate::activities`]): told after every write.
+    pub activities: crate::activities::Provider,
 }
 
 /* ── requests ─────────────────────────────────────────────────────────── */
@@ -779,6 +781,11 @@ pub(crate) async fn apply<T>(
     if let Some(event) = comment_event(&ctx.iii, &outcome, at) {
         emit_comment(&ctx.iii, &event).await;
     }
+    crate::activities::publish(
+        ctx,
+        outcome.tickets.iter().map(|view| view.ticket.id.as_str()),
+    )
+    .await;
     if crate::dispatch::relevant(
         &config_snapshot(&ctx.config).dispatch,
         outcome.tickets.iter().map(|view| &view.ticket),
@@ -973,6 +980,7 @@ async fn ticket_create(ctx: Arc<Ctx>, input: TicketCreateInput) -> Result<Ticket
         project: input.project,
         release: input.release,
         actor: input.actor,
+        started_from: iii_activity::ExecutionContext::current().started_from,
     };
     let outcome = apply(&ctx, "ticket.created", |board, context, at| {
         let ticket = board::create_ticket(board, &create, context, at)?;

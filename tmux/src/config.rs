@@ -22,6 +22,8 @@ pub struct WorkerConfig {
     pub socket_path: Option<String>,
     /// How often the live feed re-reads sessions, windows and agent state, in milliseconds.
     pub poll_interval_ms: u64,
+    /// While the control plane observes `tmux::activities::on-changed`, how often agents in panes are looked at to publish their activities and attention items, in milliseconds. The Console page's own loop (`poll_interval_ms`) runs only while the page is open.
+    pub activity_poll_interval_ms: u64,
     /// How often the process table and listening ports are re-scanned, in milliseconds.
     pub ports_interval_ms: u64,
     /// An agent without `working_patterns` counts as working while its pane changed within this window, in milliseconds.
@@ -59,6 +61,7 @@ impl Default for WorkerConfig {
             socket_name: None,
             socket_path: None,
             poll_interval_ms: 1_000,
+            activity_poll_interval_ms: 5_000,
             ports_interval_ms: 3_000,
             busy_window_ms: 2_000,
             command_timeout_ms: 5_000,
@@ -176,6 +179,9 @@ impl WorkerConfig {
         if !(250..=60_000).contains(&self.poll_interval_ms) {
             return Err("poll_interval_ms must be between 250 and 60000".to_string());
         }
+        if !(1_000..=300_000).contains(&self.activity_poll_interval_ms) {
+            return Err("activity_poll_interval_ms must be between 1000 and 300000".to_string());
+        }
         if !(1_000..=300_000).contains(&self.ports_interval_ms) {
             return Err("ports_interval_ms must be between 1000 and 300000".to_string());
         }
@@ -252,5 +258,15 @@ mod tests {
             ..WorkerConfig::default()
         };
         assert!(config.validate().is_err());
+        let config = WorkerConfig {
+            activity_poll_interval_ms: 10,
+            ..WorkerConfig::default()
+        };
+        assert!(config.validate().unwrap_err().contains("activity_poll"));
+    }
+
+    #[test]
+    fn the_activity_loop_defaults_to_five_seconds() {
+        assert_eq!(WorkerConfig::default().activity_poll_interval_ms, 5_000);
     }
 }

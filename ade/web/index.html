@@ -74,6 +74,14 @@
         }
       }
     </script>
+    <!-- What nearly every injected script imports. The browser finds these only
+         after it parsed one of those scripts, behind the downloads of all the
+         others, and no page mounts without them. After the map, never before. -->
+    <link rel="modulepreload" href="./vendor/react.js" />
+    <link rel="modulepreload" href="./vendor/react-dom.js" />
+    <link rel="modulepreload" href="./vendor/jsx-runtime.js" />
+    <link rel="modulepreload" href="./vendor/console-ui.js" />
+    <link rel="modulepreload" href="./vendor/icons.js" />
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

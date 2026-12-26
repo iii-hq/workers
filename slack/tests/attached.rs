@@ -25,6 +25,7 @@ fn file(id: &str, name: &str, mime: &str, size: u64) -> SlackFile {
     SlackFile {
         id: id.into(),
         name: Some(name.into()),
+        title: None,
         mimetype: Some(mime.into()),
         size: Some(size),
     }

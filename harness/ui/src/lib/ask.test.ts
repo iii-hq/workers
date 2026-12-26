@@ -1,6 +1,7 @@
 import type { FunctionCallMessage } from '@iii-dev/console-ui'
 import { describe, expect, it, vi } from 'vitest'
 import {
+  answeredBy,
   askCardState,
   type AskEntry,
   mayDismiss,
@@ -793,5 +794,32 @@ describe('detailLines', () => {
       label: 'Files:',
       items: ['src/a.ts (new)', 'src/<name>.ts x3', 'README.md (updated)'],
     })
+  })
+})
+
+describe('who answered, on the card (D-295)', () => {
+  const said = (channel: string, user?: string, answers: AskEntry['answers'] = [{ header: 'Scope', choice: 'All' }]) =>
+    answeredBy({ by: { channel, user }, answers })
+
+  it('is said in words, never by an id', () => {
+    expect(said('control-plane', 'local')).toBe('Answered by you.')
+    expect(said('control-plane', 'b9446a0d-fdc5-4a8e-9d53-2f6f3c0f8a11')).toBe('Answered by you · iii cloud.')
+    expect(said('control-plane', 'web')).toBe('Answered by you · iii cloud.')
+    expect(said('control-plane', 'slack')).toBe('Answered from Slack.')
+    expect(said('control-plane')).toBe('Answered from Activity.')
+    for (const user of [undefined, 'local', 'b9446a0d']) {
+      expect(said('chat', user)).toBe('Answered in the chat.')
+      expect(said('kanban', user)).toBe('Answered from the board.')
+      expect(said('notification', user)).toBe('Answered by you, from a notification.')
+      expect(said('message', user)).toBe('Answered.')
+    }
+  })
+
+  it('says so when every question was left to the agent, and only then', () => {
+    const skipped = { header: 'Region', skipped: true }
+    expect(said('control-plane', 'local', [skipped, skipped])).toBe('Left to the agent by you.')
+    expect(said('chat', undefined, [skipped])).toBe('Left to the agent in the chat.')
+    expect(said('control-plane', 'local', [skipped, { header: 'Scope', choice: 'All' }])).toBe('Answered by you.')
+    expect(said('control-plane', 'local', [])).toBe('Answered by you.')
   })
 })

@@ -305,7 +305,7 @@ pub fn rearm<'a>(ledger: &'a Ledger, tool: &str, suggestions: &[Value]) -> Optio
 /// Claude Code's file-editing tools, which its "accept edits" mode covers.
 pub const EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 
-fn accepts_edits(entry: &Value) -> bool {
+pub(crate) fn accepts_edits(entry: &Value) -> bool {
     entry["type"] == "setMode" && entry["mode"] == "acceptEdits"
 }
 
@@ -549,6 +549,15 @@ pub fn settings_rules(settings: &Value) -> Vec<(String, usize, String)> {
         }
     }
     out
+}
+
+/// Whether a settings file's `ask` rules name one of Claude Code's edit tools,
+/// or any tool.
+fn asks_for_edits(settings: &Value) -> bool {
+    settings_rules(settings).iter().any(|(behavior, _, text)| {
+        let tool = text.split('(').next().unwrap_or_default().trim();
+        behavior == "ask" && (EDIT_TOOLS.contains(&tool) || tool.contains('*'))
+    })
 }
 
 /// A settings rule's id: `<prefix>_<behavior>:<index>:<sha8(text)>`, so a
@@ -798,6 +807,24 @@ fn args_mode(args: &[String]) -> Option<String> {
 }
 
 impl Worker {
+    /// Whether the person wants to be asked about each edit of `id`: a rule in
+    /// the settings Claude Code runs it with says so, or those can't be read.
+    pub(crate) fn wants_edits_asked(&self, id: &str) -> bool {
+        let Some((cwd, folder)) = self.with(id, |s| (s.cwd.clone(), s.config_dir.clone())) else {
+            return true;
+        };
+        let config = self.config.on(folder.as_deref());
+        let more = config.claude_args.iter();
+        let mut files = settings_files(&cwd, &config)
+            .into_iter()
+            .chain(crate::cli::skip::managed_files());
+        more.clone().any(|arg| arg.starts_with("--settings"))
+            || files.any(|file| match std::fs::read(file) {
+                Ok(text) => serde_json::from_slice(&text).map_or(true, |s| asks_for_edits(&s)),
+                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+            })
+    }
+
     /// The conversation whose rules `id` follows (a sub-agent's are its parent's).
     pub(crate) fn rules_owner(&self, id: &str) -> Option<String> {
         self.with(id, |s| {

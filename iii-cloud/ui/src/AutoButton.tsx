@@ -6,10 +6,10 @@ import { Bot } from '@iii-workers/icons'
 import { useState } from 'react'
 import { isLaunching, setLaunch, useLaunch } from './asked'
 import { retryPayload } from './CheckStage'
-import { handOff } from './handoff'
+import { handOff, openUnsent, publish } from './handoff'
 import { hubOf, useActions } from './hub'
 import { NextButton, OnItButton, useNext } from './miniState'
-import { agentOn, recommendedMode } from './model'
+import { agentOn, recommendedMode, unsent } from './model'
 import type { AutoMode, Check, Status } from './types'
 
 const CHOICES: Record<AutoMode, { label: string; what: string }> = {
@@ -47,9 +47,38 @@ export async function withCheck(
 /** `onCheck`: on the Check its own head is the next action, so a done agent leaves no button here. */
 export function AutoButton({ host, status, onCheck }: { host: Host; status: Status; onCheck?: boolean }) {
   const next = useNext()
+  // Its message was left in the chat and not sent: nobody is on it yet.
+  if (unsent(status.agent))
+    return (
+      <Button variant="secondary" onClick={() => void openUnsent(host, status)}>
+        Open chat
+      </Button>
+    )
   if (agentOn(status)) return <OnItButton status={status} />
   if (next) return onCheck ? null : <NextButton next={next} />
   return <AskAuto host={host} status={status} />
+}
+
+export const PUBLISH = 'Publish with your agent'
+
+/**
+ * The commits of the person's folder to production, in one press: the request iii cloud makes for them. The agent
+ * brings them into its copy, checks them and opens the pull request; it waits in Needs you with Deploy.
+ */
+export function PublishButton({ host, status, size }: { host: Host; status: Status; size?: 'sm' }) {
+  const launching = useLaunch()?.kind === 'launching'
+  const env = status.project?.environment
+  // No agent here: the way that is always there.
+  if (!host.chat?.compose)
+    return (
+      <p className="iii-cloud-desc">{`Push them and open a pull request into ${env?.branch ?? 'its branch'}: ${env?.name ?? 'it'} deploys when it is merged.`}</p>
+    )
+  return (
+    <Button size={size} disabled={launching} onClick={() => void publish(host, status)}>
+      <Bot aria-hidden />
+      {PUBLISH}
+    </Button>
+  )
 }
 
 function AskAuto({ host, status }: { host: Host; status: Status }) {

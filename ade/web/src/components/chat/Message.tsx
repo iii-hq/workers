@@ -107,18 +107,21 @@ interface MessageProps {
     functionCallId: string,
     decision: 'allow' | 'deny',
     namespace?: string,
+    pendingAt?: number,
   ) => Promise<void>
   onAlwaysAllow?: (
     sessionId: string,
     functionCallId: string,
     functionId: string,
     namespace?: string,
+    pendingAt?: number,
   ) => Promise<void>
   onResolveFilesystemAccess?: (
     sessionId: string,
     functionCallId: string,
     action: FilesystemAccessAction,
     namespace?: string,
+    pendingAt?: number,
   ) => Promise<void>
   onManageFilesystemAccess?: () => void
   workingDir?: string | null
@@ -251,6 +254,7 @@ function MessageBody({
             functionCallId,
             'allow',
             message.namespace,
+            message.pendingAt,
           )
         onDeny = () =>
           onResolveApproval(
@@ -258,6 +262,7 @@ function MessageBody({
             functionCallId,
             'deny',
             message.namespace,
+            message.pendingAt,
           )
       }
       if (onAlwaysAllow && sessionId && functionCallId) {
@@ -267,6 +272,7 @@ function MessageBody({
             functionCallId,
             message.functionId,
             message.namespace,
+            message.pendingAt,
           )
       }
       if (onResolveFilesystemAccess && sessionId && functionCallId) {
@@ -276,6 +282,7 @@ function MessageBody({
             functionCallId,
             action,
             message.namespace,
+            message.pendingAt,
           )
       }
       return (
@@ -808,7 +815,8 @@ function AssistantMessage({
   // A turn of only function calls has no prose but still carries a copy payload (its
   // function calls) via copyText; direct renders without a list-provided
   // payload fall back to the prose gate.
-  const copySource = copyText ?? (message.content || undefined)
+  const copySource =
+    copyText ?? (message.written || message.content || undefined)
   const quoted = sideChat?.quotedIds.has(message.id) === true
   const replyProviderId = message.provider || replyProvider(message.model)
   // A side chat's summary reply (`side_chat_summaries`): the summary card.
@@ -864,7 +872,9 @@ function AssistantMessage({
           ) : null}
         </header>
       ) : null}
-      {message.content || !pictures.length ? (
+      {message.content ||
+      // Written for a program, with no words for the person: only its footer.
+      (!pictures.length && (generating || !message.written)) ? (
         <div className="chat-prose min-w-0 pr-1">
           {message.content ? (
             <StreamingMarkdown

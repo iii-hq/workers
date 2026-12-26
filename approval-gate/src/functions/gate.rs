@@ -15,29 +15,32 @@
 //! floor's denials (`never`, the configuration-write guard) run before that
 //! check, so a call added to `never` after it was held is denied.
 //!
-//! A call a person approved passes: while `approval::resolve` resumes it,
-//! its `function` record is marked approved, and a later binding of this
-//! gate on the same function id and namespace in the same turn answers
-//! `continue` (after the human-only, id, `never` and deny-rule checks, which
-//! still deny). With a policy configured, such a call walks the ladder
-//! without asking the policy again: the person's allow stands over it.
+//! A call a person approved passes: a later binding of this gate on the same
+//! call answers `continue`, because the harness says the hold was released
+//! (`call.released`) or, with a harness that does not, because
+//! `approval::resolve` marked the `function` record approved while it resumes
+//! the call (same function id, namespace and turn). It does so after the
+//! human-only, id, `never` and deny-rule checks, which still deny. With a
+//! policy configured, such a call walks the ladder without asking the policy
+//! again: the person's allow stands over it.
 
-use super::Deps;
+use super::{Deps, fixes, reads};
 use crate::decision;
 use crate::denial::{
     floor_guard_envelope, gate_unavailable_envelope, human_only_denial, never_deny_envelope,
     permissions_deny_envelope, policy_deny_envelope, policy_unavailable_envelope,
 };
 use crate::error::ApprovalError;
-use crate::ladder::{self, Asker, CallView, Denial, Outcome};
+use crate::ladder::{self, Asker, CallView, Denial, HoldCause, Outcome};
 use crate::pending;
 use crate::redact::redact;
 use crate::session;
 use crate::settings;
 use crate::types::{
-    HookCall, HookInput, HookOutput, JsonMap, PendingApprovalRecord, PendingKind,
-    PendingResolvedEvent, ResolvedOutcome, now_ms, validate_id,
+    ArgumentsMutation, HookCall, HookInput, HookOutput, JsonMap, PendingApprovalRecord,
+    PendingKind, PendingResolvedEvent, ResolvedOutcome, now_ms, validate_id,
 };
+use crate::words;
 
 /// The harness gives the whole hook this long before it denies the call: the
 /// `timeout_ms` the gate registers its hook with.
@@ -46,6 +49,13 @@ const HOOK_BUDGET: std::time::Duration =
 /// Kept back from the hook's budget for writing the pending record.
 const WRITE_RESERVE: std::time::Duration =
     std::time::Duration::from_millis(crate::configuration::HOLD_WRITE_RESERVE_MS);
+
+/// What is left of the hook that began at `started`, but for the write.
+pub(super) fn time_left(started: std::time::Instant) -> std::time::Duration {
+    HOOK_BUDGET
+        .saturating_sub(WRITE_RESERVE)
+        .saturating_sub(started.elapsed())
+}
 
 pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, ApprovalError> {
     // One deadline for the whole hook: what the policy takes, the session
@@ -108,6 +118,7 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
         // person approved for this very call: that one walks the ladder
         // without asking the policy again.
         match pending::stored(deps.iii.as_ref(), &input.session_id, &call.id).await {
+            _ if call.released => asker = Asker::Approved,
             Ok(Some(value))
                 if pending::parse_record(&value)
                     .is_some_and(|record| approves(&record, &call, &input.turn_id)) =>
@@ -142,7 +153,12 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
     //      short-circuits, the inline rules, then the policy function for a
     //      call no rule matched (see `ladder`).
     match ladder::decide(&cfg, &effective, &view, deps.iii.as_ref(), asker).await {
-        Outcome::Allow => Ok(HookOutput::Continue),
+        // One that a person approved is theirs. Of any other nobody was asked.
+        Outcome::Allow if call.released || asker == Asker::Approved => Ok(HookOutput::Continue),
+        Outcome::Allow => Ok(match fixes::did(deps, &input, &view, started).await {
+            Some(annotations) => HookOutput::ContinueFor { annotations },
+            None => HookOutput::Continue,
+        }),
         Outcome::Deny(denial) => {
             let floor = matches!(
                 denial,
@@ -154,8 +170,58 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
             }
             Ok(deny(&reason))
         }
-        Outcome::Hold(_) => Ok(hold(deps, &input, &call, started).await),
+        // 7. Nothing decided about it: it passes when it only reads, when it
+        //    puts live the fix that the person asks for in words, or when
+        //    the fix that a person began covers it. Whatever holds it, nobody
+        //    is asked about a sending that can't be read.
+        Outcome::Hold(cause) => {
+            let undecided = cause == HoldCause::NoRule;
+            let every_time = matches!(cause, HoldCause::AlwaysAsk { .. } | HoldCause::ForeignSpawn);
+            if undecided {
+                if fixes::goes_live(&cfg, &view) {
+                    return Ok(HookOutput::Continue);
+                }
+                match reads::pass(deps, &cfg, &effective, &view).await {
+                    Some(reads::Runs::AsSent) => return Ok(HookOutput::Continue),
+                    Some(reads::Runs::With(arguments)) => {
+                        return Ok(HookOutput::ContinueWith {
+                            mutations: ArgumentsMutation { arguments },
+                        });
+                    }
+                    None => {}
+                }
+            }
+            match fixes::ask(deps, &cfg, &input, &view, undecided, started).await {
+                Some(fixes::Answer::Covered(annotations)) => {
+                    Ok(HookOutput::ContinueFor { annotations })
+                }
+                // One a person approved already runs, and fails by itself.
+                Some(fixes::Answer::Unreadable(why)) if !call.released => {
+                    retire_held(deps, &input.session_id, &call.id, &why).await;
+                    Ok(deny(&why))
+                }
+                answer => {
+                    let sends = match answer {
+                        Some(fixes::Answer::Asks(sends)) => Some(sends),
+                        _ => None,
+                    };
+                    Ok(hold(deps, &input, &call, every_time, sends, started).await)
+                }
+            }
+        }
     }
+}
+
+/// Whether the conversation belongs to a project. One that does not still has
+/// a folder, the one iii itself was started in, which nobody chose for it.
+/// `"none"` is a person's choice of no project. A failed read is a no: the
+/// call holds.
+pub(super) async fn in_a_project(deps: &Deps, session_id: &str) -> bool {
+    let (_, _, metadata) = fetch_session_context(deps, session_id, SESSION_CONTEXT_BUDGET).await;
+    metadata
+        .as_ref()
+        .and_then(|m| m.get("project_id")?.as_str())
+        .is_some_and(|project| !project.is_empty() && project != "none")
 }
 
 /// The model-facing reason of a ladder denial.
@@ -225,6 +291,7 @@ async fn retire_held(deps: &Deps, session_id: &str, function_call_id: &str, reas
                     turn_id: deleted.turn_id,
                     function_call_id: deleted.function_call_id,
                     function_id: deleted.function_id,
+                    pending_at: deleted.pending_at,
                     outcome: ResolvedOutcome::Deny,
                     reason: Some(reason.to_string()),
                     session_metadata: deleted.session_metadata,
@@ -252,9 +319,14 @@ async fn hold(
     deps: &Deps,
     input: &HookInput,
     call: &HookCall,
+    every_time: bool,
+    sends: Option<serde_json::Value>,
     started: std::time::Instant,
 ) -> HookOutput {
     let iii = deps.iii.as_ref();
+    if call.released {
+        return HookOutput::Continue;
+    }
 
     // Idempotency backstop: a duplicate that raced past the check in
     // `handle` re-holds the same call, unless a person already approved it
@@ -279,9 +351,7 @@ async fn hold(
     // Whatever the hook has left after keeping back time for the write. With
     // nothing left the harness may already have denied the call: hold nothing
     // that no turn would ever release.
-    let left = HOOK_BUDGET
-        .saturating_sub(WRITE_RESERVE)
-        .saturating_sub(started.elapsed());
+    let left = time_left(started);
     if left.is_zero() {
         let envelope = gate_unavailable_envelope(
             &call.function_id,
@@ -292,10 +362,20 @@ async fn hold(
         );
         return deny(&envelope.reason);
     }
-    let (session_title, session_description, session_metadata) =
-        fetch_session_context(deps, &input.session_id, left.min(SESSION_CONTEXT_BUDGET)).await;
+    let budget = left.min(SESSION_CONTEXT_BUDGET);
+    let ((session_title, session_description, session_metadata), conversation) = tokio::join!(
+        fetch_session_context(deps, &input.session_id, budget),
+        async {
+            let read = words::reads_conversation(call)?;
+            fetch_session_context(deps, read, budget).await.0
+        }
+    );
 
     let pending_at = now_ms();
+    let told = match &sends {
+        Some(sends) => words::of_sending(sends),
+        None => words::of_call(call, input.metadata.as_ref(), conversation.as_deref()),
+    };
     let record = PendingApprovalRecord {
         session_id: input.session_id.clone(),
         turn_id: input.turn_id.clone(),
@@ -304,6 +384,15 @@ async fn hold(
         namespace: call.namespace.clone(),
         implicit_namespace: call.implicit_namespace.clone(),
         arguments_excerpt: redact(&call.arguments),
+        words: Some(told.line),
+        words_cut: told.cut,
+        every_time,
+        why: call
+            .description
+            .clone()
+            .filter(|why| !why.trim().is_empty()),
+        removes: words::removes(call, input.metadata.as_ref()),
+        sends,
         pending_at,
         session_title,
         session_description,
@@ -466,6 +555,7 @@ mod tests {
             let out = handle(&stack.deps, hook_input("shell::run")).await.unwrap();
             assert!(matches!(out, HookOutput::Hold));
             let record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            assert_eq!(record.get("every_time"), None, "a grant lifts this one");
             assert_eq!(record["function_id"], json!("shell::run"));
         })
         .await;
@@ -616,6 +706,7 @@ mod tests {
         );
         let record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_cc").await;
         assert_eq!(record["function_id"], json!("harness::spawn"));
+        assert_eq!(record["every_time"], json!(true));
         assert!(
             state_get(&stack.iii, PENDING_SCOPE, "s_1/c_iii")
                 .await
@@ -803,6 +894,12 @@ mod tests {
             implicit_namespace: None,
             // As the hold redacts `hook_input`'s arguments.
             arguments_excerpt: json!({ "cmd": "ls", "api_key": "<redacted>" }),
+            words: None,
+            words_cut: false,
+            every_time: false,
+            why: None,
+            removes: None,
+            sends: None,
             pending_at: 100,
             session_title: None,
             session_description: None,
@@ -954,7 +1051,8 @@ mod tests {
             let started = std::time::Instant::now()
                 .checked_sub(HOOK_BUDGET)
                 .expect("the clock is past the hook budget");
-            let HookOutput::Deny { reason } = hold(&stack.deps, &input, &call, started).await
+            let HookOutput::Deny { reason } =
+                hold(&stack.deps, &input, &call, false, None, started).await
             else {
                 panic!("expected deny");
             };
@@ -984,6 +1082,20 @@ mod tests {
                 state_get(&stack.iii, PENDING_SCOPE, &format!("{SLOW_SESSION_ID}/c_1")).await;
             assert_eq!(held["function_id"], json!("mail::send"));
             assert!(held.get("session_title").is_none(), "{held}");
+        })
+        .await;
+    }
+
+    /// The person is asked about the conversation by its title, never by the function and its id (D-190).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_read_of_another_conversation_is_held_by_its_title() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            let mut input = test_hook_input("s_1", "c_9", "session::messages-tail");
+            input["call"]["arguments"] = json!({ "session_id": "s_other", "limit": 30 });
+            let input: HookInput = serde_json::from_value(input).unwrap();
+            assert_eq!(handle(&stack.deps, input).await.unwrap(), HookOutput::Hold);
+            let held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_9").await;
+            assert_eq!(held["words"], "Read the conversation “Integration session”");
         })
         .await;
     }
@@ -1094,6 +1206,43 @@ mod tests {
         with_stack(BootOpts::needs_approval(), |stack| async move {
             seed_held(&stack.iii, &approved_call()).await;
             handle(&stack.deps, hook_input("shell::run")).await.unwrap();
+            settle().await;
+            assert!(log_snapshot(&stack.created).is_empty());
+        })
+        .await;
+    }
+
+    /// The harness runs an approved call after `approval::resolve` removed its
+    /// record, and says so to a later observer of this gate: it asks nobody
+    /// again, not the policy either. `never` and a deny rule still deny.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_released_call_passes_with_its_record_gone() {
+        let released = |function_id: &str| {
+            let mut input = hook_input(function_id);
+            input.call.as_mut().unwrap().released = true;
+            input
+        };
+        let absent_policy = || crate::config::PolicyConfig {
+            function_id: "test-policy::absent".into(),
+            timeout_ms: 500,
+        };
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            for policy in [None, Some(absent_policy())] {
+                *stack.config.write().await = std::sync::Arc::new(crate::config::WorkerConfig {
+                    rules: vec![json!("!mail::delete")],
+                    never: vec!["mail::send".into()],
+                    policy,
+                    ..crate::config::WorkerConfig::default()
+                });
+                assert_eq!(
+                    handle(&stack.deps, released("shell::run")).await.unwrap(),
+                    HookOutput::Continue
+                );
+                for denied in ["mail::delete", "mail::send", "approval::resolve"] {
+                    let answer = handle(&stack.deps, released(denied)).await.unwrap();
+                    assert!(matches!(answer, HookOutput::Deny { .. }), "{denied}");
+                }
+            }
             settle().await;
             assert!(log_snapshot(&stack.created).is_empty());
         })
@@ -1327,6 +1476,8 @@ mod tests {
             );
             let held = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
             assert_eq!(held["function_id"], json!("shell::run"));
+            // Asked every time: whoever shows it offers no "approve always".
+            assert_eq!(held["every_time"], json!(true));
         })
         .await;
     }

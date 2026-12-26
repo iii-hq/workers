@@ -7,13 +7,53 @@ import { afterEach, beforeEach, vi } from 'vitest'
 import { clearAsked } from '../asked'
 import { CloudPage } from '../CloudPage'
 import { type Board, boards } from '../fixtures'
+import { agent } from '../fixtures/base'
 import { clearHubStore } from '../hub'
-import type { Status } from '../types'
+import { onScreen } from '../onScreen'
+import type { AgentRun, Status } from '../types'
 import { ui } from './hooks-mock'
 import { fakeHost, push } from './host'
 
 export { ui }
 export const onClose = vi.fn()
+/** What the press of a fix allows, word for word: the person approved the one of production. */
+export const PRESS = {
+  production:
+    'Your agent edits a copy of your code, runs it on this machine, pushes it to a branch of its own and opens the pull request, without asking. Your CI runs on that push. Nothing goes live.',
+  other:
+    'Your agent edits a copy of your code, runs it on this machine and pushes it to a branch of its own, without asking. Your CI runs on that push. Nothing goes live.',
+}
+/** The press of "Publish with your agent": `it` is what goes. */
+export const PRESS_PUBLISH = (it: string) =>
+  `Your agent runs ${it} here in a copy of your code, changes the copy only if something breaks, pushes it to a branch of its own and opens the pull request, without asking. Your CI runs on that push. You deploy it.`
+/** The same press while "Do it for me" works on the environment: the request goes to its agent. */
+export const TO_AUTO = {
+  production: (env: string) =>
+    `This goes to the agent already working on ${env}. It asks for your OK as any chat here does. Nothing goes live.`,
+  other: (env: string) =>
+    `This goes to the agent already working on ${env}. It asks for your OK as any chat here does, and deploys when the check passes.`,
+}
+/** The same status with "Do it for me" at work on this environment. */
+export const withAuto = (s: Status, envId: string, state: AgentRun['state'] = 'working'): Status => ({
+  ...s,
+  auto_fix: false,
+  agent: { ...agent(state), kind: 'auto', environment_id: envId, question: null, problem_ids: [] },
+  handoff_brief: null,
+})
+/** The same status with the message of "Do it for me" left in its chat, not sent. */
+export const withUnsentAuto = (s: Status, envId: string): Status => {
+  const auto = withAuto(s, envId, 'starting')
+  return { ...auto, agent: { ...(auto.agent as AgentRun), draft: true, session_id: null } }
+}
+/** The same status with this environment production or not, and every other one the other way. */
+export const withProduction = (s: Status, envId: string, production: boolean): Status => {
+  const p = s.project as NonNullable<Status['project']>
+  const flag = <E extends { id: string }>(e: E) => ({ ...e, production: e.id === envId ? production : !production })
+  return {
+    ...s,
+    project: { ...p, environments: p.environments.map(flag), environment: p.environment && flag(p.environment) },
+  }
+}
 /** The mounted page's container and root, fresh for every test (live bindings: read them inside tests). */
 export let el: HTMLDivElement
 export let root: Root
@@ -22,6 +62,7 @@ export function usePage() {
   beforeEach(() => {
     clearAsked()
     clearHubStore()
+    sessionStorage.clear()
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
     ui.narrow = false
     ui.panes = {}
@@ -38,6 +79,10 @@ export function usePage() {
 export const lastCall = (calls: { id: string }[]) =>
   calls.filter((c) => c.id !== 'iii-cloud::status').at(-1) as { id: string; payload?: Record<string, unknown> }
 export const flush = () => act(async () => void (await new Promise((r) => setTimeout(r, 0))))
+/** The person has the agent's window open (it opens by itself only on the Check, in a column of its own). */
+export const windowOpen = (...handoffs: string[]) => {
+  ui.panes['iii-cloud:mini:open'] = Object.fromEntries(handoffs.map((id) => [id, true]))
+}
 /** The page's text as seen: without the screen-reader live region (it repeats the page) and the links' hidden hints. */
 export const text = () => {
   const copy = el.cloneNode(true) as HTMLElement
@@ -154,11 +199,13 @@ export function cloudAnswers(map: Record<string, unknown>) {
 }
 
 export async function mount(
-  status: Status | (() => Status),
+  status: Parameters<typeof fakeHost>[0],
   extra: Partial<PageRenderProps> = {},
   answers: Parameters<typeof fakeHost>[1] = {},
 ) {
-  const h = fakeHost(status, answers)
+  const fake = fakeHost(status, answers)
+  // As the console mounts it (`page.tsx`): the page is a screen, on a project of its own.
+  const h = { ...fake, host: onScreen(fake.host) }
   await act(async () =>
     root.render(<CloudPage host={h.host} panelSide="right" tabId="t" onRequestClose={onClose} {...extra} />),
   )

@@ -75,7 +75,7 @@ pub fn own<'a>(entries: &'a [LoadedEntry], fork: Option<&str>) -> &'a [LoadedEnt
 /// no summary they asked for.
 pub fn is_from_the_person(entry: &LoadedEntry) -> bool {
     matches!(entry.message, Some(AgentMessage::User(_)))
-        && entry.origin.is_none()
+        && iii_activity::is_the_persons(entry.origin.as_ref())
         && text_of(entry).is_none_or(|(_, text)| text != SUMMARY_PROMPT)
 }
 

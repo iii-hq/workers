@@ -14,11 +14,13 @@ import {
   type ImportChoice,
   importMessage,
   isFailedDeploy,
+  planHeld,
   pullRequestMessage,
   scopedMessage,
   unsent,
   usablePr,
   workerError,
+  workName,
 } from './model'
 import type { AutoMode, ChatContext, Deploy, HandoffKind, HandoffResult, Reach, ReachResult, Status } from './types'
 
@@ -61,6 +63,10 @@ export async function handOff(
     mode?: AutoMode
     /** Where the person is (the item they pressed it on): the worker says it to the agent. */
     context?: ChatContext
+    /** For `live_fix`: the environment, and the worker whose lines come first. */
+    live?: LiveFix
+    /** A press of a button with `PressNote` beside it: the fix changes its copy and sends it without asking. */
+    pressed?: boolean
     /** How far the person lets it go. */
     reach?: Reach
   } = {},
@@ -81,6 +87,18 @@ export async function handOff(
     if (!more.auto) openAgentChat(host, status)
     return true
   }
+  // One that is told how far it goes is not of the queue.
+  if (
+    !more.reach &&
+    (kind === 'live_fix' || (kind === 'deploy_fix' && deploy && (isFailedDeploy(deploy) || planHeld(deploy))))
+  )
+    return startFix(host, status, kind, deploy, text, more.live, more.pressed)
+  // Another hand-off's message waits to be sent, and the worker would take this for its agent, which has not begun: the
+  // person goes to that chat, and nothing is said to be on its way.
+  if (!more.candidate && followUp(status, kind) && unsent(status.agent)) {
+    if (!more.auto) await openUnsent(host, status)
+    return false
+  }
   // The pull request this asks for is open for the checked commit: the step is done, nothing is sent.
   if (!text && kind === 'pull_request' && usablePr(status)) return true
   const sentence =
@@ -96,7 +114,7 @@ export async function handOff(
             : more.problems?.length
               ? scopedMessage(status, more.problems)
               : handoffMessage(status))
-  const plain = [sentence, HANDOFF_POINTER].join('\n')
+  const plain = [HANDOFF_POINTER, sentence].join('\n')
   setLaunch({ kind: 'launching' })
   let made: HandoffResult | undefined
   try {
@@ -111,6 +129,7 @@ export async function handOff(
       ...(more.problems?.length ? { problem_ids: more.problems } : {}),
       ...(kind === 'auto' && more.mode ? { mode: more.mode } : {}),
       ...(more.context ? { context: more.context } : {}),
+      ...(more.pressed && !more.auto ? { pressed: true } : {}),
       ...(more.reach ? { reach: more.reach } : {}),
       // A click leaves the message in the chat for the person to send (they may change the model first). A fix of the
       // items they pressed it on is sent at once: the worker starts its chat on their model, under the fix's policy.
@@ -185,15 +204,84 @@ export async function handOff(
     setLaunch({ kind: 'waiting', check: status.check?.id })
     return true
   }
-  const marked = [made?.marker, plain].filter(Boolean).join('\n')
+  const context = [made?.marker, HANDOFF_POINTER].filter(Boolean).join('\n')
   // A retry is the person's click: never the automatic one.
   const retry = () => void handOff(host, status, kind, deploy, choice, text, { ...more, auto: false })
   try {
-    const ok = await launchChat(host, status, marked, sentence, !!more.auto, id, answerBack)
+    // The work goes by this name in the chat, in Activity and in My work, for as long as it lasts.
+    const title = kind === 'auto' || kind === 'ready' ? workName(status) : sentence
+    const ok = await launchChat(host, status, { context, sentence }, title, !!more.auto, id, answerBack)
     setLaunch(ok ? { kind: 'started' } : { kind: 'error', retry })
   } catch {
     setLaunch({ kind: 'error', retry })
   }
+  return true
+}
+
+/** What of the live environment a `live_fix` is about. */
+export type LiveFix = { env: string; worker?: string }
+
+/** The worker makes the copy, reads the evidence and starts the chat before it answers: iii cloud waits this long too. */
+const FIX_TIMEOUT_MS = 120_000
+
+/** The fix is kept, and the agent it waits for has a question open. */
+const AFTER_THE_ANSWER = 'Answer it in the chat first. This fix starts by itself when your agent ends what it is on.'
+
+/**
+ * The commits of the person's folder that production doesn't have (`PublishButton`). A press, as of any other fix, with
+ * `publishAllows` beside it: it goes to its pull request with no question.
+ */
+export const publish = async (host: Host, status: Status): Promise<boolean> =>
+  hasAgentContext(status) && !isLaunching() && startFix(host, status, 'ready', undefined, undefined, undefined, true)
+
+/**
+ * The fix of a deployment that failed or that its plan blocks, or of what is live, or the person's commits on their
+ * way, in one press: the same request iii cloud sends (`target`). The
+ * worker starts the chat itself, in the project, reads the failure before anything changes, and follows the fix until
+ * it is ready to deploy ("Fix ready" in Needs you). No draft: there is nothing for the person to send.
+ */
+async function startFix(
+  host: Host,
+  status: Status,
+  kind: 'deploy_fix' | 'live_fix' | 'ready',
+  deploy?: Deploy,
+  text?: string,
+  live?: LiveFix,
+  pressed?: boolean,
+): Promise<boolean> {
+  const p = status.project
+  const env = live?.env ?? deploy?.environment_id ?? p?.environment?.id
+  if (!p?.cloud_project || !env) return false
+  setLaunch({ kind: 'launching' })
+  let made: HandoffResult
+  try {
+    made = await host.iii.call<HandoffResult>(
+      'iii-cloud::handoff',
+      {
+        kind,
+        text: text ?? (deploy ? fixMessage(deploy, status) : undefined),
+        ...(kind === 'deploy_fix' ? { deployment_id: deploy?.id } : {}),
+        ...(live?.worker ? { worker: live.worker } : {}),
+        ...(pressed ? { pressed: true } : {}),
+        target: { path: p.path, cloud_project_id: p.cloud_project.id, environment_id: env },
+      },
+      { timeoutMs: FIX_TIMEOUT_MS },
+    )
+  } catch (e) {
+    const error = workerError(e, errorCode(e), errorMessage(e))
+    const retry = () => void startFix(host, status, kind, deploy, text, live, pressed)
+    setLaunch(error.code === 'NO_DEFAULT_MODEL' ? { kind: 'model', retry } : { kind: 'refused', error })
+    return false
+  }
+  // The person asked again: an agent they had stopped is on it now.
+  hubOf(host).markStopped(env, false)
+  // Read before the button is on again: the page says the agent is on it, and the same fix is not sent twice.
+  await hubOf(host).refresh(false)
+  if (made.session_id) openChatFor(host, made.session_id)
+  // Its question comes first; else the agent of this environment has the fix, now or after what it is on.
+  const check = status.check?.id
+  const after = made.waits ? AFTER_THE_ANSWER : 'Answer it in the chat: this fix goes on from there.'
+  setLaunch(made.asks ? { kind: 'asks', check, after } : { kind: 'sent', check })
   return true
 }
 
@@ -216,20 +304,24 @@ export async function askAgent(
   setLaunch({ kind: 'launching' })
   let made: HandoffResult
   try {
-    made = await host.iii.call<HandoffResult>('iii-cloud::handoff', {
-      kind: 'ask',
-      text,
-      context,
-      ...(intent ? { intent } : {}),
-    })
+    // Words that say "fix" may start the fix of a deployment, which takes as long as the button's.
+    made = await host.iii.call<HandoffResult>(
+      'iii-cloud::handoff',
+      { kind: 'ask', text, context, ...(intent ? { intent } : {}) },
+      { timeoutMs: FIX_TIMEOUT_MS },
+    )
   } catch (e) {
-    setLaunch({ kind: 'refused', error: workerError(e, errorCode(e), errorMessage(e)) })
+    const error = workerError(e, errorCode(e), errorMessage(e))
+    const retry = () => void askAgent(host, status, text, intent, context)
+    setLaunch(error.code === 'NO_DEFAULT_MODEL' ? { kind: 'model', retry } : { kind: 'refused', error })
     return false
   }
   const check = status.check?.id
-  // Only what reached the agent counts: anything else leaves the person's words where they wrote them, and says why.
-  if (made.delivered === true || made.sent === true) {
-    setLaunch({ kind: 'sent', check })
+  // Only what reached the agent counts, or waits with its fix in the queue: anything else leaves the person's words
+  // where they wrote them, and says why.
+  if (made.delivered === true || made.sent === true || made.waits) {
+    if (made.asks && made.session_id) openChatFor(host, made.session_id)
+    setLaunch(made.asks ? { kind: 'asks', check, after: AFTER_THE_ANSWER } : { kind: 'sent', check })
     return true
   }
   if (made.asks) {
@@ -251,7 +343,7 @@ export async function askAgent(
 }
 
 /** The engine's answer for a function no worker registers (an older iii-cloud has no `handoff`). */
-const isMissingFunction = (e: unknown) => {
+export const isMissingFunction = (e: unknown) => {
   const { code, message } = (e ?? {}) as { code?: string; message?: string }
   return /function_not_found/i.test(code ?? '') || /function[^.]*not found|not found[^.]*function/i.test(message ?? '')
 }
@@ -266,7 +358,8 @@ const drafts = new Map<string, string>()
 async function launchChat(
   host: Host,
   status: Status,
-  text: string,
+  /** `sentence` is the person's to read and change; `context` says to the agent where its brief is. */
+  { context, sentence }: { context: string; sentence: string },
   title: string,
   auto = false,
   handoffId?: string,
@@ -277,6 +370,9 @@ async function launchChat(
   if (!compose) return false
   const folder = workFolder(status)
   const chat = host.chat as NonNullable<Host['chat']>
+  // An older console has no place for what is the agent's alone: it goes in the text.
+  const whole = [context, sentence].join('\n')
+  const text = chat.setDraftContext ? sentence : whole
   const refused = (r: unknown) => r === 'ambiguous' || r === 'unavailable'
   // An automatic hand-off never takes the person's place: the console focuses the composer on every compose,
   // so the focus goes back to where it was (only when it moved).
@@ -288,6 +384,7 @@ async function launchChat(
     // (a) a draft chat, moved into the worktree: a click's holds the message, the automatic one's is sent
     const id = chat.openDraft({ text: auto ? '' : text, title }, { show: !auto })
     if (typeof id === 'string' && id) {
+      chat.setDraftContext?.(id, context)
       if (!auto && handoffId) drafts.set(handoffId, id)
       // The worker follows this chat by its id from its first send, and looks for no marker (an older worker has no bind).
       if (handoffId)
@@ -330,7 +427,7 @@ async function launchChat(
   }
   // (b) the chat in front of the person, wherever it is
   void named()
-  const sent = await compose({ text, submit: auto, beside: 'ext:iii-cloud' })
+  const sent = await compose({ text: whole, submit: auto, beside: 'ext:iii-cloud' })
   restore()
   if (auto && !refused(sent)) markChatBeside()
   return !refused(sent)
@@ -359,6 +456,7 @@ export function openChatFor(host: Host, sessionId: string): boolean {
     else if (chat?.openConversation) chat.openConversation(sessionId)
     else if (chat?.selectConversation) chat.selectConversation(sessionId)
     else return false
+    markChatBeside()
     return true
   } catch {
     return false
@@ -373,6 +471,12 @@ export const chatOf = (a: { handoff_id: string; session_id?: string | null } | n
 export function openAgentChat(host: Host, status: Status): boolean {
   const id = chatOf(status.agent)
   return id ? openChatFor(host, id) : false
+}
+
+/** Takes the person to the chat where the agent's first message waits for them to send it, reopened when this tab lost it. */
+export async function openUnsent(host: Host, status: Status): Promise<void> {
+  if (!openAgentChat(host, status) && lostDraft(status)) await reopenDraft(host, status)
+  if (chatOf(status.agent)) setLaunch({ kind: 'unsent' })
 }
 
 /** The hand-off's message waits in a draft chat this tab doesn't know (it reloaded or switched tab before sending). */

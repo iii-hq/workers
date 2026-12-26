@@ -838,6 +838,14 @@ fn the_checks_here_find_what_the_cloud_would_trip_on() {
         "iii 0.26.0 here, the cloud runs 0.27.0"
     );
     assert_eq!(by("LOCAL_ENGINE_VERSION").owner, Owner::Person);
+    let against = |local| iii_cloud::local::engine_version(local, "0.27.1").map(|p| p.severity);
+    assert_eq!(against(Some("0.27.1")), None);
+    for newer in ["0.27.2", "0.28.0", "0.28.1-rc.1", "1.0.0"] {
+        assert_eq!(against(Some(newer)), Some(Severity::Warn), "{newer}");
+    }
+    for older in [None, Some("0.27.0"), Some("0.26.9")] {
+        assert_eq!(against(older), Some(Severity::Block), "{older:?}");
+    }
     assert_eq!(by("SDK_TOO_OLD").title, "iii-sdk 0.25.3 is older than 0.26");
     assert_eq!(by("SDK_TOO_OLD").owner, Owner::Agent);
     assert_eq!(
@@ -2034,6 +2042,23 @@ fn no_skill_or_agent_file_tells_the_agent_to_stage_everything() {
     }
 }
 
+/// The agent repeats the name it reads here, and the person looks for that button (D-220): no button of the
+/// page has the commit in its name.
+#[test]
+fn the_skills_name_the_deploy_button_as_the_page_does() {
+    for file in [
+        "skills/SKILL.md",
+        "skills/onboarding.md",
+        "agents/cloud-ready.md",
+        "README.md",
+    ] {
+        let text =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap();
+        assert!(!text.contains("\"Deploy <"), "{file}");
+        assert!(text.contains("\"Deploy\""), "{file}");
+    }
+}
+
 #[test]
 fn the_stream_worker_moves_even_without_a_port_in_the_file() {
     let mut next = 50_000;
@@ -2300,4 +2325,44 @@ fn a_database_url_the_person_gave_iii_cloud_is_an_ordinary_value_not_a_block() {
         .find(|p| p.code == "LOCAL_VARIABLE_UNSET")
         .expect("a value missing here becomes a value");
     assert_eq!(unset.owner, Owner::Person);
+}
+
+/// D-247: what the agent reads of a healthcheck shows one that passes, and what iii cloud refuses is known here.
+#[test]
+fn the_healthcheck_that_the_agent_reads_is_one_that_passes() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("worker-compose.yaml");
+    let of = |block: &str| {
+        std::fs::write(&file, format!("containers: {{}}\ncloud:\n  {block}\n")).unwrap();
+        Manifest::load(dir.path(), None).unwrap()
+    };
+    for code in ["HEALTHCHECK_MISSING", "INVALID_CLOUD_BLOCK"] {
+        let fix = iii_cloud::problems::fix_for(code, true).unwrap();
+        let mut shown = fix.split('`').filter(|s| s.starts_with("healthcheck: "));
+        let app = of(shown.next().expect("it shows one"));
+        let check = app.cloud_healthcheck().unwrap();
+        assert_eq!(check.path, "/health");
+        assert_eq!(check.timeout.as_deref(), Some("5s"));
+        assert_eq!(app.healthcheck_wrong(), None);
+    }
+    for good in ["{path: /}", "{path: /up, timeout: 2m}"] {
+        let app = of(&format!("healthcheck: {good}"));
+        assert_eq!(app.healthcheck_wrong(), None, "{good}");
+    }
+    for bad in [
+        "/health",
+        "{timeout: 5s}",
+        "{path: health}",
+        "{path: /, timeout: 10}",
+        "{path: /, timeout: '10'}",
+        "{path: /, timeout: 0s}",
+        "{path: /, timeout: 1h}",
+    ] {
+        let app = of(&format!("healthcheck: {bad}"));
+        assert!(app.healthcheck_wrong().is_some(), "{bad}");
+    }
+    // iii cloud takes these as none set, and that has its own code.
+    for none in ["web: {container: site}", "healthcheck:"] {
+        assert_eq!(of(none).healthcheck_wrong(), None, "{none}");
+    }
 }

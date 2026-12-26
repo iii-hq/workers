@@ -327,8 +327,11 @@ pub async fn restart(ctx: &Arc<Ctx>, request: AutoRestartRequest) -> Res<AutoAct
     let out = finished(
         permit,
         out.map(|_| match engine {
-            true => "iii cloud restarts the engine.".into(),
-            false => format!("iii cloud restarts {target}."),
+            // It answers when the restart is only scheduled (D-234).
+            true => "iii cloud took the restart of the engine: it was not ready again yet.".into(),
+            false => {
+                format!("iii cloud took the restart of {target}: it was not ready again yet.")
+            }
         }),
     );
     // What it changed serves once that is ready again.

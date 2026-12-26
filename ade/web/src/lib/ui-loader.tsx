@@ -31,10 +31,14 @@ import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { registerPaletteSource } from '@/lib/palette/providers'
 import { PaneConfigurationProvider } from '@/lib/pane-configuration'
 import { requestPanelOpen, requestScreenOpen } from '@/lib/panel-context'
+import { rememberPage } from '@/lib/remembered-pages'
 import { acquireScreenWakeLock } from '@/lib/screen-wake-lock'
+import { saveDraftContext } from '@/lib/storage'
 import { requestThinkingLevelChange } from '@/lib/thinking-level-request'
 import { ExtensionScopeProvider } from '@/lib/ui-scope'
 import {
+  describeMachine,
+  forgetSaid,
   getExtPage,
   registerExtComposerAction,
   registerExtComposerControl,
@@ -49,6 +53,7 @@ import {
   registerExtRenderer,
   registerExtSessionChip,
   registerExtSessionTurnSummary,
+  setPageNeeds,
   setUiAssetsStatus,
 } from '@/lib/ui-slots'
 import { requestWorkingDirectoryChange } from '@/lib/working-directory-request'
@@ -203,6 +208,7 @@ function makeHost(
     cleanups.push(off)
     return off
   }
+  track(() => forgetSaid(entry))
   const decisionChat = decisionChatCapabilities(api.iii)
   const trackDecisionChat = async <T extends DecisionChatHandle | null>(
     pending: Promise<T>,
@@ -248,6 +254,16 @@ function makeHost(
             ),
           }),
         )
+      },
+      remember: rememberPage,
+      // `screenDisposed` is set before the teardown: a read that ends after it says nothing.
+      needs(pageId, count) {
+        if (!entry.screenDisposed) setPageNeeds(entry, pageId, count)
+      },
+    },
+    machine: {
+      describe(machine) {
+        if (!entry.screenDisposed) describeMachine(entry, machine)
       },
     },
     commands: {
@@ -434,6 +450,7 @@ function makeHost(
           ? conversationAdapter.openDraft(draft, options)
           : conversationAdapter.openDraft(draft)
       },
+      setDraftContext: saveDraftContext,
       registerSessionChip(chip) {
         const Chip = chip.render
         return track(
@@ -829,14 +846,27 @@ export function startUiLoader(
     for (const path of [...loaded.keys(), ...modules.keys()]) {
       if (!advertised.has(path)) dispose(path)
     }
-    // Modules first, so a script's setup can import them; styles before
-    // scripts, so a script's first paint has its sheet.
-    const order: Record<UiAssetKind, number> = {
-      module: 0,
-      style: 1,
-      script: 2,
-    }
-    const ordered = [...assets].sort((a, b) => order[a.kind] - order[b.kind])
+    // Modules first, so a script's setup can import them. Then the worker
+    // whose page is on screen, alone: it is what the person waits for, and on
+    // a slow link every other download beside it would hold it back.
+    const onScreen =
+      typeof window === 'undefined'
+        ? undefined
+        : workerRouteFromHash(window.location.hash)?.scope
+    const isOnScreen = (asset: UiAssetRef) =>
+      asset.path.split('/')[0] === onScreen
+    const pages = assets.filter((asset) => asset.kind !== 'module')
+    await applyAll(assets.filter((asset) => asset.kind === 'module'))
+    await applyAll(pages.filter(isOnScreen))
+    await applyAll(pages.filter((asset) => !isOnScreen(asset)))
+  }
+
+  async function applyAll(assets: UiAssetRef[]) {
+    // Styles before scripts, so a script's first paint has its sheet.
+    const ordered = [
+      ...assets.filter((asset) => asset.kind !== 'script'),
+      ...assets.filter((asset) => asset.kind === 'script'),
+    ]
     const firstScript = ordered.findIndex((asset) => asset.kind === 'script')
     let dropHints: (() => void) | undefined
     for (const [i, asset] of ordered.entries()) {

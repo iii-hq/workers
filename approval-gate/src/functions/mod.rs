@@ -7,6 +7,7 @@ pub mod approve_always;
 pub mod clear_settings;
 pub mod evaluate;
 pub mod filesystem_access_watch;
+pub mod fixes;
 pub mod gate;
 pub mod get_pending;
 pub mod get_settings;
@@ -14,6 +15,7 @@ pub mod list_pending;
 pub mod on_session_deleted;
 pub mod on_turn_completed;
 pub mod purge;
+pub mod reads;
 pub mod resolve;
 pub mod set_mode;
 
@@ -94,6 +96,10 @@ pub struct Deps {
     /// Hot-swappable config snapshot, sourced from the `configuration`
     /// worker and reloaded live (see [`crate::configuration`]).
     pub config: ConfigCell,
+    /// Held while a record is replaced by the call's next hold, or removed
+    /// after its answer: the released function may already run, and fail on a
+    /// folder it needs, while `approval::resolve` still cleans up.
+    pub handover: tokio::sync::Mutex<()>,
 }
 
 impl Deps {
@@ -341,16 +347,16 @@ pub fn catalog() -> Vec<FunctionSpec> {
 // Event function catalog.
 // ---------------------------------------------------------------------------
 
-/// The two event functions registered by `events::register_functions`, in
+/// The event functions registered by `events::register_functions`, in
 /// registration order. Each handler returns the event it is called with, so
 /// the request and response schemas are the event's. Golden-tested in
 /// `tests/schemas.rs`.
 pub fn event_catalog() -> Vec<FunctionSpec> {
     use crate::events::{
-        ON_PENDING_CREATED_DESC, ON_PENDING_CREATED_FN, ON_PENDING_RESOLVED_DESC,
-        ON_PENDING_RESOLVED_FN,
+        ON_ANSWERED_DESC, ON_ANSWERED_FN, ON_PENDING_CREATED_DESC, ON_PENDING_CREATED_FN,
+        ON_PENDING_RESOLVED_DESC, ON_PENDING_RESOLVED_FN,
     };
-    use crate::types::{PendingCreatedEvent, PendingResolvedEvent};
+    use crate::types::{AnsweredEvent, PendingCreatedEvent, PendingResolvedEvent};
 
     vec![
         spec::<PendingCreatedEvent, PendingCreatedEvent>(
@@ -361,6 +367,7 @@ pub fn event_catalog() -> Vec<FunctionSpec> {
             ON_PENDING_RESOLVED_FN,
             ON_PENDING_RESOLVED_DESC,
         ),
+        spec::<AnsweredEvent, AnsweredEvent>(ON_ANSWERED_FN, ON_ANSWERED_DESC),
     ]
 }
 

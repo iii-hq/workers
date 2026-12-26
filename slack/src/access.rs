@@ -33,6 +33,21 @@ impl Refusal {
     }
 }
 
+/// Whether `internal_only` keeps `user` out in `channel`; who it does was told so.
+/// Everything a person does here goes through it: a message, a word, an answer in
+/// a thread and a button.
+pub async fn refused(deps: &Deps, user: Option<&str>, channel: &str, thread: &str) -> bool {
+    if !deps.cfg().await.internal_only {
+        return false;
+    }
+    let Err(refusal) = check(deps, user, channel).await else {
+        return false;
+    };
+    tracing::info!(channel, ?refusal, "refused (internal_only)");
+    tell(deps, refusal, user, channel, thread).await;
+    true
+}
+
 /// Whether `user` may address the bridge in `channel`.
 pub async fn check(deps: &Deps, user: Option<&str>, channel: &str) -> Result<(), Refusal> {
     let Some(user) = user else {

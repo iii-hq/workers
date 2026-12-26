@@ -1588,17 +1588,19 @@ async fn a_sign_in_that_lands_on_another_account_says_which() {
     let Some(stack) = stack().await else { return };
     let payload = json!({ "harness": "claude-code", "account": "default", "browser": "host",
         "make_default": true });
-    let becomes_default = |from: &str, to: &str| {
+    let becomes_default = |login: &Value, from: &str, to: &str| {
         let mut world = stack.tmux.world();
+        // Right after it began: in the same millisecond it is not the sign-in's.
+        let at_ms = login["expires_at_ms"].as_u64().unwrap() - world.link_ms + 1;
         world.account(from)["signed_in"] = json!(false);
         world.claude["global"] = json!(to);
         world.claude["last_switch"] = json!({ "from": from, "to": to, "reason": "login",
             "auto": false, "following": 0, "restarted": [], "after_turn": [],
-            "at_ms": now_ms() });
+            "at_ms": at_ms });
     };
     // Finished in the browser: tmux's accounts tell.
     let login = stack.ok(facade::SIGN_IN_START_ID, payload.clone()).await;
-    becomes_default("default", "personal");
+    becomes_default(&login, "default", "personal");
     {
         let mut world = stack.tmux.world();
         world.end(login["login_id"].as_str().unwrap(), "done", Value::Null);
@@ -1620,7 +1622,7 @@ async fn a_sign_in_that_lands_on_another_account_says_which() {
             }
             stack.tmux.looked_at(3).await;
             let meanwhile = stack.status(&login).await.unwrap()["state"].clone();
-            becomes_default("personal", "client");
+            becomes_default(&login, "personal", "client");
             stack.tmux.release("tmux::accounts::login_code");
             meanwhile
         })

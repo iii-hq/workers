@@ -121,7 +121,7 @@ pub fn user_deny_envelope(
         args_excerpt,
         reason: reason
             .filter(|r| !r.is_empty())
-            .unwrap_or("Rejected by operator.")
+            .unwrap_or("The person said no.")
             .to_string(),
     }
 }
@@ -150,10 +150,21 @@ pub fn human_only_denial(function_id: &str, args: &Value) -> DenialEnvelope {
 }
 
 /// One text block carrying the envelope's reason — the `content` of a
-/// deny/timeout function_result (the envelope itself rides in `details`).
+/// deny/timeout function_result (the envelope itself rides in `details`). A
+/// person's no also says whose it is and how to tell them: read as a policy's,
+/// the agent reported it as a failure, in English (D-111).
 pub fn render_text(envelope: &DenialEnvelope) -> Vec<TextBlock> {
-    vec![text_block(envelope.reason.clone())]
+    let reason = &envelope.reason;
+    vec![text_block(match envelope.denied_by {
+        DeniedBy::User => format!("{USER_DENIED} Reason: {reason}"),
+        _ => reason.clone(),
+    })]
 }
+
+const USER_DENIED: &str = "The person denied this call. It is their decision, not an error and not a \
+policy: do not retry it or reach the same result another way, unless their reason says how. Start your \
+reply by telling them, in the language of the conversation, that they denied it, then what was left \
+undone. Never start with `FAILED:`.";
 
 #[cfg(test)]
 mod tests {
@@ -197,7 +208,7 @@ mod tests {
     fn user_envelope_defaults_reason_and_passes_excerpt_through() {
         let envelope = user_deny_envelope("shell::run", None, Some(json!({ "cmd": "ls" })));
         assert_eq!(envelope.denied_by, DeniedBy::User);
-        assert_eq!(envelope.reason, "Rejected by operator.");
+        assert_eq!(envelope.reason, "The person said no.");
         assert_eq!(envelope.args_excerpt, Some(json!({ "cmd": "ls" })));
 
         let custom = user_deny_envelope("shell::run", Some("too risky"), None);
@@ -280,5 +291,27 @@ mod tests {
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].block_type, "text");
         assert_eq!(blocks[0].text, "policy unreachable: boom");
+    }
+
+    #[test]
+    fn a_persons_no_reaches_the_agent_as_the_persons_and_the_record_keeps_only_the_reason() {
+        for (given, reason) in [
+            (None, "The person said no."),
+            (Some("too risky"), "too risky"),
+        ] {
+            let envelope = user_deny_envelope("shell::run", given, None);
+            assert_eq!(envelope.reason, reason, "what the Console shows");
+            let text = &render_text(&envelope)[0].text;
+            for part in [
+                "The person denied this call.",
+                "not an error and not a policy",
+                "in the language of the conversation",
+                "Never start with `FAILED:`",
+            ] {
+                assert!(text.contains(part), "without {part:?}: {text}");
+            }
+            assert!(text.ends_with(reason), "{text}");
+            assert!(!text.contains("operator"), "{text}");
+        }
     }
 }

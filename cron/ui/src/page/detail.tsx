@@ -1,9 +1,12 @@
 import {
   Button,
   ConfirmDialog,
+  IconButton,
   JsonHighlight,
   StatusDot,
+  uiClasses,
 } from '@iii-dev/console-ui'
+import { Copy } from '@iii-workers/icons'
 import { useState } from 'react'
 import type { SessionCronTask, SystemCronObserver } from '../lib/api'
 import { describeCron, nextCronRun, untilLabel } from '../lib/cron'
@@ -81,8 +84,11 @@ export function TaskDetail({
         </DetailRow>
         {task.expiresAt !== undefined ? <DetailRow label="Expires">{formatTimestamp(task.expiresAt)}</DetailRow> : null}
         <DetailRow label="Created">{formatTimestamp(task.createdAt)}</DetailRow>
-        <DetailRow label="Observer" mono>
+        <DetailRow label="Schedule id" mono>
           {task.observerId}
+          <IconButton label="Copy id" onClick={onCopyId}>
+            <Copy className={uiClasses.icon} aria-hidden />
+          </IconButton>
         </DetailRow>
       </dl>
 
@@ -94,16 +100,13 @@ export function TaskDetail({
       ) : null}
 
       <footer className="cron-ui-detail-actions">
-        <Button variant="ghost" onClick={onOpenConversation}>
+        <Button variant="secondary" onClick={onOpenConversation}>
           Open conversation
-        </Button>
-        <Button variant="ghost" onClick={onCopyId}>
-          Copy id
         </Button>
         <Button variant="ghost" onClick={onReplace}>
           Replace
         </Button>
-        <Button variant="primary" onClick={() => setConfirming(true)}>
+        <Button variant="ghost" onClick={() => setConfirming(true)}>
           Remove
         </Button>
       </footer>
@@ -146,7 +149,7 @@ export function ObserverDetail({ observer, now }: { observer: SystemCronObserver
         </DetailRow>
         <DetailRow label="Timezone">UTC</DetailRow>
         <DetailRow label="Runs">{observer.fires}</DetailRow>
-        <DetailRow label="Observer" mono>
+        <DetailRow label="Schedule id" mono>
           {observer.id}
         </DetailRow>
       </dl>
@@ -159,8 +162,8 @@ export function ObserverDetail({ observer, now }: { observer: SystemCronObserver
       ) : null}
 
       <p className="cron-ui-detail-note">
-        This observer belongs to the {observer.workerName} worker. It is shown so the schedule is visible in one place;
-        change it where the worker declares it.
+        This schedule belongs to the {observer.workerName} worker. It is shown so every schedule is in one place; change
+        it where the worker declares it.
       </p>
     </div>
   )

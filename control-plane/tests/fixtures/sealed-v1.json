@@ -1,0 +1,24 @@
+{
+  "contract": "iii-fleet-work-v1",
+  "suite": {
+    "mode": "base",
+    "kem": "DHKEM(X25519, HKDF-SHA256)",
+    "kdf": "HKDF-SHA256",
+    "aead": "AES-256-GCM"
+  },
+  "encoding": "base64url without padding; info and aad are UTF-8",
+  "info": "iii-fleet-work-v1",
+  "work_id": "5b0f9c1e-8d3a-4c47-9e0b-2f6a1d7c3e90",
+  "machine_id": "0b6c2a9e-4f1d-4e8a-a3c5-7d9e1f2b4c6a",
+  "kind": "shell.job",
+  "aad": "5b0f9c1e-8d3a-4c47-9e0b-2f6a1d7c3e90:0b6c2a9e-4f1d-4e8a-a3c5-7d9e1f2b4c6a:shell.job",
+  "recipient": {
+    "private_key": "Du4AQp0XrGYEtGhDkxwIhAOWrUrhp39AxyfPyul68iE",
+    "public_key": "k_326MW6xwaFrHTI4HCCYFFY-aSQDt3UNpLD2LOD00Y"
+  },
+  "sealed": {
+    "enc": "Ovksk84fPFNqOA62YGzsl5hlTERXyySHKK8RtwODszY",
+    "ct": "76WncuJUQkhtn0spcFj3V1ceLjViN_EHhl4Y9ZuHlLKH9kR80dS5Bn2z4k3ELU7CFnAo9ycf4-_fpsmqA7q7GRJPw3-brw"
+  },
+  "input": "{\"command\":\"npm\",\"args\":[\"test\"],\"cwd\":\"packages/api\"}"
+}

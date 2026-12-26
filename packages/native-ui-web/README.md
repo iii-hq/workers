@@ -118,6 +118,55 @@ site renders its pages with them on the server):
 
 A `.nui-root` without a `data-theme` of its own follows the page's `[data-theme]`.
 
+## Parts
+
+`@iii-dev/native-ui-web/parts` is `Chart`, `Meter`, `Steps` (with its `StepMarker`, and `StepTile`, 44 px with
+an icon), `Avatar` and `Timestamp` as plain React components with typed props: the same ones the node renderers draw
+with, without the host, the catalogue or the icons table. It is for a surface with its own look, such as a Console
+page. The rest of `src/render/parts.tsx` joins the entry when a surface needs it.
+
+```tsx
+import { Chart, Meter } from '@iii-dev/native-ui-web/parts'
+import '@iii-dev/native-ui-web/parts.css'
+
+<div className="nui-root">
+  <Meter segments={[{ value: 3, color: 'var(--nui-hue-blue)', label: 'used' }]} max={10} legend />
+  <Chart series={[120, 180, 90]} kind="bar" tones={[null, 'danger', null]} unit="ms" />
+</div>
+```
+
+`parts.css` styles only what is under `.nui-root`, sets no variable and has no reset; `tokens.css` and
+`base.css` are not needed. The surface maps the variables to its own tokens, for dark and light alike;
+`@iii-dev/native-ui-web/console.css` is that map for the Console and the pages of its workers.
+
+```css
+.nui-root {
+  --nui-text: var(--color-ink);
+  --nui-text-secondary: var(--color-ink-secondary);
+  --nui-muted: var(--color-ink-muted);
+  --nui-faint: var(--color-ink-faint);
+  --nui-dim: var(--color-ink-dim);
+  --nui-canvas: var(--color-background);
+  --nui-elevated: var(--color-surface-raised);
+  --nui-hairline: var(--color-border);
+  --nui-input-edge: var(--color-border-strong);
+  --nui-success: var(--color-success);
+  --nui-success-text: var(--color-success-text);
+  --nui-warning: var(--color-warning);
+  --nui-attention: var(--color-attention);
+  --nui-destructive: var(--color-danger);
+  --nui-destructive-text: var(--color-danger-text);
+  --nui-hue-blue: #3b82f6; /* and -purple, -teal, -green, -amber, -rose, each with its -text step */
+  --nui-font-sans: var(--font-sans);
+  --nui-font-mono: var(--font-mono);
+  --nui-font-ui-mono: var(--font-mono);
+  --nui-radius-sm: 6px;
+  --nui-shadow-floating: none;
+}
+```
+
+The type weights are the page's `--font-weight-normal`, `-medium` and `-semibold` (Tailwind's names).
+
 ## Develop
 
 ```sh

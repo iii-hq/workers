@@ -737,6 +737,37 @@ describe('entrySegments', () => {
     expect(entrySegments(userItem('ordinary-id', content))[0].role).toBe('user')
   })
 
+  it("shows a worker's own message to the agent as its note, never as the person's", () => {
+    const text =
+      'iii-cloud hand-off 6dcfa94b · continue\nBASE_MOVED: Main moved on.'
+    const says = 'iii cloud told your agent: Main moved on.'
+    expect(
+      entrySegments(
+        userItem('e_idem_iii-cloud-handoff-1', text, {
+          worker_note: says,
+          worker: 'iii-cloud',
+        }),
+      ),
+    ).toMatchObject([
+      {
+        role: 'system',
+        kind: 'model-note',
+        content: says,
+        note: { text, says },
+      },
+    ])
+    // The words alone say nothing: only the harness writes the mark.
+    expect(entrySegments(userItem('e_1', text))[0].role).toBe('user')
+  })
+
+  it('shows only what the person typed of a message with more in it', () => {
+    const text = 'iii-cloud hand-off 6dcfa94b\nDetails: brief\nShip it'
+    const origin = { person_text: 'Ship it' }
+    expect(entrySegments(userItem('e_idem_1', text, origin))).toMatchObject([
+      { role: 'user', content: 'Ship it' },
+    ])
+  })
+
   it('marks withdrawn skill guidance as a warning skill-index marker', () => {
     const content =
       'Skill guidance is no longer available. Do not use any previously listed skill.'
@@ -811,6 +842,24 @@ describe('entrySegments', () => {
     expect(segments.map((s) => [s.id, s.role])).toEqual([
       ['e-a:1', 'assistant'],
     ])
+  })
+
+  it('says the first answer of a fix in words, and keeps what was written', () => {
+    const study = (found: boolean) =>
+      `{"cause":"The key is missing.","cause_found":${found},"plan":"","risks":[]}`
+    const read = (text: string) =>
+      entrySegments(assistantItem('e-a', [{ type: 'text', text }]), 'sess-1')[0]
+
+    expect(read(study(true))).toMatchObject({
+      content: 'The key is missing.',
+      written: study(true),
+    })
+    expect(read(study(false))).toMatchObject({
+      content: '',
+      written: study(false),
+    })
+    expect(read('{"seats":3}')).toMatchObject({ content: '{"seats":3}' })
+    expect(read('{"seats":3}')).not.toHaveProperty('written')
   })
 
   it('unwraps an agent_trigger call recorded before 0.26', () => {
@@ -2111,7 +2160,7 @@ describe('applyEntryUpsert', () => {
     })
   })
 
-  it('keeps the approval namespace when the transcript entry replaces the pending row', () => {
+  it('keeps the approval namespace and since when it waits when the transcript entry replaces the pending row', () => {
     const local: Message = {
       id: 'local-1',
       role: 'function-call',
@@ -2122,6 +2171,7 @@ describe('applyEntryUpsert', () => {
       functionCallId: 'fc-1',
       sessionId: 'sess-a',
       namespace: 'laptop',
+      pendingAt: 1_800,
       createdAt: 0,
     }
     const next = applyEntryUpsert(
@@ -2140,6 +2190,7 @@ describe('applyEntryUpsert', () => {
       id: 'e-a:0',
       pendingApproval: true,
       namespace: 'laptop',
+      pendingAt: 1_800,
     })
   })
 

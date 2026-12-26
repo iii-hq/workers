@@ -33,6 +33,7 @@
  */
 
 import { SUPPORTED_IMAGE_MIME } from '@/lib/attachments/images'
+import { shiftOffsets } from '@/lib/attachments/placement'
 import {
   compactionMarkerText,
   markedCompaction,
@@ -55,6 +56,7 @@ import type {
   ThoughtMessage,
   UserMessage,
 } from '@/types/chat'
+import { spoken } from './spoken'
 import {
   directCallEnvelope,
   isAgentCall,
@@ -922,6 +924,22 @@ export function entrySegments(
           }
         | undefined
       const { text, attachments } = splitUserContent(message.content)
+      const says = workerNoteOf(item.origin)
+      if (says) {
+        // A worker told the agent this by itself: the reader gets its one
+        // sentence, with the message behind the row.
+        return [
+          {
+            id: item.entry_id,
+            role: 'system',
+            kind: 'model-note',
+            tone: 'info',
+            content: says,
+            note: { label: '', text, says },
+            createdAt: message.timestamp,
+          },
+        ]
+      }
       if (
         origin?.skill_update === true ||
         /^e_.+_skills_\d+$/.test(item.entry_id)
@@ -970,13 +988,20 @@ export function entrySegments(
       // entries are `e_<turn_id>_nudge_<attempt>`.
       const isValidation =
         origin?.validation === true || /_nudge_\d+$/.test(item.entry_id)
-      const split = isReaction ? splitReactionTask(text) : { task: text }
+      const typed = personTextOf(item.origin)
+      const split = isReaction
+        ? splitReactionTask(text)
+        : { task: typed ?? text }
+      // The chips stand where they were in the person's words.
+      const above = typed ? Math.max(0, text.indexOf(typed)) : 0
       const msg: UserMessage = {
         id: item.entry_id,
         role: 'user',
         content: split.task,
         createdAt: message.timestamp,
-        ...(attachments.length > 0 ? { attachments } : {}),
+        ...(attachments.length > 0
+          ? { attachments: shiftOffsets(attachments, -above) }
+          : {}),
         ...(isNotif ? { notification: true } : {}),
         ...(observerId ? { observerId } : {}),
         ...(isReaction ? { reaction: true } : {}),
@@ -1092,6 +1117,22 @@ export function notificationBindingId(
   return undefined
 }
 
+/** What a worker's own message to the agent says to the person: the harness
+ * marks it on the entry's origin, and no message a person sends has it. */
+export function workerNoteOf(origin: unknown): string | null {
+  const says = (origin as { worker_note?: unknown } | null | undefined)
+    ?.worker_note
+  return typeof says === 'string' && says ? says : null
+}
+
+/** What the person typed, in a message with more in it: the harness keeps it
+ * on the entry's origin, and the rest is the agent's to read. */
+export function personTextOf(origin: unknown): string | null {
+  const typed = (origin as { person_text?: unknown } | null | undefined)
+    ?.person_text
+  return typeof typed === 'string' && typed ? typed : null
+}
+
 /** The deterministic entry id of a Harness-injected notification. */
 export function isNotificationEntryId(entryId: string): boolean {
   return /^(?:e_notify_|e_fire_|e_expire_|e_stalespawn_|e_claimfail_|e_condfail_)/.test(
@@ -1201,12 +1242,14 @@ function assistantSegments(
           createdAt: message.timestamp,
         })
         break
-      case 'text':
+      case 'text': {
         if (block.text.length === 0) break
+        const content = spoken(block.text)
         out.push({
           id,
           role: 'assistant',
-          content: block.text,
+          content,
+          ...(content === block.text ? {} : { written: block.text }),
           agent: message.agent,
           model: message.model,
           ...(message.provider ? { provider: message.provider } : {}),
@@ -1214,6 +1257,7 @@ function assistantSegments(
           createdAt: message.timestamp,
         })
         break
+      }
       case 'function_call': {
         const { functionId, input, description, unresolvedTarget } =
           unwrapFunctionCall(block)
@@ -1304,6 +1348,9 @@ export type FcallPatch = Partial<
     | 'sessionId'
     | 'functionCallId'
     | 'namespace'
+    | 'pendingAt'
+    | 'asksEveryTime'
+    | 'asks'
     | 'filesystemAccess'
     | 'functionId'
     | 'unresolvedTarget'
@@ -1321,6 +1368,20 @@ export type FcallPatch = Partial<
  */
 export function isCallSettled(row: FunctionCallMessage): boolean {
   return row.output !== undefined || row.resultEntryId !== undefined
+}
+
+/**
+ * Whether the hold since `heldAt` is the one that ended. The same call can be
+ * held again before that end is heard; an older gate does not say which hold
+ * it was, so it is one that began before the end.
+ */
+export function isHoldOver(
+  heldAt: number | undefined,
+  ended: { pendingAt?: number; resolvedAt?: number },
+): boolean {
+  if (heldAt === undefined) return true
+  if (ended.pendingAt !== undefined) return heldAt === ended.pendingAt
+  return ended.resolvedAt === undefined || heldAt < ended.resolvedAt
 }
 
 /**
@@ -1471,6 +1532,9 @@ export function applyEntryUpsert(
       pendingApproval: existing.pendingApproval,
       sessionId: existing.sessionId ?? segment.sessionId,
       namespace: existing.namespace ?? segment.namespace,
+      pendingAt: existing.pendingAt,
+      asksEveryTime: existing.asksEveryTime,
+      asks: existing.asks,
       filesystemAccess: existing.filesystemAccess ?? segment.filesystemAccess,
       resultEntryId: existing.resultEntryId ?? segment.resultEntryId,
       ...(stillUnloaded ? { unloaded: true } : {}),

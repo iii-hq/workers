@@ -1,5 +1,5 @@
 {
-  "description": "The page's own: the person's text into the selected environment's agent chat, as one turn of an intent: a button's (`intent`), else read from the words (a question asks, \"fix it\" fixes, anything else keeps what the journey had). ask and investigate turns run under a read-only function policy and pause the worker's own checks and continues; fix authorizes the fix of the item the person is on (`context`). handoff_id: the hand-off the page shows (WRONG_CHAT when the selection moved). Answers the session and the intent. Agents never call it.",
+  "description": "The page's own: the person's text into the selected environment's agent chat, as one turn of an intent: a button's (`intent`), else read from the words (a question asks, \"fix it\" fixes, anything else keeps what the journey had). ask and investigate turns run under a read-only function policy and pause the worker's own checks and continues; fix authorizes the fix of the item the person is on (`context`); naming one failed deployment (\"Fix #8\") that is not this chat's begins its own fix, in its turn. handoff_id: the hand-off the page shows (WRONG_CHAT when the selection moved). Answers the session and the intent. Agents never call it.",
   "function_id": "iii-cloud::agent::send",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",

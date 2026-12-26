@@ -22,6 +22,11 @@ impl Out {
     }
 }
 
+/// git's reads write what they learned in the index unless told not to, and a `commit` or a
+/// `checkout` of the person or of an agent at that moment fails on the lock. What has to write
+/// still locks.
+const NO_LOCK_TO_READ: (&str, &str) = ("GIT_OPTIONAL_LOCKS", "0");
+
 /// Run `bin args` in `cwd`; `stdin` is fed when given. A missing binary is
 /// `missing_code` (`TOOL_MISSING` unless the caller says otherwise).
 pub async fn run(
@@ -41,6 +46,7 @@ pub async fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env(NO_LOCK_TO_READ.0, NO_LOCK_TO_READ.1)
         .kill_on_drop(true);
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
@@ -103,6 +109,29 @@ pub async fn must(
 
 pub async fn git(cwd: &Path, args: &[&str]) -> Res<String> {
     must("git", args, Some(cwd), "GIT_FAILED", "TOOL_MISSING").await
+}
+
+/// `git` in `dir`, for the reads that are not async.
+pub fn git_command(dir: &Path) -> std::process::Command {
+    let mut cmd = std::process::Command::new("git");
+    cmd.current_dir(dir)
+        .env(NO_LOCK_TO_READ.0, NO_LOCK_TO_READ.1);
+    cmd
+}
+
+/// Brings one commit into the person's repository and nothing else: no `FETCH_HEAD` (a `git pull`
+/// of theirs at that moment would merge this commit), no tag, no maintenance after it.
+pub async fn fetch_commit(dir: &Path, sha: &str) -> Res<String> {
+    let args = [
+        "fetch",
+        "--no-write-fetch-head",
+        "--no-tags",
+        "--no-auto-maintenance",
+        "--no-recurse-submodules",
+        "origin",
+        sha,
+    ];
+    git(dir, &args).await
 }
 
 pub async fn gh(bin: &str, cwd: &Path, args: &[&str]) -> Res<String> {

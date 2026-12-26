@@ -202,6 +202,11 @@ export interface AssistantMessage extends BaseMessage {
   role: 'assistant'
   content: string
   /**
+   * The text as the agent wrote it, when it was made for a program and
+   * `content` says it in words (`spoken`): what Copy reply copies.
+   */
+  written?: string
+  /**
    * The pictures that follow this segment's prose in the reply (an `image`
    * block of the assistant message: an ACP agent's picture). Each is drawn
    * under the prose, in order; one with an `attachmentId` and no `dataUrl`
@@ -294,6 +299,12 @@ export interface FunctionCallMessage extends BaseMessage {
   sessionId?: string
   /** Engine namespace of a held call — shown in the prompt and echoed on approval::resolve. */
   namespace?: string
+  /** Since when the held call waits — echoed on approval::resolve, so the decision is for this hold. */
+  pendingAt?: number
+  /** The person is asked about this function every time, so the prompt offers no "approve always". */
+  asksEveryTime?: boolean
+  /** What the held call does, in the approval gate's words; `cut`: they do not say all of it. */
+  asks?: { words: string; cut: boolean }
   /**
    * Present when this pending call is a filesystem-access grant request rather
    * than a plain function-call approval — renders `FilesystemAccessPrompt`
@@ -510,6 +521,8 @@ export interface WorkingDirScope {
 export interface ModelNote {
   label: string
   text: string
+  /** The sentence a worker has for the person on what it told the agent (`origin.worker_note`). */
+  says?: string
   mentions?: ModelNoteMention[]
   /** A memory worker note read back (`@/lib/memory-note`). */
   memory?: MemoryNote
@@ -569,6 +582,9 @@ export interface MessagePatch {
   functionCallId?: string
   sessionId?: string
   namespace?: string
+  pendingAt?: number
+  asksEveryTime?: boolean
+  asks?: { words: string; cut: boolean }
   filesystemAccess?: {
     requestedRoot: string
     attemptedPath?: string

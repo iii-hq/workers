@@ -12,8 +12,9 @@
 # The one exception is iii-cloud::auto::*: each takes a hand-off, and one function of the worker
 # (`power::may`) decides from it and from iii cloud as it is now. Without the person's word they reach
 # what is not production; production takes the reach `production`, which the person gives
-# (handoff, handoff::reach), in that hand-off's own chat. auto::deploy does what the page's deploy
-# does, including pointing an environment at its own branch and the checked compose file.
+# (handoff, handoff::reach), in that hand-off's own chat. None answers a call from another chat.
+# auto::deploy does what the page's deploy does, including pointing an environment at its own branch
+# and the checked compose file.
 # iii-cloud::secret::provide takes a secret value: the person types it on the
 # page, and the agent only sees that it was saved.
 #
@@ -34,6 +35,10 @@ rules:
   # Stops the agent's turn for a hand-off: the page's button, never the agent's call
   # (it could stop another session's work).
   - '!iii-cloud::handoff::stop'
+  # What a fix may do with no OK of the person's: the approval gate asks it, never an agent.
+  - '!iii-cloud::handoff::allows'
+  # The person's press to check a ready fix again: it renews what the fix may do with no OK.
+  - '!iii-cloud::handoff::check_again'
   # Hands work to the agent: the page's button (the agent reads its brief instead).
   - '!iii-cloud::handoff'
   # Ties a chat to a hand-off: the page's, after it opens the chat (another chat's work would be followed).
@@ -52,6 +57,8 @@ rules:
   - '!iii-cloud::clone'
   # Lists the folders of the home folder, for the person to pick one.
   - '!iii-cloud::folders'
+  # The page's own look at the folder in use, every few seconds: an agent has it in iii-cloud::status.
+  - '!iii-cloud::project::checkout'
   # The person's "Stop" of a local run, on the page.
   - '!iii-cloud::check::cancel'
   # Making a project or an environment is the person's explicit choice, on the page.
@@ -60,6 +67,10 @@ rules:
   # Private and internal: the worker calls on-change, observers read it.
   - '!iii-cloud::on-change'
   - '!iii-cloud::on-config-change'
+  - '!iii-cloud::on-federation'
+  - '!iii-cloud::on-chat-frames'
+  - '!iii-cloud::on-pre-generate'
+  - '!iii-cloud::on-first-step'
   - '!iii-cloud::ui-content'
   - '!iii-cloud::native-ui'
   # Person-only (owner decision, 26/11): deploy, approve, merge, and every
@@ -90,5 +101,43 @@ rules:
   - '!iii-cloud::on-stream'
   # iii-cloud::propose is open to the agent: it only reads, and prepares the card where the person
   # confirms a rollback, a cancel or a retry (the write stays api::write, denied above).
-  # Everything else is open to the agent.
-  - 'iii-cloud::*'
+  # Open to the agent. `iii-cloud::handoff::push` is left out on purpose: it commits, pushes and opens
+  # a pull request in the person's name, so an agent's call waits for them, but for a fix they began
+  # with the page's button, which the gate asks `iii-cloud::handoff::allows` about. These rules can only
+  # allow or deny, and a call no rule matches is held: no rule here, nor a glob such as `iii-cloud::*`,
+  # may match it.
+  - 'iii-cloud::alerts'
+  - 'iii-cloud::api'
+  - 'iii-cloud::auto::cancel'
+  - 'iii-cloud::auto::deploy'
+  - 'iii-cloud::auto::fill'
+  - 'iii-cloud::auto::restart'
+  - 'iii-cloud::auto::retry'
+  - 'iii-cloud::auto::rollback'
+  - 'iii-cloud::auto::set'
+  - 'iii-cloud::check'
+  - 'iii-cloud::check::get'
+  - 'iii-cloud::check::read'
+  - 'iii-cloud::connect'
+  - 'iii-cloud::environments::options'
+  - 'iii-cloud::handoff::brief'
+  - 'iii-cloud::handoff::changes'
+  - 'iii-cloud::handoff::file'
+  - 'iii-cloud::handoff::progress'
+  - 'iii-cloud::handoff::worktree'
+  - 'iii-cloud::handoffs'
+  - 'iii-cloud::logs::lines'
+  - 'iii-cloud::logs::said'
+  - 'iii-cloud::machine::status'
+  - 'iii-cloud::project::resolve'
+  - 'iii-cloud::project::status'
+  - 'iii-cloud::project::use'
+  - 'iii-cloud::propose'
+  - 'iii-cloud::publish'
+  - 'iii-cloud::secret'
+  - 'iii-cloud::site::preview'
+  - 'iii-cloud::status'
+  - 'iii-cloud::values'
+  - 'iii-cloud::version::changes'
+  - 'iii-cloud::version::file'
+  - 'iii-cloud::watch'

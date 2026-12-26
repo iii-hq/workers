@@ -1166,6 +1166,7 @@ async fn stop_with(stack: &Stack, session_id: &str, quiet_deadlines: bool) {
             session_id: session_id.into(),
             turn_id: None,
             quiet_deadlines,
+            keep_job_ids: Vec::new(),
         },
     )
     .await
@@ -2067,11 +2068,21 @@ async fn a_released_call_keeps_the_boundary_its_holder_reviewed() {
     .await
     .unwrap();
     assert!(resolved.resolved);
-    let store = stack.store.lock().unwrap();
-    let (_, payload) = store
-        .calls
-        .iter()
-        .find(|(f, _)| f == "shell::exec")
+    // The call runs after the answer.
+    let dispatched = async {
+        loop {
+            let ran = stack.store.lock().unwrap().calls.iter().find_map(|call| {
+                let (function, payload) = call;
+                (function == "shell::exec").then(|| payload.clone())
+            });
+            if let Some(payload) = ran {
+                return payload;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let payload = tokio::time::timeout(Duration::from_secs(5), dispatched)
+        .await
         .expect("the released call is dispatched");
     assert_eq!(payload["fs_scope"]["root"], "/w", "{payload}");
     assert_eq!(payload["fs_scope"]["boundary"], "workspace", "{payload}");

@@ -15,6 +15,26 @@ pub fn build_manifest() -> Value {
             { "id": "email::move",              "stability": "beta" },
             { "id": "email::attachment::get",   "stability": "beta", "streams": "bytes" },
             {
+                "id": "email::attention::deliver",
+                "stability": "beta",
+                "description": "Delivers an item that needs the person to the address the channel sends to; only the control plane may call it."
+            },
+            {
+                "id": "email::attention::withdraw",
+                "stability": "beta",
+                "description": "Marks a delivered item as resolved elsewhere; only the control plane may call it."
+            },
+            {
+                "id": "email::attention::status",
+                "stability": "beta",
+                "description": "Says whether the e-mail channel can deliver now and from which address; only the control plane may call it."
+            },
+            {
+                "id": "email::inbound::reply",
+                "stability": "beta",
+                "description": "Sends the person's answer to a message this worker reported, from the same account; only the control plane may call it."
+            },
+            {
                 "id": "email::on-new-mail",
                 "stability": "beta",
                 "private": true,

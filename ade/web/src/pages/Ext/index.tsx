@@ -5,17 +5,16 @@
  * element + ErrorBoundary (lib/ui-loader.tsx).
  *
  * If the page a user is looking at disappears during a worker reload or
- * disconnect, its pane stays put and renders a lightweight waiting notice.
- * Assets typically return within a second of the tab's
+ * disconnect, its pane stays put and says how far the machine is
+ * (`StartingPage`). Assets typically return within a second of the tab's
  * `ade::ui::on-assets-changed` sync;
  * keeping the route stable prevents that transient gap from opening Traces.
  */
 
-import { EmptyState } from '@/components/ui/EmptyState'
-import { PageHeader, PageShell } from '@/components/ui/PageChrome'
 import { usePanelContext } from '@/lib/panel-context'
 import { useExtPages } from '@/lib/ui-slots'
 import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
+import { StartingPage } from './StartingPage'
 
 interface ExtPageProps {
   /** The registered page to render. */
@@ -72,21 +71,7 @@ export function ExtPage({
   const page = [...pages].reverse().find((p) => p.id === pageId)
 
   if (!page) {
-    return (
-      <PageShell aria-label={pageId}>
-        <PageHeader
-          title={pageId}
-          description="Waiting for worker"
-          onClose={onRequestClose}
-        />
-        <div className="flex flex-1 items-center justify-center">
-          <EmptyState
-            title="Waiting for worker page"
-            description={`This page will open when the worker registers '${pageId}'.`}
-          />
-        </div>
-      </PageShell>
-    )
+    return <StartingPage pageId={pageId} onRequestClose={onRequestClose} />
   }
 
   const Body = page.render

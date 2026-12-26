@@ -815,6 +815,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-activity"
+version = "0.1.0"
+dependencies = [
+ "iii-helpers",
+ "iii-sdk",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "iii-cloud"
 version = "0.2.22"
 dependencies = [
@@ -824,9 +839,14 @@ dependencies = [
  "clap",
  "futures-util",
  "hex",
+ "iii-activity",
  "iii-console-ui",
+ "iii-filter",
+ "iii-helpers",
  "iii-native-ui",
+ "iii-open-files",
  "iii-sdk",
+ "iii-secret-shapes",
  "libc",
  "memchr",
  "rand 0.8.8",
@@ -904,6 +924,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-open-files"
+version = "0.1.0"
+
+[[package]]
 name = "iii-sdk"
 version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -925,6 +949,13 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "iii-secret-shapes"
+version = "0.1.0"
+dependencies = [
+ "regex",
 ]
 
 [[package]]

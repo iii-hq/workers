@@ -75,6 +75,8 @@ pub struct SlackFile {
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
     pub mimetype: Option<String>,
     #[serde(default)]
     pub size: Option<u64>,
@@ -98,6 +100,9 @@ pub struct InteractionPayload {
     pub kind: String,
     #[serde(default)]
     pub user: Option<InteractionUser>,
+    /// The workspace the click came from.
+    #[serde(default)]
+    pub team: Option<IdObject>,
     #[serde(default)]
     pub actions: Vec<BlockAction>,
     #[serde(default)]
@@ -109,6 +114,8 @@ pub struct InteractionPayload {
 #[derive(Debug, Clone, Deserialize)]
 pub struct InteractionUser {
     pub id: String,
+    #[serde(default)]
+    pub team_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -120,6 +127,9 @@ pub struct IdObject {
 pub struct InteractionMessage {
     #[serde(default)]
     pub ts: Option<String>,
+    /// The thread it is in, if any.
+    #[serde(default)]
+    pub thread_ts: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -139,11 +149,37 @@ pub struct ApprovalCallback {
     pub message_ts: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
-    /// The card's question and arguments, to write its outcome under them.
+    /// What the card shows of the call, to write its outcome under it.
     #[serde(default)]
     pub head: String,
     #[serde(default)]
     pub detail: String,
+    /// Since when the call its card shows waits. A call held again, for
+    /// something else, has a newer card, which takes this callback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_at: Option<i64>,
+    /// A click got no answer, and it may be the one that decided.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unanswered: bool,
+}
+
+impl ApprovalCallback {
+    /// What a button of a call's card carries: the call, and the hold shown.
+    pub fn token(function_call_id: &str, pending_at: Option<i64>) -> String {
+        match pending_at {
+            Some(at) => format!("{function_call_id}@{at}"),
+            None => function_call_id.to_owned(),
+        }
+    }
+
+    /// The call and the hold of a button's `token`; a card posted before
+    /// holds were told apart carries the call alone.
+    pub fn read(token: &str) -> (&str, Option<i64>) {
+        token
+            .rsplit_once('@')
+            .and_then(|(call, at)| Some((call, Some(at.parse().ok()?))))
+            .unwrap_or((token, None))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -245,8 +281,21 @@ pub struct PendingApprovalRecord {
     pub function_id: String,
     #[serde(default)]
     pub arguments_excerpt: Option<Value>,
+    /// What the call does, and to what, in one line the gate writes; none from an
+    /// older gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
+    /// The call does something `words` does not say, or says shortened.
+    #[serde(default)]
+    pub words_cut: bool,
+    /// The person is asked about this function every time: no rule spares it.
+    #[serde(default)]
+    pub every_time: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// Since when it waits (ms epoch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_at: Option<i64>,
     /// Where a call that names no namespace runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub implicit_namespace: Option<String>,
@@ -266,4 +315,23 @@ pub struct PendingResolvedEvent {
     pub function_call_id: String,
     #[serde(default)]
     pub outcome: Option<String>,
+    /// The `pending_at` of the hold that ended; none from an older gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_at: Option<i64>,
+    /// When it ended (ms epoch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at: Option<i64>,
+}
+
+impl PendingResolvedEvent {
+    /// Whether the hold since `shown` is the one that ended. The same call can
+    /// be held again before that end is heard; an older gate does not say
+    /// which hold it was, so it is one that began before the end.
+    pub fn ends(&self, shown: Option<i64>) -> bool {
+        match (shown, self.pending_at, self.resolved_at) {
+            (Some(shown), Some(ended), _) => shown == ended,
+            (Some(shown), None, Some(at)) => shown < at,
+            _ => true,
+        }
+    }
 }

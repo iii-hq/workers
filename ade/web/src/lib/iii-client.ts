@@ -35,6 +35,7 @@ import {
   redactEngineUrl,
   type SavedEngine,
 } from '@/lib/engines'
+import { type ConnectionWatch, watchConnection } from './connection-watch'
 
 export type { IIIConnectionState }
 
@@ -321,6 +322,48 @@ export function wrapSdk(
 
   const DEFAULT_CALL_TIMEOUT_MS = 5 * 60 * 1000
 
+  // A socket that died in silence is dropped, so the SDK reconnects.
+  let connected = false
+  let watch: ConnectionWatch | null = null
+  const offWatch = sdk.addConnectionStateListener((state) => {
+    connected = state === 'connected'
+    if (!connected) return
+    watch ??= startWatch()
+    watch?.heard()
+  })
+
+  function startWatch(): ConnectionWatch | null {
+    if (typeof window === 'undefined') return null
+    return watchConnection({
+      isConnected: () => connected,
+      ping: () =>
+        sdk.call({
+          function_id: 'engine::functions::info',
+          payload: { function_id: 'engine::functions::info' },
+          namespace: 'default',
+        }),
+      drop: () => dropSocket(sdk),
+    })
+  }
+
+  // The full function list is the largest answer of the engine, and several
+  // parts of the page ask for it in the same moment: they share one call. A
+  // later call reads again, since the list may have changed meanwhile.
+  const functionLists = new Map<string, Promise<unknown>>()
+
+  function sharedFunctionList<T>(
+    payload: Record<string, unknown>,
+    read: () => Promise<T>,
+  ): Promise<T> {
+    const key = JSON.stringify(payload)
+    const shared = functionLists.get(key)
+    if (shared) return shared as Promise<T>
+    const answer = read()
+    functionLists.set(key, answer)
+    setTimeout(() => functionLists.delete(key), SHARE_LIST_MS)
+    return answer
+  }
+
   // Corrected once from the engine's answer when a `compose::*` call misses
   // (an ADE worker too old to report it, or a daemon that moved).
   let composeNamespace = connection.composeNamespace
@@ -330,18 +373,39 @@ export function wrapSdk(
     return controlPlaneNamespace(functionId)
   }
 
+  /**
+   * What the page calls is its person's. An event that an agent caused brings
+   * the agent's session in its `baggage`, and the SDK lends it to every call
+   * made in the handler, or anywhere on the page while that handler runs. A
+   * worker would then answer with what that agent may see: the Activity lost
+   * the work of the other projects until the next event. Only a function of
+   * this page that somebody calls keeps who called it.
+   */
+  function whose(): { baggage?: string } {
+    const inside = sdk.currentInvocation()
+    return inside && !inside.activation ? {} : { baggage: '' }
+  }
+
   function sdkCall<T>(
     functionId: string,
     payload: Record<string, unknown>,
     timeoutMs: number,
     namespace: string | undefined,
   ): Promise<T> {
-    return sdk.call<unknown, T>({
-      function_id: functionId,
-      payload,
-      timeoutMs,
-      ...(namespace === undefined ? {} : { namespace }),
-    })
+    const read = async () => {
+      const answer = await sdk.call<unknown, T>({
+        function_id: functionId,
+        payload,
+        timeoutMs,
+        ...whose(),
+        ...(namespace === undefined ? {} : { namespace }),
+      })
+      watch?.heard()
+      return answer
+    }
+    return functionId === FUNCTIONS_LIST_FN
+      ? sharedFunctionList(payload, read)
+      : read()
   }
 
   async function call<T>(
@@ -403,6 +467,7 @@ export function wrapSdk(
       // Promise<unknown>). We never want to send a result back, and one
       // listener's failure must not starve the others.
       const wrapped: RemoteFunctionHandler = async (data: unknown) => {
+        watch?.heard()
         const delivered = project(data)
         await Promise.allSettled(
           [...listeners].map(async (fn) => fn(delivered)),
@@ -497,6 +562,8 @@ export function wrapSdk(
   }
 
   async function dispose(): Promise<void> {
+    offWatch?.()
+    watch?.stop()
     for (const unregister of [...handlerUnregisters]) {
       unregister()
     }
@@ -516,6 +583,24 @@ export function wrapSdk(
     addConnectionStateListener,
     dispose,
   }
+}
+
+const FUNCTIONS_LIST_FN = 'engine::functions::list'
+/** Shorter than any wait before a read that follows a change of the list. */
+const SHARE_LIST_MS = 100
+
+/**
+ * Close the SDK's socket. The SDK offers no reconnect, and its own `onclose`
+ * is what makes it connect, register and observe again.
+ */
+export function dropSocket(sdk: ISdk): void {
+  const { ws } = sdk as unknown as { ws?: Pick<WebSocket, 'close' | 'onclose'> }
+  if (!ws) return
+  ws.close()
+  // On a dead connection the browser holds `onclose` back until its closing
+  // handshake times out, about ten seconds with the page saying it is live. The
+  // SDK takes its handlers off when it hears it, so the late one is ignored.
+  ws.onclose?.call(ws as WebSocket, new CloseEvent('close'))
 }
 
 /**

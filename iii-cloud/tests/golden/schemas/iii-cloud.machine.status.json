@@ -1,0 +1,114 @@
+{
+  "description": "Where this machine's link to iii cloud stands (the federation of the local control plane): state signed_out, off, linking, linked, offline, removed or error, the machine's id in iii cloud, when its view last arrived, what to do when it is not linked, and what waits for iii cloud to be reachable (pending). It reads only.",
+  "function_id": "iii-cloud::machine::status",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "`iii-cloud::machine::status` input.",
+    "title": "MachineStatusRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "MachineState": {
+        "description": "Where this machine's link to iii cloud stands.",
+        "oneOf": [
+          {
+            "description": "Sharing is on and the worker has no usable iii cloud sign-in: sign in again.",
+            "enum": [
+              "signed_out"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Sharing is off and nothing is waiting to be removed.",
+            "enum": [
+              "off"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Sharing is on and the machine is being enrolled.",
+            "enum": [
+              "linking"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Enrolled; the view and the commands flow.",
+            "enum": [
+              "linked"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "iii cloud can't be reached; the last view is sent when it can.",
+            "enum": [
+              "offline"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The person removed this machine in iii cloud; it stays unshared until sharing is turned off and on.",
+            "enum": [
+              "removed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "iii cloud refused something the worker can't fix by itself; `error` says what to do.",
+            "enum": [
+              "error"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "description": "`iii-cloud::machine::status` output: the link of this machine's control plane to iii cloud.",
+    "properties": {
+      "error": {
+        "description": "What went wrong and the next step, for `error`, `signed_out` and `offline`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "last_push_at": {
+        "description": "When the last view reached iii cloud (RFC 3339).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "machine_id": {
+        "description": "The machine's id in iii cloud, once enrolled.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "pending": {
+        "description": "What waits for iii cloud to be reachable: `machine_removal` (sharing was turned off) and `history_deletion` (history sync was turned off). Absent when nothing waits.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "state": {
+        "$ref": "#/definitions/MachineState"
+      },
+      "url": {
+        "description": "The iii cloud address of the config, without a trailing slash, in every state.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "state",
+      "url"
+    ],
+    "title": "MachineStatus",
+    "type": "object"
+  }
+}

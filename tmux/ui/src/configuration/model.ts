@@ -11,6 +11,7 @@ export type JsonObject = { [key: string]: JsonValue }
 
 export const NUMBER_FIELDS = {
   poll_interval_ms: { label: 'Session refresh', default: 1000, min: 250, max: 60_000, unit: 'ms' },
+  activity_poll_interval_ms: { label: 'Control plane refresh', default: 5000, min: 1000, max: 300_000, unit: 'ms' },
   ports_interval_ms: { label: 'Port scan interval', default: 3000, min: 1000, max: 300_000, unit: 'ms' },
   busy_window_ms: { label: 'Working window', default: 2000, min: 250, max: 60_000, unit: 'ms' },
   command_timeout_ms: { label: 'tmux command timeout', default: 5000, min: 500, max: 60_000, unit: 'ms' },

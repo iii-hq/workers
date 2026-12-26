@@ -25,7 +25,8 @@ use crate::media::{self, Pictures};
 use crate::names;
 use crate::options::{AgentOption, OptionValue};
 use crate::permission::{
-    self, ASK_OPEN_FN, ASK_OPEN_TIMEOUT_MS, ASK_WITHDRAW_FN, AnswerRequest, Card, single_line,
+    self, ASK_OPEN_FN, ASK_OPEN_TIMEOUT_MS, ASK_WITHDRAW_FN, AnswerRequest, AnswerResponse, Card,
+    single_line,
 };
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::report::{self, Context, Delivery, ErrorKind, Report, TurnOutcome};
@@ -1485,12 +1486,12 @@ impl Turn {
                 Some(event) = events.recv() => match event {
                     TurnEvent::Remove(why) => break Ended::Removed(why),
                     TurnEvent::Answer(req, reply) => {
-                        let delivered = self.answer(&req).await;
-                        if delivered {
+                        let answered = self.answer(&req).await;
+                        if answered.delivered {
                             // The wait for the person is not the agent's silence.
                             last_inbound = Instant::now();
                         }
-                        let _ = reply.send(delivered);
+                        let _ = reply.send(answered);
                     }
                     TurnEvent::Steer(prompt, row, reply) => {
                         let refusal = if !v2 {
@@ -2085,25 +2086,35 @@ impl Turn {
         }
     }
 
-    /// The person's answer: `true` when it is for the open card, whose
+    /// The person's answer: delivered when it is for the open card, whose
     /// choice then goes to the agent.
-    async fn answer(&mut self, req: &AnswerRequest) -> bool {
+    async fn answer(&mut self, req: &AnswerRequest) -> AnswerResponse {
         let Some(q) = self.question.take_if(|q| q.question_id == req.question_id) else {
-            return false;
+            return AnswerResponse::default();
         };
-        let outcome = match &q.asked {
+        let (outcome, decision) = match &q.asked {
             Asked::Permission { card, reject } => {
-                permission::outcome_for(card, reject.as_deref(), req)
+                let outcome = permission::outcome_for(card, reject.as_deref(), req);
+                let decision = permission::decision_of(card, &outcome);
+                (outcome, decision)
             }
             Asked::Form(form) => match elicitation::mistyped(form, req) {
-                None => elicitation::outcome(form, req),
-                Some(slip) => return self.ask_again(q, slip).await,
+                None => (elicitation::outcome(form, req), None),
+                Some(slip) => {
+                    return AnswerResponse {
+                        delivered: self.ask_again(q, slip).await,
+                        decision: None,
+                    };
+                }
             },
         };
         let delivered = q.rpc.respond(q.id, Ok(outcome)).is_ok();
         self.row.question_id = None;
         self.save().await;
-        delivered
+        AnswerResponse {
+            delivered,
+            decision: decision.filter(|_| delivered),
+        }
     }
 
     /// The person typed what a field does not take: the form opens again as

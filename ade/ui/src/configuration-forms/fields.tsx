@@ -674,7 +674,11 @@ function StringListField({
   const path = joinPath(basePath, field.path)
   const raw = atPath(context.root, path)
   const values = Array.isArray(raw) ? raw : []
-  const error = errorFor(context.errors, path)
+  // An empty one is only just added: the Console says it when it is saved.
+  const refused = values.some(
+    (entry) => typeof entry === 'string' && entry && !(field.entry?.pattern.test(entry) ?? true),
+  )
+  const error = errorFor(context.errors, path) ?? (refused ? field.entry?.error : undefined)
   const errorId = error ? `${fieldId(path)}-error` : undefined
   const rootRef = useRef<HTMLDivElement | null>(null)
   // An item index, or `add` for the Add button (after removing the first item).
@@ -703,7 +707,10 @@ function StringListField({
     update([...values, field.options?.[0]?.value ?? ''])
   }
 
-  return (
+  const isCommon = (entry: JsonValue) => field.common?.some((option) => option.value === entry) ?? false
+  // What the list below shows: the switches above it already say the common entries.
+  const listed = values.filter((entry) => !isCommon(entry)).length
+  const list = (
     // biome-ignore lint/a11y/useSemanticElements: SettingsList is an embeddable ARIA list rather than a semantic ul.
     <div
       ref={rootRef}
@@ -723,7 +730,7 @@ function StringListField({
           ) : undefined
         }
         control={
-          values.length === 0 && field.emptyLabel ? (
+          listed === 0 && field.emptyLabel ? (
             <span className="console-worker-config-empty-value">{field.emptyLabel}</span>
           ) : undefined
         }
@@ -741,9 +748,10 @@ function StringListField({
         }
         layout="inline"
       />
-      {values.length > 0 ? (
+      {listed > 0 ? (
         <SettingsList className="console-worker-config-sublist console-worker-config-string-list">
           {values.map((entry, index) => {
+            if (isCommon(entry)) return null
             const label = `${field.itemLabel ?? field.label} ${index + 1}`
             const knownOption = typeof entry === 'string' && field.options?.some((option) => option.value === entry)
             return (
@@ -801,7 +809,8 @@ function StringListField({
                     label={`Remove ${label}`}
                     tooltipSide="left"
                     onClick={() => {
-                      pendingFocus.current = index > 0 ? index - 1 : 'add'
+                      const before = values.slice(0, index).map(isCommon).lastIndexOf(false)
+                      pendingFocus.current = before >= 0 ? before : 'add'
                       update(values.filter((_, item) => item !== index))
                     }}
                     className="console-worker-config-string-list-remove"
@@ -816,6 +825,30 @@ function StringListField({
         </SettingsList>
       ) : null}
     </div>
+  )
+
+  if (!field.common) return list
+  return (
+    <>
+      {field.common.map(({ value, label, description }) => (
+        <SettingsRow
+          key={value}
+          label={label}
+          description={description}
+          control={
+            <Switch
+              name={`${path.join('.')}.${value}`}
+              checked={values.includes(value)}
+              onChange={(event) =>
+                update(event.currentTarget.checked ? [...values, value] : values.filter((entry) => entry !== value))
+              }
+              aria-label={label}
+            />
+          }
+        />
+      ))}
+      {list}
+    </>
   )
 }
 

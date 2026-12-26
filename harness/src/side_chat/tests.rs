@@ -1569,7 +1569,9 @@ async fn words_written_down_as_an_approval_opens_come_back_too() {
             inherits_prompt: true,
             budget_ledger: None,
             written_at: None,
+            by_person: None,
             voice: Some(&voice),
+            opener: None,
             keyed: false,
         },
     )
@@ -1993,6 +1995,72 @@ async fn a_side_chat_drops_the_account_its_conversation_runs_on() {
         "{metadata}"
     );
     assert_eq!(metadata["project_id"], "prj_1", "the rest stays");
+}
+
+/// Prevents, in the local control plane: a side chat shown as one more agent of
+/// the ticket that created its conversation, giving back the place of the
+/// sub-agent it copies, and warned of as a second agent in the same folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chat_is_an_activity_of_its_own() {
+    use crate::activity::{
+        admission,
+        record::{Facts, Waiting, Workspace, build_record},
+    };
+    let fake = Fake::with_conversation().await;
+    let ticket = "default:kanban:kanban.ticket:k_1";
+    {
+        let mut data = fake.data.lock().unwrap();
+        let metadata = data.sessions.get_mut(MAIN).unwrap()["metadata"]
+            .as_object_mut()
+            .unwrap();
+        metadata.insert(
+            "activity_context".into(),
+            json!({ "activity_id": ticket, "root_activity_id": ticket,
+                    "started_from": "schedule", "started_from_ref": "nightly" }),
+        );
+        metadata.insert(
+            "activity_admission".into(),
+            json!({ "decision": "granted", "lease_id": "l_1" }),
+        );
+    }
+    let record_of = |session_id: &str| {
+        let metadata = fake.session(session_id)["metadata"].clone();
+        let facts = Facts {
+            title: "Any".into(),
+            status: "working".into(),
+            metadata: metadata.as_object().unwrap().clone(),
+            workspace: Workspace::from_path(std::path::Path::new("/w/web")),
+            ..Facts::default()
+        };
+        (
+            admission::lease_of(&facts.metadata),
+            build_record(session_id, &facts, Waiting::default()),
+        )
+    };
+
+    let sid = fake.open().await.session_id;
+    let (lease, record) = record_of(&sid);
+    assert_eq!((lease, record.parent_id.as_deref()), (None, None));
+    assert_eq!(record.root_id.as_deref(), Some(record.id.as_str()));
+    assert_eq!(record.context.started_from.as_deref(), Some("chat"));
+    assert_eq!(record.context.started_from_ref, None);
+    assert_eq!(record.capabilities, ["stop", "inspect", "message"]);
+    assert_eq!(record.attributes.keys().collect::<Vec<_>>(), ["harness"]);
+
+    // Its conversation is what it was.
+    let (lease, record) = record_of(MAIN);
+    assert_eq!(lease.as_deref(), Some("l_1"));
+    assert_eq!(record.parent_id.as_deref(), Some(ticket));
+    assert!(record.attributes.contains_key("workspace_key"));
+
+    // Kept, it is a conversation as any other, and works in its folder.
+    let request = SideChatRequest {
+        session_id: sid.clone(),
+    };
+    keep(&fake.deps, request).await.unwrap();
+    let (lease, record) = record_of(&sid);
+    assert_eq!((lease, record.parent_id), (None, None));
+    assert!(record.attributes.contains_key("workspace_key"));
 }
 
 /// Prevents: a conversation's tree (its metrics, its subtree) taking in the

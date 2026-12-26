@@ -1,0 +1,277 @@
+{
+  "description": "The approval gate's own: whether the person's press of \"Fix with your agent\" on this machine, or of \"Fix on <machine>\" in iii cloud, covers a call, so it needs no OK of theirs: a change to the files of that fix's own copy (coder::create-file, coder::update-file, coder::delete-file, coder::move), or iii-cloud::handoff::push of that fix. Read from the record of the fix, never from what the call says of itself; whatever is not known is false. A sending that would do nothing comes back as `unreadable`, so nobody is asked: its arguments can't be read, with how to write them, the fix has nothing new to send, or it is another chat's. With `decided`, of a call that a rule, a mode or a policy let go on, it says only which fix makes it. Agents never call it.",
+  "function_id": "iii-cloud::handoff::allows",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "definitions": {
+      "ParentTurn": {
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "turn_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "turn_id"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`iii-cloud::handoff::allows` input: what `approval-gate` asks of a call that nothing decided, or, with `decided`, of one that goes on whatever this says.",
+    "properties": {
+      "arguments": true,
+      "decided": {
+        "default": false,
+        "description": "A rule, a mode or a policy let it: only whose fix makes it is asked, for the history of what was done with nobody asked. It changes nothing of what the press allows.",
+        "type": "boolean"
+      },
+      "function_id": {
+        "type": "string"
+      },
+      "parent": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ParentTurn"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "The turn that started this chat as its sub-agent, as the harness keeps it."
+      },
+      "session_id": {
+        "description": "The chat that makes the call, and its turn, as the harness says them.",
+        "type": "string"
+      },
+      "turn_id": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "arguments",
+      "function_id",
+      "session_id",
+      "turn_id"
+    ],
+    "title": "HandoffAllowsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "FileIs": {
+        "enum": [
+          "new",
+          "deleted"
+        ],
+        "type": "string"
+      },
+      "FixChange": {
+        "description": "A change of a fix.",
+        "properties": {
+          "at": {
+            "description": "With `seen`: when that ended, in Unix milliseconds.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "files": {
+            "items": {
+              "$ref": "#/definitions/FixFile"
+            },
+            "type": "array"
+          },
+          "tested": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Tested"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent: nobody said."
+          },
+          "what": {
+            "description": "The agent's words for it. Absent: it said nothing of these files.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "with": {
+            "description": "The command, as the agent ran it, or `run`: the app, run here by this worker.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "yours": {
+            "description": "The person's own commits changed these files, and the agent did not: nothing else is said of them. Of a sending, one commit of theirs, and `what` is its name.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "files"
+        ],
+        "type": "object"
+      },
+      "FixFile": {
+        "description": "A file a fix changed, as git has it.",
+        "properties": {
+          "added": {
+            "description": "Lines. Absent: the file is not text.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "file": {
+            "type": "string"
+          },
+          "is": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/FileIs"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent: it was there before, and still is."
+          },
+          "removed": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "type": "object"
+      },
+      "Sends": {
+        "description": "What a sending of a fix would do, in the words of the request for the person's OK.",
+        "properties": {
+          "branch": {
+            "type": "string"
+          },
+          "changes": {
+            "description": "What the agent says it changed and tested, with the files; without its word, the commit's first line. Then the files it said nothing of, and last, by its name, each commit of the person's that goes (`yours`). Of one more sending, only what it adds.",
+            "items": {
+              "$ref": "#/definitions/FixChange"
+            },
+            "type": "array"
+          },
+          "message": {
+            "description": "The commit's message, with no e-mail address of a co-author. Absent: it only sends commits that are made.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "more_files": {
+            "description": "The files that are not in `changes`.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "title": {
+            "description": "\"Send Fix #10 to GitHub and open its pull request\"; of one that went there before, \"Send Fix #10 to GitHub again, with 1 file changed since, and open its pull request\". Of the person's own commits, \"Send your commit “Set the lead time” to GitHub\": only the name of a commit is between quotes, and who shows the title away from this machine tells it by them.",
+            "type": "string"
+          },
+          "undo": {
+            "description": "What can be taken back, in one line.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "branch",
+          "changes",
+          "repository",
+          "title",
+          "undo"
+        ],
+        "type": "object"
+      },
+      "Tested": {
+        "description": "Whether a change was tested, and who says it.",
+        "oneOf": [
+          {
+            "description": "This machine saw what the agent says tests it run after the last edit of its files, and pass.",
+            "enum": [
+              "seen"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent says so, and this machine did not see it.",
+            "enum": [
+              "said"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent says it did not test it.",
+            "enum": [
+              "no"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "properties": {
+      "allowed": {
+        "description": "The person's press covers this call: it needs no OK.",
+        "type": "boolean"
+      },
+      "handoff_id": {
+        "description": "The fix it is part of, when it is allowed, or `decided`.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "sends": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/Sends"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Of any other sending: what it would do, for the person, if they are asked."
+      },
+      "unreadable": {
+        "description": "Of a sending that would do nothing, so that there is nothing to ask a person: why, for the agent. Its arguments can't be read, there is nothing new to send, or the fix is another chat's.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "allowed"
+    ],
+    "title": "HandoffAllows",
+    "type": "object"
+  }
+}

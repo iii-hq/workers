@@ -1,3 +1,5 @@
+> Superseded by the local control plane worker (`control-plane/`, activity providers and Command Gateway).
+
 # Control plane worker
 
 Status: proposed, 2026-11-22. Revision 5, after four adversarial reviews.

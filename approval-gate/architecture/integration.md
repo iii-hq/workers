@@ -14,12 +14,12 @@ operational contract).
 |---|---|---|
 | `approval::gate` | harness only (the target of this worker's observer of `harness::hook::on-pre-call`) | The hook: `HookInput` → `{ decision: "continue" \| "deny" \| "hold" }`. Never call directly. |
 | `approval::filesystem-access-watch` | harness only (the target of this worker's observer of `harness::hook::on-post-call`) | The post-call hook: `HookInput` with the function result → `continue` or a `filesystem_access` hold. Never call directly. |
-| `approval::resolve` | console / inbox UI (human-only) | Apply a decision to a held call: `{ session_id, function_call_id, decision: "allow" \| "deny", reason?, namespace? }` → `{ resolved, turn_resumed? }`. `namespace` echoes the held call's namespace (the pending record's `namespace`); an `allow` without the echo is refused for a call held in another namespace (`namespace` set and different from `implicit_namespace`). `deny` never needs it. On a `filesystem_access` record, `allow` also takes `access_duration` (`once` \| `session` \| `always`); for a call held in another namespace, session and always last one call: the folder grant never reaches this namespace's shell or session roots. |
+| `approval::resolve` | console / inbox UI (human-only) | Apply a decision to a held call: `{ session_id, function_call_id, decision: "allow" \| "deny", reason?, namespace?, pending_at? }` → `{ resolved, standing?, turn_resumed? }`. `pending_at` echoes the record the person read: the same call can be held again under the same ids, for something else, and a decision on the earlier hold decides nothing. `standing` says which decision came first, see below. `namespace` echoes the held call's namespace (the pending record's `namespace`); an `allow` without the echo is refused for a call held in another namespace (`namespace` set and different from `implicit_namespace`). `deny` never needs it. On a `filesystem_access` record, `allow` also takes `access_duration` (`once` \| `session` \| `always`); for a call held in another namespace, session and always last one call: the folder grant never reaches this namespace's shell or session roots. |
 | `approval::list-pending` | console / notification workers | The inbox: filters `session_id?`, `metadata?` (subset-equality tenancy match), `limit?` (default 50), opaque `cursor?`; ordered by `pending_at` asc. |
 | `approval::get-pending` | console | One record or `null`. |
 | `approval::set-mode` | console (human-only) | `manual` / `auto` / `full`. |
 | `approval::add-always-allow` / `remove-always-allow` | console (human-only) | Curate the auto-mode trust list (idempotent add / no-op remove). `namespace?` is the namespace the entry covers (absent = the implicit namespace); add and remove match the exact `(namespace, function_id)` pair, so a remove without it leaves a namespaced entry in place. |
-| `approval::approve-always` | console (human-only) | Per-session grant honoured in **every** mode; call it right before `resolve { decision: "allow" }` for an "Approve always" button. Pass the pending record's `namespace`: the grant's `namespace` and `function_id` are compared exactly (a `*` in the id is a plain character, not a glob); one sent without `namespace` covers only the implicit namespace, not the namespace the prompt showed. |
+| `approval::approve-always` | console (human-only) | Per-session grant honoured in **every** mode; for an "Approve always" button, call it once `resolve { decision: "allow" }` answered `resolved: true`, so that a prompt no longer waiting makes no rule. Pass the pending record's `namespace`: the grant's `namespace` and `function_id` are compared exactly (a `*` in the id is a plain character, not a glob); one sent without `namespace` covers only the implicit namespace, not the namespace the prompt showed. |
 | `approval::get-settings` | console | Effective settings + `source: "stored" \| "defaults"`. Never writes. |
 | `approval::clear-settings` | console | Drop the stored record; revert to deployment defaults. |
 | `approval::on-config-change` / `on-session-deleted` / `on-turn-completed` | targets of this worker's observers of `configuration::on-updated`, `session::on-deleted`, `harness::on-turn-completed` | Internal — never call directly. |
@@ -28,12 +28,28 @@ Errors use `code: message` with codes `approval/invalid_payload`,
 `approval/state_unavailable`, `approval/harness_unavailable`. An unknown
 `{ session_id, function_call_id }` on `resolve` is **not** an error — it
 returns `{ resolved: false }` (duplicate decisions race benignly).
+
+The first decision the harness took on a hold is the only one, and an answer
+that comes after it says which one that was, to whoever sent the hold's
+`pending_at`:
+
+| Answered before | The same decision again | The other decision |
+|---|---|---|
+| allowed, and the function ran | `resolved: true, standing: "ran"` | `resolved: false, standing: "ran"` |
+| allowed (it did not run yet, it failed, or nobody knows) | `resolved: true, standing: "approved"` | `resolved: false, standing: "approved"` |
+| denied | `resolved: true, standing: "denied"` | `resolved: false, standing: "denied"` |
+| not known: the hold ended some other way, the conversation is in a later turn, an older harness | `resolved: false` | `resolved: false` |
+
+So a person whose approval timed out, and who then denies, reads "It was
+already approved, and it ran.", and two people who decide at once are told the
+same. A surface that reads `resolved` alone keeps working: false still means
+that this answer decided nothing, and that no rule is to be saved for it.
 `session_id` / `function_call_id` must not contain `/`.
 
 ## Event functions
 
-`approval::on-pending-created` and `approval::on-pending-resolved` are
-private functions: only this worker calls them, and anyone may observe them.
+`approval::on-pending-created`, `approval::on-pending-resolved` and
+`approval::on-answered` are private functions: only this worker calls them, and anyone may observe them.
 Each handler returns the event it is called with, so an observer's `input`
 and `output` are both the event. Neither takes args; select events with
 filters. The worker calls each function only while something observes it.
@@ -48,7 +64,10 @@ hook returns `hold` — never on the hook's hot path.
 
 Event: the `PendingApprovalRecord` plus `status: "pending"` — ids
 (`session_id`, `turn_id`, `function_call_id`, `function_id`), redacted
-`arguments_excerpt`, `pending_at`, `namespace` / `implicit_namespace` (the call's namespace and the
+`arguments_excerpt`, `every_time` (the person is asked about this function every time, by `always_ask` or because no grant lifts the hold: offer no "approve always"), `words` and `words_cut` (what the call does, and to what, in one line, and whether
+the call has more to it than the line), `why` (the agent's own words for the person, from the call's
+`description`), `removes` (`{ paths, target, recursive }`: what the call deletes on this machine, only when its
+arguments leave no doubt of it; absent says nothing), `pending_at`, `namespace` / `implicit_namespace` (the call's namespace and the
 caller's own, so a surface can show where the call runs), denormalized
 `session_title` / `session_description` / `session_metadata` (omitted when
 session-manager was unreachable at hold time), sub-agent `depth`, `kind`
@@ -57,14 +76,29 @@ and, for a `filesystem_access` hold, `access_request`. The optional
 `function` call, so a later gate binding of the same call in the same turn
 continues; it is absent (false) on a new hold.
 Self-sufficient for notification copy — no follow-up reads needed, and safe
-to forward to push/Slack payloads (arguments are redacted and clipped).
+to forward to push/Slack payloads (arguments are redacted and clipped), but for `words`, `why` and
+`removes`: they may carry a command or a path, and are for the person who decides, on this machine or sealed for their browser.
 
 ### `approval::on-pending-resolved`
 
 A pending call left the inbox. Called **exactly once per record** — your
 badge-clearing logic can trust it. Event: ids plus
-`outcome: "allow" | "deny" | "aborted"`, operator `reason` (deny
-only), `session_metadata`, `resolved_at`.
+`outcome: "allow" | "deny" | "aborted"` (`aborted`: it ended with no decision
+that the harness knows of), operator `reason` (deny
+only), `session_metadata`, `resolved_at`. `pending_at` tells which hold
+ended: the same call can be held again under the same ids, and since events
+are unordered, the end of the first can be heard after the second began.
+Clear only what you show for that `pending_at`.
+
+### `approval::on-answered`
+
+A person answered a held call through `approval::resolve`, whatever surface
+they used. Called once for each hold (its `pending_at` tells which), also
+when the allowed call is held again for something else and stays in the
+inbox. Not called for a call that a rule let through, a purge, or an answer
+that decided nothing. Event: `session_id`, `function_call_id`, `pending_at`,
+`decision: "allow" | "deny"` (what the person said), `session_metadata`,
+`answered_at`.
 
 ### Observing them
 
@@ -101,8 +135,10 @@ sequenceDiagram
   AG--)N: approval::on-pending-created
   UI->>AG: approval::resolve { decision: "allow" }
   AG->>H: harness::function::resolve { action: "execute" }
-  Note over H: re-enqueue turn; run the released call through the remaining call pipeline
+  H-->>AG: { resolved: true } (the decision is on record)
   AG--)N: approval::on-pending-resolved { outcome: "allow" }
+  AG-->>UI: { resolved: true }
+  Note over H: run the released call through the remaining call pipeline, then the next step
 ```
 
 On `deny`, the gate calls `harness::function::resolve` with
@@ -127,7 +163,12 @@ by the test suites when the harness binary is not available:
   `{ session_id, turn_id, function_call_id, action: "execute" }` (release a
   held call) and `{ ..., action: "deliver", is_error, content, details }`
   (settle with a result), idempotent on the deterministic entry id,
-  returning `{ resolved, turn_resumed }`.
+  returning `{ resolved, turn_resumed }` once the answer is on record, without
+  waiting for the released function. Out of time, it may have been taken. The
+  gate names the hold in `hold` (its `pending_at`): the reply to an answer that
+  came second, and to `{ ..., action: "read", hold }`, which decides nothing,
+  then carries `answer`, the one that stands (`released`, `ran` or
+  `delivered`). A harness that does not know it leaves it out.
 - **`harness::on-turn-completed`** with at least `turn_id` in the event
   (terminal-turn purge).
 

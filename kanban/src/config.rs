@@ -4,6 +4,7 @@
 //! goes through [`normalize`], which repairs hostile input instead of
 //! refusing it so a half-edited YAML file can never take the board down.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use schemars::JsonSchema;
@@ -22,6 +23,58 @@ pub struct Column {
     pub id: String,
     /// Name shown on the board.
     pub label: String,
+}
+
+/// What a column means to the local control plane, which shows the tickets
+/// that are in progress as work (`activity.columns`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ColumnState {
+    /// The work is planned: not started, waiting for an agent.
+    Pending,
+    /// An agent or a person is working on the ticket.
+    Running,
+    /// The work waits for a review.
+    InReview,
+    /// The work is finished.
+    Completed,
+    /// The work was dropped.
+    Canceled,
+}
+
+impl ColumnState {
+    /// The work is under way: running or waiting for review. A ticket that
+    /// was never in such a column is not shown as work.
+    pub fn is_active(self) -> bool {
+        matches!(self, Self::Running | Self::InReview)
+    }
+}
+
+/// How the board shows up in the local control plane.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ActivityConfig {
+    /// Column id to what it means. A column that is not here is not
+    /// work: a ticket that was in an active one and is now in it is shown as
+    /// moved back. Default: `todo` pending, `in_progress` running,
+    /// `in_review` in_review, `done` completed, `canceled` canceled.
+    pub columns: BTreeMap<String, ColumnState>,
+}
+
+impl Default for ActivityConfig {
+    fn default() -> Self {
+        Self {
+            columns: [
+                ("todo", ColumnState::Pending),
+                ("in_progress", ColumnState::Running),
+                ("in_review", ColumnState::InReview),
+                ("done", ColumnState::Completed),
+                ("canceled", ColumnState::Canceled),
+            ]
+            .into_iter()
+            .map(|(id, state)| (id.to_string(), state))
+            .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -51,6 +104,9 @@ pub struct KanbanConfig {
     /// Board dispatch rules ([`crate::dispatch`]); empty turns dispatch off.
     #[serde(default)]
     pub dispatch: Vec<crate::dispatch::DispatchRule>,
+    /// Which columns count as work in the local control plane.
+    #[serde(default)]
+    pub activity: ActivityConfig,
 }
 
 pub fn default_columns() -> Vec<Column> {
@@ -86,6 +142,7 @@ impl Default for KanbanConfig {
             priorities: default_priorities(),
             agents_path: iii_worker_paths::default_path("agents"),
             dispatch: Vec::new(),
+            activity: ActivityConfig::default(),
         }
     }
 }
@@ -177,7 +234,19 @@ pub fn schema() -> Value {
                 "minLength": 1,
                 "description": "Fallback folder of agent profiles used when iii-directory is unavailable."
             },
-            "dispatch": crate::dispatch::schema()
+            "dispatch": crate::dispatch::schema(),
+            "activity": {
+                "type": "object",
+                "additionalProperties": false,
+                "description": "How the board shows up in the local control plane.",
+                "properties": {
+                    "columns": {
+                        "type": "object",
+                        "description": "Column id to what it means for work: pending, running, in_review, completed or canceled. A ticket in a pending column is shown as waiting to start; any other is shown only if it was in a running or in_review column; one in a column listed nowhere (Backlog) is shown as moved back after that. Default: todo pending, in_progress running, in_review in_review, done completed, canceled canceled.",
+                        "additionalProperties": { "enum": ["pending", "running", "in_review", "completed", "canceled"] }
+                    }
+                }
+            }
         }
     })
 }
@@ -273,6 +342,7 @@ pub fn normalize(raw: &Value) -> KanbanConfig {
     let data_path = clean_string(field("data_path"));
     let agents_path = clean_string(field("agents_path"));
 
+    let activity = normalize_activity(field("activity"), &columns);
     KanbanConfig {
         data_path: if data_path.is_empty() {
             defaults.data_path
@@ -295,6 +365,31 @@ pub fn normalize(raw: &Value) -> KanbanConfig {
             agents_path
         },
         dispatch: crate::dispatch::normalize(field("dispatch")),
+        activity,
+    }
+}
+
+/// A missing `activity.columns` is the default table; a given one keeps the
+/// entries that name a column of the board and a state this worker knows.
+fn normalize_activity(raw: Option<&Value>, columns: &[Column]) -> ActivityConfig {
+    let Some(entries) = raw
+        .and_then(|activity| activity.get("columns"))
+        .and_then(Value::as_object)
+    else {
+        return ActivityConfig::default();
+    };
+    ActivityConfig {
+        columns: entries
+            .iter()
+            .filter_map(|(id, state)| {
+                let id = id.trim();
+                let state = serde_json::from_value::<ColumnState>(state.clone()).ok()?;
+                columns
+                    .iter()
+                    .any(|column| column.id == id)
+                    .then(|| (id.to_string(), state))
+            })
+            .collect(),
     }
 }
 

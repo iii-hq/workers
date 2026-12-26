@@ -1638,7 +1638,7 @@ mod tests {
 
     #[test]
     fn is_transform_matches_exactly_the_pure_ops() {
-        for id in [
+        let ids = [
             GET_ID,
             PICK_ID,
             OMIT_ID,
@@ -1663,10 +1663,22 @@ mod tests {
             GROUP_BY_ID,
             COUNT_BY_ID,
             UNIQ_BY_ID,
+            DIFFERENCE_BY_ID,
             COVERAGE_ID,
-        ] {
+            WHEN_ID,
+        ];
+        for id in ids {
             assert!(is_transform(id), "{id} must run inline as a pipe step");
         }
+        // The gate lets these through without a person, and nothing else of fp.
+        let sorted = |mut ids: Vec<&'static str>| {
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(
+            sorted(ids.to_vec()),
+            sorted(approval_gate::functions::reads::TRANSFORMS.to_vec())
+        );
         assert!(!is_transform("fp::pipe"));
         assert!(!is_transform("state::set"));
     }

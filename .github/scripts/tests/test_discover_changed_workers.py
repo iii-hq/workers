@@ -147,6 +147,18 @@ def test_fp_sources_run_the_workflow_suite(
     assert "workflow" not in payload["source_changed"]
 
 
+def test_the_cron_apps_model_runs_the_control_plane_ui(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: ["cron/native-ui/src/model/words.ts"])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert {"cron", "control-plane"} <= set(payload["changed_workers"])
+    assert "control-plane" not in payload["source_changed"]
+
+
 def test_package_dependents_find_workers_whose_sub_projects_depend_on_the_package(tmp_path: Path) -> None:
     files = {
         "packages/native-ui/package.json": '{"name": "@iii-dev/native-ui"}',
@@ -269,10 +281,10 @@ def test_traces_ui_skips_other_changes(path: str) -> None:
     assert discover.traces_ui_changed([path]) is False, path
 
 
-def test_a_native_ui_web_change_runs_only_the_docs_job(
+def test_a_native_ui_web_change_runs_the_docs_job_and_the_consoles_that_draw_with_it(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # The web host and the docs site are bundled into no worker: no rust build, no SDK job.
+    # Of the web host only its plain parts reach a worker: the Console and control-plane's page in it; no SDK job.
     monkeypatch.chdir(SCRIPTS.parents[1])
     monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
     monkeypatch.setattr(
@@ -283,7 +295,9 @@ def test_a_native_ui_web_change_runs_only_the_docs_job(
     assert payload["native_ui_docs"] is True
     assert payload["native_ui"] is False
     assert payload["traces_ui"] is False
-    assert payload["changed_workers"] == []
+    assert payload["ade_web"] is True
+    assert payload["changed_workers"] == ["ade", "control-plane"]
+    assert payload["source_changed"] == []
 
 
 @pytest.mark.parametrize(
@@ -326,7 +340,6 @@ def test_native_ui_docs_skips_other_changes(path: str) -> None:
 def test_the_web_host_and_docs_site_skip_the_other_package_jobs(path: str) -> None:
     assert discover.native_ui_changed([path]) is False, path
     assert discover.traces_ui_changed([path]) is False, path
-    assert discover.ade_web_changed([path]) is False, path
 
 
 @pytest.mark.parametrize(
@@ -340,6 +353,7 @@ def test_the_web_host_and_docs_site_skip_the_other_package_jobs(path: str) -> No
         "ide/ui/src/page/EditorPane.tsx",
         "packages/traces-ui/src/host.tsx",
         "packages/console-ui/format.mjs",
+        "packages/native-ui-web/src/render/parts.css",
         "packages/editor-prefs/index.ts",
         "packages/terminal-font/src/index.ts",
         "crates/mention-contract/fixtures/tokens.json",
@@ -362,6 +376,7 @@ def test_ade_web_runs_for_its_inputs(path: str) -> None:
         "workflow/tests/fixtures/flat_start_cases.json",
         "harness/src/main.rs",
         "browser/native-ui/src/app.tsx",
+        "packages/native-ui-docs/src/app/page.tsx",
         "README.md",
     ],
 )

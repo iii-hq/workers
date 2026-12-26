@@ -2,7 +2,7 @@
 
 [package]
 name = "iii-system"
-version = "0.1.3"
+version = "0.3.0"
 edition = "2024"
 description = "Machine monitor worker for iii - CPU, memory, temperature, GPU, disk and network of the engine's machine, now and over 24 hours, sampled every second only while observed"
 license = "Apache-2.0"
@@ -21,6 +21,8 @@ path = "src/main.rs"
 iii-sdk = "=0.27.0"
 # The native app for the iii app (src/native_ui.rs): descriptor, bundle, hot reload.
 iii-native-ui = { path = "../crates/native-ui" }
+# The caller check of system::processes::stop and the process identity.
+iii-activity = { path = "../crates/activity" }
 # One current-thread runtime: the sampler, the streams and main. The SDK
 # runs its connection, handlers and hooks on a thread of its own. `net` and
 # `io-util` (Docker's socket) are in the SDK's graph already.

@@ -179,12 +179,30 @@
   max-width: 100%;
   min-width: 0;
 }
+/* With what a press allows under them, the buttons go under the words: beside them, they left no room to read. */
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-stop:has(> * > .iii-cloud-cs-acts > .iii-cloud-pressnote) {
+  flex-wrap: wrap;
+  row-gap: 10px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-stop:has(> * > .iii-cloud-cs-acts > .iii-cloud-pressnote) > [aria-hidden] + * {
+  flex: 1;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-stop > :has(> .iii-cloud-cs-acts > .iii-cloud-pressnote) {
+  flex: 1 0 100%;
+  margin-left: 0;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-cs[data-narrow] .iii-cloud-cs-stop > :has(> .iii-cloud-cs-acts, > .iii-cloud-cs-decide) {
   flex: 1 1 100%;
   margin-left: 0;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-acts > * {
   flex: 0 1 auto;
+}
+/* Whole in a narrow column: the words go on in a second line, never under the card's edge. */
+[data-iii-ui='iii-cloud'] .iii-cloud-cs-acts > button {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cs-acts-row {
   display: flex;
@@ -1360,4 +1378,123 @@
   height: 20px;
   min-height: 0;
   padding: 0 6px;
+}
+
+/* The fixes in line: a tile each, joined by the dots of what waits, the one in front on top. */
+[data-iii-ui='iii-cloud'] .iii-cloud-line {
+  padding: 4px 14px;
+  border-radius: var(--radius-xl);
+  background: var(--color-panel-raised);
+  box-shadow: inset 0 0 0 1px var(--color-edge);
+  outline-offset: 2px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-line ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-line-row {
+  position: relative;
+  display: flex;
+  gap: 12px;
+  padding-block: 10px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-line-row:not(:last-child)::after {
+  position: absolute;
+  top: 42px;
+  bottom: -10px;
+  left: 19px;
+  border-left: 2px dotted var(--color-ink-faint);
+  content: '';
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-line-main {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  min-width: 0;
+  min-height: 32px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-line-tile {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 40px;
+  height: 32px;
+  border: 2px dashed var(--color-ink-faint);
+  border-radius: var(--radius-md);
+  background: var(--color-panel-raised);
+  font: var(--font-weight-medium) 11px / 1 var(--font-mono);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-line-tile > svg {
+  width: 14px;
+  height: 14px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-line-row[data-here] .iii-cloud-line-tile {
+  border: 2px solid var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-line-row[data-look='left'] .iii-cloud-line-tile {
+  border-style: solid;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-line-row:is([data-look='ready'], [data-look='with']) .iii-cloud-line-tile {
+  border: 2px solid var(--color-ok);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-line-row:has(+ [data-look='with'])::after {
+  border-left: 2px solid var(--color-ok);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-line-row[data-look='failed'] .iii-cloud-line-tile {
+  border: 2px solid var(--color-alert);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-line-row[data-look='work'] .iii-cloud-line-tile {
+  border: 2px solid var(--color-accent);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-line-row:is([data-look='asks'], [data-look='draft']) .iii-cloud-line-tile {
+  border: 2px solid var(--color-warn);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-line-tile > i,
+[data-iii-ui='iii-cloud'] .iii-cloud-line-tile > .iii-cloud-mark {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--color-panel-raised);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-line-tile > .iii-cloud-mark[data-mark='bad'] {
+  color: var(--cl-alert-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-line-tile > i {
+  background: var(--color-warn);
+  color: var(--color-panel-raised);
+  font-style: normal;
+  line-height: 16px;
+  text-align: center;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-line-text {
+  display: flex;
+  flex: 1 1 140px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 13px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-line-text > b {
+  font-weight: var(--font-weight-medium);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-line-text > span {
+  color: var(--color-ink-faint);
+  font-size: 12px;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-line-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+[data-iii-ui='iii-cloud'] [data-narrow] .iii-cloud-line-acts > button,
+[data-iii-ui='iii-cloud'] [data-narrow] .iii-cloud-line-main > button {
+  min-height: 44px;
 }

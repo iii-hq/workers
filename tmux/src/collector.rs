@@ -22,6 +22,7 @@ use crate::model::{
     AgentState, AgentStatus, ComposeRef, ComposeStack, Listener, Overview, Pane, PaneClaude,
     PaneRef, PortsSnapshot, Session, SessionsSnapshot, TmuxInfo, Window, now_ms,
 };
+use crate::outside::{self, OutsideAgent};
 use crate::procs::{self, IiiEnv, ProcTable, Scanner, SocketListener};
 use crate::tmux_cli::{RawSnapshot, Socket, Tmux, TmuxError, list_all_args, parse_list_all};
 
@@ -91,6 +92,8 @@ pub struct Collector {
     /// The running tmux server's version, as the last collection read it:
     /// what it accepts, which an upgraded client's `-V` doesn't say.
     server_version: StdMutex<Option<String>>,
+    /// The agents outside tmux the last collection found.
+    outside_seen: StdMutex<Vec<OutsideAgent>>,
     accounts: Arc<Accounts>,
     console: ConsoleClients,
     /// One collection at a time: concurrent callers would only race each
@@ -130,6 +133,7 @@ impl Collector {
             seen: StdMutex::new(None),
             claude_seen: StdMutex::new(None),
             server_version: StdMutex::new(None),
+            outside_seen: StdMutex::new(Vec::new()),
             accounts,
             console,
             gate: Mutex::new(()),
@@ -222,6 +226,15 @@ impl Collector {
         }
         self.overview().await;
         fresh(self).flatten()
+    }
+
+    /// The Claude Code and Codex agents running outside tmux, as the last
+    /// collection found them.
+    pub fn outside(&self) -> Vec<OutsideAgent> {
+        self.outside_seen
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
 
     /// The process table of the last scan.
@@ -321,7 +334,13 @@ impl Collector {
     }
 
     /// Re-scan processes and sockets when stale or when the panes changed.
-    async fn refresh_procs(&self, config: &WorkerConfig, pane_signature: u64) -> ProcSnapshot {
+    async fn refresh_procs(
+        &self,
+        config: &WorkerConfig,
+        pane_signature: u64,
+        agents: Arc<AgentSet>,
+        pane_pids: HashSet<u32>,
+    ) -> ProcSnapshot {
         let mut cache = self.procs.lock().await;
         let stale = cache
             .scanned_at
@@ -332,8 +351,13 @@ impl Collector {
                 let mut scanner = scanner.lock().unwrap_or_else(|p| p.into_inner());
                 let table = scanner.processes();
                 let listeners = scanner.listeners(&table);
-                let candidates =
+                let mut candidates =
                     compose::env_candidates(&table, listeners.as_deref().unwrap_or_default());
+                // The agents outside tmux and what is above them: iii's own
+                // are told by an ancestor's environment.
+                candidates.extend(outside::candidates(&table, &agents, &pane_pids));
+                candidates.sort_unstable();
+                candidates.dedup();
                 let env = scanner.iii_env(&candidates);
                 (table, listeners, env)
             })
@@ -427,7 +451,26 @@ impl Collector {
             }
         };
 
-        let procs = self.refresh_procs(&config, pane_signature(&raw)).await;
+        let agents = self.agent_set(&config);
+        let pane_pids: HashSet<u32> = raw.panes.iter().map(|pane| pane.pid).collect();
+        let procs = self
+            .refresh_procs(
+                &config,
+                pane_signature(&raw),
+                agents.clone(),
+                pane_pids.clone(),
+            )
+            .await;
+        let outside = {
+            let (table, env) = (procs.table.clone(), procs.env.clone());
+            let agents = agents.clone();
+            tokio::task::spawn_blocking(move || {
+                outside::find(&table, &agents, &pane_pids, &env, &outside::System)
+            })
+            .await
+            .unwrap_or_default()
+        };
+        *self.outside_seen.lock().unwrap_or_else(|p| p.into_inner()) = outside;
         let panes = pane_index(&raw);
         let locate = |pid: u32| -> Option<PaneRef> {
             procs
@@ -469,7 +512,6 @@ impl Collector {
             stack.location = locate(stack.pid);
         }
 
-        let agents = self.agent_set(&config);
         let (statuses, records) = match &tmux {
             Some(tmux) => {
                 self.agent_statuses(tmux, &raw, procs.table.clone(), &agents, &config)

@@ -105,6 +105,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     set_webhook::register(iii, deps);
     notify::register(iii, deps);
     bindings::register(iii, deps);
+    // Attention channel: the control plane delivers what needs the person here.
+    crate::channel::register(iii, deps);
     tracing::info!("all functions registered");
 }
 

@@ -23,7 +23,7 @@ const E1: &str = "bbbbbbb1-0000-4000-8000-000000000001";
 const E1_DEV: &str = "bbbbbbb2-0000-4000-8000-000000000002";
 const E2: &str = "bbbbbbb3-0000-4000-8000-000000000003";
 const E3: &str = "bbbbbbb4-0000-4000-8000-000000000004";
-const DEV_BRANCH: &str = "iii-cloud/ready-production";
+const DEV_BRANCH: &str = "iii-cloud/ready-production-0a1b2";
 
 fn env(id: &str, name: &str, production: bool, branch: &str) -> Value {
     json!({"id": id, "project_id": "p", "name": name, "production": production, "branch": branch, "manifest": "worker-compose.yaml", "url": null, "settings": {}})
@@ -216,7 +216,7 @@ async fn resolve_refuses_the_copy_the_agent_works_in_and_names_the_main_checkout
             "worktree",
             "add",
             "-b",
-            "iii-cloud/ready-test",
+            "iii-cloud/ready-test-0a1b2",
             copy.to_str().unwrap(),
             "origin/main",
         ],
@@ -243,7 +243,7 @@ async fn use_refuses_the_agents_copy_too_and_a_persons_own_linked_worktree_is_ac
             "worktree",
             "add",
             "-b",
-            "iii-cloud/ready-test",
+            "iii-cloud/ready-test-0a1b2",
             copy.to_str().unwrap(),
             "origin/main",
         ],
@@ -346,7 +346,7 @@ async fn an_environment_on_its_own_branch_gets_a_fix_branch_never_the_environmen
         .unwrap();
     let ws = p.workspace.unwrap();
     assert_eq!(
-        ws.branch, "iii-cloud/ready-dev",
+        ws.branch, "iii-cloud/ready-dev-0a1b2",
         "the agent never works on the environment's branch"
     );
     assert_eq!(
@@ -358,7 +358,7 @@ async fn an_environment_on_its_own_branch_gets_a_fix_branch_never_the_environmen
             std::path::Path::new(&ws.path),
             &["rev-parse", "--abbrev-ref", "HEAD"]
         ),
-        "iii-cloud/ready-dev"
+        "iii-cloud/ready-dev-0a1b2"
     );
     assert_eq!(p.default_branch.as_deref(), Some("main"));
     // A default-branch env still works from a pull request branch.
@@ -368,7 +368,7 @@ async fn an_environment_on_its_own_branch_gets_a_fix_branch_never_the_environmen
         .workspace
         .unwrap();
     assert_eq!(
-        prod.branch, "iii-cloud/ready-production-2",
+        prod.branch, "iii-cloud/ready-production-0a1b2-2",
         "a name that does not clash with the env branch"
     );
 }
@@ -407,7 +407,7 @@ async fn an_older_worktree_on_the_environments_branch_moves_to_the_fix_branch_wi
         old.canonicalize().unwrap(),
         "the same worktree"
     );
-    assert_eq!(ws.branch, "iii-cloud/ready-dev");
+    assert_eq!(ws.branch, "iii-cloud/ready-dev-0a1b2");
     assert_eq!(git(&old, &["rev-parse", "--abbrev-ref", "HEAD"]), ws.branch);
     assert_eq!(
         git(&old, &["rev-parse", "HEAD"]),
@@ -456,7 +456,7 @@ async fn a_worktree_the_person_made_on_the_environments_branch_is_left_alone() {
         .unwrap()
         .workspace
         .unwrap();
-    assert_eq!(ws.branch, "iii-cloud/ready-dev");
+    assert_eq!(ws.branch, "iii-cloud/ready-dev-0a1b2");
     assert_ne!(
         std::path::PathBuf::from(&ws.path).canonicalize().unwrap(),
         mine.canonicalize().unwrap(),
@@ -703,7 +703,7 @@ async fn a_new_project_is_imported_from_a_choosable_manifest_and_left_to_use() {
     assert!(
         asked
             .iter()
-            .all(|r| r.url.query() == Some("full_name=ada/hello-iii")),
+            .all(|r| r.url.query() == Some("full_name=ada%2Fhello-iii")),
         "{asked:?}"
     );
 }
@@ -1827,9 +1827,11 @@ async fn a_deployment_an_alert_names_in_another_project_keeps_its_own_origin_and
     assert_eq!(row.cloud_project_id.as_deref(), Some(P1));
     assert_eq!(row.project_name.as_deref(), Some("registry"));
     assert!(row.path.is_some(), "its folder, from the recent projects");
+    // Its own page, as a screen that is still on it knows it.
+    let its_own = "/acme/registry/production/deployments/3";
     assert!(
-        !row.deploy.console_url.contains("/deployments/"),
-        "no slugs known for it: the cloud root, not the selection's page: {}",
+        row.deploy.console_url.ends_with(its_own),
+        "{}",
         row.deploy.console_url
     );
 }
@@ -1848,6 +1850,8 @@ async fn a_deployment_first_learned_from_an_alert_gets_its_console_url_once_sele
     use_project(&h.ctx, use_req(&r.checkout, Some(P2), Some(E2)))
         .await
         .unwrap();
+    // No screen is on the first one.
+    h.ctx.store.update(|s| s.on_screen.clear());
     let at = iii_cloud::alerts::Place {
         environment_id: E1.into(),
         cloud_project_id: Some(P1.into()),

@@ -53,6 +53,11 @@ export type Route =
       propose?: Proposed
       /** The Overview's second view (the first, Health, has none). */
       view?: OverviewView
+      /**
+       * Details, in the Console: the iii cloud project its line speaks of, and the deployment by its number (none: the
+       * environment's newest). It is read as it is (`LookArea`): nothing is selected, unless it already was.
+       */
+      of?: { project: string; number?: number }
     }
   /** The environment's resources: what iii cloud made for it (Postgres by server, buckets, queues, caches) and how workers read them. */
   | { at: 'resources'; env: string }
@@ -148,6 +153,8 @@ export function routeFromContext(ctx: unknown): Route | null {
         step: c.step === 'code' || c.step === 'target' ? 'confirm' : oneOf(c.step, SETUP_STEPS),
         ...(c.newProject === true ? { newProject: true } : {}),
         ...(c.adding === true ? { adding: true } : {}),
+        // The folder of the project it was asked on: read on arrival, and its review opens.
+        ...(c.adding === true && str(c.path) ? { path: str(c.path) } : {}),
       }
     }
     case 'home':
@@ -197,6 +204,7 @@ export function routeFromContext(ctx: unknown): Route | null {
         ...(c.newEnv === true || str(c.newEnv) ? { newEnv: c.newEnv as boolean | string } : {}),
         ...proposed(c.propose),
         ...viewOf(c.view, OVERVIEW_VIEWS),
+        ...lookedAt(c),
       }
   }
   return legacyRoute(c)
@@ -225,6 +233,12 @@ const viewOf = <T extends string>(v: unknown, of: readonly T[]): { view?: T } =>
   return view ? { view } : {}
 }
 
+const lookedAt = (c: Record<string, unknown>): Pick<RouteAt<'env'>, 'of'> => {
+  const project = str(c.cloud_project)
+  const number = typeof c.deployment === 'number' && c.deployment > 0 ? c.deployment : undefined
+  return project ? { of: { project, ...(number ? { number } : {}) } } : {}
+}
+
 const proposed = (v: unknown): { propose?: Proposed } => {
   const p = v && typeof v === 'object' ? (v as Record<string, unknown>) : {}
   return (p.action === 'rollback' || p.action === 'retry') && str(p.deploy)
@@ -232,8 +246,9 @@ const proposed = (v: unknown): { propose?: Proposed } => {
     : {}
 }
 
-/** A project is known on this machine: one in use, or one used before. */
-export const known = (s: Status) => !!s.project?.workspace || (s.recent_projects?.length ?? 0) > 0
+/** A project is known on this machine: one in use, one used before, or one a folder is linked to. */
+export const known = (s: Status) =>
+  !!s.project?.workspace || (s.recent_projects?.length ?? 0) > 0 || !!s.linked_projects?.some((p) => p.path)
 
 /** Where the page opens without a route: the projects once one is known, signed in or not; else setup. */
 export function defaultRoute(s: Status): Route {

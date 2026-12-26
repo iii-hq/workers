@@ -366,12 +366,13 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-nx-lines > div {
   display: grid;
-  grid-template-columns: 62px 66px minmax(0, 1fr);
+  /* A 12-hour clock takes more than the 62 px of a 24-hour one. */
+  grid-template-columns: minmax(62px, max-content) 66px minmax(0, 1fr);
   column-gap: 12px;
 }
 /* A phone: the block is two columns wide; the message gets a line of its own. */
 [data-iii-ui='iii-cloud'] .iii-cloud-nx[data-narrow] .iii-cloud-nx-lines > div {
-  grid-template-columns: 62px minmax(0, 1fr);
+  grid-template-columns: minmax(62px, max-content) minmax(0, 1fr);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-nx[data-narrow] .iii-cloud-nx-lines > div > span:last-child {
   grid-column: 1 / -1;

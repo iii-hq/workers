@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -20,8 +21,10 @@ import (
 )
 
 type CloudConfig struct {
-	Enabled              bool   `json:"enabled" yaml:"enabled"`
-	APIVersion           string `json:"api_version" yaml:"api_version"`
+	Enabled    bool   `json:"enabled" yaml:"enabled"`
+	APIVersion string `json:"api_version" yaml:"api_version"`
+	// APIBaseURL is the Graph API root; empty is Meta's. See cloudAPIBase.
+	APIBaseURL           string `json:"api_base_url,omitempty" yaml:"api_base_url,omitempty"`
 	BusinessAccountID    string `json:"business_account_id" yaml:"business_account_id"`
 	PhoneNumberID        string `json:"phone_number_id" yaml:"phone_number_id"`
 	AccessToken          string `json:"access_token" yaml:"access_token"`
@@ -48,6 +51,46 @@ func (c CloudConfig) String() string {
 }
 func (c CloudConfig) GoString() string { return c.String() }
 
+const (
+	cloudDefaultBase = "https://graph.facebook.com"
+	// cloudLoopbackEnv is set by whoever starts the process, never by the
+	// configuration: it lets the API root be a local stand-in for Meta.
+	cloudLoopbackEnv = "WHATSAPP_ALLOW_LOOPBACK_API"
+)
+
+// cloudAPIBase checks the Graph API root and returns it without a trailing
+// slash. The access token is sent there, and it may come from the secrets
+// worker, so whoever can write the configuration must not be able to point it
+// anywhere else: only Meta's own root, and `http://` on a loopback host (any
+// port) when the process sets WHATSAPP_ALLOW_LOOPBACK_API=1, for a local test
+// double. Empty is Meta's root.
+func cloudAPIBase(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return cloudDefaultBase, nil
+	}
+	refused := fmt.Errorf("must be %s; http:// only on a loopback host when the worker's process sets %s=1", cloudDefaultBase, cloudLoopbackEnv)
+	u, err := url.Parse(strings.TrimRight(raw, "/"))
+	if err != nil || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Path != "" || u.Opaque != "" {
+		return "", refused
+	}
+	if u.Scheme == "https" && u.Host == "graph.facebook.com" {
+		return cloudDefaultBase, nil
+	}
+	if u.Scheme == "http" && cloudLoopbackHost(u.Hostname()) && os.Getenv(cloudLoopbackEnv) == "1" {
+		return u.Scheme + "://" + u.Host, nil
+	}
+	return "", refused
+}
+
+func cloudLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 var cloudVersionPattern = regexp.MustCompile(`^v[0-9]{1,3}\.[0-9]{1,2}$`)
 var cloudMetaIDPattern = regexp.MustCompile(`^[0-9]{1,32}$`)
 var cloudBSUIDPattern = regexp.MustCompile(`^[A-Z]{2}\.(ENT\.)?[A-Za-z0-9]{1,128}$`)
@@ -73,6 +116,9 @@ func (c CloudConfig) Validate() error {
 	}
 	if !cloudVersionPattern.MatchString(c.APIVersion) {
 		return errors.New("cloud.api_version must use a version such as v26.0")
+	}
+	if _, err := cloudAPIBase(c.APIBaseURL); err != nil {
+		return fmt.Errorf("cloud.api_base_url %w", err)
 	}
 	for name, value := range map[string]string{"business_account_id": c.BusinessAccountID, "phone_number_id": c.PhoneNumberID} {
 		if value != "" && !cloudMetaIDPattern.MatchString(value) {
@@ -230,7 +276,12 @@ func (c *cloudClient) requestBody(ctx context.Context, config Config, method, pa
 	if ctx.Err() != nil {
 		return nil, cloudError("cloud_request_canceled", "Cloud API request canceled before dispatch")
 	}
-	u := c.base + "/" + config.Cloud.APIVersion + "/" + path
+	base := c.base
+	if config.Cloud.APIBaseURL != "" {
+		// Checked by cloudRequestConfig above.
+		base, _ = cloudAPIBase(config.Cloud.APIBaseURL)
+	}
+	u := base + "/" + config.Cloud.APIVersion + "/" + path
 	if len(query) > 0 {
 		u += "?" + query.Encode()
 	}

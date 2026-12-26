@@ -5,7 +5,6 @@
   "type": "module",
   "scripts": {
     "build": "tsc --noEmit && node build.mjs",
-    "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "watch": "node build.mjs --watch"
   },
@@ -13,6 +12,8 @@
     "@iii-dev/console-ui": "workspace:*"
   },
   "devDependencies": {
+    "@iii-dev/native-ui-web": "workspace:*",
+    "@iii-workers/cron-native-ui": "workspace:*",
     "@iii-workers/icons": "workspace:*",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",

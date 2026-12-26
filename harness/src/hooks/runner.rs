@@ -181,6 +181,7 @@ impl HookRegistry {
         // Memory's header must match what its turn-end does with
         // `harness::on-turn-completed`: the same fields from the same record.
         if point == HookPoint::PreGenerate {
+            v["by_person"] = Value::Bool(record.by_person);
             crate::events::put_parent(
                 &mut v,
                 record.parent.as_ref(),
@@ -210,6 +211,11 @@ impl HookRegistry {
         arguments: &Value,
     ) -> Value {
         let mut input = self.envelope(point, record, step);
+        // A gate reads for which session a sub-agent acts. Only the live
+        // link: whoever makes a session may say under which it is shown.
+        if point == HookPoint::PreCall {
+            crate::events::put_parent(&mut input, record.parent.as_ref(), None);
+        }
         input["call"] = serde_json::json!({
             "id": call_id,
             "function_id": function_id,
@@ -519,6 +525,10 @@ impl HookRegistry {
 /// The input field carrying the holder a released `pre_call` resumes after.
 /// The chain reads it and removes it before calling any target.
 const RESUME_AFTER: &str = "resume_after";
+
+/// The `call` field that tells the holder, observing again further down the
+/// chain, that its hold was released.
+const RELEASED: &str = "released";
 
 /// How the chain calls one observer's target.
 #[async_trait]
@@ -831,12 +841,18 @@ async fn memory_target_owned(iii: &IIIClient, timeout_ms: u64) -> bool {
 
 /// The deliver hook of every hook function: run `point`'s chain over the
 /// observers whose filters match the call, and return the merged outcome.
+///
+/// Whoever calls the function wrote its input, and the observers' targets get
+/// it from the harness: `by_person` is the turn loop's alone to say.
 pub(super) async fn deliver(
     iii: Arc<IIIClient>,
     point: HookPoint,
-    call: Call,
+    mut call: Call,
     observers: Vec<Observer>,
 ) -> Value {
+    if let Some(said) = call.input.get_mut("by_person") {
+        *said = Value::Bool(false);
+    }
     serde_json::to_value(deliver_outcome(iii, point, call, observers, None).await)
         .unwrap_or(Value::Null)
 }
@@ -1025,6 +1041,12 @@ async fn chain_pre_call(
     let mut annotations = Map::new();
     for binding in chain_slice(bindings, &namespace, &function_id, resume_after) {
         input["call"]["arguments"] = args.clone();
+        if let Some(call) = input["call"].as_object_mut() {
+            call.remove(RELEASED);
+            if resume_after == Some(binding.target.as_str()) {
+                call.insert(RELEASED.into(), Value::Bool(true));
+            }
+        }
         match invoke(invoker, &binding, input.clone()).await {
             HookOutcome::Continue(m) => {
                 if let Some(a) = m.arguments {
@@ -1342,7 +1364,7 @@ fn append_prompt(base: Option<String>, injected: &str) -> Option<String> {
 /// double-apply mutations (and re-hold). The chain resumes after the holder's
 /// first matched binding and keeps every later binding, the holder's own
 /// included: each is a hook of its own. A later `approval::gate` lets the
-/// released call pass because its record is marked approved. If the
+/// released call pass because the chain tells it so ([`RELEASED`]). If the
 /// holder no longer observes the point, nothing runs: the chain shape changed
 /// under the hold and the safe resume point is unknowable.
 fn chain_slice(
@@ -1841,6 +1863,42 @@ mod tests {
         }
     }
 
+    /// A gate knows a sub-agent's call by `parent`, which only a live spawn
+    /// link writes, never the session it is shown under.
+    #[test]
+    fn a_pre_call_input_names_the_turn_that_spawned_it() {
+        let hooks = HookRegistry::new(Arc::new(IIIClient::new("ws://127.0.0.1:0")));
+        let mut record = crate::types::turn::tests::record();
+        record.parent = None;
+        record.display_parent_session_id = Some("s_shown_under".into());
+        let input = |record: &TurnRecord, point| {
+            hooks.call_hook_input(
+                point,
+                record,
+                0,
+                "c_1",
+                "coder::update-file",
+                "default",
+                &json!({}),
+            )
+        };
+        let shown = input(&record, HookPoint::PreCall);
+        assert!(shown.get("parent").is_none(), "{shown}");
+        assert!(shown.get("parent_session_id").is_none(), "{shown}");
+        record.parent = Some(crate::types::turn::ParentLink {
+            session_id: "s_parent".into(),
+            turn_id: "t_parent".into(),
+            function_call_id: "c_spawn".into(),
+        });
+        let spawned = input(&record, HookPoint::PreCall);
+        assert_eq!(
+            spawned["parent"],
+            json!({ "session_id": "s_parent", "turn_id": "t_parent", "function_call_id": "c_spawn" })
+        );
+        assert!(spawned.get("parent_session_id").is_none(), "{spawned}");
+        assert!(input(&record, HookPoint::PostCall).get("parent").is_none());
+    }
+
     /// Every envelope, and the input static injections are selected against,
     /// names the session's profile (`input.agent_id`), and only when it runs
     /// as one.
@@ -2113,6 +2171,35 @@ mod tests {
         let calls = invoker.calls();
         assert_eq!(ids_of(&calls), vec!["audit"]);
         assert!(calls[0].1.get(RESUME_AFTER).is_none());
+    }
+
+    /// The holder, observing again further down, reads that its hold was
+    /// released: the record it kept of the call is gone by then. Nobody else
+    /// is told, and nobody in a chain that no release resumed.
+    #[tokio::test]
+    async fn a_released_hold_is_told_to_its_later_observers_only() {
+        let chain = || {
+            vec![
+                binding("gate", 10),
+                binding("audit", 20),
+                binding("gate", 30),
+            ]
+        };
+        for (resumed, told) in [(true, vec![false, true]), (false, vec![false; 3])] {
+            let invoker = Scripted::new(&[]);
+            let mut input = call_input("shell::run", json!({}));
+            input["call"][RELEASED] = json!(true);
+            if resumed {
+                input[RESUME_AFTER] = json!("gate");
+            }
+            run_chain(HookPoint::PreCall, &invoker, chain(), input).await;
+            let seen: Vec<bool> = invoker
+                .calls()
+                .iter()
+                .map(|(_, input)| input["call"][RELEASED] == true)
+                .collect();
+            assert_eq!(seen, told, "resumed: {resumed}");
+        }
     }
 
     /// A failing fail-closed hook denies; a failing fail-open one is skipped.

@@ -217,6 +217,99 @@ async fn screenshot_query_returns_browser_screenshot() {
     assert!(ids.contains(&"browser::screenshot"), "ids: {ids:?}");
 }
 
+/// The control plane's ways to find and to stop what a person names, with the descriptions it registers.
+fn with_control_plane() -> Vec<ToolSchema> {
+    let source = include_str!("../../../control-plane/src/functions.rs");
+    let text: String = source.split("\\\n").map(str::trim_start).collect();
+    let described = |name: &str| {
+        let start = format!("const {name}: &str = \"");
+        let rest = &text[text.find(&start).expect(name) + start.len()..];
+        rest[..rest.find("\";").expect(name)].to_string()
+    };
+    let tool = |id: &str, description: &str, parameters: &[&str]| ToolSchema {
+        name: format!("control-plane::{id}"),
+        description: described(description),
+        parameters: serde_json::json!({ "type": "object", "properties": parameters.iter()
+            .map(|name| (name.to_string(), serde_json::json!({})))
+            .collect::<serde_json::Map<_, _>>() }),
+        namespaces: Vec::new(),
+    };
+    let mut catalog = fixture_catalog();
+    catalog.extend([
+        tool(
+            "activities::list",
+            "FIND_DESC",
+            &["filter", "order", "cursor", "limit"],
+        ),
+        tool(
+            "activities::graph",
+            "GRAPH_DESC",
+            &["activity_id", "root_id", "project_id", "depth", "relations"],
+        ),
+        tool(
+            "commands::preview",
+            "PREVIEW_DESC",
+            &["action", "target", "include_shared", "args"],
+        ),
+        tool(
+            "commands::execute",
+            "EXECUTE_DESC",
+            &["preview_id", "idempotency_key"],
+        ),
+    ]);
+    catalog
+}
+
+/// D-190: an agent asked to stop a conversation by its name searched for these two, got nothing of the
+/// control plane, and asked the person's approval for `session::list` and `harness::stop`.
+#[tokio::test]
+async fn finding_and_stopping_a_conversation_leads_to_the_control_plane() {
+    let deps = Deps {
+        catalog: super::search::CatalogCell::new(with_control_plane()),
+        ..fixture_deps()
+    };
+    for (asked, first) in [
+        (
+            &[
+                "stop or abort a running chat session",
+                "list chat sessions by name",
+            ][..],
+            &[
+                "control-plane::commands::preview",
+                "control-plane::activities::list",
+            ][..],
+        ),
+        (
+            &["find a chat session by name"],
+            &["control-plane::activities::list"],
+        ),
+        (
+            &["find an agent or a job by its name"],
+            &["control-plane::activities::list"],
+        ),
+        (
+            &["what a chat session is doing now"],
+            &["control-plane::activities::graph"],
+        ),
+        (
+            &["see what an agent is doing"],
+            &["control-plane::activities::graph"],
+        ),
+        (&["stop an agent"], &["control-plane::commands::preview"]),
+        (&["stop a job"], &["control-plane::commands::preview"]),
+    ] {
+        let response = ask_capabilities(&deps, asked).await;
+        let ids = function_ids(&response);
+        assert_eq!(workers(&response)[0], "control-plane", "{asked:?}: {ids:?}");
+        for id in first {
+            assert!(ids.contains(id), "{asked:?}: {ids:?}");
+        }
+    }
+    // What is asked about something else is not taken over.
+    let response = ask(&deps, "stop the browser recording").await;
+    assert_eq!(workers(&response)[0], "browser");
+}
+
 #[tokio::test]
 async fn gibberish_query_returns_refine_guidance() {
     let deps = fixture_deps();

@@ -156,6 +156,8 @@ SHARED_TEST_SUPPORT = {
     # iii-directory bundles the base kit's Default as its built-in `default`.
     "kits/base/agents/default.md": ("iii-directory",),
     "fp/src/": ("workflow",),
+    # control-plane/ui bundles how the cron app says a schedule: its words, its lanes and its rules.
+    "cron/native-ui/src/model/": ("control-plane",),
 }
 
 # Shared JS packages (packages/<dir>/) whose code ends up INSIDE a worker's
@@ -172,6 +174,7 @@ SHARED_TEST_SUPPORT = {
 PACKAGES_DIR = "packages"
 BUNDLED_PACKAGES = (
     "native-ui",
+    "native-ui-web",
     "traces-ui",
     "console-ui",
     "editor-prefs",
@@ -215,6 +218,7 @@ NATIVE_UI_DOCS_PATHS = {"biome.json"}
 # crates.
 ADE_WEB_PREFIXES = (
     "ade/web/",
+    "packages/native-ui-web/",
     "packages/traces-ui/",
     "packages/console-ui/",
     "packages/editor-prefs/",

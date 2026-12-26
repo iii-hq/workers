@@ -5,11 +5,14 @@ use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
 use serde_json::json;
 
+use crate::types::ApprovalCallback;
+
 fn resolve_payload(
     session_id: &str,
     function_call_id: &str,
     allow: bool,
     namespace: Option<&str>,
+    pending_at: Option<i64>,
 ) -> serde_json::Value {
     let mut payload = json!({
         "session_id": session_id,
@@ -18,6 +21,9 @@ fn resolve_payload(
     });
     if let Some(ns) = namespace {
         payload["namespace"] = json!(ns);
+    }
+    if let Some(at) = pending_at {
+        payload["pending_at"] = json!(at);
     }
     payload
 }
@@ -34,17 +40,29 @@ fn approve_always_payload(
     payload
 }
 
-/// Whether the call was there to decide: not when it was decided elsewhere, or its
-/// turn ended.
+/// What the gate said of a decision.
+pub struct Answer {
+    /// `false` when the call was already answered, or is held for something
+    /// else than what the card shows.
+    pub counted: bool,
+    /// The decision that came first, when the gate says it.
+    pub standing: Option<String>,
+}
+
+/// Decide the held call that the card (`cb`) shows.
 pub async fn resolve(
     iii: &IIIClient,
-    session_id: &str,
-    function_call_id: &str,
+    cb: &ApprovalCallback,
     allow: bool,
-    namespace: Option<&str>,
     timeout_ms: u64,
-) -> Result<bool, Error> {
-    let payload = resolve_payload(session_id, function_call_id, allow, namespace);
+) -> Result<Answer, Error> {
+    let payload = resolve_payload(
+        &cb.session_id,
+        &cb.function_call_id,
+        allow,
+        cb.namespace.as_deref(),
+        cb.pending_at,
+    );
     let answer = iii
         .call(CallRequest {
             function_id: "approval::resolve".into(),
@@ -53,34 +71,10 @@ pub async fn resolve(
             timeout_ms: Some(timeout_ms),
         })
         .await?;
-    Ok(answer["resolved"] != false)
-}
-
-/// A held call, as the gate keeps it.
-pub struct Held {
-    /// Somebody approved it, and it runs.
-    pub approved: bool,
-}
-
-/// The held call, `None` once it is decided or its turn ended.
-pub async fn held(
-    iii: &IIIClient,
-    session_id: &str,
-    function_call_id: &str,
-    timeout_ms: u64,
-) -> Result<Option<Held>, Error> {
-    let answer = iii
-        .call(CallRequest {
-            function_id: "approval::get-pending".into(),
-            payload: json!({ "session_id": session_id, "function_call_id": function_call_id }),
-            action: None,
-            timeout_ms: Some(timeout_ms),
-        })
-        .await?;
-    let held = answer.get("pending").filter(|held| !held.is_null());
-    Ok(held.map(|held| Held {
-        approved: held["approved"] == true,
-    }))
+    Ok(Answer {
+        counted: answer["resolved"] != false,
+        standing: answer["standing"].as_str().map(str::to_owned),
+    })
 }
 
 pub async fn approve_always(
@@ -104,12 +98,24 @@ pub async fn approve_always(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::ApprovalCallback;
+
+    #[test]
+    fn a_button_names_the_call_and_the_hold_its_card_shows() {
+        let token = ApprovalCallback::token("call_7", Some(1_700));
+        assert_eq!(ApprovalCallback::read(&token), ("call_7", Some(1_700)));
+        assert_eq!(
+            resolve_payload("s", "call_7", true, None, Some(1_700))["pending_at"],
+            1_700
+        );
+        // A card posted before this carries the call alone.
+        assert_eq!(ApprovalCallback::read("call_7"), ("call_7", None));
+        assert_eq!(ApprovalCallback::read("a@b"), ("a@b", None));
+    }
 
     #[test]
     fn requests_omit_namespace_when_none() {
         assert!(
-            resolve_payload("s", "c", true, None)
+            resolve_payload("s", "c", true, None, None)
                 .get("namespace")
                 .is_none()
         );
@@ -123,7 +129,7 @@ mod tests {
     #[test]
     fn requests_carry_namespace_when_set() {
         assert_eq!(
-            resolve_payload("s", "c", false, Some("laptop"))["namespace"],
+            resolve_payload("s", "c", false, Some("laptop"), None)["namespace"],
             "laptop"
         );
         assert_eq!(

@@ -100,6 +100,10 @@ pub struct ItemRef {
     pub question_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub function_call_id: Option<String>,
+    /// The function a held call is for (an `approval` item): the one thing
+    /// of a held call the local control plane may show off the machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_id: Option<String>,
 }
 
 /// The sub-agent that asks.
@@ -148,6 +152,14 @@ pub struct Item {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub summary: String,
+    /// What a held call does, and to what, in one line, as approval-gate
+    /// wrote it. It may carry a command or a path, so a surface that sends an
+    /// item outside this machine uses `summary`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
+    /// The call does something `words` does not say, or says shortened.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub words_cut: bool,
     pub risk: Risk,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent: Option<Subagent>,
@@ -188,6 +200,8 @@ pub(crate) struct Draft {
     /// The asking session's own title, when the source carries it.
     pub session_title: Option<String>,
     pub summary: String,
+    pub words: Option<String>,
+    pub words_cut: bool,
     pub risk: Risk,
     pub subagent: Option<Subagent>,
     pub quick: Option<Quick>,
@@ -319,11 +333,14 @@ pub(crate) fn ask_draft(entry: &Entry, agent: Option<&str>) -> Option<Draft> {
         reference: ItemRef {
             question_id: Some(entry.question_id.clone()),
             function_call_id: None,
+            function_id: None,
         },
         since_ms,
         harness_hint: entry.deliver_to.clone(),
         session_title: None,
         summary,
+        words: None,
+        words_cut: false,
         risk,
         subagent: None,
         quick: None,
@@ -421,6 +438,8 @@ pub(crate) fn approval_draft(record: &Value) -> Option<Draft> {
         .get("namespace")
         .and_then(Value::as_str)
         .filter(|ns| !ns.is_empty());
+    // Since when it waits: the gate settles only the hold that was read.
+    let pending_at = record.get("pending_at").and_then(Value::as_i64);
     let quick = ordinary.then(|| {
         let call = |decision: &str| {
             let mut payload = json!({
@@ -430,6 +449,9 @@ pub(crate) fn approval_draft(record: &Value) -> Option<Draft> {
             });
             if let Some(namespace) = namespace {
                 payload["namespace"] = json!(namespace);
+            }
+            if let Some(pending_at) = pending_at {
+                payload["pending_at"] = json!(pending_at);
             }
             QuickCall {
                 function_id: approvals::RESOLVE_FN.into(),
@@ -448,17 +470,23 @@ pub(crate) fn approval_draft(record: &Value) -> Option<Draft> {
         reference: ItemRef {
             question_id: None,
             function_call_id: Some(function_call_id.clone()),
+            function_id: record
+                .get("function_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
         },
-        since_ms: record
-            .get("pending_at")
-            .and_then(Value::as_i64)
-            .unwrap_or_else(AgentMessage::now_ms),
+        since_ms: pending_at.unwrap_or_else(AgentMessage::now_ms),
         harness_hint: None,
         session_title: record
             .get("session_title")
             .and_then(Value::as_str)
             .map(str::to_owned),
         summary,
+        words: record
+            .get("words")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        words_cut: record["words_cut"] == true,
         risk: if ordinary { Risk::Normal } else { Risk::High },
         subagent: None,
         quick,
@@ -497,6 +525,8 @@ pub(crate) fn finish(draft: Draft, tree: &Tree) -> Item {
         }),
         session_id: draft.session_id,
         summary: draft.summary,
+        words: draft.words,
+        words_cut: draft.words_cut,
         risk: draft.risk,
         subagent,
         quick: draft.quick,
@@ -610,14 +640,38 @@ struct Index {
     /// Approval items a live event set or cleared, by its generation: a
     /// reconcile that started before leaves them alone.
     touched: HashMap<String, u64>,
-    /// Approvals resolved, by when: a created event that arrives after its
-    /// resolved one (delivery is unordered) sets nothing.
-    resolved: HashMap<String, i64>,
+    /// Approvals resolved: a created event that arrives after its resolved
+    /// one (delivery is unordered) sets nothing. A call held again since
+    /// then, for something else, is another item.
+    resolved: HashMap<String, Resolved>,
     /// The trees of items, by item id, from lookups that answered.
     trees: HashMap<String, Tree>,
     /// The revision's high-water mark to keep in state, and the one kept.
     reserved: u64,
     written: u64,
+}
+
+/// A hold that ended, as its event says.
+pub(crate) struct Ended {
+    /// The `pending_at` of the hold; `None` from an older gate.
+    pub pending_at: Option<i64>,
+    /// When it ended, by the gate's clock.
+    pub at: i64,
+}
+
+impl Ended {
+    /// The last moment a hold of the call that is over by now can have begun.
+    fn until(&self) -> i64 {
+        self.pending_at.unwrap_or(self.at - 1)
+    }
+}
+
+/// The holds of a call that are over.
+struct Resolved {
+    /// Those that began at this time or before, by the gate's clock.
+    until: i64,
+    /// When the last of their ends was heard.
+    heard: i64,
 }
 
 /// How long a resolved approval keeps a late created event out.
@@ -778,7 +832,7 @@ impl NeedsYou {
     pub(crate) fn approval_created(&self, item: Item, now_ms: i64) -> Vec<NeedsYouEvent> {
         let mut index = self.index();
         index.forget_resolved(now_ms);
-        if index.resolved.contains_key(&item.id) {
+        if index.is_late(&item) {
             index.trees.remove(&item.id);
             return Vec::new();
         }
@@ -789,14 +843,36 @@ impl NeedsYou {
         apply_locked(&mut index, &id, Some(item))
     }
 
-    /// A live `on-pending-resolved`: clear the item, and remember it.
-    pub(crate) fn approval_resolved(&self, id: &str, now_ms: i64) -> Vec<NeedsYouEvent> {
+    /// A live `on-pending-resolved`: clear the item of the hold it is about,
+    /// and remember it. The call can be held again already (events come in any
+    /// order): that is another request, which still waits.
+    pub(crate) fn approval_resolved(
+        &self,
+        id: &str,
+        ended: &Ended,
+        now_ms: i64,
+    ) -> Vec<NeedsYouEvent> {
         let mut index = self.index();
+        index.forget_resolved(now_ms);
+        let resolved = index.resolved.entry(id.to_owned()).or_insert(Resolved {
+            until: i64::MIN,
+            heard: now_ms,
+        });
+        resolved.until = resolved.until.max(ended.until());
+        resolved.heard = now_ms;
+        let another = index
+            .items
+            .get(id)
+            .is_some_and(|item| match ended.pending_at {
+                Some(pending_at) => item.since_ms != pending_at,
+                None => item.since_ms > ended.until(),
+            });
+        if another {
+            return Vec::new();
+        }
         index.generation += 1;
         let generation = index.generation;
         index.touched.insert(id.to_owned(), generation);
-        index.forget_resolved(now_ms);
-        index.resolved.insert(id.to_owned(), now_ms);
         apply_locked(&mut index, id, None)
     }
 
@@ -829,7 +905,7 @@ impl NeedsYou {
         let mut events = Vec::new();
         for id in ids {
             if index.touched.get(&id).is_some_and(|at| *at > started)
-                || (index.resolved.contains_key(&id) && pending.contains_key(&id))
+                || pending.get(&id).is_some_and(|item| index.is_late(item))
             {
                 continue;
             }
@@ -843,11 +919,19 @@ impl NeedsYou {
 }
 
 impl Index {
+    /// Whether `item` is a hold already resolved, heard of late: one that
+    /// began after the one that ended is a new hold of the same call.
+    fn is_late(&self, item: &Item) -> bool {
+        self.resolved
+            .get(&item.id)
+            .is_some_and(|resolved| item.since_ms <= resolved.until)
+    }
+
     /// Drop the resolved approvals older than [`RESOLVED_MEMORY_MS`]: a
     /// created event or a gate listing after that is the truth again.
     fn forget_resolved(&mut self, now_ms: i64) {
         self.resolved
-            .retain(|_, at| now_ms.saturating_sub(*at) < RESOLVED_MEMORY_MS);
+            .retain(|_, resolved| now_ms.saturating_sub(resolved.heard) < RESOLVED_MEMORY_MS);
     }
 
     /// The revision moved on: keep the high-water mark well ahead of it.
@@ -955,6 +1039,8 @@ async fn announce(deps: &Deps, events: Vec<NeedsYouEvent>) {
         deps.events.emit_needs_you(event).await;
     }
     persist_revision(deps).await;
+    // The same change, as attention items of the local control plane.
+    deps.activity.needs_you_changed(deps, &events).await;
 }
 
 /// The high-water mark kept in state: 0 when none is (a first run). An

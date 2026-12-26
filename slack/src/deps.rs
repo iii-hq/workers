@@ -93,11 +93,10 @@ pub struct RuntimeState {
     /// session_id -> active stream.
     pub streams: DashMap<String, StreamState>,
     /// Per-session lock serializing the stream read-modify-write across awaits.
+    /// An approval card has one too, as `cb:<call>` (`kv::alone_with_card`).
     pub stream_locks: DashMap<String, Arc<Mutex<()>>>,
     /// session_id -> the step its running turn is at.
     pub steps: DashMap<String, Step>,
-    /// Held calls a click is deciding right now.
-    pub deciding: DashSet<String>,
     /// turn_id -> the message that started it.
     pub asked: DashMap<String, Asked>,
     /// Held while the usage of a turn is added to its day.
@@ -106,6 +105,11 @@ pub struct RuntimeState {
     pub asked_for_reply: DashSet<String>,
     /// Seen Slack `event_id`s -> first-seen time (retry dedupe, time-windowed).
     pub seen_events: DashMap<String, Instant>,
+    /// What the inbound messages path learned from Slack (who the person is,
+    /// which DMs the bot is in, names).
+    pub inbound: crate::inbound::Cache,
+    /// How far this worker read what Slack said.
+    pub catch_up: Arc<crate::catch_up::CatchUp>,
 }
 
 impl RuntimeState {

@@ -8,12 +8,14 @@
 //! - [`plan`] — projects, releases, shipping and the label conversion.
 //! - [`events`] — the two event functions, their observers and delivery.
 //! - [`functions`] — the typed `kanban::*` function catalog.
+//! - [`activities`] — the activity provider: tickets in progress as work in the local control plane.
 //! - [`agents`] — assignable profiles via iii-directory or the agents folder.
 //! - [`dispatch`] — opt-in: start the agent assigned to a To do card.
 //! - [`mentions`] — the `@kanban(id=…)` chat mention provider.
 //! - [`session_links`] — the agent session behind each change, and ticket ↔ session links.
 //! - [`ui`] — the injected console UI; [`native_ui`] — the app for the iii app.
 
+pub mod activities;
 pub mod agents;
 pub mod board;
 pub mod config;

@@ -21,7 +21,7 @@ pub struct LoadedEntry {
     pub message: Option<AgentMessage>,
     #[serde(default)]
     pub custom: Option<LoadedCustom>,
-    /// The writer-supplied origin: absent on a person's message, `notification: true` on an observer's notification or child report, `{turn_id}` on an agent worker's own writes.
+    /// The writer-supplied origin: absent on a person's message, a mark of [`iii_activity::harness_wrote`] on what the harness writes itself (`notification: true` on an observer's notification or child report), `{turn_id}` on an agent worker's own writes.
     #[serde(default)]
     pub origin: Option<Value>,
 }
@@ -161,6 +161,12 @@ pub struct SessionSummary {
     pub description: String,
     #[serde(default)]
     pub status: Option<String>,
+    /// The short lifecycle detail kept with `working`, `done` and `error`.
+    #[serde(default)]
+    pub status_reason: Option<String>,
+    /// The harness that runs the session, as stored.
+    #[serde(default)]
+    pub harness: Option<String>,
     #[serde(default)]
     pub metadata: Option<serde_json::Map<String, Value>>,
     #[serde(default)]
@@ -306,6 +312,9 @@ impl MetaPatch {
 pub struct TurnHints {
     pub title: Option<String>,
     pub judge_provider: Option<String>,
+    /// The session's whole metadata: the turn's Execution Context (the
+    /// creator's activity, the project) is read from it.
+    pub metadata: serde_json::Map<String, Value>,
 }
 
 #[derive(Clone)]
@@ -355,6 +364,7 @@ impl SessionClient {
         TurnHints {
             title,
             judge_provider,
+            metadata: meta["metadata"].as_object().cloned().unwrap_or_default(),
         }
     }
 
@@ -421,6 +431,22 @@ impl SessionClient {
             }
         }
         Ok(out)
+    }
+
+    /// One `session::list` page for `payload` (its `limit`, `order`, `status`,
+    /// `cursor`): the sessions and the cursor of the next page.
+    pub async fn list_page(
+        &self,
+        payload: Value,
+    ) -> Result<(Vec<SessionSummary>, Option<String>), HarnessError> {
+        let response = self.call("session::list", payload).await?;
+        let page: SummaryPage = serde_json::from_value(response).map_err(|error| {
+            HarnessError::Dependency(format!("session::list returned a malformed page: {error}"))
+        })?;
+        Ok((
+            page.sessions,
+            page.next_cursor.filter(|value| !value.is_empty()),
+        ))
     }
 
     /// The root sessions (no `spawned_by`) among `wanted`, by id, from one
@@ -931,6 +957,27 @@ impl SessionClient {
             )
             .await?;
         Ok(resp["entry"]["revision"].as_u64().unwrap_or(0))
+    }
+
+    /// The text of the first message sent to the session; `None` when there is none yet.
+    pub async fn first_message(&self, session_id: &str) -> Result<Option<String>, HarnessError> {
+        let payload = json!({ "session_id": session_id, "roles": ["user"], "limit": 1 });
+        let page = self.call("session::messages", payload).await?;
+        let first = page["messages"].get(0).cloned();
+        Ok(first
+            .and_then(|entry| serde_json::from_value::<LoadedEntry>(entry).ok())
+            .and_then(|entry| match entry.message {
+                Some(AgentMessage::User(user)) => Some(ContentBlock::join_text(&user.content)),
+                _ => None,
+            }))
+    }
+
+    /// The entry id of the session's first message, whoever wrote it; `None`
+    /// when there is none yet.
+    pub async fn first_entry_id(&self, session_id: &str) -> Result<Option<String>, HarnessError> {
+        let payload = json!({ "session_id": session_id, "limit": 1, "content": "usage" });
+        let page = self.call("session::messages", payload).await?;
+        Ok(page["messages"][0]["entry_id"].as_str().map(str::to_owned))
     }
 
     /// Load the **entire** active path, oldest first. `include_custom`

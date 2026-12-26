@@ -46,6 +46,12 @@ impl CloudError {
             .with_fix(Some("Call iii-cloud::project::use.".into()))
     }
 
+    /// iii cloud said nothing: it was not reached, or what stands before it answered for it. Any
+    /// other error is iii cloud speaking, and says so.
+    pub fn no_answer(&self) -> bool {
+        self.code == "CLOUD_UNREACHABLE" || self.status.is_some_and(|s| s >= 500)
+    }
+
     pub fn with_status(mut self, status: u16) -> Self {
         self.status = Some(status);
         self

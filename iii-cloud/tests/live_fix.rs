@@ -884,3 +884,59 @@ async fn a_failed_deployments_fix_starts_its_own_chat_only_when_told() {
     assert_eq!((again.id, again.reused), (made.id, true));
     assert_eq!(s.chats.lock().unwrap().started, 1);
 }
+
+/// Activity on this machine and iii cloud show the chat, by its title, and stop its turn: they know of no hand-off.
+#[tokio::test]
+async fn its_chat_says_what_it_is_and_a_turn_the_person_stops_stays_stopped() {
+    let s = setup().await;
+    let turn = std::sync::Arc::new(std::sync::Mutex::new("running"));
+    let now = turn.clone();
+    s.h.fake.on("harness::status", move |_| {
+        Ok(json!({"status": *now.lock().unwrap(), "turn_id": "t"}))
+    });
+    let is = |chat: &str, status: &'static str| {
+        *turn.lock().unwrap() = status;
+        s.chats.lock().unwrap().status = chat.into();
+    };
+    is("working", "running");
+    let made = s.start(fix()).await;
+    assert_eq!(
+        s.sent()[0]["session"]["title"],
+        "Fix the live app · production"
+    );
+    // The name is the worker's, and the harness lets no agent change it (R16).
+    assert_eq!(s.sent()[0]["session"]["metadata"]["title_by"], "iii-cloud");
+    let until = async |state: AgentPhase| {
+        for _ in 0..400 {
+            if s.handoff(&made.id).agent.state == state {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("not {state:?}: {:?}", s.handoff(&made.id).agent);
+    };
+    until(AgentPhase::Working).await;
+    // Half of the work is in its copy: what the worker would send it on for.
+    let copy = s.handoff(&made.id).workspace_path;
+    std::fs::write(std::path::Path::new(&copy).join("half"), "of it").unwrap();
+    let sent = s.sent().len();
+
+    is("idle", "cancelled");
+    until(AgentPhase::Stalled).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let h = s.handoff(&made.id);
+    assert_eq!(s.sent().len(), sent, "nobody but the person wakes it");
+    assert_eq!(
+        (h.agent.state, h.agent.question.as_deref()),
+        (
+            AgentPhase::Stalled,
+            Some("Your agent was stopped. Write in its chat for it to go on.")
+        )
+    );
+
+    // They write in its chat: it goes on as it was.
+    is("working", "running");
+    until(AgentPhase::Working).await;
+    let h = s.handoff(&made.id);
+    assert_eq!((h.agent.question, h.live.withdrawn), (None, false));
+}

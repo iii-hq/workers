@@ -225,7 +225,7 @@ both surfaces are unjailed and `coder::*` keeps the engine workspace cwd +
 |---|---|
 | `coder::info` | Discover the jail: roots, caps, response budgets, exclude/non-accessible globs. Call first. |
 | `coder::read-file` | Windowed reads (`line_from`/`line_to`), `stat` probe, byte-budgeted full reads, and multi-file batch reads. |
-| `coder::search` | Literal/regex content + path search over a folder or one file, with context lines, bounded by match/byte budgets. `respect_gitignore: true` skips what `.gitignore` hides; `fuzzy_paths: true` ranks path matches quick-open style, best first. |
+| `coder::search` | Literal/regex content + path search over a folder or one file, with context lines, bounded by match/byte budgets. `respect_gitignore: true` skips what `.gitignore` hides; `fuzzy_paths: true` ranks path matches quick-open style, best first. `open_files_only: true` looks only into what an agent may read without an approval; the approval gate sets it on a search it lets through. |
 | `coder::list-folder` | Paginated single-folder listing. |
 | `coder::tree` | Recursive depth- and per-folder-bounded directory snapshot. |
 | `coder::create-file` / `coder::update-file` / `coder::delete-file` / `coder::move` | Batched create, line/regex edits, delete, and atomic rename/move. After create or update writes a `worker-compose.yaml`, the worker asks `compose::validate` about it, and that file's result carries a `notice` when the validator refuses the file's format (code `INVALID_COMPOSE_FILE`). The write stands. Each entry is checked after the whole call has written, so two entries that name one file are both judged on what the file holds then. A file with a `$` or a `\` in it, or over `max_read_bytes`, is not checked, and on Windows no file is. |
@@ -693,6 +693,39 @@ writer into view as a diff — git baseline in a repo, empty baseline for
 created files, the page's last-seen content otherwise. Hidden segments,
 noise directories (`target`, `node_modules`, `dist`, `build`, …) at any
 depth, and build/temp artifact extensions never steal the view.
+
+## Activities for the local control plane (`shell::activities::*`)
+
+Every background job (`shell::exec_bg`) is a `shell.job` activity of the local control plane
+(provider `shell`, contract in `crates/activity`). The worker registers
+`shell::activities::snapshot` (the manifest is in its metadata), the event function
+`shell::activities::on-changed` and `shell::activities::command` (only the control plane may call it).
+
+- **Record.** `name` is `Job (<basename of argv[0]>)`; states `pending` (queued for admission),
+  `running`, `completed` (exit 0), `failed` (`reason` `exit_<n>` or `timeout`), `stopped` (killed).
+  `process` is `{pid, start_time, pgid}` read right after the spawn. Attributes (all local):
+  `exit_code`, `admission` (`granted`/`unavailable`), `admission_position`, `lease_id`. Never argv
+  beyond the executable, env, cwd, stdin or output. Jobs stay in memory only.
+- **Context.** `exec_bg` keeps the caller's Execution Context (baggage) with the job; its parent is
+  the context's `activity_id`.
+- **Commands.** `stop` runs `shell::kill`; `admit {lease_id}` starts a queued job.
+- **Admission.** A job an agent starts (the harness stamps `session_id`, or `iii.session.id` is in the
+  baggage) asks `control-plane::resources::request` first. `queued` (and `requires_approval`) creates a
+  `pending` job without a process and answers `{job_id, argv, state: "queued", admission: {reason,
+  position}}`; the job starts when the control plane sends `admit`. `denied` is the error
+  `ADMISSION_DENIED: <reason>`. No answer in time starts the job with `admission: "unavailable"`. The
+  lease is released when the job ends. A person's job never asks.
+- `shell::kill-session-jobs` takes an optional `except_job_ids` (jobs not killed) and also drops the
+  session's queued jobs.
+
+### Work sent from iii cloud (`shell::activities::start`)
+
+`shell.job` declares a closed `start_input`: `{command (required), args?: string[], cwd?, timeout_ms?}`;
+never `env` or stdin. The control plane calls `start` (no other caller) with the project's folders:
+the job runs in the first folder, `cwd` is relative to it and refused when absolute, with `..`, or
+when it leaves the folder after symlinks. The job id is `order-<order_id>`, so a repeat of the order
+returns the same job. The job is the person's: no agent context and no admission request (the
+control plane ran admission already). Folders never enter records or events.
 
 ## Hot-reload
 

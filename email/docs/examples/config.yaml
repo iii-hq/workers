@@ -22,6 +22,7 @@ accounts:
       port: 993
       tls: true
       folders: ["INBOX"]
+      # sent_folder: "Sent"   # optional: also watch it, to see answers given in another mail program
       username: ${SMTP_USERNAME}
       password: ${SMTP_PASSWORD}
 limits:

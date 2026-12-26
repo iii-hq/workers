@@ -38,6 +38,31 @@ describe('harness::send names the conversation’s harness (chat harnesses M2)',
     })
   })
 
+  it('sends the lines for the agent on top, and says which words the person typed', async () => {
+    const send = (prompt: string, more: object) =>
+      realBackend.queueMessage?.(prompt, 'anthropic::claude-x' as never, {
+        sessionId: 's-1',
+        messageId: 'm-1',
+        ...more,
+      })
+    const context = 'hand-off 1\nDetails: brief'
+    await send('Ship it', { context })
+    expect(sent()).toMatchObject({
+      message: `${context}\nShip it`,
+      options: { person_text: 'Ship it' },
+    })
+    call.mockClear()
+    await send('Ship it', { context, attachedBlocks: ['a file'] })
+    expect(sent()).toMatchObject({
+      message: { content: [{ text: context }, { text: 'Ship it' }, {}] },
+      options: { person_text: 'Ship it' },
+    })
+    call.mockClear()
+    await send('Ship it', {})
+    expect(sent()).toMatchObject({ message: 'Ship it' })
+    expect(sent().options).not.toHaveProperty('person_text')
+  })
+
   it('sends no `harness` to an engine without the catalogue', async () => {
     await realBackend.queueMessage?.('hi', 'anthropic::claude-x' as never, {
       sessionId: 's-1',

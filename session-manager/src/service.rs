@@ -4652,6 +4652,31 @@ mod tests {
         assert_eq!(forked.meta.metadata.as_ref().unwrap()["owner"], "u_1");
     }
 
+    /// Editing a message or branching from it goes on in a copy: it stays the
+    /// person's own (D-269), and a copy of a side chat stays a side chat.
+    #[tokio::test]
+    async fn a_fork_says_who_opened_the_conversation_as_its_source_does() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let service = ticking_service(&dir);
+        let kept = [
+            serde_json::json!({ "activity_context": { "started_from": "chat" } }),
+            serde_json::json!({
+                "activity_context": { "started_from": "chat" }, "side_chat_of": "main",
+            }),
+        ];
+        for (id, kept) in ["own", "side"].into_iter().zip(kept) {
+            let id = session_with(&service, id, kept.clone(), &["hi"]).await;
+            let leaf = service.store.get_active_leaf(&id).await.unwrap();
+            let request = ForkRequest {
+                session_id: id,
+                entry_id: leaf.expect("leaf"),
+                title: None,
+            };
+            let (forked, _) = service.fork(request).await.expect("fork");
+            assert_eq!(serde_json::json!(forked.meta.metadata), kept);
+        }
+    }
+
     #[tokio::test]
     async fn sizes_refuses_more_than_500_ids() {
         let dir = tempfile::tempdir().expect("tempdir");

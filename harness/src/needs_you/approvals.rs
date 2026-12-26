@@ -12,16 +12,17 @@ use iii_sdk::errors::Error;
 use iii_sdk::{Capture, RegisterFunction, Source};
 use serde_json::{Value, json};
 
-use super::{Item, approval_draft, approval_item_id, place};
+use super::{Ended, Item, approval_draft, approval_item_id, place};
 use crate::deps::Deps;
 use crate::observed::Delivered;
 use crate::types::message::AgentMessage;
 
 pub const CREATED_FN: &str = "approval::on-pending-created";
 pub const RESOLVED_FN: &str = "approval::on-pending-resolved";
+pub const ANSWERED_FN: &str = "approval::on-answered";
 pub const LIST_PENDING_FN: &str = "approval::list-pending";
 pub const RESOLVE_FN: &str = "approval::resolve";
-/// The observer target of both approval events.
+/// The observer target of the approval events.
 pub const ON_APPROVAL_ID: &str = "harness::needs-you::on-approval";
 /// `approval::list-pending`'s largest page.
 const PAGE: u64 = 500;
@@ -32,7 +33,9 @@ const MAX_PAGES: usize = 20;
 pub const RECONCILE_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Apply one approval event the gate called: `created` sets the held
-/// call's item, `resolved` clears it.
+/// call's item, `resolved` clears the item of the hold it names, and
+/// `answered` says what the person decided (for the activity's history; the
+/// index keeps none).
 pub async fn on_event(deps: &Deps, function_id: &str, event: &Value) {
     match function_id {
         CREATED_FN => {
@@ -53,13 +56,39 @@ pub async fn on_event(deps: &Deps, function_id: &str, event: &Value) {
                 return;
             };
             let id = approval_item_id(session_id, function_call_id);
-            let change = deps
-                .needs_you
-                .approval_resolved(&id, AgentMessage::now_ms());
+            let now_ms = AgentMessage::now_ms();
+            // Both by the gate's clock.
+            let ms = |key: &str| event.get(key).and_then(Value::as_i64);
+            let ended = Ended {
+                pending_at: ms("pending_at"),
+                at: ms("resolved_at").unwrap_or(now_ms),
+            };
+            let change = deps.needs_you.approval_resolved(&id, &ended, now_ms);
             super::announce(deps, change).await;
         }
+        ANSWERED_FN => deps.activity.hold_answered(deps, event).await,
         _ => {}
     }
+}
+
+/// The namespace the gate holds a call in, which an answer must repeat to
+/// allow it; `None` when the call is not held or has none.
+pub(crate) async fn namespace_of(
+    deps: &Deps,
+    session_id: &str,
+    function_call_id: &str,
+) -> Option<String> {
+    let held = pending(deps).await?;
+    held.records
+        .iter()
+        .find(|record| {
+            record.get("session_id").and_then(Value::as_str) == Some(session_id)
+                && record.get("function_call_id").and_then(Value::as_str) == Some(function_call_id)
+        })?
+        .get("namespace")
+        .and_then(Value::as_str)
+        .filter(|namespace| !namespace.is_empty())
+        .map(str::to_owned)
 }
 
 /// What the gate holds, as read.
@@ -207,7 +236,7 @@ fn is_activation() -> bool {
     iii_sdk::current_invocation().is_some_and(|ctx| ctx.activation.is_some())
 }
 
-/// Register [`ON_APPROVAL_ID`], observe both approval events with it, and
+/// Register [`ON_APPROVAL_ID`], observe the approval events with it, and
 /// start the reconcile loop. The observers stay pending until the gate
 /// registers its events.
 pub fn register(deps: &Arc<Deps>) {
@@ -228,12 +257,13 @@ pub fn register(deps: &Arc<Deps>) {
         })
         .description(
             "Internal: keep the Needs-you index's approval items as approval-gate holds and \
-             resolves calls (the observer target of approval::on-pending-created and \
-             approval::on-pending-resolved).",
+             resolves calls, and tell what a person answered (the observer target of \
+             approval::on-pending-created, approval::on-pending-resolved and \
+             approval::on-answered).",
         )
         .metadata(json!({ "internal": true })),
     );
-    for source in [CREATED_FN, RESOLVED_FN] {
+    for source in [CREATED_FN, RESOLVED_FN, ANSWERED_FN] {
         let iii = deps.iii.clone();
         let _observer = crate::observers::keep(move || {
             iii.observe(

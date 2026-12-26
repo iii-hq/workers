@@ -2,6 +2,8 @@
 // `on-stream` / `on-log` calls, which the page observes. Each test fires those events by hand.
 import { act } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CloudPage } from '../CloudPage'
+import { type Board, boards } from '../fixtures'
 import { apiPath } from '../fixtures/base'
 import { DEV as RUNNING_DEV } from '../fixtures/deploy'
 import { DEV } from '../fixtures/deploys'
@@ -9,11 +11,12 @@ import { WATCHING_AT } from '../fixtures/overview'
 import { follow } from '../follow'
 import { hubOf } from '../hub'
 import { fakeHost, push } from './host'
-import { board, el, flush, pushEvent, text, usePage } from './util'
+import { board, cloudAnswers, ctx, el, flush, pushEvent, root, text, usePage } from './util'
 
 usePage()
 afterEach(() => vi.useRealTimers())
 
+type Asked = Record<string, unknown>
 const healthReads = (h: { calls: { id: string; payload?: Record<string, unknown> }[] }, env: string) =>
   h.calls.filter((c) => c.id === 'iii-cloud::api' && c.payload?.path === apiPath('/health', env)).length
 const wait = (ms: number) => act(async () => void (await new Promise((r) => setTimeout(r, ms))))
@@ -67,6 +70,84 @@ describe('the status', () => {
     expect(reads()).toBe(first + 2)
     expect(hubOf(h.host)).toBeTruthy()
   })
+
+  it('Projects has no event of a deployment made elsewhere: on screen it is read each minute (D-203)', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const b: Board = boards.home
+    let at = '2026-07-29T14:40:00'
+    const h = fakeHost(() => ({ ...b.status, refreshed_at: at }), cloudAnswers(b.cloud ?? {}))
+    const show = (visible: boolean, context: unknown = { at: 'start' }, id = 1) =>
+      act(async () =>
+        root.render(<CloudPage host={h.host} panelSide="right" tabId="t" visible={visible} {...ctx(context, id)} />),
+      )
+    const reads = () => h.calls.filter((c) => c.id === 'iii-cloud::status').length
+    const minute = async () => {
+      const before = reads()
+      await act(async () => void vi.advanceTimersByTime(60_000))
+      await flush()
+      return reads() - before
+    }
+    await show(true)
+    await flush()
+    const asOf = () => el.querySelector('.cl-tabs')?.textContent
+    expect(asOf()).toMatch(/as of .*14:40/)
+    at = '2026-07-29T14:41:00'
+    expect(await minute()).toBe(1)
+    expect(asOf()).toMatch(/as of .*14:41/)
+    // Behind another pane or another window nothing is read, and coming back reads it.
+    await show(false)
+    expect(await minute()).toBe(0)
+    const before = reads()
+    await show(true)
+    expect(reads()).toBe(before + 1)
+    const seen = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    expect(await minute()).toBe(0)
+    seen.mockRestore()
+    // So is an environment's page: "as of 10:50" does not stay there at 11:04.
+    await show(true, { at: 'env', env: '' }, 2)
+    await flush()
+    expect(await minute()).toBe(1)
+  })
+
+  it('on screen, a commit made in the folder shows in seconds, with no read of iii cloud (D-203)', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const b: Board = boards['manage-overview']
+    const project = b.status.project!
+    type Folder = { path: string; environment_id: string | null; checkout: typeof project.checkout }
+    const none: Folder['checkout'] = { ...project.checkout, not_served: [], unsent: [] }
+    const mine = { sha: 'c0ffee1'.padEnd(40, '0'), message: 'Teach the menu a new dish' }
+    let now: Folder = { path: project.path, environment_id: project.environment!.id, checkout: none }
+    const h = fakeHost(
+      { ...b.status, project: { ...project, checkout: none } },
+      { ...cloudAnswers(b.cloud ?? {}), 'iii-cloud::project::checkout': () => now },
+    )
+    const page = (visible: boolean) => (
+      <CloudPage host={h.host} panelSide="right" tabId="t" visible={visible} {...ctx({ at: 'env', env: '' })} />
+    )
+    const count = (id: string) => h.calls.filter((c) => c.id === id).length
+    const seconds = async (n: number) => {
+      await act(async () => void vi.advanceTimersByTime(n * 1000))
+      await flush()
+    }
+    await act(async () => root.render(page(true)))
+    await flush()
+    await seconds(5)
+    expect(count('iii-cloud::project::checkout')).toBe(1)
+    expect(text()).not.toContain(mine.message)
+    const whole = count('iii-cloud::status')
+    now = { ...now, checkout: { ...none, not_served: [mine], unsent: [mine] } }
+    await seconds(5)
+    expect(text()).toContain(mine.message)
+    expect(count('iii-cloud::status')).toBe(whole)
+    // Of another folder it says nothing here, and out of sight nothing is asked.
+    now = { path: '/elsewhere', environment_id: null, checkout: none }
+    await seconds(5)
+    expect(text()).toContain(mine.message)
+    await act(async () => root.render(page(false)))
+    const asked = count('iii-cloud::project::checkout')
+    await seconds(30)
+    expect(count('iii-cloud::project::checkout')).toBe(asked)
+  })
 })
 
 describe('a deployment on screen', () => {
@@ -116,6 +197,34 @@ describe('a deployment on screen', () => {
 })
 
 describe('the watch window', () => {
+  it('says that the workers were not read until iii cloud has looked at them, and never "0 of 0 up" (D-205)', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+    vi.setSystemTime(WATCHING_AT)
+    const at = new Date(WATCHING_AT).toISOString()
+    let health: object = { status: 'down', checked_at: '2026-01-01T00:00:00Z', engine: 'down', workers: [], events: [] }
+    const cloud = cloudAnswers(boards['next-watching'].cloud ?? {})['iii-cloud::api'] as (p: Asked) => unknown
+    const api = (p: Asked) => (p.path === apiPath('/health', DEV.id) ? { status: 200, body: health } : cloud(p))
+    const h = await board('next-watching', {}, { 'iii-cloud::api': api })
+    for (let i = 0; i < 5; i++) await flush()
+    expect(text()).toContain('Not read')
+    expect(text()).not.toContain('0 of 0 up')
+    const tick = () => act(async () => void vi.advanceTimersByTime(5000))
+    health = {
+      ...health,
+      status: 'healthy',
+      checked_at: at,
+      engine: 'ready',
+      workers: [{ worker: 'web', ready: true }],
+    }
+    await tick()
+    for (let i = 0; i < 5; i++) await flush()
+    expect(text()).toContain('1 of 1 up')
+    const read = healthReads(h, DEV.id)
+    await tick()
+    await flush()
+    expect(healthReads(h, DEV.id)).toBe(read)
+  })
+
   it('follows the machines while it is open: a snapshot replaces what was read and has the health read again', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(WATCHING_AT)

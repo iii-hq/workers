@@ -1023,7 +1023,9 @@ async fn generate_step(
         Some(frozen) => {
             let notice = runtime_change_notice(
                 &frozen,
+                crate::window::frozen_policy(&entries).as_deref(),
                 &current_aid,
+                record.options.functions.as_ref(),
                 crate::window::latest_notice_text(&entries, &window, RUNTIME_CONTEXT_NOTICE_KIND),
             );
             (frozen, notice)
@@ -1033,7 +1035,10 @@ async fn generate_step(
                 .append_custom(
                     &record.session_id,
                     crate::window::RUNTIME_CONTEXT,
-                    json!({ "aid": current_aid }),
+                    json!({
+                        "aid": current_aid,
+                        "policy": policy_statement(record.options.functions.as_ref()),
+                    }),
                     &ids::runtime_context_entry_id(&record.turn_id, payload.step),
                     Some(&origin(&record.turn_id)),
                 )
@@ -2062,6 +2067,7 @@ async fn generate_step(
     {
         record.stopped_at = record.stopped_at.max(durable.stopped_at);
         record.written_at = record.written_at.max(durable.written_at);
+        record.by_person = durable.by_person;
         record.sends = durable.sends.clone();
         record.options.functions = durable.options.functions.clone();
         record.functions_acknowledged = durable.functions_acknowledged.clone();
@@ -2277,6 +2283,8 @@ fn restore_checkpoints(
                     pending_timeout_ms: None,
                     pending_at: None,
                     namespace: None,
+                    answers: Vec::new(),
+                    by_person: record.by_person,
                 });
             }
         }
@@ -3127,6 +3135,8 @@ async fn finish_step(
                         pending_timeout_ms: None,
                         pending_at: None,
                         namespace: call.namespace.clone(),
+                        answers: Vec::new(),
+                        by_person: record.by_person,
                     },
                 );
                 crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
@@ -3155,6 +3165,8 @@ async fn finish_step(
                     pending_timeout_ms: None,
                     pending_at: None,
                     namespace: call.namespace.clone(),
+                    answers: Vec::new(),
+                    by_person: record.by_person,
                 },
             );
             crate::state::put_turn(&deps.iii, &record, cfg.session_timeout_ms).await?;
@@ -3162,8 +3174,8 @@ async fn finish_step(
             // Single invocation chokepoint: subscription control calls are
             // intercepted (trusted session injected); everything else invokes the
             // target. Then the post_call chain runs over the result.
-            //
-            let raw = match invoke_unless_stopped(deps, &engine, &policy, &record, call, &eff_args)
+            let in_turn = engine.in_a_turn(record.by_person);
+            let raw = match invoke_unless_stopped(deps, &in_turn, &policy, &record, call, &eff_args)
                 .await
             {
                 Some(raw) => raw,
@@ -3251,6 +3263,16 @@ async fn finish_step(
             let entry_id = ids::function_result_entry_id(&record.turn_id, &call.id);
             append_function_result(&session, &record, call, &data, &entry_id, &entry_origin)
                 .await?;
+            deps.activity
+                .fix_did(
+                    deps,
+                    &record.session_id,
+                    &call.function_id,
+                    &annotations,
+                    &eff_args,
+                    &data,
+                )
+                .await;
             if namespace == implicit {
                 crate::file_ledger::record_result(
                     deps,
@@ -3644,8 +3666,8 @@ async fn drain_rows(
 }
 
 /// Note on `record` what a drain delivered: the observers that fired
-/// ([`crate::bindings::note_fired_observer`]), when a person last wrote and
-/// that they speak. True when something was new.
+/// ([`crate::bindings::note_fired_observer`]), when a person last wrote, whose
+/// words came last and that they speak. True when something was new.
 fn note_delivered(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage]) -> bool {
     note_written(record, rows)
         | crate::side_chat::voice::mark_delivered(&mut record.options, rows)
@@ -3656,9 +3678,16 @@ fn note_delivered(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage])
 
 fn note_written(record: &mut TurnRecord, rows: &[crate::state::QueuedMessage]) -> bool {
     let written_at = rows.iter().filter_map(|row| row.written_at).max();
-    let new = written_at > record.written_at;
+    let by_person = last_words(rows).unwrap_or(record.by_person);
+    let new = written_at > record.written_at || by_person != record.by_person;
     record.written_at = record.written_at.max(written_at);
+    record.by_person = by_person;
     new
+}
+
+/// Whose words came last ([`TurnRecord::by_person`]), `None` when no row has any.
+fn last_words(rows: &[crate::state::QueuedMessage]) -> Option<bool> {
+    rows.iter().rev().find_map(|row| row.by_person)
 }
 
 /// Finalize drain: a message that parked after the loop's last in-step queue
@@ -3686,6 +3715,11 @@ async fn drain_queued_best_effort(
     )
     .await;
     note_delivered(record, &rows);
+    // The turn is over, and these open the next one: with nobody's words, it
+    // is not the person's. The second sweep adds to what the first found.
+    if count_model_visible(&rows) > 0 && !record.continues {
+        record.by_person = last_words(&rows).unwrap_or(false);
+    }
     if let Err(error) = drained {
         tracing::warn!(session_id = %record.session_id, %error, "finalize queue drain failed");
         // Only the last append may still be queued. Give it one turn,
@@ -3744,6 +3778,7 @@ async fn reseed_after_finalize_drain(
         Some(&*record),
         crate::functions::send::Opening {
             written_at: record.written_at,
+            by_person: record.by_person,
             ..Default::default()
         },
         &lineage,
@@ -4627,7 +4662,7 @@ pub(crate) async fn append_resume_nudge(
             &nudge,
             Some(&ids::transient_resume_nudge_entry_id(turn_id, attempt)),
             None,
-            Some(&origin(turn_id)),
+            Some(&json!({ "turn_id": turn_id, "resume": true })),
         )
         .await?;
     Ok(())
@@ -5225,11 +5260,15 @@ fn checkpoint_pending(
             pending_timeout_ms: info.pending_timeout_ms,
             pending_at: Some(AgentMessage::now_ms()),
             namespace: call.namespace.clone(),
+            answers: Vec::new(),
+            by_person: record.by_person,
         },
     );
 }
 
 fn mark_done(record: &mut TurnRecord, call_id: &str, entry_id: &str) {
+    // A held call that was released and then stopped keeps what was answered.
+    let answers = record.calls.get(call_id).map(|call| call.answers.clone());
     record.calls.insert(
         call_id.to_string(),
         CallCheckpoint {
@@ -5248,6 +5287,8 @@ fn mark_done(record: &mut TurnRecord, call_id: &str, entry_id: &str) {
             pending_timeout_ms: None,
             pending_at: None,
             namespace: record.calls.get(call_id).and_then(|c| c.namespace.clone()),
+            answers: answers.unwrap_or_default(),
+            by_person: record.by_person,
         },
     );
 }
@@ -5324,7 +5365,7 @@ fn retryable_function_result_append_error(error: &HarnessError) -> bool {
             || message.contains("timed out"))
 }
 
-fn interrupted_result() -> call::ResultData {
+pub(crate) fn interrupted_result() -> call::ResultData {
     call::ResultData {
         content: vec![ContentBlock::text(
             "interrupted: executed at most once, result unknown (restart during execution)"
@@ -5393,7 +5434,8 @@ pub(crate) fn invoke_unless_stopped<'a>(
                 true,
             )
         {
-            let raw = observe::invoke(
+            // Each on the heap: they are deep, and so is who calls this.
+            let raw = Box::pin(observe::invoke(
                 deps,
                 engine,
                 policy,
@@ -5403,7 +5445,7 @@ pub(crate) fn invoke_unless_stopped<'a>(
                 &record.session_id,
                 true, // the caller holds this session's lock
                 Some(observe::CallerModel::from_options(&record.options)),
-            )
+            ))
             .await;
             return Some(raw);
         }
@@ -5412,7 +5454,7 @@ pub(crate) fn invoke_unless_stopped<'a>(
             let (call, arguments) = (call.clone(), arguments.clone());
             let (session_id, options) = (record.session_id.clone(), record.options.clone());
             async move {
-                observe::invoke(
+                Box::pin(observe::invoke(
                     &deps,
                     &engine,
                     &policy,
@@ -5422,11 +5464,12 @@ pub(crate) fn invoke_unless_stopped<'a>(
                     &session_id,
                     true, // as inline: only interceptions read it
                     Some(observe::CallerModel::from_options(&options)),
-                )
+                ))
                 .await
             }
         };
-        dispatch_unless_stopped(deps.cancels.watch(&record.turn_id), dispatch).await
+        let stopped = deps.cancels.watch(&record.turn_id);
+        Box::pin(dispatch_unless_stopped(stopped, dispatch)).await
     })
 }
 
@@ -6149,15 +6192,48 @@ pub(crate) fn runtime_context_aid(
 
 const RUNTIME_CONTEXT_CHANGED_NOTICE: &str = "NOTE: the session context changed since the system prompt was written. It now reads as follows and replaces the session context there:";
 
+/// Opens the policy in a notice once it is not the one the session started
+/// under. The model keeps to a list it was given, and to what it concluded
+/// from it, until it is told that the list is over (D-87).
+const POLICY_CHANGED: &str = "What you may call has changed: every earlier list of functions you may or may not call, in the system prompt or in this conversation, and anything you concluded from it, no longer holds. This is the policy now.";
+
 /// The notice for a runtime context that moved off what the model last saw:
 /// the latest runtime-context notice still in the window, else the frozen
-/// aid. `None` when nothing changed.
+/// aid. `None` when nothing changed. A policy that is not the frozen one is
+/// told as such, whole, in every notice from then on, also when it is back to
+/// the frozen one.
 // ponytail: in a session from before 1.15 a working-dir-only change re-sends the seeded block in the notice
-fn runtime_change_notice(frozen: &str, current: &str, latest: Option<&str>) -> Option<String> {
-    let text = format!("{RUNTIME_CONTEXT_CHANGED_NOTICE}\n{current}");
+fn runtime_change_notice(
+    frozen: &str,
+    frozen_policy: Option<&str>,
+    current: &str,
+    functions: Option<&FunctionPolicy>,
+    latest: Option<&str>,
+) -> Option<String> {
+    let line = policy_aid(functions);
+    let statement = policy_statement(functions);
+    let policy_moved = match (frozen_policy, &line) {
+        (Some(policy), _) => policy != statement,
+        // Frozen before the policy was kept: only a list can be told apart.
+        (None, Some(line)) => !frozen.lines().any(|told| told == line),
+        (None, None) => frozen.lines().any(is_policy_list),
+    };
+    let text = if policy_moved || latest.is_some_and(|told| told.contains(POLICY_CHANGED)) {
+        // In place of the aid's own line, when it has one.
+        let rest: Vec<&str> = current
+            .lines()
+            .filter(|now| line.as_deref() != Some(*now))
+            .collect();
+        format!(
+            "{RUNTIME_CONTEXT_CHANGED_NOTICE}\n{}\n{POLICY_CHANGED} {statement}",
+            rest.join("\n")
+        )
+    } else {
+        format!("{RUNTIME_CONTEXT_CHANGED_NOTICE}\n{current}")
+    };
     match latest {
         Some(latest) => (latest != text).then_some(text),
-        None => (frozen != current).then_some(text),
+        None => (policy_moved || frozen != current).then_some(text),
     }
 }
 
@@ -6179,21 +6255,58 @@ fn policy_list_preview(entries: &[impl AsRef<str>], budget: usize) -> (String, u
     (shown, 0)
 }
 
+const DENIED_ALL: &str =
+    "Function dispatch is entirely disabled this turn — do not call any function.";
+const ONLY_THESE: &str = "Your dispatch policy allows ONLY these functions:";
+const PARTIAL_LIST: &str = "Your narrowed dispatch policy is only partially shown.";
+
+/// Whether a line of an aid is the one [`policy_aid`] writes.
+fn is_policy_list(line: &str) -> bool {
+    [DENIED_ALL, ONLY_THESE, PARTIAL_LIST]
+        .iter()
+        .any(|opening| line.starts_with(opening))
+}
+
+/// What this turn may call, in words, whatever the policy: [`policy_aid`]'s
+/// line, or the open surface with what is denied on top of it.
+fn policy_statement(policy: Option<&FunctionPolicy>) -> String {
+    if let Some(line) = policy_aid(policy) {
+        return line;
+    }
+    let mut deny: Vec<&str> = policy
+        .iter()
+        .flat_map(|p| &p.deny)
+        .map(String::as_str)
+        .collect();
+    deny.sort_unstable();
+    deny.dedup();
+    let except = match policy_list_preview(&deny, POLICY_LIST_BYTES) {
+        _ if deny.is_empty() => String::new(),
+        (denied, 0) => format!(" except these, which are denied: {denied}"),
+        (denied, omitted) => {
+            format!(" except the denied ones: {denied} ({omitted} more are not shown)")
+        }
+    };
+    format!(
+        "Your dispatch policy allows every function{except}. Discover the ones you need as the \
+         system prompt says, and call them."
+    )
+}
+
 /// The dispatch-policy aid line for a narrowed turn, `None` when the surface
 /// is unrestricted (a `*` allow — the prompt's discovery doctrine is correct
 /// there). A narrowed agent is never otherwise shown its allow-list, so it
 /// dutifully follows that doctrine into a denied `engine::functions::list` on
 /// its very first step; telling it the exact surface makes discovery moot.
 fn policy_aid(policy: Option<&FunctionPolicy>) -> Option<String> {
-    let denied_all = "Function dispatch is entirely disabled this turn — do not call any function.";
     let Some(p) = policy else {
-        return Some(denied_all.to_string());
+        return Some(DENIED_ALL.to_string());
     };
     if p.allow.iter().any(|g| g == "*") {
         return None;
     }
     if p.allow.is_empty() {
-        return Some(denied_all.to_string());
+        return Some(DENIED_ALL.to_string());
     }
     let compiled = CompiledPolicy::from(Some(p));
     let mut allow: Vec<&str> = p.allow.iter().map(String::as_str).collect();
@@ -6227,7 +6340,7 @@ fn policy_aid(policy: Option<&FunctionPolicy>) -> Option<String> {
             }
         };
         return Some(format!(
-            "Your narrowed dispatch policy is only partially shown. Allow patterns: [{shown}] \
+            "{PARTIAL_LIST} Allow patterns: [{shown}] \
              ({omitted_allows} omitted). Deny patterns take precedence: [{denied}] \
              ({omitted_denies} omitted). Absence from this preview does not mean denial. \
              In their implicit namespaces, engine::functions::list is {} and engine::functions::info is {}. \
@@ -6242,7 +6355,7 @@ fn policy_aid(policy: Option<&FunctionPolicy>) -> Option<String> {
         format!(" Deny-listed on top: {denied}.")
     };
     Some(format!(
-        "Your dispatch policy allows ONLY these functions: {shown}.{deny} {discovery_override} \
+        "{ONLY_THESE} {shown}.{deny} {discovery_override} \
          Anything else — including discovery (engine::functions::list / ::info) unless listed \
          above — is denied. Do not probe: if the task genuinely needs an unlisted function or an \
          unknown contract, report that blocker and finish.{observe}"
@@ -8227,6 +8340,7 @@ mod tests {
         let english = super::ResponseLanguage {
             code: "eng".into(),
             name: "English".into(),
+            person: false,
         };
         let named = super::runtime_context_aid(
             "s_1",
@@ -8257,7 +8371,8 @@ mod tests {
             !unknown.contains("Response language"),
             "an unpinned session's runtime context is unchanged"
         );
-        let notice = super::runtime_change_notice(&unknown, &named, None).expect("pinned later");
+        let notice =
+            super::runtime_change_notice(&unknown, None, &named, None, None).expect("pinned later");
         assert!(notice.contains("Response language: English"));
     }
 
@@ -8269,6 +8384,7 @@ mod tests {
         let english = super::ResponseLanguage {
             code: "eng".into(),
             name: "English".into(),
+            person: false,
         };
         let aid = |args: Option<&str>| {
             super::runtime_context_aid(
@@ -8301,17 +8417,20 @@ mod tests {
         );
 
         // A pick changed after the first step: told once, as the whole aid.
-        let notice = super::runtime_change_notice(&plain, &picked, None).expect("changed");
+        let notice =
+            super::runtime_change_notice(&plain, None, &picked, None, None).expect("changed");
         assert!(notice.ends_with(&picked));
         assert_eq!(
-            super::runtime_change_notice(&plain, &picked, Some(&notice)),
+            super::runtime_change_notice(&plain, None, &picked, None, Some(&notice)),
             None
         );
         let cleared = aid(Some("none"));
-        let again = super::runtime_change_notice(&plain, &cleared, Some(&notice)).expect("cleared");
+        let again = super::runtime_change_notice(&plain, None, &cleared, None, Some(&notice))
+            .expect("cleared");
         assert!(again.contains("Composer args: none"));
         // An entry removed outright (not `{}`): the notice merely lacks the line.
-        let removed = super::runtime_change_notice(&plain, &plain, Some(&notice)).expect("removed");
+        let removed = super::runtime_change_notice(&plain, None, &plain, None, Some(&notice))
+            .expect("removed");
         assert!(!removed.contains("Composer args"));
     }
 
@@ -8320,6 +8439,7 @@ mod tests {
         let english = super::ResponseLanguage {
             code: "eng".into(),
             name: "English".into(),
+            person: false,
         };
         let label = |language: Option<&super::ResponseLanguage>| {
             super::provider_tools(super::ExposeMode::AgentCall, &[], language)[0].parameters
@@ -8544,21 +8664,117 @@ mod tests {
             )
         };
         let frozen = aid(None);
-        assert_eq!(super::runtime_change_notice(&frozen, &frozen, None), None);
+        assert_eq!(
+            super::runtime_change_notice(&frozen, None, &frozen, None, None),
+            None
+        );
 
         let block = "<preloaded_functions>\n### `state::get`\n</preloaded_functions>";
         let changed = aid(Some(block));
-        let notice = super::runtime_change_notice(&frozen, &changed, None).expect("seeded change");
+        let notice = super::runtime_change_notice(&frozen, None, &changed, None, None)
+            .expect("seeded change");
         assert!(notice.ends_with(&changed));
         // Already told: the persisted notice stands.
         assert_eq!(
-            super::runtime_change_notice(&frozen, &changed, Some(&notice)),
+            super::runtime_change_notice(&frozen, None, &changed, None, Some(&notice)),
             None
         );
         // Back to the frozen aid after that notice: told again.
-        let back = super::runtime_change_notice(&frozen, &frozen, Some(&notice)).expect("reverted");
+        let back = super::runtime_change_notice(&frozen, None, &frozen, None, Some(&notice))
+            .expect("reverted");
         assert!(back.ends_with(&frozen));
         assert!(!back.contains("preloaded_functions"));
+    }
+
+    /// Prevents: an agent told what it may call as the session starts, and
+    /// never that this changed: it goes on refusing work it may do by now
+    /// (D-87), or trying what it no longer may.
+    #[test]
+    fn a_changed_policy_is_told_as_the_end_of_the_earlier_list() {
+        let policy = |allow: &[&str], deny: &[&str]| super::FunctionPolicy {
+            allow: allow.iter().map(|id| (*id).to_owned()).collect(),
+            deny: deny.iter().map(|id| (*id).to_owned()).collect(),
+            ..Default::default()
+        };
+        let aid = |dir: &str, functions: &super::FunctionPolicy| {
+            super::runtime_context_aid(
+                "s_1",
+                Some(dir),
+                crate::filesystem_scope::FilesystemBoundary::Workspace,
+                None,
+                None,
+                Some(functions),
+                None,
+                None,
+            )
+        };
+        let reads = policy(&["shell::fs::read"], &["fp::*"]);
+        let open = policy(&["*"], &["b::*", "a::*"]);
+        let closed = super::FunctionPolicy::default();
+        // What the next step says, from what the session was frozen under and the last notice.
+        let next = |frozen: &super::FunctionPolicy,
+                    kept: bool,
+                    dir: &str,
+                    now: &super::FunctionPolicy,
+                    latest: Option<&str>| {
+            super::runtime_change_notice(
+                &aid("/w", frozen),
+                kept.then(|| super::policy_statement(Some(frozen)))
+                    .as_deref(),
+                &aid(dir, now),
+                Some(now),
+                latest,
+            )
+        };
+
+        // A session frozen before its policy was kept has the list in its aid.
+        for kept in [true, false] {
+            assert_eq!(next(&reads, kept, "/w", &reads, None), None);
+            assert_eq!(next(&open, kept, "/w", &open, None), None);
+
+            let wider = next(&reads, kept, "/w", &open, None).expect("it may do more now");
+            assert!(wider.contains("no longer holds"), "{wider}");
+            assert!(
+                wider.contains("allows every function except these, which are denied: a::*, b::*."),
+                "{wider}"
+            );
+            assert!(!wider.contains(super::ONLY_THESE), "{wider}");
+            // Told once, and told again with whatever else changes.
+            assert_eq!(next(&reads, kept, "/w", &open, Some(&wider)), None);
+            let moved = next(&reads, kept, "/x", &open, Some(&wider)).expect("another folder");
+            assert!(moved.contains("/x") && moved.contains("allows every function"));
+
+            // Back under the policy of the start: that notice is over too.
+            let back = next(&reads, kept, "/w", &reads, Some(&wider)).expect("it may do less");
+            assert!(back.contains("no longer holds"), "{back}");
+            assert_eq!(back.matches(super::ONLY_THESE).count(), 1, "{back}");
+            assert_eq!(next(&reads, kept, "/w", &reads, Some(&back)), None);
+
+            let narrower = next(&open, kept, "/w", &reads, None).expect("it may do less");
+            assert!(narrower.contains("no longer holds"), "{narrower}");
+            assert_eq!(narrower.matches(super::ONLY_THESE).count(), 1, "{narrower}");
+            let none = next(&reads, kept, "/w", &closed, None).expect("nothing at all");
+            assert!(none.contains(super::DENIED_ALL), "{none}");
+            assert_eq!(none.matches("policy now.").count(), 1);
+        }
+        // Everything but what is denied, and more is denied now.
+        let less = policy(&["*"], &["b::*", "a::*", "c::*"]);
+        let notice = next(&open, true, "/w", &less, None).expect("one more denied");
+        assert!(notice.contains("a::*, b::*, c::*"), "{notice}");
+        // The same list in another order is the same list.
+        let same = policy(&["*"], &["a::*", "b::*"]);
+        assert_eq!(next(&open, true, "/w", &same, None), None);
+        // Only the folder changed: nothing is said of the list.
+        let moved = next(&reads, true, "/x", &reads, None).expect("another folder");
+        assert!(!moved.contains("no longer holds"), "{moved}");
+        // A notice of an older harness, which told the open policy by saying nothing of it.
+        let silent = format!(
+            "{}\n{}",
+            super::RUNTIME_CONTEXT_CHANGED_NOTICE,
+            aid("/w", &open)
+        );
+        let told = next(&reads, false, "/w", &open, Some(&silent)).expect("said at last");
+        assert!(told.contains("no longer holds"), "{told}");
     }
 
     #[test]
@@ -8989,6 +9205,7 @@ mod tests {
             origin: None,
             channel: None,
             written_at: None,
+            by_person: None,
             turn_opts: None,
             voice: None,
             queued_at: 0,

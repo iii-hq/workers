@@ -59,6 +59,7 @@ fn mk(prefix: &str, number: u64, title: &str, description: &str, comments: &[&st
         updated_at: "2026-01-01T00:00:00.000Z".into(),
         deleted_at: None,
         created_by: "user".into(),
+        started_from: None,
         activity: vec![],
     }
 }

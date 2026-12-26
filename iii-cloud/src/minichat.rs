@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 
 use crate::ctx::Ctx;
 use crate::error::{CloudError, Res, cut};
-use crate::handoff::{blocks, call_label, env_values, first_text, function_missing, is_call};
+use crate::handoff::{
+    blocks, call_label, env_values, first_text, function_missing, is_call, is_sent,
+};
 use crate::redact::redact;
 use crate::types::*;
 
@@ -19,12 +21,14 @@ const LINES: usize = 4;
 const LINE_MAX: usize = 400;
 
 /// The environment's journey: its hand-off, when it has a chat. `env`: the one a screen names, else the
-/// selected one. `page` is the hand-off the page shows: another one (the selection moved since it drew) is
-/// `WRONG_CHAT`, so the person's words never reach another environment's agent.
+/// selected one. `page` is the hand-off the page shows: one that is not of the environment (the selection moved
+/// since it drew) is `WRONG_CHAT`, so the person's words never reach another environment's agent.
 fn journey(ctx: &Ctx, env: Option<&str>, page: Option<&str>) -> Res<Option<Handoff>> {
     let h = ctx.store.read(|s| {
         let env = env.or_else(|| s.environment_id())?;
-        s.handoffs.iter().find(|h| h.environment_id == env).cloned()
+        let named = |h: &&Handoff| h.environment_id == env && page.is_some_and(|id| h.is(id));
+        let named = s.handoffs.iter().find(named);
+        named.or_else(|| s.shown(env)).cloned()
     });
     if let Some(id) = page
         && !h.as_ref().is_some_and(|h| h.is(id))
@@ -39,9 +43,8 @@ fn journey(ctx: &Ctx, env: Option<&str>, page: Option<&str>) -> Res<Option<Hando
 
 /// The worker's own lines at the top of a message (the marker, the mode, where the person is, the
 /// pointer to the brief) are not the person's words.
-fn person_text(message: &Value) -> String {
-    first_text(message)
-        .lines()
+pub(crate) fn person_text(text: &str) -> String {
+    text.lines()
         .filter(|l| {
             !l.starts_with("iii-cloud hand-off ")
                 && !l.starts_with("iii-cloud mode: ")
@@ -66,29 +69,30 @@ fn lines_of(items: &[Value], secrets: &[String]) -> Vec<FeedLine> {
         ) else {
             continue;
         };
-        // A notification the harness put in the chat (an observer firing) is not the person's words.
-        if item
-            .pointer("/origin/notification")
-            .and_then(Value::as_bool)
-            == Some(true)
-        {
-            continue;
-        }
         let line = |id: String, role: FeedRole, text: String| FeedLine {
             id,
             role,
             text: cut(redact(&text, secrets).trim(), LINE_MAX),
             path: None,
         };
+        if let Some(says) = iii_activity::said_by_a_worker(item.get("origin")) {
+            out.push(line(id.to_string(), FeedRole::Worker, says.to_owned()));
+            continue;
+        }
         match message.get("role").and_then(Value::as_str) {
-            Some("user") => {
-                let text = person_text(message);
+            // What the harness put in the chat (an event, a list of skills) is not the person's words.
+            Some("user") if is_sent(item) => {
+                let typed = iii_activity::words_of_the_person(item.get("origin"));
+                let text = match typed {
+                    Some(words) => words.to_owned(),
+                    None => person_text(&first_text(message)),
+                };
                 if !text.is_empty() {
                     out.push(line(id.to_string(), FeedRole::Person, text));
                 }
             }
             Some("assistant") => {
-                let text = first_text(message);
+                let text = iii_activity::spoken(&first_text(message)).into_owned();
                 if !text.trim().is_empty() {
                     out.push(line(id.to_string(), FeedRole::Agent, text));
                 }
@@ -113,31 +117,69 @@ fn lines_of(items: &[Value], secrets: &[String]) -> Vec<FeedLine> {
     out
 }
 
+/// The words a message begins with when it says to fix something.
+pub(crate) const FIX: &[&str] = &[
+    "fix",
+    "apply",
+    "corrija",
+    "corrige",
+    "conserte",
+    "arrume",
+    "aplique",
+    "pode corrigir",
+    "pode aplicar",
+    "faça a correção",
+];
+
+/// The words a message begins with when it says to put a fix live. Some begin other requests too: see
+/// [`asks_to_go_live`].
+pub(crate) const LIVE: &[&str] = &[
+    "deploy",
+    "please deploy",
+    "publish",
+    "ship",
+    "release",
+    "go live",
+    "put the",
+    "put it",
+    "put both",
+    "publique",
+    "publica",
+    "coloque",
+    "coloca",
+    "ponha",
+    "põe",
+    "bote",
+    "bota",
+    "suba",
+    "sobe",
+    "implante",
+    "implanta",
+    "faça o deploy",
+    "faz o deploy",
+    "pode publicar",
+    "pode colocar",
+    "pode pôr",
+    "pode subir",
+    "pode implantar",
+    "pode fazer o deploy",
+];
+
+/// Whether a text begins with one of the words, whole.
+pub(crate) fn begins_with(text: &str, words: &[&str]) -> bool {
+    words.iter().any(|w| {
+        text.strip_prefix(w)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(|c: char| !c.is_alphanumeric()))
+    })
+}
+
 /// Only an explicit instruction starts a fix. A plain continuation keeps the current mode.
 /// Everything else is a question, including an ambiguous follow-up to an earlier fix.
 pub fn intent_of(text: &str, current: Intent) -> Intent {
     let t = text.trim().to_lowercase();
     let first = t.lines().next().unwrap_or_default().trim();
     let whole = t.trim_end_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace());
-    let starts = |words: &[&str]| {
-        words.iter().any(|w| {
-            first.strip_prefix(w).is_some_and(|rest| {
-                rest.is_empty() || rest.starts_with(|c: char| !c.is_alphanumeric())
-            })
-        })
-    };
-    const FIX: &[&str] = &[
-        "fix",
-        "apply",
-        "corrija",
-        "corrige",
-        "conserte",
-        "arrume",
-        "aplique",
-        "pode corrigir",
-        "pode aplicar",
-        "faça a correção",
-    ];
+    let starts = |words: &[&str]| begins_with(first, words);
     const LOOK: &[&str] = &[
         "investigate",
         "look into",
@@ -163,6 +205,48 @@ pub fn intent_of(text: &str, current: Intent) -> Intent {
     } else {
         Intent::Ask
     }
+}
+
+/// The numbers a text names as "#8": not a pull request's or an issue's, nor a colour.
+pub(crate) fn numbers(text: &str) -> Vec<u64> {
+    let word = |c: char| c.is_alphanumeric();
+    let number = |(at, _): (usize, &str)| {
+        let (before, after) = (&text[..at], &text[at + 1..]);
+        let end = after
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(after.len());
+        let last = before.trim_end().rsplit(|c| !word(c)).next();
+        let other = ["pr", "prs", "request", "issue"];
+        if before.ends_with(word)
+            || after[end..].starts_with(word)
+            || last.is_some_and(|w| other.contains(&w.to_lowercase().as_str()))
+        {
+            return None;
+        }
+        after[..end].parse().ok()
+    };
+    text.match_indices('#').filter_map(number).collect()
+}
+
+/// Whether the words ask for the fix of what they number: the message begins by asking for it, or the
+/// sentence with the number does ("It is in iii cloud. Fix #9 of the shop.").
+pub(crate) fn asks_to_fix(text: &str) -> bool {
+    let fix = |words: &str| intent_of(words, Intent::Ask) == Intent::Fix;
+    let sentences = || text.split_inclusive(['.', '!', ';', '\n']);
+    fix(text) || (!text.contains('?') && sentences().any(|s| !numbers(s).is_empty() && fix(s)))
+}
+
+/// Whether a sentence asks to put a fix live, or something: "Put a button on the page" does not.
+pub(crate) fn asks_to_go_live(text: &str) -> bool {
+    const LIVE_OR_A_FIX: &[&str] = &[
+        "deploy", "publi", "ship", "release", "implant", "live", "no ar", "ao ar", "pro ar",
+        "produ", "fix", "consert", "corre",
+    ];
+    let asks = |sentence: &str| {
+        let sentence = sentence.trim().to_lowercase();
+        begins_with(&sentence, LIVE) && LIVE_OR_A_FIX.iter().any(|w| sentence.contains(w))
+    };
+    text.split_inclusive(['.', '!', '?', ';', '\n']).any(asks)
 }
 
 fn choices_of(q: &Value) -> Vec<FeedChoice> {
@@ -289,9 +373,38 @@ pub async fn send(ctx: &Arc<Ctx>, request: AgentSendRequest) -> Res<AgentSent> {
         request.handoff_id.as_deref(),
     )?
     .ok_or_else(no_agent)?;
-    let intent = request
-        .intent
-        .unwrap_or_else(|| intent_of(text, h.agent.intent));
+    // "Deploy the fix" is the press of its button, wherever they write it, and no work for its agent.
+    let intent = match crate::heard::on_the_page(ctx, &h, text).await {
+        Some(intent) => intent,
+        None => request
+            .intent
+            .unwrap_or_else(|| intent_of(text, h.agent.intent)),
+    };
+    // The chat of a question holds no fix yet: one of a deployment begins there as every fix does.
+    // So does the one of another deployment than the chat's, when they name it, and the one of a check that came
+    // after what this chat put up. All that is of the environment in use: in another, the one below starts it.
+    let context = request.context.as_ref();
+    let in_use = |s: &crate::store::State| s.environment_id() == Some(h.environment_id.as_str());
+    if intent == Intent::Fix
+        && ctx.store.read(in_use)
+        && (crate::handoff::is_of_a_deployment(ctx, &h, text, context).await
+            || crate::handoff::is_of_a_later_check(ctx, &h, context).await)
+    {
+        let fix = HandoffRequest {
+            kind: HandoffKind::Ask,
+            text: Some(text.to_owned()),
+            intent: Some(intent),
+            context: request.context,
+            ..Default::default()
+        };
+        let made = crate::handoff::create(ctx, fix).await?;
+        return Ok(AgentSent {
+            session_id: made.session_id.ok_or_else(no_agent)?,
+            intent: Some(intent),
+            note: None,
+            confirm: None,
+        });
+    }
     if intent == Intent::Fix
         && let Some(fix) = crate::handoff::fix_anew(ctx, &h, text, request.context.as_ref())?
     {
@@ -460,4 +573,57 @@ fn answers_for(questions: &[Value], request: &AgentAnswerRequest) -> Res<Vec<Ask
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_deployments_the_words_name_are_read_by_their_number() {
+        assert_eq!(numbers("Conserte também o deploy #8, por favor."), [8]);
+        assert_eq!(numbers("fix #8 and #12"), [8, 12]);
+        for none in [
+            "Fix it.",
+            "Fix it as PR #8 did",
+            "Look at the pull request #8 and fix it",
+            "Fix acme/shop#8",
+            "Fix the colour #8a8a8a",
+            "Fix the # 8",
+        ] {
+            assert!(numbers(none).is_empty(), "{none}");
+        }
+    }
+
+    #[test]
+    fn the_words_that_ask_to_put_a_fix_live_are_told_from_the_ones_that_ask_for_it() {
+        for text in [
+            "Deploy the fix",
+            "deploy the fix da pipeline-dados",
+            "Please deploy fix #10.",
+            "Put it live now",
+            "It works here. Deploy the fix!",
+            "Coloque no ar o conserto pronto da loja-api.",
+            "Publique o conserto",
+            "Pode colocar no ar",
+            "P\u{f5}e o conserto no ar, por favor",
+        ] {
+            assert!(asks_to_go_live(text) && !asks_to_fix(text), "{text}");
+        }
+        for text in [
+            "Don't deploy the fix",
+            "What does the fix deploy?",
+            "Put the button on the page",
+            "Coloque um bot\u{e3}o na p\u{e1}gina",
+            "Deployment #9 broke",
+            "Fix deploy #9",
+            "",
+        ] {
+            assert!(!asks_to_go_live(text), "{text}");
+        }
+        // Both at once: the fix begins, and going live is still theirs to say.
+        assert!(asks_to_fix(
+            "Conserte o deploy #9 e ponha no ar quando ficar pronto."
+        ));
+    }
 }

@@ -370,6 +370,9 @@ async fn a_restart_is_of_a_group_there_is() {
         (out.environment.as_str(), out.act.target.as_str()),
         ("production", "engine")
     );
+    // iii cloud only took it: what restarts is still on its way back (D-234).
+    let note = "iii cloud took the restart of the engine: it was not ready again yet.";
+    assert_eq!(out.act.note.as_deref(), Some(note));
 }
 
 #[tokio::test]
@@ -947,9 +950,15 @@ async fn a_stop_while_it_merges_takes_back_nothing_and_says_what_was_sent() {
             }
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
-        stop(&a.s.h.ctx, HandoffStopRequest { id: a.id.clone() })
-            .await
-            .unwrap();
+        stop(
+            &a.s.h.ctx,
+            HandoffStopRequest {
+                id: a.id.clone(),
+                waiting: None,
+            },
+        )
+        .await
+        .unwrap();
         std::fs::write(f.join("go"), "").unwrap();
     });
     // iii cloud deploys what is merged: that is what happened, and it is shown.

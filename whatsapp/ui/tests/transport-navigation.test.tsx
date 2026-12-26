@@ -154,6 +154,7 @@ describe('WhatsApp transport navigation', () => {
     expect(source).toEqual({
       function_id: 'whatsapp::on-events',
       filters: { 'input.kind': { $in: ['session.connected', 'session.disconnected', 'session.paired', 'session.failed', 'session.logged_out', 'pairing.qr'] } },
+      capture: [],
     })
     expect(target).toMatch(/^iii::whatsapp-ui::sessions::.+::test$/)
   })

@@ -491,7 +491,7 @@
             "type": "string"
           },
           {
-            "description": "The environment is up and something is wrong in it: `moment` says when and where. No check is needed.",
+            "description": "The environment is up and something is wrong in it: `moment` says when and where. No check is needed. With a `target`, a fix of that project: the evidence is the health and the error lines of now.",
             "enum": [
               "live_fix"
             ],

@@ -163,6 +163,13 @@
               "tool"
             ],
             "type": "string"
+          },
+          {
+            "description": "What this worker told the agent by itself, in one sentence.",
+            "enum": [
+              "worker"
+            ],
+            "type": "string"
           }
         ]
       }

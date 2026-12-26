@@ -155,12 +155,16 @@ func Namespace() string {
 	}
 	return "default"
 }
+
+// controlCall leaves the namespace to the SDK: engine::* and configuration::*
+// resolve in the engine's default namespace, and everything else, the control
+// plane included, in this worker's own.
 func controlCall(ctx context.Context, client *iii.Client, id string, data any) (json.RawMessage, error) {
 	b, err := json.Marshal(data)
 	if err != nil {
 		return nil, err
 	}
-	result, err := client.Call(ctx, iii.CallRequest{FunctionID: id, Payload: b, Namespace: "default", Timeout: 15 * time.Second})
+	result, err := client.Call(ctx, iii.CallRequest{FunctionID: id, Payload: b, Timeout: 15 * time.Second})
 	return result, err
 }
 func fetchConfig(ctx context.Context, client *iii.Client) (Config, error) {

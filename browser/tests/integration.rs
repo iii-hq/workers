@@ -3159,6 +3159,189 @@ async fn incognito_tab_through_its_own_proxy() {
     client.shutdown_async().await;
 }
 
+/// The tabs as activities for the local control plane: an event per change
+/// and a snapshot, with the page title as the name, the local port as the
+/// target, and no trace of the address (query, fragment) anywhere. The one
+/// action, `close`, answers only the worker that registers
+/// `control-plane::status`.
+async fn call_on(
+    iii: &iii_sdk::IIIClient,
+    function_id: &str,
+    payload: serde_json::Value,
+) -> Result<serde_json::Value, iii_sdk::errors::Error> {
+    let request = CallRequest {
+        function_id: function_id.to_string(),
+        payload,
+        action: None,
+        timeout_ms: Some(25_000),
+    };
+    timeout(Duration::from_secs(30), iii.call(request))
+        .await
+        .expect("call timed out")
+}
+
+#[tokio::test]
+async fn tabs_are_activities_that_never_carry_the_address() {
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let named = |name: &str| {
+        register_worker(
+            &h.engine_ws,
+            InitOptions {
+                metadata: Some(iii_sdk::runtime::WorkerMetadata {
+                    name: name.to_string(),
+                    ..Default::default()
+                }),
+                ..InitOptions::default()
+            },
+        )
+    };
+    let client = named("browser-test-client");
+    let control_plane = named("browser-test-control-plane");
+    control_plane.register_function(
+        "control-plane::status",
+        RegisterFunction::new(|_: serde_json::Value| {
+            Ok::<_, iii_sdk::errors::Error>(json!({ "ok": true }))
+        }),
+    );
+    sleep(Duration::from_millis(500)).await;
+    let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    {
+        let events = events.clone();
+        client.register_function(
+            "iii::browser-test::activity",
+            RegisterFunction::new(move |event: serde_json::Value| {
+                events.lock().unwrap().push(event.clone());
+                Ok::<_, iii_sdk::errors::Error>(json!({ "ok": true }))
+            }),
+        );
+    }
+    let observer = client.observe(
+        Source::function("browser::activities::on-changed").capture([Capture::Input]),
+        "iii::browser-test::activity",
+    );
+    await_active(&observer).await;
+
+    let sentinel = format!("SENTINEL-{}", uuid::Uuid::new_v4().simple());
+    let page = serve_html("<!doctype html><title>Sentinel page</title><p>hello</p>");
+    let port: u16 = page
+        .trim_end_matches('/')
+        .rsplit(':')
+        .next()
+        .and_then(|p| p.parse().ok())
+        .expect("port in the page address");
+    let url = format!("{page}path/{sentinel}?q={sentinel}#{sentinel}");
+    let started = call_on(&client, "browser::sessions::start", json!({ "url": url }))
+        .await
+        .expect("start");
+    let sid = started["session_id"]
+        .as_str()
+        .expect("session_id")
+        .to_string();
+
+    // The event that carries the loaded page: its title, its port.
+    let titled = timeout(Duration::from_secs(20), async {
+        loop {
+            let hit = events.lock().unwrap().iter().any(|e| {
+                let a = &e["input"]["activity"];
+                a["external_id"] == sid.as_str() && a["name"] == "Sentinel page"
+            });
+            if hit {
+                return;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    assert!(
+        titled.is_ok(),
+        "no event named the tab by its title: {:?}",
+        events.lock().unwrap()
+    );
+
+    let snapshot = call_on(&client, "browser::activities::snapshot", json!({}))
+        .await
+        .expect("snapshot");
+    let record = snapshot["activities"]
+        .as_array()
+        .and_then(|all| all.iter().find(|a| a["external_id"] == sid.as_str()))
+        .unwrap_or_else(|| panic!("the tab is not in the snapshot: {snapshot}"));
+    assert_eq!(record["kind"], "browser.session");
+    assert_eq!(record["instance_id"], snapshot["instance_id"]);
+    assert_eq!(record["label"], "Browser session");
+    assert_eq!(record["name"], "Sentinel page");
+    assert_eq!(record["observed_state"], "running");
+    assert_eq!(record["local_port_targets"], json!([port]));
+    assert_eq!(record["capabilities"], json!(["close"]));
+    eprintln!("browser.session record = {record}");
+    assert!(snapshot["instance_id"].is_string() && snapshot["as_of_seq"].as_u64().unwrap() >= 1);
+
+    // Only the control plane may close.
+    let command = |action: &str| {
+        json!({
+            "command_id": "c1",
+            "activity_id": record["id"],
+            "external_id": sid,
+            "kind": "browser.session",
+            "action": action,
+            "args": null,
+            "authority": { "origin": "local", "actor": { "type": "user", "id": "local" } }
+        })
+    };
+    let denied = call_on(&client, "browser::activities::command", command("close")).await;
+    assert!(
+        matches!(&denied, Err(iii_sdk::errors::Error::Remote { code, .. }) if code == "FORBIDDEN"),
+        "{denied:?}"
+    );
+    let closed = call_on(
+        &control_plane,
+        "browser::activities::command",
+        command("close"),
+    )
+    .await
+    .expect("close");
+    assert_eq!(closed["status"], "completed", "{closed}");
+    let stopped = timeout(Duration::from_secs(10), async {
+        loop {
+            let hit = events.lock().unwrap().iter().any(|e| {
+                let a = &e["input"]["activity"];
+                a["external_id"] == sid.as_str() && a["observed_state"] == "stopped"
+            });
+            if hit {
+                return;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    assert!(
+        stopped.is_ok(),
+        "no stopped event: {:?}",
+        events.lock().unwrap()
+    );
+
+    // Nothing the provider said holds the address.
+    let all = serde_json::to_string(&*events.lock().unwrap()).unwrap();
+    let snapshot = call_on(
+        &client,
+        "browser::activities::snapshot",
+        json!({ "since_ms": 0 }),
+    )
+    .await
+    .expect("snapshot")
+    .to_string();
+    for text in [&all, &snapshot] {
+        assert!(!text.contains(&sentinel), "the address leaked: {text}");
+        assert!(!text.contains("127.0.0.1"), "the address leaked: {text}");
+    }
+    assert!(snapshot.contains("stopped"), "{snapshot}");
+    observer.dispose().await.ok();
+    client.shutdown_async().await;
+    control_plane.shutdown_async().await;
+}
+
 /// Letter pages with different top and bottom bands, inset 12 points.
 fn marked_letter_pdf() -> Vec<u8> {
     let page = |contents| {

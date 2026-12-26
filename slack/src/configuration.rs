@@ -222,9 +222,18 @@ async fn on_config_change(iii: &IIIClient, cell: &ConfigCell, deps: &Arc<Deps>) 
     let timeout_ms = cell.read().await.timeout_ms;
     match fetch_config_with_timeout(iii, timeout_ms).await {
         Ok(cfg) => {
+            let before = cell.read().await.clone();
             if apply_config(cell, cfg).await {
                 ingress::apply(deps).await;
                 tracing::info!("slack configuration reloaded");
+                // Where the app posts follows its tokens and its channel.
+                let after = cell.read().await.clone();
+                if before.default_channel != after.default_channel
+                    || before.bot_token != after.bot_token
+                    || before.user_token != after.user_token
+                {
+                    tokio::spawn(crate::channel::announce_until_said(deps.clone(), false));
+                }
             }
         }
         Err(e) => {

@@ -511,11 +511,14 @@ struct Exec {
     iii_bin: String,
     manifest_rel: Option<String>,
     workspace: PathBuf,
+    /// The person's folder of the project.
+    checkout: PathBuf,
     env: EnvironmentInfo,
     settings: Value,
     /// The environment's console config (`ConfigView`), `Null` when iii cloud did not give it.
     console: Value,
-    problems: Vec<String>,
+    /// The `iii` of this machine cannot run the project.
+    refused: bool,
     /// Values the run must never show: `.env` values and bindings.
     secrets: Vec<String>,
     /// The run's own `.env` and folder values by name, for the kept copies.
@@ -737,12 +740,11 @@ pub async fn start_with(
     let run = exec.run.clone();
     let ctx2 = ctx.clone();
     let wrote_ws = sel.workspace.clone();
-    tokio::spawn(async move {
+    tokio::spawn(crate::in_use::about(&sel.env.id, async move {
         // The workspace is free again however the run ends, a panic included.
         let _guard = guard;
-        let panicked = tokio::spawn(crate::pipe::call(async move { exec.drive().await }))
-            .await
-            .is_err();
+        let drive = crate::in_use::carried(async move { exec.drive().await });
+        let panicked = tokio::spawn(crate::pipe::call(drive)).await.is_err();
         if panicked {
             let updated = update_check(&ctx2, &check_id, |c| {
                 if let Some(run) = c.run.as_mut().filter(|r| r.status == RunStatus::Running) {
@@ -774,7 +776,7 @@ pub async fn start_with(
         if panicked && let Some(before) = &before {
             let _ = set_aside(&ctx2, &wrote_ws, before).await;
         }
-    });
+    }));
     Ok(run)
 }
 
@@ -970,13 +972,14 @@ async fn prepare(
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         }),
+        checkout: sel.checkout(),
         workspace: sel.workspace,
         env: sel.env,
         settings: env_body.get("settings").cloned().unwrap_or(Value::Null),
         // A console value under a secret-shaped key (`api_key`) is never shown.
         secrets: crate::console::secret_values(&console),
         console,
-        problems: check.problems.iter().map(|p| p.code.clone()).collect(),
+        refused: crate::check::no_run_here(&check.problems),
         named: vec![],
         prep: None,
         installed: vec![],
@@ -1345,15 +1348,13 @@ impl Exec {
         let mut run_env = crate::local::worktree_env(&self.workspace, &manifest);
         // What the run's `.env` lacks, from the person's folder's env files:
         // into the run's environment only, and known to redaction.
-        let checkout = crate::home::checkout_of(&self.ctx, &self.workspace)
-            .unwrap_or_else(|| self.workspace.clone());
         // The same plan the check read, saved with it: what iii cloud will resolve.
         let plan = std::fs::read_to_string(crate::deploy::plan_file(&self.ctx, &self.check_id))
             .ok()
             .and_then(|t| serde_json::from_str::<Value>(&t).ok());
         let cloud_set = crate::values::cloud_has(&self.ctx, &self.env.id, plan.as_ref());
         let filled = crate::values::here_values(
-            &checkout,
+            &self.checkout,
             &self.workspace,
             self.manifest_rel.as_deref(),
             &self.env,
@@ -1506,7 +1507,7 @@ impl Exec {
     }
 
     async fn install(&mut self) -> Result<Done, Fail> {
-        if self.problems.iter().any(|c| c == "LOCAL_ENGINE_VERSION") {
+        if self.refused {
             return Err(fail(
                 "LOCAL_ENGINE_VERSION",
                 "The run here needs the cloud's engine version; see the check's problem.",
@@ -1523,22 +1524,10 @@ impl Exec {
         }
         // The plan's runtime of each worker (what the cloud will install), else
         // `cloud.runtimes`, else the worker's own iii.worker.yaml.
-        let planned: Option<Vec<(String, Option<String>)>> =
-            std::fs::read_to_string(crate::deploy::plan_file(&self.ctx, &self.check_id))
-                .ok()
-                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-                .and_then(|plan| {
-                    plan.get("workers").and_then(Value::as_array).map(|ws| {
-                        ws.iter()
-                            .filter_map(|w| {
-                                Some((
-                                    w.get("name")?.as_str()?.to_string(),
-                                    w.get("runtime").and_then(Value::as_str).map(str::to_owned),
-                                ))
-                            })
-                            .collect()
-                    })
-                });
+        let planned = std::fs::read_to_string(crate::deploy::plan_file(&self.ctx, &self.check_id))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|plan| crate::check::plan_workers(&plan));
         let (manifest_dir_workers, unknown, root) = {
             let p = self.prep.as_ref().unwrap();
             // Each path:// worker with its runtime and folder.
@@ -1806,6 +1795,10 @@ impl Exec {
                 "--rm",
                 "--name",
                 &name,
+                // Marks the container as iii's own: the control plane lists every
+                // container without this label as running outside iii.
+                "--label",
+                "dev.iii.worker=iii-cloud",
                 "-e",
                 &pw,
                 "-p",
@@ -2627,10 +2620,9 @@ pub async fn recover_runs(ctx: &Arc<Ctx>) -> Stale {
                     .filter(|h| h.environment_id == env)
                     .map(|h| h.workspace_path.clone())
                     .chain(
-                        s.project
-                            .as_ref()
+                        s.projects_in_use()
                             .filter(|p| p.environment.as_ref().is_some_and(|e| e.id == env))
-                            .and_then(|p| p.workspace.as_ref().map(|w| w.path.clone())),
+                            .filter_map(|p| p.workspace.as_ref().map(|w| w.path.clone())),
                     )
                     .filter(|p| !p.is_empty())
                     .collect()

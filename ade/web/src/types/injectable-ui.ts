@@ -94,7 +94,7 @@ export type PanelSide = 'left' | 'right'
 
 /** JSON context sent by an injected renderer to an injected page. */
 export interface PanelContextEvent<T extends JsonValue = JsonValue> {
-  /** Monotonic per-console-tab id; repeated context still produces an event. */
+  /** Monotonic per console tab, and never the same after a reload; repeated context still produces an event. */
   id: number
   /** Registered page id that owns this context. */
   pageId: string
@@ -319,6 +319,21 @@ export interface PaletteOpenOptions {
   query?: string
 }
 
+/** One row the console keeps of a page: a name, its state and a word about it. */
+export interface RememberedRow {
+  name: string
+  state: 'waits' | 'stuck' | 'running' | 'idle' | 'done'
+  detail?: string
+}
+
+export interface RememberedPage {
+  /** What is starting, for "Starting …": the machine's name. */
+  title: string
+  /** When the rows were true, in ms. */
+  at: number
+  rows: readonly RememberedRow[]
+}
+
 export interface PageRegistration {
   /** kebab-case, unique per tab; convention `<worker>-<name>`. Opened as the `ext:<id>` screen; alone at `#/worker/<scope>/<id>`. */
   id: string
@@ -330,9 +345,30 @@ export interface PageRegistration {
    * settings modal. Pages must not render a second configuration button.
    */
   configurationId?: string
+  /**
+   * The Console opens on this page, as its first tab, when there are no tabs
+   * to come back to. The first page registered with it wins; tabs a person
+   * already has are never touched.
+   */
+  opensFirst?: boolean
   /** The page body (right pane). Receives `PageRenderProps` — a plain
       `() => <Page />` render stays valid and simply ignores them. */
   render: React.ComponentType<PageRenderProps>
+}
+
+/** The computer the Console is on, from `host.machine.describe`. */
+export interface MachineDescription {
+  /** The name the person gave it. */
+  name: string
+  /** The person's other computers, as one row that leads to them. */
+  others?: {
+    label: string
+    detail: string
+    /** How many things on them need the person. */
+    needs?: number
+    /** An http(s) address, opened in a new tab; null when there is none yet. */
+    href: string | null
+  } | null
 }
 
 /** The collapsed row's words, from `FunctionCallRenderer.rowSummary`. */
@@ -585,7 +621,8 @@ export interface SessionTurnSummaryProps {
 }
 
 /**
- * A compact per-session summary rendered immediately above the composer.
+ * A compact per-session summary rendered immediately above the composer: a
+ * pill at the right, or the whole row when its element has `data-chat-wide`.
  * Duplicate `id`: last registration wins.
  */
 export interface SessionTurnSummaryRegistration {
@@ -779,8 +816,10 @@ export interface ComposerControlRegistration {
  * component positions itself (`position: fixed`) and opts back into
  * pointer events (the layer itself lets clicks through); it renders for as
  * long as the script is loaded, so it decides on its own when to show
- * something and when to render nothing. Duplicate `id`: last registration
- * wins.
+ * something and when to render nothing. On a phone, an element with
+ * `data-overlay-strip` at `top: var(--overlay-strip-top)` has a 44px line
+ * above the pane, which the console makes room for. Duplicate `id`: last
+ * registration wins.
  */
 export interface OverlayRegistration {
   /** kebab-case; convention `<worker>-<name>`. */
@@ -880,7 +919,26 @@ export interface Host {
   screen?: { keepAwake(): () => void }
   pages: {
     register(page: PageRegistration): () => void
+    /**
+     * What the console shows, greyed, in the place of this page while its worker
+     * is away: the last rows it knew, up to 50. Kept in this browser only; null
+     * clears it. Leave out the text of messages, commands and paths.
+     */
+    remember(pageId: string, page: RememberedPage | null): void
+    /**
+     * How many things on this page need the person, on every tab that shows it
+     * whatever the person is looking at; 0 or null takes the number off. It
+     * goes with the script. Absent on older consoles; feature-detect.
+     */
+    needs?(pageId: string, count: number | null): void
   }
+  /**
+   * Which computer this Console is, for a worker that knows it: the header
+   * says its name where the engine's address was. The last one said wins and
+   * goes with its script; null takes it back. Absent on older consoles;
+   * feature-detect.
+   */
+  machine?: { describe(machine: MachineDescription | null): void }
   commands: {
     /**
      * Palette rows for a page this script owns, alive exactly as long as the
@@ -946,6 +1004,11 @@ export interface Host {
       options?: { show?: boolean },
       // biome-ignore lint/suspicious/noConfusingVoidType: an older console's openDraft returns nothing
     ): string | void
+    /**
+     * Lines for the agent alone, on top of the next message the chat sends:
+     * neither its composer nor the message shows them.
+     */
+    setDraftContext(sessionId: string, context: string): void
     /**
      * Hand text and files to a chat's composer, the way a drop or a paste
      * would, and put the caret there: the only chat open, else the one used

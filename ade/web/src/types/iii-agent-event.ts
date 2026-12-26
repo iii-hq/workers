@@ -99,6 +99,12 @@ export interface PendingApprovalRecord {
   session_id: string
   turn_id: string
   arguments_excerpt?: unknown
+  /** The person is asked about this function every time: no "approve always" for it. Absent from an older gate. */
+  every_time?: boolean
+  /** What the call does, and to what, in one line for the person. Absent from an older gate. */
+  words?: string
+  /** The call does something `words` does not say, or says shortened. */
+  words_cut?: boolean
   assistant_excerpt?: string | null
   depth?: number
   pending_at: number
@@ -122,6 +128,8 @@ export interface PendingApprovalRecord {
 /** `approval::on-pending-resolved` payload — a held call left the inbox. */
 export interface PendingResolvedEvent {
   function_call_id: string
+  /** The `pending_at` of the hold that ended. Absent from an older gate. */
+  pending_at?: number
   function_id: string
   session_id: string
   turn_id: string

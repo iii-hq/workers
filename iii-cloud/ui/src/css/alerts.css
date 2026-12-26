@@ -1,9 +1,10 @@
 /* Alerts (canvas Alert1, Phone-Alert): what iii cloud says over any console screen. The layer lets clicks through, so
    the stack opts back in. Every rule starts with [data-iii-ui='iii-cloud']. Desktop: 380 wide, top right, 5 px under the
-   header, over the tab strip. A phone (data-phone): one white band across the top, 44px targets. */
+   shell's chrome, so a pane's own split and close stay in reach. A phone (data-phone): one line
+   above the pane, 44px targets. Folded, it is a tab in the side gutter. */
 [data-iii-ui='iii-cloud'].iii-cloud-alerts {
   position: fixed;
-  top: 61px;
+  top: calc(var(--overlay-inset-top, 56px) + 5px);
   right: 16px;
   z-index: 60;
   display: flex;
@@ -13,6 +14,45 @@
   max-width: calc(100vw - 24px);
   pointer-events: auto;
   font-variant-numeric: tabular-nums;
+}
+[data-iii-ui='iii-cloud'].iii-cloud-alerts:focus {
+  outline: none;
+}
+/* Folded: a tab on the screen's edge, in the gutter the shell keeps beside its panes (16px, 12px on a phone) and above
+   its own `+` handle, so it is over nobody's content. A phone's finger gets 24px of it. */
+[data-iii-ui='iii-cloud'].iii-cloud-alerttab {
+  position: fixed;
+  top: calc(50% - 56px);
+  right: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 16px;
+  height: 48px;
+  padding: 0;
+  border: 1px solid var(--color-edge);
+  border-right: 0;
+  border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+  background: var(--color-panel-raised);
+  cursor: pointer;
+  pointer-events: auto;
+}
+[data-iii-ui='iii-cloud'].iii-cloud-alerttab:hover {
+  background: var(--color-surface-hover);
+}
+[data-iii-ui='iii-cloud'].iii-cloud-alerttab:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: 1px;
+}
+[data-iii-ui='iii-cloud'].iii-cloud-alerttab[data-phone] {
+  width: 12px;
+}
+[data-iii-ui='iii-cloud'].iii-cloud-alerttab[data-phone]::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 0 -12px;
 }
 /* Desktop: one card; its alerts are rows, its foot band says what is left and what Esc does. */
 [data-iii-ui='iii-cloud'] .iii-cloud-alertcard {
@@ -61,6 +101,9 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-alerts-more:hover {
   color: var(--color-ink);
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-alerts-hide {
+  margin-left: auto;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-alerts-esc [data-slot='kbd'] {
   padding-inline: 5.5px;
 }
@@ -101,6 +144,10 @@
   line-height: 17px;
   color: var(--color-ink-faint);
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-alert-name {
+  font-size: 13px;
+  line-height: 20.15px;
+}
 [data-iii-ui='iii-cloud'] .iii-cloud-alert-detail {
   font-size: 13px;
   line-height: 20.15px;
@@ -132,9 +179,10 @@
   width: 14px;
   height: 14px;
 }
-/* A phone: the band is white across the top edge, and each target is 44px. */
+/* A phone: one line above the pane, in the room the console makes for it, and each target is 44px. Opened, the list goes
+   down from there over the pane, until the person hides it. */
 [data-iii-ui='iii-cloud'].iii-cloud-alerts[data-phone] {
-  top: var(--overlay-inset-top, 0px);
+  top: var(--overlay-strip-top, var(--overlay-inset-top, 0px));
   max-height: calc(100dvh - var(--overlay-inset-top, 0px));
   overflow-y: auto;
   right: 0;
@@ -143,9 +191,65 @@
   max-width: none;
   gap: 0;
 }
+[data-iii-ui='iii-cloud'] .iii-cloud-alertline {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 44px;
+  padding-right: 4px;
+  border-bottom: 1px solid var(--color-edge);
+  background: var(--color-panel-raised);
+  color: var(--color-ink);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alertline > button:first-child {
+  display: flex;
+  flex: 1;
+  gap: 10px;
+  align-items: center;
+  min-width: 0;
+  height: 100%;
+  padding: 0 12px 0 16px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alertline > button:first-child > :is(svg, b) {
+  flex: none;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alertline > button:first-child > svg {
+  width: 16px;
+  height: 16px;
+  color: var(--color-ink-faint);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alertline > button:first-child > b {
+  color: var(--color-ink-faint);
+  font-weight: var(--font-weight-medium);
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alertline > button:first-child > span:not(:first-child) {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-alertline > button:first-child:focus-visible {
+  outline: 2px solid var(--color-rule-focus);
+  outline-offset: -2px;
+}
 [data-iii-ui='iii-cloud'][data-phone] .iii-cloud-alert {
   padding: 14px 8px 12px 16px;
   border-width: 0 0 1px;
+  border-radius: 0;
+  background: var(--color-panel-raised);
+}
+/* What puts the list away. */
+[data-iii-ui='iii-cloud'][data-phone] .iii-cloud-alerts-rest {
+  flex-shrink: 0;
+  min-height: 44px;
+  border-bottom: 1px solid var(--color-edge);
   border-radius: 0;
   background: var(--color-panel-raised);
 }

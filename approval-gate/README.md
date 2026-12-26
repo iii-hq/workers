@@ -19,10 +19,10 @@ worker:
    RPCs (`set_mode`, `add_always_allow`, `approve_always`, …). Human/console
    only.
 4. **The pending inbox** — an **ephemeral** index of held calls
-   (`approval::list-pending` / `approval::get-pending`) plus two event
+   (`approval::list-pending` / `approval::get-pending`) plus three event
    functions (`approval::on-pending-created` /
-   `approval::on-pending-resolved`) that notification workers and UIs
-   observe. `PendingApprovalRecord.kind` (`"function"` |
+   `approval::on-pending-resolved` / `approval::on-answered`) that
+   notification workers and UIs observe. `PendingApprovalRecord.kind` (`"function"` |
    `"filesystem_access"`) tells a console which prompt to render.
 
 The worker keeps **no resolved-approval history**: a record exists only while
@@ -112,7 +112,116 @@ implementation):
 8. no rule matched: ask the configured **`policy`** function —
    `allow` → allow · `deny` → deny · `needs_approval` → **hold**; a
    reply without a valid `decision` → **hold**; a failed or timed-out call →
-   **deny** (`gate_unavailable`). With no `policy` configured → **hold**.
+   **deny** (`gate_unavailable`). With no `policy` configured → **hold**,
+   unless the call only reads, a fix the person began covers it, or it puts a
+   ready fix live (all below)
+
+**What only reads does not ask**, with no rule and no `policy` that decides
+it, in every mode, for a call in the conversation's own namespace.
+
+In any conversation:
+
+- what the machine has to offer: `engine::functions::info` and `list`,
+  `directory::skills::index`, `list` and `get`, `directory::search_functions`
+  and `coder::info`;
+- where iii cloud stands: `iii-cloud::status` (`refresh: true` reads GitHub
+  and iii cloud again and changes nothing in either),
+  `iii-cloud::machine::status`, `iii-cloud::alerts`, `iii-cloud::check::get`,
+  what a log said (`iii-cloud::logs::said` and `lines`), what is different
+  between two versions (`iii-cloud::version::changes` and `file`) and
+  `iii-cloud::check::read`, unless `left`, or the `path` of `version::file`,
+  names a file that is closed by the list below;
+- `fp`'s transforms (`fp::get`, `fp::pick`, `fp::when`, …), which only work
+  out a value.
+
+In a conversation the person opened (the Console's chat, the app, a terminal
+or iii cloud), their work on this machine: `control-plane::summary::get`,
+`control-plane::attention::list` and `get`, and of `control-plane::activities`,
+`list`, `get`, `graph`, `explain`, `result` and `transcript`, what was said in
+another conversation. The agent there reads what they read. The gate asks `control-plane::authority::of` whether they opened it, and
+only a clear `opened_by_person: true` lets the read go on: a sub-agent, a side
+chat, a fix, a channel, a ticket and a schedule ask, as they always did. So does
+`session::messages` in any of them; its card says `Read the conversation “X”`.
+
+In a conversation of a project, the files of its folder, since the person
+sent the agent to work there: `coder::read-file`, `shell::fs::read`, the
+listings (`coder::list-folder`, `coder::tree`, `shell::fs::ls`,
+`shell::fs::stat`) and `coder::search`, when every path is inside the folder
+the harness stamped on the call. These still ask:
+
+- a file whose name says it holds a key (`.env`, `prod.env`, `*.pem`,
+  `*.key`, `id_rsa`, `credentials.json`, `secrets/…`, `*.tfstate`, …);
+- a hidden file or folder, but for `.github`, `.gitignore`,
+  `.gitattributes`, `.editorconfig` and `.dockerignore`;
+- anything in a `config` or `data` folder: iii keeps its workers' settings
+  and what they store there, keys in plain text among them;
+- `shell::fs::grep`, which may print a line of any of those;
+- a file in a conversation with no project, whose folder is the one iii
+  runs in.
+
+A `coder::search` that passes runs with `open_files_only: true`, which the
+gate adds: it looks into none of the files above, and its `notice` tells the
+agent to name one in `path` to search it, which asks. With an `ide` worker
+older than that argument, a search asks.
+
+An `fp::batch` or `fp::pipe` passes when each of its steps would pass alone,
+by the ladder or by the above. One that would not makes the whole ask; so
+does a pipe's step that gets the answer of the step before as a path, or
+that a rule judges by its arguments. So a pipe that reads and picks a few
+fields passes, and one that ends in a write asks.
+
+The gate goes by the names; the `ide` worker resolves links, refuses what
+leaves the folder and keeps its own list of protected files. To be asked
+about one of these reads, list its function in `always_ask`.
+
+**What a fix the person began does not ask**, when nothing above decided the
+call and it does not only read. The press of "Fix with your agent" on this
+machine, or of "Fix on <machine>" in iii cloud, is the OK for everything up to
+an open pull request. Two kinds of call are asked about, in the conversation's
+own namespace:
+
+- `coder::create-file`, `coder::update-file`, `coder::delete-file` and
+  `coder::move`, for the files of the fix's own copy of the code;
+- `iii-cloud::handoff::push`, which sends that fix.
+
+The gate knows nothing of fixes. It asks `iii-cloud::handoff::allows`, with
+the session, the turn and, for a sub-agent, the turn that spawned it, all as
+the harness says them; that worker answers from the record it keeps of the
+fix (its README, "What a fix does without asking"). Only a clear
+`allowed: true` that names the fix lets the call go on. No such worker, an
+error, no answer in 2 seconds or an invalid `rules` list: the call holds, as
+any other. A step of an `fp::batch` or `fp::pipe` is not asked about, so the
+whole asks. `never`, `always_ask`, a rule, the `policy` and what the person
+chose for the conversation come first; to be asked about each of these calls
+again, list its function in `always_ask`.
+
+**"Deploy the fix" asks nothing here.** `control-plane::attention::respond`
+with `action_id: "deploy"` for a ready fix goes on: the control plane takes it
+only from the person, or from the agent of a conversation they opened when they
+ask for it there in their own words, and refuses every other caller.
+
+**A sending that would do nothing asks nobody.** The same worker may answer
+`unreadable` with a reason, when the arguments of `iii-cloud::handoff::push`
+are not what that function takes, when the fix has nothing new to send, or when
+it is the fix of another chat. The hook denies the call with that reason, and the
+agent goes on from it. It holds for a call that `always_ask` or the `policy` sends to a person too, and never lets a call go on.
+
+**A sending that a person decides is written for them.** Which fix it is and what
+became of its pull request only that worker knows, so its answer says it in
+`sends`: a title ("Send Fix #10 to GitHub and open its pull request"), each
+change with its files and whether it was tested, what can be taken back, and the
+repository, the branch and the commit's message. The record keeps it as `sends`,
+with the title as its `words`. Without that answer `words` is the commit's first
+line. Either way `words_cut` is true: the files are not in the line.
+
+A call that goes on this way is what the fix did, not what the person
+approved: the hook answers `continue` with `annotations.without_ok`
+(`{ did, handoff_id }`), which the harness keeps with the result. So is a
+change of files (these four functions and `shell::fs::write`) or a sending
+that a rule, the conversation's mode, a grant or the `policy` let go on: nobody
+was asked about it either. The gate asks the same worker, with `decided: true`,
+only whose fix it is. That never holds or denies the call: with no answer in
+half a second it goes on without the annotation.
 
 Step 8 restores the spec's policy step
 ([§ Yaml policy dependency](https://github.com/iii-hq/workers/blob/main/tech-specs/2026-06-agentic/approval-gate.md#yaml-policy-dependency)).
@@ -329,7 +438,7 @@ unchanged.
 
 ## Event functions
 
-Both are private functions: only this worker calls them, anyone may observe
+All are private functions: only this worker calls them, anyone may observe
 them, and each handler returns the event it is called with. Neither takes
 args; observers select events with filters on the event's fields. The worker
 calls each function only while something observes it. iii delivers each call
@@ -339,8 +448,9 @@ are counted per function and reason) and unordered. Reconcile with one
 
 | Function | Args | Called when | Event (`input` and `output`) |
 |---|---|---|---|
-| `approval::on-pending-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a call was held and its inbox record written (async, off the hook's hot path) | `PendingApprovalRecord & { status: "pending" }` — redacted args, session context: self-sufficient for notification copy |
-| `approval::on-pending-resolved` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a pending call left the inbox (exactly once per record) | `PendingResolvedEvent { session_id, turn_id, function_call_id, function_id, outcome: "allow" \| "deny" \| "aborted", reason?, session_metadata?, resolved_at }` — `reason` is the operator's, on deny |
+| `approval::on-pending-created` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a call was held and its inbox record written (async, off the hook's hot path) | `PendingApprovalRecord & { status: "pending" }` — redacted args, session context: self-sufficient for notification copy. `words` says what the call does, and to what, in one line, for the person who decides; it may carry a command or a path, so a channel leaves it out. `sends`: of a fix's sending, all of what the person decides on |
+| `approval::on-pending-resolved` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a pending call left the inbox (exactly once per record) | `PendingResolvedEvent { session_id, turn_id, function_call_id, function_id, pending_at, outcome: "allow" \| "deny" \| "aborted", reason?, session_metadata?, resolved_at }` — `reason` is the operator's, on deny; `pending_at` tells which hold ended, since the same call can be held again |
+| `approval::on-answered` | none; filter on `input.session_id`, `input.session_metadata.<key>` | a person answered a held call through `approval::resolve`, from any surface (once for each hold, also when the allowed call is held again for something else; never for a call a rule let through or a purge) | `AnsweredEvent { session_id, function_call_id, pending_at, decision: "allow" \| "deny", session_metadata?, answered_at }` — what the person said, with nothing of what was asked |
 
 A multi-tenant notification worker observes only its own sessions by
 filtering on the record's denormalized `session_metadata`, and reads the

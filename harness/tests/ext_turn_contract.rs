@@ -292,30 +292,23 @@ impl Stack {
             ON_TURN_COMPLETED_FN,
             ON_MESSAGE_QUEUED_FN,
         ] {
-            let id = format!("client:{function}");
-            stack
-                .store
-                .lock()
-                .unwrap()
-                .observers
-                .insert(id.clone(), function.into());
-            stack
-                .push
-                .send(host::observer_added(
-                    &id,
-                    function,
-                    "test::client",
-                    json!({}),
-                    json!({}),
-                ))
-                .unwrap();
-            let iii = stack.deps.iii.clone();
-            eventually("the client observes the turn events", || {
-                iii.is_observed(function)
-            })
-            .await;
+            stack.observe(function).await;
         }
         stack
+    }
+
+    /// A client observes `function` from now on.
+    async fn observe(&self, function: &str) {
+        let id = format!("client:{function}");
+        let observers = |store: &mut Store| store.observers.insert(id.clone(), function.into());
+        observers(&mut self.store.lock().unwrap());
+        let added = host::observer_added(&id, function, "test::client", json!({}), json!({}));
+        self.push.send(added).unwrap();
+        let iii = self.deps.iii.clone();
+        eventually(&format!("the client observes {function}"), || {
+            iii.is_observed(function)
+        })
+        .await;
     }
 
     /// Deliver `function_id` to the harness through the engine, and wait for
@@ -452,6 +445,60 @@ async fn a_foreign_turn_runs_reports_and_ends_the_stream() {
         .map(|answer| answer["result"].clone())
         .collect();
     assert_eq!(answers, vec![json!({ "ok": true })]);
+}
+
+// Prevents: a file that a fix changed in another harness missing from the
+// history of its activity, or told by a report that says nothing of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_tells_a_file_that_a_fix_changed() {
+    let stack = Stack::new(ROUTABLE.to_vec(), false).await;
+    let (session_id, turn_id) = first_send(&stack).await;
+    let changed = "harness::activities::on-changed";
+    stack.observe(changed).await;
+    for by_the_fix in [json!(true), json!(false), Value::Null] {
+        let mut data = json!({ "session_id": session_id, "turn_id": turn_id, "kind": "progress" });
+        if !by_the_fix.is_null() {
+            data["file_changed_by_the_fix"] = by_the_fix;
+        }
+        assert_eq!(stack.call(REPORT_ID, data).await, Ok(json!({ "ok": true })));
+    }
+    let events = || -> Vec<Value> {
+        let events = stack.store.lock().unwrap().events.clone();
+        let of_a_fix = |event: &Value| event["op"] == "file_changed_by_the_fix";
+        let activity = events
+            .into_iter()
+            .filter(|(function, _)| function == changed);
+        activity.map(|(_, event)| event).filter(of_a_fix).collect()
+    };
+    eventually("the history hears of the file", || !events().is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let told = events();
+    assert_eq!(told.len(), 1, "{told:?}");
+    let activity = format!("default:harness:agent.session:{session_id}");
+    assert_eq!(told[0]["activity_id"], json!(activity));
+
+    // One sub-agent's card ends the turn, and another goes on with the fix.
+    let card = json!({ "session_id": session_id, "turn_id": turn_id, "question_id": "q1",
+        "request": { "questions": [{ "header": "Permission", "question": "Run ls",
+            "options": [{ "label": "Allow once" }, { "label": "Reject" }] }] } });
+    let opened = stack.call("harness::ask::open", card).await;
+    assert!(opened.is_ok(), "{opened:?}");
+    stack.report(&session_id, &turn_id, "completed").await;
+    let its_file = json!({ "session_id": session_id, "turn_id": turn_id, "kind": "progress",
+        "file_changed_by_the_fix": true });
+    assert_eq!(
+        stack.call(REPORT_ID, its_file.clone()).await,
+        Ok(json!({ "ok": true }))
+    );
+    eventually("the history hears of that file too", || events().len() == 2).await;
+    // No card waits: the turn is over.
+    let gone = json!({ "session_id": session_id, "question_id": "q1" });
+    let withdrawn = stack.call("harness::ask::withdraw", gone).await;
+    assert!(withdrawn.is_ok(), "{withdrawn:?}");
+    assert_eq!(
+        stack.call(REPORT_ID, its_file).await,
+        Ok(json!({ "ok": false, "stale": true }))
+    );
 }
 
 // Prevents: a message sent mid-turn appended into the running transcript,

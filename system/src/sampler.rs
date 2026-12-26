@@ -33,6 +33,7 @@ use crate::model::{
 };
 use crate::platform::Probe;
 use crate::reading::{Devices, Reading, delta, rate, rate64, stalled, watts};
+use crate::resources::{MachineNow, PressureLevel};
 use crate::ring::{History, Window};
 use crate::series::{Layout, Rates, decimals, rounded};
 
@@ -281,6 +282,49 @@ impl State {
                     (key, points)
                 })
                 .collect::<BTreeMap<_, _>>(),
+        }
+    }
+
+    /// The machine as the resource collector reports it: a fresh sample
+    /// when the latest is older than 2 seconds, then the CPU percent of all
+    /// cores, memory in bytes and the memory stall percent (Linux PSI, `None`
+    /// elsewhere) or the system's memory pressure level (macOS).
+    pub fn machine(&mut self, observed: bool) -> MachineNow {
+        let now = Instant::now();
+        if self
+            .cur_at
+            .is_none_or(|t| now.duration_since(t) > SNAPSHOT_FRESH)
+        {
+            self.sample(observed, now_ms(), now);
+        }
+        let memory = self.cur.memory.unwrap_or_default();
+        let stall = self.rates.pressure[1];
+        let known = self.devices.pressure[1] && stall.is_finite();
+        MachineNow {
+            cpu_percent: rounded(self.cur.cpu, 1),
+            cpu_count: self.logical_cpus(),
+            memory_used: memory.total.saturating_sub(memory.available),
+            memory_total: memory.total,
+            // macOS gives the system's level (0, 50 or 100 in the series);
+            // Linux's PSI has no named level, so none is invented.
+            pressure: match (cfg!(target_os = "macos") && known, stall) {
+                (true, p) if p < 25.0 => PressureLevel::Normal,
+                (true, p) if p < 75.0 => PressureLevel::Warning,
+                (true, _) => PressureLevel::Critical,
+                _ => PressureLevel::Unknown,
+            },
+            memory_stall_percent: (cfg!(target_os = "linux") && known)
+                .then(|| rounded(stall as f32, 1))
+                .flatten(),
+        }
+    }
+
+    /// The logical CPUs: those the sampler reads one by one (`cpu:<n>`), or
+    /// what the system says it can run on when it has read none.
+    fn logical_cpus(&self) -> u32 {
+        match self.devices.cores.len() {
+            0 => std::thread::available_parallelism().map_or(1, |n| n.get() as u32),
+            n => n as u32,
         }
     }
 

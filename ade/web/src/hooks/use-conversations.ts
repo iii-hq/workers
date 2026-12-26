@@ -129,6 +129,7 @@ import type {
 } from '@/lib/sessions/types'
 import {
   loadActiveId,
+  loadDraftContext,
   loadDraftText,
   loadLastModel,
   loadLastSpeed,
@@ -136,6 +137,7 @@ import {
   loadNewChatDraft,
   loadNewChatNoProject,
   saveActiveId,
+  saveDraftContext,
   saveDraftText,
   saveLastModel,
   saveLastSpeed,
@@ -296,6 +298,9 @@ function fileMentionTitleText(text: string): string {
 /** Long enough that the sidebar's hover marquee and a wide tab show the
  *  whole ask; the row and the tab still clip it to their own width. */
 const TITLE_MAX_CHARS = 60
+
+/** The name the new chat's lines for the agent are kept under: it comes back from a reload with another id. */
+const NEW_CHAT = 'new'
 
 /** An unsent chat's title: the same words as the New chat button. */
 const UNTITLED_CHAT = 'New chat'
@@ -2464,6 +2469,8 @@ export function useConversations(
       undefined,
       loadLastSpeed() ?? DEFAULT_SPEED,
     )
+    // With the lines it goes with (`setDraftContext`), under its new id.
+    saveDraftContext(draft.id, (typed && loadDraftContext(NEW_CHAT)) || '')
     return [typed ? { ...draft, draftText: typed } : draft]
   })
   const conversationsRef = useRef(conversations)
@@ -4815,13 +4822,17 @@ export function useConversations(
 
   const setDraftText = useCallback(
     (id: string, text: string) => {
-      draftTextsRef.current.set(id, text)
       const conv = conversationsRef.current.find((c) => c.id === id)
+      const had = draftTextsRef.current.get(id) ?? conv?.draftText
+      draftTextsRef.current.set(id, text)
       // Local drafts have no session yet; their text lives in the ref map so
       // in-tab switches keep it, and in localStorage to outlive the browser.
       if (conv?.draft) {
         saveNewChatDraft(text)
         saveDraftText(id, text)
+        // Emptied, it is the person's own chat again, whoever opened it.
+        if (had && !text) saveDraftContext(id, '')
+        saveDraftContext(NEW_CHAT, loadDraftContext(id) ?? '')
         newChatDraftOwnerRef.current = id
       }
       if (!serverEnabled) return

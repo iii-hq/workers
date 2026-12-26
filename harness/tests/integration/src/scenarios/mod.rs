@@ -39,6 +39,7 @@ mod multi_turn_traces;
 mod observer_after_spawn_silences_report;
 mod observer_expiry_notice;
 mod oversized_function_result;
+mod policy_change_notice;
 mod provider_family_errors;
 mod provider_recovery_exhausted;
 mod provider_startup_timeout;
@@ -137,6 +138,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         timer_observer::scenario(),
         todo_after_compaction::scenario(),
         todo_deny_removes_tool::scenario(),
+        policy_change_notice::scenario(),
         todo_ends_turn::scenario(),
         todo_write_update_status::scenario(),
     ];
@@ -151,7 +153,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 64);
+        assert_eq!(fixtures.len(), 65);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {

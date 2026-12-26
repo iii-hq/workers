@@ -97,6 +97,7 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "harness",
+ "iii-open-files",
  "iii-sdk",
  "opentelemetry",
  "regex",
@@ -566,6 +567,7 @@ dependencies = [
  "clap",
  "futures-util",
  "globset",
+ "iii-activity",
  "iii-console-ui",
  "iii-harness-accounts",
  "iii-helpers",
@@ -824,6 +826,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "iii-activity"
+version = "0.1.0"
+dependencies = [
+ "iii-helpers",
+ "iii-sdk",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "iii-console-ui"
 version = "0.1.0"
 dependencies = [
@@ -874,6 +891,10 @@ dependencies = [
  "tracing",
  "uuid",
 ]
+
+[[package]]
+name = "iii-open-files"
+version = "0.1.0"
 
 [[package]]
 name = "iii-sdk"

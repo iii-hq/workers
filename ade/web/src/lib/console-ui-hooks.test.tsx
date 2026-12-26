@@ -152,6 +152,8 @@ function fakeIii(opts: { failObserve?: boolean } = {}) {
   const handlers = new Map<string, (payload: unknown) => void>()
   const offs: Array<ReturnType<typeof vi.fn>> = []
   const observed: string[] = []
+  const sources: unknown[] = []
+  let onState: ((state: string) => void) | undefined
   const iii = {
     browserId: 'console-1',
     call: vi.fn(),
@@ -166,14 +168,19 @@ function fakeIii(opts: { failObserve?: boolean } = {}) {
         if (opts.failObserve) throw new Error('observe refused')
         const id = typeof source === 'string' ? source : source.function_id
         observed.push(`${id}→${target}`)
+        sources.push(source)
         const off = vi.fn()
         offs.push(off)
         return off
       },
     ),
-    addConnectionStateListener: vi.fn(() => () => {}),
+    addConnectionStateListener: vi.fn((handler: (state: string) => void) => {
+      onState = handler
+      return () => {}
+    }),
   } as unknown as ExtensionIii
-  return { iii, handlers, offs, observed }
+  const connection = (state: string) => onState?.(state)
+  return { iii, handlers, offs, observed, sources, connection }
 }
 
 describe('useWorkerLive', () => {
@@ -215,29 +222,94 @@ describe('useWorkerLive', () => {
     for (const off of offs) expect(off).toHaveBeenCalledTimes(1)
   })
 
-  it('drops stale responses', async () => {
-    const { iii, handlers } = fakeIii()
-    const resolvers: Array<(v: string) => void> = []
+  /** A hook whose reads are answered by hand, in the order asked. */
+  function slowHook() {
+    const fake = fakeIii()
+    const answers: Array<(v: string) => void> = []
     const fetch = vi.fn(
-      () =>
-        new Promise<string>((resolve) => {
-          resolvers.push(resolve)
-        }),
+      () => new Promise<string>((resolve) => answers.push(resolve)),
     )
     const hook = renderHook(() =>
-      useWorkerLive({ iii, sources: ['t::on-x'], fetch, handlerId: 'h' }),
+      useWorkerLive({
+        iii: fake.iii,
+        sources: ['t::on-x'],
+        fetch,
+        handlerId: 'h',
+      }),
     )
-    await act(async () => {
-      handlers.get('h')?.({})
-    })
-    expect(resolvers).toHaveLength(2)
-    await act(async () => {
-      resolvers[1]?.('second')
-    })
-    await act(async () => {
-      resolvers[0]?.('first')
-    })
+    const event = () => act(async () => fake.handlers.get('h')?.({}))
+    const answer = (n: number, value: string) =>
+      act(async () => answers[n]?.(value))
+    return { ...fake, hook, fetch, event, answer }
+  }
+
+  it('shows every answer though events come faster than answers, one read at a time (A16)', async () => {
+    const { hook, fetch, event, answer } = slowHook()
+    await event()
+    await event()
+    expect(fetch).toHaveBeenCalledTimes(1)
+    await answer(0, 'first')
+    expect(hook.current.data).toBe('first')
+    // The two events ask for one more read, and the ones after it for the next.
+    expect(fetch).toHaveBeenCalledTimes(2)
+    await event()
+    await answer(1, 'second')
     expect(hook.current.data).toBe('second')
+    expect(fetch).toHaveBeenCalledTimes(3)
+    await answer(2, 'third')
+    expect(hook.current.data).toBe('third')
+    expect(hook.current.loading).toBe(false)
+    expect(fetch).toHaveBeenCalledTimes(3)
+  })
+
+  it('refresh() drops the read in flight, whose arguments may be old', async () => {
+    const { hook, answer } = slowHook()
+    await act(async () => hook.current.refresh())
+    await answer(1, 'new')
+    await answer(0, 'old')
+    expect(hook.current.data).toBe('new')
+  })
+
+  it('is not live without a connection, and reads again when it is back (A16)', async () => {
+    const { hook, fetch, answer, connection } = slowHook()
+    await act(async () => connection('connecting'))
+    expect(hook.current.live).toBe(false)
+    await act(async () => connection('connected'))
+    expect(hook.current.live).toBe(true)
+    expect(
+      fetch,
+      'the first connection sends the first read',
+    ).toHaveBeenCalledTimes(1)
+    await answer(0, 'before')
+
+    await act(async () => connection('disconnected'))
+    await act(async () => connection('reconnecting'))
+    expect(hook.current.live).toBe(false)
+    expect(hook.current.data).toBe('before')
+    await act(async () => connection('connected'))
+    expect(hook.current.live).toBe(true)
+    await answer(1, 'what the gap hid')
+    expect(hook.current.data).toBe('what the gap hid')
+  })
+
+  it('asks for the signal without the content of the event, unless the source wants it', async () => {
+    const { iii, sources } = fakeIii()
+    const wanted = { function_id: 't::on-z', capture: ['output' as const] }
+    const list = ['t::on-x', { function_id: 't::on-y', args: { a: 1 } }, wanted]
+    renderHook(() =>
+      useWorkerLive({
+        iii,
+        sources: list,
+        fetch: async () => 1,
+        handlerId: 'h',
+      }),
+    )
+    await act(async () => {})
+    expect(sources).toEqual([
+      { function_id: 't::on-x', capture: [] },
+      { function_id: 't::on-y', args: { a: 1 }, capture: [] },
+      wanted,
+    ])
   })
 
   it('never polls while not live: it re-reads when the tab is focused again', async () => {

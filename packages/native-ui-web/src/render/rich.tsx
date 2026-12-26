@@ -1,7 +1,7 @@
 /**
  * The rich content types: Markdown (the app's chat look, links sent to the
  * script, never opened), CodeView (the app's code theme, line numbers,
- * marked lines, a host-drawn diff), Avatar (initials, an image or an icon,
+ * marked lines, a host-drawn diff), and the Avatar and Timestamp nodes over the plain ones of parts.tsx: Avatar (initials, an image or an icon,
  * a colour picked from the name the same way on every host, a status dot)
  * and Timestamp (Intl in env.locale, redrawn as time passes).
  */
@@ -12,20 +12,16 @@ import {
   type MouseEvent,
   type ReactNode,
   useCallback,
-  useEffect,
   useMemo,
-  useState,
   useSyncExternalStore,
 } from 'react'
 import { catalog, type Json } from '../host/catalog'
 import {
   common,
   dotColor,
-  HUES,
   hueColor,
   hueText,
   Icon,
-  mix,
   type ParentKind,
   subscribed,
   toneColor,
@@ -35,7 +31,10 @@ import {
 import { type CodeLine, highlightLines } from './highlight'
 import { type Block, type Inline, parseMarkdown } from './markdown'
 import type { NodeComponent, NodeProps } from './node'
-import { formatTime, fullTime, refreshDelay, type TimeStyle } from './timefmt'
+import { Avatar, initialsOf, Timestamp } from './parts'
+import type { TimeStyle } from './timefmt'
+
+export { hueOfName, initialsOf } from './parts'
 
 // ── Shared ───────────────────────────────────────────────────────────────────
 
@@ -445,122 +444,58 @@ export function avatarImage(src: string | null): string | null {
   return bytes <= MAX_IMAGE ? src : null
 }
 
-/** The first letter of the first and of the last word, uppercased; one letter for one word. */
-export function initialsOf(name: string): string {
-  const words = name.trim().split(/\s+/).filter(Boolean)
-  if (!words.length) return ''
-  const letter = (w: string) => (Array.from(w)[0] ?? '').toUpperCase()
-  return words.length === 1 ? letter(words[0]) : letter(words[0]) + letter(words[words.length - 1])
-}
-
-/** The hue of a name with hue none: index 1 + (the sum of its UTF-16 code units mod 6); null without a name. */
-export function hueOfName(name: string): (typeof HUES)[number] | null {
-  if (!name.trim()) return null
-  let sum = 0
-  for (let i = 0; i < name.length; i++) sum += name.charCodeAt(i)
-  return HUES[sum % HUES.length]
-}
-
-function Avatar({ p, parent }: NodeProps): ReactNode {
+function AvatarNode({ p, parent }: NodeProps): ReactNode {
   const fire = useFire()
   const name = p.text('name')
   const size = Math.max(0, p.num('size') ?? 32)
-  const rounded = p.en('shape') === 'rounded'
   const icon = p.str('icon')
   const given = p.en('hue')
+  const hue = given && given !== 'none' ? given : null
   const status = p.en('status')
   const pressable = subscribed(p, 'press')
-  const src = avatarImage(p.str('image'))
-  const [broken, setBroken] = useState<string | null>(null)
-  const image = src && src !== broken ? src : null
-  const hue = given && given !== 'none' ? given : hueOfName(name)
-  const initials = initialsOf(name)
-  const radius = rounded ? size * 0.25 : size / 2
-  const tint = hueColor(hue)
-  const face: CSSProperties = tint
-    ? { background: mix(tint, 16), color: hueText(hue) ?? tint, borderRadius: radius }
-    : { background: 'var(--nui-elevated)', color: 'var(--nui-muted)', borderRadius: radius }
-  let content: ReactNode
-  if (image)
-    content = <img className="nui-avatar-img" src={image} alt="" draggable={false} onError={() => setBroken(src)} />
-  else if (icon) content = <Icon name={icon} size={Math.round(size * 0.55)} />
-  else if (initials)
-    content = (
-      <span className="nui-avatar-initials" style={{ fontSize: size * 0.4 }}>
-        {initials}
-      </span>
-    )
-  else content = <Icon name="user" size={Math.round(size * 0.55)} color="var(--nui-muted)" />
-  const dot = Math.max(6, size * 0.28)
-  const children = (
-    <>
-      <span className="nui-avatar-face" style={face}>
-        {content}
-      </span>
-      {status ? (
-        <span className="nui-avatar-dot" style={{ width: dot, height: dot, background: dotColor(status) }} />
-      ) : null}
-    </>
-  )
-  const attrs = common(p, parent, 'nui-avatar', { width: size, height: size })
-  const label = attrs['aria-label'] ?? (name.trim() || undefined)
-  if (pressable) {
-    return (
-      <button
-        type="button"
-        {...attrs}
-        className="nui-avatar nui-avatar-button"
-        aria-label={label}
-        onClick={(e) => {
-          e.stopPropagation()
-          fire(p.node, 'press')
-        }}
-      >
-        {children}
-      </button>
-    )
-  }
+  const glyph = Math.round(size * 0.55)
   return (
-    <span {...attrs} role="img" aria-label={label}>
-      {children}
-    </span>
+    <Avatar
+      {...common(p, parent, '')}
+      name={name}
+      size={size}
+      shape={p.en('shape') === 'rounded' ? 'rounded' : 'circle'}
+      image={avatarImage(p.str('image'))}
+      icon={
+        icon ? (
+          <Icon name={icon} size={glyph} />
+        ) : initialsOf(name) ? undefined : (
+          <Icon name="user" size={glyph} color="var(--nui-muted)" />
+        )
+      }
+      color={hueColor(hue)}
+      textColor={hueText(hue)}
+      status={status ? dotColor(status) : undefined}
+      onPress={pressable ? () => fire(p.node, 'press') : undefined}
+    />
   )
 }
 
 // ── Timestamp ────────────────────────────────────────────────────────────────
 
-function Timestamp({ p, parent }: NodeProps): ReactNode {
+function TimestampNode({ p, parent }: NodeProps): ReactNode {
   const host = useHost()
   const env = useSyncExternalStore(host.subscribe, host.getState, host.getState).env
-  const at = p.num('at')
-  const style = (p.en('style') ?? 'relative') as TimeStyle
   const role = p.en('role') ?? 'body'
-  const tone = p.en('tone')
-  const visible = env.visible
-  const [tick, setTick] = useState(0)
-  // biome-ignore lint/correctness/useExhaustiveDependencies: tick re-arms the timer after each redraw
-  useEffect(() => {
-    if (at === null || !visible) return
-    const delay = refreshDelay(at, style, Date.now())
-    if (delay === null) return
-    const timer = setTimeout(() => setTick((t) => t + 1), delay)
-    return () => clearTimeout(timer)
-  }, [at, style, visible, tick])
-  // null, or a moment past what a Date holds: nothing.
-  if (at === null || Number.isNaN(new Date(at).getTime())) return null
-  const text = formatTime(at, style, Date.now(), env.locale)
-  const full = fullTime(at, env.locale)
-  const attrs = common(p, parent, `nui-timestamp nui-t-${role} nui-tnum`, { color: toneColor(tone) })
   return (
-    <time {...attrs} dateTime={new Date(at).toISOString()} title={full}>
-      {text}
-    </time>
+    <Timestamp
+      {...common(p, parent, `nui-t-${role}`, { color: toneColor(p.en('tone')) })}
+      at={p.num('at')}
+      format={(p.en('style') ?? 'relative') as TimeStyle}
+      locale={env.locale}
+      active={env.visible}
+    />
   )
 }
 
 export const RICH_COMPONENTS: Record<string, NodeComponent> = {
   Markdown,
   CodeView,
-  Avatar,
-  Timestamp,
+  Avatar: AvatarNode,
+  Timestamp: TimestampNode,
 }

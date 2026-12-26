@@ -161,6 +161,11 @@
           "null"
         ]
       },
+      "by_person": {
+        "default": false,
+        "description": "Whether the person typed the last words this turn took in, in a client of theirs or in iii cloud: what each call of its agent says too (`__harness_turn`). A target that does what those words ask for goes by it, as an entry of the conversation does not say who sent it.",
+        "type": "boolean"
+      },
       "depth": {
         "description": "0 for a top-level turn.",
         "format": "uint32",
@@ -298,6 +303,11 @@
           "string",
           "null"
         ]
+      },
+      "by_person": {
+        "default": false,
+        "description": "Whether the person typed the last words this turn took in, in a client of theirs or in iii cloud: what each call of its agent says too (`__harness_turn`). A target that does what those words ask for goes by it, as an entry of the conversation does not say who sent it.",
+        "type": "boolean"
       },
       "depth": {
         "description": "0 for a top-level turn.",

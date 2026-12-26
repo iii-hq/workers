@@ -309,6 +309,24 @@ pub fn parent(pid: u32) -> Option<u32> {
     }
 }
 
+/// Whether `pid` runs as the user this worker runs as: Linux reads the owner
+/// of `/proc/<pid>`; elsewhere every process counts (what another user's
+/// process records is unreadable then anyway). Blocking.
+pub fn owned_by_me(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid has no arguments and cannot fail.
+        let me = unsafe { libc::geteuid() };
+        std::fs::metadata(format!("/proc/{pid}")).is_ok_and(|meta| meta.uid() == me)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
 /// Whether `pid` is `ancestor` or runs under it, read now. Blocking.
 pub fn descends_from(pid: u32, ancestor: u32) -> bool {
     let mut current = pid;
@@ -392,6 +410,13 @@ mod tests {
         assert!(!descends_from(parent, me));
         assert!(proc_start(me).is_some());
         assert_eq!(proc_start(me), proc_start(me));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn this_process_is_mine() {
+        assert!(owned_by_me(std::process::id()));
+        assert!(!owned_by_me(u32::MAX));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 /*
- * Markdown (the app's chat renderer), CodeView (the app's code theme, Apple SyntaxHighlighter.style colours),
- * Avatar and Timestamp, over the tokens of tokens.css.
+ * Markdown (the app's chat renderer) and CodeView (the app's code theme, Apple SyntaxHighlighter.style colours),
+ * over the tokens of tokens.css. Avatar and Timestamp are in parts.css.
  */
 
 /* ── Code colours (highlight.ts kinds) ───────────────────────────────────── */
@@ -446,63 +446,4 @@
 .nui-root .nui-md[data-selectable] * {
   user-select: text;
   -webkit-user-select: text;
-}
-
-/* ── Avatar ──────────────────────────────────────────────────────────────── */
-
-.nui-root .nui-avatar {
-  position: relative;
-  display: inline-flex;
-  flex: none;
-  user-select: none;
-  -webkit-user-select: none;
-}
-
-.nui-root .nui-avatar-button {
-  cursor: pointer;
-}
-
-.nui-root .nui-avatar-face {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-}
-
-.nui-root .nui-avatar-button:hover .nui-avatar-face {
-  filter: brightness(1.08);
-}
-
-.nui-root .nui-avatar-img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.nui-root .nui-avatar-initials {
-  font-family: var(--nui-font-sans);
-  font-weight: var(--font-weight-semibold);
-  line-height: 1;
-  letter-spacing: 0;
-  white-space: nowrap;
-}
-
-.nui-root .nui-avatar-dot {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  border-radius: 50%;
-  box-shadow: 0 0 0 2px var(--nui-canvas);
-}
-
-/* ── Timestamp ───────────────────────────────────────────────────────────── */
-
-.nui-root .nui-timestamp {
-  min-width: 0;
-  white-space: nowrap;
-  user-select: none;
-  -webkit-user-select: none;
 }

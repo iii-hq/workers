@@ -31,6 +31,11 @@
       "arguments_excerpt": {
         "default": null
       },
+      "every_time": {
+        "default": false,
+        "description": "The person is asked about this function every time: no rule spares it.",
+        "type": "boolean"
+      },
       "function_call_id": {
         "type": "string"
       },
@@ -50,8 +55,28 @@
           "null"
         ]
       },
+      "pending_at": {
+        "description": "Since when it waits (ms epoch).",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "session_id": {
         "type": "string"
+      },
+      "words": {
+        "description": "What the call does, and to what, in one line the gate writes; none from an older gate.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "words_cut": {
+        "default": false,
+        "description": "The call does something `words` does not say, or says shortened.",
+        "type": "boolean"
       }
     },
     "required": [

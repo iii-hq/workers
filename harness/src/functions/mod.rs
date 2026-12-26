@@ -92,8 +92,9 @@ pub const FUNCTION_RESOLVE_DESC: &str =
     "Internal: settle a pending call's result (or release a held call) and resume the parked turn.";
 
 pub const STOP_ID: &str = "harness::stop";
-pub const STOP_DESC: &str =
-    "Request cancellation of an in-flight turn (cascades to spawned children).";
+pub const STOP_DESC: &str = "Request cancellation of an in-flight turn (cascades to spawned children). For a conversation or a job \
+     that a person names, use control-plane::activities::list and control-plane::commands::preview when they \
+     are installed: they find it by its name and say what else stops with it.";
 
 pub const STATUS_ID: &str = "harness::status";
 pub const STATUS_DESC: &str = "Read a session's current turn. Returns a lean summary by default; pass verbose: true for the \
@@ -360,7 +361,10 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         deps,
         crate::ask_store::ANSWER_ID,
         "Answer a durable ask; only human console/operator calls may answer.",
-        |d, r| async move { crate::ask_store::answer(&d, r).await },
+        |d, r| async move {
+            let theirs = send::in_a_client(iii_sdk::current_invocation().as_ref());
+            crate::ask_store::answer(&d, r, theirs).await
+        },
     );
     register_internal(
         iii,
@@ -859,6 +863,23 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         |d, r| async move { on_session_deleted::handle_delivered(&d, r).await },
     );
 
+    // The local control plane's provider and the observer targets that feed it.
+    crate::activity::register(iii, deps);
+    register_internal(
+        iii,
+        deps,
+        crate::activity::ON_STATUS_ID,
+        crate::activity::ON_STATUS_DESC,
+        |d, r| async move { crate::activity::on_status(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        crate::activity::ON_META_ID,
+        crate::activity::ON_META_DESC,
+        |d, r| async move { crate::activity::on_meta(&d, r).await },
+    );
+
     tracing::info!("all harness::* functions registered");
 }
 
@@ -1003,6 +1024,13 @@ mod tests {
             "harness::needs-you::list",
             "harness::handoff::render",
             "harness::switch",
+            // The provider contract's functions (`iii-activity` registers them
+            // internal): callable only by the control plane.
+            "harness::activities::command",
+            "harness::activities::inspect",
+            "harness::activities::respond",
+            "harness::activities::snapshot",
+            "harness::activities::start",
             "harness::accounts::sign_in::start",
             "harness::accounts::sign_in::status",
             "harness::accounts::sign_in::input",

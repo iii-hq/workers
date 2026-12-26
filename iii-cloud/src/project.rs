@@ -9,6 +9,7 @@ use crate::bounded::{self, Bounds};
 use crate::cloud::Req;
 use crate::ctx::{Ctx, now};
 use crate::error::{CloudError, Res};
+use crate::handoff::FIX_PREFIX;
 use crate::tool::{self, git};
 use crate::types::*;
 
@@ -388,7 +389,8 @@ pub async fn toplevel(path: &str) -> Res<PathBuf> {
     Ok(PathBuf::from(out.stdout.trim()))
 }
 
-pub async fn checkout_facts(dir: &Path) -> Res<Checkout> {
+/// The branch and the commit a folder is on, with nothing counted.
+pub(crate) async fn head_of(dir: &Path) -> Res<(Option<String>, String)> {
     let branch = git(dir, &["rev-parse", "--abbrev-ref", "HEAD"])
         .await
         .ok()
@@ -405,6 +407,11 @@ pub async fn checkout_facts(dir: &Path) -> Res<Checkout> {
         })?
         .trim()
         .to_string();
+    Ok((branch, head))
+}
+
+pub async fn checkout_facts(dir: &Path) -> Res<Checkout> {
+    let (branch, head) = head_of(dir).await?;
     let changed_files = git(dir, &["status", "--porcelain"])
         .await?
         .lines()
@@ -422,6 +429,8 @@ pub async fn checkout_facts(dir: &Path) -> Res<Checkout> {
         changed_files,
         ahead,
         not_served: None,
+        live_as_another: vec![],
+        unsent: None,
         branches: vec![],
     })
 }
@@ -443,7 +452,7 @@ pub fn env_info(v: &Value) -> Option<EnvironmentInfo> {
     })
 }
 
-fn brief(e: &EnvironmentInfo) -> EnvironmentBrief {
+pub fn brief(e: &EnvironmentInfo) -> EnvironmentBrief {
     EnvironmentBrief {
         id: e.id.clone(),
         name: e.name.clone(),
@@ -664,6 +673,22 @@ struct Candidate {
     envs: Vec<EnvironmentInfo>,
 }
 
+/// The teams in the answer of `/me`.
+pub fn teams_of(me: &Value) -> Vec<TeamRef> {
+    me.get("teams")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            Some(TeamRef {
+                id: str_of(t, "id")?,
+                name: str_of(t, "name")?,
+                slug: str_of(t, "slug")?,
+            })
+        })
+        .collect()
+}
+
 /// Every cloud project that uses `repository` (lowercase `owner/name`), across
 /// the teams, each with its environments as the cloud has them now.
 async fn read_cloud_projects(
@@ -758,19 +783,7 @@ pub async fn refresh_cloud_projects(ctx: &Ctx) {
     let Ok(me) = ctx.call(&Req::get("/me")).await else {
         return;
     };
-    let teams: Vec<TeamRef> = me
-        .get("teams")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|t| {
-            Some(TeamRef {
-                id: str_of(t, "id")?,
-                name: str_of(t, "name")?,
-                slug: str_of(t, "slug")?,
-            })
-        })
-        .collect();
+    let teams = teams_of(&me);
     let Ok((found, others)) =
         read_cloud_projects(ctx, &teams, &project.repository.to_lowercase()).await
     else {
@@ -830,18 +843,8 @@ async fn resolve_cloud(
     environment_id: Option<&str>,
 ) -> Res<()> {
     let me = ctx.call(&Req::get("/me")).await?;
-    let teams: Vec<TeamRef> = me
-        .get("teams")
-        .and_then(Value::as_array)
+    let teams: Vec<TeamRef> = teams_of(&me)
         .into_iter()
-        .flatten()
-        .filter_map(|t| {
-            Some(TeamRef {
-                id: str_of(t, "id")?,
-                name: str_of(t, "name")?,
-                slug: str_of(t, "slug")?,
-            })
-        })
         .filter(|t| only_team.is_none_or(|id| id == t.id))
         .collect();
     let want = project.repository.to_lowercase();
@@ -943,10 +946,10 @@ async fn resolve_cloud(
         let (status, body) = ctx
             // One repository's compose files, not every repository's: the whole list takes the
             // cloud a round trip to GitHub per repository (25 s for a team of 71).
-            .raw(&Req::get(format!(
-                "/teams/{}/github/repositories?full_name={want}",
-                team.id
-            )))
+            .raw(
+                &Req::get(format!("/teams/{}/github/repositories", team.id))
+                    .query("full_name", &want),
+            )
             .await?;
         if status != 200 {
             continue;
@@ -1013,8 +1016,9 @@ async fn resolve_cloud(
 
 /// A selected project with a workspace is never replaced by a resolve, whatever
 /// the folder: the resolved one becomes the candidate. Otherwise it is the selection.
+/// Of the machine, from whatever screen it is asked.
 fn store_project(ctx: &Ctx, project: &Project) {
-    let stored = ctx.store.update(|s| {
+    let store = |s: &mut crate::store::State| {
         if s.project.as_ref().is_some_and(|p| p.workspace.is_some()) {
             s.candidate = Some(project.clone());
             return false;
@@ -1022,8 +1026,8 @@ fn store_project(ctx: &Ctx, project: &Project) {
         s.project = Some(project.clone());
         s.candidate = None;
         true
-    });
-    if stored {
+    };
+    if crate::in_use::of_the_machine(|| ctx.store.update(store)) {
         ctx.emit(
             EventKind::Project,
             "current",
@@ -1208,8 +1212,8 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
             source_sha: None,
         },
         WorkspaceMode::Worktree => {
-            let (workspace, how) = prepare_worktree(
-                &cfg.gh_bin,
+            let (workspace, how) = Box::pin(prepare_worktree(
+                ctx,
                 &top,
                 &env,
                 &project
@@ -1219,8 +1223,8 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
                     .collect::<Vec<_>>(),
                 project.default_branch.as_deref(),
                 &request,
-                &ctx.store.read(worktrees_made),
-            )
+                After::default(),
+            ))
             .await?;
             start = how;
             workspace
@@ -1245,7 +1249,8 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
     };
     project.environment = Some(env.clone());
     project.workspace = Some(workspace);
-    project.checkout.not_served = crate::status::folder_not_served(ctx, &project).await;
+    let commits = crate::status::folder_commits(ctx, &project, true).await;
+    commits.put(&mut project.checkout);
     ctx.store.update(|s| {
         // An API-key session has no cloud project to switch back to: not kept.
         if let Some(cp) = &project.cloud_project {
@@ -1264,6 +1269,7 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
             });
         }
         s.note_compose_file(&env.id, env.manifest.as_deref());
+        s.leaves_for(&env.id);
         s.project = Some(project.clone());
         s.candidate = None;
         s.project_deleted = false;
@@ -1294,9 +1300,10 @@ pub async fn use_project(ctx: &Arc<Ctx>, request: UseRequest) -> Res<Project> {
     // is recorded and emitted). Until now only the page's full refresh read them, and a fresh machine knows none.
     if let Some(team) = project.team.as_ref() {
         let (ctx, team, env) = (ctx.clone(), team.id.clone(), env.clone());
-        tokio::spawn(async move {
+        let its = env.id.clone();
+        tokio::spawn(crate::in_use::about(&its, async move {
             crate::watch::refresh_recent(&ctx, &team, &env.id, &env.name).await;
-        });
+        }));
     }
     project.fell_back_from = fell_back_from;
     Ok(project)
@@ -1317,11 +1324,14 @@ pub async fn follow_checkout(ctx: &Arc<Ctx>, expected_environment_id: Option<&st
         };
         let busy = s.handoffs.iter().any(|h| {
             h.environment_id == env.id
+                // One in a copy of its own is in nobody's way here.
+                && !crate::live::of_a_moment(h)
                 && h.agent.session_id.is_some()
-                && matches!(
-                    h.agent.state,
-                    AgentPhase::Starting | AgentPhase::Working | AgentPhase::Stalled
-                )
+                && (h.agent.approval.is_some()
+                    || matches!(
+                        h.agent.state,
+                        AgentPhase::Starting | AgentPhase::Working | AgentPhase::Stalled
+                    ))
         });
         if busy {
             return (environment_id, None);
@@ -1385,6 +1395,22 @@ fn worktrees_made(s: &crate::store::State) -> Vec<String> {
         .map(str::to_owned)
         .chain(s.worktree_base.keys().cloned())
         .chain(s.worktree_from_head.keys().cloned())
+        .collect()
+}
+
+/// The branches this worker worked on, each with the folder of its worktree.
+fn branches_made(s: &crate::store::State) -> Vec<(String, String)> {
+    let started = s.worktree_started.keys().filter_map(|k| k.split_once('\n'));
+    let hand_offs = s
+        .handoffs
+        .iter()
+        .chain(&s.ready_fixes)
+        .map(|h| (h.workspace_path.as_str(), h.branch.as_str()));
+    let selected = s.projects_in_use().filter_map(|p| p.workspace.as_ref());
+    started
+        .chain(hand_offs)
+        .chain(selected.map(|w| (w.path.as_str(), w.branch.as_str())))
+        .map(|(path, branch)| (path.to_owned(), branch.to_owned()))
         .collect()
 }
 
@@ -1473,23 +1499,49 @@ pub async fn main_checkout(dir: &Path) -> Res<PathBuf> {
 /// worker's worktree for `env` when there is one, else a new one. When the
 /// person's commits conflict with the environment's branch, the worktree stays
 /// at the base and `conflict` tells the agent to merge them. Never changes the
-/// selection.
+/// selection. Without `from`, and with `after`, as in `worktree_for`.
 pub async fn handoff_worktree(
     ctx: &Ctx,
     top: &Path,
     env: &EnvironmentInfo,
+    from: Option<UseFrom>,
     source: Option<String>,
+    after: After<'_>,
 ) -> Res<HandoffWorktree> {
     let in_use = ctx.store.read(|s| s.project.clone());
-    let (env_branches, default_branch) = match in_use {
+    let (branches, default) = match in_use {
         Some(p) if same_path(Path::new(&p.path), top) => (
             p.environments.into_iter().map(|e| e.branch).collect(),
             p.default_branch,
         ),
         _ => (vec![env.branch.clone()], None),
     };
-    let ours = ctx.store.read(worktrees_made);
-    let gh_bin = ctx.config().await.gh_bin.clone();
+    worktree_for(ctx, top, env, (branches, default), from, source, after).await
+}
+
+/// What was there before a hand-off, as its worktree has to know it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct After<'a> {
+    /// The branch of a ready fix, which stays as it is: a worktree on it goes on from there on another
+    /// branch.
+    pub ready: Option<&'a str>,
+    /// It is a fix of something new: what an earlier one sent is not its work, and stays on the branch
+    /// it was sent to, whoever made it.
+    pub anew: bool,
+}
+
+/// `handoff_worktree` for a project the page may not show: `env_branches` and `default_branch` are
+/// its own. Without `from`, it starts from what the environment deploys, and the person's commits
+/// that were never pushed stay in their folder.
+pub async fn worktree_for(
+    ctx: &Ctx,
+    top: &Path,
+    env: &EnvironmentInfo,
+    (env_branches, default_branch): (Vec<String>, Option<String>),
+    from: Option<UseFrom>,
+    source: Option<String>,
+    after: After<'_>,
+) -> Res<HandoffWorktree> {
     let before = parse_worktrees(&git(top, &["worktree", "list", "--porcelain"]).await?);
     exclude_run_files(top).await?;
     let label = match &source {
@@ -1501,13 +1553,14 @@ pub async fn handoff_worktree(
         environment_id: Some(env.id.clone()),
         mode: WorkspaceMode::Worktree,
         cloud_project_id: None,
-        from: Some(UseFrom::Checkout),
+        from,
         source,
     };
-    let (env_branches, default_branch, ours, gh_bin) =
-        (&env_branches, default_branch.as_deref(), &ours, &gh_bin);
+    let (env_branches, default_branch) = (&env_branches, default_branch.as_deref());
     let prepare = |r: UseRequest| async move {
-        prepare_worktree(gh_bin, top, env, env_branches, default_branch, &r, ours).await
+        // On the heap: what calls this is deep already.
+        let made = prepare_worktree(ctx, top, env, env_branches, default_branch, &r, after);
+        Box::pin(made).await
     };
     let (mut w, start, conflict) = match prepare(request.clone()).await {
         Ok((w, start)) => (w, start, None),
@@ -1760,14 +1813,22 @@ pub fn tracks_other_branch(default: Option<&str>, env_branch: &str) -> bool {
 /// The workspace, and whether this is a fresh start (a new worktree, or a reused
 /// one that began again from the base).
 async fn prepare_worktree(
-    gh_bin: &str,
+    ctx: &Ctx,
     top: &Path,
     env: &EnvironmentInfo,
     env_branches: &[String],
     default_branch: Option<&str>,
     request: &UseRequest,
-    ours: &[String],
+    after: After<'_>,
 ) -> Res<(Workspace, Start)> {
+    let cfg = ctx.config().await;
+    let gh_bin = &cfg.gh_bin;
+    let (ours, branches, held) = ctx.store.read(|s| {
+        let held: Vec<String> = s.ready_fixes.iter().map(|h| h.branch.clone()).collect();
+        (worktrees_made(s), branches_made(s), held)
+    });
+    // The branch of a ready fix that waits for the person is nobody else's.
+    let is_held = |branch: &str| held.iter().any(|b| b == branch);
     let from_checkout = request.from == Some(UseFrom::Checkout);
     let source = request.source.as_deref();
     // Forget remote branches that are gone, so an earlier try's branch is not mistaken for this one's.
@@ -1814,46 +1875,95 @@ async fn prepare_worktree(
         .any(|n| same_path(p, &parent.join(n)))
     };
     let made_here = |p: &Path| named(p) || ours.iter().any(|o| same_path(Path::new(o), p));
-    let base_name = format!("iii-cloud/ready-{}", env.name);
     let has = |r: String| async move {
         git(top, &["rev-parse", "--verify", "--quiet", &r])
             .await
             .is_ok()
     };
-    // The first of `ready-<env>`, `ready-<env>-2`, ... that is free here: a
-    // worktree of ours on it is reused, a branch left without a worktree (here
-    // or on origin) holds the agent's earlier work and is resumed. A name out
-    // in the person's checkout, or in a folder this worker did not make, is
-    // theirs: the next name.
-    let mut branch = base_name.clone();
-    let mut n = 1;
-    let found = loop {
-        // A name some environment tracks is that environment's, not this try's.
-        let taken = env_branches.contains(&branch)
-            || list.iter().any(|w| {
-                w.branch.as_deref() == Some(branch.as_str()) && {
-                    let p = Path::new(&w.path);
-                    same_path(top, p) || !made_here(p)
-                }
-            });
-        if taken {
-            n += 1;
-            branch = format!("{base_name}-{n}");
-            continue;
-        }
-        if let Some(w) = list
-            .iter()
-            .find(|w| w.branch.as_deref() == Some(branch.as_str()))
-        {
-            break Found::Worktree(PathBuf::from(&w.path));
-        }
-        let local = has(format!("refs/heads/{branch}")).await;
-        let remote = has(format!("refs/remotes/origin/{branch}")).await;
-        break match (local, remote) {
-            (false, false) => Found::New,
-            _ => Found::Branch { local, remote },
-        };
+    let on = |branch: &str| {
+        let mut on = list.iter().filter(|w| w.branch.as_deref() == Some(branch));
+        on.next().map(|w| PathBuf::from(&w.path))
     };
+    // The first of `<base>`, `<base>-2`, ... that is free here. A name some environment tracks is
+    // that environment's; one out in the person's checkout, or in a folder this worker did not
+    // make, is theirs.
+    let first_free = |base: &str| {
+        let taken = |branch: &String| {
+            env_branches.contains(branch)
+                || is_held(branch)
+                || on(branch).is_some_and(|p| same_path(top, &p) || !made_here(&p))
+        };
+        let names = (2..).map(|n| format!("{base}-{n}"));
+        std::iter::once(base.to_string())
+            .chain(names)
+            .find(|branch| !taken(branch))
+            .expect("the names never end")
+    };
+    // A fix branch has this machine in its name: on GitHub, a colleague's is another one. A
+    // worktree of ours on it is reused; left without a worktree (here or on origin), it holds the
+    // agent's earlier work and is resumed.
+    let base_name = format!("iii-cloud/ready-{}", env.name);
+    let own = format!(
+        "{base_name}-{}",
+        ctx.store.update(crate::store::State::branch_part)
+    );
+    let mut mine = first_free(&own);
+    let is_own = |branch: &str| {
+        let number = branch.strip_prefix(&own);
+        number.is_some_and(|n| {
+            n.is_empty() || (n.strip_prefix('-')).is_some_and(|n| n.parse::<u32>().is_ok())
+        }) && !env_branches.iter().any(|b| b == branch)
+    };
+    // The worktree stays on the number it went on to while an earlier fix waited, or was over, also
+    // once that one's name is free again; and with its folder gone, so does the work left there.
+    if on(&mine).is_none() {
+        let numbered = list.iter().find_map(|w| {
+            let branch = w.branch.as_deref()?;
+            let path = Path::new(&w.path);
+            let ours = path.exists() && !same_path(top, path) && made_here(path);
+            (is_own(branch) && ours).then(|| branch.to_owned())
+        });
+        let last = ctx.store.read(|s| {
+            let h = s.in_line(&env.id)?;
+            Some(h.branch.clone()).filter(|b| is_own(b) && !is_held(b) && on(b).is_none())
+        });
+        if let Some(numbered) = numbered {
+            mine = numbered;
+        } else if let Some(last) = last
+            && (has(format!("refs/heads/{last}")).await
+                || has(format!("refs/remotes/origin/{last}")).await)
+        {
+            mine = last;
+        }
+    }
+    let mine = mine;
+    let mut branch = mine.clone();
+    let mut found = match on(&mine) {
+        Some(path) => Found::Worktree(path),
+        None => {
+            let local = has(format!("refs/heads/{mine}")).await;
+            let remote = has(format!("refs/remotes/origin/{mine}")).await;
+            match local || remote {
+                true => Found::Branch { local, remote },
+                false => Found::New,
+            }
+        }
+    };
+    // The names of before had no machine in them. Only what this worker has here is known to be
+    // its own: the same name on origin may be a colleague's, and is never taken from there.
+    if matches!(found, Found::New) {
+        let before = first_free(&base_name);
+        let made = || {
+            let mut made = branches.iter().filter(|(_, b)| *b == before);
+            made.any(|(path, _)| named(Path::new(path)))
+        };
+        if let Some(path) = on(&before) {
+            (found, branch) = (Found::Worktree(path), before);
+        } else if made() && has(format!("refs/heads/{before}")).await {
+            let (local, remote) = (true, false);
+            (found, branch) = (Found::Branch { local, remote }, before);
+        }
+    }
     // An older worker put a direct environment's worktree on the environment's
     // own branch: it moves to the fix branch with its commits and changes (the
     // local environment branch keeps them too).
@@ -1892,10 +2002,106 @@ async fn prepare_worktree(
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         git(top, &args).await.map(|_| ()).map_err(worktree_failed)
     };
+    // A name that nobody has, here or on origin.
+    let free = async || {
+        let mut names = std::iter::once(own.clone()).chain((2..).map(|n| format!("{own}-{n}")));
+        loop {
+            let next = names.next().expect("the names never end");
+            if !env_branches.contains(&next)
+                && !has(format!("refs/heads/{next}")).await
+                && !has(format!("refs/remotes/origin/{next}")).await
+            {
+                break next;
+            }
+        }
+    };
+    // The worktree went from a branch to a new one, over the commits of `of`.
+    let went_on = |path: &Path, branch: &str, next: &str, of: &str| {
+        let path = path.to_string_lossy();
+        ctx.store.update(|s| {
+            // The commits it goes on from are of this try, not of an earlier one.
+            if let Some(at) = s.worktree_started.get(&format!("{path}\n{of}")).cloned() {
+                s.worktree_started.insert(format!("{path}\n{next}"), at);
+            }
+            selection_follows(s, &path, branch, next);
+        });
+    };
+    // The branch of a ready fix stays as it was checked: the work goes on from it on a branch of its own.
+    let go_on = async |path: &Path, branch: String| -> Res<String> {
+        let ready = after.ready == Some(branch.as_str()) || is_held(&branch);
+        // What the environment has already, whoever merged it, waits for nobody.
+        if !ready || is_ancestor(path, "HEAD", &origin).await? {
+            return Ok(branch);
+        }
+        let next = free().await;
+        git(path, &["checkout", "-q", "-b", &next])
+            .await
+            .map_err(worktree_failed)?;
+        went_on(path, &branch, &next, &branch);
+        Ok(next)
+    };
+    // What an earlier fix sent stays on its branch, with whatever anybody added there: the next one has
+    // a branch of its own, so its push has nothing to replace and nothing to ask about.
+    let renew = async |path: &Path, branch: &mut String| -> Res<Option<Start>> {
+        let sent = format!("refs/remotes/origin/{branch}");
+        // So does what an earlier fix committed and never sent.
+        let fix = ctx.store.read(|s| {
+            let mut all = s.handoffs.iter().filter(|h| h.environment_id == env.id);
+            let of = all.find(|h| h.branch == *branch && after.anew)?;
+            of.fix.clone()
+        });
+        let left = match &fix {
+            Some(fix) => !crate::fix::adds_nothing(path, fix, &origin, "HEAD").await,
+            None => false,
+        };
+        if !left && (!has(sent.clone()).await || is_ancestor(path, &sent, &origin).await?) {
+            return Ok(None);
+        }
+        // From what the environment deploys, or from the fix that is ready and waits for the person.
+        crate::kept::let_go(ctx, env).await;
+        let ready = crate::kept::newest(ctx, &env.id).await;
+        let next = free().await;
+        let from = ready.as_ref().map_or(origin.as_str(), |(_, at)| at);
+        let new = ["checkout", "-q", "--no-track", "-b", &next, from];
+        let (start, of) = match (git(path, &new).await, &ready) {
+            (Ok(_), None) => (Start::Fresh, None),
+            (Ok(_), Some((of, _))) => (Start::Reused, Some(of.clone())),
+            // Files that are not committed are in the way: they stay, and so does what is under them.
+            (Err(_), _) => match git(path, &["checkout", "-q", "-b", &next]).await {
+                Ok(_) => (Start::Reused, Some(branch.clone())),
+                Err(_) => return Ok(None),
+            },
+        };
+        went_on(path, branch, &next, of.as_deref().unwrap_or_default());
+        *branch = next;
+        Ok(Some(start))
+    };
+    // The branch a worktree that was there works on from here, and how it starts when it begins again.
+    let settle = async |path: &Path, branch: String| -> Res<(String, Option<Start>)> {
+        // Work a merged pull request already carried (a squash leaves its head off the base): start again, never merge it in.
+        let reset = refresh_merged_worktree(gh_bin, top, path, &branch, &origin).await;
+        let mut branch = own_name(ctx, path, branch, mine.clone(), &origin).await;
+        if !reset {
+            branch = go_on(path, branch).await?;
+        }
+        // Not while its agent still writes there.
+        let live = ctx.store.read(|s| {
+            let mut all = s.handoffs.iter().filter(|h| h.environment_id == env.id);
+            let ended =
+                |h: &Handoff| matches!(h.agent.state, AgentPhase::Done | AgentPhase::Stopped);
+            all.any(|h| h.branch == branch && h.went_up.is_some() && ended(h))
+        });
+        let renewed = match reset || live || after.anew {
+            true => renew(path, &mut branch).await?,
+            false => None,
+        };
+        Ok((branch, renewed.or(reset.then_some(Start::Fresh))))
+    };
     let (path, start) = match (found, older) {
         (Found::Worktree(path), _) => {
-            let reset = refresh_merged_worktree(gh_bin, top, &path, &branch, &origin).await;
-            (path, if reset { Start::Fresh } else { Start::Reused })
+            let start;
+            (branch, start) = settle(&path, branch).await?;
+            (path, start.unwrap_or(Start::Reused))
         }
         (Found::New, Some(path)) => {
             git(&path, &["checkout", "-b", &branch])
@@ -1931,8 +2137,9 @@ async fn prepare_worktree(
                 ])
                 .await?;
             }
-            // Work a merged pull request already carried (a squash leaves its head off the base): start again, never merge it in.
-            if refresh_merged_worktree(gh_bin, top, &path, &branch, &origin).await {
+            let start;
+            (branch, start) = settle(&path, branch).await?;
+            if start == Some(Start::Fresh) {
                 (path, Start::Fresh)
             } else {
                 catch_up(&path, &branch, &origin, &env.branch).await?;
@@ -1954,6 +2161,21 @@ async fn prepare_worktree(
             (path, Start::Fresh)
         }
     };
+    // A new fix begins in code that has what failed. With nothing of its own the worktree is what the
+    // environment has now; else it takes that in, and what is open or in conflict stays as it was: that
+    // is its agent's to bring together.
+    let mut start = start;
+    if after.anew && start != Start::Fresh && !same_path(top, &path) {
+        let forward = ["merge", "--ff-only", "-q", &origin];
+        if is_ancestor(&path, "HEAD", &origin).await? {
+            if git(&path, &forward).await.is_ok() {
+                start = Start::Fresh;
+            }
+        } else if !is_ancestor(&path, &origin, "HEAD").await? {
+            let message = format!("Merge {} into {branch}", env.branch);
+            let _ = merge_commit(&path, &origin, &message).await;
+        }
+    }
     // Never in the person's own checkout, even when it sits on this branch.
     if let Some(head) = &from
         && !same_path(top, &path)
@@ -1987,6 +2209,14 @@ async fn prepare_worktree(
     ))
 }
 
+/// What is in use names the branch its worktree is on: it goes where the worktree went.
+pub(crate) fn selection_follows(s: &mut crate::store::State, path: &str, from: &str, to: &str) {
+    let copies = s.projects_in_use_mut().filter_map(|p| p.workspace.as_mut());
+    for w in copies.filter(|w| w.path == path && w.branch == from) {
+        w.branch = to.to_owned();
+    }
+}
+
 /// How `prepare_worktree` got its worktree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Start {
@@ -1998,11 +2228,208 @@ enum Start {
     Resumed,
 }
 
-/// What `ready-<env>[-n]` is here.
+/// What the fix branch is here.
 enum Found {
     Worktree(PathBuf),
     Branch { local: bool, remote: bool },
     New,
+}
+
+/// Begins the copy at `wt` again without `old`, commits of an earlier request: its branch goes back to `origin`
+/// and takes the person's commits (`theirs`) and the ones made since. What it was stays on a branch beside it.
+/// False, with the copy as it was, when it has work that is not committed, GitHub has that branch already, or
+/// the rest does not come together without them.
+pub(crate) async fn without(
+    wt: &Path,
+    branch: &str,
+    origin: &str,
+    theirs: &[String],
+    old: &[String],
+) -> bool {
+    let clean = git(wt, &["status", "--porcelain"]).await;
+    let sent = format!("refs/remotes/origin/{branch}");
+    let sent = git(wt, &["rev-parse", "--verify", "--quiet", &sent]).await;
+    let Ok(before) = git(wt, &["rev-parse", "HEAD"]).await else {
+        return false;
+    };
+    let before = before.trim();
+    if sent.is_ok() || !clean.is_ok_and(|s| s.trim().is_empty()) {
+        return false;
+    }
+    let mut since = vec![
+        "rev-list",
+        "--reverse",
+        "--no-merges",
+        "HEAD",
+        "--not",
+        origin,
+    ];
+    since.extend(theirs.iter().chain(old).map(String::as_str));
+    let Ok(since) = git(wt, &since).await else {
+        return false;
+    };
+    let kept = format!("{branch}-before-{}", &before[..7.min(before.len())]);
+    let back = ["checkout", "-q", "--no-track", "-B", branch, origin];
+    if git(wt, &["branch", "-f", &kept, before]).await.is_err() || git(wt, &back).await.is_err() {
+        return false;
+    }
+    let again = async {
+        for commit in theirs {
+            let has = is_ancestor(wt, commit, "HEAD").await?;
+            if !has
+                && git(wt, &["merge", "--ff-only", "-q", commit])
+                    .await
+                    .is_err()
+            {
+                let message = format!("Merge your commits into {branch}");
+                if merge_commit(wt, commit, &message).await?.is_err() {
+                    return Ok(false);
+                }
+            }
+        }
+        let since: Vec<&str> = since.split_whitespace().collect();
+        if since.is_empty() {
+            return Ok(true);
+        }
+        Ok(git(wt, &[&["cherry-pick"][..], &since].concat())
+            .await
+            .is_ok())
+    };
+    let done: Res<bool> = again.await;
+    if !matches!(done, Ok(true)) {
+        let _ = git(wt, &["cherry-pick", "--abort"]).await;
+        let _ = git(wt, &["checkout", "-q", "-f", "-B", branch, before]).await;
+        let _ = git(wt, &["branch", "-D", &kept]).await;
+        return false;
+    }
+    true
+}
+
+/// Who works in the worktree at `path`, on `from`, is on `to` from here on.
+fn now_on(s: &mut crate::store::State, path: &str, from: &str, to: &str) {
+    selection_follows(s, path, from, to);
+    for h in s.handoffs.iter_mut() {
+        if h.workspace_path == path && h.branch == from {
+            h.branch = to.to_owned();
+        }
+        let copy = h.fix.as_mut().and_then(|f| f.project.workspace.as_mut());
+        if let Some(w) = copy.filter(|w| w.path == path && w.branch == from) {
+            w.branch = to.to_owned();
+        }
+    }
+}
+
+/// The branch this worker took the copy of a hand-off to since, for what the person has now. None: the copy is
+/// where the hand-off left it, or somebody else took it elsewhere.
+pub(crate) async fn taken_to(ctx: &Ctx, h: &Handoff) -> Option<String> {
+    let path = &h.workspace_path;
+    if path.is_empty() || !h.branch.starts_with(FIX_PREFIX) {
+        return None;
+    }
+    let head = git(Path::new(path), &["rev-parse", "--abbrev-ref", "HEAD"]).await;
+    let head = head.ok()?.trim().to_owned();
+    let ours = ctx.store.read(|s| {
+        let began = |branch: &str| s.worktree_started.get(&format!("{path}\n{branch}"));
+        let mut shown = s.projects_in_use().filter_map(|p| p.workspace.as_ref());
+        let kept = s.ready_fixes.iter().any(|k| k.branch == head);
+        !kept
+            && (shown.any(|w| w.path == *path && w.branch == head)
+                || began(&head).is_some_and(|at| began(&h.branch).is_none_or(|was| at >= was)))
+    });
+    (ours && head != h.branch && head.starts_with(FIX_PREFIX)).then_some(head)
+}
+
+/// The agent of a hand-off works in its copy again, which is on another branch by now (`taken_to`): the hand-off
+/// goes on there, where what it sends can go. What went live stays on the branch it went from.
+pub(crate) async fn catches_up(ctx: &Ctx, h: Handoff) -> Handoff {
+    let Some(branch) = taken_to(ctx, &h).await else {
+        return h;
+    };
+    let at = git(Path::new(&h.workspace_path), &["rev-parse", "HEAD"]).await;
+    let at = at.ok().map(|at| at.trim().to_owned());
+    let now = ctx.store.update(|s| {
+        now_on(s, &h.workspace_path, &h.branch, &branch);
+        let x = s.handoffs.iter_mut().find(|x| x.id == h.id)?;
+        if let Some(up) = &mut x.went_up {
+            up.on = at;
+        }
+        Some(x.clone())
+    });
+    now.unwrap_or(h)
+}
+
+/// Gives a worktree on a name of before (`ready-<env>`, the same on every machine) this machine's
+/// name, commits and all: a push to the old one would meet a colleague's. It keeps the old name only
+/// while origin has unfinished work under it that is all here, since its pull request follows the
+/// name. Answers the branch the worktree is on.
+async fn own_name(ctx: &Ctx, wt: &Path, branch: String, mine: String, base: &str) -> String {
+    if branch == mine {
+        return branch;
+    }
+    let pushed = format!("refs/remotes/origin/{branch}");
+    let all_here = is_ancestor(wt, &pushed, "HEAD").await.unwrap_or(false);
+    let finished = is_ancestor(wt, &pushed, base).await.unwrap_or(false);
+    if all_here && !finished {
+        return branch;
+    }
+    if git(wt, &["branch", "-m", &mine]).await.is_err() {
+        return branch;
+    }
+    // A plain `git push` would still go to the old name.
+    let _ = git(wt, &["branch", "--unset-upstream"]).await;
+    // Whoever works in this worktree is on the new name too.
+    let path = wt.to_string_lossy().into_owned();
+    ctx.store.update(|s| {
+        if let Some(at) = s.worktree_started.remove(&format!("{path}\n{branch}")) {
+            s.worktree_started.insert(format!("{path}\n{mine}"), at);
+        }
+        now_on(s, &path, &branch, &mine);
+    });
+    mine
+}
+
+/// The copy that a check of the person's is for takes what its environment has and it doesn't, by a commit of
+/// git's own. False, with the copy as it was: it is their own folder, somebody works in it or has work there that
+/// waits to go live, not all of it is committed, or the two conflict, which is an agent's to bring together.
+pub(crate) async fn take_base(ctx: &Ctx, sel: &crate::check::Selected) -> bool {
+    let wt = sel.workspace.as_path();
+    let Ok(branch) = crate::check::fix_branch(sel).await else {
+        return false;
+    };
+    let path = wt.to_string_lossy();
+    let held = ctx.store.read(|s| {
+        let mut here = s.handoffs.iter().chain(&s.ready_fixes);
+        here.any(|h| {
+            let waits = h.kind != HandoffKind::Ask && !crate::kept::is_live(h);
+            h.workspace_path == path && (crate::fix::at_work(h) || h.branch == branch && waits)
+        })
+    });
+    let running = ctx.runs.lock().unwrap().contains_key(&*path);
+    let dirty = crate::snapshot::dirty_paths(ctx, wt).await;
+    if held || running || same_path(&sel.checkout(), wt) || dirty.is_none_or(|p| !p.is_empty()) {
+        return false;
+    }
+    if merging(wt).await {
+        return false;
+    }
+    let gh_bin = ctx.config().await.gh_bin.clone();
+    let origin = format!("origin/{}", sel.env.branch);
+    if !refresh_merged_worktree(&gh_bin, &sel.checkout(), wt, &branch, &origin).await
+        && let Err(e) = catch_up(wt, &branch, &origin, &sel.env.branch).await
+    {
+        tracing::info!(code = %e.code, "the copy did not take what its environment has");
+        return false;
+    }
+    // The hand-off that is live there has no new work for it.
+    let head = git(wt, &["rev-parse", "HEAD"]).await.unwrap_or_default();
+    ctx.store.update(|s| {
+        for h in s.handoffs.iter_mut().filter(|h| h.workspace_path == path) {
+            if let Some(up) = &mut h.went_up {
+                up.on = Some(head.trim().to_owned());
+            }
+        }
+    });
+    true
 }
 
 /// A resumed fix branch takes the environment's base (`origin`): reset to it
@@ -2072,6 +2499,28 @@ async fn merge_commit(wt: &Path, what: &str, message: &str) -> Res<Result<(), Ve
         return Err(e);
     }
     Ok(Err(files))
+}
+
+/// The newest commit of what the copy takes from the folder, when `commit` has it and the copy did not take it by
+/// a `use`: an agent merged it there. "Moved since" is of commits that the checked one does not have (D-222).
+pub(crate) async fn brought_in(
+    ctx: &Ctx,
+    sel: &crate::check::Selected,
+    commit: &str,
+) -> Option<String> {
+    let copy = sel.workspace.to_string_lossy();
+    let (source, took) = ctx.store.read(|s| {
+        let took = s.worktree_source_sha.get(&*copy)?.clone();
+        Some((s.worktree_source.get(&*copy).cloned(), took))
+    })?;
+    let folder = sel.checkout();
+    let tip = match &source {
+        Some(source) => source_commit(&folder, source).await.ok()?,
+        None => git(&folder, &["rev-parse", "HEAD"]).await.ok()?,
+    };
+    let tip = tip.trim();
+    let has = tip != took && crate::check::is_ancestor(&sel.workspace, tip, commit).await;
+    has.then(|| tip.to_owned())
 }
 
 /// A branch `use {source}` names: local, else `origin/<name>` from origin's refs.
@@ -2204,44 +2653,55 @@ async fn refresh_merged_worktree(
     let Ok(head) = git(wt, &["rev-parse", "HEAD"]).await else {
         return false;
     };
-    let merged = tool::run(
-        gh_bin,
-        &[
-            "pr",
-            "list",
-            "--head",
-            branch,
-            "--state",
-            "merged",
-            "--json",
-            "number,headRefOid",
-            "--limit",
-            "20",
-        ],
-        Some(top),
-        None,
-        "GH_FAILED",
-    )
-    .await
-    .ok()
-    .filter(|o| o.ok())
-    .and_then(|o| serde_json::from_str::<Value>(&o.stdout).ok())
     // Reset only when the merged pull request's head is exactly what this
     // worktree holds: local commits that were never pushed are never lost.
-    .and_then(|v| {
-        v.as_array().map(|a| {
-            a.iter()
-                .any(|p| p.get("headRefOid").and_then(Value::as_str) == Some(head.trim()))
-        })
-    })
-    .unwrap_or(false);
-    if merged {
+    if was_merged(gh_bin, top, branch, head.trim()).await {
         return git(wt, &["reset", "--hard", origin]).await.is_ok();
     }
     false
 }
 
-async fn is_ancestor(dir: &Path, a: &str, b: &str) -> Res<bool> {
+/// The pull requests of `branch` with exactly this head. None: `gh` does not say.
+async fn pulls_at(
+    gh_bin: &str,
+    dir: &Path,
+    branch: &str,
+    head: &str,
+    (state, fields): (&str, &str),
+) -> Option<Vec<Value>> {
+    let args = [
+        "pr", "list", "--head", branch, "--state", state, "--json", fields, "--limit", "20",
+    ];
+    let out = tool::run(gh_bin, &args, Some(dir), None, "GH_FAILED").await;
+    let out = out.ok().filter(|o| o.ok())?;
+    let mut pulls: Vec<Value> = serde_json::from_str(&out.stdout).ok()?;
+    pulls.retain(|p| p["headRefOid"] == head);
+    Some(pulls)
+}
+
+/// A pull request of `branch` was merged with exactly this head. False when `gh` does not say.
+pub(crate) async fn was_merged(gh_bin: &str, dir: &Path, branch: &str, head: &str) -> bool {
+    merged_at(gh_bin, dir, branch, head).await == Some(true)
+}
+
+/// The same. None: `gh` does not say.
+pub(crate) async fn merged_at(gh_bin: &str, dir: &Path, branch: &str, head: &str) -> Option<bool> {
+    let what = ("merged", "number,headRefOid");
+    let pulls = pulls_at(gh_bin, dir, branch, head, what).await?;
+    Some(!pulls.is_empty())
+}
+
+/// The pull request of `branch` with exactly this head was merged or closed, and none is open with it.
+/// False when `gh` does not say.
+pub(crate) async fn was_closed(gh_bin: &str, dir: &Path, branch: &str, head: &str) -> bool {
+    let what = ("all", "number,headRefOid,state");
+    let pulls = pulls_at(gh_bin, dir, branch, head, what).await;
+    let pulls = pulls.unwrap_or_default();
+    let over = |p: &Value| p["state"] == "MERGED" || p["state"] == "CLOSED";
+    !pulls.is_empty() && pulls.iter().all(over)
+}
+
+pub(crate) async fn is_ancestor(dir: &Path, a: &str, b: &str) -> Res<bool> {
     Ok(tool::run(
         "git",
         &["merge-base", "--is-ancestor", a, b],
@@ -2414,7 +2874,7 @@ async fn put_back(
 }
 
 /// A merge is in progress in `wt` (`MERGE_HEAD` is there).
-async fn merging(wt: &Path) -> bool {
+pub(crate) async fn merging(wt: &Path) -> bool {
     git(wt, &["rev-parse", "-q", "--verify", "MERGE_HEAD"])
         .await
         .is_ok()
@@ -2498,9 +2958,8 @@ pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgot
             s.recent_projects
                 .iter()
                 .any(|r| here(&r.path) && r.cloud_project_id != cp)
-                || s.project.as_ref().is_some_and(|p| {
-                    here(&p.path) && p.cloud_project.as_ref().is_none_or(|c| c.id != cp)
-                }),
+                || s.projects_in_use()
+                    .any(|p| here(&p.path) && p.cloud_project.as_ref().is_none_or(|c| c.id != cp)),
             worktrees_made(s),
         )
     });
@@ -2608,12 +3067,14 @@ pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgot
         s.handoffs
             .iter()
             .filter(|h| envs.contains(&h.environment_id) && h.agent.session_id.is_some())
-            // Still running or about to (it is observing): one waiting for the person has nothing to stop.
+            // Still running or about to (it is observing): one waiting for the person has nothing
+            // to stop, but a call that waits for their OK is in the middle of a turn.
             .filter(|h| {
-                !matches!(
-                    h.agent.state,
-                    AgentPhase::WaitingForYou | AgentPhase::Done | AgentPhase::Stopped
-                )
+                h.agent.approval.is_some()
+                    || !matches!(
+                        h.agent.state,
+                        AgentPhase::WaitingForYou | AgentPhase::Done | AgentPhase::Stopped
+                    )
             })
             .map(|h| h.id.clone())
             .collect()
@@ -2629,9 +3090,12 @@ pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgot
         return Ok(out);
     }
 
+    // What waits must not begin as the agent stops.
+    ctx.store
+        .update(|s| s.fix_queue.retain(|q| !envs.contains(&q.environment_id)));
     // The agent first: it must not write into a worktree being deleted.
     for id in working {
-        let _ = crate::handoff::stop(ctx, HandoffStopRequest { id }).await;
+        let _ = crate::handoff::stop(ctx, HandoffStopRequest { id, waiting: None }).await;
     }
     // Then the local runs going in its folders (a run's slot is its folder), whose teardown (containers, ports,
     // set-aside files) ends before the worktrees go. ponytail: one 30 s deadline for all, so the page's call (60 s)
@@ -2704,8 +3168,10 @@ pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgot
         s.check_sources.retain(|k, _| !checks.contains(k));
         s.run_keys.retain(|k, _| !runs.contains(k));
         s.merges.retain(|m| !checks.contains(&m.check_id));
-        s.handoffs
-            .retain(|h| !envs.contains(&h.environment_id) && !ours(&h.workspace_path));
+        for all in [&mut s.handoffs, &mut s.ready_fixes] {
+            all.retain(|h| !envs.contains(&h.environment_id) && !ours(&h.workspace_path));
+        }
+        s.pulls_left.retain(|p| !envs.contains(&p.environment_id));
         s.skipped_values.retain(|k, _| !envs.contains(k));
         s.auto_filled.retain(|k, _| !envs.contains(k));
         s.skipped_problems.retain(|k, _| !envs.contains(k));
@@ -2731,10 +3197,14 @@ pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgot
         s.run_wrote.retain(|k, _| !ours(k));
         s.run_unrecorded.retain(|k| !ours(k));
         // The project in use, as it is now (a `use` may have landed meanwhile): nothing is selected any more, and
-        // what the page showed for it goes with it.
-        let in_use = s.project.as_ref().is_some_and(|p| {
+        // what the page showed for it goes with it. So does what a screen had of it.
+        let is_it = |p: &Project| {
             here.contains(&p.path) && p.cloud_project.as_ref().is_some_and(|c| c.id == cp)
-        });
+        };
+        let screens = s.on_screen.len();
+        (s.on_screen).retain(|_, kept| !kept.project.as_ref().is_some_and(is_it));
+        let on_a_screen = s.on_screen.len() < screens;
+        let in_use = s.project.as_ref().is_some_and(is_it);
         if in_use {
             s.project = None;
             s.check = None;
@@ -2745,7 +3215,7 @@ pub async fn forget(ctx: &Arc<Ctx>, request: ProjectForget) -> Res<ProjectForgot
             s.project_deleted = false;
             s.environment_deleted = false;
         }
-        (runs, checks, in_use)
+        (runs, checks, in_use || on_a_screen)
     });
     if in_use {
         ctx.emit(

@@ -42,6 +42,58 @@ function statusOf(html: string): string | undefined {
   )?.[1]
 }
 
+describe('a held call', () => {
+  const held = (over: Partial<FunctionCallMessage> = {}) =>
+    renderToStaticMarkup(
+      <FunctionCallCard
+        message={{
+          id: 'm2',
+          role: 'function-call',
+          functionId: 'shell::run',
+          createdAt: 0,
+          input: { command: 'ls' },
+          pendingApproval: true,
+          functionCallId: 'fc-1',
+          sessionId: 's',
+          ...over,
+        }}
+        onApprove={() => {}}
+        onDeny={() => {}}
+        onAlwaysAllow={() => {}}
+      />,
+    )
+
+  it('offers "approve always", but not for a function in "Always ask" (D-193)', () => {
+    expect(held()).toContain('data-message-action="always-allow"')
+    const asked = held({ asksEveryTime: true })
+    expect(asked).toContain('data-message-action="approve"')
+    expect(asked).toContain('data-message-action="deny"')
+    expect(asked).not.toContain('always')
+  })
+
+  it("says what it does in the gate's words, with the JSON one press away", () => {
+    const read: Partial<FunctionCallMessage> = {
+      functionId: 'session::messages-tail',
+      input: { session_id: 'revisor-logs-a195705', limit: 30 },
+    }
+    const words = 'Read the conversation “Revisor de logs”'
+    expect(held(read)).toContain('revisor-logs-a195705')
+    const said = held({ ...read, asks: { words, cut: false } })
+    expect(said).toContain(words)
+    expect(said).toContain('See the whole call')
+    expect(said).not.toContain('revisor-logs-a195705')
+    // Words that leave something out come with the call.
+    const cut = held({ ...read, asks: { words, cut: true } })
+    expect(cut).toContain(words)
+    expect(cut).toContain('revisor-logs-a195705')
+    // Of a function the gate knows nothing of, its words are the call again.
+    const call = 'Call session::messages-tail with `{"limit":30}`'
+    const unknown = held({ ...read, asks: { words: call, cut: false } })
+    expect(unknown).toContain('revisor-logs-a195705')
+    expect(unknown).not.toContain(call)
+  })
+})
+
 describe('a question card that waits on the person', () => {
   it('shows the waiting dot and says so on its row', () => {
     const html = renderToStaticMarkup(

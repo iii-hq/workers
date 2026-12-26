@@ -51,6 +51,7 @@ function fakeSdk() {
         },
       }
     },
+    currentInvocation: () => undefined,
     addConnectionStateListener: () => () => {},
     shutdown: async () => {},
   } as unknown as ISdk
@@ -532,5 +533,29 @@ describe('namespaced browser connection', () => {
         },
       },
     ])
+  })
+})
+
+describe('the full function list (A16)', () => {
+  it('is asked once by the parts of the page that want it in the same moment, and again later', async () => {
+    vi.useFakeTimers()
+    const { sdk, calls } = fakeSdk()
+    const client = wrapSdk(sdk, BROWSER_ID)
+    const list = 'engine::functions::list'
+    const internal = { include_internal: true }
+    await Promise.all([
+      client.call(list, internal),
+      client.call(list, { ...internal }),
+      client.call(list, {}),
+      client.call('engine::workers::list', {}),
+      client.call('engine::workers::list', {}),
+    ])
+    expect(calls.filter((c) => c.function_id === list)).toHaveLength(2)
+    expect(calls).toHaveLength(4)
+    // After a change of the list, a read never gets the answer from before it.
+    vi.advanceTimersByTime(100)
+    await client.call(list, internal)
+    expect(calls).toHaveLength(5)
+    vi.useRealTimers()
   })
 })

@@ -56,14 +56,22 @@ export type Status = {
   candidate_compose_files?: ComposeFile[]
   /** Folders and cloud projects used before, newest first: never the current one, nor a folder that is gone. */
   recent_projects?: RecentProject[]
+  /** The iii cloud projects the folders of this machine are linked to, in the Console or by their repository; absent on an older worker. */
+  linked_projects?: LinkedHere[]
   /** A folder `project::resolve` read while another project is selected: Setup's add-project steps show it. `project::use` selects it and clears this. */
   candidate?: Project | null
   /** The names the person skipped for now (`values::skip`) in the selected environment, sorted. */
   skipped_values?: string[]
   /** The compose file the environment's work is on when it is not the environment's own; null: the environment's. */
   work_file?: string | null
+  /** The commit of the deploy being sent to the selected environment, until its deployment is among `deploys` or it was refused. */
+  sending?: string | null
   /** Every deploy still moving (`outcome: 'running'`, which includes `needs_action`), of every project and environment, newest first. `deploys` has only the selected environment's. */
   running_deploys?: RunningDeploy[]
+  /** Every deploy being sent, of every project and environment (`sending` has the selected environment's only). */
+  sending_deploys?: SendingDeploy[]
+  /** The deploys that ended, of every project and environment, that took a fix which is still in `iii-cloud::project::status`: what became of it. */
+  fix_deploys?: RunningDeploy[]
   /** Every open hand-off on this machine (not stopped; a done one while its pull request is open), of every project
       and environment, newest first, each with `environment_id`, `path` and `cloud_project_id`. `agent` stays the
       selected environment's. */
@@ -81,7 +89,7 @@ export type Status = {
   skipped_problems?: string[]
 }
 
-/** A deploy still moving, with where it was made from. A field is null when the worker never knew it (a deploy it first saw in another session). */
+/** A deploy with where it was made from. A field is null when the worker never knew it (a deploy it first saw in another session). */
 export type RunningDeploy = {
   deploy: Deploy
   cloud_project_id: string | null
@@ -106,6 +114,20 @@ export type RecentProject = {
   environment_name?: string | null
   mode?: 'worktree' | 'checkout'
   used_at?: string
+}
+
+/** One `linked_projects` entry: a project of this machine though this page may never have been on it. */
+export type LinkedHere = {
+  /** The folder; null when the person linked it to work without one. */
+  path: string | null
+  repository: string | null
+  cloud_project_id: string
+  cloud_project_name: string
+  cloud_project_slug: string
+  team_id: string
+  team_name: string
+  /** It is built from another repository than the folder's: the folder can't be opened for it. */
+  other_repository?: boolean
 }
 
 export type ComposeFile = {
@@ -146,6 +168,8 @@ export type CloudDeployment = {
     started_at: string | null
     finished_at: string | null
   }[]
+  /** Where it failed and what to do; null for one that did not. */
+  error?: Deploy['error']
 }
 /** `/logs`, newest first. */
 export type CloudLogPage = { lines: LogLine[]; next_cursor?: string | null }
@@ -174,6 +198,10 @@ export type Project = {
     ahead: number
     /** The checkout's commits the selected environment does not serve, newest first; null when unknown. */
     not_served?: CommitLine[] | null
+    /** The ones that are live in a commit GitHub made of them, which this folder does not have yet. Absent: none. */
+    live_as_another?: CommitLine[]
+    /** The person's commits that only this folder has: not on GitHub, nor on the environment's branch. Absent: not known. */
+    unsent?: CommitLine[]
     /** Local branches and origin's, newest commit first, at most 30 (a local one hides its origin twin); read on refresh. */
     branches?: BranchRef[]
   }
@@ -287,6 +315,8 @@ export type Check = {
   problems: Problem[] // cloud plan first, then the checks here
   run: Run | null
   ready: boolean
+  /** It was deployed: nothing of it is left to put live. */
+  went_up?: boolean
   /** The worker's `is_deployable`: the plan accepts it and nothing here blocks it, the run-only checks aside. */
   deployable?: boolean
   report: string
@@ -296,6 +326,11 @@ export type Check = {
   handoff_id?: string | null
   /** `base..commit`, newest first, at most 50; empty when the base was not read or the commit is not here. */
   commits?: CommitLine[]
+  /**
+   * Those of `commits` the person made in their folder and GitHub does not have yet (absent: none, or an older worker).
+   * One that the agent brought has here the identifier it has in their folder.
+   */
+  unsent?: CommitLine[]
 }
 
 export type PlanSummary = { workers: number; groups: string[] }
@@ -435,6 +470,8 @@ export type Deploy = {
   failure?: DeployFailure | null
   /** The check this worker deployed; null for a deployment made elsewhere. */
   check_id?: string | null
+  /** The failed deployments whose fix it has, by id. */
+  fixes?: string[]
   /** A `.env` couldn't be read, so a value of it may be in the lines: which. An event has no lines then. */
   unhidden?: string
 }
@@ -450,11 +487,7 @@ export type DeployFailure = {
   silent?: boolean
   /** The release command from the manifest, for a release failure. */
   release_command?: string | null
-  /** iii cloud's read-only diagnosis of the failure: a lead, not proof. */
-  diagnosis?: Diagnosis | null
 }
-
-export type Diagnosis = { cause: string; next_step: string; evidence: string[] }
 
 export type ChangeKind =
   | 'connection'
@@ -465,7 +498,21 @@ export type ChangeKind =
   | 'deploy'
   | 'agent'
   | 'alerts'
+  | 'queue'
+  | 'pull'
+  | 'sending'
+  | 'handoff'
   | 'production'
+
+/** A deploy began to be sent to an environment, or its sending ended (`commit: null`). */
+export type SendingDeploy = { environment_id: string; commit: string | null }
+
+/** The fixes that wait in an environment changed: `iii-cloud::project::status` has each one. */
+export type FixQueue = {
+  environment_id: string
+  /** Their hand-offs, the next one first. */
+  waiting: string[]
+}
 
 /** Which of the person's screens a connection says it is. Any program can say so: it is what is known, not a proof. */
 export type ScreenKind = 'web' | 'android' | 'apple' | 'computer'
@@ -485,6 +532,8 @@ export type InProduction = {
   handoff_id: string
   /** Part of it may be a log line: shown as text. */
   title: string
+  /** What its chat is called, where `title` is only the error it is about. */
+  name?: string
   environment_id: string
   environment?: string | null
   cloud_project_id?: string | null
@@ -521,13 +570,64 @@ export type ChangeEvent = {
   id: string
   terminal: boolean
   summary: string
-  record: Connection | Project | Check | Run | SecretRequest | Deploy | AgentRun | Alerts | Production
+  record:
+    | Connection
+    | Project
+    | Check
+    | Run
+    | SecretRequest
+    | Deploy
+    | AgentRun
+    | Alerts
+    | FixQueue
+    | PullRequest
+    | SendingDeploy
+    | Production
   /** Grows with every event: events can arrive out of order, and an older one than a record's last is dropped. */
   rev?: number
 }
 
 // The agent's live hand-off (`status.agent`), from `iii-cloud::handoff`.
 export type AgentState = 'starting' | 'working' | 'waiting_for_you' | 'waiting' | 'stalled' | 'done' | 'stopped'
+
+/** A call of the agent's that the machine holds until the person says yes or no. The worker says which one; what it does, only the person may read (`useHeld`). */
+export type HeldCall = {
+  /** The chat that made it: the agent's, or one of its subagents'. */
+  session_id: string
+  function_call_id: string
+  /** This hold: an answer to an earlier one is refused. */
+  pending_at: number
+  function_id?: string | null
+  /** Where it runs, when that is not where the function runs by itself: an OK has to say it was shown. */
+  namespace?: string | null
+  /** What it would do: "Delete testes/dist, with everything in it". Null: the machine only knows the function. Absent: not read yet. */
+  words?: string | null
+  /** The call does more than the words say. */
+  words_cut?: boolean
+  /** Of a sending of a fix, all of what it would do. */
+  sends?: Sends | null
+}
+
+/** What a sending of a fix would do, as the worker writes it for the person. */
+export type Sends = {
+  title: string
+  /** What can be taken back, in one line. */
+  undo: string
+  /** In the agent's words, with the files and what was tested. Then the files it said nothing of, and the person's
+   * own commits by their names. */
+  changes: {
+    what?: string
+    yours?: boolean
+    files: { file: string }[]
+    tested?: 'seen' | 'said' | 'no'
+    with?: string
+  }[]
+  more_files?: number
+  repository: string
+  branch: string
+  /** Absent: it only sends commits that are made. */
+  message?: string
+}
 
 export type AgentRun = {
   handoff_id: string
@@ -538,8 +638,9 @@ export type AgentRun = {
   steps: number
   current: string | null
   question: string | null
-  /** Where `question` comes from: a real ask of the agent's session, or a text the worker makes from the check's open problems that are the person's. */
-  question_source?: 'agent' | 'check'
+  /** Why it waits for the person: a real ask of the agent's session, a text the worker makes from the check's open problems that are the person's, or a call held for their OK (`approval`). */
+  question_source?: 'agent' | 'check' | 'approval'
+  approval?: HeldCall | null
   /** Problem ids the agent is on right now (empty: unknown, never guess). */
   working_on?: string[]
   /** What the hand-off was for: where the row belongs on the page. */
@@ -557,9 +658,10 @@ export type AgentRun = {
   /** This machine's harness has no way to read an agent's chat (its chat functions are missing: an older harness).
       Never counted as `unreachable`: the state is what the hand-off itself last recorded. */
   chat_unsupported?: boolean
-  /** In `Status.agents`, on a done hand-off: `true` when its pull request is known to be open ("PR #N waits for you").
-      Absent when the worker can't tell (another project's pull request): it is listed for 24 h after the agent
-      finished, and the page may say only that the agent finished. */
+  /** On a done hand-off: `true`, in `Status.agents`, when its pull request waits for the person ("PR #N waits for you");
+      `false` when it leaves nothing to merge (it went up, its fix is not ready, or newer code is live since). Absent
+      when the worker can't tell (another project's pull request): it is listed for 24 h after the agent finished, and
+      the page may say only that the agent finished. */
   pr_open?: boolean
   /** The environment the hand-off is for (also on every `agent` change event, so a page drops another environment's). */
   environment_id?: string
@@ -569,8 +671,12 @@ export type AgentRun = {
   cloud_project_id?: string | null
   /** What the person authorized now: a question (`ask`, `investigate`) pauses a fix until they say to go on. */
   intent?: Intent
+  /** A fix's first turn: it reads the failure and changes nothing yet, and goes on to fix it by itself. */
+  studying?: boolean
   /** Where the person was when they last talked to it (never the log lines). */
   context?: ChatContext | null
+  /** What it made is live: it leaves nothing to do. */
+  went_up?: boolean
 }
 
 /** `ask` explains from what is known, `investigate` reads code and logs too, `fix` changes the chosen scope. The worker
@@ -594,7 +700,7 @@ export type ChatContext = {
   name?: string
 }
 
-/** `ask`: a question about the environment, read-only; a fix the person authorizes turns it into `ready` or `deploy_fix`. */
+/** `live_fix`: what is live is not well (`deploy_fix` is a deployment that failed). `ask`: a question about the environment, read-only; a fix the person authorizes turns it into `ready` or `deploy_fix`. */
 export type HandoffKind = 'ready' | 'deploy_fix' | 'live_fix' | 'pull_request' | 'import' | 'auto' | 'ask'
 /** What the person chose for an automatic hand-off: `test` (just see the deploy work) or `production` (production-ready). */
 export type AutoMode = 'test' | 'production'
@@ -621,6 +727,10 @@ export type HandoffResult = {
   sent?: boolean
   /** With `reused`: the agent has a real question open; nothing was sent, the person answers it first. */
   asks?: boolean
+  /** The fix is kept: it starts by itself when that agent ends what it is on (with `asks`, after the answer). */
+  waits?: boolean
+  /** With `waits`: the agent it waits for, and its place in the queue of the environment. */
+  waits_for?: WaitsFor
   session_id?: string | null
   /** How far it goes. Absent when nobody said. */
   reach?: Reach
@@ -640,6 +750,22 @@ export type ReachResult = {
   told: boolean
   note?: string
   confirm?: string
+}
+
+/** What a fix in the queue waits for. */
+export type WaitsFor = {
+  /** The hand-off whose agent is before it. */
+  handoff_id: string
+  /** From 1: the first begins when that agent ends. */
+  position: number
+  /** That agent waits for the person's answer, and the queue with it. */
+  asks: boolean
+  /** With `asks`: the risk that agent asks about. It is not of the fix that waits. */
+  risk?: string | null
+  /** That agent has not begun: its message is a draft, and the queue waits for the person to send it. */
+  draft?: boolean
+  /** The deployment that agent fixes, when it fixes one. */
+  deployment_number?: number
 }
 
 export type BriefProblem = {
@@ -681,7 +807,6 @@ export type HandoffBrief = {
     /** The release command from the manifest, when the failure is the release's. */
     release_command?: string | null
     silent?: boolean
-    diagnosis?: Diagnosis | null
   } | null
   next_step: string
   /** What an automatic hand-off may do (`kind: 'auto'` only); `mode` null: the person has not chosen yet. */
@@ -821,32 +946,6 @@ export type ConfigImportWorker = {
     repository; `too_large`: over 1 MiB; `unreadable`: not a configuration entry (`id`, `name`, `description`, `value`). */
 export type ConfigSkipReason = 'not_a_worker' | 'not_a_plain_file' | 'too_large' | 'unreadable'
 
-/** `GET .../deployments/{id}/diagnoses` (assistant.diagnoses_latest): iii cloud's read-only diagnosis of a failed deployment. */
-export type DiagnosisLocator =
-  | { kind: 'log'; timestamp_ns: number; source: string; worker: string | null }
-  | { kind: 'file'; commit: string; path: string; lines: { start: number; end: number } }
-  | { kind: 'event' | 'commit' | 'health' }
-export type DiagnosisEvidence = {
-  id: string
-  observed_at: string
-  locator: DiagnosisLocator
-  excerpt: string | null
-}
-export type DiagnosisView = {
-  diagnosis: {
-    diagnosis: {
-      state: 'working' | 'done' | 'failed'
-      result:
-        | { kind: 'likely_cause'; cause: { text: string; evidence_ids: string[] }; next_step: string }
-        | { kind: 'no_likely_cause'; next_step: string }
-        | null
-    }
-    evidence: DiagnosisEvidence[]
-  } | null
-}
-/** `GET .../variables`: names only here, never a value. */
-export type VariableNames = { variables: { name: string }[] }
-
 /** `GET /health`: each worker's readiness and restarts, and the restart, crashloop, scale and engine events. */
 export type Health = {
   status: 'healthy' | 'degraded' | 'down' | 'stopped'
@@ -959,7 +1058,7 @@ export type Proposal = {
 }
 
 /** One compact line of the agent's chat (`iii-cloud::agent::feed`), secrets redacted. */
-export type FeedLine = { id: string; role: 'agent' | 'person' | 'tool'; text: string; path?: string }
+export type FeedLine = { id: string; role: 'agent' | 'person' | 'tool' | 'worker'; text: string; path?: string }
 
 /** A question of the agent's that is open, with its choices; `recommended` is the agent's own preference. */
 export type FeedQuestion = {

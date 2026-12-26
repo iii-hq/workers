@@ -176,12 +176,14 @@ async fn setup(plan_value: Value) -> Setup {
         manifest: None,
         handoff_id: None,
         commits: vec![],
+        unsent: vec![],
+        went_up: false,
     };
     h.ctx.store.update(|s| s.put_check_for(check.clone(), true));
     iii_cloud::deploy::save_plan(&h.ctx, "chk", &plan_value);
     let fakegh = repo.root.path().join("fakegh");
     std::fs::create_dir_all(&fakegh).unwrap();
-    std::fs::write(fakegh.join("view.json"), json!({"number": 12, "url": "u", "title": "T", "state": "OPEN", "body": "", "headRefName": "iii-cloud/ready-production", "headRefOid": head, "baseRefName": "main", "mergeable": "MERGEABLE", "statusCheckRollup": []}).to_string()).unwrap();
+    std::fs::write(fakegh.join("view.json"), json!({"number": 12, "url": "u", "title": "T", "state": "OPEN", "body": "", "headRefName": "iii-cloud/ready-production-0a1b2", "headRefOid": head, "baseRefName": "main", "mergeable": "MERGEABLE", "statusCheckRollup": []}).to_string()).unwrap();
     // The merge: a squash commit on origin's main whose parent is the base.
     std::fs::write(
         fakegh.join("merge.sh"),
@@ -805,8 +807,31 @@ async fn a_second_deploy_of_the_environment_while_one_is_sent_is_refused() {
         .unwrap_err();
     assert_eq!(err.code, "DEPLOY_BUSY");
     assert!(err.message.starts_with("A deploy of "), "{}", err.message);
+    // While it goes nothing offers it again: the page says so, whoever pressed (D-169).
+    let commit =
+        s.h.ctx
+            .store
+            .read(|x| x.find_check("chk").unwrap().commit.clone());
+    let status = || iii_cloud::status::status(&s.h.ctx, StatusRequest::default());
+    assert_eq!(status().await.unwrap().sending, Some(commit.clone()));
+    // Also with the page on another project (D-233).
+    let project = s.h.ctx.store.update(|x| x.project.take());
+    let elsewhere = status().await.unwrap();
+    s.h.ctx.store.update(|x| x.project = project);
+    assert_eq!(elsewhere.sending, None);
+    let going = &elsewhere.sending_deploys;
+    let going: Vec<_> = going.iter().map(|d| d.commit.clone()).collect();
+    assert_eq!(going, [Some(commit.clone())]);
     // The first one ends, and the environment is free again.
     let _ = first.await.unwrap();
+    let after = status().await.unwrap();
+    assert!(after.sending.is_none() && after.sending_deploys.is_empty());
+    let told = || -> Vec<Value> {
+        let events = s.h.fake.events.lock().unwrap();
+        let sending = events.iter().filter(|e| e.kind == EventKind::Sending);
+        sending.map(|e| e.record["commit"].clone()).collect()
+    };
+    assert_eq!(told(), [json!(commit), json!(null)]);
     let again = deploy(&s.h.ctx, req("chk", Some(12), None)).await;
     assert_ne!(
         again.map_err(|e| e.code).err().as_deref(),
@@ -1675,7 +1700,7 @@ async fn the_persons_own_checkout_on_the_worktree_branch_gets_a_new_name_and_is_
     );
     git(
         &s.repo.checkout,
-        &["checkout", "iii-cloud/ready-production"],
+        &["checkout", "iii-cloud/ready-production-0a1b2"],
     );
     let head = git(&s.repo.checkout, &["rev-parse", "HEAD"]);
     std::fs::write(
@@ -1697,7 +1722,7 @@ async fn the_persons_own_checkout_on_the_worktree_branch_gets_a_new_name_and_is_
     .await
     .unwrap();
     let w = p.workspace.unwrap();
-    assert_eq!(w.branch, "iii-cloud/ready-production-2");
+    assert_eq!(w.branch, "iii-cloud/ready-production-0a1b2-2");
     assert!(!iii_cloud::project::same_path(
         std::path::Path::new(&w.path),
         &s.repo.checkout
@@ -1705,7 +1730,7 @@ async fn the_persons_own_checkout_on_the_worktree_branch_gets_a_new_name_and_is_
     assert_eq!(git(&s.repo.checkout, &["rev-parse", "HEAD"]), head);
     assert_eq!(
         git(&s.repo.checkout, &["rev-parse", "--abbrev-ref", "HEAD"]),
-        "iii-cloud/ready-production"
+        "iii-cloud/ready-production-0a1b2"
     );
 }
 
@@ -2447,7 +2472,7 @@ async fn only_the_pull_request_of_this_try_counts() {
     // Created before this worktree began: an earlier try's, even with a matching head.
     set_pr(
         &s,
-        json!({"headRefName": "iii-cloud/ready-production", "createdAt": "2000-01-01T00:00:00Z"}),
+        json!({"headRefName": "iii-cloud/ready-production-0a1b2", "createdAt": "2000-01-01T00:00:00Z"}),
     );
     assert!(current_pr(&s).await.is_none());
     set_pr(&s, json!({"createdAt": "2999-01-01T00:00:00Z"}));
@@ -2711,25 +2736,19 @@ async fn an_agent_reads_no_password_in_the_release_command() {
         let failure = agents.failure.unwrap();
         assert_eq!(failure.release_command.as_deref(), Some(SHOWN));
         assert_eq!(failure.title, title(SHOWN));
-        let fix = HandoffRequest {
+        // The brief of the fix of that deployment: the page's own begins with its target, and needs a repository.
+        let ready = HandoffRequest {
             check_id: Some("chk".into()),
-            kind: HandoffKind::DeployFix,
-            deployment_id: Some(DEP_ID.into()),
-            text: None,
-            candidate: None,
-            problem_ids: None,
-            draft: None,
-            mode: None,
-            intent: None,
-            context: None,
-            environment_id: None,
-            moment: None,
-            reach: None,
-            device: Default::default(),
+            kind: HandoffKind::Ready,
+            ..Default::default()
         };
-        as_person(iii_cloud::handoff::create(ctx, fix))
+        as_person(iii_cloud::handoff::create(ctx, ready))
             .await
             .unwrap();
+        ctx.store.update(|st| {
+            let h = &mut st.handoffs[0];
+            (h.kind, h.deployment_id) = (HandoffKind::DeployFix, Some(DEP_ID.into()));
+        });
         let status = iii_cloud::status::status(ctx, StatusRequest::default());
         let status = as_agent("a-chat", status).await.unwrap();
         let brief = status.handoff_brief.clone().unwrap().deploy.unwrap();
@@ -2853,28 +2872,16 @@ async fn the_deploy_fix_brief_carries_the_failure_the_log_and_the_release_comman
     )
     .await
     .unwrap();
-    let out = iii_cloud::handoff::create(
-        &s.h.ctx,
-        HandoffRequest {
-            check_id: Some("chk".into()),
-            kind: HandoffKind::DeployFix,
-            deployment_id: Some(DEP_ID.into()),
-            text: None,
-            candidate: None,
-            problem_ids: None,
-            draft: None,
-            mode: None,
-            intent: None,
-            context: None,
-            environment_id: None,
-            moment: None,
-            reach: None,
-            device: Default::default(),
-        },
-    )
-    .await
-    .unwrap();
-    assert!(!out.id.is_empty());
+    let ready = HandoffRequest {
+        check_id: Some("chk".into()),
+        kind: HandoffKind::Ready,
+        ..Default::default()
+    };
+    iii_cloud::handoff::create(&s.h.ctx, ready).await.unwrap();
+    s.h.ctx.store.update(|st| {
+        let h = &mut st.handoffs[0];
+        (h.kind, h.deployment_id) = (HandoffKind::DeployFix, Some(DEP_ID.into()));
+    });
     let brief = iii_cloud::status::status(&s.h.ctx, StatusRequest::default())
         .await
         .unwrap()
@@ -3013,10 +3020,7 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
             mode: None,
             intent: None,
             context: None,
-            environment_id: None,
-            moment: None,
-            reach: None,
-            device: Default::default(),
+            ..Default::default()
         },
     )
     .await
@@ -3028,10 +3032,9 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
         .unwrap();
     assert!(brief.pushes_directly);
     assert!(
-        brief.next_step.contains("push only your fix branch")
-            && brief
-                .next_step
-                .contains("Never push a branch an environment deploys from")
+        brief
+            .next_step
+            .contains("call `iii-cloud::handoff::push` with the arguments `{handoff_id, ")
             && brief
                 .next_step
                 .contains("production gets an assisted deploy")
@@ -3041,9 +3044,10 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
         brief.next_step
     );
     assert!(
-        brief.next_step.contains(
-            "Your fix branch is iii-cloud/ready-production: push it with `git push --force-with-lease -u origin HEAD`"
-        ),
+        brief.next_step.contains(&format!(
+            "Your branch is {}: never push another, one an environment deploys from least of all.",
+            brief.worktree.as_ref().unwrap().branch
+        )),
         "{}",
         brief.next_step
     );
@@ -3066,10 +3070,7 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
             mode: None,
             intent: None,
             context: None,
-            environment_id: None,
-            moment: None,
-            reach: None,
-            device: Default::default(),
+            ..Default::default()
         },
     )
     .await
@@ -3081,7 +3082,8 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
         .unwrap();
     assert_eq!(brief.kind, HandoffKind::PullRequest);
     assert!(
-        !brief.next_step.contains("gh pr create") && brief.next_step.contains("No pull request"),
+        !brief.next_step.contains("opens the pull request")
+            && brief.next_step.contains("No pull request"),
         "{}",
         brief.next_step
     );
@@ -3094,6 +3096,153 @@ async fn an_assisted_environment_on_its_own_branch_is_pushed_by_the_persons_depl
         "the deploy pushed the checked commit"
     );
     assert!(!argv(&s).contains("pr merge"));
+}
+
+/// M14, the whole way of a first deploy: a commit of the person's that GitHub does not have, made before the
+/// copy, two problems, one asked for and then the other, and Deploy. The commit goes, and nobody is told to
+/// take it out.
+#[tokio::test]
+async fn a_first_deploy_takes_the_commit_the_person_never_sent() {
+    let s = setup(plan(false)).await;
+    direct(&s).await;
+    let (ctx, folder) = (&s.h.ctx, &s.repo.checkout);
+    // A project just added: no copy and nothing checked.
+    let copy = s.ws.to_string_lossy().into_owned();
+    git(folder, &["worktree", "remove", "--force", &copy]);
+    git(
+        folder,
+        &["branch", "-D", "iii-cloud/ready-production-0a1b2"],
+    );
+    ctx.store.update(|st| {
+        (st.checks, st.check) = (vec![], None);
+        st.worktree_started.clear();
+        st.worktree_base.clear();
+    });
+    std::fs::write(folder.join("trocas.md"), "Como trocar\n").unwrap();
+    git(folder, &["add", "."]);
+    let old = "2026-01-01T00:00:00Z";
+    let dated = [
+        "-c".to_owned(),
+        "user.name=Ada".into(),
+        "commit".into(),
+        "-qm".into(),
+        "Explica as trocas".into(),
+        format!("--date={old}"),
+    ];
+    let made = std::process::Command::new("git")
+        .args(&dated)
+        .current_dir(folder)
+        .env("GIT_COMMITTER_DATE", old)
+        .status();
+    assert!(made.unwrap().success());
+    let mine = git(folder, &["rev-parse", "HEAD"]);
+    // iii cloud asks for a file that only the agent adds.
+    let repo = folder.clone();
+    Mock::given(method("GET"))
+        .and(path_regex(r"/plan$"))
+        .respond_with(move |asked: &Request| {
+            let mut query = asked.url.query_pairs();
+            let commit = query.find(|(k, _)| k == "commit").unwrap().1.into_owned();
+            let has = git(&repo, &["ls-tree", "--name-only", &commit]).contains("requirements.txt");
+            let mut plan = plan(false);
+            if !has {
+                plan["issues"] = json!([{"code": "RUNTIME_LOCK_MISSING", "severity": "block",
+                    "kind": "fix_in_repo", "message": "guia has no lock."}]);
+            }
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"can_deploy": has, "fingerprint": commit, "plan": plan}))
+        })
+        .with_priority(1)
+        .mount(&s.server)
+        .await;
+    let from_the_folder = UseRequest {
+        path: folder.to_string_lossy().into(),
+        environment_id: Some(ENV.into()),
+        mode: WorkspaceMode::Worktree,
+        cloud_project_id: None,
+        from: Some(UseFrom::Checkout),
+        source: None,
+    };
+    let as_who = |method: Method| {
+        let set = |st: &mut iii_cloud::store::State| {
+            st.connection.as_mut().unwrap().method = Some(method);
+        };
+        ctx.store.update(set);
+    };
+    as_who(Method::ApiKey);
+    use_project(ctx, from_the_folder).await.unwrap();
+    as_who(Method::Browser);
+    let of_the_page = CheckRequest {
+        from_page: true,
+        ..Default::default()
+    };
+    let first = iii_cloud::check::check(ctx, of_the_page).await.unwrap();
+    let blocks = |c: &Check| -> Vec<(String, String)> {
+        let mut all = c.problems.iter();
+        let mut found = vec![];
+        while let Some(p) = all.find(|p| p.severity == Severity::Block) {
+            found.push((p.code.clone(), p.id.clone()));
+        }
+        found
+    };
+    let codes = |c: &Check| -> Vec<String> { blocks(c).into_iter().map(|b| b.0).collect() };
+    assert_eq!(
+        codes(&first),
+        ["RUNTIME_LOCK_MISSING", "HEALTHCHECK_MISSING"]
+    );
+
+    let healthy = "containers: {}\ncloud:\n  healthcheck:\n    path: /hello\n";
+    let fixes = [
+        ("requirements.txt", "flask\n", vec!["HEALTHCHECK_MISSING"]),
+        ("worker-compose.yaml", healthy, vec![]),
+    ];
+    let mut last = first;
+    for (file, content, left) in fixes {
+        ctx.store.update(|st| {
+            let all = st.handoffs.iter_mut();
+            all.for_each(|h| h.agent.state = AgentPhase::Done)
+        });
+        let asked = HandoffRequest {
+            check_id: Some(last.id.clone()),
+            kind: HandoffKind::Ready,
+            problem_ids: Some(vec![blocks(&last)[0].1.clone()]),
+            ..Default::default()
+        };
+        let asked = iii_cloud::handoff::create(ctx, asked).await.unwrap();
+        let copy = ctx.store.read(|st| st.handoffs[0].workspace_path.clone());
+        let copy = std::path::Path::new(&copy);
+        std::fs::write(copy.join(file), content).unwrap();
+        git(copy, &["add", "."]);
+        git(copy, &["commit", "-qm", file]);
+        git(copy, &["push", "-q", "origin", "HEAD"]);
+        let of_the_agent = CheckRequest {
+            handoff_id: Some(asked.id),
+            ..Default::default()
+        };
+        last = iii_cloud::check::check(ctx, of_the_agent).await.unwrap();
+        assert_eq!(codes(&last), left);
+        let goes: Vec<&str> = last.unsent.iter().map(|c| &*c.message).collect();
+        assert_eq!(
+            (goes, &last.unsent[0].sha),
+            (vec!["Explica as trocas"], &mine)
+        );
+    }
+    // Its run here passed.
+    last.run = Some(passed_run(&last.commit));
+    (last.ready, last.deployable) = (true, true);
+    ctx.store.update(|st| st.put_check_for(last.clone(), true));
+    push_list(&s, "queued").await;
+    deploy(ctx, req(&last.id, None, None)).await.unwrap();
+    let live = git(&s.repo.origin, &["log", "--format=%s", "main"]);
+    assert_eq!(
+        live,
+        "worker-compose.yaml\nrequirements.txt\nExplica as trocas\nfirst"
+    );
+    assert_eq!(
+        git(folder, &["rev-parse", "HEAD"]),
+        mine,
+        "their folder is as it was"
+    );
 }
 
 #[tokio::test]
@@ -5317,10 +5466,7 @@ async fn handoff_of(s: &Setup, kind: HandoffKind, mode: Option<AutoMode>) -> Str
             mode,
             intent: None,
             context: None,
-            environment_id: None,
-            moment: None,
-            reach: None,
-            device: Default::default(),
+            ..Default::default()
         },
     )
     .await
@@ -5400,6 +5546,40 @@ async fn the_agents_deploy_is_only_for_a_ready_check_of_a_non_production_environ
     assert!(!argv(&s).contains("pr merge"));
 }
 
+/// Prevents: a side chat, which copies the hand-off's id with the conversation, deploying and
+/// writing secrets with no OK of the person's.
+#[tokio::test]
+async fn only_the_chat_of_an_auto_hand_off_deploys_and_fills_for_it() {
+    use iii_helpers::observability::run_with_baggage;
+    let s = setup(plan(false)).await;
+    variables_in_cloud(&s, &[]).await;
+    direct(&s).await;
+    let auto = handoff_of(&s, HandoffKind::Auto, Some(AutoMode::Test)).await;
+    s.h.ctx.store.update(|st| {
+        let h = st.handoffs.iter_mut().find(|h| h.id == auto).unwrap();
+        h.agent.session_id = Some("chat-1".into());
+    });
+    push_list(&s, "queued").await;
+    let secret = || fill_of(&auto, &[("SESSION_SECRET", AutoHow::Generate)]);
+
+    let side_chat = [("iii.session.id", "side-1")];
+    let deploys = iii_cloud::auto::deploy(&s.h.ctx, auto_deploy(&auto));
+    let refused = run_with_baggage(&side_chat, deploys).await;
+    assert_eq!(refused.unwrap_err().code, "WRONG_CHAT");
+    let fills = iii_cloud::auto::fill(&s.h.ctx, secret());
+    let refused = run_with_baggage(&side_chat, fills).await;
+    assert_eq!(refused.unwrap_err().code, "WRONG_CHAT");
+    assert!(puts(&s).await.is_empty());
+
+    let its_chat = [("iii.session.id", "chat-1")];
+    let fills = iii_cloud::auto::fill(&s.h.ctx, secret());
+    run_with_baggage(&its_chat, fills).await.unwrap();
+    assert_eq!(puts(&s).await.len(), 1);
+    let deploys = iii_cloud::auto::deploy(&s.h.ctx, auto_deploy(&auto));
+    let deployed = run_with_baggage(&its_chat, deploys).await.unwrap();
+    assert_eq!(deployed.id, DEP_ID);
+}
+
 #[tokio::test]
 async fn the_brief_of_an_auto_hand_off_says_what_it_may_do() {
     let s = setup(plan(false)).await;
@@ -5413,7 +5593,7 @@ async fn the_brief_of_an_auto_hand_off_says_what_it_may_do() {
     // Production: nothing to deploy or fill; the pull request, and the person merges and deploys.
     let b = brief(&s);
     assert!(
-        b.next_step.contains("open the pull request"),
+        b.next_step.contains("opens the pull request"),
         "{}",
         b.next_step
     );
@@ -5443,7 +5623,7 @@ async fn the_brief_of_an_auto_hand_off_says_what_it_may_do() {
     );
     // One instruction, not two: a test environment never gets a pull request.
     assert!(
-        !b.next_step.contains("open the pull request"),
+        !b.next_step.contains("opens the pull request"),
         "{}",
         b.next_step
     );
@@ -6016,10 +6196,7 @@ async fn auto_starts_only_from_an_imported_environment_with_a_check_and_the_pers
         mode,
         intent: None,
         context: None,
-        environment_id: None,
-        moment: None,
-        reach: None,
-        device: Default::default(),
+        ..Default::default()
     };
     let code = |r: Result<HandoffResponse, iii_cloud::error::CloudError>| r.unwrap_err().code;
     let ctx = &s.h.ctx;

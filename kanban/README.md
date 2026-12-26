@@ -17,6 +17,7 @@ tickets on this board.
 - [Configuration](#configuration)
 - [Subtasks, releases and projects](#subtasks-releases-and-projects)
 - [Questions and decisions](#questions-and-decisions)
+- [Tickets in the local control plane](#tickets-in-the-local-control-plane)
 - [Board dispatch](#board-dispatch)
 - [Event functions](#event-functions)
 - [Console pages](#console-pages)
@@ -388,6 +389,51 @@ seconds until the full replay succeeds. Question and answer comment timestamps
 retain `asked_at` and `settled_at`; ticket/activity timestamps mark the mirror
 write.
 
+## Tickets in the local control plane
+
+The kanban is an activity provider (`kanban::activities::*`, kind `ticket`), so
+the local control plane shows the tickets in progress as work, under their
+project and with the agent sessions started for them as children.
+
+- **What is shown.** A ticket in To do, and a ticket that was ever in a
+  running or in-review column. The column it is in now gives the state: `todo`
+  pending (`to_do`), `in_progress` running, `in_review` waiting (`in_review`),
+  `done` completed, `canceled` or deleted stopped (`canceled`), back in Backlog
+  stopped (`moved_back`, or `unfinished` when its agent ended with the ticket
+  still in progress); it is the same activity when it moves again. Backlog
+  tickets that never ran are not shown.
+- **Origin.** A ticket shows who created it: the `iii.started_from` of the
+  `kanban::ticket::create` call (an agent's chat, Slack, a terminal…), or
+  `console` for a person on the board. The sessions started under it are
+  `kanban`. The name is `<KEY> · <title>` and stays on the
+  machine. Nothing else a person wrote on the ticket is published.
+- **Project.** The harness project whose folders hold the folder the ticket's
+  kanban project dispatches into (`dispatch[].projects[].root`), when exactly
+  one does; otherwise none.
+- **`activity.columns`.** For boards with other column ids, map them:
+
+  ```yaml
+  activity:
+    columns:
+      open: pending         # pending | running | in_review | completed | canceled
+      doing: running
+      check: in_review
+      shipped: completed
+  ```
+
+  The default is the table above. A column that is not listed is not work.
+- **Assign to agent** (`delegate`, control plane only). Claims the ticket (In
+  progress, `starting`), sets its assignee to the chosen agent (the ticket's
+  assignee when none is given), and starts the session as dispatch does, with
+  the person's instruction after the first message. The folder is the one of the
+  dispatch rule that covers the ticket's project; without one the answer is
+  `no_folder`. A ticket that already has an active agent session is refused
+  (`has_agent`: "KAN-n already has an agent. Nothing started."), and one in
+  progress without an agent is refused too: move it to To do first.
+  A repeated command starts nothing new. The control plane opens a ticket on
+  the board page with the panel context `{ ticket: <id> }`. Dispatch and delegation call
+  `harness::send` with the ticket as the session's parent.
+
 ## Board dispatch
 
 Off by default. With `dispatch` rules in the configuration, moving a card to
@@ -400,7 +446,7 @@ in which repository, on which model and how many at once.
 dispatch:
   - assignee: deepwork               # cards assigned to this profile id start a session
     agent: deepwork                  # the session's agent profile (default: the assignee)
-    model: claude-code/claude-sonnet-5-5   # required: the deepwork profile pins none
+    model: anthropic::claude-sonnet-5-5   # required, <provider>::<model>: the deepwork profile pins none
     args: finish=pr                  # extra args for the first message (optional)
     actors: [user]                   # whose move, assignment or create starts a card (default [user])
     max_total_tokens: 3000000        # hard token budget of the whole session tree (optional)

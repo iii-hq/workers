@@ -227,20 +227,22 @@ async fn a_live_log_without_its_words_says_why() {
 
 #[tokio::test]
 async fn a_refused_stream_ends_the_follow_with_its_reason_and_is_not_tried_again() {
-    let server = MockServer::start().await;
-    let h = connected(&server).await;
-    Mock::given(method("GET"))
-        .and(path(format!(
-            "/api/v1/teams/{TEAM}/environments/{ENV}/logs/tail"
-        )))
-        .respond_with(ResponseTemplate::new(404))
-        .expect(1)
-        .mount(&server)
-        .await;
-    follow_logs(&h.ctx, logs(None, "f2")).await.unwrap();
-    let got = pushed(&h, 1).await;
-    assert_eq!(got[0]["type"], "end");
-    assert_eq!(got[0]["reason"], "not_found");
+    for (status, reason) in [(404, "not_found"), (403, "not_allowed"), (422, "error")] {
+        let server = MockServer::start().await;
+        let h = connected(&server).await;
+        Mock::given(method("GET"))
+            .and(path(format!(
+                "/api/v1/teams/{TEAM}/environments/{ENV}/logs/tail"
+            )))
+            .respond_with(ResponseTemplate::new(status))
+            .expect(1)
+            .mount(&server)
+            .await;
+        follow_logs(&h.ctx, logs(None, "f2")).await.unwrap();
+        let got = pushed(&h, 1).await;
+        assert_eq!(got[0]["type"], "end");
+        assert_eq!(got[0]["reason"], reason);
+    }
 }
 
 #[tokio::test]

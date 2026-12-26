@@ -947,6 +947,107 @@ async fn an_agents_schedule_never_runs_without_the_harness() {
     assert_eq!(count(&calls), 1);
 }
 
+/// D-38: the harness here does not check agents' schedules, so a call of the
+/// person's conversation (the machine's chat, iii cloud's) makes, resumes and
+/// runs a schedule as the person when the control plane says the session is
+/// one; any other agent stays refused, and so does every one while no control
+/// plane answers.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn the_persons_conversation_makes_resumes_and_runs_a_schedule_as_the_person() {
+    let Some(mut live) = Live::new() else { return };
+    live.start().await;
+    let harness = live.connect("harness").await;
+    ready(&live, &harness).await;
+    let calls = serve(&harness, SYNC, Duration::ZERO, json!({ "synced": 1 }));
+    let chat = json!({ "__harness_session": "s-chat" });
+    let other = json!({ "__harness_session": "s-other" });
+    let make = |stamps: &Value| {
+        call_stamped(
+            &harness,
+            "cron::schedules::create",
+            schedule("0 0 9 * * *"),
+            stamps.clone(),
+        )
+    };
+    refused_with(make(&chat).await, "HARNESS_OUTDATED");
+
+    let plane = live.connect("control-plane-stand-in").await;
+    plane.register_function(
+        "control-plane::authority::of",
+        RegisterFunction::new(|request: Value| {
+            let acts_as = if request["session_id"] == "s-chat" {
+                "person"
+            } else {
+                "agent"
+            };
+            Ok::<_, Error>(json!({ "acts_as": acts_as }))
+        }),
+    );
+    let mut made = make(&chat).await;
+    for _ in 0..50 {
+        if made.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        made = make(&chat).await;
+    }
+    let made = made.expect("the person's chat makes a schedule");
+    assert_eq!(made["schedule"]["owner"], json!({ "kind": "person" }));
+    let id = made["schedule"]["id"].as_str().unwrap().to_owned();
+    refused_with(make(&other).await, "HARNESS_OUTDATED");
+
+    let by_id = json!({ "id": id });
+    call_stamped(
+        &harness,
+        "cron::schedules::pause",
+        by_id.clone(),
+        chat.clone(),
+    )
+    .await
+    .expect("pause");
+    for stamps in [&other] {
+        let refused = call_stamped(
+            &harness,
+            "cron::schedules::resume",
+            by_id.clone(),
+            stamps.clone(),
+        )
+        .await;
+        refused_with(refused, "HARNESS_OUTDATED");
+    }
+    call_stamped(
+        &harness,
+        "cron::schedules::resume",
+        by_id.clone(),
+        chat.clone(),
+    )
+    .await
+    .expect("resume");
+    call_stamped(
+        &harness,
+        "cron::schedules::run",
+        by_id.clone(),
+        chat.clone(),
+    )
+    .await
+    .expect("run");
+    live.until("it ran", || async { count(&calls) == 1 }).await;
+    refused_with(
+        call_stamped(
+            &harness,
+            "cron::schedules::run",
+            by_id.clone(),
+            other.clone(),
+        )
+        .await,
+        "HARNESS_OUTDATED",
+    );
+    call_stamped(&harness, "cron::schedules::delete", by_id, chat)
+        .await
+        .expect("delete");
+}
+
 /// What an agent asks for counts with the harness's word that it checked it,
 /// and changes nothing without.
 #[tokio::test(flavor = "multi_thread")]
@@ -1251,4 +1352,201 @@ async fn a_stored_record_that_fails_the_checks_never_runs() {
         .await
         .expect("list");
     assert_eq!(listed["schedules"], json!([]));
+}
+
+/// The record of the saved schedule `id` in cron's activity snapshot, the
+/// ones that ended too.
+async fn activity(iii: &IIIClient, id: &str) -> Option<Value> {
+    let page = call(iii, "cron::activities::snapshot", json!({ "since_ms": 0 }))
+        .await
+        .ok()?;
+    page["activities"]
+        .as_array()?
+        .iter()
+        .find(|record| record["external_id"] == id)
+        .cloned()
+}
+
+/// A saved schedule is a scheduled task of the local control plane, with its
+/// next run, and what a run calls says it came from it (ARCHITECTURE-empresa
+/// A19).
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_saved_schedule_is_a_scheduled_task_and_its_runs_say_so() {
+    let Some(mut live) = Live::new() else { return };
+    live.start().await;
+    let acme = live.connect("acme-activities").await;
+    let origins = Arc::new(Mutex::new(Vec::<iii_activity::ExecutionContext>::new()));
+    {
+        let origins = origins.clone();
+        acme.register_function(
+            SYNC,
+            RegisterFunction::new_async(move |_: Value| {
+                let context = iii_activity::ExecutionContext::current();
+                origins.lock().unwrap().push(context);
+                async move { Ok::<_, Error>(json!({ "synced": 1 })) }
+            }),
+        );
+    }
+    ready(&live, &acme).await;
+    let id = create(&acme, schedule("0 0 9 * * Mon-Fri")).await;
+    let state_of = |record: &Value| {
+        record["observed_state"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+
+    live.until("the schedule is a scheduled task", || async {
+        activity(&acme, &id)
+            .await
+            .is_some_and(|r| state_of(&r) == "waiting")
+    })
+    .await;
+    let record = activity(&acme, &id).await.unwrap();
+    assert_eq!(record["kind"], "schedule");
+    assert_eq!(record["name"], "Sync the orders");
+    assert_eq!(record["attributes"]["target"], SYNC);
+    let next = record["attributes"]["next_run_at"]
+        .as_i64()
+        .expect("its next run");
+    assert!(next > Utc::now().timestamp_millis(), "{record}");
+
+    call(&acme, "cron::schedules::pause", json!({ "id": id }))
+        .await
+        .expect("pause");
+    live.until("it is paused", || async {
+        activity(&acme, &id)
+            .await
+            .is_some_and(|r| state_of(&r) == "paused")
+    })
+    .await;
+
+    // A run, paused or not: the target hears where it came from.
+    call(&acme, "cron::schedules::run", json!({ "id": id }))
+        .await
+        .expect("run");
+    live.until("it ran", || async { !origins.lock().unwrap().is_empty() })
+        .await;
+    let origin = origins.lock().unwrap()[0].clone();
+    assert_eq!(origin.started_from.as_deref(), Some("cron"));
+    assert_eq!(
+        origin.started_from_ref.as_deref(),
+        record["id"].as_str(),
+        "the schedule's own activity"
+    );
+
+    call(&acme, "cron::schedules::delete", json!({ "id": id }))
+        .await
+        .expect("delete");
+    live.until("it is gone", || async {
+        activity(&acme, &id)
+            .await
+            .is_some_and(|r| state_of(&r) == "stopped" && r["reason"] == "deleted")
+    })
+    .await;
+}
+
+/// The person controls a saved schedule from the company view: the control
+/// plane asks `cron::activities::command`, each action is the one of
+/// `cron::schedules::*`, and the schedule is in the project it was made in
+/// (ARCHITECTURE-empresa A20).
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn the_control_plane_pauses_resumes_runs_and_stops_a_saved_schedule() {
+    let Some(mut live) = Live::new() else { return };
+    live.start().await;
+    // The stand-in for the control plane: only the worker that registers
+    // `control-plane::status` may ask for an action.
+    let plane = live.connect("control-plane-stand-in").await;
+    plane.register_function(
+        "control-plane::status",
+        RegisterFunction::new(|_: Value| Ok::<_, Error>(json!({ "ok": true }))),
+    );
+    let synced = serve(&plane, SYNC, Duration::ZERO, json!({ "synced": 1 }));
+    ready(&live, &plane).await;
+    let in_p1 = iii_activity::ExecutionContext {
+        project_id: Some("p1".into()),
+        ..iii_activity::ExecutionContext::default()
+    };
+    let made = iii_activity::with_context(
+        &in_p1,
+        call(
+            &plane,
+            "cron::schedules::create",
+            schedule("0 0 9 * * Mon-Fri"),
+        ),
+    )
+    .await
+    .expect("create");
+    let id = made["schedule"]["id"].as_str().unwrap().to_string();
+    let takes = |actions: Value| {
+        let (plane, id) = (plane.clone(), id.clone());
+        move || {
+            let (plane, id, actions) = (plane.clone(), id.clone(), actions.clone());
+            async move {
+                activity(&plane, &id).await.is_some_and(|r| {
+                    r["capabilities"] == actions && r["context"]["project_id"] == "p1"
+                })
+            }
+        }
+    };
+    live.until("it waits, in p1", takes(json!(["pause", "run", "stop"])))
+        .await;
+    let record = activity(&plane, &id).await.unwrap();
+    // A person's call with no tree and no origin: saved by you (D-31).
+    assert_eq!(record["context"]["started_from"], "console");
+    let command = |action: &str| {
+        let request = iii_activity::CommandRequest {
+            command_id: format!("c-{action}"),
+            activity_id: record["id"].as_str().unwrap().to_string(),
+            external_id: id.clone(),
+            kind: "schedule".into(),
+            action: action.into(),
+            args: Value::Null,
+            keep_external_ids: Vec::new(),
+            lease_id: None,
+            authority: iii_activity::Authority::local_user(),
+        };
+        let plane = plane.clone();
+        async move {
+            call(
+                &plane,
+                "cron::activities::command",
+                serde_json::to_value(request).unwrap(),
+            )
+            .await
+            .expect("an answer")
+        }
+    };
+    let enabled = || async {
+        call(&plane, "cron::schedules::get", json!({ "id": id }))
+            .await
+            .map(|got| got["schedule"]["enabled"].clone())
+    };
+
+    assert_eq!(command("pause").await["status"], "completed");
+    assert_eq!(enabled().await.unwrap(), false);
+    live.until("it is paused", takes(json!(["resume", "run", "stop"])))
+        .await;
+
+    assert_eq!(command("resume").await["status"], "completed");
+    assert_eq!(enabled().await.unwrap(), true);
+    live.until("it waits again", takes(json!(["pause", "run", "stop"])))
+        .await;
+
+    assert_eq!(command("run").await["status"], "completed");
+    live.until("it ran", || async { count(&synced) == 1 }).await;
+
+    assert_eq!(command("stop").await["status"], "completed");
+    refused_with(
+        call(&plane, "cron::schedules::get", json!({ "id": id })).await,
+        "SCHEDULE_NOT_FOUND",
+    );
+    live.until("it is gone", || async {
+        activity(&plane, &id)
+            .await
+            .is_some_and(|r| r["reason"] == "deleted" && r["capabilities"] == json!([]))
+    })
+    .await;
 }

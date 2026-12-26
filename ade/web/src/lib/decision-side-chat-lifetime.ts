@@ -185,6 +185,22 @@ export function startDecisionSideChatLifetime(
       }),
     )
   }
+  /** A hold of the call ended, but the call can be held again already. */
+  const removeUnlessHeld = async ({
+    session_id,
+    function_call_id,
+  }: HoldRecord) => {
+    try {
+      const held = await client.call<object | null>('approval::get-pending', {
+        session_id,
+        function_call_id,
+      })
+      if (!held)
+        await removeMatching(`${session_id}/${function_call_id}`, 'held')
+    } catch {
+      // The next list read cleans up.
+    }
+  }
   const reconcile = async () => {
     const [copiesResult, asksResult, holdsResult, boardResult] =
       await Promise.allSettled([
@@ -270,11 +286,7 @@ export function startDecisionSideChatLifetime(
     bind<HoldRecord>(
       HOLD_HANDLER,
       'approval::on-pending-resolved',
-      (event) =>
-        void removeMatching(
-          `${event.session_id}/${event.function_call_id}`,
-          'held',
-        ),
+      (event) => void removeUnlessHeld(event),
     ),
     client.addConnectionStateListener((state) => {
       if (state === 'connected') void reconcile()

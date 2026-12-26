@@ -1732,6 +1732,7 @@ async fn an_external_database_counts_as_held_and_its_ask_settles_once_the_cloud_
         team_id: TEAM.into(),
         env,
         workspace: w.ws.clone(),
+        project: w.h.ctx.store.read(|s| s.project.clone().map(Box::new)),
     };
     iii_cloud::status::put_variables(
         &w.h.ctx,

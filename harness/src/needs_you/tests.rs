@@ -171,6 +171,18 @@ fn a_held_call_is_high_risk_unless_the_gate_marks_it_ordinary() {
         ("ny_a_1_s.fc", Risk::High, "Call shell::exec", 5)
     );
     assert!(draft.quick.is_none());
+    // A gate from before says no line, and one that does is quoted whole.
+    assert_eq!(draft.words, None);
+    let mut told = record.clone();
+    told["words"] = json!("Run `npm publish` in site-loja");
+    told["words_cut"] = json!(true);
+    let told = finish(approval_draft(&told).unwrap(), &tree("s"));
+    assert_eq!(
+        told.words.as_deref(),
+        Some("Run `npm publish` in site-loja")
+    );
+    assert!(told.words_cut);
+    assert_eq!(told.summary, "Call shell::exec");
     // Its title is the session's when the session is the root.
     assert_eq!(
         finish(draft, &tree("s")).title.as_deref(),
@@ -183,7 +195,8 @@ fn a_held_call_is_high_risk_unless_the_gate_marks_it_ordinary() {
     assert_eq!(quick.allow.function_id, approvals::RESOLVE_FN);
     assert_eq!(
         quick.deny.payload,
-        json!({"session_id": "s", "function_call_id": "fc", "decision": "deny"})
+        json!({"session_id": "s", "function_call_id": "fc", "decision": "deny",
+            "pending_at": 5})
     );
     // The namespace the call is held in rides along: the gate allows a call
     // held in another namespace only with it.
@@ -192,7 +205,7 @@ fn a_held_call_is_high_risk_unless_the_gate_marks_it_ordinary() {
     assert_eq!(
         quick.allow.payload,
         json!({"session_id": "s", "function_call_id": "fc", "decision": "allow",
-            "namespace": "project"})
+            "namespace": "project", "pending_at": 5})
     );
     assert_eq!(quick.deny.payload["namespace"], "project");
 
@@ -351,6 +364,14 @@ fn held(call: &str) -> Item {
     item
 }
 
+/// The end, at 1 000, of the hold that began at `pending_at`.
+fn ended(pending_at: i64) -> Ended {
+    Ended {
+        pending_at: Some(pending_at),
+        at: 1_000,
+    }
+}
+
 fn ids(index: &NeedsYou) -> Vec<String> {
     index
         .list(&ListRequest::default())
@@ -368,7 +389,7 @@ fn a_reconcile_leaves_what_live_events_changed_since_it_started() {
     index.approval_created(held("old"), 0);
     let started = index.generation();
     // While the gate's list is read: one call resolves, one is held.
-    index.approval_resolved(&approval_item_id("s", "old"), 1_000);
+    index.approval_resolved(&approval_item_id("s", "old"), &ended(1), 1_000);
     index.approval_created(held("new"), 1_000);
     // The list read before both still names "old" and not "new".
     let listed = BTreeMap::from([(approval_item_id("s", "old"), held("old"))]);
@@ -403,13 +424,13 @@ fn a_reconcile_leaves_what_live_events_changed_since_it_started() {
 fn a_resolved_call_is_remembered_for_a_while_only() {
     let index = NeedsYou::starting_at(0);
     let id = approval_item_id("s", "fc");
-    index.approval_resolved(&id, 1_000);
+    index.approval_resolved(&id, &ended(1), 1_000);
     let later = 1_000 + RESOLVED_MEMORY_MS;
     assert_eq!(index.approval_created(held("fc"), later - 1), []);
     assert_eq!(index.approval_created(held("fc"), later).len(), 1);
 
     let index = NeedsYou::starting_at(0);
-    index.approval_resolved(&id, 1_000);
+    index.approval_resolved(&id, &ended(1), 1_000);
     let listed = || BTreeMap::from([(id.clone(), held("fc"))]);
     let started = index.generation();
     assert!(
@@ -423,6 +444,68 @@ fn a_resolved_call_is_remembered_for_a_while_only() {
         (1, vec![id.clone()]),
         "the gate still holds it"
     );
+}
+
+// Prevents: a call allowed and held again at once, for something else (a
+// folder it needs), hidden from the person as an echo of the first hold.
+#[test]
+fn a_call_held_again_after_its_answer_shows_at_once() {
+    let id = approval_item_id("s", "fc");
+    let mut again = held("fc");
+    again.since_ms = 1_001;
+    let index = NeedsYou::starting_at(0);
+    index.approval_resolved(&id, &ended(1), 1_000);
+    assert_eq!(index.approval_created(held("fc"), 1_002), [], "the echo");
+    assert_eq!(index.approval_created(again.clone(), 1_002).len(), 1);
+
+    let index = NeedsYou::starting_at(0);
+    index.approval_resolved(&id, &ended(1), 1_000);
+    let listed = BTreeMap::from([(id.clone(), again)]);
+    index.reconcile_approvals(index.generation(), listed, true, 1_002);
+    assert_eq!(ids(&index), [id]);
+}
+
+// Prevents: a call held again right after its answer gone from Needs you
+// until the next reconcile, because the end of its first hold was heard
+// after the second began: events come in any order (D-115).
+#[test]
+fn the_end_of_a_hold_closes_that_hold_only() {
+    let id = approval_item_id("s", "fc");
+    let since = |index: &NeedsYou| index.get(&id).map(|item| item.since_ms);
+    let hold = |since_ms: i64| Item {
+        since_ms,
+        ..held("fc")
+    };
+    let index = NeedsYou::starting_at(0);
+    index.approval_created(hold(1), 1);
+    // Held again before the gate said that the first hold was over.
+    assert_eq!(index.approval_created(hold(900), 900).len(), 1);
+    assert_eq!(index.approval_resolved(&id, &ended(1), 1_000), []);
+    assert_eq!(since(&index), Some(900), "it still waits");
+    assert_eq!(index.approval_created(hold(1), 1_001), [], "the echo");
+    assert_eq!(index.approval_resolved(&id, &ended(900), 1_002).len(), 1);
+    assert_eq!(since(&index), None);
+    // Heard again, the end of the first does not bring the second back.
+    index.approval_resolved(&id, &ended(1), 1_003);
+    assert_eq!(index.approval_created(hold(900), 1_004), []);
+
+    // The new hold heard after the end of the first, though it began before.
+    let index = NeedsYou::starting_at(0);
+    index.approval_resolved(&id, &ended(1), 1_000);
+    assert_eq!(index.approval_created(hold(900), 1_001).len(), 1);
+
+    // An older gate does not say which hold: only one that began before its
+    // end can be it.
+    let older = Ended {
+        pending_at: None,
+        at: 1_000,
+    };
+    let index = NeedsYou::starting_at(0);
+    index.approval_created(hold(1_001), 1_001);
+    assert_eq!(index.approval_resolved(&id, &older, 1_002), []);
+    assert_eq!(since(&index), Some(1_001));
+    index.apply(&id, Some(hold(1)));
+    assert_eq!(index.approval_resolved(&id, &older, 1_003).len(), 1);
 }
 
 // Prevents: a gate list cut at its page cap clearing every held call

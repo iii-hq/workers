@@ -227,7 +227,7 @@ impl StartGate {
         }
     }
 
-    fn check(&self, function_id: &str) -> Result<(), String> {
+    pub(crate) fn check(&self, function_id: &str) -> Result<(), String> {
         match &*self.slot() {
             Some(Ok(())) => Ok(()),
             None => Err(format!(

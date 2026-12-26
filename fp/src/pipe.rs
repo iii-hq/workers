@@ -300,6 +300,17 @@ pub(crate) fn remote_scoped_step(function_id: &str) -> bool {
 /// pipe must stay needs_approval. Residual, accepted: an rbac boundary that
 /// exposes fp::pipe while denying shell::* could launder a scope through a
 /// non-harness call; shell-side caller verification is tracked follow-up.
+/// The provider contract's functions only the control plane calls.
+const ACTIVITY_PROVIDER_LEAVES: [&str; 7] = [
+    "::activities::command",
+    "::activities::respond",
+    "::activities::inspect",
+    "::activities::snapshot",
+    "::activities::start",
+    "::activities::message",
+    "::activities::transcript",
+];
+
 pub(crate) fn forbidden_step(
     function_id: &str,
     approval_gate_running: bool,
@@ -405,7 +416,9 @@ fn forbidden_unprefixed_step(
         "iii-cloud::deploy"
             | "iii-cloud::api::write"
             | "iii-cloud::secret::provide"
+            | "iii-cloud::handoff::allows"
             | "iii-cloud::handoff::bind"
+            | "iii-cloud::handoff::check_again"
             | "iii-cloud::handoff::reach"
             | "iii-cloud::handoff::stop"
             | "iii-cloud::project::create"
@@ -426,10 +439,15 @@ fn forbidden_unprefixed_step(
             | "iii-cloud::disconnect"
             | "iii-cloud::project::forget"
             | "iii-cloud::check::cancel"
+            | "iii-cloud::project::checkout"
             | "iii-cloud::stream::follow"
             | "iii-cloud::stream::unfollow"
             | "iii-cloud::on-change"
             | "iii-cloud::on-config-change"
+            | "iii-cloud::on-federation"
+            | "iii-cloud::on-chat-frames"
+            | "iii-cloud::on-pre-generate"
+            | "iii-cloud::on-first-step"
             | "iii-cloud::ui-content"
             | "iii-cloud::native-ui"
             | "iii-cloud::on-log"
@@ -443,6 +461,50 @@ fn forbidden_unprefixed_step(
             "iii cloud's page actions (deploy, values, secrets, a new project or environment) \
              are not supported in a pipe — steps run with worker authority, which would bypass \
              the agent-level deny on them",
+        );
+    }
+    // It begins a work in the person's name, by the marks of the turn that asks,
+    // which a step does not carry: iii-cloud would refuse it too.
+    if function_id == "iii-cloud::publish" {
+        return Some(
+            "`iii-cloud::publish` is not supported in a pipe: call it by itself, in the turn where \
+             the person asked to publish. Never use git push instead",
+        );
+    }
+    // The local control plane's person-only functions and the provider
+    // contract's control-plane-only leaves (iii-permissions.yaml): a provider's
+    // snapshot lists every project's activities, and command / respond /
+    // inspect / start / message act for the person; a transcript reads a
+    // conversation. New work, scoped conversations, the channels and the chat
+    // keys are the person's too, and so are the received messages: a channel
+    // reports them, the control plane alone sends the person's answer.
+    if matches!(
+        function_id,
+        "control-plane::attention::respond"
+            | "control-plane::federation::set"
+            | "control-plane::remote::execute"
+            | "control-plane::remote::order"
+            | "control-plane::attention::put_live"
+            | "control-plane::resources::request"
+            | "control-plane::resources::release"
+            | "control-plane::work::start"
+            | "control-plane::work::opened"
+            | "control-plane::chat::open"
+            | "control-plane::federation::chat_keys"
+            | "control-plane::federation::others"
+            | "control-plane::summary::seen"
+            | "control-plane::messages::received"
+            | "control-plane::messages::send"
+            | "system::processes::stop"
+    ) || function_id.starts_with("control-plane::channels::")
+        || function_id.ends_with("::inbound::reply")
+        || ACTIVITY_PROVIDER_LEAVES
+            .iter()
+            .any(|leaf| function_id.ends_with(leaf))
+    {
+        return Some(
+            "control-plane functions are not supported in a pipe — steps run with worker \
+             authority, which would bypass the agent-level deny on them",
         );
     }
     // Choosing who hears the person writes Voice's settings and may send the
@@ -1372,6 +1434,16 @@ mod tests {
         // (iii-permissions.yaml), the ALLOWED_ON_PURPOSE ids excepted on purpose
         for (function, needle) in [
             ("shell::config-status", "control-plane"),
+            ("control-plane::attention::respond", "control-plane"),
+            ("control-plane::remote::execute", "control-plane"),
+            ("control-plane::remote::order", "control-plane"),
+            ("control-plane::attention::put_live", "control-plane"),
+            ("harness::activities::command", "control-plane"),
+            ("shell::activities::snapshot", "control-plane"),
+            ("system::processes::stop", "control-plane"),
+            ("control-plane::messages::received", "control-plane"),
+            ("control-plane::messages::send", "control-plane"),
+            ("slack::inbound::reply", "control-plane"),
             ("shell::kill-session-jobs", "control-plane"),
             ("shell::workspace::roots", "control-plane"),
             ("fp::pipe", "nest"),
@@ -1731,6 +1803,16 @@ mod tests {
         for id in denied {
             let id = format!("iii-cloud::{id}");
             assert!(forbidden_step(&id, false).is_some(), "{id} is not refused");
+        }
+    }
+
+    /// It begins a work in the person's name, by the marks of the turn that asks, and a step has none.
+    #[test]
+    fn publishing_is_refused_with_who_calls_it() {
+        for gate in [false, true] {
+            let refused = forbidden_step("iii-cloud::publish", gate).expect("refused");
+            assert!(refused.contains("call it by itself"), "{refused}");
+            assert!(refused.contains("Never use git push instead"), "{refused}");
         }
     }
 

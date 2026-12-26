@@ -15,6 +15,7 @@ name = "slack"
 path = "src/lib.rs"
 
 [dependencies]
+iii-activity = { path = "../crates/activity" }
 iii-sdk = "=0.27.0"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time"] }
 serde = { version = "1", features = ["derive"] }

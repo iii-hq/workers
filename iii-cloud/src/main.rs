@@ -98,6 +98,8 @@ async fn run() -> Result<()> {
     iii_cloud::functions::register_all(&iii, &ctx);
     tokio::spawn(iii_cloud::run::clean_stale(stale));
     iii_cloud::ui::register(&iii);
+    // The link to iii cloud: sharing is read from the control plane, which may start later.
+    iii_cloud::fleet::start(&ctx);
     let _native_ui = iii_cloud::native_ui::register(&iii);
     // Resume the deploys that were still running, and open the environments' event streams.
     iii_cloud::watch::resume(&ctx);

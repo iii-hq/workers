@@ -169,6 +169,14 @@ export function isDeniedOutput(v: unknown): boolean {
   )
 }
 
+/** Stopped before it ran, by the gate or by a worker's hook (the harness's `hook_denied`). */
+export function isRefusedOutput(v: unknown): boolean {
+  if (isDeniedOutput(v)) return true
+  if (!isErrorOutput(v)) return false
+  const { error } = v as { error?: { details?: { error?: unknown } | null } }
+  return error?.details?.error === 'hook_denied'
+}
+
 function formatJson(value: unknown): string {
   try {
     return JSON.stringify(value, null, 2)
@@ -720,10 +728,15 @@ export function FunctionCallCard({
   // payload underneath; pending approvals open themselves because they
   // require action.
   const expandedSurface = open || pending
-  const [submitting, setSubmitting] = useState<
-    'approve' | 'deny' | 'always_allow' | null
-  >(null)
+  const [submitted, setSubmitted] = useState<{
+    kind: 'approve' | 'deny' | 'always_allow'
+    pendingAt: number | undefined
+  } | null>(null)
+  // An answer is to one hold: held again for something else, the call asks anew.
+  const submitting =
+    submitted?.pendingAt === message.pendingAt ? submitted?.kind : undefined
   const [submitError, setSubmitError] = useState<string | null>(null)
+  const [wholeCall, setWholeCall] = useState(false)
 
   const customPreview = unloaded
     ? null
@@ -758,28 +771,50 @@ export function FunctionCallCard({
   const displayAction = terminalRender?.renderer.metadata?.displayAction
   const expandableCustomDisplay =
     displayCustomTerminal && displayAction === 'expand'
+  // What a held call does, in the gate's words, says it better than its JSON,
+  // which stays one press away. Of a function the gate has no words for, they
+  // are the call itself: the pane shows it better.
+  const asks =
+    pending &&
+    !customPreview &&
+    !message.filesystemAccess &&
+    !message.asks?.words.startsWith(`Call ${message.functionId}`)
+      ? message.asks
+      : undefined
   // The top request pane renders only while the call is in flight and no
   // richer view covers it; the settled (done) branch below renders its own
   // request/response panes, so showing it there would duplicate the pane.
   const showRequestPaneAbove = pending
-    ? !customPreview
+    ? !customPreview && (!asks || asks.cut || wholeCall)
     : running
       ? !hasCustomTerminal && streamingTail === undefined
       : false
+
+  // The error stays here: the prompt remounts when the call is held again, and
+  // the person still reads why their answer decided nothing.
+  const runResolveFilesystemAccess = async (action: FilesystemAccessAction) => {
+    setSubmitError(null)
+    try {
+      await onResolveFilesystemAccess?.(action)
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : String(err))
+      throw err
+    }
+  }
 
   const runResolve = async (kind: 'approve' | 'deny' | 'always_allow') => {
     const handler =
       kind === 'approve' ? onApprove : kind === 'deny' ? onDeny : onAlwaysAllow
     if (!handler || submitting) return
     setSubmitError(null)
-    setSubmitting(kind)
+    setSubmitted({ kind, pendingAt: message.pendingAt })
     try {
       await handler()
       // Leave `submitting` set; the message patches once the resurrected
       // execution emits real events (pendingApproval flips off, output
       // arrives), at which point this whole pending block stops rendering.
     } catch (err) {
-      setSubmitting(null)
+      setSubmitted(null)
       setSubmitError(err instanceof Error ? err.message : String(err))
     }
   }
@@ -992,6 +1027,25 @@ export function FunctionCallCard({
         </div>
       ) : open && !displayCustomTerminal ? (
         <div className="chat-tool-row__body">
+          {asks ? (
+            <div
+              className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-3 py-2.5 font-inter text-body text-ink"
+              data-approval-asks=""
+            >
+              <p className="min-w-0 break-words">{asks.words}</p>
+              {asks.cut ? null : (
+                <Button
+                  variant="link"
+                  size="sm"
+                  data-message-action="whole-call"
+                  aria-expanded={wholeCall}
+                  onClick={() => setWholeCall((v) => !v)}
+                >
+                  {wholeCall ? 'Hide the call' : 'See the whole call'}
+                </Button>
+              )}
+            </div>
+          ) : null}
           {pending && customPreview ? (
             <div className="border-b border-edge">{customPreview}</div>
           ) : showRequestPaneAbove ? (
@@ -1063,14 +1117,15 @@ export function FunctionCallCard({
       {pending && filesystemAccess ? (
         <FilesystemAccessPrompt
           // A held call can be re-parked with a fresh access request (same
-          // function_call_id, different root) — remount so submitting/confirm
-          // state from the previous round never wedges the buttons.
-          key={`${filesystemAccess.requestedRoot} ${filesystemAccess.attemptedPath ?? ''}`}
+          // function_call_id) — remount so submitting/confirm state from the
+          // previous round never wedges the buttons.
+          key={`${message.pendingAt} ${filesystemAccess.requestedRoot} ${filesystemAccess.attemptedPath ?? ''}`}
           requestedRoot={filesystemAccess.requestedRoot}
           workingDir={workingDir}
           namespace={message.namespace}
           onceOnly={filesystemAccess.onceOnly}
-          onResolve={(action) => onResolveFilesystemAccess?.(action)}
+          onResolve={runResolveFilesystemAccess}
+          error={submitError}
           onManage={onManageFilesystemAccess}
           disabled={!onResolveFilesystemAccess}
         />
@@ -1081,7 +1136,10 @@ export function FunctionCallCard({
               ? `Execution is paused until you approve or deny this call in namespace ${message.namespace}.`
               : 'Execution is paused until you approve or deny this call.'}
           </p>
-          <div className="flex items-center gap-2" data-approval-actions="">
+          <div
+            className="flex flex-wrap items-center gap-2"
+            data-approval-actions=""
+          >
             <Button
               data-message-action="approve"
               onClick={() => void runResolve('approve')}
@@ -1097,8 +1155,10 @@ export function FunctionCallCard({
             >
               {submitting === 'deny' ? 'denying…' : 'deny'}
             </Button>
-            {onAlwaysAllow ? (
+            {onAlwaysAllow && !message.asksEveryTime ? (
               <AlwaysAllowButton
+                // Its question is about the hold it was opened on.
+                key={message.pendingAt}
                 functionId={message.functionId}
                 namespace={message.namespace}
                 onConfirm={() => void runResolve('always_allow')}

@@ -48,6 +48,7 @@ use crate::functions::handoff::WaitingHandoff;
 use crate::functions::{doctor, resize};
 use crate::html_render::Renderer;
 use crate::pdf_render::{RenderGuard, RenderSlots};
+use iii_activity::ExecutionContext;
 
 /// Truncation caps for values that end up in ring buffers and event
 /// payloads — a page can log megabytes; the model reads a summary.
@@ -554,6 +555,10 @@ pub struct Tab {
     /// through; None for every other tab (they use the browser's own
     /// network path).
     pub proxy: Option<TabProxy>,
+    /// Who opened the tab (the Execution Context of the call that started
+    /// it), kept for the activity record (`tabs.json` holds it too, so a
+    /// tab that sleeps and comes back is still attributed).
+    pub activity_context: Option<ExecutionContext>,
 }
 
 /// A per-tab proxy: set on the tab's own browser context when its page
@@ -586,6 +591,9 @@ struct TabRecord {
     history: Vec<HistoryVisit>,
     #[serde(default)]
     nav: NavStack,
+    /// `iii_activity::ExecutionContext` of whoever opened the tab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    activity_context: Option<ExecutionContext>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -807,6 +815,7 @@ impl Tab {
                 .unwrap_or_else(|p| p.into_inner())
                 .clone(),
             nav: self.nav.lock().unwrap_or_else(|p| p.into_inner()).clone(),
+            activity_context: self.activity_context.clone(),
         }
     }
 }
@@ -2039,6 +2048,8 @@ pub struct OpenRequest {
     pub ttl_ms: Option<u64>,
     /// Incognito tabs only; checked by `sessions::check_proxy`.
     pub proxy: Option<TabProxy>,
+    /// The caller's Execution Context, stored with the tab.
+    pub context: Option<ExecutionContext>,
 }
 
 /// The browser: the tab list, the live pages, the shared Chromium process,
@@ -2069,6 +2080,9 @@ pub struct Sessions {
     pub config: SharedConfig,
     pub emitter: Arc<Emitter>,
     pub iii: Arc<iii_sdk::IIIClient>,
+    /// The activity provider, once `activities::register` set it. Every
+    /// change of a tab is published through it after the change is made.
+    activities: std::sync::OnceLock<Arc<crate::activities::Provider>>,
 }
 
 impl Sessions {
@@ -2093,6 +2107,7 @@ impl Sessions {
             config,
             emitter,
             iii,
+            activities: std::sync::OnceLock::new(),
         });
         sessions.restore();
         for tab in sessions.list_tabs() {
@@ -2224,6 +2239,7 @@ impl Sessions {
                 downloads: Mutex::new(Vec::new()),
                 downloads_dir: Some(downloads_dir.clone()),
                 proxy: None,
+                activity_context: record.activity_context,
             }));
         }
         self.counter.store(max_slot, Ordering::Relaxed);
@@ -2350,6 +2366,7 @@ impl Sessions {
             downloads: Mutex::new(Vec::new()),
             downloads_dir,
             proxy: request.proxy,
+            activity_context: request.context,
         });
         self.tabs
             .lock()
@@ -2808,7 +2825,7 @@ impl Sessions {
                 self.emit_updated(&session.tab, false).await;
             } else {
                 self.remove_tab(&session.id);
-                self.emit_stopped(&session.id, "crashed").await;
+                self.emit_stopped(&session.tab, "crashed").await;
             }
         }
     }
@@ -2863,7 +2880,21 @@ impl Sessions {
         }
     }
 
+    /// Hands the activity provider the tab as it is now (after the change).
+    /// A tab that has a live page is open and awake, one without is asleep.
+    pub async fn publish(&self, tab: &Tab) {
+        if let Some(provider) = self.activities.get() {
+            provider.upsert(tab, self.get(&tab.id).is_some()).await;
+        }
+    }
+
+    /// Sets the activity provider; only the first call counts.
+    pub fn set_activities(&self, provider: Arc<crate::activities::Provider>) {
+        let _ = self.activities.set(provider);
+    }
+
     async fn emit_updated(&self, tab: &Tab, active: bool) {
+        self.publish(tab).await;
         self.emitter
             .emit(
                 EventKind::SessionUpdated,
@@ -2879,7 +2910,11 @@ impl Sessions {
             .await;
     }
 
-    async fn emit_stopped(&self, id: &str, reason: &str) {
+    async fn emit_stopped(&self, tab: &Tab, reason: &str) {
+        if let Some(provider) = self.activities.get() {
+            provider.closed(tab, reason).await;
+        }
+        let id = tab.id.as_str();
         self.emitter
             .emit(
                 EventKind::SessionStopped,
@@ -2939,6 +2974,7 @@ impl Sessions {
         url: Option<String>,
         adopt_url_substring: Option<String>,
         read_only: bool,
+        context: Option<ExecutionContext>,
     ) -> Result<Arc<Session>, String> {
         let cfg = self.config.load_full();
         if self.live_count() as u64 >= cfg.max_sessions {
@@ -3015,6 +3051,7 @@ impl Sessions {
             downloads: Mutex::new(Vec::new()),
             downloads_dir: None,
             proxy: None,
+            activity_context: context,
         });
         let session = Arc::new(Session {
             id: id.clone(),
@@ -3232,7 +3269,7 @@ impl Sessions {
         if tab.persists() {
             self.persist();
         }
-        self.emit_stopped(id, reason).await;
+        self.emit_stopped(&tab, reason).await;
         if close_browser {
             self.shutdown_browser_if_idle(None).await;
         }
@@ -4896,6 +4933,7 @@ async fn note_navigation(sessions: &Arc<Sessions>, session: &Arc<Session>, url: 
     if session.tab.persists() {
         sessions.persist();
     }
+    sessions.publish(&session.tab).await;
     sessions
         .emitter
         .emit(
@@ -6031,6 +6069,38 @@ fn log_level(l: &cdp_log::LogEntryLevel) -> String {
 }
 
 #[cfg(test)]
+impl Tab {
+    /// A regular, asleep tab for unit tests (here and in `activities`).
+    pub(crate) fn for_test(id: &str, url: &str, title: &str) -> Tab {
+        Tab {
+            id: id.to_string(),
+            incognito: false,
+            read_only: false,
+            attached: false,
+            created_ms: 1,
+            ttl_ms: None,
+            last_used_ms: AtomicU64::new(1),
+            activity: tokio::sync::Notify::new(),
+            expiry: Mutex::new(None),
+            frame_seq: AtomicU64::new(0),
+            ref_counter: AtomicU64::new(0),
+            pick_counter: AtomicU64::new(0),
+            next_element_id: AtomicU64::new(1),
+            dom_counter: AtomicU64::new(0),
+            url: Mutex::new(url.to_string()),
+            title: Mutex::new(title.to_string()),
+            favicon: Mutex::new(String::new()),
+            history: Mutex::new(Vec::new()),
+            nav: Mutex::new(NavStack::default()),
+            downloads: Mutex::new(Vec::new()),
+            downloads_dir: None,
+            proxy: None,
+            activity_context: None,
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -6334,30 +6404,7 @@ mod tests {
     }
 
     fn tab(url: &str, title: &str) -> Tab {
-        Tab {
-            id: "b1".to_string(),
-            incognito: false,
-            read_only: false,
-            attached: false,
-            created_ms: 1,
-            ttl_ms: None,
-            last_used_ms: AtomicU64::new(1),
-            activity: tokio::sync::Notify::new(),
-            expiry: Mutex::new(None),
-            frame_seq: AtomicU64::new(0),
-            ref_counter: AtomicU64::new(0),
-            pick_counter: AtomicU64::new(0),
-            next_element_id: AtomicU64::new(1),
-            dom_counter: AtomicU64::new(0),
-            url: Mutex::new(url.to_string()),
-            title: Mutex::new(title.to_string()),
-            favicon: Mutex::new(String::new()),
-            history: Mutex::new(Vec::new()),
-            nav: Mutex::new(NavStack::default()),
-            downloads: Mutex::new(Vec::new()),
-            downloads_dir: None,
-            proxy: None,
-        }
+        Tab::for_test("b1", url, title)
     }
 
     #[test]
@@ -6438,6 +6485,10 @@ mod tests {
                 index: 0,
                 pending: None,
             },
+            activity_context: Some(ExecutionContext {
+                activity_id: Some("default:harness:agent.session:s_1".to_string()),
+                ..ExecutionContext::default()
+            }),
         };
         let json = serde_json::to_string(&TabStore {
             next_slot: 7,
@@ -6450,6 +6501,20 @@ mod tests {
         assert_eq!(back.tabs[0].ttl_ms, Some(5_000));
         assert_eq!(back.tabs[0].nav.urls, ["https://a.test/"]);
         assert_eq!(back.tabs[0].favicon, "data:image/png;base64,AAAA");
+        assert_eq!(
+            back.tabs[0]
+                .activity_context
+                .as_ref()
+                .and_then(|c| c.activity_id.as_deref()),
+            Some("default:harness:agent.session:s_1")
+        );
+    }
+
+    #[test]
+    fn a_tab_saved_before_activities_has_no_context() {
+        let old = r#"{"id":"b1","url":"https://a.test/","title":"A","created_ms":1}"#;
+        let record: TabRecord = serde_json::from_str(old).unwrap();
+        assert!(record.activity_context.is_none());
     }
 }
 

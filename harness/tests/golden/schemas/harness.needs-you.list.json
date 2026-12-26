@@ -98,6 +98,17 @@
               "string",
               "null"
             ]
+          },
+          "words": {
+            "description": "What a held call does, and to what, in one line, as approval-gate wrote it. It may carry a command or a path, so a surface that sends an item outside this machine uses `summary`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "words_cut": {
+            "description": "The call does something `words` does not say, or says shortened.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -131,6 +142,13 @@
         "description": "The card or held call an item stands for.",
         "properties": {
           "function_call_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "function_id": {
+            "description": "The function a held call is for (an `approval` item): the one thing of a held call the local control plane may show off the machine.",
             "type": [
               "string",
               "null"

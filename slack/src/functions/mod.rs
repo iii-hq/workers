@@ -214,6 +214,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     events::register(iii, deps);
     interactions::register(iii, deps);
     bindings::register(iii, deps);
+    // Attention channel: the control plane delivers what needs the person here.
+    crate::channel::register(iii, deps);
     tracing::info!("all slack functions registered");
 }
 

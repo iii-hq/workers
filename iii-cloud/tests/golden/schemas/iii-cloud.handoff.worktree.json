@@ -51,7 +51,7 @@
         "description": "What the worktree started from: the person's commit it took, else the environment's head."
       },
       "branch": {
-        "description": "The fix branch, `iii-cloud/ready-<env>` (or `-2`, ...).",
+        "description": "The fix branch, `iii-cloud/ready-<env>-<this machine>` (or `-2`, ...).",
         "type": "string"
       },
       "conflict": {

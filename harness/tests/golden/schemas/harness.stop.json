@@ -3,6 +3,13 @@
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
+      "keep_job_ids": {
+        "description": "Jobs the stop leaves running: they are shared with other work (the local control plane names them). Passed to `shell::kill-session-jobs` as `except_job_ids`; a stop that names none kills every job of the tree.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "quiet_deadlines": {
         "description": "For a stop that means no more turns: a session parked while observing has no turn to cancel, so also record the stop on it. Its observer's deadline then retires it without starting a turn, and the last one ends the session as cancelled; a delivery still notifies it. Omit to leave a parked session to end on its observer's next notification, its deadline included.",
         "type": "boolean"

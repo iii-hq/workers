@@ -265,11 +265,11 @@ one row per session:
 
 That output has no versioned contract, so a value this worker does not know
 reads as `unknown`, and a failed or unreadable listing leaves only the
-headless rows, with the reason in `detail`. By default a host session is
+headless rows, with the reason in `detail`. With `external_sessions` off, a host session is
 listed only when this worker saw it (its hooks reached
 `claude::terminal::activity`) or it runs in a console terminal; the others are
-counted in `detail`. Set `external_sessions: true` to list every session on
-that host.
+counted in `detail`. `external_sessions` is on by default, which lists every
+session on that host; set it to `false` to keep only this worker's.
 
 `claude::agents::stop` (`{ id }`, the Claude Code session id) stops one
 background session by the short id a fresh listing gives it. It refuses, with a
@@ -514,8 +514,8 @@ defaults:
 
 approval_gate: false           # route tool permissions through policy::check_permissions
 claude_executable: ""          # path to the claude CLI; empty = SDK default resolution
-external_sessions: false       # claude::agents::list shows every session on the terminal host, and
-                               # its background ones may be opened and stopped
+external_sessions: true        # claude::agents::list shows every session on the terminal host, and
+                               # its background ones may be opened and stopped (false = only this worker's)
 
 terminal:                      # the console terminal page — a DIFFERENT host: the ide worker's
   executable: ""               # path to `claude` there; empty = resolve on PATH there

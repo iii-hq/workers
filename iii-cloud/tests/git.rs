@@ -136,7 +136,7 @@ async fn use_makes_a_worktree_from_origin_and_leaves_the_checkout_alone() {
     let p = use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
     let ws = p.workspace.clone().unwrap();
     assert_eq!(ws.mode, WorkspaceMode::Worktree);
-    assert_eq!(ws.branch, "iii-cloud/ready-production");
+    assert_eq!(ws.branch, "iii-cloud/ready-production-0a1b2");
     assert_eq!(
         std::path::PathBuf::from(&ws.path),
         r.checkout.parent().unwrap().join("hello-iii-iii-cloud")
@@ -274,7 +274,7 @@ async fn a_failed_worktree_keeps_gits_first_line_as_the_fix() {
     assert!(fix.starts_with("fatal:") && !fix.contains('\n'), "{fix}");
 }
 
-/// `iii-cloud/ready-production` pushed with the agent's `commits` on top of
+/// `iii-cloud/ready-production-0a1b2` pushed with the agent's `commits` on top of
 /// main (from a clone, so the checkout knows it only from origin).
 fn pushed_fix(r: &Repo, files: &[&str]) -> String {
     let t = r.root.path().join("agent");
@@ -282,13 +282,19 @@ fn pushed_fix(r: &Repo, files: &[&str]) -> String {
         r.root.path(),
         &["clone", "-q", r.origin.to_str().unwrap(), "agent"],
     );
-    git(&t, &["checkout", "-q", "-b", "iii-cloud/ready-production"]);
+    git(
+        &t,
+        &["checkout", "-q", "-b", "iii-cloud/ready-production-0a1b2"],
+    );
     for f in files {
         std::fs::write(t.join(f), f).unwrap();
         git(&t, &["add", "."]);
         git(&t, &["commit", "-q", "-m", &format!("Add {f}")]);
     }
-    git(&t, &["push", "-q", "origin", "iii-cloud/ready-production"]);
+    git(
+        &t,
+        &["push", "-q", "origin", "iii-cloud/ready-production-0a1b2"],
+    );
     git(&t, &["rev-parse", "HEAD"])
 }
 
@@ -304,7 +310,7 @@ async fn an_earlier_fix_branch_is_resumed_with_its_commits_and_the_base_brought_
         &r.checkout,
         &[
             "branch",
-            "iii-cloud/ready-production",
+            "iii-cloud/ready-production-0a1b2",
             &format!("{pushed}~1"),
         ],
     );
@@ -313,7 +319,7 @@ async fn an_earlier_fix_branch_is_resumed_with_its_commits_and_the_base_brought_
     let p = use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
     let w = p.workspace.unwrap();
     assert_eq!(
-        w.branch, "iii-cloud/ready-production",
+        w.branch, "iii-cloud/ready-production-0a1b2",
         "the same name, not -2"
     );
     let ws = std::path::PathBuf::from(&w.path);
@@ -327,10 +333,13 @@ async fn an_earlier_fix_branch_is_resumed_with_its_commits_and_the_base_brought_
     );
     assert_eq!(
         git(&ws, &["log", "-1", "--format=%s"]),
-        "Merge main into iii-cloud/ready-production"
+        "Merge main into iii-cloud/ready-production-0a1b2"
     );
     assert_eq!(
-        git(&r.origin, &["rev-parse", "iii-cloud/ready-production"]),
+        git(
+            &r.origin,
+            &["rev-parse", "iii-cloud/ready-production-0a1b2"]
+        ),
         pushed,
         "nothing pushed"
     );
@@ -340,6 +349,159 @@ async fn an_earlier_fix_branch_is_resumed_with_its_commits_and_the_base_brought_
             .store
             .read(|s| s.worktree_started.keys().all(|k| !k.starts_with(&w.path)))
     );
+}
+
+/// The name of before: every machine's, so a push to it could meet a colleague's.
+const OLD: &str = "iii-cloud/ready-production";
+const OWN: &str = "iii-cloud/ready-production-0a1b2";
+
+/// What a worker of an earlier version left here: its worktree on `ready-production`, with a commit.
+fn old_worktree(r: &Repo) -> std::path::PathBuf {
+    let ws = r.root.path().join("work/hello-iii-iii-cloud");
+    let path = ws.to_str().unwrap();
+    git(&r.checkout, &["worktree", "add", "-q", "-b", OLD, path]);
+    add(&ws, "mine");
+    ws
+}
+
+fn add(dir: &std::path::Path, file: &str) -> String {
+    std::fs::write(dir.join(file), file).unwrap();
+    git(dir, &["add", "."]);
+    git(dir, &["commit", "-q", "-m", &format!("Add {file}")]);
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+/// A colleague's clone pushes a commit to `ready-production`, on top of what is there.
+fn colleague_pushes(r: &Repo) -> String {
+    let theirs = r.elsewhere();
+    let on_origin = format!("refs/remotes/origin/{OLD}");
+    let there = git(&theirs.checkout, &["for-each-ref", &on_origin]);
+    let base = if there.is_empty() {
+        "origin/main"
+    } else {
+        &on_origin
+    };
+    git(&theirs.checkout, &["checkout", "-q", "-B", OLD, base]);
+    let commit = add(&theirs.checkout, "theirs");
+    git(&theirs.checkout, &["push", "-q", "origin", OLD]);
+    commit
+}
+
+#[tokio::test]
+async fn an_old_name_that_is_only_on_github_is_a_colleagues_and_is_left_alone() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    let theirs = colleague_pushes(&r);
+    // The person looked at it: a local branch this worker never worked on.
+    git(&r.checkout, &["fetch", "-q", "origin"]);
+    git(
+        &r.checkout,
+        &["branch", "-q", OLD, &format!("origin/{OLD}")],
+    );
+    let w = use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
+    let w = w.workspace.unwrap();
+    assert_eq!(w.branch, OWN);
+    assert!(!std::path::Path::new(&w.path).join("theirs").exists());
+    for repository in [&r.origin, &r.checkout] {
+        assert_eq!(git(repository, &["rev-parse", OLD]), theirs);
+    }
+}
+
+#[tokio::test]
+async fn an_old_worktree_goes_on_with_its_work_under_this_machines_name() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    let ws = old_worktree(&r);
+    git(&ws, &["push", "-q", "-u", "origin", OLD]);
+    let use_it = || async {
+        let p = use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
+        p.workspace.unwrap()
+    };
+    // Its work is on GitHub, maybe in a pull request: the name stays while that is not finished.
+    let w = use_it().await;
+    assert_eq!(
+        (w.branch.as_str(), std::path::Path::new(&w.path)),
+        (OLD, ws.as_path())
+    );
+
+    // A colleague pushed on top of it: from here on the two are apart, and nobody loses a commit.
+    let mine = git(&ws, &["rev-parse", "HEAD"]);
+    let theirs = colleague_pushes(&r);
+    let w = use_it().await;
+    assert_eq!(
+        (w.branch.as_str(), std::path::Path::new(&w.path)),
+        (OWN, ws.as_path())
+    );
+    assert_eq!(git(&ws, &["rev-parse", "HEAD"]), mine);
+    git(
+        &ws,
+        &["push", "-q", "--force-with-lease", "-u", "origin", "HEAD"],
+    );
+    assert_eq!(git(&r.origin, &["rev-parse", OLD]), theirs);
+    assert_eq!(git(&r.origin, &["rev-parse", OWN]), mine);
+    assert_eq!(use_it().await.branch, OWN, "the same one from then on");
+}
+
+#[tokio::test]
+async fn an_agent_at_work_in_an_old_worktree_follows_its_new_name() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    let ws = old_worktree(&r);
+    git(&ws, &["push", "-q", "-u", "origin", OLD]);
+    use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
+    let check = a_check(ENV, &git(&ws, &["rev-parse", "HEAD"]));
+    let request = HandoffRequest {
+        kind: HandoffKind::Ready,
+        check_id: Some(check.id.clone()),
+        ..Default::default()
+    };
+    h.ctx.store.update(|s| s.put_check_for(check, true));
+    iii_cloud::handoff::create(&h.ctx, request).await.unwrap();
+    let on = || h.ctx.store.read(|s| s.handoffs[0].branch.clone());
+    assert_eq!(on(), OLD);
+    colleague_pushes(&r);
+    use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
+    assert_eq!(on(), OWN);
+}
+
+#[tokio::test]
+async fn an_old_branch_whose_worktree_is_gone_is_resumed_when_this_worker_made_it() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    let ws = old_worktree(&r);
+    let mine = git(&ws, &["rev-parse", "HEAD"]);
+    let key = format!("{}\n{OLD}", ws.display());
+    h.ctx.store.update(|s| {
+        s.worktree_started
+            .insert(key, "2026-01-01T00:00:00Z".into());
+    });
+    git(&ws, &["push", "-q", "-u", "origin", OLD]);
+    std::fs::remove_dir_all(&ws).unwrap();
+    // What a colleague put on top of it on GitHub does not come along.
+    colleague_pushes(&r);
+    let w = use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
+    let w = w.workspace.unwrap();
+    assert_eq!(w.branch, OWN);
+    assert_eq!(git(&ws, &["rev-parse", "HEAD"]), mine);
+}
+
+#[test]
+fn the_part_of_this_machine_is_drawn_once_and_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let part = |dir: &std::path::Path| {
+        iii_cloud::store::Store::open(dir).update(iii_cloud::store::State::branch_part)
+    };
+    let mine = part(dir.path());
+    assert!(
+        mine.len() == 5 && mine.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{mine}"
+    );
+    assert_eq!(part(dir.path()), mine, "a restart keeps it");
+    assert_ne!(part(tempfile::tempdir().unwrap().path()), mine);
 }
 
 #[tokio::test]
@@ -381,7 +543,7 @@ async fn a_merged_fix_branch_is_resumed_at_the_base() {
         .unwrap()
         .workspace
         .unwrap();
-    assert_eq!(w.branch, "iii-cloud/ready-production");
+    assert_eq!(w.branch, "iii-cloud/ready-production-0a1b2");
     assert_eq!(
         git(std::path::Path::new(&w.path), &["rev-parse", "HEAD"]),
         main
@@ -414,6 +576,8 @@ fn a_check(env: &str, commit: &str) -> Check {
         manifest: None,
         handoff_id: None,
         commits: vec![],
+        unsent: vec![],
+        went_up: false,
     }
 }
 
@@ -459,7 +623,7 @@ async fn switching_to_another_environment_of_the_same_folder_replaces_the_projec
     let second = use_project(&h.ctx, env2()).await.unwrap();
     // A worktree of its own, named after the environment: the first one is not in the way.
     let ws = second.workspace.clone().unwrap();
-    assert_eq!(ws.branch, "iii-cloud/ready-staging");
+    assert_eq!(ws.branch, "iii-cloud/ready-staging-0a1b2");
     assert_eq!(
         std::path::PathBuf::from(&ws.path),
         r.checkout
@@ -610,14 +774,14 @@ async fn use_returns_the_branch_it_really_made_and_status_exposes_it() {
             "add",
             "-q",
             "-b",
-            "iii-cloud/ready-production",
+            "iii-cloud/ready-production-0a1b2",
             theirs.to_str().unwrap(),
             "main",
         ],
     );
     let p = use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
     let w = p.workspace.unwrap();
-    assert_eq!(w.branch, "iii-cloud/ready-production-2");
+    assert_eq!(w.branch, "iii-cloud/ready-production-0a1b2-2");
     assert_eq!(
         git(
             std::path::Path::new(&w.path),
@@ -688,7 +852,7 @@ async fn from_checkout_starts_at_the_persons_head_takes_new_commits_and_never_se
         .workspace
         .unwrap();
     let ws = std::path::PathBuf::from(&w.path);
-    assert_eq!(w.branch, "iii-cloud/ready-staging");
+    assert_eq!(w.branch, "iii-cloud/ready-staging-0a1b2");
     assert_eq!(git(&ws, &["rev-parse", "HEAD"]), mine);
     assert_eq!(w.from_head.as_deref(), Some(mine.as_str()));
     // The person's commits are the base, not an earlier try.
@@ -783,6 +947,53 @@ async fn a_check_from_the_page_takes_the_persons_new_commits_first_and_an_agents
     let c = iii_cloud::check::check(&h.ctx, page()).await.unwrap();
     assert_eq!(c.commit, next);
     assert_eq!(git(&r.checkout, &["status", "--porcelain"]), "");
+}
+
+/// D-222: the agent merged the person's commit in its copy, to resolve a conflict. The check of it has the commit,
+/// and the page still said that the branch moved after it.
+#[tokio::test]
+async fn a_commit_the_agent_brought_in_has_not_moved_the_branch() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    staging(&server).await;
+    feature(&r);
+    let first = old_commit(&r.checkout, "mine.txt", "mine");
+    let w = use_project(&h.ctx, from_checkout(&r.checkout, ENV2))
+        .await
+        .unwrap()
+        .workspace
+        .unwrap();
+    let ws = std::path::PathBuf::from(&w.path);
+    let took = || {
+        let p = h.ctx.store.read(|s| s.project.clone().unwrap());
+        p.workspace.unwrap().source_sha.unwrap()
+    };
+    let checks = async || {
+        iii_cloud::check::check(&h.ctx, CheckRequest::default())
+            .await
+            .unwrap()
+    };
+    let stale = || {
+        h.ctx
+            .store
+            .read(|s| !s.source_unchanged(&s.check.as_ref().unwrap().id))
+    };
+    // The commit is in the folder alone: the branch did move.
+    let second = old_commit(&r.checkout, "more.txt", "more");
+    checks().await;
+    assert_eq!((took(), stale()), (first, false));
+    git(
+        &ws,
+        &["merge", "-q", "--no-ff", "-m", "Bring it in", &second],
+    );
+    let checked = checks().await;
+    assert!(checked.commits.iter().any(|c| c.sha == second));
+    assert_eq!((took(), stale()), (second.clone(), false));
+    // The next one is not in what was checked.
+    old_commit(&r.checkout, "last.txt", "last");
+    checks().await;
+    assert_eq!((took(), stale()), (second, false));
 }
 
 /// A commit on origin's `main` the checkout does not have.
@@ -967,9 +1178,221 @@ async fn refresh_lists_the_checkouts_commits_the_environment_does_not_serve() {
         lines(read.project.unwrap().checkout.not_served),
         Some(vec![(b, "local b".into()), (a, "local a".into())])
     );
+    // The page looks at the folder alone (D-203): a commit made since is there, and every later read has it.
+    let c = old_commit(&r.checkout, "c.txt", "local c");
+    let asked = server.received_requests().await.unwrap().len();
+    let look = || iii_cloud::status::checkout(&h.ctx, CheckoutRequest {});
+    let now = look().await.unwrap();
+    assert_eq!(now.path, r.checkout.to_string_lossy());
+    assert_eq!(now.environment_id.as_deref(), Some(ENV));
+    assert_eq!(now.checkout.head, c);
+    assert_eq!(lines(now.checkout.not_served.clone()).unwrap()[0].0, c);
+    assert_eq!(now.checkout.unsent.as_ref().unwrap()[0].sha, c);
+    let kept = h.ctx.store.read(|s| s.project.clone().unwrap().checkout);
+    assert_eq!(kept, now.checkout);
+    // No network: iii cloud is not asked, and a commit only origin has is left for the whole read.
+    assert_eq!(server.received_requests().await.unwrap().len(), asked);
+    let main = move_main(&r, "d.txt", "theirs");
+    serve(&main);
+    assert_eq!(look().await.unwrap().checkout.not_served.unwrap().len(), 3);
+    let has_it = std::process::Command::new("git")
+        .args(["cat-file", "-e", &main])
+        .current_dir(&r.checkout)
+        .output()
+        .unwrap();
+    assert!(!has_it.status.success(), "it was fetched");
+    assert_eq!(refresh().await.unwrap().len(), 3);
     // A served commit origin does not have: unknown, not "everything".
     serve("0123456789abcdef0123456789abcdef01234567");
     assert_eq!(refresh().await, None);
+}
+
+/// D-194: what only the folder has is said beside a deploy that leaves it out, also when nothing is served
+/// yet. What GitHub has, in the same commit or in another, is not that.
+#[tokio::test]
+async fn the_page_knows_which_commits_only_the_folder_has() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
+    let only_here = || async {
+        let request = StatusRequest {
+            refresh: Some(true),
+        };
+        let read = iii_cloud::status::status(&h.ctx, request).await.unwrap();
+        let unsent = read.project.unwrap().checkout.unsent?;
+        Some(unsent.into_iter().map(|c| c.message).collect::<Vec<_>>())
+    };
+    assert_eq!(only_here().await, Some(vec![]));
+    old_commit(&r.checkout, "sent.txt", "sent");
+    git(
+        &r.checkout,
+        &["push", "-q", "origin", "HEAD:refs/heads/other"],
+    );
+    let squashed = old_commit(&r.checkout, "squashed.txt", "squashed");
+    // This worker's own branch there is not the person's word that it was sent.
+    git(
+        &r.checkout,
+        &[
+            "push",
+            "-q",
+            "origin",
+            "HEAD:refs/heads/iii-cloud/fix-production",
+        ],
+    );
+    old_commit(&r.checkout, "mine.txt", "mine");
+    git(&r.checkout, &["fetch", "-q", "origin"]);
+    assert_eq!(
+        only_here().await,
+        Some(vec!["mine".into(), "squashed".into()])
+    );
+    // GitHub has one of them now, in a commit of its own.
+    let main = git(&r.checkout, &["rev-parse", "origin/main"]);
+    let there = r.root.path().join("there");
+    let at = there.to_string_lossy().into_owned();
+    git(
+        &r.checkout,
+        &["worktree", "add", "-q", "--detach", &at, &main],
+    );
+    git(&there, &["cherry-pick", &squashed]);
+    git(
+        &there,
+        &["commit", "-q", "--amend", "-m", "squashed on GitHub"],
+    );
+    git(&there, &["push", "-q", "origin", "HEAD:main"]);
+    git(&r.checkout, &["fetch", "-q", "origin"]);
+    assert_eq!(only_here().await, Some(vec!["mine".into()]));
+}
+
+/// D-237: the person's commits went live through a pull request, which GitHub made one commit of: they are not news,
+/// and the folder is told that it lacks that one. A new commit over them is the only one that counts, also as one
+/// that GitHub does not have (D-245).
+#[tokio::test]
+async fn commits_that_are_live_in_another_one_are_not_told_as_missing() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    feature(&r);
+    git(&r.checkout, &["checkout", "-q", "main"]);
+    use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
+    let before = git(&r.origin, &["rev-parse", "main"]);
+    let serve = |number: u64, sha: &str, check: Option<&str>| {
+        let d = serde_json::json!({"id": format!("d{number}"), "number": number, "environment_id": ENV, "type": "push",
+            "status": "ready", "commit": {"sha": sha}, "stages": [], "error": null,
+            "created_at": format!("2026-11-25T10:00:{number}Z")});
+        let mut d =
+            iii_cloud::watch::to_deploy("http://x", (None, None, "production"), &d, None, false)
+                .unwrap();
+        d.check_id = check.map(str::to_owned);
+        h.ctx.store.update(|s| s.put_deploy(d));
+    };
+    // (what production lacks, what is live in a commit the folder does not have, what GitHub lacks)
+    let refresh = || async {
+        let request = StatusRequest {
+            refresh: Some(true),
+        };
+        let read = iii_cloud::status::status(&h.ctx, request).await.unwrap();
+        let now = read.project.unwrap().checkout;
+        let look = iii_cloud::status::checkout(&h.ctx, CheckoutRequest {}).await;
+        assert_eq!(
+            look.unwrap().checkout,
+            now,
+            "the folder alone says the same"
+        );
+        let names = |all: Vec<CommitLine>| all.into_iter().map(|c| c.message).collect::<Vec<_>>();
+        (
+            names(now.not_served.unwrap()),
+            names(now.live_as_another),
+            names(now.unsent.unwrap()),
+        )
+    };
+    let none: Vec<String> = vec![];
+    // The files of a commit of the folder's, as one commit on GitHub's main.
+    let squash = |tip: &str, name: &str| {
+        let (tree, main) = (
+            format!("{tip}^{{tree}}"),
+            git(&r.origin, &["rev-parse", "main"]),
+        );
+        let made = git(
+            &r.checkout,
+            &["commit-tree", &tree, "-p", &main, "-m", name],
+        );
+        git(
+            &r.checkout,
+            &["push", "-q", "origin", &format!("{made}:refs/heads/main")],
+        );
+        made
+    };
+
+    // Three commits of the same line: none of them alone is what GitHub has.
+    for text in ["one day", "two days", "five days"] {
+        old_commit(&r.checkout, "lead.txt", text);
+    }
+    serve(18, &before, None);
+    let all = ["five days", "two days", "one day"].map(str::to_owned);
+    assert_eq!(refresh().await, (all.to_vec(), none.clone(), all.to_vec()));
+    let mine = git(&r.checkout, &["rev-parse", "HEAD"]);
+    let live = squash(&mine, "Lead time (#8)");
+    serve(19, &live, None);
+    // The folder has not heard of GitHub's main since: what is live says it.
+    git(
+        &r.checkout,
+        &["update-ref", "refs/remotes/origin/main", &before],
+    );
+    assert_eq!(refresh().await, (none.clone(), all.to_vec(), none.clone()));
+
+    old_commit(&r.checkout, "zone.txt", "zones");
+    let zones = vec!["zones".to_owned()];
+    assert_eq!(
+        refresh().await,
+        (zones.clone(), all.to_vec(), zones.clone())
+    );
+
+    // Rolled back, they are not live any more, and GitHub has them.
+    git(&r.checkout, &["fetch", "-q", "origin"]);
+    serve(20, &before, None);
+    let four = [&["zones".to_owned()][..], &all].concat();
+    assert_eq!(refresh().await, (four.clone(), none.clone(), zones.clone()));
+
+    // A later commit of somebody else's changed the same line: the deployment that took them knows it did.
+    let moved = move_main(&r, "lead.txt", "nine days");
+    git(&r.checkout, &["fetch", "-q", "origin"]);
+    serve(21, &moved, None);
+    let unknown = (four.clone(), none.clone(), four.clone());
+    assert_eq!(refresh().await, unknown, "git alone can't say");
+    let (plan, _) = iii_cloud::check::plan_part(&serde_json::json!({"can_deploy": true}));
+    let check = serde_json::json!({
+        "id": "c8", "environment_id": ENV, "commit": mine, "base": before, "checked_at": "2026-11-25T10:00:00Z",
+        "duration_ms": 1, "plan": plan, "problems": [], "run": null, "ready": true, "report": "",
+        "here": {"problems": 0, "iii_version": null, "accepts_cloud_block": true},
+    });
+    let check: Check = serde_json::from_value(check).unwrap();
+    h.ctx.store.update(|s| s.checks.push(check));
+    serve(19, &live, Some("c8"));
+    serve(21, &moved, None);
+    assert_eq!(
+        refresh().await,
+        (zones.clone(), all.to_vec(), zones.clone())
+    );
+
+    // Not once that deployment is rolled back.
+    serve(22, &before, None);
+    assert_eq!(refresh().await, (four, none.clone(), zones));
+
+    // The folder takes in what is live, as the page says: nothing is left, and nothing to bring.
+    git(&r.checkout, &["reset", "-q", "--hard", &mine]);
+    serve(23, &live, None);
+    git(&r.checkout, &["fetch", "-q", "origin", &live]);
+    git(&r.checkout, &["merge", "-q", "--no-edit", &live]);
+    assert_eq!(refresh().await, (none.clone(), none.clone(), none.clone()));
+    // One with no file, right over what is live, is asked for on purpose.
+    git(&r.checkout, &["reset", "-q", "--hard", &live]);
+    git(
+        &r.checkout,
+        &["commit", "-q", "--allow-empty", "-m", "Again"],
+    );
+    // On GitHub's main, which went on, it changes nothing.
+    assert_eq!(refresh().await, (vec!["Again".into()], none.clone(), none));
 }
 
 #[tokio::test]
@@ -1020,6 +1443,20 @@ async fn forget_names_its_row_by_folder_and_cloud_project() {
     );
     // Gone already: nothing to take off.
     assert!(!forget("/a", "p").await);
+}
+
+/// A fix that waits for the agent of `environment`.
+fn waits_in(environment: &str) -> QueuedFix {
+    QueuedFix {
+        id: format!("fix-{environment}"),
+        environment_id: environment.into(),
+        request: HandoffRequest::default(),
+        deployment_number: None,
+        why: None,
+        leave: Leave::default(),
+        left_at_ms: None,
+        chat: None,
+    }
 }
 
 #[tokio::test]
@@ -1078,6 +1515,7 @@ async fn forget_says_what_only_this_machine_has_then_deletes_it_and_keeps_the_ch
             .insert(ENV.into(), ["A".to_string()].into());
         s.skipped_values
             .insert("other-env".into(), ["B".to_string()].into());
+        s.fix_queue = [ENV, "other-env"].map(waits_in).into();
     });
     // Asked first: nothing goes, and the answer names what would be lost.
     let asked = forget(None).await.unwrap();
@@ -1085,7 +1523,7 @@ async fn forget_says_what_only_this_machine_has_then_deletes_it_and_keeps_the_ch
     assert_eq!(asked.worktrees, vec![ws.path.clone()]);
     assert_eq!(
         asked.branches,
-        vec!["iii-cloud/ready-production".to_string()]
+        vec!["iii-cloud/ready-production-0a1b2".to_string()]
     );
     assert_eq!(asked.unsaved.len(), 1);
     assert_eq!((asked.unsaved[0].files, asked.unsaved[0].commits), (1, 1));
@@ -1126,6 +1564,8 @@ async fn forget_says_what_only_this_machine_has_then_deletes_it_and_keeps_the_ch
     assert!(exclude.lines().any(|l| l == ".env"));
     h.ctx.store.read(|s| {
         assert!(s.recent_projects.is_empty());
+        // No fix that waited there begins in a folder that was forgotten.
+        assert_eq!(s.fix_queue, [waits_in("other-env")]);
         let envs: Vec<&str> = s.checks.iter().map(|c| c.environment_id.as_str()).collect();
         assert_eq!(envs, vec!["other-env"]);
         assert_eq!(
@@ -1395,7 +1835,7 @@ async fn the_fix_branch_out_in_the_persons_checkout_gets_a_new_name_and_the_chec
     feature(&r);
     git(
         &r.checkout,
-        &["checkout", "-q", "-b", "iii-cloud/ready-staging"],
+        &["checkout", "-q", "-b", "iii-cloud/ready-staging-0a1b2"],
     );
     old_commit(&r.checkout, "one.txt", "mine");
     std::fs::write(r.checkout.join("README.md"), "changed\n").unwrap();
@@ -1409,7 +1849,7 @@ async fn the_fix_branch_out_in_the_persons_checkout_gets_a_new_name_and_the_chec
         .unwrap()
         .workspace
         .unwrap();
-    assert_eq!(w.branch, "iii-cloud/ready-staging-2");
+    assert_eq!(w.branch, "iii-cloud/ready-staging-0a1b2-2");
     let ws = std::path::Path::new(&w.path);
     assert!(!iii_cloud::project::same_path(ws, &r.checkout));
     assert!(

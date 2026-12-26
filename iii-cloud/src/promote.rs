@@ -238,12 +238,37 @@ pub async fn promote(ctx: &Arc<Ctx>, request: PromoteRequest) -> Res<Promoted> {
         }
     }
     body.push_str("\nOpened from the iii cloud page.");
+    let (number, url) = open_pull(&gh_bin, dir, repo, head, base, &title, &body).await?;
+    let made = Promoted {
+        number,
+        url,
+        title,
+        head: head.clone(),
+        base: base.clone(),
+        created: true,
+    };
+    if let Some(sha) = &up_to {
+        ends_at(&gh_bin, dir, repo, &made, sha).await?;
+    }
+    Ok(made)
+}
+
+/// Opens a pull request with the person's `gh`: its number and its address.
+pub(crate) async fn open_pull(
+    gh_bin: &str,
+    dir: &Path,
+    repo: &str,
+    head: &str,
+    base: &str,
+    title: &str,
+    body: &str,
+) -> Res<(u64, String)> {
     let out = gh(
-        &gh_bin,
+        gh_bin,
         dir,
         &[
-            "pr", "create", "--repo", repo, "--head", head, "--base", base, "--title", &title,
-            "--body", &body,
+            "pr", "create", "--repo", repo, "--head", head, "--base", base, "--title", title,
+            "--body", body,
         ],
     )
     .await?;
@@ -260,18 +285,7 @@ pub async fn promote(ctx: &Arc<Ctx>, request: PromoteRequest) -> Res<Promoted> {
         .next()
         .and_then(|n| n.parse::<u64>().ok())
         .ok_or_else(|| CloudError::new("GH_FAILED", "gh printed no pull request URL."))?;
-    let made = Promoted {
-        number,
-        url,
-        title,
-        head: head.clone(),
-        base: base.clone(),
-        created: true,
-    };
-    if let Some(sha) = &up_to {
-        ends_at(&gh_bin, dir, repo, &made, sha).await?;
-    }
-    Ok(made)
+    Ok((number, url))
 }
 
 /// `abc1234 subject` for each commit of `head` that `base` doesn't have, newest first, as origin has them.

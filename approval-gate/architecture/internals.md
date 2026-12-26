@@ -22,6 +22,9 @@ For maintainers changing this worker. The integration contract lives in
 | `config.rs` | The single `WorkerConfig` (Path B): serde + schemars schema, `from_yaml`/`from_json` (parse, then the checks serde cannot express)/`to_json`/`json_schema` and `permissions()` (compiles the inline `rules`). |
 | `configuration.rs` | `configuration` worker integration: `register_config` / `fetch_config`, the `ConfigCell` snapshot, `reloadable`, the typed, re-fetching `approval::on-config-change` handler and its observer of `configuration::on-updated`, and the fixed observers of the harness hook functions. |
 | `events.rs` | The two event functions (private, handler returns the event), the `EventSink` trait + `Emitter` (Void-action calls, made only while observed). |
+| `project_read.rs` | **Pure**: whether a call only reads files of the conversation's project that are open by name. The names are judged by `crates/open-files`, which the `ide` worker's `coder::search` uses too. |
+| `functions/reads.rs` | The gate's step after the ladder: which calls that only read pass without a person, alone or as steps of `fp::batch` / `fp::pipe`, and with which arguments. |
+| `functions/fixes.rs` | The gate's last question, for a call nothing decided: does a fix the person began cover it. It asks `iii-cloud::handoff::allows` and holds on anything but a clear yes; a sending the worker says it can't read is denied with the reason, whatever held it. Of a change or a sending that a rule, a mode or the policy let go on, it asks only whose fix it is, and says so on the call. |
 | `functions/` | One file per `approval::*` function; `mod.rs` holds `Deps` and the typed registration helper. |
 | `main.rs` | Boot order: register+fetch config (fatal) → event functions → functions → hook/session observers → `observe_config_changes` (last). |
 
@@ -189,24 +192,35 @@ live value and double-emit.
 
 Resolve order: read the record, then the approval mark (an `allow` on a
 `function` record only), then `harness::function::resolve`, then delete,
-then emit. An `allow` the floor refuses asks the harness to deny the call;
-when the harness answers `resolved: false` (it no longer holds the call),
-resolve answers `resolved: false` too, and still removes a record that
-describes that hold and emits its event with outcome `aborted` (the call
-ended some other way, which this decision cannot know), exactly once
-(`resolve::settle_leftover`), after waiting `SETTLE_GRACE` (1 s) so the
-resolve that settled the call, which says how it ended, normally cleans up
-first; a settling call slower than that has its event reported as
-`aborted`. The removal is one `state::compare-and-set`
+then emit. The harness answers once it has the decision on record, and runs
+the released call after, so `approval::resolve` never waits for the approved
+function. That function may then fail on a folder it needs while resolve still
+cleans up: `Deps.handover` makes the watch's write of the new record and
+resolve's check-and-delete take turns, so the new request is never removed
+with the old one. A later `approval::gate` observer of the released call finds
+no record; the harness tells it `call.released`. An `allow` the floor refuses asks the harness to deny the call.
+
+The harness has the last word on which decision counted: it keeps the first
+one with the call, under the hold's `pending_at`, and says it (`answer`) when
+another comes. The gate keeps nothing of its own. When the harness answers
+`resolved: false`, resolve answers with that decision (`standing`), and still
+removes a record that describes that hold and emits its events, exactly once
+(`resolve::settle_leftover`): with the outcome of the decision that stands,
+or `aborted` when the harness does not know one (the call ended some other
+way). It waits `SETTLE_GRACE` (1 s) first, so the resolve that settled the
+call normally cleans up; a record still there is one whose reply was lost, or
+whose delete failed. The removal is one `state::compare-and-set`
 from the value read to `null`, so a record written in between (a new hold
-under the same key) stays, of two refused allows only one removes and
-emits, and a retry after a failed delete cleans up. A record another resolve
+under the same key) stays, of two such answers only one removes and
+emits, and a retry after a failed delete cleans up. When no record is left to
+settle, resolve asks the harness with `action: "read"`, which decides nothing;
+turn and session cleanup ask it too before they say `aborted`. A record another resolve
 has marked approved is left to that resolve. The `null` stays: a later
 delete could remove a record written after it, and readers skip it. The approval mark is a `state::compare-and-set` that writes the
 value as read with `approved: true`, so unknown fields survive; when the
 key no longer holds the value read (another resolve settled it, or a new
-hold replaced it), resolve writes nothing, emits nothing and answers
-`resolved: false`. A mark has a single owner: an `allow` that reads a
+hold replaced it), resolve writes nothing, emits nothing and answers what
+stands. A mark has a single owner: an `allow` that reads a
 record already marked by another resolve stops the same way, so only the
 resolve that wrote the mark resumes the call, unmarks it or deletes it. A
 failed `harness::function::resolve` removes the mark with a
@@ -219,7 +233,11 @@ carries the mark, so a `deny` that read it unmarked still settles it.
 
 Crash ordering in resolve: `harness::function::resolve` **first**, then
 delete, then emit. A crash between resolve and delete leaks one record until
-turn/session cleanup collects it; a decision is never lost.
+turn/session cleanup collects it; a decision is never lost: a harness that
+dies after its answer carries it out when it is back. An error from
+`harness::function::resolve` leaves the record to decide again. Out of time,
+the harness may have taken the decision: the next answer is told which one
+stands.
 
 ## Settings: lazy seeding
 

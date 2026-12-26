@@ -229,9 +229,13 @@
     align-items: stretch;
     justify-content: flex-start;
   }
+  /* In a column of the console the words of a button take a second line: cut, nobody reads what it does (D-240). */
   [data-iii-ui='iii-cloud'] :is(.iii-cloud-next-row, .iii-cloud-next-actions) > :is(button, a) {
-    height: 44px;
+    height: auto;
+    min-height: 44px;
+    padding-block: 6px;
     justify-content: center;
+    white-space: normal;
   }
   [data-iii-ui='iii-cloud'] .iii-cloud-next > .iii-cloud-next-bar,
   [data-iii-ui='iii-cloud'] .iii-cloud-next > .iii-cloud-next-more {
@@ -340,6 +344,7 @@
 /* A worker keeps restarting: a warn card with the two ways out. */
 [data-iii-ui='iii-cloud'] .iii-cloud-warncard {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 14px;
   padding: 16px 16px 16px 18px;
@@ -371,9 +376,6 @@
   flex-shrink: 0;
 }
 @container iii-cloud-mng (max-width: 639px) {
-  [data-iii-ui='iii-cloud'] .iii-cloud-warncard {
-    flex-wrap: wrap;
-  }
   [data-iii-ui='iii-cloud'] .iii-cloud-warncard > .iii-cloud-next-text {
     flex: 1 1 calc(100% - 50px);
   }

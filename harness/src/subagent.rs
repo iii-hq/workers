@@ -854,6 +854,15 @@ async fn seed_child(
     // observer delivery never creates an agent.
     // A sub-agent belongs to its parent's project (chat-projects D8): the
     // parent's `project_id` (or `"none"`) is copied into the child's metadata.
+    // The local control plane's say before a sub-agent is created (§6.4). A
+    // held spawn is refused with the reason; no answer lets it go on. The
+    // lease goes back if the spawn fails from here on, else it is the
+    // child's until its turn ends.
+    let admitted = if reuse_only {
+        None
+    } else {
+        Some(crate::activity::admission::admit_spawn(deps, req.session_id.as_deref()).await?)
+    };
     let parent_project = match parent
         .map(|p| p.session_id.as_str())
         .or(req.parent_session_id.as_deref())
@@ -882,6 +891,26 @@ async fn seed_child(
             child_scope.as_ref(),
         ),
         &child_model_mirror(&options.model, options.provider.as_deref()),
+    );
+    let linkage = match (&admitted, linkage) {
+        (Some(admitted), Some(Value::Object(mut metadata))) => {
+            metadata.insert(
+                crate::activity::admission::METADATA_KEY.into(),
+                admitted.record.clone(),
+            );
+            Some(Value::Object(metadata))
+        }
+        (Some(admitted), None) => Some(json!({
+            crate::activity::admission::METADATA_KEY: admitted.record.clone()
+        })),
+        (_, linkage) => linkage,
+    };
+    // What the child is created under, for the local control plane: the
+    // calling turn's Execution Context, which names its parent session's
+    // activity (the turn step puts it in the baggage).
+    let linkage = crate::activity::context::with_creation_context(
+        linkage,
+        &spawn_context(&session, parent, req.parent_session_id.as_deref()).await,
     );
     let topology = deps.topology.lock().await;
     if let Some(parent_id) = parent
@@ -1107,10 +1136,12 @@ async fn seed_child(
             caller_holds_session_lock: false,
             skills_explicit: requested_skills.is_some(),
             written_at: None,
+            by_person: Some(false),
             keyed: false,
             inherits_prompt: false,
             budget_ledger: None,
             voice: None,
+            opener: None,
         },
     )
     .await;
@@ -1184,6 +1215,9 @@ async fn seed_child(
         }
     }
 
+    if let Some(admitted) = admitted {
+        admitted.keep();
+    }
     Ok(ChildIds {
         session_id: outcome.session_id,
         turn_id: outcome.turn_id,
@@ -1329,6 +1363,41 @@ pub(crate) fn session_metadata_with_scope(
         .unwrap_or_default();
     object.extend(scope.clone());
     Some(Value::Object(object))
+}
+
+/// The Execution Context a spawn creates its child under: the current
+/// baggage, which names the spawning turn's session as the activity. A spawn
+/// that arrives without it (a dispatch outside the step's baggage) still has
+/// its parent: that session is the creating activity, and its own root is the
+/// tree's. A parentless spawn is what the baggage says, possibly nothing.
+async fn spawn_context(
+    session: &crate::clients::SessionClient,
+    parent: Option<&ParentLink>,
+    display_parent: Option<&str>,
+) -> iii_activity::ExecutionContext {
+    let current = iii_activity::ExecutionContext::current();
+    if current.activity_id.is_some() {
+        return current;
+    }
+    let Some(parent_id) = parent.map(|p| p.session_id.as_str()).or(display_parent) else {
+        return current;
+    };
+    let parent_metadata = session
+        .metadata_of(parent_id)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let parent_root = crate::activity::context::lineage(
+        parent_id,
+        &crate::activity::context::stored(&parent_metadata),
+    )
+    .root_id;
+    iii_activity::ExecutionContext {
+        activity_id: Some(crate::activity::context::session_activity_id(parent_id)),
+        root_activity_id: Some(parent_root),
+        ..current
+    }
 }
 
 /// A reused child session's metadata with its `fs_scope` moved to the root
@@ -1654,6 +1723,7 @@ mod tests {
             stopped_at: None,
             written_at: None,
             opened_at: None,
+            by_person: false,
             sends: Vec::new(),
             dispatch_only_functions: Vec::new(),
             native_names: Default::default(),

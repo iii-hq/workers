@@ -31,7 +31,7 @@ async fn with_check(server: &MockServer, compose: &str) -> (support::Harness, st
     h.ctx.store.update(|s| {
         s.project = Some(Project {
             path: ws.to_string_lossy().into(), repository: "ada/app".into(),
-            checkout: Checkout { branch: Some("main".into()), head: head.clone(), changed_files: vec![], ahead: 0, not_served: None, branches: vec![] },
+            checkout: Checkout { branch: Some("main".into()), head: head.clone(), changed_files: vec![], ahead: 0, not_served: None, live_as_another: vec![], unsent: None, branches: vec![] },
             team: None, teams: vec![], cloud_project: None, environment: Some(env), environments: vec![], importable: None, github_access: None, cloud_projects: vec![], other_cloud_projects: vec![], default_branch: None,
             workspace: Some(Workspace { mode: WorkspaceMode::Checkout, path: ws.to_string_lossy().into(), branch: "main".into(), from_head: None, source: None, source_sha: None }),
             fell_back_from: None,
@@ -40,7 +40,7 @@ async fn with_check(server: &MockServer, compose: &str) -> (support::Harness, st
             id: "chk".into(), environment_id: ENV.into(), commit: head, base: String::new(), checked_at: "t".into(), duration_ms: 0,
             plan: serde_json::from_value(json!({"status": "clean", "fingerprint": null, "digest": null, "blocking": 0, "warnings": 0, "at_least": false,
                 "confirmations": {"resources": [], "overrides": []}, "web_candidates": null, "error": null})).unwrap(),
-            here: HerePart { problems: 0, iii_version: None, accepts_cloud_block: true }, problems: vec![], run: None, ready: false, deployable: false, report: String::new(), manifest: None, handoff_id: None, commits: vec![],
+            here: HerePart { problems: 0, iii_version: None, accepts_cloud_block: true }, problems: vec![], run: None, ready: false, deployable: false, report: String::new(), manifest: None, handoff_id: None, commits: vec![], unsent: vec![], went_up: false,
         }, true);
     });
     (h, ws)
@@ -453,6 +453,7 @@ fn selected_of(h: &support::Harness, ws: &std::path::Path) -> iii_cloud::check::
             .store
             .read(|s| s.project.as_ref().unwrap().environment.clone().unwrap()),
         team_id: TEAM.into(),
+        project: h.ctx.store.read(|s| s.project.clone().map(Box::new)),
     }
 }
 

@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { chrome, inChrome } from './chrome'
 
-const css = ['tokens', 'base', 'surface']
+const css = ['tokens', 'type', 'base', 'surface']
   .map((name) => readFileSync(join(import.meta.dirname, `../src/render/${name}.css`), 'utf8'))
   .join('\n')
 

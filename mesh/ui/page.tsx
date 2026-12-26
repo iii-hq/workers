@@ -585,7 +585,7 @@ function MeshPage({ host, configurationId, secretInput, onRequestClose, setDirty
   useEffect(() => {
     if (!installing) return
     try {
-      return host.iii.observe('engine::on-functions-changed', `iii::mesh-ui::events::${host.iii.browserId}`)
+      return host.iii.observe({ function_id: 'engine::on-functions-changed', capture: [] }, `iii::mesh-ui::events::${host.iii.browserId}`)
     } catch { return undefined }
   }, [host, installing])
   const settling = installing !== null || (Boolean(data?.hub) && (saved.tunnel !== Boolean(tunnel) || (tunnel !== undefined && !TUNNEL_RESTING.has(tunnel.state))))

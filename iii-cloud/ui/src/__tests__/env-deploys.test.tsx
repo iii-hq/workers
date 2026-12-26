@@ -23,6 +23,7 @@ import {
   ui,
   usePage,
   where,
+  windowOpen,
 } from './util'
 
 usePage()
@@ -262,7 +263,7 @@ describe("a failed deployment's record (Env3)", () => {
     // The three cells are one line under the title.
     expect(el.querySelectorAll('.iii-cloud-cell')).toHaveLength(0)
     expect(t).toMatch(/86c49e1 · started .* · a push to GitHub by a teammate · deployed without a check/)
-    expect(t).toContain('dev still serves #6. Nothing changed for your users.')
+    expect(t).toContain('dev still serves #1. Nothing changed for your users.')
     expect(t).toContain('Where it stopped')
     const lines = [...el.querySelectorAll('.iii-cloud-cs-cline')]
     expect(lines.map((l) => l.querySelector('.iii-cloud-cs-lname span')?.textContent)).toEqual([
@@ -296,6 +297,7 @@ describe("a failed deployment's record (Env3)", () => {
   })
 
   it('the agent bar is only on the deployment it fixes; another failure keeps its own button', async () => {
+    windowOpen('ho-1')
     const brief = {
       handoff_id: 'h1',
       kind: 'deploy_fix',
@@ -305,6 +307,7 @@ describe("a failed deployment's record (Env3)", () => {
     } as never
     const status = {
       ...envPageStatus,
+      deploys: envPageStatus.deploys.filter((d) => d.number <= 2),
       agent: { ...agent('working'), kind: 'deploy_fix' as const },
       handoff_brief: brief,
     }
@@ -365,14 +368,17 @@ describe("a failed deployment's record (Env3)", () => {
     expect(h.calls.find((c) => c.id === 'iii-cloud::handoff')?.payload).toMatchObject({
       kind: 'deploy_fix',
       deployment_id: 'dep-2',
+      text: expect.stringContaining('failed at Workers'),
     })
-    expect(h.compose.mock.calls[0][0].text).toContain('failed at Workers')
+    expect(h.compose).not.toHaveBeenCalled()
     expect(path()).toBe('Home / registry · dev / #2')
     expect(lastCall(h.calls).id).not.toBe('iii-cloud::deploy')
   })
 
   it('with the agent on it, its bar replaces the button: what it does, its chat and Stop, and what comes next', async () => {
-    const status = { ...envPageStatus, agent: { ...agent('working'), kind: 'deploy_fix' as const } }
+    windowOpen('ho-1')
+    const deploys = envPageStatus.deploys.filter((d) => d.number <= 2)
+    const status = { ...envPageStatus, deploys, agent: { ...agent('working'), kind: 'deploy_fix' as const } }
     await mount(status, ctx({ at: 'env', env: DEV.id, deploy: 'dep-2' }), cloud)
     await settle()
     expect(btn('Fix with your agent')).toBeNull()
@@ -509,7 +515,7 @@ describe("Deployments in the cloud's look", () => {
     const notice = el.querySelector('[role=alert]')?.textContent ?? ''
     expect(notice).toContain('#7 failed at')
     expect(notice).toContain('#6 is still live')
-    expect(notice).toContain('Ask your agent to fix it')
+    expect(notice).toContain('Fix with your agent')
     expect(notice).toContain('Roll back to #5')
     // The peek: why, the stages, the lines from the error; the actions under it.
     const peek = rowOf(7)?.querySelector('.cl-peek')
@@ -519,13 +525,7 @@ describe("Deployments in the cloud's look", () => {
     const acts = [...(rowOf(7)?.querySelectorAll('.cl-peek-actions button, .cl-peek-actions a') ?? [])].map((b) =>
       b.textContent?.replace(' (opens in a new tab)', ''),
     )
-    expect(acts).toEqual([
-      'Ask your agent to fix it',
-      'Logs around it',
-      'Retry #7',
-      'Roll back to #5',
-      'Open in iii cloud',
-    ])
+    expect(acts).toEqual(['Fix with your agent', 'Logs around it', 'Retry #7', 'Roll back to #5', 'Open in iii cloud'])
     // Diagnosis closes it.
     await click(btn('Diagnosis of #7'))
     expect(rowOf(7)?.querySelector('.cl-peek')).toBeNull()

@@ -727,6 +727,26 @@ async fn recall_authorized_direct_edit_preserves_channel_without_promoting_other
     );
 }
 
+/// Nobody's words hide behind the mark of a note the harness wrote.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_note_written_over_loses_the_mark_of_the_harness() {
+    let stack = Stack::new().await;
+    let mut row = queued_direct(&stack, "edit-note").await;
+    let timeout = 1000;
+    for (origin, kept) in [
+        (json!({"notification": true, "binding": "b1"}), None),
+        (json!({"spawn": true}), Some(json!({"spawn": true}))),
+    ] {
+        row.origin = Some(origin);
+        crate::state::enqueue_message(&stack.deps.iii, &row, timeout)
+            .await
+            .unwrap();
+        assert!(edit_text(&stack, &row, "Open no pull request").await);
+        let rows = crate::state::list_queued(&stack.deps.iii, "edit-note", timeout).await;
+        assert_eq!(rows.unwrap()[0].origin, kept);
+    }
+}
+
 async fn queued_direct(stack: &Stack, session: &str) -> crate::state::QueuedMessage {
     stack
         .reset_turn(session, crate::types::turn::TurnStatus::Running)
@@ -1279,10 +1299,12 @@ async fn recall_delivery_child_lineage_stays_agent_and_legacy_has_no_authority()
             caller_holds_session_lock: false,
             skills_explicit: false,
             written_at: None,
+            by_person: None,
             keyed: false,
             inherits_prompt: false,
             budget_ledger: None,
             voice: None,
+            opener: None,
         },
     )
     .await

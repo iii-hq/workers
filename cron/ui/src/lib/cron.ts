@@ -339,6 +339,15 @@ export function nextCronRun(expression: string, now: Date): Date | null {
   return null
 }
 
+/** How often a clock beside these schedules moves, in ms: by the second while one of them is counted in seconds. */
+export function clockStep(expressions: readonly string[], now: Date): number {
+  const soon = expressions.some((expression) => {
+    const next = nextCronRun(expression, now)
+    return next !== null && next.getTime() - now.getTime() < 120_000
+  })
+  return soon ? 1_000 : 60_000
+}
+
 export function untilLabel(target: Date, now: Date): string {
   const seconds = Math.max(0, Math.round((target.getTime() - now.getTime()) / 1000))
   if (seconds < 60) return `in ${seconds}s`

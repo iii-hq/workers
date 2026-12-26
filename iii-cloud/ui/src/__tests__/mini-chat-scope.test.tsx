@@ -12,7 +12,7 @@ import { WithMiniChat } from '../MiniChat'
 import type { AgentFeed, ChatContext, Problem, Status } from '../types'
 import { ui } from './hooks-mock'
 import { fakeHost } from './host'
-import { btn, click, ctx, el, flush, mount, root, usePage } from './util'
+import { btn, click, ctx, el, flush, mount, root, usePage, windowOpen } from './util'
 
 usePage()
 
@@ -167,6 +167,7 @@ describe('a question changes nothing until the person says to fix', () => {
   })
 
   it('a fix the person paused to ask waits, and "Continue the fix" lets it go on in the same chat', async () => {
+    windowOpen('ho-1')
     const s = hello({ agent: { ...agent('working'), kind: 'ready', intent: 'ask' } })
     const h = await mount(s, ctx({ at: 'env', env: envOf(s) }), answers())
     await settle()
@@ -180,6 +181,7 @@ describe('a question changes nothing until the person says to fix', () => {
   })
 
   it('a message for a chat that is not the selected environment any more is refused in plain words', async () => {
+    windowOpen('ho-1')
     const s = hello({ agent: agent('working') })
     const wrong = Object.assign(new Error('x'), {
       code: 'WRONG_CHAT',

@@ -140,13 +140,43 @@
             "type": "string"
           },
           {
-            "description": "The environment is up and something is wrong in it: `moment` says when and where. No check is needed.",
+            "description": "The environment is up and something is wrong in it: `moment` says when and where. No check is needed. With a `target`, a fix of that project: the evidence is the health and the error lines of now.",
             "enum": [
               "live_fix"
             ],
             "type": "string"
           }
         ]
+      },
+      "HandoffTarget": {
+        "additionalProperties": false,
+        "description": "Where a hand-off works when the page may show another project.",
+        "properties": {
+          "cloud_project_id": {
+            "type": "string"
+          },
+          "environment_id": {
+            "type": "string"
+          },
+          "path": {
+            "description": "The project's folder on this machine.",
+            "type": "string"
+          },
+          "project_id": {
+            "default": null,
+            "description": "The machine's id of the project: the chat is filed under it. Absent, the one this folder is of.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "cloud_project_id",
+          "environment_id",
+          "path"
+        ],
+        "type": "object"
       },
       "Intent": {
         "description": "What the person authorized the agent to do now. The worker enforces it: the function policy of every turn it sends, its own checks and continues, and the agent's powers. Never a prompt's word.",
@@ -335,7 +365,7 @@
       },
       "deployment_id": {
         "default": null,
-        "description": "For `deploy_fix`: the deployment that failed.",
+        "description": "For `deploy_fix`: the deployment that failed, or that iii cloud holds for what its plan found.",
         "type": [
           "string",
           "null"
@@ -360,6 +390,22 @@
       "environment_id": {
         "default": null,
         "description": "The environment it is about: any the person can open. Default: the selected one, which stays as it is.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "errors_since": {
+        "default": null,
+        "description": "For `live_fix`: the errors since then (RFC 3339).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "incident_id": {
+        "default": null,
+        "description": "For `live_fix`: the incident it is about. Kept as it is: the worker does not read incidents.",
         "type": [
           "string",
           "null"
@@ -404,6 +450,14 @@
         "default": null,
         "description": "For `live_fix`, and for a question about something that went wrong: when and where. The worker gathers the evidence of it."
       },
+      "pressed": {
+        "default": null,
+        "description": "true from a button of the page that says beside it what the press lets the fix do with no OK (`Leave`). Never for a hand-off the page starts by itself.",
+        "type": [
+          "boolean",
+          "null"
+        ]
+      },
       "problem_ids": {
         "default": null,
         "description": "The items to fix: `Problem.id`s, and `\"local_run\"` for the check's failed local run. Absent or empty: all of them.",
@@ -427,9 +481,29 @@
         "default": null,
         "description": "How far the agent may go: `look`, `prepare` or `production`. Default: `prepare`, and a question only looks."
       },
+      "target": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/HandoffTarget"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "With `ready`, `deploy_fix` or `live_fix`: the project and environment to work on, whatever the page shows. The chat starts at once, on the machine's default model (`NO_DEFAULT_MODEL`)."
+      },
       "text": {
         "default": null,
         "description": "The plain chat text the page would post. With it, a follow-up goes into the agent's existing chat: the worker sends it itself.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "worker": {
+        "default": null,
+        "description": "The worker of the project whose lines come first.",
         "type": [
           "string",
           "null"
@@ -470,6 +544,52 @@
             "type": "string"
           }
         ]
+      },
+      "WaitsFor": {
+        "description": "What a fix in the queue waits for.",
+        "properties": {
+          "asks": {
+            "description": "That agent waits for the person's answer, and the queue with it.",
+            "type": "boolean"
+          },
+          "deployment_number": {
+            "description": "The number of the deployment that agent fixes. Absent: it fixes no deployment, or its number is not known.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "draft": {
+            "description": "That agent has not begun: its message is a draft in a chat of this machine, and the queue waits for the person to send it. After 30 minutes the queue goes on without it. Absent: false.",
+            "type": "boolean"
+          },
+          "handoff_id": {
+            "description": "The hand-off whose agent is before it: of another fix, or of a check, which is not in the list of fixes before it is ready.",
+            "type": "string"
+          },
+          "position": {
+            "description": "Its place, from 1: the first begins when that agent ends.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "risk": {
+            "default": null,
+            "description": "With `asks`, the risk that agent asks about, as `FixStatus` says one. It is of that agent, and not of the fix that waits.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "asks",
+          "handoff_id",
+          "position"
+        ],
+        "type": "object"
       }
     },
     "description": "`iii-cloud::handoff` output.",
@@ -534,6 +654,22 @@
           "string",
           "null"
         ]
+      },
+      "waits": {
+        "default": false,
+        "description": "The fix is kept: it starts by itself when the agent of its environment ends what it is on. With `asks`, that is after the person's answer.",
+        "type": "boolean"
+      },
+      "waits_for": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/WaitsFor"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "With `waits`: the agent it waits for, and its place."
       }
     },
     "required": [

@@ -283,6 +283,23 @@ pub struct WorkerConfig {
     #[serde(default)]
     pub channel_context: ChannelContext,
 
+    /// Chat or user ids (numbers) besides the paired chat that may talk to the
+    /// agent through the bot; `*` lets everybody. Empty (the default) means only
+    /// the paired chat: what any other chat writes to the bot is reported to the
+    /// control plane as a message for the person, and no turn starts. It applies
+    /// only once a chat is linked; before that the bot answers everybody, as it
+    /// always did.
+    #[serde(default, deserialize_with = "deserialize_ids")]
+    #[schemars(with = "Vec<String>")]
+    pub bridge_users: Vec<String>,
+
+    /// Root of the Bot API: `https://api.telegram.org` (default). Nothing else
+    /// is accepted, so the bot token cannot be sent to another host. A loopback
+    /// `http://` root (a local stand-in for tests and demos) is accepted only
+    /// when the worker's process sets `TELEGRAM_ALLOW_LOOPBACK_API=1`.
+    #[serde(default = "default_api_base_url")]
+    pub api_base_url: String,
+
     /// Timeout for harness, approval, state, and configuration RPCs (ms).
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
@@ -351,6 +368,7 @@ impl WorkerConfig {
         if self.bot_token.trim().is_empty() {
             return Err("bot_token must be a non-empty string".into());
         }
+        api_base(&self.api_base_url).map_err(|e| format!("api_base_url: {e}"))?;
         Ok(())
     }
 }
@@ -382,6 +400,10 @@ struct WorkerConfigRaw {
     system_prompt_mode: SystemPromptMode,
     #[serde(default)]
     channel_context: ChannelContext,
+    #[serde(default, deserialize_with = "deserialize_ids")]
+    bridge_users: Vec<String>,
+    #[serde(default = "default_api_base_url")]
+    api_base_url: String,
     #[serde(default, deserialize_with = "deserialize_optional_u64")]
     timeout_ms: Option<u64>,
     #[serde(default, deserialize_with = "deserialize_optional_u64")]
@@ -436,9 +458,95 @@ impl From<WorkerConfigRaw> for WorkerConfig {
             system_prompt: raw.system_prompt,
             system_prompt_mode: raw.system_prompt_mode,
             channel_context: raw.channel_context,
+            bridge_users: raw.bridge_users,
+            api_base_url: raw.api_base_url,
             timeout_ms,
         }
     }
+}
+
+pub const DEFAULT_API_BASE_URL: &str = "https://api.telegram.org";
+
+fn default_api_base_url() -> String {
+    DEFAULT_API_BASE_URL.to_string()
+}
+
+/// Ids as text: a YAML or JSON list may write them as numbers.
+fn deserialize_ids<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Id {
+        Number(i64),
+        Text(String),
+    }
+    Ok(Vec::<Id>::deserialize(deserializer)?
+        .into_iter()
+        .map(|id| match id {
+            Id::Number(n) => n.to_string(),
+            Id::Text(t) => t.trim().to_string(),
+        })
+        .collect())
+}
+
+/// Set by the process, never by configuration: `http://` on a loopback host is an
+/// accepted API root only then (`TELEGRAM_ALLOW_LOOPBACK_API=1` at boot, or
+/// [`allow_loopback_api_base`] in tests against a local stand-in).
+static ALLOW_LOOPBACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The environment variable that lets a loopback API root be used, read at boot.
+pub const ALLOW_LOOPBACK_ENV: &str = "TELEGRAM_ALLOW_LOOPBACK_API";
+
+/// Accept `http://` on a loopback host as an API root, for tests and demos
+/// against a local stand-in. Whoever can write the configuration cannot turn
+/// this on.
+pub fn allow_loopback_api_base(on: bool) {
+    ALLOW_LOOPBACK.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Check a Bot API root and return it without a trailing slash. Only
+/// [`DEFAULT_API_BASE_URL`] is accepted, and `http://` on a loopback host (any
+/// port, a local stand-in) only when the process allows it: the bot token is in
+/// every URL, so whoever can write the configuration must not be able to send it
+/// to another host.
+pub fn api_base(raw: &str) -> Result<String, String> {
+    api_base_with(
+        raw,
+        ALLOW_LOOPBACK.load(std::sync::atomic::Ordering::SeqCst),
+    )
+}
+
+/// [`api_base`] with the loopback switch given explicitly.
+pub fn api_base_with(raw: &str, allow_loopback: bool) -> Result<String, String> {
+    let refused = || format!("must be {DEFAULT_API_BASE_URL}; the bot token is sent there");
+    let trimmed = raw.trim().trim_end_matches('/');
+    let url = reqwest::Url::parse(trimmed).map_err(|_| refused())?;
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(refused());
+    }
+    let canonical = url.as_str().trim_end_matches('/');
+    if canonical == DEFAULT_API_BASE_URL {
+        return Ok(canonical.to_string());
+    }
+    match (url.scheme(), url.host_str()) {
+        ("http", Some(host)) if allow_loopback && is_loopback(host) => Ok(canonical.to_string()),
+        _ => Err(refused()),
+    }
+}
+
+/// `localhost`, `127.0.0.0/8` or `[::1]`, as a URL prints its host.
+fn is_loopback(host: &str) -> bool {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 fn default_poll_timeout_seconds() -> u64 {
@@ -475,6 +583,8 @@ impl Default for WorkerConfig {
             system_prompt: None,
             system_prompt_mode: SystemPromptMode::default(),
             channel_context: ChannelContext::default(),
+            bridge_users: Vec::new(),
+            api_base_url: default_api_base_url(),
             timeout_ms: default_timeout_ms(),
         }
     }

@@ -156,6 +156,7 @@ async fn main() -> Result<()> {
     );
     terminal::register(&iii, terminals.clone());
     events::register(&iii, monitor.clone());
+    tmux::provider::register(&iii, collector.clone());
     let reload = configuration::bind_reload(&iii, config);
     reload.run().await;
     ui::register(&iii);

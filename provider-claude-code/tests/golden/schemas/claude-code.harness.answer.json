@@ -43,7 +43,27 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "PermissionDecision": {
+        "enum": [
+          "allow",
+          "deny"
+        ],
+        "type": "string"
+      }
+    },
     "properties": {
+      "decision": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/PermissionDecision"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "What the person decided, on a permission or a folder card."
+      },
       "delivered": {
         "description": "A card of this worker was waiting for it.",
         "type": "boolean"

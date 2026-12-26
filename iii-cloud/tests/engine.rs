@@ -296,6 +296,8 @@ fn seed_selected(ctx: &Ctx) -> support::repo::Repo {
                 changed_files: vec![],
                 ahead: 0,
                 not_served: None,
+                live_as_another: vec![],
+                unsent: None,
                 branches: vec![],
             },
             team: None,
@@ -347,6 +349,8 @@ fn seed_selected(ctx: &Ctx) -> support::repo::Repo {
                 manifest: None,
                 handoff_id: None,
                 commits: vec![],
+                unsent: vec![],
+                went_up: false,
             },
             true,
         );
@@ -435,6 +439,53 @@ async fn a_handoff_follows_a_session_through_a_real_engine() {
     for id in ["session::list", "harness::stop"] {
         engine.function(&probe, id).await;
     }
+    let hooks = || async {
+        let listed = call(&probe, "engine::observers::list", json!({})).await;
+        let listed = listed.unwrap()["observers"].as_array().unwrap().clone();
+        let hears = |o: &Value| o["target"]["function_id"] == iii_cloud::heard::HEARD_FN;
+        listed.into_iter().filter(hears).collect::<Vec<Value>>()
+    };
+    assert!(hooks().await.is_empty(), "no fix has a chat yet");
+    // The other conversations are chosen by what is in them, and the engine takes that choice.
+    let is_first = |o: &Value| o["target"]["function_id"] == iii_cloud::heard::FIRST_FN;
+    let mut first = vec![];
+    for _ in 0..200 {
+        let listed = call(&probe, "engine::observers::list", json!({})).await;
+        first = listed.unwrap()["observers"].as_array().unwrap().clone();
+        first.retain(is_first);
+        if !first.is_empty() {
+            break;
+        }
+        // The worker asks for it as it starts, beside its functions.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(first.len(), 1, "{first:?}");
+    let filters = first[0]["filters"].to_string();
+    assert!(filters.contains(r#""input.step":{"$eq":0}"#), "{filters}");
+    // And how the person's work goes live is in the prompt of every one, once a folder here is of a project of iii cloud.
+    ctx.store.update(|s| s.has_projects = true);
+    let mut tells = vec![];
+    for _ in 0..200 {
+        let listed = call(&probe, "engine::observers::list", json!({})).await;
+        tells = listed.unwrap()["observers"].as_array().unwrap().clone();
+        tells.retain(|o| is_first(o) && o["args"]["inject_prompt"].is_string());
+        if !tells.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(tells.len(), 1, "{tells:?}");
+    let way = tells[0]["args"]["inject_prompt"].as_str().unwrap();
+    assert!(
+        way.contains("iii-cloud::publish { project: <its name> }"),
+        "{way}"
+    );
+    let filters = tells[0]["filters"].to_string();
+    assert!(filters.contains(r#""input.depth":{"$eq":0}"#), "{filters}");
+    assert!(
+        !filters.contains("generate"),
+        "no word is read for it: {filters}"
+    );
     let out = call(
         &probe,
         "iii-cloud::handoff",
@@ -456,6 +507,13 @@ async fn a_handoff_follows_a_session_through_a_real_engine() {
         (agent["session_id"].as_str(), agent["current"].as_str()),
         (Some("s1"), Some("Reading the compose file"))
     );
+    // The harness asks this worker before each step of this chat, and of no other; with the ids and who typed
+    // the words, never what the chat says, and without waiting long for it.
+    let heard = hooks().await;
+    assert_eq!(heard.len(), 1, "{heard:?}");
+    assert_eq!(heard[0]["function_id"], "harness::hook::on-pre-generate");
+    let args = json!({ "sessions": ["s1"], "input": ["by_person"], "timeout_ms": 3000, "on_error": "fail_open" });
+    assert_eq!(heard[0]["args"], args);
     let stop = call(&probe, "iii-cloud::handoff::stop", json!({"id": out["id"]}))
         .await
         .unwrap();
@@ -514,6 +572,9 @@ async fn probe_a_live_session_prints_only_the_derived_agent_state() {
         note: None,
         waiting_for: None,
         question_source: None,
+        approval: None,
+        studying: false,
+        went_up: false,
         problem_ids: vec![],
         draft: false,
         unreachable: false,
@@ -545,6 +606,7 @@ async fn probe_a_live_session_prints_only_the_derived_agent_state() {
             candidate: false,
             worktree_note: None,
             continues: 0,
+            continued_on: None,
             continue_at_ms: None,
             continue_refused: false,
             check_failures: 0,
@@ -553,6 +615,12 @@ async fn probe_a_live_session_prints_only_the_derived_agent_state() {
             person_check_told: None,
             person_check_sent: None,
             bound_session: None,
+            fix: None,
+            next: None,
+            aside: None,
+            asides: vec![],
+            leave: Leave::default(),
+            went_up: None,
             live: Default::default(),
         });
     });
@@ -563,6 +631,154 @@ async fn probe_a_live_session_prints_only_the_derived_agent_state() {
         "status.agent = {}",
         serde_json::to_string_pretty(&state).unwrap()
     );
+}
+
+/// A hand-off that ended, with its chat.
+fn previous() -> iii_cloud::types::Handoff {
+    use iii_cloud::types::*;
+    Handoff {
+        id: "prev".into(),
+        marker: "m".into(),
+        environment_id: "e".into(),
+        check_id: Some("chk".into()),
+        kind: HandoffKind::Ready,
+        deployment_id: None,
+        mode: None,
+        asked_at_ms: 0,
+        agent: AgentState {
+            handoff_id: "prev".into(),
+            kind: Some(HandoffKind::Ready),
+            session_id: Some("s1".into()),
+            state: AgentPhase::Done,
+            started_at: "t".into(),
+            last_activity_at: None,
+            steps: 0,
+            current: None,
+            question: None,
+            working_on: vec![],
+            note: None,
+            waiting_for: None,
+            question_source: None,
+            approval: None,
+            studying: false,
+            went_up: false,
+            problem_ids: vec![],
+            draft: false,
+            unreachable: false,
+            chat_unsupported: false,
+            pr_open: None,
+            environment_id: None,
+            path: None,
+            cloud_project_id: None,
+            intent: Intent::Fix,
+            context: None,
+        },
+        checked: true,
+        pending_text: None,
+        workspace_path: String::new(),
+        branch: String::new(),
+        team_id: String::new(),
+        env: None,
+        candidate: false,
+        worktree_note: None,
+        continues: 0,
+        continued_on: None,
+        continue_at_ms: None,
+        continue_refused: false,
+        check_failures: 0,
+        waited_run: None,
+        person_check: None,
+        person_check_told: None,
+        person_check_sent: None,
+        bound_session: None,
+        fix: None,
+        next: None,
+        aside: None,
+        asides: vec![],
+        leave: Leave::default(),
+        went_up: None,
+        live: Default::default(),
+    }
+}
+
+/// What tells an order of iii cloud from what anybody else asks for, and a permission that was taken back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_control_plane_is_told_apart_and_a_change_of_its_permissions_is_heard() {
+    use iii_cloud::ctx::Platform;
+    use iii_cloud::types::{AskedFrom, CloudOrder};
+    let Some(engine) = RealEngine::start().await else {
+        eprintln!("skipped: III_ENGINE_BIN unset (the real-engine test did not run)");
+        return;
+    };
+    let iii = engine.client("iii-cloud").await;
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = Config {
+        cloud_url: "http://cloud.test".into(),
+        data_dir: dir.path().join("data").to_string_lossy().into_owned(),
+        ..Config::default()
+    };
+    let store = Arc::new(Store::open(&cfg.data_path()));
+    let plat = Arc::new(IiiPlatform { iii: iii.clone() });
+    let ctx = Ctx::new(Arc::new(RwLock::new(Arc::new(cfg))), store, plat.clone());
+    register_all(&iii, &ctx);
+    iii.register_function(
+        "iii-cloud::by-control-plane",
+        RegisterFunction::new_async(move |_: Value| {
+            let plat = plat.clone();
+            async move { Ok::<Value, Error>(json!(plat.control_plane_calls().await)) }
+        }),
+    );
+
+    let control_plane = engine.client("control-plane").await;
+    fake_fn(&control_plane, "control-plane::status", |_| json!({}));
+    fake_fn(
+        &control_plane,
+        "control-plane::remote::order",
+        |order| json!({ "accepted": true, "permitted": order["work_id"] != "work-1" }),
+    );
+    let changed = "control-plane::on-federation-changed";
+    fake_fn(&control_plane, changed, |event| event);
+    let probe = engine.client("probe").await;
+    for id in [
+        "iii-cloud::by-control-plane",
+        "control-plane::status",
+        "control-plane::remote::order",
+        changed,
+    ] {
+        engine.function(&probe, id).await;
+    }
+    for (client, itself) in [(&control_plane, true), (&probe, false)] {
+        let by = call(client, "iii-cloud::by-control-plane", json!({})).await;
+        assert_eq!(by.unwrap(), json!(itself));
+    }
+
+    ctx.store.update(|s| {
+        for work_id in ["work-1", "work-2"] {
+            let mut h = previous();
+            h.id = work_id.into();
+            h.agent.state = iii_cloud::types::AgentPhase::Working;
+            h.leave.from = AskedFrom::Cloud;
+            h.leave.order = Some(CloudOrder {
+                work_id: work_id.into(),
+                project_id: "p1".into(),
+            });
+            s.handoffs.push(h);
+        }
+    });
+    let over = || -> Vec<bool> {
+        ctx.store
+            .read(|s| s.handoffs.iter().map(|h| h.leave.over).collect())
+    };
+    for _ in 0..50 {
+        call(&control_plane, changed, json!({ "revision": 1 }))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        if over()[0] {
+            break;
+        }
+    }
+    assert_eq!(over(), [true, false], "only the order taken back");
 }
 
 /// A follow-up hand-off is sent into the existing chat with `harness::send`.
@@ -602,62 +818,7 @@ async fn a_follow_up_handoff_is_delivered_with_harness_send() {
     );
     let _repo = seed_selected(&ctx);
     // The previous hand-off already has its chat.
-    ctx.store.update(|s| {
-        use iii_cloud::types::*;
-        s.handoffs.push(Handoff {
-            id: "prev".into(),
-            marker: "m".into(),
-            environment_id: "e".into(),
-            check_id: Some("chk".into()),
-            kind: HandoffKind::Ready,
-            deployment_id: None,
-            mode: None,
-            asked_at_ms: 0,
-            agent: AgentState {
-                handoff_id: "prev".into(),
-                kind: Some(HandoffKind::Ready),
-                session_id: Some("s1".into()),
-                state: AgentPhase::Done,
-                started_at: "t".into(),
-                last_activity_at: None,
-                steps: 0,
-                current: None,
-                question: None,
-                working_on: vec![],
-                note: None,
-                waiting_for: None,
-                question_source: None,
-                problem_ids: vec![],
-                draft: false,
-                unreachable: false,
-                chat_unsupported: false,
-                pr_open: None,
-                environment_id: None,
-                path: None,
-                cloud_project_id: None,
-                intent: Intent::Fix,
-                context: None,
-            },
-            checked: true,
-            pending_text: None,
-            workspace_path: String::new(),
-            branch: String::new(),
-            team_id: String::new(),
-            env: None,
-            candidate: false,
-            worktree_note: None,
-            continues: 0,
-            continue_at_ms: None,
-            continue_refused: false,
-            check_failures: 0,
-            waited_run: None,
-            person_check: None,
-            person_check_told: None,
-            person_check_sent: None,
-            bound_session: None,
-            live: Default::default(),
-        });
-    });
+    ctx.store.update(|s| s.handoffs.push(previous()));
     register_all(&iii, &ctx);
     let probe = engine.client("probe").await;
     for id in ["iii-cloud::handoff", "harness::send", "session::get"] {

@@ -11,6 +11,11 @@
           "type": "string",
           "writeOnly": true
         },
+        "api_base_url": {
+          "default": "",
+          "description": "Graph API root. Empty is https://graph.facebook.com. http:// on a loopback host is accepted only when the worker process sets WHATSAPP_ALLOW_LOOPBACK_API=1 (a local test double); no configuration value can allow it.",
+          "type": "string"
+        },
         "api_version": {
           "default": "v26.0",
           "type": "string"

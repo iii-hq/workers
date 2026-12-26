@@ -2,7 +2,7 @@
 
 [package]
 name = "email"
-version = "0.2.6"
+version = "0.5.1"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
@@ -17,6 +17,7 @@ path = "src/lib.rs"
 
 [dependencies]
 iii-sdk = "=0.27.0"
+iii-activity = { path = "../crates/activity" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "io-util", "net"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -53,6 +54,7 @@ mail-parser = "0.9"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "test-util"] }
 cucumber = "0.21"
+tokio-tungstenite = "0.28"
 uuid = { version = "1", features = ["v4"] }
 
 [[test]]

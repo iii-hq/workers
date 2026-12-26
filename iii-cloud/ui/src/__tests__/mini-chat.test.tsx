@@ -1,19 +1,23 @@
 // The mini chat: one small window on every project place. No agent: a pill and a composer that starts one; at
 // work: its steps, its last lines and the composer; asking: the question with its choices; done: what it made and
-// the next action. It hides while the full chat is open beside the page.
+// the next action. It is only its pill while the full chat is open beside the page.
 
+import type { FunctionCallMessage } from '@iii-dev/console-ui'
 import { act } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { CloudPage } from '../CloudPage'
+import { createCloudRenderer } from '../cards'
 import { agent, agentStatus, base, DEPLOY_BASE, pr, ready, signedOut, T } from '../fixtures/base'
+import { openChatFor } from '../handoff'
 import { hubOf } from '../hub'
-import { drafts } from '../model'
-import type { AgentFeed, Status } from '../types'
+import { drafts, PUSH_ID } from '../model'
+import type { AgentFeed, AgentRun, HeldCall, Sends, Status } from '../types'
 import { ui } from './hooks-mock'
 import { fakeHost } from './host'
-import { btn, click, cloudAnswers, ctx, el, flush, mount, root, usePage } from './util'
+import { btn, click, cloudAnswers, ctx, el, flush, mount, root, usePage, windowOpen } from './util'
 
 usePage()
+beforeEach(() => windowOpen('ho-1'))
 
 // A place that is not the Check: the environment's page.
 const place = ctx({ at: 'env', env: base.project!.environment!.id })
@@ -165,6 +169,32 @@ describe('the agent at work', () => {
     expect(box().value).toBe('')
   })
 
+  it('what they asked for of another deployment waits for this one, and the chat says so (D-168)', async () => {
+    const env = base.project!.environment!.id
+    let fixes: unknown[] = []
+    const status = { account: 'connected', read_at: null, iii_version: null, folders: [] }
+    await mount(
+      withAgent('working'),
+      place,
+      answers(feedOf(), {
+        'iii-cloud::project::status': () => ({ ...status, fixes }),
+        'iii-cloud::agent::send': () => {
+          const waits_for = { handoff_id: 'ho-1', position: 1, asks: false }
+          fixes = [
+            { handoff_id: 'h8', session_id: '', environment_id: env, deployment_id: 'd8', deployment_number: 8 },
+          ].map((f) => ({ ...f, state: 'starting', why: null, waits_for }))
+          return { session_id: 'sess-1', intent: 'fix' }
+        },
+      }),
+    )
+    await settle()
+    expect(region()?.textContent).not.toContain('next in line')
+    await write('Fix #8 too')
+    await key('Enter')
+    await settle()
+    expect(region()?.textContent).toContain('Fix #8: next in line')
+  })
+
   it("a function call line that names a file opens it in the IDE, in the agent's folder", async () => {
     const st = withAgent('working')
     const h = await mount(
@@ -311,6 +341,7 @@ describe('the agent asks', () => {
 })
 
 describe('the agent is done', () => {
+  beforeEach(() => void (ui.panes = {}))
   const open = { ...pr, head_sha: ready.commit }
   const done = (p: Status['pr'] = open) => withAgent('done', { pr: p })
 
@@ -365,6 +396,7 @@ describe('the page buttons follow the agent: on it, asks you, then the next acti
   })
 
   it('done with no pull request: "Open the check"; closing the window gives the buttons back', async () => {
+    ui.panes = {}
     await mount(withAgent('done'), place, answers(feedOf()))
     await settle()
     expect(labels()).toContain('Open the check')
@@ -374,9 +406,19 @@ describe('the page buttons follow the agent: on it, asks you, then the next acti
     expect(labels()).toContain('Do it for me')
     expect(labels()).not.toContain('Open the check')
   })
+
+  it('done with its work live: nothing of it is a next step, and the pill is ready for the next one (D-130)', async () => {
+    ui.panes = {}
+    const live = withAgent('done')
+    await mount({ ...live, agent: { ...live.agent!, went_up: true } }, place, answers(feedOf()))
+    await settle()
+    expect(labels()).not.toContain('Open the check')
+    expect(pillWords()).toBe('Ask your agent…')
+  })
 })
 
 describe('the pull request that closes Done is the one this hand-off made', () => {
+  beforeEach(() => void (ui.panes = {}))
   const open = { ...pr, head_sha: ready.commit }
   const brief = (commit: string): Status['handoff_brief'] => ({
     ...agentStatus.handoff_brief!,
@@ -409,6 +451,7 @@ describe('the pull request that closes Done is the one this hand-off made', () =
 })
 
 describe('the deployment the agent made', () => {
+  beforeEach(() => void (ui.panes = {}))
   const test = { ...base.project!, environment: { ...base.project!.environment!, production: false } }
   const made = { ...DEPLOY_BASE, check_id: 'c1', created_at: T(5), outcome: 'ready' as const, status: 'ready' as const }
 
@@ -457,6 +500,7 @@ describe('on a phone', () => {
   it('the sheet stays above the on-screen keyboard and shrinks to what is left', async () => {
     Object.defineProperty(window, 'innerHeight', { value: 800, configurable: true })
     const k = vv(800)
+    const pane = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 800))
     await mount(withAgent('working'), place, answers(feedOf()))
     await settle()
     expect(slot().style.getPropertyValue('--iii-cloud-mini-kb')).toBe('0px')
@@ -464,6 +508,7 @@ describe('on a phone', () => {
     await act(async () => k.fire())
     expect(slot().style.getPropertyValue('--iii-cloud-mini-kb')).toBe('300px')
     expect(slot().style.getPropertyValue('--iii-cloud-mini-vh')).toBe('500px')
+    pane.mockRestore()
     Object.defineProperty(window, 'visualViewport', { value: undefined, configurable: true })
   })
 
@@ -495,7 +540,7 @@ describe('the status dot', () => {
 })
 
 describe('the full chat', () => {
-  it('opens beside the page, and the mini chat hides until the person is back on the page', async () => {
+  it('opens beside the page, and the mini chat is its pill until the person opens it (M19)', async () => {
     const openScreen = vi.fn()
     const h = fakeHost(withAgent('working'), answers(feedOf()))
     ;(h.host.panels as unknown as Record<string, unknown>).openScreen = openScreen
@@ -504,11 +549,29 @@ describe('the full chat', () => {
     await click(btn('Open full chat'))
     expect(openScreen).toHaveBeenCalledWith({ screen: 'chat:sess-1', relativeTo: 'ext:iii-cloud', reuseBeside: true })
     expect(region()).toBeNull()
-    expect(pill()).toBeNull()
+    // A press on the page is no wish to read the same conversation twice.
     await act(
       async () => void el.querySelector('.iii-cloud-shell')?.dispatchEvent(new Event('pointerdown', { bubbles: true })),
     )
+    expect(region()).toBeNull()
+    await click(pill())
     expect(region()).toBeTruthy()
+  })
+
+  it('a fix that opens its chat beside the page leaves the window folded, for the hand-off it begins too (M19)', async () => {
+    let status: Status = withAgent('done')
+    const h = fakeHost(() => status, answers(feedOf()))
+    ;(h.host.panels as unknown as Record<string, unknown>).openScreen = vi.fn()
+    await act(async () => root.render(<CloudPage host={h.host} panelSide="right" tabId="t" {...place} />))
+    await settle()
+    expect(region()).toBeTruthy()
+    await act(async () => void openChatFor(h.host, 'sess-2'))
+    expect(region()).toBeNull()
+    status = { ...status, agent: { ...agent('working'), handoff_id: 'ho-2', session_id: 'sess-2' } }
+    await act(async () => void (await hubOf(h.host).refresh(false)))
+    await settle()
+    expect(region()).toBeNull()
+    expect(pill()).toBeTruthy()
   })
 })
 
@@ -592,6 +655,25 @@ describe('a start with no model to run it on', () => {
     )
   })
 
+  // Words that say to fix a deployment go with that fix, which waits for its turn: the person writes nothing again.
+  it.each([false, true])('a fix that waits behind the agent has the words (a question open: %s)', async (asks) => {
+    const openScreen = vi.fn()
+    const waits = { id: 'ho-2', marker: 'm', delivered: false, sent: false, waits: true, session_id: 's-old' }
+    const h = fakeHost(idle, answers(feedOf(), { 'iii-cloud::handoff': { ...waits, asks } }))
+    ;(h.host.panels as unknown as Record<string, unknown>).openScreen = openScreen
+    await act(async () => root.render(<CloudPage host={h.host} panelSide="right" tabId="t" {...place} />))
+    await settle()
+    await click(pill())
+    await write('Fix it, and keep the timeout.')
+    await click(btn('Start the agent'))
+    await settle()
+    expect(openScreen).toHaveBeenCalledTimes(asks ? 1 : 0)
+    // The chat with the question is beside the page: the window is its pill.
+    if (asks) await click(pill())
+    expect(box().value).toBe('')
+    expect(el.querySelector('.iii-cloud-mini-error')).toBeNull()
+  })
+
   it('an agent with a question open gets nothing new: the words stay, and its chat opens to answer it', async () => {
     const openScreen = vi.fn()
     const h = fakeHost(
@@ -664,19 +746,45 @@ const oneAsk = (over: Partial<AgentFeed['asks'][number]> = {}) => ({
 })
 
 describe('open or minimized is kept per hand-off (UX-04)', () => {
-  it("a new hand-off opens the window; a reload with the person's choice keeps it a pill", async () => {
+  // D-88: it opened over what the person was using, and covered it.
+  it('a new hand-off opens the window by itself only on the Check, in its own column; elsewhere it is the pill', async () => {
+    ui.panes = {}
     await mount(withAgent('working'), place, answers(feedOf()))
     await settle()
-    expect(region()).toBeTruthy()
-    ui.panes[keyOf] = { 'ho-1': false }
-    await mount(withAgent('working'), place, answers(feedOf()))
-    await settle()
-    delete ui.panes[keyOf]
     expect(region()).toBeNull()
     expect(pillWords()).toContain('Working')
+    const envId = base.project!.environment!.id
+    await mount(withAgent('working'), ctx({ at: 'deploy', env: envId }, 2), answers(feedOf()))
+    await settle()
+    expect(region()).toBeTruthy()
+    expect((el.querySelector('.iii-cloud-shell') as HTMLElement).dataset.dock).toBe('')
+  })
+
+  it('an agent that goes back to work leaves the window as the person left it', async () => {
+    ui.panes[keyOf] = { 'ho-1': false }
+    let st = withAgent('waiting')
+    const h = await mount(() => st, place, answers(feedOf()))
+    await settle()
+    st = withAgent('working')
+    await act(async () => void (await hubOf(h.host).refresh(false)))
+    await settle()
+    expect(region()).toBeNull()
+  })
+
+  it("the window the person wrote in stays open when it becomes the hand-off's", async () => {
+    ui.panes = {}
+    let st = idle
+    const h = await mount(() => st, place, answers(feedOf()))
+    await settle()
+    await click(pill())
+    st = withAgent('working')
+    await act(async () => void (await hubOf(h.host).refresh(false)))
+    await settle()
+    expect(region()?.textContent).toContain('Working')
   })
 
   it('on a phone it starts as the pill, and a question badges it', async () => {
+    ui.panes = {}
     ui.narrow = true
     await mount(asking(), place, answers(feedOf({ asks: [oneAsk()] })))
     await settle()
@@ -684,6 +792,236 @@ describe('open or minimized is kept per hand-off (UX-04)', () => {
     expect(region()).toBeNull()
     expect(pillWords()).toContain('Asks you')
     expect(el.querySelector('.iii-cloud-mini-unread')).toBeTruthy()
+  })
+})
+
+describe("a call that waits for the person's OK (D-88)", () => {
+  const call: HeldCall = {
+    session_id: 'sess-1',
+    function_call_id: 'fc-1',
+    pending_at: 1_766_400_000_000,
+    function_id: 'shell::fs::rm',
+  }
+  /** What the approval gate keeps of it, which only the person may read. */
+  const pending = {
+    ...call,
+    namespace: 'default',
+    implicit_namespace: 'default',
+    kind: 'function',
+    words: 'Delete testes/dist, with everything in it',
+    words_cut: false,
+  }
+  const GET = 'approval::get-pending'
+  const gate = (over: Partial<typeof pending> & { words?: string } = {}, own: Record<string, unknown> = {}) =>
+    answers(feedOf(), { [GET]: { pending: { ...pending, ...over } }, ...own })
+  const held = (over: Partial<HeldCall> = {}, run: Partial<AgentRun> = {}): Status =>
+    withAgent('waiting_for_you', {
+      agent: {
+        ...agent('waiting_for_you'),
+        question: null,
+        question_source: 'approval',
+        approval: { ...call, ...over },
+        ...run,
+      },
+    })
+  const labels = () =>
+    [...(el.querySelector('.iii-cloud-mini-ask')?.querySelectorAll('button') ?? [])].map((b) => b.textContent)
+  const resolved = (h: { calls: { id: string; payload?: unknown }[] }) =>
+    h.calls.filter((c) => c.id === 'approval::resolve').map((c) => c.payload)
+
+  it('says it waits, never "Working", in the pill and in the window, with what would be done and the answers', async () => {
+    ui.panes = {}
+    const h = await mount(held(), place, gate())
+    await settle()
+    expect(h.calls.filter((c) => c.id === GET).map((c) => c.payload)).toEqual([
+      { session_id: 'sess-1', function_call_id: 'fc-1' },
+    ])
+    expect(pillWords()).toBe('Waits for your OK')
+    expect(el.querySelector('.iii-cloud-mini-unread')).toBeTruthy()
+    await click(pill())
+    await settle()
+    expect(region()?.querySelector('.iii-cloud-mini-word')?.textContent).toBe('Waits for your OK')
+    expect(region()?.textContent).toContain('Your agent wants to delete testes/dist, with everything in it.')
+    expect(region()?.textContent).not.toContain('Working')
+    expect(labels()).toEqual(['Approve', 'Deny'])
+  })
+
+  // The agent reads before it fixes, or answers a question: a held call waits all the same.
+  it.each([
+    ['its first reading turn', { kind: 'live_fix', intent: 'investigate', studying: true }],
+    ['a question', { kind: 'ask', intent: 'ask' }],
+    ['a failed deployment', { kind: 'deploy_fix' }],
+  ] as [string, Partial<AgentRun>][])('says so in %s too', async (_, run) => {
+    await mount(held({}, run), place, gate())
+    await settle()
+    expect(region()?.querySelector('.iii-cloud-mini-word')?.textContent).toBe('Waits for your OK')
+    expect(labels()).toEqual(['Approve', 'Deny'])
+  })
+
+  it.each([
+    ['Approve', 'allow', 'Approved. Your agent goes on.'],
+    ['Deny', 'deny', "Denied. Your agent is told, and doesn't do it."],
+  ])('%s answers the hold that was read, as the chat does', async (label, decision, said) => {
+    const h = await mount(held(), place, gate({}, { 'approval::resolve': { resolved: true } }))
+    await settle()
+    await click(btn(label))
+    await settle()
+    expect(resolved(h)).toEqual([
+      { session_id: 'sess-1', function_call_id: 'fc-1', decision, pending_at: call.pending_at },
+    ])
+    expect(region()?.textContent).toContain(said)
+    expect(labels()).toEqual([])
+  })
+
+  it('a hold that is gone decides nothing, and says so', async () => {
+    await mount(held(), place, gate({}, { 'approval::resolve': { resolved: false } }))
+    await settle()
+    await click(btn('Approve'))
+    await settle()
+    expect(region()?.textContent).toContain('Nothing was decided')
+    expect(region()?.textContent).not.toContain('Approved')
+    expect(labels()).toEqual(['Approve', 'Deny'])
+  })
+
+  it('a hold answered before says how, when the gate knows', async () => {
+    await mount(held(), place, gate({}, { 'approval::resolve': { resolved: false, standing: 'ran' } }))
+    await settle()
+    await click(btn('Deny'))
+    await settle()
+    expect(region()?.textContent).toContain('It was already approved, and it ran.')
+    expect(region()?.textContent).not.toContain('Nothing was decided')
+  })
+
+  const sends: Sends = {
+    title: 'Send Fix #10 to GitHub and open its pull request',
+    undo: 'It makes a branch and a pull request, which can be closed. Nothing goes live.',
+    changes: [
+      { what: 'Adds the comma', files: [{ file: 'workers/api/brindes.py' }], tested: 'no' },
+      { files: [{ file: 'extra.py' }] },
+    ],
+    repository: 'ada/loja-api',
+    branch: 'iii-cloud/ready-production-69164-3',
+    message: 'Add the comma\n\nSame cause.',
+  }
+
+  it('a sending says what changes and what can be taken back; where it goes is one press away', async () => {
+    const said = { ...pending, function_id: PUSH_ID, words: sends.title, words_cut: true, sends }
+    await mount(held({ function_id: PUSH_ID }), place, gate(said as never))
+    await settle()
+    const card = el.querySelector('.iii-cloud-mini-ask')
+    expect(card?.textContent).toContain('Your agent wants to send Fix #10 to GitHub and open its pull request.')
+    expect([...(card?.querySelectorAll('li') ?? [])].map((li) => li.textContent)).toEqual([
+      'Adds the comma · workers/api/brindes.py · Not tested',
+      'Also changes, with no word of the agent · extra.py',
+    ])
+    expect(card?.textContent).toContain(sends.undo)
+    const more = card?.querySelector('details')
+    expect(more?.open).toBe(false)
+    expect(more?.textContent).toContain('Branchiii-cloud/ready-production-69164-3')
+    expect(more?.textContent).toContain('Same cause.')
+    // All of it is here: nothing leads away to read the rest.
+    expect(labels()).toEqual(['Approve', 'Deny'])
+  })
+
+  it('the commits of the person go by their names, with no message for a commit that is not made (D-236)', async () => {
+    const commits = {
+      ...sends,
+      title: 'Send your commit “Set the default lead time” to GitHub and open its pull request',
+      changes: [{ what: 'Set the default lead time', yours: true, files: [{ file: 'workers/api/frete.py' }] }],
+      message: undefined,
+    }
+    const said = { ...pending, function_id: PUSH_ID, words: commits.title, words_cut: true, sends: commits }
+    await mount(held({ function_id: PUSH_ID }), place, gate(said as never))
+    await settle()
+    const card = el.querySelector('.iii-cloud-mini-ask')
+    expect(card?.textContent).toContain('wants to send your commit “Set the default lead time” to GitHub')
+    expect([...(card?.querySelectorAll('li') ?? [])].map((li) => li.textContent)).toEqual([
+      'Set the default lead time · workers/api/frete.py',
+    ])
+    expect(card?.querySelector('details')?.textContent).toContain('Branch')
+    expect(card?.textContent).not.toContain('Commit message')
+  })
+
+  it('the full chat shows the same in place of the arguments', async () => {
+    const message = { id: 'm1', role: 'function-call', functionId: PUSH_ID, pendingApproval: true, createdAt: 0 }
+    const input = { repository: 'ada/loja-api', branch: 'b', files: ['a.py'], message: 'Fix', handoff_id: 'h1' }
+    const shown = async (answer: unknown, id: string) => {
+      const h = fakeHost(held(), answers(feedOf(), { [GET]: answer }))
+      const m = { ...message, input, sessionId: 'sess-1', functionCallId: id } as unknown as FunctionCallMessage
+      await act(async () => root.render(createCloudRenderer(h.host).tryRenderPreview?.(m) as never))
+      await settle()
+      return el.textContent ?? ''
+    }
+    const text = await shown({ pending: { ...pending, sends } }, 'fc-1')
+    expect(text).toContain(sends.title)
+    expect(text).toContain('Adds the comma · workers/api/brindes.py · Not tested')
+    expect(text).not.toMatch(/handoff_id|cause_found|\{/)
+    // A machine from before does not write it: the call's own files, branch and message.
+    const older = await shown({ pending }, 'fc-2')
+    expect(older).toContain('Send a fix to GitHub')
+    expect(older).toContain('a.py')
+    expect(older).not.toContain('handoff_id')
+    const renderer = createCloudRenderer(fakeHost(held()).host)
+    expect(renderer.isMatch(PUSH_ID)).toBe(true)
+    expect(renderer.rowSummary?.({ ...message, input } as FunctionCallMessage)?.title).toBe('Send a fix to GitHub')
+    const other = { ...message, functionId: 'iii-cloud::check', input } as FunctionCallMessage
+    expect([renderer.tryRenderPreview?.(other), renderer.rowSummary?.(other)]).toEqual([null, null])
+  })
+
+  it('the chat has the rest: beside Approve when the words are not all of it, in its place when there are none', async () => {
+    const show = async (over: Partial<HeldCall>, read: unknown, id: number) => {
+      const h = fakeHost(held(over), answers(feedOf(), { [GET]: read }))
+      const openConversation = vi.fn()
+      Object.assign(h.host.chat as object, { openConversation })
+      await act(async () =>
+        root.render(
+          <CloudPage key={id} host={h.host} panelSide="right" tabId="t" onRequestClose={vi.fn()} {...place} />,
+        ),
+      )
+      await settle()
+      return openConversation
+    }
+    const opened = await show({ session_id: 'sess-sub' }, { pending: { ...pending, words_cut: true } }, 1)
+    expect(labels()).toEqual(['Approve', 'See all of it', 'Deny'])
+    await click(btn('See all of it'))
+    expect(opened).toHaveBeenCalledWith('sess-sub')
+    const { words: _, ...older } = pending
+    const refused = Object.assign(new Error('The gate is not running.'), { code: 'function_not_found' })
+    for (const [i, read] of [{ pending: older }, null, refused].entries()) {
+      await show({}, read, 2 + i)
+      expect(region()?.textContent).toContain('Your agent wants to call shell::fs::rm.')
+      expect(labels()).toEqual(['Open chat', 'Deny'])
+    }
+    // An older worker does not name the function either.
+    await show({ function_id: undefined }, null, 9)
+    expect(region()?.textContent).toContain('Your agent wants to do something that needs your OK.')
+    expect(el.textContent).not.toContain('undefined')
+  })
+
+  it('offers no answer before it knows what it is to', async () => {
+    let tell: (v: unknown) => void = () => undefined
+    await mount(held(), place, gate({}, { [GET]: () => new Promise((r) => (tell = r)) }))
+    await settle()
+    expect(region()?.textContent).toContain('Reading what it would do')
+    expect(labels()).toEqual([])
+    await act(async () => tell({ pending }))
+    await settle()
+    expect(labels()).toEqual(['Approve', 'Deny'])
+  })
+
+  it('a call that runs elsewhere says where, and the OK carries it; the hold answered is the one that was read', async () => {
+    const h = await mount(
+      held(),
+      place,
+      gate({ namespace: 'laptop', pending_at: 7 }, { 'approval::resolve': { resolved: true } }),
+    )
+    await settle()
+    expect(region()?.textContent).toContain('delete testes/dist, with everything in it, in laptop.')
+    await click(btn('Approve'))
+    await settle()
+    expect(resolved(h)).toEqual([
+      { session_id: 'sess-1', function_call_id: 'fc-1', decision: 'allow', pending_at: 7, namespace: 'laptop' },
+    ])
   })
 })
 
@@ -878,8 +1216,8 @@ describe('the ask card (UX-10, GP-04, GP-11, GP-18)', () => {
 
 describe('one window per hand-off', () => {
   it("a second hand-off reads its own open state, not the first one's", async () => {
-    // ho-2 was minimized on an earlier visit; ho-1 is new
-    ui.panes['iii-cloud:mini:open'] = { 'ho-2': false }
+    // ho-2 was minimized on an earlier visit; ho-1 is open
+    ui.panes['iii-cloud:mini:open'] = { 'ho-1': true, 'ho-2': false }
     let st = withAgent('working')
     const h = await mount(() => st, place, answers(feedOf()))
     await settle()

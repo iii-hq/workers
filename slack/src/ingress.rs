@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
+use crate::catch_up;
 use crate::clients::socket;
 use crate::config::{EVENTS_API_PATH, INTERACTIONS_API_PATH, WorkerConfig};
 use crate::deps::Deps;
@@ -40,6 +41,10 @@ pub async fn apply(deps: &Arc<Deps>) {
     let cfg = deps.cfg().await;
     reconcile_socket(deps, SocketIdentity::of(&cfg)).await;
     reconcile_http(deps, cfg.http_bridge_enabled()).await;
+    // A socket reads what it missed on each connection.
+    if !cfg.socket_enabled() {
+        catch_up::look(deps);
+    }
 }
 
 /// Which bot an identity is for: the default workspace's name, its API root and

@@ -4,7 +4,7 @@ import { parallelWorkers } from '../parallel-workers'
 
 export default defineConfig({
   testDir: '..',
-  testMatch: 'workers-settings.spec.ts',
+  testMatch: ['workers-settings.spec.ts', 'workspace-header.spec.ts'],
   // One file holds the suite: each test owns its page and its in-memory
   // backend, so they run side by side and split across shards.
   fullyParallel: true,

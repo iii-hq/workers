@@ -212,6 +212,12 @@ async fn try_get_config_value(iii: &IIIClient, raw: bool) -> Result<Option<Value
     try_get_value(iii, config_id(), raw).await
 }
 
+/// Another worker's stored entry (env-expanded), `None` when it does not
+/// exist.
+pub(crate) async fn read_value(iii: &IIIClient, id: &str) -> Result<Option<Value>, String> {
+    try_get_value(iii, id, false).await
+}
+
 /// [`try_get_config_value`] for any of this worker's entries.
 async fn try_get_value(iii: &IIIClient, id: &str, raw: bool) -> Result<Option<Value>, String> {
     match call_configuration_with_retry(

@@ -20,7 +20,7 @@ const KEEP = new Set([
   'rust', 'python', 'go', 'java', 'kotlin', 'swift', 'c', 'cpp', 'h', 'hpp', 'csharp', 'ruby', 'php', 'dart', 'lua', 'zig', 'elixir', 'scala',
   'console', 'powershell', 'makefile', 'docker', 'git', 'settings', 'lock', 'key', 'certificate',
   'nodejs', 'npm', 'pnpm', 'yarn', 'bun', 'deno', 'tsconfig', 'vite', 'eslint', 'prettier', 'biome', 'vitest', 'playwright',
-  'image', 'svg', 'audio', 'video', 'font', 'pdf', 'zip', 'csv', 'database', 'graphql', 'prisma', 'terraform', 'wasm', 'diff',
+  'image', 'svg', 'audio', 'video', 'font', 'pdf', 'zip', 'document', 'table', 'database', 'graphql', 'prisma', 'terraform', 'wasm', 'diff',
 ])
 
 function readConst(name) {

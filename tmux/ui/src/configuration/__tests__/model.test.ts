@@ -83,6 +83,8 @@ describe('field parsing', () => {
   it('bounds numbers to what the worker accepts', () => {
     expect(numberError('poll_interval_ms', 50)).toMatch(/Between/)
     expect(numberError('poll_interval_ms', 1000)).toBeNull()
+    expect(numberError('activity_poll_interval_ms', 500)).toMatch(/Between/)
+    expect(numberError('activity_poll_interval_ms', 5000)).toBeNull()
     expect(numberError('max_terminals', null)).toBeNull()
   })
 

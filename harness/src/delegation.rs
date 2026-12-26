@@ -327,6 +327,11 @@ pub(crate) async fn spawn(
         ),
         Some(&fs_scope_metadata(&cwd)),
     );
+    // The turn that delegates is the creating activity (local control plane).
+    let metadata = crate::activity::context::with_creation_context(
+        metadata,
+        &iii_activity::ExecutionContext::current(),
+    );
     let title = display.as_ref().map(|d| d.name.as_str());
     let topology = deps.topology.lock().await;
     crate::functions::delete_session_tree::ensure_live(deps, &link.session_id).await?;

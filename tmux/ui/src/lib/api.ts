@@ -47,6 +47,12 @@ export function createApi(iii: ExtensionIii) {
       call<CreateWindowResponse>('tmux::windows::create', request, MUTATION_TIMEOUT_MS),
     selectWindow: (session: string, window: string) =>
       call<{ session_id: string; window_id: string }>('tmux::windows::select', { session, window }, MUTATION_TIMEOUT_MS),
+    selectPane: (pane: string) =>
+      call<{ session_id: string; window_id: string; pane_id: string; zoomed: boolean }>(
+        'tmux::panes::select',
+        { pane },
+        MUTATION_TIMEOUT_MS,
+      ),
     renameWindow: (session: string, window: string, name: string) =>
       call<{ window_id: string; name: string }>('tmux::windows::rename', { session, window, name }, MUTATION_TIMEOUT_MS),
     killWindow: (session: string, window: string) =>

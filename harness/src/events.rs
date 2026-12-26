@@ -296,6 +296,9 @@ pub(crate) async fn refuse_spawn_target(obs: Observer) -> Result<(), ObserveReje
 pub struct TurnEvents {
     iii: Arc<IIIClient>,
     ready: Arc<AtomicBool>,
+    /// Where a session's observer changes also go inside the harness (the
+    /// activity provider: a live wake keeps a finished session `waiting`).
+    observer_changes: Arc<std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<String>>>,
 }
 
 impl TurnEvents {
@@ -462,7 +465,15 @@ impl TurnEvents {
         Self {
             iii: iii.clone(),
             ready,
+            observer_changes: Arc::default(),
         }
+    }
+
+    /// Sends the id of every session whose observers change to `listener`,
+    /// whether or not anything observes `harness::on-observers-changed`.
+    /// The first listener stays.
+    pub fn listen_to_observer_changes(&self, listener: tokio::sync::mpsc::UnboundedSender<String>) {
+        let _ = self.observer_changes.set(listener);
     }
 
     /// Announce readiness after all turn dependencies and lifecycle observers
@@ -506,6 +517,9 @@ impl TurnEvents {
     /// consumers refetch `harness::observers::list`. No per-event logging:
     /// a single fire rings twice (claim + retirement).
     pub async fn emit_observers_changed(&self, session_id: &str) {
+        if let Some(listener) = self.observer_changes.get() {
+            let _ = listener.send(session_id.to_owned());
+        }
         if !self.iii.is_observed(ON_OBSERVERS_CHANGED_FN) {
             return;
         }

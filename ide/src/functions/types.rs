@@ -231,6 +231,36 @@ impl From<ExecOutcome> for ExecResponse {
 pub struct ExecBgResponse {
     pub job_id: String,
     pub argv: Vec<String>,
+    /// `"queued"` when admission control holds the job back: it is `pending`
+    /// and starts by itself when it is let go (observe `shell::on-job-finished`
+    /// as for any job). Absent when the job started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    /// Why and where in the queue, with `state: "queued"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admission: Option<AdmissionInfo>,
+}
+
+impl ExecBgResponse {
+    /// The answer for a job that started.
+    pub fn started(job_id: String, argv: Vec<String>) -> Self {
+        Self {
+            job_id,
+            argv,
+            state: None,
+            admission: None,
+        }
+    }
+}
+
+/// Why a job is queued (`reason`, a short code such as `class_limit`) and its
+/// place in the queue from 1.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct AdmissionInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -252,6 +282,10 @@ pub struct KillResponse {
 pub struct KillSessionJobsRequest {
     /// Harness sessions whose running background jobs are killed.
     pub session_ids: Vec<String>,
+    /// Jobs that are not killed (the harness passes the `keep_job_ids` of
+    /// `harness::stop`: shared jobs another session still uses). Default none.
+    #[serde(default)]
+    pub except_job_ids: Vec<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

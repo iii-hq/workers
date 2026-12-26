@@ -134,6 +134,9 @@ The event, the function's input and what its observers observe:
   records them, and may run once for them.
 - **Day of week.** Write it as a name (`Mon` ... `Sun`). Numerically the crate
   counts Sunday as 1, so `0 0 9 * * 1` fires on Sunday, not Monday.
+- **By hand.** When a person asks for a run of an observer, the tick has
+  `only`, that observer's id, in its input, and nobody else of the expression
+  gets it. `scheduled_time` is then the time it was asked for.
 - **Private.** Only this worker calls `cron::on-tick`; a call from another
   worker is refused with `FORBIDDEN`, and the function cannot be an
   observer's target.
@@ -164,7 +167,7 @@ iii call cron::schedules::create --json '{
 | `name` | required | Up to 120 characters. |
 | `expression` | required | As for `cron::on-tick`. |
 | `timezone` | `UTC` | The IANA timezone the expression is read in ([daylight saving](#reading-the-schedules)). |
-| `target` | required | `{ function_id, namespace?, input? }`: calls the function with `input`, exactly as given; without one, or with `null`, with `{}`. Or `{ agent: { prompt, model?, profile?, session_id? } }`: sends the prompt to an agent, in a chat of the schedule's own unless `session_id` names one. A chat of its own needs a `model`, or a `profile` that names one: `cron::schedules::agents` lists both. |
+| `target` | required | `{ function_id, namespace?, input? }`: calls the function with `input`, exactly as given; without one, or with `null`, with `{}`. Or `{ agent: { prompt, model?, profile?, session_id?, folder? } }`: sends the prompt to an agent, in a chat of the schedule's own unless `session_id` names one. A chat of its own needs a `model`, or a `profile` that names one: `cron::schedules::agents` lists both. Each run sends `folder` as the agent's working folder (`options.metadata.fs_scope.root`); a chat of the schedule's own is in the project of the call that made the schedule. |
 | `enabled` | `true` | |
 | `missed` | `skip` | What to do about fires that passed while nothing could run them: `skip`, or `run_once` on return, however many there were. The history shows them either way. |
 | `overlap` | `skip` | What to do about a fire while a run is in progress: `skip`, or `queue` (up to 100 wait their turn). One run at a time, always. With `run_once`, a fire that comes while a late run waits for the one in progress is made up for by that late run, not skipped. |
@@ -219,8 +222,19 @@ with `broken`, the reason, and stays as it is until somebody deletes it.
 
 `runs` keeps the last 200. A schedule that fires more than once a minute keeps
 its failures there and counts the rest in `hours`, for a week. For a schedule in
-code or from a chat, `runs` are the ticks sent since this worker started, with
-status `sent`: an observer's target does not say how it went.
+code or from a chat, `runs` are the ticks sent since this worker started. How
+each went is read from its trace, where the called worker's SDK records what it
+answered: `ok` or `failed`, as above; `skipped`, with why in `error`, when a
+chat's schedule has a condition that said no; and `sent` while the engine does
+not say, because the target still works, was not there, or its trace is off or no
+longer kept. A schedule that notifies a chat is never `ok`: the message arrived, and
+how its agent did is in the chat (`session_id`).
+Where `III_DISABLE_TRACE_PAYLOADS` keeps answers out of the traces, a run ended as
+the span of the call did, with the error it has: `ok` or `failed` when the tick, or
+the harness for a chat, made one call of the function, never `skipped`, and `sent`
+when that call may be another schedule's. The call of a platform's function
+(`state::set`) goes through a span of the engine's own, which it counts as
+internal: both are read, and either is enough.
 
 **At most once.** While the computer's clock goes forward, a scheduled time
 never runs twice, whatever crashes. Before the target is called, the fire is
@@ -301,8 +315,9 @@ change to anything else keeps it, whoever makes the change; another target
 brings its own, or none; `authority: null` drops it. `run` takes one for that
 run alone, and `pause`, `resume`, `skip` and `delete` ignore one. A grant is released
 when no schedule carries it. Answers say `{ via }` and never the grant, and the
-`owner` is `{ kind: 'agent', session_id }`, the chat the call was made for. Only
-a schedule without an authority can start an agent.
+`owner` is `{ kind: 'agent', session_id }`, the chat the call was made for. A
+schedule with an authority starts an agent as one without does: the run sends
+the prompt to its chat.
 
 The harness marks the calls it makes for an agent with `__harness_session` in
 their metadata, and the ones it checked with `__harness_schedule_checked: true`
@@ -318,7 +333,7 @@ fields, changes included, which answer with the schedule:
 
 | Of | What stays |
 |---|---|
-| A schedule | `id`, `origin`, `name` (not a chat's, which is its title), `owner.kind`, `target.function_id` and `target.namespace`, or `target: { agent: {} }`, `expression`, `timezone`, `description`, `per_day`, `enabled`, `running`, `running_ids`, `next_at`, `skipped_at`, `since`, `ends_at`, `fires`, `fired`, `failed`, `dropped`, `filtered`, `revision`, `missed`, `overlap`, `timeout_ms`, `last`, `last_failed`; of a `broken` one only that it is |
+| A schedule | `id`, `origin`, `name` (not a chat's, which is its title), `owner.kind`, `target.function_id` and `target.namespace`, or `target: { agent: {} }`, `expression`, `timezone`, `description`, `per_day`, `enabled`, `running`, `running_ids`, `next_at`, `skipped_at`, `since`, `ends_at`, `fires`, `fired`, `failed`, `dropped`, `filtered`, `internal`, `revision`, `missed`, `overlap`, `timeout_ms`, `last`, `last_failed`; of a `broken` one only that it is |
 | A run | `id`, `status`, `scheduled_at`, `started_at`, `took_ms`, `late`, `count`, `until` |
 | Its fires | `fires`, `band`, `known_from`, and of each mark `id`, `at`, `status`, `count`, `until` |
 
@@ -358,7 +373,7 @@ schedules, durable? }`, the next to fire first:
 | `origin` | `saved`: made with `create`. `code`: a worker observes `cron::on-tick` with one of its functions. `chat`: an agent did, with `harness::observe`. |
 | `name` | The one it was given; the function of one in code; the label or the title of a chat, with a harness that answers `harness::observers::list { function_id }`. |
 | `owner` | `{ kind: 'person' \| 'agent' \| 'worker' \| 'chat', name?, session_id? }`, also in `get`, in each clash of `preview` and in `cron::runs::list`. `session_id` is the chat's, or the one of the agent that chose the target. |
-| `target` | `{ function_id, namespace? }` or `{ agent: { session_id?, chat?, profile?, model? } }`: `session_id` is the chat somebody chose, `chat` the one it sends to, its own when none was chosen. A chat schedule has none: its ticks go to the chat. |
+| `target` | `{ function_id, namespace? }` or `{ agent: { session_id?, chat?, profile?, model?, folder? } }`: `session_id` is the chat somebody chose, `chat` the one it sends to, its own when none was chosen. A chat schedule has the function it calls, or none when its ticks go to the chat. |
 | `expression`, `timezone` | As written, and the timezone it is read in: UTC for an observer. |
 | `description`, `per_day` | What the expression says, as data, and how many times it fires on a day it fires on. |
 | `enabled` | `false` while it is paused, or its worker is away: none of its fires run. |
@@ -367,6 +382,7 @@ schedules, durable? }`, the next to fire first:
 | `fires`, `failed`, `dropped` | Runs started, the ones that did not go well, and the fires that started none. |
 | `filtered` | Its filters leave some fires out. `next_at` and listed fires leave them out too; a band does not. |
 | `broken` | Why a saved one cannot run. Absent for any other. |
+| `internal` | `true` for a schedule in code whose function is registered with `metadata.internal`: its worker's own housekeeping, like `harness::sweep-pending`. Asked of the engine once per function; one that does not answer is not internal. Absent otherwise. |
 
 A saved one also has `last?` (its latest run), `last_failed?` (the latest that
 went wrong, however many went well since), `fired`, `running` (how many are in
@@ -446,6 +462,66 @@ itself (`create` and `run`, in its own rules). It denies `cron::state::*`, this
 worker's own records, and `cron::native-ui`, `cron::schedules::options` and
 `cron::schedules::agents`, which only the iii app needs. `cron::on-tick` is
 private to the worker: it is observed, never called.
+
+## Schedules as activities (the local control plane)
+
+Every observer of `cron::on-tick` is a scheduled task of the local control
+plane (provider `cron`, kind `schedule`, label "Schedule"). The worker
+registers `cron::activities::snapshot` and the private event function
+`cron::activities::on-changed`.
+
+- `external_id` is the observer's id. `name` is the name `cron::schedules::list`
+  gives it: the function it calls or, for one a chat made, what the agent called
+  it or else the chat's title ("A chat’s schedule" until the harness says). The
+  attribute `expression` is the cron expression, and `target` the function the
+  observer names, i.e. what the schedule runs.
+- `observed_state` is `waiting` while the observer is active and `stopped`
+  (`reason: "removed"`) once it is removed. After a restart of this worker the
+  engine hands the observers back and the schedules are published again.
+- The attribute `next_run_at` (ms since the epoch) is the schedule's next fire,
+  refreshed after each fire. A schedule that fires more often than every 30 s
+  carries none.
+- One a chat made (`harness::observe`, whose target is
+  `harness::observer::deliver`) carries that chat's `session_id`, and takes
+  `stop`, which removes it as the chat itself would
+  (`harness::observers::dispose`). The harness is asked whose it is
+  (`harness::observers::list { function_id }`) right after it appears, for up
+  to two minutes; with a harness that does not say, it is as any other. It is
+  a child of the chat's session (`parent_id`), which is all it exists for:
+  stopping the session takes it along, after the session, and the chat's own
+  agent stops it without asking.
+- Any observer takes `run`, a tick now for it alone (`cron::on-tick`'s `only`),
+  except a chat's that ends after a number of runs, which would lose one.
+- No other action on any other (a schedule belongs to whoever registered the
+  observer) and no parent: the control plane makes the owner a `worker`. The
+  call each fire makes carries `iii.started_from = cron`, with the schedule's
+  activity id as `iii.started_from.ref` when one schedule holds the expression
+  (observers of one expression share one call, so with several there is no ref).
+
+Every saved schedule (`cron::schedules::*`) is a scheduled task too, of the
+same kind:
+
+- `external_id` is the schedule's id and `name` the name it was given; the
+  attribute `target` is the function it calls, `harness::send` for one that
+  starts an agent.
+- `waiting` while it has a fire to come, with that fire as `next_run_at` (none
+  for one that fires more often than every 30 s); `paused` (`reason: "paused"`)
+  while paused; `completed` (`reason: "ended"`) once no fire is to come;
+  `failed` (`reason: "cannot_run"`) when this worker cannot run it any more;
+  `stopped` (`reason: "deleted"`) once deleted.
+- Each of its runs carries `iii.started_from = cron` and the schedule's
+  activity id as `iii.started_from.ref`, so what a run starts, an agent's
+  chat included, says it came from that schedule.
+- The person controls it from the company view (the Work list and detail,
+  the machine's chat, iii cloud's chat): a waiting one takes `pause`, `run`
+  and `stop`, a paused one `resume`, `run` and `stop`, and one that ended or
+  was deleted takes nothing. The control plane asks
+  `cron::activities::command`, which makes the calls `cron::schedules::pause`,
+  `resume`, `run` and `delete` make; `stop` deletes it.
+- It is in the project of the call that made it (`iii.project_id`, which an
+  agent's chat sends): only a schedule in a project the person shares reaches
+  iii cloud. It has no parent, whoever saved it: it goes on when the chat it
+  was saved from is stopped.
 
 ## Configuration
 

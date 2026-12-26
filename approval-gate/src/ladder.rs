@@ -31,7 +31,10 @@
 //!      (allow / deny / needs_approval → hold; unparseable → hold;
 //!      failure or timeout → deny, `gate_unavailable`); without one → hold.
 //!      For `approval::evaluate` a policy `allow` is a hold: a probe's
-//!      arguments are not the call's, which the policy may judge
+//!      arguments are not the call's, which the policy may judge.
+//!      Of the calls that hold with no policy, `approval::gate` lets through
+//!      what only reads (`functions/reads.rs`); a probe of one still holds,
+//!      for the same reason
 //!
 //! Inline rules are the operator's explicit lines; the policy decides the
 //! rest. `never` and `always_ask` are the deployment's floor under both, and

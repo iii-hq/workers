@@ -134,6 +134,10 @@ fn mail(account: &str, folder: &str, uid: u32) -> Event {
         subject: Some(format!("Ticket #{uid}")),
         snippet: Some("hello".into()),
         ts: None,
+        authentication: Default::default(),
+        in_reply_to: Vec::new(),
+        body_head: String::new(),
+        envelope: Default::default(),
     }
 }
 

@@ -412,6 +412,22 @@ case); other words deny, as the note. A deny goes back with the person's
 note and `interrupt: false`; Stop while the card waits denies with an
 interrupt.
 
+**A fix the person began edits its own copy with no card.** The press of "Fix
+with your agent" on this machine is the OK for the files of that fix's copy of
+the code. For `Edit`, `Write`, `MultiEdit` and `NotebookEdit` the
+worker asks `iii-cloud::handoff::allows` with the conversation, its turn and the
+file (the iii-cloud README, "What a fix does without asking", says what that
+answers from), and a clear yes allows that one call. It tells the harness, so the
+history of the conversation's activity shows the file as changed by the fix, not
+as approved. The card opens as always when that worker is not there, does not
+answer in 2 seconds or says no; when Claude Code asks for more than an edit (it
+does not offer to accept them all) or is not in its default mode; and when an
+`ask` rule names one of these tools, in the project's, the global or the managed
+settings, or those can't be read (with `--settings` in `harness.claude_args`,
+always). Claude Code's own deny rules come before any of this. A command always
+asks, `git push` among them: from Claude Code's terminal
+`iii-cloud::handoff::push` can't tell which conversation calls, and refuses.
+
 The worker reports how the answer reached Claude Code with
 `harness::ask::relay`: `applying`, then `applied`, or `failed` with the
 `claude attach` command when it could answer neither through the hook nor in

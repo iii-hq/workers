@@ -49,7 +49,7 @@ import {
   sendToSession,
   waitForSchedule,
 } from '../lib/api'
-import { nextCronRun } from '../lib/cron'
+import { clockStep, nextCronRun } from '../lib/cron'
 import {
   createSchedulePrompt,
   manualSchedulePrompt,
@@ -258,20 +258,24 @@ export function CronSchedulesPage({
     void refreshObservers()
   }, [refreshObservers])
 
+  const step = useMemo(
+    () => clockStep([...tasks, ...observers].map((one) => one.expression), now),
+    [tasks, observers, now],
+  )
   useEffect(() => {
-    // Relative labels move at minute granularity, and a hidden tab moves
-    // nothing anybody can see.
+    // Relative labels move by the minute, or by the second close to a run
+    // ("in 28s"), and a hidden tab moves nothing anybody can see.
     const tick = () => {
       if (!document.hidden) setNow(new Date())
     }
-    const interval = window.setInterval(tick, 60_000)
+    const interval = window.setInterval(tick, step)
     const onVisible = () => tick()
     document.addEventListener('visibilitychange', onVisible)
     return () => {
       window.clearInterval(interval)
       document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [])
+  }, [step])
 
   const inspectorIdentity =
     inspector?.kind === 'task'
@@ -522,8 +526,8 @@ export function CronSchedulesPage({
       setFeedback({
         tone: removed ? 'success' : 'warn',
         message: removed
-          ? 'Scheduled task removed.'
-          : 'The task was already retired.',
+          ? 'Schedule removed.'
+          : 'The schedule had already ended.',
       })
       closeInspector()
       await refreshTasks()
@@ -542,7 +546,7 @@ export function CronSchedulesPage({
   const copyId = async (value: string) => {
     setFeedback(
       (await copyText(value))
-        ? { tone: 'success', message: 'Observer id copied.' }
+        ? { tone: 'success', message: 'Schedule id copied.' }
         : { tone: 'warn', message: 'Could not reach the clipboard.' },
     )
   }
@@ -662,14 +666,14 @@ export function CronSchedulesPage({
         {
           id: 'search',
           title: 'Search schedules',
-          detail: 'Filter schedules and system observers by name',
+          detail: 'Filter schedules by name, the system ones too',
           keywords: ['filter', 'find'],
           run: () => searchRef.current?.focus(),
         },
         {
           id: 'refresh',
           title: 'Refresh',
-          detail: 'Reload schedules and system observers',
+          detail: 'Reload schedules, the system ones too',
           keywords: ['reload'],
           run: () => void refreshAll(),
         },
@@ -715,8 +719,8 @@ export function CronSchedulesPage({
     <PageShell className="cron-ui-shell">
       <PageHeader
         icon={<Clock />}
-        title="Cron"
-        description="Schedules and system observers"
+        title="Schedules"
+        description="Work that starts at a time"
         actions={
           <div className="cron-ui-header-actions">
             <Button
@@ -888,7 +892,7 @@ export function CronSchedulesPage({
                       <span className="cron-ui-count">{tasks.length}</span>
                     </ShadcnTabsTrigger>
                     <ShadcnTabsTrigger value="observers">
-                      System observers
+                      System schedules
                       <span className="cron-ui-count">{observers.length}</span>
                     </ShadcnTabsTrigger>
                   </ShadcnTabsList>
@@ -1053,14 +1057,14 @@ export function CronSchedulesPage({
                   {observersError ? (
                     <StatusPanel
                       variant="alert"
-                      headline="Could not read system observers"
+                      headline="Could not read system schedules"
                       detail={observersError}
                     />
                   ) : null}
                   {orderedObservers.length === 0 ? (
                     <EmptyState
                       icon={Clock}
-                      title="No system observers"
+                      title="No system schedules"
                       description="Workers that schedule their own functions appear here."
                     />
                   ) : narrow ? (
@@ -1132,7 +1136,7 @@ export function CronSchedulesPage({
                   ? 'New schedule'
                   : inspector?.kind === 'task'
                     ? 'Schedule'
-                    : 'System observer'}
+                    : 'System schedule'}
               </Eyebrow>
               <IconButton label="Close details" onClick={closeInspector}>
                 <X className={uiClasses.icon} aria-hidden />

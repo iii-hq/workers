@@ -521,6 +521,8 @@ fn checked(w: &World, env: &str, file: &str) {
         manifest: Some(file.into()),
         handoff_id: None,
         commits: vec![],
+        unsent: vec![],
+        went_up: false,
     };
     w.h.ctx.store.update(|s| s.checks.insert(0, check));
 }

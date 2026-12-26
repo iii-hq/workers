@@ -338,6 +338,8 @@ export function isDisplayedHere(id: string): boolean {
  * Keys the harness writes on a spawned session. A fork copies them, and a
  * side chat must not keep them: deleting it would then notify the parent
  * (starting a turn of the orchestrator), and its approvals would route to the parent.
+ * The last two are of the control plane: who created the conversation, and the
+ * place a sub-agent was given to work.
  */
 const SPAWN_LINK_KEYS = [
   'parent_session_id',
@@ -347,6 +349,8 @@ const SPAWN_LINK_KEYS = [
   'depth',
   'spawned_by',
   'root_session_id',
+  'activity_context',
+  'activity_admission',
 ]
 
 /** Session metadata key naming the fork's copy of the entry it was cut at. */

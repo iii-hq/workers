@@ -519,6 +519,16 @@ pub struct AnswerRequest {
 pub struct AnswerResponse {
     /// A card of this worker was waiting for it.
     pub delivered: bool,
+    /// What the person decided, on a permission or a folder card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<PermissionDecision>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum PermissionDecision {
+    Allow,
+    Deny,
 }
 
 /// `harness::harnesses::models`' rows: one provider row (`claude-code`,

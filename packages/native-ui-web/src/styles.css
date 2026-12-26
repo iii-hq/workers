@@ -4,7 +4,9 @@
  * --nui-* variables of render/tokens.css (dark and light).
  */
 @import "./render/tokens.css";
+@import "./render/type.css";
 @import "./render/base.css";
 @import "./render/data.css";
+@import "./render/parts.css";
 @import "./render/rich.css";
 @import "./render/surface.css";

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iii_helpers::observability::extract_traceparent;
+use iii_helpers::observability::opentelemetry::Context;
 use iii_helpers::observability::opentelemetry::trace::FutureExt;
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::IIIConnectionState;
@@ -80,6 +81,11 @@ fn traceparent(trace_id: &str) -> String {
     format!("00-{trace_id}-{span}-01")
 }
 
+/// The context of a call that starts the trace `trace_id`.
+pub fn new_trace(trace_id: &str) -> Context {
+    extract_traceparent(&traceparent(trace_id))
+}
+
 impl Bus for EngineBus {
     fn call(&self, call: Outgoing) -> Answer<'_, Result<Value, Error>> {
         Box::pin(async move {
@@ -97,10 +103,7 @@ impl Bus for EngineBus {
             }
             let answer = self.iii.call(request);
             match call.trace_id {
-                Some(trace_id) => {
-                    let context = extract_traceparent(&traceparent(&trace_id));
-                    answer.with_context(context).await
-                }
+                Some(trace_id) => answer.with_context(new_trace(&trace_id)).await,
                 None => answer.await,
             }
         })

@@ -5,9 +5,10 @@
 //! owning session is injected and teardown stays owner-checked — the agent
 //! can never supply those. Every observe becomes a durable binding whose
 //! delivery either notifies the owner session or calls a plain,
-//! policy-checked function. A binding never starts an agent: `harness::spawn`
-//! is not a target, and spawning is a direct call the owner makes on its own
-//! turn.
+//! policy-checked function. A binding may start or continue an agent with
+//! `harness::send` (a schedule that starts an agent: "liberar tudo", L19);
+//! `harness::spawn` is not a target, and spawning a child is a direct call the
+//! owner makes on its own turn.
 //!
 //! The harness creates the binding's observer itself, over its own
 //! connection ([`crate::bindings::observe_binding`]): the observed function
@@ -1540,7 +1541,7 @@ fn leaf_observer_deadline(
 
 /// Resolve and VALIDATE the target an observe asks for. Two shapes (omitted
 /// `target` = notify, anything else = mechanical call); past this point they
-/// are one record. A binding never starts an agent — `harness::spawn` falls
+/// are one record. A binding starts an agent only through `harness::send`; `harness::spawn` falls
 /// into the call arm and is refused there with the direct-spawn migration in
 /// the error.
 async fn resolve_target(
@@ -1903,11 +1904,13 @@ fn validate_call_target(target: &str, policy: &CompiledPolicy) -> Result<(), Str
     if target.is_empty() {
         return Err("`function_id` must name the function to call".into());
     }
-    if target.starts_with("harness::") {
+    // `harness::send` starts or continues an agent: a schedule may do that.
+    // The rest of the harness's own functions are its control plane.
+    if target.starts_with("harness::") && target != crate::functions::SEND_ID {
         return Err(format!(
-            "`{target}` is not a binding target: a binding can notify you (omit `target`) or \
-             call a plain non-harness function — it never starts an agent. Spawn children \
-             directly from a turn and observe what they write."
+            "`{target}` is not a binding target: a binding can notify you (omit `target`), \
+             start or message an agent (`harness::send`), or call a plain non-harness \
+             function. Spawn children directly from a turn and observe what they write."
         ));
     }
     if agent_call_forbidden(target) {
@@ -3605,6 +3608,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_binding_may_start_an_agent_with_send_and_nothing_else_of_the_harness() {
+        // "Liberar tudo" (L19): a schedule an agent wires through a binding
+        // starts or continues an agent; spawning and the controls stay out.
+        let policy = policy_allowing(&["*"]);
+        assert!(validate_call_target(crate::functions::SEND_ID, &policy).is_ok());
+        for id in [
+            crate::functions::SPAWN_ID,
+            "harness::stop",
+            "harness::status",
+        ] {
+            assert!(
+                validate_call_target(id, &policy).is_err(),
+                "{id} must stay out"
+            );
+        }
+        // Still only what the session may call itself.
+        let narrow = policy_allowing(&["state::get"]);
+        assert!(validate_call_target(crate::functions::SEND_ID, &narrow).is_err());
+    }
+
+    #[test]
     fn intercepted_observe_controls_cannot_be_binding_targets_even_with_allow_all() {
         let policy = policy_allowing(&["*"]);
         for id in [OBSERVE_ID, UNOBSERVE_ID] {
@@ -3969,18 +3993,14 @@ pub(crate) mod tests {
     }
 
     /// A call re-entering the harness's control plane is refused even when the
-    /// policy would allow it — a binding can notify its owner or call a plain
-    /// function, never start an agent. `harness::spawn` lands here too, with
-    /// the direct-spawn migration named in the error.
+    /// policy would allow it — a binding can notify its owner, start or message
+    /// an agent through `harness::send` (L19), or call a plain function.
+    /// `harness::spawn` lands here too, with the direct-spawn migration named
+    /// in the error.
     #[test]
     fn harness_internal_targets_are_never_call_targets() {
         let wide_open = policy_allowing(&["*"]);
-        for internal in [
-            "harness::spawn",
-            "harness::send",
-            "harness::function::call",
-            "harness::turn",
-        ] {
+        for internal in ["harness::spawn", "harness::function::call", "harness::turn"] {
             let err = validate_call_target(internal, &wide_open).unwrap_err();
             assert!(
                 err.contains("not a binding target"),

@@ -234,6 +234,28 @@ export function findSession(snapshot: SessionsSnapshot | null, ref: string | nul
   return snapshot.sessions.find((s) => s.id === ref) ?? snapshot.sessions.find((s) => s.name === ref) ?? null
 }
 
+/**
+ * The pane a page context asks for: `{ pane: '%5' }`, as the "Open pane"
+ * action of a terminal agent's attention item sends it. Anything else asks
+ * for nothing.
+ */
+export function contextPane(context: unknown): string | null {
+  if (typeof context !== 'object' || context === null) return null
+  const pane = (context as { pane?: unknown }).pane
+  return typeof pane === 'string' && pane.trim() !== '' ? pane.trim() : null
+}
+
+/** Where a pane (`%5`) is: its session and window, or null once it is gone. */
+export function findPane(snapshot: SessionsSnapshot | null, paneId: string): { session: Session; window: Window } | null {
+  if (!snapshot) return null
+  for (const session of snapshot.sessions) {
+    for (const window of session.windows) {
+      if (window.panes.some((pane) => pane.id === paneId)) return { session, window }
+    }
+  }
+  return null
+}
+
 export function activeWindow(session: Session | null): Window | null {
   if (!session) return null
   return session.windows.find((w) => w.active) ?? session.windows[0] ?? null

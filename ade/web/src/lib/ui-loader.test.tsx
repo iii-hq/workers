@@ -8,6 +8,7 @@ import type {
   ConfigFormProps,
   ConsoleApi,
   DecisionChatHandle,
+  Host,
   SetupFn,
   UiAssetsEvent,
 } from '../types/injectable-ui'
@@ -36,6 +37,8 @@ import {
   getExtProviderConfigForm,
   getUiAssetsStatus,
   setUiAssetsStatus,
+  useMachine,
+  usePageNeeds,
 } from './ui-slots'
 
 const wakeLockMocks = vi.hoisted(() => ({ acquire: vi.fn() }))
@@ -879,6 +882,48 @@ describe('injectable UI script updates', () => {
   })
 })
 
+describe('host.pages.needs and host.machine', () => {
+  function Said() {
+    const machine = useMachine()
+    return <p>{`${usePageNeeds().get('page-a') ?? 0} on ${machine?.name}`}</p>
+  }
+  const said = () => renderToStaticMarkup(<Said />)
+
+  it('keeps what the script that took over says, and forgets a script that is gone', async () => {
+    const hosts: Host[] = []
+    const says = (count: number): UiModule => ({
+      default(host) {
+        hosts.push(host)
+        host.pages.needs?.('page-a', count)
+        host.machine?.describe({ name: `Machine ${count}` })
+      },
+    })
+    const importModule = vi
+      .fn<(url: string) => Promise<UiModule>>()
+      .mockResolvedValueOnce(says(1))
+      .mockResolvedValueOnce(says(2))
+    const harness = createHarness({ importModule })
+    const asset = { path: 'worker-a/page.js', kind: 'script' as const }
+
+    harness.emit({ op: 'sync', assets: [{ ...asset, hash: 'old' }] })
+    await vi.waitFor(() => expect(said()).toBe('<p>1 on Machine 1</p>'))
+    harness.emit({ op: 'set', asset: { ...asset, hash: 'new' } })
+    await vi.waitFor(() => expect(said()).toBe('<p>2 on Machine 2</p>'))
+
+    // A read of the old script's that ends late changes nothing.
+    hosts[0].pages.needs?.('page-a', 9)
+    hosts[0].machine?.describe({ name: 'Machine 9' })
+    expect(said()).toBe('<p>2 on Machine 2</p>')
+
+    hosts[1].pages.needs?.('page-a', 0)
+    hosts[1].machine?.describe(null)
+    expect(said()).toBe('<p>0 on undefined</p>')
+    hosts[1].pages.needs?.('page-a', 3)
+    harness.stop()
+    expect(said()).toBe('<p>0 on undefined</p>')
+  })
+})
+
 describe('worker pages at startup', () => {
   const hinted = () =>
     Array.from(
@@ -1058,6 +1103,64 @@ describe('module assets (ade::ui::asset kind module)', () => {
     await host?.importModule?.('w/heavy.js')
     expect(importModule).toHaveBeenLastCalledWith(`${base}/w/heavy.js`)
     harness.stop()
+  })
+
+  it('goes on to the next script when one does not download (A16)', async () => {
+    const setUp: string[] = []
+    const importModule = vi.fn((url: string) => {
+      const name = new URL(url).pathname.split('/')[3]
+      return name === 'b'
+        ? Promise.reject(new Error('offline'))
+        : Promise.resolve<UiModule>({ default: () => void setUp.push(name) })
+    })
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const harness = createHarness({ importModule })
+    harness.emit({
+      op: 'sync',
+      assets: ['a', 'b', 'c'].map((name) => ({
+        path: `${name}/page.js`,
+        kind: 'script' as const,
+        hash: '1',
+      })),
+    })
+    await vi.waitFor(() => expect(setUp).toEqual(['a', 'c']))
+    expect(error).toHaveBeenCalledOnce()
+    expect(importModule).toHaveBeenCalledTimes(3)
+    error.mockRestore()
+    harness.stop()
+  })
+
+  it('gives the link to the page on screen first, then to all the others (A16)', async () => {
+    const setUp: string[] = []
+    const asked: string[] = []
+    const mine = deferred<UiModule>()
+    const importModule = vi.fn((url: string) => {
+      const name = new URL(url).pathname.split('/')[3]
+      asked.push(name)
+      const module = { default: () => void setUp.push(name) }
+      return name === 'c'
+        ? mine.promise.then(() => module)
+        : Promise.resolve(module)
+    })
+    vi.stubGlobal('window', { location: { hash: '#/worker/c/work' } })
+    const harness = createHarness({ importModule })
+    harness.emit({
+      op: 'sync',
+      assets: ['a', 'b', 'c'].map((name) => ({
+        path: `${name}/page.js`,
+        kind: 'script' as const,
+        hash: '1',
+      })),
+    })
+    await settle()
+    expect(asked).toEqual(['c'])
+    // Nor is another worker's asked for ahead of its turn.
+    const hints = [...document.head.querySelectorAll('link')].map((l) => l.href)
+    expect(hints).toEqual([`${base}/c/page.js?v=1`])
+    mine.resolve({})
+    await vi.waitFor(() => expect(setUp).toEqual(['c', 'a', 'b']))
+    harness.stop()
+    vi.unstubAllGlobals()
   })
 
   it('disposes a script whose path becomes a module', async () => {

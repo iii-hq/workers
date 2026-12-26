@@ -2,18 +2,20 @@
 //! one list of problems, and the readiness rule. The pure rules (issue to
 //! problem, owner table, plan digest, ready, report) are public for the tests.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
+use tokio::time::timeout_at;
 
 use crate::cloud::Req;
 use crate::ctx::{Ctx, new_id, now, short};
 use crate::error::{CloudError, Res};
-use crate::local::{LocalInput, Manifest, accepts_cloud_block, local_checks, parse_version};
+use crate::local::{LocalInput, Lock, Manifest, accepts_cloud_block, local_checks, parse_version};
 use crate::tool::{self, git};
 use crate::types::*;
 
@@ -337,6 +339,16 @@ pub fn confirmations(plan: &Value) -> Confirmations {
     }
 }
 
+/// The workers of a plan of iii cloud, each with the runtime it runs with there.
+pub(crate) fn plan_workers(plan: &Value) -> Option<Vec<(String, Option<String>)>> {
+    let workers = plan.get("workers")?.as_array()?.iter();
+    let each = workers.filter_map(|w| {
+        let runtime = w["runtime"].as_str().map(str::to_owned);
+        Some((w["name"].as_str()?.to_owned(), runtime))
+    });
+    Some(each.collect())
+}
+
 /// The plan part of a 200 answer.
 pub fn plan_part(answer: &Value) -> (PlanPart, Vec<Problem>) {
     let plan = answer.get("plan").unwrap_or(&Value::Null);
@@ -456,6 +468,13 @@ pub const RUN_ONLY: [&str; 3] = [
     "LOCAL_VARIABLE_UNSET",
     "UNCOMMITTED_CHANGES",
 ];
+
+/// The `iii` of this machine cannot run the project (`local::engine_version`).
+pub fn no_run_here(problems: &[Problem]) -> bool {
+    problems
+        .iter()
+        .any(|p| p.code == "LOCAL_ENGINE_VERSION" && p.severity == Severity::Block)
+}
 
 /// What Deploy needs: iii cloud's plan accepts the commit and no check here blocks it, the
 /// run-only ones aside. The local run informs: iii cloud runs its own stages and keeps what is
@@ -653,18 +672,143 @@ pub async fn commits_between(ws: &std::path::Path, base: &str, commit: &str) -> 
     let range = format!("{base}..{commit}");
     git(ws, &["log", "--format=%H%x1f%s", "-n", "50", &range])
         .await
-        .map(|out| {
-            out.lines()
-                .filter_map(|l| {
-                    let (sha, message) = l.split_once('\x1f')?;
-                    Some(CommitLine {
-                        sha: sha.to_string(),
-                        message: message.to_string(),
-                    })
-                })
-                .collect()
-        })
+        .map(|out| commit_lines(&out))
         .unwrap_or_default()
+}
+
+/// What GitHub has, as this folder last heard: this worker's own branches there are not the person's.
+const ON_GITHUB: [&str; 3] = ["--not", "--exclude=origin/iii-cloud/*", "--remotes=origin"];
+/// More than these are not a commit somebody forgot to send.
+const ONLY_HERE_MAX: usize = 50;
+
+/// The commits of `tip` that only this folder has: not on GitHub, and none of `places` has them, nor the same
+/// changes in another commit: the environment's branch, what is live there, what is about to be. `sent`: as in
+/// [`in_other_commits`]. None: not known.
+pub(crate) async fn only_here(
+    dir: &Path,
+    tip: &str,
+    places: &[Option<&str>],
+    sent: &[(String, String)],
+) -> Option<Vec<CommitLine>> {
+    let mut on = vec![];
+    let places: Vec<&str> = places.iter().copied().flatten().collect();
+    for place in places {
+        if has_commit(dir, place).await {
+            on.push(place);
+        }
+    }
+    let most = (ONLY_HERE_MAX + 1).to_string();
+    let mut args = vec!["log", "--no-merges", "--format=%H%x1f%s", "-n", &most, tip];
+    args.extend(ON_GITHUB);
+    args.extend(&on);
+    let mut lines = commit_lines(&git(dir, &args).await.ok()?);
+    if lines.is_empty() {
+        return Some(lines);
+    }
+    let mut there = vec![];
+    for place in &on {
+        there.extend(in_other_commits(dir, place, tip, sent).await);
+    }
+    if !there.is_empty() {
+        args.extend(there.iter().map(String::as_str));
+        lines = commit_lines(&git(dir, &args).await.ok()?);
+    }
+    if lines.len() > ONLY_HERE_MAX {
+        return None;
+    }
+    for place in on {
+        if !lines.is_empty() {
+            // `- <sha>`: it has the same change, as after a squash or a rebase on GitHub.
+            let same = git(dir, &["cherry", place, tip]).await.ok()?;
+            lines.retain(|c| !same.lines().any(|l| l.strip_prefix("- ") == Some(&c.sha)));
+        }
+    }
+    Some(lines)
+}
+
+/// Whether the folder has this commit. Local, no fetch.
+pub(crate) async fn has_commit(dir: &Path, sha: &str) -> bool {
+    let commit = format!("{sha}^{{commit}}");
+    git(dir, &["cat-file", "-e", &commit]).await.is_ok()
+}
+
+/// The newest commits of `tip` that `base` has in other ones: all under each of them is there too, whatever its
+/// identifiers say. The one question for "is it live" and "is it on GitHub" (D-237, D-245). `sent`: of
+/// [`crate::status::sent_as_another`], for what another commit changed since is not the same any more, and the
+/// deployment that took them knows.
+pub(crate) async fn in_other_commits(
+    dir: &Path,
+    base: &str,
+    tip: &str,
+    sent: &[(String, String)],
+) -> Vec<String> {
+    let mut there: Vec<String> = in_another_commit(dir, base, tip)
+        .await
+        .into_iter()
+        .collect();
+    for (commit, landed) in sent {
+        if is_ancestor(dir, landed, base).await && has_commit(dir, commit).await {
+            there.push(commit.clone());
+        }
+    }
+    there
+}
+
+/// The newest commit of `tip` that `base` has in another one: a squash or a merge on GitHub leaves one there, and
+/// the branch goes on over its own. To merge it would change nothing. None too when git can't say.
+pub(crate) async fn in_another_commit(dir: &Path, base: &str, tip: &str) -> Option<String> {
+    /// What two commits answered: it never changes, and the page asks every few seconds.
+    static ASKED: LazyLock<Mutex<HashMap<String, Option<String>>>> =
+        LazyLock::new(Default::default);
+    let of = [format!("{base}^{{commit}}"), format!("{base}^{{tree}}")];
+    let of = git(dir, &["rev-parse", &of[0], &of[1]]).await.ok()?;
+    let (base, files) = of.trim().split_once('\n')?;
+    let not = format!("^{base}");
+    let own = ["log", "--format=%H %P", "-n", "50", tip, &not];
+    let own = git(dir, &own).await.ok()?;
+    let own: Vec<(&str, &str)> = own.lines().filter_map(|l| l.split_once(' ')).collect();
+    // One after the other over `base`, all of them came after it.
+    if own.last()?.1 == base && own.iter().all(|(_, parents)| !parents.contains(' ')) {
+        return None;
+    }
+    let key = format!("{base} {}", own[0].0);
+    if let Some(answer) = ASKED.lock().unwrap().get(&key) {
+        return answer.clone();
+    }
+    let mut found = None;
+    for (commit, _) in &own {
+        let merge = ["merge-tree", "--write-tree", base, commit];
+        let out = tool::run("git", &merge, Some(dir), None, "TOOL_MISSING").await;
+        let out = out.ok()?;
+        match out.code {
+            Some(0) if out.stdout.trim() == files => {
+                found = Some((*commit).to_owned());
+                break;
+            }
+            // 1: they conflict.
+            Some(0 | 1) => {}
+            _ => return None,
+        }
+    }
+    let mut asked = ASKED.lock().unwrap();
+    if asked.len() > 200 {
+        asked.clear();
+    }
+    asked.insert(key, found.clone());
+    found
+}
+
+/// The commits of a `git log --format=%H%x1f%s`.
+pub fn commit_lines(log: &str) -> Vec<CommitLine> {
+    log.lines()
+        .filter_map(|l| {
+            let (sha, message) = l.split_once('\x1f')?;
+            Some(CommitLine {
+                sha: sha.to_string(),
+                message: message.to_string(),
+            })
+        })
+        .collect()
 }
 
 /// `iii-cloud::check::get`: a kept check as it was recorded; nothing runs again.
@@ -797,8 +941,8 @@ pub fn read(ctx: &Ctx, request: CheckReadRequest) -> Res<CheckRead> {
 /// `HEAD`: a commit made meanwhile is not what this check plans. Only an
 /// `iii-cloud/` fix branch no environment tracks: an environment's branch is
 /// pushed by the person's deploy.
-async fn push_fix_branch(ctx: &Ctx, sel: &Selected, commit: &str) -> Res<()> {
-    let branch = fix_branch(ctx, sel).await?;
+async fn push_fix_branch(sel: &Selected, commit: &str) -> Res<()> {
+    let branch = fix_branch(sel).await?;
     git(
         &sel.workspace,
         &[
@@ -814,21 +958,16 @@ async fn push_fix_branch(ctx: &Ctx, sel: &Selected, commit: &str) -> Res<()> {
 
 /// The workspace's branch when the check may push it: an `iii-cloud/` branch no environment
 /// tracks. An environment's branch is pushed by the person's deploy only.
-async fn fix_branch(ctx: &Ctx, sel: &Selected) -> Res<String> {
+pub(crate) async fn fix_branch(sel: &Selected) -> Res<String> {
     let branch = git(&sel.workspace, &["rev-parse", "--abbrev-ref", "HEAD"])
         .await?
         .trim()
         .to_string();
     let tracked = branch == sel.env.branch
-        || ctx.store.read(|s| {
-            s.project.as_ref().is_some_and(|p| {
-                p.environments.iter().any(|e| e.branch == branch)
-                    || p.cloud_projects
-                        .iter()
-                        .flat_map(|c| &c.environments)
-                        .any(|e| e.branch == branch)
-            })
-        });
+        || sel
+            .project
+            .as_ref()
+            .is_some_and(|p| p.deployed_branches().any(|b| b == branch));
     if tracked {
         return Err(CloudError::new(
             "PUSH_REFUSED",
@@ -945,6 +1084,28 @@ pub struct Selected {
     pub workspace: PathBuf,
     pub env: EnvironmentInfo,
     pub team_id: String,
+    /// The project it is of: the hand-off's own, else the selected one.
+    pub project: Option<Box<Project>>,
+}
+
+impl Selected {
+    /// The person's own folder of the project, else where this works.
+    pub fn checkout(&self) -> PathBuf {
+        match &self.project {
+            Some(p) => PathBuf::from(&p.path),
+            None => self.workspace.clone(),
+        }
+    }
+
+    /// The console's names of the team and the project.
+    pub fn slugs(&self) -> (Option<String>, Option<String>) {
+        let p = self.project.as_ref();
+        (
+            p.and_then(|p| p.team.as_ref()).map(|t| t.slug.clone()),
+            p.and_then(|p| p.cloud_project.as_ref())
+                .map(|c| c.slug.clone()),
+        )
+    }
 }
 
 /// The selected environment, its workspace and team.
@@ -975,6 +1136,7 @@ pub fn selected_of(ctx: &Ctx, project: &crate::types::Project) -> Res<Selected> 
         workspace: PathBuf::from(ws.path),
         env,
         team_id,
+        project: Some(Box::new(project.clone())),
     })
 }
 
@@ -989,6 +1151,7 @@ pub async fn selected_for(ctx: &Ctx, handoff_id: Option<&str>) -> Res<Selected> 
         .store
         .read(|s| s.handoffs.iter().find(|h| h.is(id)).cloned())
         .ok_or_else(|| CloudError::invalid("no such hand-off"))?;
+    let h = crate::project::catches_up(ctx, h).await;
     let (Some(env), false) = (h.env.clone(), h.workspace_path.is_empty()) else {
         // It knows its own project, and that project's code is not here: never the selection's.
         if let Some(home) = &h.live.home {
@@ -1005,17 +1168,19 @@ pub async fn selected_for(ctx: &Ctx, handoff_id: Option<&str>) -> Res<Selected> 
         return Err(CloudError::new(
             "WRONG_WORKTREE",
             format!(
-                "This hand-off works on {} in {}; the worktree is on {}.",
+                "This work is on {} in {}; the worktree is on {}.",
                 h.branch,
                 h.workspace_path,
                 head.unwrap_or_else(|_| "an unknown branch".into())
             ),
         ));
     }
+    let project = crate::home::project_of(ctx, &h).map(Box::new);
     Ok(Selected {
         workspace,
         env,
         team_id: h.team_id,
+        project,
     })
 }
 
@@ -1041,7 +1206,7 @@ async fn changed_paths(dir: &Path) -> Option<Vec<String>> {
 /// Every uncommitted path of the worktree is uncommitted in the person's folder
 /// too, with the same content: the files an older worker copied. Paths and
 /// bytes only; anything else is not a copy.
-async fn copies_of_the_folders_changes(ws: &Path, folder: &Path) -> Option<Vec<String>> {
+pub(crate) async fn copies_of_the_folders_changes(ws: &Path, folder: &Path) -> Option<Vec<String>> {
     let mine = changed_paths(ws).await?;
     let theirs = changed_paths(folder).await?;
     if mine.is_empty() {
@@ -1062,41 +1227,261 @@ async fn copies_of_the_folders_changes(ws: &Path, folder: &Path) -> Option<Vec<S
     Some(mine)
 }
 
-/// Commits of the worktree branch made before the worktree was started that are
-/// not on the base: an earlier try's. Only for a worktree this worker made. The
-/// commits it took from the person's checkout (`from_head`) are the base too.
-async fn old_attempt_commits(ctx: &Ctx, sel: &Selected, commit: &str) -> Option<usize> {
-    let (path, branch, from_head) = ctx.store.read(|s| {
-        s.project
-            .as_ref()
-            .and_then(|p| p.workspace.as_ref())
-            .map(|w| (w.path.clone(), w.branch.clone(), w.from_head.clone()))
-    })?;
-    if std::path::Path::new(&path) != sel.workspace {
-        return None;
-    }
-    let started = ctx
-        .store
-        .read(|s| {
-            s.worktree_started
-                .get(&format!("{path}\n{branch}"))
-                .cloned()
-        })
-        .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok())?
-        .timestamp();
-    let range = match from_head {
-        Some(head) => format!("{head}..{commit}"),
-        None => format!("refs/remotes/origin/{}..{commit}", sel.env.branch),
+/// The newest commits of the person's that `commit` has, by what a copy took from their folder and by
+/// what that folder is on now: all under them is theirs, whenever they made it. None in the folder itself.
+pub(crate) async fn of_the_person(ctx: &Ctx, copy: &Path, commit: &str) -> Vec<String> {
+    let Ok(folder) = crate::project::main_checkout(copy).await else {
+        return vec![];
     };
-    let out = git(&sel.workspace, &["log", "--format=%ct", &range])
+    if crate::project::same_path(&folder, copy) {
+        return vec![];
+    }
+    let of = copy.to_string_lossy().into_owned();
+    let took = ctx.store.read(|s| s.worktree_source_sha.get(&of).cloned());
+    let mut theirs = vec![];
+    if let Some(took) = took
+        && is_ancestor(copy, &took, commit).await
+    {
+        theirs.push(took);
+    }
+    if let Ok(head) = git(&folder, &["rev-parse", "HEAD"]).await
+        && let Ok(both) = git(copy, &["merge-base", head.trim(), commit]).await
+    {
+        theirs.push(both.trim().to_owned());
+    }
+    theirs
+}
+
+/// A commit of the person's that a copy has by another identifier: asked for one more, the agent brings it with
+/// `git cherry-pick`.
+pub(crate) struct Picked {
+    /// In the copy.
+    pub sha: String,
+    /// As it is in their folder.
+    pub made: CommitLine,
+}
+
+/// The commits of `commit` that are the person's by another identifier, newest first (D-244). Their folder proves
+/// each: the same change, with the same author, moment and name, was committed there first. One that they took from
+/// the agent is not theirs, and in doubt nobody says that it is.
+pub(crate) async fn picked(copy: &Path, commit: &str) -> Vec<Picked> {
+    let all = async {
+        let folder = crate::project::main_checkout(copy).await.ok()?;
+        if crate::project::same_path(&folder, copy) {
+            return None;
+        }
+        let head = git(&folder, &["rev-parse", "HEAD"]).await.ok()?;
+        let head = head.trim();
+        let theirs = committed_in(copy, head, commit).await?;
+        let theirs: Vec<_> = theirs.lines().filter_map(committed).collect();
+        if theirs.is_empty() {
+            return None;
+        }
+        let here = committed_in(copy, commit, head).await?;
+        let mut all: Vec<Picked> = vec![];
+        for (sha, at, who) in here.lines().filter_map(committed) {
+            let mut theirs = theirs.iter();
+            if let Some((made, ..)) = theirs.find(|(_, made, by)| *by == who && *made < at) {
+                let name = who.rsplit('\x1f').next().unwrap_or_default();
+                all.push(Picked {
+                    sha: sha.to_owned(),
+                    made: CommitLine {
+                        sha: (*made).to_owned(),
+                        message: name.to_owned(),
+                    },
+                });
+            }
+        }
+        if !all.is_empty() {
+            // `- <sha>`: the folder has the same change.
+            let same = git(copy, &["cherry", head, commit]).await.ok()?;
+            all.retain(|p| same.lines().any(|l| l.strip_prefix("- ") == Some(&p.sha)));
+        }
+        Some(all)
+    };
+    all.await.unwrap_or_default()
+}
+
+/// The ones of `all`, commits of the person's folder, that `commit` of a copy of it does not have: neither the commit
+/// itself, nor one with its author, moment and name. Brought over a conflict it is another change, and still that one.
+pub(crate) async fn not_in_copy(
+    copy: &Path,
+    commit: &str,
+    mut all: Vec<CommitLine>,
+) -> Vec<CommitLine> {
+    if all.is_empty() {
+        return all;
+    }
+    let said = "--format=%H%x1f%an%x1f%ae%x1f%at%x1f%s";
+    let there = git(copy, &["log", "--no-merges", said, "-n", "500", commit]).await;
+    let there = there.unwrap_or_default();
+    let there: Vec<_> = there.lines().filter_map(|l| l.split_once('\x1f')).collect();
+    let mut args = vec!["show", "-s", said];
+    args.extend(all.iter().map(|c| c.sha.as_str()));
+    let made = git(copy, &args).await.unwrap_or_default();
+    let made: Vec<_> = made.lines().filter_map(|l| l.split_once('\x1f')).collect();
+    all.retain(|c| {
+        let who = made
+            .iter()
+            .find(|(sha, _)| *sha == c.sha)
+            .map(|(_, who)| who);
+        let is_it = |(sha, by): &(&str, &str)| *sha == c.sha || who == Some(by);
+        !there.iter().any(is_it)
+    });
+    all
+}
+
+/// The commits of `tip` that `not` does not have, one a line, for [`committed`].
+async fn committed_in(copy: &Path, tip: &str, not: &str) -> Option<String> {
+    let not = format!("^{not}");
+    let said = "--format=%H%x1f%ct%x1f%an%x1f%ae%x1f%at%x1f%s";
+    let args = ["log", "--no-merges", said, "-n", "200", tip, &not];
+    git(copy, &args).await.ok()
+}
+
+/// Of a line of [`committed_in`]: the commit, when it was committed, and what a cherry-pick keeps.
+fn committed(line: &str) -> Option<(&str, i64, &str)> {
+    let (sha, rest) = line.split_once('\x1f')?;
+    let (at, who) = rest.split_once('\x1f')?;
+    Some((sha, at.parse().ok()?, who))
+}
+
+/// The person's commits that `commit` of a copy has and none of `not` does, newest first, at most `most`. None: git
+/// did not say.
+pub(crate) async fn theirs_in(
+    ctx: &Ctx,
+    copy: &Path,
+    commit: &str,
+    not: &[String],
+    most: usize,
+) -> Option<Vec<CommitLine>> {
+    let theirs = of_the_person(ctx, copy, commit).await;
+    if theirs.is_empty() {
+        return Some(vec![]);
+    }
+    let not: Vec<String> = not.iter().map(|sha| format!("^{sha}")).collect();
+    let limit = most.to_string();
+    let mut args = vec!["log", "--no-merges", "--format=%H%x1f%s", "-n", &limit];
+    args.extend(theirs.iter().chain(&not).map(String::as_str));
+    let mut lines = commit_lines(&git(copy, &args).await.ok()?);
+    let picked = picked(copy, commit).await;
+    if !picked.is_empty() {
+        let mut args = vec!["rev-list", commit];
+        args.extend(not.iter().map(String::as_str));
+        let goes = git(copy, &args).await.ok()?;
+        let picked = picked.into_iter();
+        let picked = picked.filter(|p| goes.lines().any(|sha| sha == p.sha));
+        // They came after the ones the copy began with.
+        let picked = picked.map(|Picked { sha, made }| CommitLine { sha, ..made });
+        lines.splice(0..0, picked);
+        lines.truncate(most);
+    }
+    Some(lines)
+}
+
+/// The person's commits that a copy takes to `env`, newest first: what the branch it deploys from does not
+/// have, nor the same change in another commit.
+pub(crate) async fn theirs_to_go(ctx: &Ctx, copy: &Path, env: &EnvironmentInfo) -> Vec<CommitLine> {
+    let mut branch = format!("origin/{}", env.branch);
+    if git(copy, &["rev-parse", "--verify", "-q", &branch])
         .await
-        .ok()?;
-    let old = out
-        .lines()
-        .filter_map(|l| l.trim().parse::<i64>().ok())
-        .filter(|ct| *ct < started)
-        .count();
-    (old > 0).then_some(old)
+        .is_err()
+    {
+        // Nothing was deployed there yet: what the copy began from.
+        let of = copy.to_string_lossy().into_owned();
+        let base = ctx.store.read(|s| s.worktree_base.get(&of).cloned());
+        let Some((_, sha)) = base else { return vec![] };
+        branch = sha;
+    }
+    let sent = ctx
+        .store
+        .read(|s| crate::status::sent_as_another(s, &env.id));
+    // Several of them are one commit there after a squash.
+    let mut there = in_other_commits(copy, &branch, "HEAD", &sent).await;
+    there.push(branch.clone());
+    let lines = theirs_in(ctx, copy, "HEAD", &there, 50).await;
+    let mut lines = lines.unwrap_or_default();
+    if !lines.is_empty() {
+        // `- <sha>`: the branch has the same change, as after a squash or a rebase on GitHub.
+        let same = git(copy, &["cherry", &branch, "HEAD"]).await;
+        let same = same.unwrap_or_default();
+        lines.retain(|c| !same.lines().any(|l| l.strip_prefix("- ") == Some(&c.sha)));
+    }
+    lines
+}
+
+/// Of `commits`, the person's that GitHub does not have: this worker's own branches there say nothing of them.
+/// `there`: of [`in_other_commits`]. One that the agent brought is said by the identifier it has in their folder.
+async fn unsent(
+    ctx: &Ctx,
+    sel: &Selected,
+    commits: &[CommitLine],
+    there: &[String],
+) -> Vec<CommitLine> {
+    let Some(newest) = commits.first() else {
+        return vec![];
+    };
+    let theirs = of_the_person(ctx, &sel.workspace, &newest.sha).await;
+    if theirs.is_empty() {
+        return vec![];
+    }
+    let mut picked = picked(&sel.workspace, &newest.sha).await;
+    let goes = |sha: &str| commits.iter().any(|x| x.sha == sha);
+    picked.retain(|p| goes(&p.sha));
+    let mut args = vec!["log", "--no-merges", "--format=%H%x1f%s"];
+    args.extend(picked.iter().map(|p| p.made.sha.as_str()));
+    args.extend(theirs.iter().map(String::as_str));
+    args.extend(ON_GITHUB);
+    args.extend(there.iter().map(String::as_str));
+    let log = git(&sel.workspace, &args).await.unwrap_or_default();
+    let mut lines = commit_lines(&log);
+    lines.retain(|c| goes(&c.sha) || picked.iter().any(|p| p.made.sha == c.sha));
+    lines
+}
+
+/// Whether the copy began again without the commits of an earlier request. The record proves them: the agent
+/// of that request had them checked before this copy began. A date proves nothing, and the person's stay.
+async fn left_an_earlier_try(ctx: &Ctx, sel: &Selected, id: &str, commit: &str) -> bool {
+    let copy = sel.workspace.to_string_lossy().into_owned();
+    if ctx.runs.lock().unwrap().contains_key(&copy) {
+        return false;
+    }
+    let Ok(branch) = git(&sel.workspace, &["rev-parse", "--abbrev-ref", "HEAD"]).await else {
+        return false;
+    };
+    let branch = branch.trim();
+    let before = ctx.store.read(|s| {
+        let time = |t: &str| chrono::DateTime::parse_from_rfc3339(t).ok();
+        let began = time(s.worktree_started.get(&format!("{copy}\n{branch}"))?)?;
+        let theirs = s.checks.iter().filter(|c| {
+            c.environment_id == sel.env.id
+                && c.handoff_id.as_deref().is_some_and(|h| h != id)
+                && time(&c.checked_at).is_some_and(|at| at < began)
+        });
+        let mut all: Vec<String> = theirs.map(|c| c.commit.clone()).collect();
+        all.dedup();
+        Some(all)
+    });
+    let before = before.unwrap_or_default();
+    if before.is_empty() {
+        return false;
+    }
+    let theirs = of_the_person(ctx, &sel.workspace, commit).await;
+    let origin = format!("refs/remotes/origin/{}", sel.env.branch);
+    let mut old = vec![];
+    for checked in before {
+        let mut stays = !is_ancestor(&sel.workspace, &checked, commit).await;
+        for has in theirs.iter().chain([&origin]) {
+            stays |= is_ancestor(&sel.workspace, &checked, has).await;
+        }
+        if !stays {
+            old.push(checked);
+        }
+    }
+    if old.is_empty() {
+        return false;
+    }
+    crate::project::without(&sel.workspace, branch, &origin, &theirs, &old).await
 }
 
 /// The cloud's 404 is about the commit (not planned yet), as opposed to an
@@ -1224,12 +1609,29 @@ async fn fetch_plan_again(
 }
 
 pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
+    check_and(ctx, request, |_| true).await
+}
+
+/// The check, whose run here is made only when `worth` says so of what the rest of it found.
+pub(crate) async fn check_and(
+    ctx: &Arc<Ctx>,
+    request: CheckRequest,
+    worth: fn(&Check) -> bool,
+) -> Res<Check> {
     let started = Instant::now();
     // The harness drops a call at 300 s: every wait of this one ends by then,
     // counted from the start (the fetch and the plan read take from it too).
     let deadline = started + crate::run::call_wait(ctx);
     // A check pushes the fix branch: a hand-off the person only asked a question on makes none.
     crate::handoff::authorized(ctx, request.handoff_id.as_deref())?;
+    if request.handoff_id.is_some() && request.push == Some(true) {
+        return Err(CloudError::invalid(
+            "a hand-off's branch is sent by `iii-cloud::handoff::push`, which checks it too: call that instead",
+        ));
+    }
+    if let (Some(id), Some(seen)) = (&request.handoff_id, request.cause_found) {
+        crate::fix::saw_cause(ctx, id, Some(seen));
+    }
     if request
         .manifest
         .as_deref()
@@ -1280,9 +1682,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         && sel.env.branch == crate::project::own_branch(&sel.env.name)
         && matches!(remote_ref(&sel.workspace, &sel.env.branch).await, Ok(None))
     {
-        let stored = ctx
-            .store
-            .read(|s| s.project.as_ref().and_then(|p| p.default_branch.clone()));
+        let stored = sel.project.as_ref().and_then(|p| p.default_branch.clone());
         let default = match crate::project::live_default_branch(&sel.workspace).await {
             Ok(d) => Some(d),
             Err(_) => stored,
@@ -1320,6 +1720,11 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             .trim()
             .to_string(),
     };
+    if let (Some(id), None) = (&request.handoff_id, &request.commit)
+        && left_an_earlier_try(ctx, &sel, id, &commit).await
+    {
+        return Box::pin(check_and(ctx, request, worth)).await;
+    }
     // The page leaves `push` out: its check pushes when the copy is a worktree on a fix branch
     // (the push's own rules below), so the page keeps no copy of them.
     let push = match request.push {
@@ -1334,11 +1739,11 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
                         .and_then(|p| p.workspace.as_ref())
                         .is_some_and(|w| w.mode == WorkspaceMode::Worktree)
                 })
-                && fix_branch(ctx, &sel).await.is_ok()
+                && fix_branch(&sel).await.is_ok()
         }
     };
     if push {
-        push_fix_branch(ctx, &sel, &commit).await?;
+        push_fix_branch(&sel, &commit).await?;
     }
     // Everything that waits on a network or a process starts together: the one
     // GitHub round trip (then the three answers from local refs), the
@@ -1387,6 +1792,19 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         local_iii_probe(&cfg.iii_bin),
         gh_part
     );
+    // What the branch lacks may be only the merge of the ready fix this one began over.
+    if let (Some(id), None, Some(false)) = (&request.handoff_id, &request.commit, ancestor)
+        && crate::kept::take_in(ctx, id, &sel.workspace, &sel.env.branch).await
+    {
+        return Box::pin(check_and(ctx, request, worth)).await;
+    }
+    // The person who has just deployed it, or whose copy nobody works in, has nothing to bring together by hand.
+    if request.from_page
+        && (&request.handoff_id, &request.commit, ancestor) == (&None, &None, Some(false))
+        && Box::pin(crate::project::take_base(ctx, &sel)).await
+    {
+        return Box::pin(check_and(ctx, request, worth)).await;
+    }
     let iii_version = iii_probe.as_ref().ok().cloned();
     let env_body = env_body?;
     // The cloud's answer when there is one (a null manifest is none); the
@@ -1441,19 +1859,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
                 let codes = crate::values::skipped_problems_of(ctx, &sel.env.id);
                 mark_skipped(&body, &mut part, &mut problems, &skipped, &codes);
                 plan_value = body.get("plan").cloned();
-                let workers = body
-                    .pointer("/plan/workers")
-                    .and_then(Value::as_array)
-                    .map(|ws| {
-                        ws.iter()
-                            .filter_map(|w| {
-                                Some((
-                                    w.get("name")?.as_str()?.to_string(),
-                                    w.get("runtime").and_then(Value::as_str).map(str::to_owned),
-                                ))
-                            })
-                            .collect::<Vec<_>>()
-                    });
+                let workers = plan_value.as_ref().and_then(plan_workers);
                 (part, problems, workers)
             }
             // Only a 404 about the commit is "the cloud can't see it yet"; another
@@ -1485,8 +1891,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     let manifest = Manifest::load(&sel.workspace, manifest_path.as_deref());
     // The names the run here fills from the person's env files count as set
     // (`LOCAL_VARIABLE_UNSET` is what is left after the fill); their values are dropped here.
-    let checkout =
-        crate::home::checkout_of(ctx, &sel.workspace).unwrap_or_else(|| sel.workspace.clone());
+    let checkout = sel.checkout();
     // What iii cloud will resolve at deploy: the plan just fetched, so no round trip of its own.
     let cloud_set = crate::values::cloud_has(ctx, &sel.env.id, plan_value.as_ref());
     let from_files = crate::values::here_values(
@@ -1640,25 +2045,6 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             None,
         ));
     }
-    if request.commit.is_none()
-        && let Some(count) = old_attempt_commits(ctx, &sel, &commit).await
-    {
-        let base = ctx.store.read(|s| {
-            s.worktree_base
-                .get(&sel.workspace.to_string_lossy().into_owned())
-                .map(|(b, sha)| format!("{b} ({sha})"))
-        });
-        here_problems.push(crate::local::here(
-            "OLD_ATTEMPT_COMMITS",
-            "These commits come from an earlier try".into(),
-            Some(format!(
-                "{count} commit(s) on this branch were made before this worktree started and are not on the base. Start from the base: `git reset --hard {}` and redo the fixes.",
-                base.as_deref().unwrap_or(&format!("origin/{}", sel.env.branch))
-            )),
-            Owner::Agent,
-            None,
-        ));
-    }
     // A reused or resumed fix branch may hold what an older worker brought from the
     // person's folder: a commit of copied uncommitted files. A deploy would push it.
     if !base_head.is_empty()
@@ -1695,7 +2081,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     let dirty = own_changes.as_ref().is_none_or(|p| !p.is_empty());
     // After the split (which clears the mark once the worktree is clean).
     let interrupted = crate::run::unrecorded(ctx, &sel.workspace);
-    let folder = crate::home::checkout_of(ctx, &sel.workspace);
+    let folder = sel.project.as_ref().map(|p| PathBuf::from(&p.path));
     let copies = match &folder {
         Some(f) if request.commit.is_none() && dirty && !run_going && *f != sel.workspace => {
             copies_of_the_folders_changes(&sel.workspace, f).await
@@ -1866,6 +2252,14 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
     problems.extend(here_problems);
     let base = base_head;
     let commits = commits_between(&sel.workspace, &base, &commit).await;
+    let (went_up, sent) = ctx.store.read(|s| {
+        let mut before = s.check.iter().chain(&s.checks);
+        let went_up =
+            before.any(|c| c.went_up && c.commit == commit && c.environment_id == sel.env.id);
+        (went_up, crate::status::sent_as_another(s, &sel.env.id))
+    });
+    let there = in_other_commits(&sel.workspace, &base, &commit, &sent).await;
+    let unsent = unsent(ctx, &sel, &commits, &there).await;
     let mut check = Check {
         id: new_id(),
         environment_id: sel.env.id.clone(),
@@ -1891,10 +2285,12 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             })
         }),
         commits,
+        unsent,
+        went_up,
     };
     // A call the running run would refuse is refused before anything is stored: a refused check
     // is not the environment's latest, and it takes no slot of the history.
-    let run_plan = if request.run.unwrap_or(false) {
+    let run_plan = if request.run.unwrap_or(false) && worth(&check) {
         let key = run_key(
             &sel.workspace,
             manifest.as_ref(),
@@ -1906,10 +2302,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
             &skipped,
         )
         .await;
-        let blocked = check
-            .problems
-            .iter()
-            .any(|p| p.code == "LOCAL_ENGINE_VERSION");
+        let blocked = no_run_here(&check.problems);
         let reusable = match &key {
             Some(key) if !request.force.unwrap_or(false) && !dirty && !blocked => {
                 passed_run(ctx, key, &check.commit)
@@ -1924,7 +2317,18 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
         None
     };
     check.deployable = is_deployable(&check);
+    let took_in = crate::kept::took_in(ctx, &sel.workspace, &check).await;
+    let brought = crate::project::brought_in(ctx, &sel, &check.commit).await;
     ctx.store.update(|s| {
+        if let Some(tip) = brought {
+            let copy = sel.workspace.to_string_lossy();
+            if s.took_from_source(&copy, &tip) {
+                made_for.source_sha = Some(tip);
+            }
+        }
+        if let Some(id) = check.handoff_id.as_ref().filter(|_| took_in) {
+            crate::kept::caught_up(s, id);
+        }
         // The latest of the environment only when it is the selected one.
         let latest = s.environment_id() == Some(check.environment_id.as_str());
         s.put_check_for(check.clone(), latest);
@@ -2046,12 +2450,7 @@ pub async fn check(ctx: &Arc<Ctx>, request: CheckRequest) -> Res<Check> {
                 reused: true,
                 ..r
             }),
-            _ if !dirty
-                && !check
-                    .problems
-                    .iter()
-                    .any(|p| p.code == "LOCAL_ENGINE_VERSION") =>
-            {
+            _ if !dirty && !no_run_here(&check.problems) => {
                 let key = run_key(
                     &sel.workspace,
                     manifest.as_ref(),
@@ -2178,6 +2577,109 @@ pub fn emit_check(ctx: &Ctx, check: &Check) {
         )
     };
     ctx.emit(EventKind::Check, &check.id, true, summary, check);
+}
+
+/// What a check of the worktree, as its files are now, would stop at for its agent to settle in them: it takes no
+/// commit there, nor a plan of what they are now. What iii cloud has not said by `until` is not waited for, and
+/// without how the environment is set there it is empty.
+pub(crate) async fn stops_here(
+    ctx: &Ctx,
+    sel: &Selected,
+    until: tokio::time::Instant,
+) -> Vec<Problem> {
+    let route = format!("/teams/{}/environments/{}", sel.team_id, sel.env.id);
+    let route = Req::get(route);
+    let (env, matrix, said) = tokio::join!(
+        timeout_at(until, ctx.call(&route)),
+        timeout_at(until, support_matrix(ctx)),
+        timeout_at(until, runtimes_said(ctx, sel)),
+    );
+    let Ok(Ok(env)) = env else { return vec![] };
+    let matrix = matrix.ok().flatten();
+    let settings = &env["settings"];
+    let own = env["manifest"].as_str();
+    let work = ctx.store.read(|s| s.work_file(&sel.env.id, own));
+    let file = work.as_deref().or(own);
+    let manifest = Manifest::load(&sel.workspace, file);
+    // The folder of each worker, and the runtime iii cloud said of the ones whose files, as they are now, name none.
+    let containers = manifest.iter().flat_map(|m| {
+        let workers = m.containers().into_iter();
+        workers.filter_map(move |(name, c)| Some((m, name, m.path_worker_dir(c)?)))
+    });
+    let (mut folders, mut unnamed) = (vec![], vec![]);
+    let mut said = said.ok().flatten().unwrap_or_default();
+    for (m, name, dir) in containers {
+        if crate::local::names_its_runtime(m, &name, &dir) {
+            said.retain(|(worker, _)| *worker != name);
+        } else {
+            unnamed.push(dir.clone());
+        }
+        folders.push(dir);
+    }
+    let mut stops = local_checks(&LocalInput {
+        workspace: &sel.workspace,
+        manifest: manifest.as_ref(),
+        filled: &[],
+        unread: None,
+        cloud_set: &[],
+        settings,
+        matrix: matrix.as_ref(),
+        local_iii: None,
+        plan_workers: Some(&said),
+    });
+    // A problem of one worker names its folder, and one of more of them none.
+    let unlocked = |of: &Option<String>| {
+        let one = of.as_ref().map(|dir| vec![sel.workspace.join(dir)]);
+        let places = one.as_ref().unwrap_or(&folders).iter();
+        let mut places = places.chain([&sel.workspace]);
+        !places.any(|at| Lock::ALL.iter().any(|l| l.present(at)))
+    };
+    // Three of them are the plan of these files to say: the databases iii cloud has, and the runtime of a worker that
+    // now has the lock or the command of another one than was said.
+    stops.retain(|p| {
+        let known = match &*p.code {
+            "DATABASE_NOT_MANAGED" => false,
+            "RUNTIME_LOCK_MISSING" => unlocked(&p.file),
+            "RUN_COMMAND_NOT_IN_IMAGE" => {
+                let of = p.file.as_ref().map(|dir| sel.workspace.join(dir));
+                !of.is_some_and(|dir| unnamed.contains(&dir))
+            }
+            _ => true,
+        };
+        known && p.severity == Severity::Block && p.owner == Owner::Agent
+    });
+    if let Some(wrong) = manifest.and_then(|m| m.healthcheck_wrong()) {
+        stops.retain(|p| p.code != "HEALTHCHECK_MISSING");
+        let code = "INVALID_CLOUD_BLOCK";
+        let title = "cloud.healthcheck is not valid".to_owned();
+        stops.push(crate::local::here(
+            code,
+            title,
+            Some(wrong),
+            Owner::Agent,
+            None,
+        ));
+    }
+    stops
+}
+
+/// The runtime of each worker as iii cloud last said it: in the newest plan of the environment this machine kept, or
+/// else in the one of its branch as it is there now. This machine makes no guess of its own.
+async fn runtimes_said(ctx: &Ctx, sel: &Selected) -> Option<Vec<(String, Option<String>)>> {
+    let checks: Vec<String> = ctx.store.read(|s| {
+        let of_it = s.checks.iter().filter(|c| c.environment_id == sel.env.id);
+        of_it.map(|c| c.id.clone()).collect()
+    });
+    let kept = checks.iter().find_map(|id| {
+        let plan = std::fs::read(crate::deploy::plan_file(ctx, id)).ok()?;
+        plan_workers(&serde_json::from_slice(&plan).ok()?).filter(|all| !all.is_empty())
+    });
+    if kept.is_some() {
+        return kept;
+    }
+    let env = format!("/teams/{}/environments/{}", sel.team_id, sel.env.id);
+    let answer = ctx.call(&Req::get(format!("{env}/plan"))).await.ok()?;
+    plan_workers(&answer["plan"])
 }
 
 async fn support_matrix(ctx: &Ctx) -> Option<Value> {

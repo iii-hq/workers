@@ -406,6 +406,73 @@ async fn a_401_on_a_session_expires_it_as_not_connected() {
     assert_eq!(h.ctx.conn().await.status, ConnStatus::Expired);
 }
 
+/// A device removed in iii cloud: the machine finds out when someone looks at
+/// its status, not only when it next needs iii cloud, and asks once a keep-alive.
+#[tokio::test]
+async fn a_removed_device_reads_as_signed_out_when_someone_looks() {
+    let server = MockServer::start().await;
+    let h = harness(
+        &server.uri(),
+        Arc::new(Fake::default()).with_secret("IIICLOUD_SESSION", "iiia_tok"),
+    );
+    let mut conn = Connection::signed_out(&server.uri());
+    conn.status = ConnStatus::Connected;
+    conn.method = Some(Method::Browser);
+    h.ctx.set_connection(conn);
+    Mock::given(method("GET"))
+        .and(path("/api/v1/me"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": "u1"})))
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    let read = || iii_cloud::status::status(&h.ctx, StatusRequest::default());
+    assert_eq!(
+        read().await.unwrap().connection.status,
+        ConnStatus::Connected
+    );
+    // Asked again at once: no second question.
+    assert_eq!(
+        read().await.unwrap().connection.status,
+        ConnStatus::Connected
+    );
+    server.verify().await;
+    // The person removes the device in iii cloud; a keep-alive later, a look finds it.
+    Mock::given(method("GET"))
+        .and(path("/api/v1/me"))
+        .respond_with(
+            ResponseTemplate::new(401)
+                .set_body_json(json!({"code": "UNAUTHENTICATED", "message": "Revoked."})),
+        )
+        .mount(&server)
+        .await;
+    tokio::time::sleep(h.ctx.secs(iii_cloud::fleet::KEEPALIVE_S + 1)).await;
+    assert_eq!(read().await.unwrap().connection.status, ConnStatus::Expired);
+}
+
+/// Two engines on one host sign in as two devices with different names: the
+/// name the machine shares under, not only the host's.
+#[tokio::test]
+async fn the_device_is_named_after_the_machine() {
+    let server = MockServer::start().await;
+    let fake = Arc::new(Fake::default());
+    fake.on("control-plane::federation::get", |_| {
+        Ok(json!({ "sharing": false, "machine_name": "Máquina A" }))
+    });
+    let h = harness(&server.uri(), fake);
+    Mock::given(method("POST"))
+        .and(path("/api/v1/auth/device"))
+        .and(body_json(
+            json!({"name": "iii-cloud worker on Máquina A", "platform": "worker"}),
+        ))
+        .respond_with(device_start())
+        .expect(1)
+        .mount(&server)
+        .await;
+    let _ = connect(&h.ctx, ConnectRequest::Browser {}).await;
+    server.verify().await;
+}
+
 // -------------------------------------------------------------- device flow
 
 async fn wait_for(h: &support::Harness, want: ConnStatus) -> Connection {

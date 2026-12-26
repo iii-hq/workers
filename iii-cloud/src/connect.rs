@@ -45,6 +45,23 @@ fn hostname() -> String {
         .unwrap_or_else(|| "this machine".into())
 }
 
+/// What the person calls this machine: the name it shares under, which tells
+/// apart two engines on one host; the host's name when no control plane runs.
+async fn machine_label(ctx: &Ctx) -> String {
+    ctx.plat
+        .call(crate::fleet::GET_FN, json!({}))
+        .await
+        .ok()
+        .and_then(|get| {
+            get["machine_name"]
+                .as_str()
+                .map(str::trim)
+                .map(str::to_owned)
+        })
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(hostname)
+}
+
 /// Unicode format characters (category Cf): zero-width and direction marks, BOM, tags.
 fn is_format(c: char) -> bool {
     matches!(c as u32,
@@ -89,7 +106,7 @@ async fn start_browser(ctx: &Arc<Ctx>) -> Res<Connection> {
     let response = ctx
         .http
         .post(url)
-        .json(&json!({ "name": device_name(&hostname()), "platform": "worker" }))
+        .json(&json!({ "name": device_name(&machine_label(ctx).await), "platform": "worker" }))
         .send()
         .await
         .map_err(|e| {
@@ -325,7 +342,7 @@ fn parse_user(me: &Value) -> Option<User> {
     })
 }
 
-fn parse_teams(me: &Value) -> Vec<TeamRole> {
+pub fn parse_teams(me: &Value) -> Vec<TeamRole> {
     me.get("teams")
         .and_then(Value::as_array)
         .into_iter()

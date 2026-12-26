@@ -104,10 +104,12 @@
   margin-left: 36px;
   margin-right: 16px;
 }
-/* The agent's button (first of the actions) is a ghost beside the primary (canvas b03). */
+/* The agent's button (first of the actions) is a ghost beside the primary (canvas b03). What an agent left to do
+   comes as a primary, whose words are for a filled button: they take the ghost's color with its background. */
 [data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next-actions[data-auto] > button:first-child {
   border-color: transparent;
   background: transparent;
+  color: var(--color-ink);
 }
 [data-iii-ui='iii-cloud'] .cl-ov .iii-cloud-next-actions[data-auto] > button:first-child:hover {
   background: var(--color-surface-hover);

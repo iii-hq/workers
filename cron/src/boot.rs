@@ -1,6 +1,6 @@
-//! Boot sequence: the scheduler, `cron::on-tick` (whose observers retain the
-//! scheduler's jobs, see [`crate::on_tick`]), the saved schedules
-//! ([`crate::keeper`]), the functions that read and change schedules
+//! Boot sequence: the scheduler, the activity provider, `cron::on-tick` (whose
+//! observers retain the scheduler's jobs, see [`crate::on_tick`]), the saved
+//! schedules ([`crate::keeper`]), the functions that read and change schedules
 //! ([`crate::schedules`], [`crate::manage`]), the console UI and the native
 //! app.
 
@@ -66,12 +66,20 @@ pub async fn refused(iii: &IIIClient) -> iii_sdk::Error {
 /// and its native app, and starts to look for State. Nothing waits for it:
 /// `cron::on-tick` is served at once.
 pub fn start(iii: Arc<IIIClient>) -> BootHandle {
-    let scheduler = Arc::new(Scheduler::new(Arc::new(OnTickCaller::new(iii.clone()))));
+    let activities = crate::activities::register(&iii);
+    let caller = OnTickCaller::new(iii.clone(), activities.clone());
+    let scheduler = Arc::new(Scheduler::new(Arc::new(caller)));
+    activities.run_through(&scheduler);
     let keeper = Keeper::start(Arc::new(EngineBus::new(iii.clone())));
+    // The saved schedules are scheduled tasks too, and their runs say so.
+    keeper.tell_to(activities.watch());
+    // And the person controls them from there (A20).
+    activities.control(keeper.clone());
     let changed = keeper.clone();
     let on_tick = on_tick::register(
         &iii,
         scheduler.clone(),
+        activities,
         Arc::new(move |id, added| changed.observer_changed(id, added)),
     );
     let schedules = Arc::new(Schedules::new(

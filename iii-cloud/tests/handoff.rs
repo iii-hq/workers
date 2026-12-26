@@ -25,6 +25,8 @@ fn obs(status: &str, question: Option<&str>, last: Option<i64>, assistant: bool)
         has_assistant: assistant,
         last_activity_ms: last,
         question: question.map(str::to_owned),
+        held: false,
+        at_work_since_ms: 0,
     }
 }
 
@@ -59,6 +61,29 @@ fn the_phase_follows_the_session_the_question_and_the_quiet() {
         ),
         AgentPhase::WaitingForYou,
         "a question beats the quiet"
+    );
+    let held = Observed {
+        held: true,
+        ..obs("working", None, Some(now - 86_400_000), true)
+    };
+    assert_eq!(
+        derive_phase(&held, now, stall, true),
+        AgentPhase::WaitingForYou,
+        "a call that waits for the person's OK waits as long as it takes"
+    );
+    let back = |since: i64| Observed {
+        at_work_since_ms: since,
+        ..obs("working", None, Some(now - 86_400_000), true)
+    };
+    assert_eq!(
+        derive_phase(&back(now - 1_000), now, stall, true),
+        AgentPhase::Working,
+        "the time the person took is not the agent's quiet"
+    );
+    assert_eq!(
+        derive_phase(&back(now - 181_000), now, stall, true),
+        AgentPhase::Stalled,
+        "its own is"
     );
     assert_eq!(
         derive_phase(&obs("idle", None, Some(now), true), now, stall, true),
@@ -126,6 +151,8 @@ async fn setup() -> (Harness, MockServer, Repo, std::path::PathBuf) {
                 manifest: None,
                 handoff_id: None,
                 commits: vec![],
+                unsent: vec![],
+                went_up: false,
             },
             true,
         )
@@ -145,10 +172,7 @@ fn ready_req() -> HandoffRequest {
         mode: None,
         intent: None,
         context: None,
-        environment_id: None,
-        moment: None,
-        reach: None,
-        device: Default::default(),
+        ..Default::default()
     }
 }
 
@@ -290,6 +314,8 @@ fn seed_passed_run(h: &Harness, ws: &std::path::Path) {
                 manifest: None,
                 handoff_id,
                 commits: vec![],
+                unsent: vec![],
+                went_up: false,
             },
             false,
         )
@@ -370,10 +396,7 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         mode: None,
         intent: None,
         context: None,
-        environment_id: None,
-        moment: None,
-        reach: None,
-        device: Default::default(),
+        ..Default::default()
     };
     let follow_up = create(&h.ctx, other_kind.clone()).await.unwrap();
     assert_eq!(
@@ -414,10 +437,7 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         mode: None,
         intent: None,
         context: None,
-        environment_id: None,
-        moment: None,
-        reach: None,
-        device: Default::default(),
+        ..Default::default()
     };
     assert_eq!(
         create(&h.ctx, bad).await.unwrap_err().code,
@@ -434,10 +454,7 @@ async fn a_handoff_has_a_marker_and_a_new_one_replaces_the_open_one() {
         mode: None,
         intent: None,
         context: None,
-        environment_id: None,
-        moment: None,
-        reach: None,
-        device: Default::default(),
+        ..Default::default()
     };
     assert_eq!(
         create(&h.ctx, fix).await.unwrap_err().code,
@@ -478,6 +495,23 @@ async fn the_values_to_hide_are_found_in_a_long_env_file_too() {
     std::fs::write(ws.join(".env"), text).unwrap();
     let hidden = iii_cloud::handoff::env_values(&h.ctx);
     assert!(hidden.contains(&"hunter2hunter2".to_string()));
+}
+
+/// An agent reads `.env.production` as it reads `.env`: what a log and a version hide of it, its words do too.
+#[tokio::test]
+async fn the_secrets_of_the_other_env_files_are_hidden_and_their_ordinary_values_are_not() {
+    let (h, _s, _r, ws) = setup().await;
+    std::fs::write(ws.join(".env"), "TOKEN=hunter2hunter2\n").unwrap();
+    std::fs::write(
+        ws.join(".env.production"),
+        "ADMIN_PASSWORD=sesame9sesame\nLOG_LEVEL=warning\n",
+    )
+    .unwrap();
+    std::fs::write(ws.join(".env.example"), "ADMIN_PASSWORD=write-yours-here\n").unwrap();
+    let hidden = iii_cloud::handoff::env_values(&h.ctx);
+    let has = |value: &str| hidden.iter().any(|v| v == value);
+    assert!(has("hunter2hunter2") && has("sesame9sesame"));
+    assert!(!has("warning") && !has("write-yours-here"), "{hidden:?}");
 }
 
 #[tokio::test]
@@ -534,6 +568,29 @@ async fn the_worker_finds_the_session_by_its_marker_and_reports_only_description
     );
 }
 
+/// What a fix does with no OK is of the chat this worker started, or the page said it did. One that
+/// is found by the marker in it may be any chat that carries it.
+#[tokio::test]
+async fn a_chat_found_by_the_marker_does_not_have_the_persons_press() {
+    let (h, _s, _r, _ws) = setup().await;
+    let w = world();
+    let request = HandoffRequest {
+        text: Some("Get it ready.".into()),
+        ..ready_req()
+    };
+    let created = create(&h.ctx, request).await.unwrap();
+    let leave = || h.ctx.store.read(|s| s.handoffs[0].leave.clone());
+    // The page puts this in a new chat, where the person may change it before they send it.
+    let draft = format!("{}\nGet it ready.", created.marker);
+    assert_eq!(leave().draft, Some(draft));
+    h.ctx
+        .store
+        .update(|s| s.handoffs[0].leave.from = AskedFrom::Machine);
+    install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+    until(&h, "working", |a| a.state == AgentPhase::Working).await;
+    assert_eq!(leave(), Leave::default());
+}
+
 #[tokio::test]
 async fn a_question_for_the_person_is_waiting_for_you_and_quiet_is_stalled() {
     let (h, _s, _r, _ws) = setup().await;
@@ -565,6 +622,125 @@ async fn a_question_for_the_person_is_waiting_for_you_and_quiet_is_stalled() {
         a.state == AgentPhase::Working
     })
     .await;
+}
+
+/// A message that another session sent waits in the agent's chat until the person lets it through: the page says who
+/// sent it and where it is read, and never its words as if the agent asked them.
+#[tokio::test]
+async fn a_message_held_in_the_agents_chat_is_told_without_its_words() {
+    let (h, _s, _r, _ws) = setup().await;
+    let created = create(&h.ctx, ready_req()).await.unwrap();
+    install(&h.fake, &created.marker, &world(), NOW_FN() + 1_000);
+    h.fake.on("harness::ask::list", |_| {
+        Ok(json!({"entries": [{
+            "session_id": "s-ours", "question_id": "q1",
+            "questions": [{
+                "header": "Message", "multi_select": false,
+                "question": format!("Release checklist sent this conversation a message. Deliver it to Claude?\n\n{BODY}"),
+                "options": [{"label": "Deliver"}, {"label": "Decline"}],
+            }],
+            "held_message": {"v": 1, "sender": {"name": "Release checklist"}, "body": BODY, "complete": true},
+        }]}))
+    });
+    let a = until(&h, "waiting_for_you", |a| {
+        a.state == AgentPhase::WaitingForYou
+    })
+    .await;
+    assert_eq!(
+        a.question.as_deref(),
+        Some("Release checklist sent this chat a message. Read it there to deliver or decline it.")
+    );
+}
+
+/// What `harness::needs-you::list` says of a call held for the person since `since`.
+fn held_item(session: &str, call: &str, since: i64) -> Value {
+    json!({
+        "id": format!("ny_a_6_{session}.{call}"), "revision": 1, "kind": "approval",
+        "session_id": session, "root_session_id": "s-ours",
+        "ref": {"function_call_id": call, "function_id": "shell::exec"},
+        "since_ms": since, "harness": "iii", "risk": "normal",
+        "summary": "Approve a call", "words": BODY,
+    })
+}
+
+fn waits_for(fake: &Fake, items: &Arc<Mutex<Vec<Value>>>) {
+    let items = items.clone();
+    fake.on("harness::needs-you::list", move |request| {
+        assert_eq!(request["root_session_id"], "s-ours");
+        Ok(json!({"items": items.lock().unwrap().clone(), "revision": 1}))
+    });
+}
+
+#[tokio::test]
+async fn a_call_that_waits_for_the_persons_ok_is_never_a_stall() {
+    let (h, _s, _r, _ws) = setup().await;
+    let w = world();
+    let created = create(&h.ctx, ready_req()).await.unwrap();
+    install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+    let items = Arc::new(Mutex::new(vec![]));
+    waits_for(&h.fake, &items);
+    until(&h, "working", |a| a.state == AgentPhase::Working).await;
+
+    // Held an hour ago, twice: a sub-agent's call is the oldest. Nothing was said since.
+    let since = NOW_FN() - 3_600_000;
+    *w.last_ms.lock().unwrap() = since;
+    *items.lock().unwrap() = vec![
+        held_item("s-ours", "c2", since + 5),
+        json!({"kind": "ask", "session_id": "s-ours", "since_ms": 1, "ref": {"question_id": "q"}}),
+        held_item("s-child", "c1", since),
+    ];
+    let a = until(&h, "waiting for the OK", |a| a.approval.is_some()).await;
+    let waits = |a: &AgentState| {
+        assert_eq!(a.state, AgentPhase::WaitingForYou);
+        assert_eq!(a.question_source, Some(QuestionSource::Approval));
+        assert_eq!(
+            a.approval,
+            Some(AgentApproval {
+                session_id: "s-child".into(),
+                function_call_id: "c1".into(),
+                pending_at: since,
+                function_id: Some("shell::exec".into()),
+            })
+        );
+        // Any agent of the machine reads this: what the call does is not here.
+        assert!(!serde_json::to_string(a).unwrap().contains(BODY));
+    };
+    waits(&a);
+    // Longer than the quiet that stalls an agent at work (1.8 s here), and after a restart.
+    for _ in 0..25 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        waits(&h.ctx.store.read(|s| s.handoffs[0].agent.clone()));
+    }
+    waits(
+        &iii_cloud::handoff::poll_now(&h.ctx, &created.id)
+            .await
+            .unwrap(),
+    );
+    // Asking for the same again answers that it waits, and says nothing to the agent.
+    h.fake.on("harness::send", |_| panic!("nothing is sent"));
+    assert!(create(&h.ctx, ready_req()).await.unwrap().asks);
+
+    // The person answers: it goes on, and the hour they took is not its quiet...
+    items.lock().unwrap().clear();
+    let a = until(&h, "working after the OK", |a| a.approval.is_none()).await;
+    assert_eq!((a.state, a.question_source), (AgentPhase::Working, None));
+    // ...which counts from here.
+    until(&h, "stalled", |a| a.state == AgentPhase::Stalled).await;
+}
+
+/// The person answered, and the worker started again before the agent said anything.
+#[tokio::test]
+async fn an_agent_seen_again_after_a_restart_is_not_stalled_at_once() {
+    let (h, _s, _r, _ws) = setup().await;
+    let w = world();
+    let created = create(&h.ctx, ready_req()).await.unwrap();
+    install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
+    until(&h, "working", |a| a.state == AgentPhase::Working).await;
+    *w.last_ms.lock().unwrap() = NOW_FN() - 3_600_000;
+    let restarted = iii_cloud::handoff::poll_now(&h.ctx, &created.id)
+        .await
+        .unwrap();
+    assert_eq!(restarted.state, AgentPhase::Working);
 }
 
 #[tokio::test]
@@ -618,6 +794,7 @@ async fn stop_with_no_chat_yet_ends_the_hand_off_without_the_harness() {
         &h.ctx,
         HandoffStopRequest {
             id: created.id.clone(),
+            waiting: None,
         },
     )
     .await
@@ -648,6 +825,7 @@ async fn a_stopped_agent_is_no_longer_unreachable() {
         &h.ctx,
         HandoffStopRequest {
             id: created.id.clone(),
+            waiting: None,
         },
     )
     .await
@@ -670,10 +848,16 @@ async fn stop_uses_the_harnesss_own_stop_and_marks_the_hand_off_stopped() {
     let w = world();
     let created = create(&h.ctx, ready_req()).await.unwrap();
     assert_eq!(
-        stop(&h.ctx, HandoffStopRequest { id: "nope".into() })
-            .await
-            .unwrap_err()
-            .code,
+        stop(
+            &h.ctx,
+            HandoffStopRequest {
+                id: "nope".into(),
+                waiting: None
+            }
+        )
+        .await
+        .unwrap_err()
+        .code,
         "INVALID_REQUEST"
     );
     install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
@@ -686,6 +870,7 @@ async fn stop_uses_the_harnesss_own_stop_and_marks_the_hand_off_stopped() {
         &h.ctx,
         HandoffStopRequest {
             id: created.id.clone(),
+            waiting: None,
         },
     )
     .await
@@ -740,10 +925,7 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
             mode: None,
             intent: None,
             context: None,
-            environment_id: None,
-            moment: None,
-            reach: None,
-            device: Default::default(),
+            ..Default::default()
         },
     )
     .await
@@ -767,10 +949,7 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
                 mode: None,
                 intent: None,
                 context: None,
-                environment_id: None,
-                moment: None,
-                reach: None,
-                device: Default::default(),
+                ..Default::default()
             }
         )
         .await
@@ -835,7 +1014,7 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
     let w = brief.worktree.clone().unwrap();
     assert_eq!(
         (w.path.as_str(), w.branch.as_str()),
-        (ws.to_str().unwrap(), "iii-cloud/ready-production")
+        (ws.to_str().unwrap(), "iii-cloud/ready-production-0a1b2")
     );
     assert_eq!(
         std::path::PathBuf::from(brief.checkout_path.clone().unwrap()),
@@ -850,6 +1029,7 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
         let mut s = h.ctx.store.read(|s| s.clone());
         if !known {
             s.handoffs[0].live.home = None;
+            s.handoffs[0].fix = None;
         }
         let mine = s.handoffs[0].environment_id.clone();
         let p = s.project.as_mut().unwrap();
@@ -883,16 +1063,13 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
         ),
         (Some("a.yaml"), Some(3), Some("Do the thing."))
     );
-    assert!(brief.next_step.contains("check {run: true}"));
-    // On the pull request path the push comes before the check: a check of an unpushed commit says `not_pushed`.
-    let at = |t: &str| {
+    // One call takes the fix to GitHub, checks it and opens the pull request: nothing by hand in the shell.
+    assert!(
         brief
             .next_step
-            .find(t)
-            .unwrap_or_else(|| panic!("{t}: {}", brief.next_step))
-    };
-    assert!(
-        at("push the branch") < at("run `iii-cloud::check {}`"),
+            .contains("call `iii-cloud::handoff::push` with the arguments `{handoff_id, repository, branch, files, pull_request, message}`")
+            && brief.next_step.contains("opens the pull request")
+            && !brief.next_step.contains("gh pr create"),
         "{}",
         brief.next_step
     );
@@ -901,32 +1078,9 @@ async fn an_import_hand_off_needs_no_check_and_the_brief_has_what_the_agent_need
     let mut dep = iii_cloud::watch::to_deploy("http://x", (None, None, "production"), &json!({"id": "44444444-4444-4444-8444-444444444444", "number": 7, "environment_id": ENV, "type": "push", "status": "failed", "commit": {"sha": "abc", "branch": "main"}, "stages": [], "error": {"stage": "workers", "worker": "api", "code": "WORKERS_NOT_READY", "hint": "OOMKilled", "action": null}, "created_at": "2026-11-25T10:00:00Z"}), None, false).unwrap();
     dep.log_tail = vec!["Cannot find package 'express'".into()];
     h.ctx.store.update(|s| s.put_deploy(dep));
-    h.ctx
-        .store
-        .update(|s| s.handoffs[0].agent.state = AgentPhase::Done);
     // A deployment made from the console or an API key has no check on this machine: the
     // deployment alone names the work.
-    create(
-        &h.ctx,
-        HandoffRequest {
-            check_id: None,
-            kind: HandoffKind::DeployFix,
-            deployment_id: Some("44444444-4444-4444-8444-444444444444".into()),
-            text: None,
-            candidate: None,
-            problem_ids: None,
-            draft: None,
-            mode: None,
-            intent: None,
-            context: None,
-            environment_id: None,
-            moment: None,
-            reach: None,
-            device: Default::default(),
-        },
-    )
-    .await
-    .unwrap();
+    a_deploy_fix_of_before(&h, "44444444-4444-4444-8444-444444444444");
     let d = iii_cloud::status::status(&h.ctx, StatusRequest::default())
         .await
         .unwrap()
@@ -978,10 +1132,7 @@ async fn an_import_from_the_add_project_steps_briefs_the_folder_being_added_and_
         mode: None,
         intent: None,
         context: None,
-        environment_id: None,
-        moment: None,
-        reach: None,
-        device: Default::default(),
+        ..Default::default()
     };
     let brief_path = || async {
         iii_cloud::status::status(&h.ctx, StatusRequest::default())
@@ -1069,7 +1220,7 @@ async fn the_brief_names_the_environments_compose_file_and_the_others() {
     assert!(
         brief
             .next_step
-            .ends_with("Only api/worker-compose-prod.yaml is checked and deployed."),
+            .contains("Only api/worker-compose-prod.yaml is checked and deployed."),
         "{}",
         brief.next_step
     );
@@ -1106,6 +1257,10 @@ fn a_proposal_waiting_for_confirmation_is_found_in_the_tail() {
         !awaits_confirmation(&propose_tail(true)),
         "the person wrote since"
     );
+    // A note of the harness is not their answer.
+    let mut noted = propose_tail(true);
+    noted[3]["origin"] = json!({"skill_update": true});
+    assert!(awaits_confirmation(&noted));
     // Confirmed already: the result says it does not require confirmation.
     let mut done = propose_tail(false);
     done[1] = json!({"entry_id": "t2", "message": {"role": "function_result", "function_id": "ade::working-directory::propose", "content": [], "details": {"requires_confirmation": false}, "timestamp": 11}});
@@ -1218,22 +1373,36 @@ async fn a_turn_that_ends_with_problems_left_gets_one_continue_per_idle_stretch_
     assert_eq!(lines[0], format!("iii-cloud hand-off {id8} · continue"));
     assert_eq!(
         *lines.last().unwrap(),
-        "Keep going until the check is ready or you need the person."
+        "Keep going until the check is ready or you need the person. What you left to the person stays theirs: change nothing for it, and ask them with `harness::ask`, one question in the call: the next goes after their answer. Nothing more is sent to you until they answer."
     );
     assert!(
         lines.len() >= 3 && lines[1].contains(": "),
         "one `<CODE>: <title>` line per problem: {lines:?}"
     );
+    // The chat shows it as this worker's, in one sentence, never as the person's words (D-207).
+    let says = {
+        let calls = h.fake.calls.lock().unwrap();
+        let first = calls.iter().find(|(f, _)| f == "harness::send").unwrap();
+        let says = first.1["options"]["worker_note"].as_str();
+        says.expect("a note").to_owned()
+    };
+    assert!(says.starts_with("iii cloud told your agent: "), "{says}");
+    let code = lines[1].split(": ").next().unwrap();
+    assert!(!says.contains(code) && !says.contains(id8), "{says}");
     // The fourth idle stretch: no more messages, and the state is stalled.
     idle_for(&w, 0).await;
     let a = until(&h, "stalled", |a| {
         a.state == AgentPhase::Stalled && a.question.is_some()
     })
     .await;
-    assert_eq!(
-        a.question.as_deref(),
-        Some("Your agent stopped; open the chat to see what it needs.")
-    );
+    // It answered each of them, and changed nothing: it is not one that stopped answering (D-256).
+    let needs =
+        "Your agent needs you to go on: its check still fails, and what it needs is in its chat.";
+    assert_eq!(a.question.as_deref(), Some(needs));
+    assert_eq!(a.question_source, Some(QuestionSource::Agent));
+    // It says the same after a restart.
+    let again = iii_cloud::handoff::poll_now(&h.ctx, &created.id).await;
+    assert_eq!(again.unwrap().question.as_deref(), Some(needs));
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(sent(&h).len(), 3, "at most three");
     assert_eq!(h.ctx.store.read(|s| s.handoffs[0].continues), 3);
@@ -1275,9 +1444,15 @@ async fn no_continue_while_the_agent_works_is_observing_or_asks_or_after_a_stop(
     *rows.lock().unwrap() = vec![];
     *w.status.lock().unwrap() = "working".into();
     until(&h, "working", |a| a.state == AgentPhase::Working).await;
-    stop(&h.ctx, HandoffStopRequest { id: created.id })
-        .await
-        .unwrap();
+    stop(
+        &h.ctx,
+        HandoffStopRequest {
+            id: created.id,
+            waiting: None,
+        },
+    )
+    .await
+    .unwrap();
     idle_for(&w, 400).await;
     assert!(sent(&h).is_empty(), "the hand-off was stopped");
     assert_eq!(
@@ -1309,6 +1484,7 @@ async fn stop_marks_the_hand_off_stopped_before_the_harness_stops_and_restores_i
         &h.ctx,
         HandoffStopRequest {
             id: created.id.clone(),
+            waiting: None,
         },
     )
     .await
@@ -1323,9 +1499,15 @@ async fn stop_marks_the_hand_off_stopped_before_the_harness_stops_and_restores_i
     // A stop that is accepted: nothing goes into the chat afterwards.
     h.fake
         .on("harness::stop", |_| Ok(json!({"stopping": true})));
-    stop(&h.ctx, HandoffStopRequest { id: created.id })
-        .await
-        .unwrap();
+    stop(
+        &h.ctx,
+        HandoffStopRequest {
+            id: created.id,
+            waiting: None,
+        },
+    )
+    .await
+    .unwrap();
     idle_for(&w, 400).await;
     assert!(sent(&h).is_empty());
 }
@@ -1766,7 +1948,9 @@ async fn the_agent_says_what_it_works_on_and_it_clears_when_the_problems_go() {
     );
     h.fake
         .on("harness::stop", |_| Ok(json!({"stopping": true})));
-    stop(&h.ctx, HandoffStopRequest { id }).await.unwrap();
+    stop(&h.ctx, HandoffStopRequest { id, waiting: None })
+        .await
+        .unwrap();
     let agent = iii_cloud::status::status(&h.ctx, StatusRequest::default())
         .await
         .unwrap()
@@ -1871,10 +2055,7 @@ async fn a_chat_with_no_folder_works_in_the_hand_offs_worktree() {
         mode: None,
         intent: None,
         context: None,
-        environment_id: None,
-        moment: None,
-        reach: None,
-        device: Default::default(),
+        ..Default::default()
     };
     create(&h.ctx, req).await.unwrap();
     let folder = h.ctx.store.read(|s| s.handoffs[0].workspace_path.clone());
@@ -1924,10 +2105,7 @@ async fn a_follow_up_is_sent_into_the_existing_chat_like_the_console_would() {
         mode: None,
         intent: None,
         context: None,
-        environment_id: None,
-        moment: None,
-        reach: None,
-        device: Default::default(),
+        ..Default::default()
     };
     // The first one is over; the follow-up goes into its chat.
     h.ctx
@@ -1949,6 +2127,11 @@ async fn a_follow_up_is_sent_into_the_existing_chat_like_the_console_would() {
     assert_eq!(
         sent["message"],
         format!("{}\nPlease open the pull request.", out.marker)
+    );
+    // A button's sentence is this worker's note in the chat, without the lines around it (D-207).
+    assert_eq!(
+        sent["options"]["worker_note"],
+        "iii cloud told your agent: Please open the pull request."
     );
     assert_eq!(
         (sent["model"].as_str(), sent["provider"].as_str()),
@@ -2000,20 +2183,8 @@ async fn a_follow_up_is_sent_into_the_existing_chat_like_the_console_would() {
     // The chat is gone, or the send fails: not delivered, the page starts a new chat.
     h.fake.on("session::get", |_| Ok(json!({"meta": null})));
     let again = HandoffRequest {
-        check_id: Some("chk".into()),
-        kind: HandoffKind::DeployFix,
-        deployment_id: Some("d1".into()),
         text: Some("Fix it.".into()),
-        candidate: None,
-        problem_ids: None,
-        draft: None,
-        mode: None,
-        intent: None,
-        context: None,
-        environment_id: None,
-        moment: None,
-        reach: None,
-        device: Default::default(),
+        ..ready_req()
     };
     h.ctx
         .store
@@ -2040,20 +2211,8 @@ async fn a_hand_off_whose_chat_is_gone_ends_and_no_longer_takes_new_ones() {
     assert_eq!(stopped.note.as_deref(), Some("The agent's chat is gone."));
     // Another kind (the any-kind lookup) starts a hand-off of its own.
     let other = HandoffRequest {
-        check_id: Some("chk".into()),
-        kind: HandoffKind::DeployFix,
-        deployment_id: Some("d1".into()),
-        text: None,
-        candidate: None,
-        problem_ids: None,
-        draft: None,
-        mode: None,
-        intent: None,
-        context: None,
-        environment_id: None,
-        moment: None,
-        reach: None,
-        device: Default::default(),
+        kind: HandoffKind::PullRequest,
+        ..ready_req()
     };
     let b = create(&h.ctx, other).await.unwrap();
     assert!(!b.reused && b.id != first.id);
@@ -2115,16 +2274,19 @@ async fn the_brief_says_when_an_earlier_try_left_the_fix_branch_on_origin() {
         &["clone", "-q", repo.origin.to_str().unwrap(), "c"],
     );
     let c = t.path().join("c");
-    git(&c, &["checkout", "-b", "iii-cloud/ready-production"]);
+    git(&c, &["checkout", "-b", "iii-cloud/ready-production-0a1b2"]);
     std::fs::write(c.join("earlier.txt"), "e").unwrap();
     git(&c, &["add", "."]);
     git(&c, &["commit", "-m", "earlier try"]);
-    git(&c, &["push", "-q", "origin", "iii-cloud/ready-production"]);
+    git(
+        &c,
+        &["push", "-q", "origin", "iii-cloud/ready-production-0a1b2"],
+    );
     git(&ws, &["fetch", "origin"]);
     assert_eq!(
         brief(&h).remote_branch_note.as_deref(),
         Some(
-            "an earlier try left origin/iii-cloud/ready-production; your first push replaces it with --force-with-lease"
+            "origin/iii-cloud/ready-production-0a1b2 has commits your worktree does not: `iii-cloud::handoff::push` replaces them when they are an earlier try whose pull request was merged, and says whose they are when they are not"
         )
     );
     // When the remote branch is part of this worktree's own history, it is this try's: no note.
@@ -2134,7 +2296,7 @@ async fn the_brief_says_when_an_earlier_try_left_the_fix_branch_on_origin() {
             "merge",
             "-q",
             "--no-edit",
-            "origin/iii-cloud/ready-production",
+            "origin/iii-cloud/ready-production-0a1b2",
         ],
     );
     assert_eq!(brief(&h).remote_branch_note, None);
@@ -2702,7 +2864,7 @@ async fn here() -> (Harness, MockServer, Repo) {
     );
     git(
         &repo.checkout,
-        &["branch", "-q", "-D", "iii-cloud/ready-production"],
+        &["branch", "-q", "-D", "iii-cloud/ready-production-0a1b2"],
     );
     for (k, v) in [("user.name", "Ada"), ("user.email", "ada@example.test")] {
         git(&repo.checkout, &["config", k, v]);
@@ -2750,7 +2912,7 @@ async fn a_hand_off_from_the_persons_folder_works_in_a_worker_worktree_and_the_f
         )
     });
     assert_eq!(std::path::PathBuf::from(&path), wt);
-    assert_eq!(branch, "iii-cloud/ready-production");
+    assert_eq!(branch, "iii-cloud/ready-production-0a1b2");
     // What the check saw: the person's commit, and none of their uncommitted files.
     assert_eq!(git(&wt, &["log", "-1", "--format=%s"]), "mine");
     assert!(!wt.join("new.txt").exists());
@@ -2768,7 +2930,7 @@ async fn a_hand_off_from_the_persons_folder_works_in_a_worker_worktree_and_the_f
     assert_eq!(brief.worktree.as_ref().unwrap().path, path);
     assert!(
         brief.next_step.contains(&format!(
-            "Work only in {path} on iii-cloud/ready-production. If this hand-off points at the person's folder, call `iii-cloud::handoff::worktree` first."
+            "Work only in {path} on iii-cloud/ready-production-0a1b2. If this hand-off points at the person's folder, call `iii-cloud::handoff::worktree` first."
         )),
         "{}",
         brief.next_step
@@ -2797,7 +2959,7 @@ async fn an_older_hand_off_on_the_persons_folder_gets_its_worktree_and_never_a_p
     );
     git(
         &repo.checkout,
-        &["branch", "-q", "-D", "iii-cloud/ready-production"],
+        &["branch", "-q", "-D", "iii-cloud/ready-production-0a1b2"],
     );
     let checkout = repo.checkout.canonicalize().unwrap();
     h.ctx.store.update(|s| {
@@ -2834,7 +2996,7 @@ async fn an_older_hand_off_on_the_persons_folder_gets_its_worktree_and_never_a_p
     .unwrap();
     assert!(first.created);
     assert_eq!(std::path::PathBuf::from(&first.path), wt);
-    assert_eq!(first.branch, "iii-cloud/ready-production");
+    assert_eq!(first.branch, "iii-cloud/ready-production-0a1b2");
     assert_eq!(first.merged_from.as_deref(), Some("main"));
     assert_eq!(first.conflict, None);
     // What it changes from here on is told: its copy has the person's commits on top of what it started from.
@@ -2898,14 +3060,20 @@ async fn a_hand_off_resumes_the_agents_earlier_fix_branch() {
         repo.root.path(),
         &["clone", "-q", repo.origin.to_str().unwrap(), "agent"],
     );
-    git(&t, &["checkout", "-q", "-b", "iii-cloud/ready-production"]);
+    git(
+        &t,
+        &["checkout", "-q", "-b", "iii-cloud/ready-production-0a1b2"],
+    );
     std::fs::write(t.join("fix.txt"), "fix").unwrap();
     git(&t, &["add", "."]);
     git(
         &t,
         &["commit", "-q", "-m", "Add isolated iii cloud test manifest"],
     );
-    git(&t, &["push", "-q", "origin", "iii-cloud/ready-production"]);
+    git(
+        &t,
+        &["push", "-q", "origin", "iii-cloud/ready-production-0a1b2"],
+    );
     create(&h.ctx, ready_req()).await.unwrap();
     let (path, branch) = h.ctx.store.read(|s| {
         (
@@ -2913,7 +3081,7 @@ async fn a_hand_off_resumes_the_agents_earlier_fix_branch() {
             s.handoffs[0].branch.clone(),
         )
     });
-    assert_eq!(branch, "iii-cloud/ready-production");
+    assert_eq!(branch, "iii-cloud/ready-production-0a1b2");
     let wt = std::path::Path::new(&path);
     for f in ["fix.txt", "mine.txt"] {
         assert!(wt.join(f).exists(), "{f}");
@@ -2976,7 +3144,7 @@ async fn a_worktree_on_another_branch_is_a_continue_and_then_stalls_with_the_rea
     let messages = sent(&h);
     assert_eq!(messages.len(), 1);
     assert!(
-        messages[0].contains("WRONG_WORKTREE: This hand-off works on")
+        messages[0].contains("WRONG_WORKTREE: This work is on")
             && messages[0].contains("the worktree is on elsewhere"),
         "{}",
         messages[0]
@@ -4040,8 +4208,8 @@ async fn a_new_hand_off_never_puts_the_pages_text_onto_an_open_ask_of_the_old_ch
 }
 
 #[tokio::test]
-async fn a_failed_deployment_reaches_the_agent_whose_question_is_about_the_check() {
-    // The check's hand-off asks the person something; the person asks to fix a failed deployment.
+async fn another_request_reaches_the_agent_whose_question_is_about_the_check() {
+    // The check's hand-off asks the person something; the person asks for something else of the page.
     let (h, _ws, w, _keep) = ended_agent().await;
     *w.question.lock().unwrap() = Some("Which role do you want?".into());
     until(&h, "a real ask", |a| {
@@ -4054,24 +4222,26 @@ async fn a_failed_deployment_reaches_the_agent_whose_question_is_about_the_check
             s.handoffs[0].agent.session_id.clone(),
         )
     });
+    // A fix asked for in iii cloud waits for that answer.
+    h.ctx.store.update(|s| {
+        s.fix_queue = vec![QueuedFix {
+            id: "the-one-that-waits".into(),
+            environment_id: s.handoffs[0].environment_id.clone(),
+            request: ready_req(),
+            deployment_number: None,
+            why: None,
+            leave: Leave::default(),
+            left_at_ms: None,
+            chat: None,
+        }];
+    });
     let before = sent(&h).len();
     let made = create(
         &h.ctx,
         HandoffRequest {
-            check_id: Some("chk".into()),
-            kind: HandoffKind::DeployFix,
-            deployment_id: Some("d1".into()),
-            text: Some("PAGE TEXT: deployment #68 failed at Build".into()),
-            candidate: None,
-            problem_ids: None,
-            draft: None,
-            mode: None,
-            intent: None,
-            context: None,
-            environment_id: None,
-            moment: None,
-            reach: None,
-            device: Default::default(),
+            kind: HandoffKind::PullRequest,
+            text: Some("PAGE TEXT: open the pull request".into()),
+            ..ready_req()
         },
     )
     .await
@@ -4085,12 +4255,16 @@ async fn a_failed_deployment_reaches_the_agent_whose_question_is_about_the_check
     let new: Vec<String> = sent(&h).into_iter().skip(before).collect();
     assert_eq!(new.len(), 1, "{new:?}");
     assert!(new[0].contains("PAGE TEXT") && new[0].contains("not an answer to your question"));
-    // It replaced the check's hand-off: the page follows the fix now.
+    // It replaced the check's hand-off: the page follows this one now.
     let kinds: Vec<HandoffKind> = h
         .ctx
         .store
         .read(|s| s.handoffs.iter().map(|x| x.kind).collect());
-    assert_eq!(kinds, vec![HandoffKind::DeployFix]);
+    assert_eq!(kinds, vec![HandoffKind::PullRequest]);
+    // And the one that waited waits for this one.
+    let next = h.ctx.store.read(|s| s.fix_queue[0].clone());
+    assert_eq!(next.id, "the-one-that-waits");
+    assert_eq!(next.left_at_ms, None);
 }
 
 #[tokio::test]
@@ -4112,51 +4286,37 @@ async fn a_double_click_is_one_hand_off_until_it_ends() {
         (a.id.as_str(), true, Some("s-ours"), true)
     );
     // Another kind while it works goes into the same agent as a follow-up.
-    let fix = HandoffRequest {
-        check_id: Some("chk".into()),
-        kind: HandoffKind::DeployFix,
-        deployment_id: Some("d1".into()),
-        text: None,
-        candidate: None,
-        problem_ids: None,
-        draft: None,
-        mode: None,
-        intent: None,
-        context: None,
-        environment_id: None,
-        moment: None,
-        reach: None,
-        device: Default::default(),
+    let other = HandoffRequest {
+        kind: HandoffKind::PullRequest,
+        ..ready_req()
     };
-    let followed = create(&h.ctx, fix.clone()).await.unwrap();
+    let followed = create(&h.ctx, other.clone()).await.unwrap();
     assert_eq!(
         (followed.id.as_str(), followed.reused),
         (a.id.as_str(), true)
     );
-    // A different deployment is a different hand-off once the first is over. Stop it: the poller
+    // Another kind is another hand-off once the first is over. Stop it: the poller
     // leaves a stopped hand-off alone, where a state forced to Done is flipped back to Working
     // by the next poll while the fake session still works.
     h.fake
         .on("harness::stop", |_| Ok(json!({"stopping": true})));
-    stop(&h.ctx, HandoffStopRequest { id: a.id.clone() })
-        .await
-        .unwrap();
+    stop(
+        &h.ctx,
+        HandoffStopRequest {
+            id: a.id.clone(),
+            waiting: None,
+        },
+    )
+    .await
+    .unwrap();
     until(&h, "stopped", |x| x.state == AgentPhase::Stopped).await;
-    let b = create(&h.ctx, fix.clone()).await.unwrap();
+    let b = create(&h.ctx, other).await.unwrap();
     assert_ne!(b.id, a.id);
-    h.ctx
-        .store
-        .update(|s| s.handoffs[0].agent.state = AgentPhase::Done);
-    let other = HandoffRequest {
-        deployment_id: Some("d2".into()),
-        ..fix
-    };
-    assert_ne!(create(&h.ctx, other).await.unwrap().id, b.id);
     // Once it is over, the same request starts a fresh one.
     h.fake
         .on("harness::stop", |_| Ok(json!({"stopping": true})));
     let id = h.ctx.store.read(|s| s.handoffs[0].id.clone());
-    let _ = stop(&h.ctx, HandoffStopRequest { id }).await;
+    let _ = stop(&h.ctx, HandoffStopRequest { id, waiting: None }).await;
     h.ctx
         .store
         .update(|s| s.handoffs[0].agent.state = AgentPhase::Done);
@@ -4175,10 +4335,7 @@ async fn a_double_click_is_one_hand_off_until_it_ends() {
                 mode: None,
                 intent: None,
                 context: None,
-                environment_id: None,
-                moment: None,
-                reach: None,
-                device: Default::default(),
+                ..Default::default()
             }
         }),
     )
@@ -4263,52 +4420,13 @@ async fn when_the_active_observer_is_on_that_run_it_notifies_the_agent_not_the_w
 
 const FAILED_DEP: &str = "44444444-4444-4444-8444-444444444444";
 
-async fn diagnose(server: &MockServer, cause: &str, log: &str, names: &[&str]) {
-    let ev = |kind: Value, excerpt: &str, id: &str| json!({"id": id, "locator": kind, "excerpt": excerpt});
-    Mock::given(method("GET"))
-        .and(path(format!("/api/v1/teams/{TEAM}/environments/{ENV}/deployments/{FAILED_DEP}/diagnoses")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "correction": null,
-            "diagnosis": {
-                "diagnosis": {"result": {"kind": "likely_cause", "cause": {"text": cause, "evidence_ids": ["e1", "e2"]}, "next_step": "Set it."}},
-                "evidence": [
-                    ev(json!({"kind": "log"}), log, "e1"),
-                    ev(json!({"kind": "file", "path": "src/search/cache.ts", "lines": {"start": 7, "end": 9}}), "const c = createClient({ url: process.env.REDIS_URL })", "e2"),
-                ],
-            },
-        })))
-        .mount(server)
-        .await;
-    let vars: Vec<Value> = names
-        .iter()
-        .map(|n| json!({"name": n, "type": "variable"}))
-        .collect();
-    Mock::given(method("GET"))
-        .and(path(format!(
-            "/api/v1/teams/{TEAM}/environments/{ENV}/variables"
-        )))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"variables": vars})))
-        .mount(server)
-        .await;
-}
-
-fn fix_req() -> HandoffRequest {
-    HandoffRequest {
-        check_id: Some("chk".into()),
-        kind: HandoffKind::DeployFix,
-        deployment_id: Some(FAILED_DEP.into()),
-        text: None,
-        candidate: None,
-        problem_ids: None,
-        draft: None,
-        mode: None,
-        intent: None,
-        context: None,
-        environment_id: None,
-        moment: None,
-        reach: None,
-        device: Default::default(),
-    }
+/// The page's fix of a deployment as an earlier version of the worker left it: with no project of its own.
+fn a_deploy_fix_of_before(h: &Harness, deployment: &str) {
+    h.ctx.store.update(|s| {
+        let x = &mut s.handoffs[0];
+        (x.kind, x.agent.kind) = (HandoffKind::DeployFix, Some(HandoffKind::DeployFix));
+        (x.check_id, x.deployment_id) = (None, Some(deployment.into()));
+    });
 }
 
 async fn failed_deploy(h: &Harness) {
@@ -4383,7 +4501,8 @@ async fn a_retry_of_the_same_commit_going_live_ends_the_fix_hand_off() {
     let (h, _s, _r, _ws) = setup().await;
     let w = world();
     failed_deploy(&h).await;
-    let created = create(&h.ctx, fix_req()).await.unwrap();
+    let created = create(&h.ctx, ready_req()).await.unwrap();
+    a_deploy_fix_of_before(&h, FAILED_DEP);
     accept_sends(&h);
     install(&h.fake, &created.marker, &w, NOW_FN() + 1_000);
     until(&h, "working", |a| a.state == AgentPhase::Working).await;
@@ -4411,51 +4530,6 @@ async fn a_retry_of_the_same_commit_going_live_ends_the_fix_hand_off() {
         .collect();
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(told[0].starts_with(&created.marker) && told[0].contains("open no pull request"));
-}
-
-#[tokio::test]
-async fn a_missing_variable_is_never_handed_to_the_agent() {
-    let (h, server, _r, _ws) = setup().await;
-    diagnose(
-        &server,
-        "search opens a client from REDIS_URL as it starts.",
-        "search  Error: REDIS_URL is not set",
-        &["LOG_LEVEL"],
-    )
-    .await;
-    failed_deploy(&h).await;
-    let err = create(&h.ctx, fix_req()).await.unwrap_err();
-    assert_eq!(err.code, "INVALID_REQUEST");
-    assert!(err.message.contains("REDIS_URL") && err.message.contains("never sets or reads"));
-    assert!(h.ctx.store.read(|s| s.handoffs.is_empty()));
-}
-
-#[tokio::test]
-async fn another_diagnosed_failure_starts_the_brief_with_the_diagnosis() {
-    let (h, server, _r, _ws) = setup().await;
-    // REDIS_URL is in the environment's names: the variable is not what is missing.
-    diagnose(
-        &server,
-        "search opens a client from REDIS_URL as it starts.",
-        "search  Error: REDIS_URL is not set",
-        &["REDIS_URL"],
-    )
-    .await;
-    failed_deploy(&h).await;
-    create(&h.ctx, fix_req()).await.unwrap();
-    let brief = iii_cloud::status::status(&h.ctx, StatusRequest::default())
-        .await
-        .unwrap()
-        .handoff_brief
-        .unwrap();
-    let d = brief.deploy.unwrap().diagnosis.unwrap();
-    assert_eq!(d.next_step, "Set it.");
-    assert_eq!(d.evidence[0], "log: search  Error: REDIS_URL is not set");
-    assert_eq!(
-        d.evidence[1],
-        "file: src/search/cache.ts:7-9 const c = createClient({ url: process.env.REDIS_URL })"
-    );
-    assert!(brief.next_step.contains("diagnosis"));
 }
 
 fn scoped_req(ids: &[&str]) -> HandoffRequest {
@@ -4502,6 +4576,12 @@ async fn a_scoped_hand_off_briefs_only_its_problems_and_its_run_only_with_local_
     assert_eq!(b.agent_problems[0].id, "p1");
     assert!(
         b.next_step.contains("leave every other problem as it is"),
+        "{}",
+        b.next_step
+    );
+    // What it writes to the person has no code nor name of this worker's (D-220).
+    assert!(
+        b.next_step.ends_with("have a place to answer one."),
         "{}",
         b.next_step
     );
@@ -4634,6 +4714,10 @@ async fn a_second_scoped_request_joins_the_scope_and_delivers_only_the_new_item(
         "{}",
         new[0]
     );
+    assert_eq!(
+        sends(&h).pop().unwrap()["options"]["worker_note"],
+        "iii cloud told your agent: Fix this too: Second thing (worker-compose.yaml:7)."
+    );
     assert!(
         !new[0].contains("A_CODE") && !new[0].contains("p1"),
         "{}",
@@ -4735,6 +4819,9 @@ async fn the_feed_is_the_newest_chat_lines_with_secrets_redacted_and_the_open_ch
         ], "timestamp": now}}),
         json!({"entry_id": "r1", "message": {"role": "function_result", "content": [{"type": "text", "text": "BODYTEXT"}], "timestamp": now}}),
         json!({"entry_id": "n1", "origin": {"binding": "sub_1", "notification": true}, "message": {"role": "user", "content": [{"type": "text", "text": "[notification] {\"kind\":\"deploy\"}"}], "timestamp": now}}),
+        // What this worker told the agent by itself (D-207).
+        json!({"entry_id": "w1", "origin": {"worker_note": "iii cloud told your agent: Main moved on.", "worker": "iii-cloud"},
+            "message": {"role": "user", "content": [{"type": "text", "text": format!("{} · continue\nBASE_MOVED: Main moved on.", created.marker)}], "timestamp": now}}),
     ]);
     h.fake.on("harness::ask::list", |_| {
         Ok(json!({"entries": [
@@ -4771,6 +4858,11 @@ async fn the_feed_is_the_newest_chat_lines_with_secrets_redacted_and_the_open_ch
                 "a1.0",
                 FeedRole::Tool,
                 "edited api/worker-compose-prod.yaml +3 -3"
+            ),
+            (
+                "w1",
+                FeedRole::Worker,
+                "iii cloud told your agent: Main moved on."
             ),
         ]
     );
@@ -5475,6 +5567,8 @@ async fn a_question_after_a_fix_reads_only_and_the_worker_changes_nothing_until_
     .await
     .unwrap();
     assert_eq!(out.intent, Some(Intent::Ask));
+    // From here on, what is sent to GitHub is for them to see first.
+    assert!(h.ctx.store.read(|s| s.handoffs[0].leave.said));
     let first = sends(&h);
     assert_eq!(first.len(), 1);
     assert!(read_only(&first[0]), "{}", first[0]["options"]);
@@ -5740,10 +5834,7 @@ fn ask_req(text: &str, context: Option<ChatContext>) -> HandoffRequest {
         mode: None,
         intent: None,
         context,
-        environment_id: None,
-        moment: None,
-        reach: None,
-        device: Default::default(),
+        ..Default::default()
     }
 }
 
@@ -5783,13 +5874,17 @@ fn hello_check(h: &Harness) -> Problem {
 
 #[tokio::test]
 async fn a_first_question_gets_its_chat_from_the_worker_read_only_on_the_persons_model() {
-    let (h, _s, _r, _ws) = setup().await;
+    let (h, _s, r, _ws) = setup().await;
     hello_check(&h);
     h.fake.on("session::list", |_| {
         Ok(json!({"sessions": [{"session_id": "s-old", "status": "done", "created_at": 1, "metadata": {"model": "anthropic::claude-opus-5-5"}}]}))
     });
     h.fake.on("harness::send", |_| {
         Ok(json!({"session_id": "s-new", "turn_id": "t"}))
+    });
+    let folder = r.checkout.to_string_lossy().into_owned();
+    h.fake.on("harness::projects::list", move |_| {
+        Ok(json!({ "projects": [{"id": "prj_shop", "folders": [folder]}] }))
     });
     let out = create(
         &h.ctx,
@@ -5806,6 +5901,7 @@ async fn a_first_question_gets_its_chat_from_the_worker_read_only_on_the_persons
     );
     let p = sends(&h).pop().unwrap();
     assert!(p.get("session_id").is_none(), "a new chat: {p}");
+    assert_eq!(p["session"]["metadata"]["project_id"], "prj_shop");
     assert_eq!(
         (p["provider"].as_str(), p["model"].as_str()),
         (Some("anthropic"), Some("claude-opus-5-5"))
@@ -5828,6 +5924,72 @@ async fn a_first_question_gets_its_chat_from_the_worker_read_only_on_the_persons
     assert_eq!(h.ctx.store.read(|s| s.checks.len()), 1);
 }
 
+/// D-188: the chat of what the page asks for works in a copy that is in no project's folder. It is of the
+/// project of the repository, so what waits in it is found there, unless the person filed it themselves.
+#[tokio::test]
+async fn the_chat_of_a_hand_off_is_filed_under_its_project() {
+    let auto = || HandoffRequest {
+        kind: HandoffKind::Auto,
+        mode: Some(AutoMode::Test),
+        ..ready_req()
+    };
+    let cases = [
+        (ready_req(), json!({"model": "m"}), true),
+        (auto(), json!({}), true),
+        // Kept out of every project on purpose, and filed under another.
+        (ready_req(), json!({"project_id": "none"}), false),
+        (ready_req(), json!({"project_id": "prj_other"}), false),
+    ];
+    for (request, chat, filed) in cases {
+        let (h, _s, r, ws) = setup().await;
+        let (folder, copy) = (r.checkout.to_string_lossy().into_owned(), ws);
+        assert!(!copy.starts_with(&folder), "{copy:?}");
+        h.fake.on("harness::projects::list", move |_| {
+            Ok(json!({ "projects": [{"id": "prj_shop", "folders": [folder]}] }))
+        });
+        h.ctx.store.update(|s| {
+            let of = &mut s.project.as_mut().unwrap().cloud_project;
+            of.get_or_insert(CloudProject {
+                id: "p".into(),
+                name: "p".into(),
+                slug: "p".into(),
+                created_at: None,
+                last_deployment_at: None,
+            });
+        });
+        let out = create(&h.ctx, request).await.unwrap();
+        let to = HandoffBindRequest {
+            handoff_id: out.id,
+            session_id: "console-1".into(),
+        };
+        iii_cloud::handoff::bind(&h.ctx, to).await.unwrap();
+        h.fake.on("session::get", move |req| {
+            Ok(
+                json!({"meta": {"session_id": req["session_id"], "status": "working",
+                "updated_at": NOW_FN(), "metadata": chat}}),
+            )
+        });
+        h.fake.on("session::patch-meta", |_| Ok(json!({})));
+        let read = Arc::new(Mutex::new(0));
+        let reads = read.clone();
+        h.fake.on("session::messages-tail", move |_| {
+            *reads.lock().unwrap() += 1;
+            Ok(json!({"messages": [], "has_more": false}))
+        });
+        h.fake
+            .on("harness::ask::list", |_| Ok(json!({"entries": []})));
+        until(&h, "bound", |a| a.session_id.is_some()).await;
+        while *read.lock().unwrap() < 3 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let calls = h.fake.calls.lock().unwrap().clone();
+        let filings = calls.into_iter().filter(|c| c.0 == "session::patch-meta");
+        let once = json!({"session_id": "console-1", "set": {"project_id": "prj_shop"}});
+        let expected = if filed { vec![once] } else { vec![] };
+        assert_eq!(filings.map(|c| c.1).collect::<Vec<_>>(), expected);
+    }
+}
+
 #[tokio::test]
 async fn with_no_model_to_take_the_page_opens_the_chat_and_binds_it_once() {
     let (h, _s, _r, _ws) = setup().await;
@@ -5840,6 +6002,9 @@ async fn with_no_model_to_take_the_page_opens_the_chat_and_binds_it_once() {
     .unwrap();
     assert!(!out.delivered && out.session_id.is_none());
     assert!(sends(&h).is_empty());
+    h.fake.on("approval::evaluate", |_| {
+        Ok(json!({"verdict": "needs_approval"}))
+    });
     let bound = iii_cloud::handoff::bind(
         &h.ctx,
         HandoffBindRequest {
@@ -5850,6 +6015,13 @@ async fn with_no_model_to_take_the_page_opens_the_chat_and_binds_it_once() {
     .await
     .unwrap();
     assert_eq!(bound.session_id, "console-1");
+    // Its agent reads what was asked with no OK, before its first turn.
+    let calls = h.fake.calls.lock().unwrap().clone();
+    let grant = calls.iter().find(|c| c.0 == "approval::approve-always");
+    assert_eq!(
+        grant.map(|c| &c.1),
+        Some(&json!({"session_id": "console-1", "function_id": "iii-cloud::handoff::brief"}))
+    );
     // The draft is a chat from its first send: the worker follows it, with no marker to look for.
     h.fake.on("session::get", |req| {
         Ok(json!({"meta": {"session_id": req["session_id"], "status": "working", "updated_at": NOW_FN()}}))
@@ -5907,7 +6079,9 @@ async fn a_question_in_a_live_journey_goes_to_its_chat_and_a_fix_there_takes_in_
     .unwrap();
     assert_eq!((out.id.as_str(), out.reused), (created.id.as_str(), true));
     assert_eq!(h.ctx.store.read(|s| s.handoffs.len()), 1);
-    assert!(read_only(&sends(&h).pop().unwrap()));
+    let asked = sends(&h).pop().unwrap();
+    assert!(read_only(&asked));
+    assert_eq!(asked["options"]["worker_note"], Value::Null, "their words");
     // Another environment's page: its words never reach this chat.
     let wrong =
         iii_cloud::minichat::send(&h.ctx, says(&h, "Fix it", Some("another-handoff"), None)).await;
@@ -6023,9 +6197,10 @@ async fn where_the_person_is_reaches_the_agent_as_names_and_quoted_lines_never_a
         message.contains("Secrets & variables · the name TOKEN (secret, set)"),
         "{message}"
     );
-    // The feed shows the person's words, never the worker's lines.
+    // The feed shows the person's words, never the worker's lines nor the harness's notes.
     *w.tail.lock().unwrap() = Some(vec![
         json!({"entry_id": "u9", "message": {"role": "user", "content": [{"type": "text", "text": message}], "timestamp": NOW_FN()}}),
+        json!({"entry_id": "e_t9_skills_0", "origin": {"skill_update": true}, "message": {"role": "user", "content": [{"type": "text", "text": "The available skills have changed."}], "timestamp": NOW_FN()}}),
     ]);
     let feed = iii_cloud::minichat::feed(
         &h.ctx,
@@ -6037,6 +6212,23 @@ async fn where_the_person_is_reaches_the_agent_as_names_and_quoted_lines_never_a
     .await
     .unwrap();
     assert_eq!(feed.lines.last().unwrap().text, "Is this one used?");
+    // What the first turn of a fix answers is an object: the feed says its cause, and no guess.
+    let study = |id: &str, found: bool| {
+        let text = json!({"cause": format!("Cause {id}."), "cause_found": found, "plan": "p", "risks": []});
+        json!({"entry_id": id, "message": {"role": "assistant", "content": [{"type": "text", "text": text.to_string()}], "timestamp": NOW_FN()}})
+    };
+    *w.tail.lock().unwrap() = Some(vec![study("a1", true), study("a2", false)]);
+    let feed = iii_cloud::minichat::feed(
+        &h.ctx,
+        AgentFeedRequest {
+            handoff_id: Some(created.id.clone()),
+            environment_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    let said: Vec<&str> = feed.lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(said, ["Cause a1."]);
 }
 
 /// hello-api, Check → Resolve → Verify: no healthcheck blocks; a question changes nothing; the fix
@@ -6186,6 +6378,10 @@ async fn a_scoped_fix_starts_its_chat_from_the_worker_and_a_draft_stays_a_draft(
     let sent = sends(&h).pop().unwrap();
     assert!(sent.get("session_id").is_none());
     assert_eq!(sent["options"]["functions"]["allow"], json!(["*"]));
+    assert_eq!(
+        sent["options"]["worker_note"],
+        "iii cloud told your agent: Fix the healthcheck and tell me what you changed."
+    );
     let message = sent["message"].as_str().unwrap();
     assert!(message.starts_with(&out.marker), "{message}");
     assert!(message.contains("iii-cloud context: Check · "), "{message}");
@@ -6198,10 +6394,155 @@ async fn a_scoped_fix_starts_its_chat_from_the_worker_and_a_draft_stays_a_draft(
         (a.agent.session_id.as_deref(), a.agent.problem_ids.clone()),
         (Some("s-new"), vec![p.id.clone()])
     );
+    // It is an agent's work, named by what goes: "iii cloud · production" read as if iii cloud had done it (R15).
+    let title = |sent: &Value| sent["session"]["title"].as_str().unwrap().to_owned();
+    assert_eq!(title(&sent), "Publish commits · production");
+    h.ctx.store.update(|s| {
+        s.handoffs.clear();
+        let checkout = &mut s.project.as_mut().unwrap().checkout;
+        let only_here = json!([{ "sha": "a1", "message": "Prices of the week" }]);
+        checkout.not_served = serde_json::from_value(only_here.clone()).unwrap();
+        checkout.unsent = serde_json::from_value(only_here).unwrap();
+    });
+    create(&h.ctx, scoped(None)).await.unwrap();
+    let sent = sends(&h).pop().unwrap();
+    assert_eq!(title(&sent), "Prepare the deploy · production");
     // A draft the page asked for: the worker starts nothing.
     h.ctx.store.update(|s| s.handoffs.clear());
     let n = sends(&h).len();
     let drafted = create(&h.ctx, scoped(Some(true))).await.unwrap();
     assert!(!drafted.delivered && drafted.session_id.is_none());
     assert_eq!(sends(&h).len(), n);
+}
+
+async fn diagnose(server: &MockServer, cause: &str, log: &str, names: &[&str]) {
+    let ev = |kind: Value, excerpt: &str, id: &str| json!({"id": id, "locator": kind, "excerpt": excerpt});
+    Mock::given(method("GET"))
+        .and(path(format!("/api/v1/teams/{TEAM}/environments/{ENV}/deployments/{FAILED_DEP}/diagnoses")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "correction": null,
+            "diagnosis": {
+                "diagnosis": {"result": {"kind": "likely_cause", "cause": {"text": cause, "evidence_ids": ["e1", "e2"]}, "next_step": "Set it."}},
+                "evidence": [
+                    ev(json!({"kind": "log"}), log, "e1"),
+                    ev(json!({"kind": "file", "path": "src/search/cache.ts", "lines": {"start": 7, "end": 9}}), "const c = createClient({ url: process.env.REDIS_URL })", "e2"),
+                ],
+            },
+        })))
+        .mount(server)
+        .await;
+    let vars: Vec<Value> = names
+        .iter()
+        .map(|n| json!({"name": n, "type": "variable"}))
+        .collect();
+    Mock::given(method("GET"))
+        .and(path(format!(
+            "/api/v1/teams/{TEAM}/environments/{ENV}/variables"
+        )))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"variables": vars})))
+        .mount(server)
+        .await;
+}
+
+/// The fix as an app asks for it: of a named environment, and not in the page's queue.
+fn fix_req() -> HandoffRequest {
+    HandoffRequest {
+        check_id: Some("chk".into()),
+        kind: HandoffKind::DeployFix,
+        deployment_id: Some(FAILED_DEP.into()),
+        environment_id: Some(ENV.into()),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn a_missing_variable_is_never_handed_to_the_agent() {
+    let (h, server, _r, _ws) = setup().await;
+    diagnose(
+        &server,
+        "search opens a client from REDIS_URL as it starts.",
+        "search  Error: REDIS_URL is not set",
+        &["LOG_LEVEL"],
+    )
+    .await;
+    failed_deploy(&h).await;
+    let err = create(&h.ctx, fix_req()).await.unwrap_err();
+    assert_eq!(err.code, "INVALID_REQUEST");
+    assert!(err.message.contains("REDIS_URL") && err.message.contains("never sets or reads"));
+    assert!(h.ctx.store.read(|s| s.handoffs.is_empty()));
+}
+
+#[tokio::test]
+async fn another_diagnosed_failure_starts_the_brief_with_the_diagnosis() {
+    let (h, server, _r, _ws) = setup().await;
+    // REDIS_URL is in the environment's names: the variable is not what is missing.
+    diagnose(
+        &server,
+        "search opens a client from REDIS_URL as it starts.",
+        "search  Error: REDIS_URL is not set",
+        &["REDIS_URL"],
+    )
+    .await;
+    failed_deploy(&h).await;
+    create(&h.ctx, fix_req()).await.unwrap();
+    let brief = iii_cloud::status::status(&h.ctx, StatusRequest::default())
+        .await
+        .unwrap()
+        .handoff_brief
+        .unwrap();
+    let d = brief.deploy.unwrap().diagnosis.unwrap();
+    assert_eq!(d.next_step, "Set it.");
+    assert_eq!(d.evidence[0], "log: search  Error: REDIS_URL is not set");
+    assert_eq!(
+        d.evidence[1],
+        "file: src/search/cache.ts:7-9 const c = createClient({ url: process.env.REDIS_URL })"
+    );
+    assert!(brief.next_step.contains("diagnosis"));
+}
+
+#[tokio::test]
+async fn a_failed_deployment_that_an_app_names_reaches_the_agent_whose_question_is_about_the_check()
+{
+    // The check's hand-off asks the person something; the person asks to fix a failed deployment.
+    let (h, _ws, w, _keep) = ended_agent().await;
+    *w.question.lock().unwrap() = Some("Which role do you want?".into());
+    until(&h, "a real ask", |a| {
+        a.question_source == Some(QuestionSource::Agent)
+    })
+    .await;
+    let (old_id, old_session) = h.ctx.store.read(|s| {
+        (
+            s.handoffs[0].id.clone(),
+            s.handoffs[0].agent.session_id.clone(),
+        )
+    });
+    let before = sent(&h).len();
+    let made = create(
+        &h.ctx,
+        HandoffRequest {
+            check_id: Some("chk".into()),
+            kind: HandoffKind::DeployFix,
+            deployment_id: Some("d1".into()),
+            text: Some("PAGE TEXT: deployment #68 failed at Build".into()),
+            environment_id: Some(ENV.into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    // A new hand-off, in the same chat, with the question set aside in words.
+    assert!(
+        !made.asks && !made.reused && made.delivered && made.id != old_id,
+        "{made:?}"
+    );
+    assert_eq!(made.session_id, old_session);
+    let new: Vec<String> = sent(&h).into_iter().skip(before).collect();
+    assert_eq!(new.len(), 1, "{new:?}");
+    assert!(new[0].contains("PAGE TEXT") && new[0].contains("not an answer to your question"));
+    // It replaced the check's hand-off: the page follows the fix now.
+    let kinds: Vec<HandoffKind> = h
+        .ctx
+        .store
+        .read(|s| s.handoffs.iter().map(|x| x.kind).collect());
+    assert_eq!(kinds, vec![HandoffKind::DeployFix]);
 }

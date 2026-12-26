@@ -5,44 +5,20 @@
 
 mod common;
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::Utc;
-use iii_sdk::{CallRequest, Error, IIIClient, ObserverHandle, RegisterFunction, Source};
+use iii_sdk::Error;
 use serde_json::{Value, json};
 use serial_test::serial;
 
-use common::engine;
-
-async fn call(iii: &IIIClient, function_id: &str, payload: Value) -> Result<Value, Error> {
-    iii.call(CallRequest {
-        timeout_ms: Some(10_000),
-        ..CallRequest::new(function_id, payload)
-    })
-    .await
-}
+use common::engine::{self, observe};
+use common::live::call;
 
 /// The refusal's code, however the engine wraps it.
 fn refused_with(result: Result<Value, Error>, code: &str) {
     let error = result.expect_err(code);
     assert!(error.to_string().contains(code), "{error}");
-}
-
-async fn observe(iii: &Arc<IIIClient>, target: &str, expression: &str) -> ObserverHandle {
-    iii.register_function(
-        target,
-        RegisterFunction::new_async(|_: Value| async { Ok::<_, Error>(json!({})) }),
-    );
-    let handle = iii.observe(
-        Source::function("cron::on-tick").args(json!({ "expression": expression })),
-        target,
-    );
-    tokio::time::timeout(Duration::from_secs(10), handle.ready())
-        .await
-        .expect("observer neither became active nor failed within 10 s")
-        .expect("the schedule is accepted");
-    handle
 }
 
 #[tokio::test]

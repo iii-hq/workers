@@ -71,8 +71,12 @@ export interface WorkerLive<T> {
   data: T | null
   loading: boolean
   error: string | null
-  /** True while updates arrive through the observers. */
+  /** True while the observers are set and the connection is up. */
   live: boolean
+  /** False while the SDK reconnects; the data is read again when it is back. */
+  connected: boolean
+  /** When the last event or good read arrived, in ms; null before the first. */
+  at: number | null
   refresh: () => void
 }
 /** `fetch` once, re-fetch on every observed call; without observers, re-read on tab focus. */

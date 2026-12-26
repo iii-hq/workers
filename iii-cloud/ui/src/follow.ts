@@ -133,6 +133,7 @@ export const ENDED: Record<string, string> = {
   not_connected: 'You are not signed in to iii cloud.',
   not_allowed: 'Your sign-in is not allowed to follow this environment’s logs.',
   not_found: 'iii cloud does not know this environment.',
+  error: 'iii cloud answered with an error.',
   unreachable: 'iii cloud could not be reached.',
   refused: 'The iii cloud worker could not open the follow.',
 }

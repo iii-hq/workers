@@ -131,6 +131,30 @@ visited pages, back/forward stack) and come back after a worker restart.
   can ask for sharper frames and a real phone page; see
   [Live view for native viewers](#live-view-for-native-viewers).
 
+## Tabs as activities (the local control plane)
+
+Every tab of the interactive browser is an activity of the local control
+plane (provider `browser`, kind `browser.session`, label "Browser session").
+The worker registers `browser::activities::snapshot`, the private event
+function `browser::activities::on-changed`, and `browser::activities::command`
+(only the worker that registers `control-plane::status` may call it).
+
+- The record's `name` is the page **title**, never the address; a page without
+  a title (Chromium then reports its address) is named "Browser tab", and a
+  private tab is always "Private tab".
+- `observed_state` is `running` while the tab exists (awake or asleep:
+  `reason: "asleep"` while no page is open) and `stopped` after it closes
+  (`reason`: `stopped`, `expired`, `idle` or `crashed`).
+- `local_port_targets` holds the port number when the tab's address is
+  `localhost` or `127.0.0.1` (the scheme's default port when the address has
+  none), and nothing else about the address.
+- `parent_id`, `root_id` and `context` come from the Execution Context of the
+  call that opened the tab (`browser::sessions::start`, `browser::sessions::attach`),
+  stored with the tab in `tabs.json` (`activity_context`) so a tab that sleeps
+  and opens again, or survives a restart, keeps its origin.
+- One action: `close` (`browser::sessions::stop`). Scraping sessions
+  (`browser::session-*`) are not activities.
+
 ## Install
 
 ```bash

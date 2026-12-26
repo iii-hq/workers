@@ -7,8 +7,6 @@ use tokio_util::sync::CancellationToken;
 use crate::deps::Deps;
 use crate::types::TelegramUpdate;
 
-const API_BASE: &str = "https://api.telegram.org/bot";
-
 pub async fn send_message(
     deps: &Deps,
     chat_id: i64,
@@ -33,6 +31,23 @@ pub async fn send_message(
         .ok_or_else(|| Error::Handler("telegram sendMessage: missing message_id".into()))
 }
 
+/// A message that answers `reply_to` in the same chat.
+pub async fn send_reply(
+    deps: &Deps,
+    chat_id: i64,
+    text: &str,
+    reply_to: Option<i64>,
+) -> Result<i64, Error> {
+    let mut body = json!({ "chat_id": chat_id, "text": text });
+    if let Some(message_id) = reply_to {
+        body["reply_to_message_id"] = json!(message_id);
+    }
+    let sent = api_call(deps, "sendMessage", body).await?;
+    sent.get("message_id")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| Error::Handler("telegram sendMessage: missing message_id".into()))
+}
+
 pub async fn edit_message_text(
     deps: &Deps,
     chat_id: i64,
@@ -49,6 +64,20 @@ pub async fn edit_message_text(
         body["parse_mode"] = json!(mode);
     }
     api_call(deps, "editMessageText", body).await?;
+    Ok(())
+}
+
+pub async fn get_me(deps: &Deps) -> Result<Value, Error> {
+    api_call(deps, "getMe", json!({})).await
+}
+
+pub async fn get_chat(deps: &Deps, chat_id: i64) -> Result<Value, Error> {
+    api_call(deps, "getChat", json!({ "chat_id": chat_id })).await
+}
+
+pub async fn delete_message(deps: &Deps, chat_id: i64, message_id: i64) -> Result<(), Error> {
+    let body = json!({ "chat_id": chat_id, "message_id": message_id });
+    api_call(deps, "deleteMessage", body).await?;
     Ok(())
 }
 
@@ -249,7 +278,9 @@ async fn api_call_with_timeout(
 ) -> Result<Value, Error> {
     let cfg = deps.cfg().await;
     let token = cfg.bot_token.clone();
-    let url = format!("{API_BASE}{token}/{method}");
+    let root = crate::config::api_base(&cfg.api_base_url)
+        .map_err(|e| Error::Handler(format!("telegram api_base_url: {e}")))?;
+    let url = format!("{root}/bot{token}/{method}");
     let resp = deps
         .runtime
         .http

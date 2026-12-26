@@ -9,8 +9,7 @@ use serde_json::Value;
 use crate::check::{local_iii_version, selected};
 use crate::cloud::Req;
 use crate::ctx::{Ctx, now};
-use crate::error::Res;
-use crate::error::WorkerError;
+use crate::error::{CloudError, Res, WorkerError};
 use crate::types::*;
 
 /// A waiting request for a database URL the cloud provides is not needed: it
@@ -64,19 +63,32 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
     }
     if request.refresh.unwrap_or(false) {
         refresh(ctx).await;
+    } else if ctx.verify().await {
+        // A device removed in iii cloud shows as signed out when someone
+        // looks. A refresh asks iii cloud anyway, and a 401 there expires it.
+        ctx.fleet.wake();
     }
     let cfg = ctx.config().await;
     let connection = ctx.connection(&cfg);
     let secrets = crate::handoff::env_values(ctx);
     let compose_files = compose_choices(ctx);
     let candidate_compose_files = candidate_choices(ctx);
+    let linked_projects = match connection.api_key {
+        // An API key reads one environment.
+        Some(_) => vec![],
+        // Another account may have signed in, or a team been left, since the links were read.
+        None => ctx
+            .linked
+            .here()
+            .into_iter()
+            .filter(|p| connection.teams.iter().any(|t| t.id == p.team_id))
+            .collect(),
+    };
     let mut gone = ctx.store.read(crate::store::State::folders);
     gone.retain(|p| !Path::new(p).exists());
     let mut status = ctx.store.read(|s| {
         let env = s.environment_id().map(str::to_owned);
-        let handoff = env
-            .as_deref()
-            .and_then(|e| s.handoffs.iter().find(|h| h.environment_id == e));
+        let handoff = env.as_deref().and_then(|e| s.shown(e));
         let mut open: Vec<SecretRequest> = vec![];
         let mut done: Vec<SecretRequest> = vec![];
         for r in s
@@ -138,6 +150,7 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                     r
                 })
                 .collect(),
+            linked_projects,
             secrets: open,
             variables: s.variables.clone(),
             reset: s.reset.clone(),
@@ -186,7 +199,7 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                         // it ended, with `pr_open` unknown.
                         AgentPhase::Done => {
                             if env.as_deref() == Some(h.environment_id.as_str()) {
-                                pr_open
+                                pr_open && !crate::fix::nothing_to_merge(s, h)
                             } else {
                                 ended_within_a_day(&h.agent)
                             }
@@ -198,9 +211,11 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                 open.into_iter()
                     .map(|h| {
                         let mut a = agent_of(s, h);
-                        a.pr_open = (a.state == AgentPhase::Done
-                            && env.as_deref() == Some(h.environment_id.as_str()))
-                        .then_some(true);
+                        if a.state == AgentPhase::Done
+                            && env.as_deref() == Some(h.environment_id.as_str())
+                        {
+                            a.pr_open = Some(true);
+                        }
                         if let Some(o) = origin_of(s, &h.environment_id) {
                             a.path = Some(o.path);
                             a.cloud_project_id = o.cloud_project_id;
@@ -220,32 +235,18 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
                     d
                 })
                 .collect(),
+            sending: env.as_deref().and_then(|e| crate::deploy::sending(ctx, e)),
+            sending_deploys: crate::deploy::every_sending(ctx),
             running_deploys: s
                 .deploys
                 .iter()
                 .filter(|d| d.is_moving())
-                .map(|d| {
-                    let o = s.deploy_origins.get(&d.id);
-                    let mut deploy = d.clone();
-                    deploy.from_console = s.from_console(d);
-                    // No origin recorded: the project that owns the environment, when one does.
-                    let owner = o
-                        .is_none()
-                        .then(|| origin_of(s, &d.environment_id))
-                        .flatten();
-                    RunningDeploy {
-                        deploy,
-                        cloud_project_id: o
-                            .and_then(|o| o.cloud_project_id.clone())
-                            .or_else(|| owner.as_ref().and_then(|w| w.cloud_project_id.clone())),
-                        project_name: o
-                            .and_then(|o| o.project_name.clone())
-                            .or_else(|| owner.as_ref().and_then(|w| w.project_name.clone())),
-                        repository: o.map(|o| o.repository.clone()),
-                        environment_name: o.map(|o| o.environment_name.clone()),
-                        path: o.map(|o| o.path.clone()).or_else(|| owner.map(|w| w.path)),
-                    }
-                })
+                .map(|d| from_where(s, d))
+                .collect(),
+            fix_deploys: crate::fix::deploys(s)
+                .into_iter()
+                .filter(|d| !d.is_moving())
+                .map(|d| from_where(s, d))
                 .collect(),
             work_file: s.project.as_ref().and_then(|p| {
                 p.environment
@@ -273,6 +274,30 @@ pub async fn status(ctx: &Arc<Ctx>, request: StatusRequest) -> Res<Status> {
     crate::history::hide(ctx, status)
 }
 
+/// A deployment, with where it was made from.
+fn from_where(s: &crate::store::State, d: &Deploy) -> RunningDeploy {
+    let o = s.deploy_origins.get(&d.id);
+    let mut deploy = d.clone();
+    deploy.from_console = s.from_console(d);
+    // No origin recorded: the project that owns the environment, when one does.
+    let owner = o
+        .is_none()
+        .then(|| origin_of(s, &d.environment_id))
+        .flatten();
+    RunningDeploy {
+        deploy,
+        cloud_project_id: o
+            .and_then(|o| o.cloud_project_id.clone())
+            .or_else(|| owner.as_ref().and_then(|w| w.cloud_project_id.clone())),
+        project_name: o
+            .and_then(|o| o.project_name.clone())
+            .or_else(|| owner.as_ref().and_then(|w| w.project_name.clone())),
+        repository: o.map(|o| o.repository.clone()),
+        environment_name: o.map(|o| o.environment_name.clone()),
+        path: o.map(|o| o.path.clone()).or_else(|| owner.map(|w| w.path)),
+    }
+}
+
 /// A done hand-off whose last word is under 24 h old (its pull request's state is not known).
 fn ended_within_a_day(a: &AgentState) -> bool {
     a.last_activity_at
@@ -286,6 +311,9 @@ fn ended_within_a_day(a: &AgentState) -> bool {
 fn agent_of(s: &crate::store::State, h: &Handoff) -> AgentState {
     let mut a = h.agent.clone();
     a.environment_id = Some(h.environment_id.clone());
+    a.studying = crate::fix::studying(h);
+    a.went_up = h.went_up.is_some();
+    a.pr_open = crate::fix::nothing_to_merge(s, h).then_some(false);
     // The flag matters only for a live chat.
     a.chat_unsupported &= !matches!(a.state, AgentPhase::Done | AgentPhase::Stopped);
     // Nothing is being worked on once it ended.
@@ -303,6 +331,16 @@ struct Origin {
     path: String,
     cloud_project_id: Option<String>,
     project_name: Option<String>,
+}
+
+/// The project of a hand-off with its own target, by one of its environments.
+pub fn own_project<'a>(s: &'a crate::store::State, environment_id: &str) -> Option<&'a Project> {
+    s.handoffs
+        .iter()
+        .chain(&s.ready_fixes)
+        .filter_map(|h| h.fix.as_ref())
+        .map(|f| &f.project)
+        .find(|p| p.environments.iter().any(|e| e.id == environment_id))
 }
 
 fn origin_of(s: &crate::store::State, environment_id: &str) -> Option<Origin> {
@@ -329,6 +367,13 @@ fn origin_of(s: &crate::store::State, environment_id: &str) -> Option<Origin> {
         });
     }
     // ponytail: a recent project keeps only its last-used environment, so another one of it can't be placed here.
+    if let Some(p) = own_project(s, environment_id) {
+        return Some(Origin {
+            path: p.path.clone(),
+            cloud_project_id: p.cloud_project.as_ref().map(|c| c.id.clone()),
+            project_name: p.cloud_project.as_ref().map(|c| c.name.clone()),
+        });
+    }
     if let Some(r) = s
         .recent_projects
         .iter()
@@ -446,12 +491,15 @@ async fn read_environment(
     ctx.store.update(|s| {
         // The branch and name wherever the store copied them: a hand-off's brief
         // and `selected_for` read these, not the selection.
-        for h in s.handoffs.iter_mut() {
+        let all = s.handoffs.iter_mut().chain(&mut s.ready_fixes);
+        for h in all {
             if h.env.as_ref().is_some_and(|e| e.id == fresh.id) {
                 h.env = Some(fresh.clone());
             }
         }
-        if let Some(p) = s.project.as_mut() {
+        let all = s.handoffs.iter_mut().chain(&mut s.ready_fixes);
+        let own = all.filter_map(|h| h.fix.as_mut());
+        for p in own.map(|f| &mut f.project).chain(s.project.as_mut()) {
             for e in p.environments.iter_mut().filter(|e| e.id == fresh.id) {
                 e.name = fresh.name.clone();
                 e.branch = fresh.branch.clone();
@@ -642,60 +690,168 @@ pub fn merged_variables(
     rows
 }
 
-/// The folder's commits its environment does not serve yet: of the branch the worktree took (`use {source}`), else
-/// of the checkout's HEAD. Read with the checkout every time: a read that shows a moved HEAD without them says
-/// there is nothing to deploy.
-pub async fn folder_not_served(ctx: &Ctx, project: &Project) -> Option<Vec<CommitLine>> {
-    let env = project.environment.as_ref()?;
-    let served = ctx.store.read(|s| {
-        s.deploys
-            .iter()
-            .find(|d| d.environment_id == env.id && d.outcome == Outcome::Ready)
-            .map(|d| d.commit.sha.clone())
-    })?;
-    let tip = project
-        .workspace
-        .as_ref()
-        .and_then(|w| w.source.as_deref())
-        .unwrap_or("HEAD");
-    not_served(Path::new(&project.path), &served, tip).await
+/// What the page says of the folder's commits: `not_served`, `live_as_another` and `unsent` of [`Checkout`].
+#[derive(Default)]
+pub struct FolderCommits {
+    pub not_served: Option<Vec<CommitLine>>,
+    pub live_as_another: Vec<CommitLine>,
+    pub unsent: Option<Vec<CommitLine>>,
 }
 
-/// `served..<tip>` in the checkout; `None` when the served commit is not here
-/// and can't be fetched.
-async fn not_served(checkout: &Path, served: &str, tip: &str) -> Option<Vec<CommitLine>> {
-    let have = || async {
-        crate::tool::git(
-            checkout,
-            &["cat-file", "-e", &format!("{served}^{{commit}}")],
-        )
-        .await
-        .is_ok()
+impl FolderCommits {
+    pub(crate) fn put(self, on: &mut Checkout) {
+        (on.not_served, on.live_as_another) = (self.not_served, self.live_as_another);
+        on.unsent = self.unsent;
+    }
+}
+
+/// Of the branch the worktree took (`use {source}`), else of the checkout's HEAD. Read with the checkout every
+/// time: a read that shows a moved HEAD without them says there is nothing to deploy. `fetch`: a served commit
+/// that is not in the folder is asked of `origin`.
+pub async fn folder_commits(ctx: &Ctx, project: &Project, fetch: bool) -> FolderCommits {
+    let source = project.workspace.as_ref().and_then(|w| w.source.as_deref());
+    let tip = source.unwrap_or("HEAD");
+    let dir = Path::new(&project.path);
+    let Some(env) = &project.environment else {
+        return FolderCommits::default();
     };
+    let branch = format!("origin/{}", env.branch);
+    let ready = |d: &&Deploy| d.environment_id == env.id && d.outcome == Outcome::Ready;
+    let (served, sent) = ctx.store.read(|s| {
+        let served = s.deploys.iter().find(ready).map(|d| d.commit.sha.clone());
+        (served, sent_as_another(s, &env.id))
+    });
+    // First, for it brings the served commit here.
+    let told = match &served {
+        Some(served) => not_served(dir, served, tip, &sent, fetch).await,
+        None => None,
+    };
+    let (not_served, live_as_another) = told.unzip();
+    // The branch, as this folder last heard of it, can be behind what is live.
+    let on = [Some(&*branch), served.as_deref()];
+    FolderCommits {
+        not_served,
+        live_as_another: live_as_another.unwrap_or_default(),
+        unsent: crate::check::only_here(dir, tip, &on, &sent).await,
+    }
+}
+
+/// The commits this worker deployed to `env` that went up as another one, as a squash on GitHub does, each with
+/// that one.
+pub(crate) fn sent_as_another(s: &crate::store::State, env: &str) -> Vec<(String, String)> {
+    let ready = |d: &&Deploy| d.environment_id == env && d.outcome == Outcome::Ready;
+    let up = s.deploys.iter().filter(ready);
+    let up = up.filter_map(|d| {
+        let check = s.find_check(d.check_id.as_deref()?)?;
+        (check.commit != d.commit.sha).then(|| (check.commit.clone(), d.commit.sha.clone()))
+    });
+    up.collect()
+}
+
+/// `served..<tip>` in the checkout: first the commits whose changes are not live, then the ones that are, in a
+/// commit this folder does not have (D-237). `sent`: of [`sent_as_another`]. `None` when the served commit is
+/// not here and can't be fetched.
+pub(crate) async fn not_served(
+    checkout: &Path,
+    served: &str,
+    tip: &str,
+    sent: &[(String, String)],
+    fetch: bool,
+) -> Option<(Vec<CommitLine>, Vec<CommitLine>)> {
+    let have = || crate::check::has_commit(checkout, served);
     if !have().await {
-        let _ = crate::tool::git(checkout, &["fetch", "origin", served]).await;
-        if !have().await {
+        if fetch {
+            let _ = crate::tool::fetch_commit(checkout, served).await;
+        }
+        if !fetch || !have().await {
             return None;
         }
     }
-    Some(crate::check::commits_between(checkout, served, tip).await)
+    let all = crate::check::commits_between(checkout, served, tip).await;
+    if all.is_empty() {
+        return Some((all, vec![]));
+    }
+    let there = crate::check::in_other_commits(checkout, served, tip, sent).await;
+    if there.is_empty() {
+        return Some((all, vec![]));
+    }
+    let not: Vec<String> = there.iter().map(|sha| format!("^{sha}")).collect();
+    let not_served = format!("^{served}");
+    let mut args = vec!["log", "--format=%H%x1f%s", "-n", "50", tip, &not_served];
+    args.extend(not.iter().map(String::as_str));
+    let news = crate::tool::git(checkout, &args).await.ok()?;
+    let news = crate::check::commit_lines(&news);
+    let mut live = all;
+    live.retain(|c| !news.iter().any(|new| new.sha == c.sha));
+    // Once the folder has what is live, there is nothing to bring.
+    if crate::check::is_ancestor(checkout, served, tip).await {
+        live.clear();
+    }
+    Some((news, live))
 }
 
 /// What a refresh reads without iii cloud: the checkout and the pull request (GitHub). A refresh with iii cloud
 /// unreachable still picks up local changes.
 async fn refresh_local(ctx: &Arc<Ctx>, sel: &crate::check::Selected) {
-    // The checkout.
-    if let Some(project) = ctx.store.read(|s| s.project.clone())
-        && let Ok(mut facts) = crate::project::checkout_facts(Path::new(&project.path)).await
-    {
-        facts.branches = crate::project::branches(Path::new(&project.path), &sel.env.branch).await;
-        facts.not_served = folder_not_served(ctx, &project).await;
+    let _ = read_checkout(ctx, true).await;
+    refresh_pull(ctx, sel).await;
+}
+
+/// The folder of the project in use, read again and kept.
+async fn read_checkout(ctx: &Ctx, fetch: bool) -> Res<CheckoutNow> {
+    let none = || CloudError::invalid("no project is in use");
+    let project = ctx.store.read(|s| s.project.clone()).ok_or_else(none)?;
+    let dir = Path::new(&project.path);
+    let mut facts = crate::project::checkout_facts(dir).await?;
+    let environment = project.environment.as_ref();
+    let branch = environment.map_or("", |e| &e.branch);
+    let commits = folder_commits(ctx, &project, fetch);
+    let (branches, commits) = tokio::join!(crate::project::branches(dir, branch), commits);
+    facts.branches = branches;
+    commits.put(&mut facts);
+    if !fetch && facts.not_served.is_none() && facts.head == project.checkout.head {
+        // Only origin can say more, and the same commits were compared with it before.
+        facts.not_served = project.checkout.not_served.clone();
+        facts.live_as_another = project.checkout.live_as_another.clone();
+    }
+    let now = CheckoutNow {
+        path: project.path.clone(),
+        environment_id: environment.map(|e| e.id.clone()),
+        checkout: facts,
+    };
+    // What the person moved on to while git answered is not of this folder.
+    let same = |p: &Project| {
+        p.path == now.path && p.environment.as_ref().map(|e| &e.id) == now.environment_id.as_ref()
+    };
+    let news = |p: &Project| same(p) && p.checkout != now.checkout;
+    if ctx.store.read(|s| s.project.as_ref().is_some_and(news)) {
         ctx.store.update(|s| {
-            if let Some(p) = s.project.as_mut() {
-                p.checkout = facts;
+            if let Some(p) = s.project.as_mut().filter(|p| same(p)) {
+                p.checkout = now.checkout.clone();
             }
         });
     }
+    Ok(now)
+}
+
+/// `iii-cloud::project::checkout`: the page asks it every few seconds while it is looked at, so git answers alone.
+pub async fn checkout(ctx: &Arc<Ctx>, _: CheckoutRequest) -> Res<CheckoutNow> {
+    read_checkout(ctx, false).await
+}
+
+/// The worker opened a pull request for `env`: the page has it now, and not when the window is next
+/// looked at. Reading it back is no part of the call that opened it.
+pub(crate) fn pull_opened(ctx: &Arc<Ctx>, env: &str) {
+    let (ctx, its) = (ctx.clone(), env.to_owned());
+    tokio::spawn(crate::in_use::about(env, async move {
+        let of = |sel: &crate::check::Selected| sel.env.id == its;
+        if let Some(sel) = selected(&ctx).ok().filter(of) {
+            refresh_pull(&ctx, &sel).await;
+        }
+    }));
+}
+
+async fn refresh_pull(ctx: &Arc<Ctx>, sel: &crate::check::Selected) {
     // The pull request: only production deploys by one. A stale one of an
     // assisted environment must not show.
     if !sel.env.production {
@@ -707,23 +863,31 @@ async fn refresh_local(ctx: &Arc<Ctx>, sel: &crate::check::Selected) {
         && let Some(ws) = project.workspace.as_ref()
     {
         let base = ctx.store.read(|s| s.check.as_ref().map(|c| c.base.clone()));
-        let started = ctx.store.read(|s| {
-            s.worktree_started
-                .get(&format!("{}\n{}", ws.path, ws.branch))
-                .cloned()
+        // The check on the page may be of a fix that is ready: its pull request is of its own branch, and
+        // the worktree went on to another one.
+        let (branch, started) = ctx.store.read(|s| {
+            let shown = s.check.as_ref().map(|c| &c.commit);
+            let mut kept = s.ready_fixes.iter().filter(|h| h.workspace_path == ws.path);
+            let of = kept.find(|h| crate::kept::check(s, h).map(|c| &c.commit) == shown);
+            let branch = of
+                .filter(|_| shown.is_some())
+                .map_or(&ws.branch, |h| &h.branch);
+            let started = s.worktree_started.get(&format!("{}\n{branch}", ws.path));
+            (branch.clone(), started.cloned())
         });
         let result = crate::deploy::read_pr(
             &ctx.config().await.gh_bin,
             Path::new(&ws.path),
             &project.repository,
-            &ws.branch,
+            &branch,
             &sel.env.branch,
             base.as_deref(),
             started.as_deref(),
         )
         .await;
-        ctx.store.update(|s| match result {
+        let news = ctx.store.update(|s| match result {
             Ok(pr) => {
+                let before = s.pr.take();
                 // A merged one stays only while it is the checked commit's or a recorded merge:
                 // the deploy resumes from it. Any other merged one is history.
                 s.pr = pr.filter(|p| {
@@ -734,10 +898,18 @@ async fn refresh_local(ctx: &Arc<Ctx>, sel: &crate::check::Selected) {
                         })
                 });
                 s.pr_error = None;
+                s.pr.clone().filter(|_| s.pr != before)
             }
             // A gh failure keeps the last good answer and says what went wrong.
-            Err(e) => s.pr_error = Some(e.to_worker_error()),
+            Err(e) => {
+                s.pr_error = Some(e.to_worker_error());
+                None
+            }
         });
+        if let Some(pr) = news {
+            let summary = format!("pull request #{} of {}", pr.number, sel.env.name);
+            ctx.emit(EventKind::Pull, &pr.number.to_string(), false, summary, &pr);
+        }
     }
 }
 
@@ -872,10 +1044,10 @@ async fn refresh(ctx: &Arc<Ctx>) {
     crate::watch::resume(ctx);
     // Again, with the deployments just read.
     if let Some(project) = ctx.store.read(|s| s.project.clone()) {
-        let not_served = folder_not_served(ctx, &project).await;
+        let commits = folder_commits(ctx, &project, true).await;
         ctx.store.update(|s| {
             if let Some(p) = s.project.as_mut().filter(|p| p.path == project.path) {
-                p.checkout.not_served = not_served;
+                commits.put(&mut p.checkout);
             }
         });
     }

@@ -90,13 +90,28 @@ async fn main() -> Result<()> {
     );
 
     email::provider::imap::connection::install_iii_handle(iii.clone());
-    let dispatcher: Arc<dyn email::events::dispatcher::EventDispatcher> = Arc::new(
-        email::events::dispatcher::EngineDispatcher::new(iii.clone()),
-    );
-    let state = AppState::new(cfg, dispatcher);
+    let dispatcher = Arc::new(email::events::dispatcher::EngineDispatcher::new(
+        iii.clone(),
+    ));
+    let state = AppState::new(cfg, dispatcher.clone());
 
     email::handlers::register_all(&iii, &state);
     email::events::new_mail::register(&iii);
+    let attention = email::attention::register(&iii, &state.cell);
+    dispatcher.attach(attention.clone());
+    let _ = state.attention.set(attention.clone());
+    dispatcher.attach_inbound(email::inbound::register(&iii, &state.cell));
+    tokio::spawn(async move {
+        // The control plane may start long after this worker, or be installed later.
+        let mut wait = std::time::Duration::from_secs(3);
+        while !attention
+            .announce(iii_activity::channel::PairedBy::Config)
+            .await
+        {
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(std::time::Duration::from_secs(60));
+        }
+    });
 
     let supervised = state.start_idle().await;
 

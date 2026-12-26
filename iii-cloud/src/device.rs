@@ -16,7 +16,7 @@ const LENGTH: std::ops::RangeInclusive<usize> = 32..=256;
 
 /// What a screen says of its device, hashed as it is read: the text itself is kept nowhere. Whatever is not such a
 /// text is as if nothing was said, and is no fault of the call.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Device(Option<String>);
 
 impl<'de> Deserialize<'de> for Device {

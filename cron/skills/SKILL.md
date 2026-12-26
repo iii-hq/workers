@@ -122,6 +122,10 @@ yourself, use `harness::observe` on `cron::on-tick`, with any harness. `update`,
 `pause`, `resume`, `skip` and `delete` change a schedule that may be a person's,
 so the person is asked.
 
+A saved schedule shows in the person's Work list (the local control plane), in
+the project of the chat that saved it, and the person can pause, resume, run or
+stop it from there, from the machine's chat or from iii cloud's.
+
 "Not tonight" is `cron::schedules::skip { id, scheduled_at }` with the
 schedule's `next_at`: that one time does not run and the ones after it do.
 `undo: true` takes it back until the time comes. A pause would stop all of them

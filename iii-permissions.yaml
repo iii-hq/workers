@@ -12,6 +12,50 @@ version: 1
 rules:
   # Gate, state, auth, routing — agents must not call these directly.
   - '!approval::resolve'
+  # The local control plane routes commands to the providers and keeps
+  # resources. It decides itself who may answer, act and share: the person's
+  # conversations act as the person, other agents only on their own tree.
+  # Providers refuse every caller but the control plane, and these close the
+  # agent-callable surface too.
+  - '!control-plane::remote::execute'
+  - '!control-plane::remote::order'
+  - '!control-plane::attention::put_live'
+  - '!control-plane::resources::request'
+  - '!control-plane::resources::release'
+  # Where a channel sends what needs the person, and who may answer there, is
+  # the person's to change, in the Console: not even their conversations do.
+  - '!control-plane::channels::accept'
+  - '!control-plane::channels::refuse'
+  - '!control-plane::channels::change'
+  - '!control-plane::channels::connect'
+  - '!control-plane::channels::unpair'
+  # "Deploy the fix": the control plane presses it for the person, or for the agent of a
+  # conversation they opened when they ask for it in their own words, and refuses any other
+  # caller. An answer to anything else that waits is asked about as before.
+  - function: control-plane::attention::respond
+    action: allow
+    rule_id: the-person-puts-a-fix-live
+    args:
+      item_id: { matches: '^control-plane:fix:' }
+      action_id: { equals: deploy }
+  # What was said in a conversation: the control plane reads it to the person and to the agent
+  # of a conversation they opened, and refuses any other agent.
+  - control-plane::activities::transcript
+  # Messages for the person: only a channel's worker reports one, only the
+  # control plane sends an answer out (at the person's request), and the
+  # channel's own reply function only takes the control plane's call.
+  - '!control-plane::messages::received'
+  - '!control-plane::messages::send'
+  - '!*::inbound::reply'
+  - '!*::activities::command'
+  - '!*::activities::respond'
+  - '!*::activities::inspect'
+  # A provider's snapshot lists every project's activities (titles included);
+  # agents read activities through control-plane::activities::*. start runs
+  # work sent from iii cloud.
+  - '!*::activities::snapshot'
+  - '!*::activities::start'
+  - '!system::processes::stop'
   # Read-only verdict probe. The harness calls it worker-to-worker before
   # an observer calls an ordinary function; an agent probing its own
   # approval posture is reconnaissance, not a tool.
@@ -1025,6 +1069,10 @@ rules:
   # Stops the agent's turn for a hand-off: the page's button, never the agent's call
   # (it could stop another session's work).
   - '!iii-cloud::handoff::stop'
+  # What a fix may do with no OK of the person's: the approval gate asks it, never an agent.
+  - '!iii-cloud::handoff::allows'
+  # The person's press to check a ready fix again: it renews what the fix may do with no OK.
+  - '!iii-cloud::handoff::check_again'
   # Hands work to the agent: the page's button (the agent reads its brief instead).
   - '!iii-cloud::handoff'
   # Ties a chat to a hand-off: the page's, after it opens the chat (another chat's work would be followed).
@@ -1043,6 +1091,8 @@ rules:
   - '!iii-cloud::clone'
   # Lists the folders of the home folder, for the person to pick one.
   - '!iii-cloud::folders'
+  # The page's own look at the folder in use, every few seconds: an agent has it in iii-cloud::status.
+  - '!iii-cloud::project::checkout'
   # The person's "Stop" of a local run, on the page.
   - '!iii-cloud::check::cancel'
   # Making a project or an environment is the person's explicit choice, on the page.
@@ -1051,6 +1101,12 @@ rules:
   # Private and internal: the worker calls on-change, observers read it.
   - '!iii-cloud::on-change'
   - '!iii-cloud::on-config-change'
+  # The observer target of control-plane::on-federation-changed: it links,
+  # unlinks and sends this machine to iii cloud.
+  - '!iii-cloud::on-federation'
+  - '!iii-cloud::on-chat-frames'
+  - '!iii-cloud::on-pre-generate'
+  - '!iii-cloud::on-first-step'
   - '!iii-cloud::ui-content'
   - '!iii-cloud::native-ui'
   # values::save writes the values the person chose (secrets too): the page's.
@@ -1073,4 +1129,43 @@ rules:
   - '!iii-cloud::state::reset::dismiss'
   - '!iii-cloud::on-log'
   - '!iii-cloud::on-stream'
-  - 'iii-cloud::*'
+  # Open to the agent. `iii-cloud::handoff::push` is left out on purpose: it commits, pushes and opens
+  # a pull request in the person's name, so an agent's call waits for them, but for a fix they began
+  # with the button here or in iii cloud, which the gate asks `iii-cloud::handoff::allows` about. These
+  # rules can only allow or deny, and a call no rule matches is held: no rule here, nor a glob such as
+  # `iii-cloud::*`, may match it.
+  - 'iii-cloud::alerts'
+  - 'iii-cloud::api'
+  - 'iii-cloud::auto::cancel'
+  - 'iii-cloud::auto::deploy'
+  - 'iii-cloud::auto::fill'
+  - 'iii-cloud::auto::restart'
+  - 'iii-cloud::auto::retry'
+  - 'iii-cloud::auto::rollback'
+  - 'iii-cloud::auto::set'
+  - 'iii-cloud::check'
+  - 'iii-cloud::check::get'
+  - 'iii-cloud::check::read'
+  - 'iii-cloud::connect'
+  - 'iii-cloud::environments::options'
+  - 'iii-cloud::handoff::brief'
+  - 'iii-cloud::handoff::changes'
+  - 'iii-cloud::handoff::file'
+  - 'iii-cloud::handoff::progress'
+  - 'iii-cloud::handoff::worktree'
+  - 'iii-cloud::handoffs'
+  - 'iii-cloud::logs::lines'
+  - 'iii-cloud::logs::said'
+  - 'iii-cloud::machine::status'
+  - 'iii-cloud::project::resolve'
+  - 'iii-cloud::project::status'
+  - 'iii-cloud::project::use'
+  - 'iii-cloud::propose'
+  - 'iii-cloud::publish'
+  - 'iii-cloud::secret'
+  - 'iii-cloud::site::preview'
+  - 'iii-cloud::status'
+  - 'iii-cloud::values'
+  - 'iii-cloud::version::changes'
+  - 'iii-cloud::version::file'
+  - 'iii-cloud::watch'

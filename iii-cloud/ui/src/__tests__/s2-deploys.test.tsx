@@ -198,6 +198,26 @@ describe('a merge conflict with no check (SC-09)', () => {
     expect(text()).toContain('merge')
     expect(text()).toContain('then check again')
   })
+
+  it("with the button, it says what the button does, and nothing of the person's own merge (D-218)", async () => {
+    const message = 'main and the check conflict. Conflicting files: a.txt'
+    for (const [code, button, says] of [
+      ['MERGE_CONFLICT', 'Ask your agent to bring your commits in', 'merges them in its own copy'],
+      ['MERGE_IN_PROGRESS', 'Ask your agent to finish the merge', 'finishes it there'],
+    ]) {
+      const { host, calls } = fakeHost(base, { 'iii-cloud::handoff': { id: 'h', marker: '[m]', delivered: true } })
+      await act(async () =>
+        root.render(<MergeConflict host={host as unknown as Host} status={base} error={{ code, message }} />),
+      )
+      expect(text()).toContain(`Your agent ${says}`)
+      expect(text()).not.toContain('yourself')
+      // What the button sends is read in the chat too: in words, of the agent's copy (D-207).
+      await click(btn(button))
+      const sent = calls.find((c) => c.id === 'iii-cloud::handoff')?.payload as { text: string }
+      expect(sent.text).toContain("the agent's copy")
+      expect(sent.text).not.toContain('worktree')
+    }
+  })
 })
 
 describe('a rollback that is sent (GP-10)', () => {
@@ -411,9 +431,10 @@ describe('opening another environment (SC-13)', () => {
 })
 
 describe('the check start (DJ-07)', () => {
-  it('says the check sends the commit to GitHub as iii-cloud/ready-<env>', async () => {
-    await stage({ ...base, check: null, checks: [] })
-    expect(text()).toContain('iii-cloud/ready-production')
+  it('says the branch the check sends the commit to GitHub as, by the name the worktree has', async () => {
+    const workspace = { ...base.project!.workspace!, branch: 'iii-cloud/ready-production-0a1b2' }
+    await stage({ ...base, project: { ...base.project!, workspace }, check: null, checks: [] })
+    expect(text()).toContain('to GitHub as iii-cloud/ready-production-0a1b2 so')
   })
 })
 

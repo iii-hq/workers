@@ -15,7 +15,7 @@ use iii_cloud::config::Config;
 use iii_cloud::ctx::{Ctx, IiiPlatform};
 use iii_cloud::power::{Caller, Reach, persons_call};
 use iii_cloud::store::Store;
-use iii_sdk::{Error, IIIClient, RegisterFunction, Source};
+use iii_sdk::{CallRequest, Error, IIIClient, RegisterFunction, Source};
 use serde_json::{Value, json};
 use support::live::*;
 use support::real_engine::{RealEngine, call};
@@ -826,6 +826,82 @@ async fn the_engine_says_who_and_a_screen_is_the_only_one_that_gives_production(
     let (ok, text) = cli(&["iii-cloud::handoff::reach", &this, "reach=look"]);
     assert!(ok, "{text}");
     assert_eq!(s.handoff(&id).live.reach, Some(Reach::Look));
+}
+
+/// J4. This machine's own workers ask for what is the person's, each in its name: the control plane for a press on
+/// another screen, the gate and Claude Code for whether a fix may do this. An agent that calls as they do does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn this_machines_workers_ask_for_the_person_and_the_harness_calls_its_hooks() {
+    let Some(engine) = RealEngine::start().await else {
+        return skipped();
+    };
+    let s = setup().await;
+    let iii = engine.client("iii-cloud").await;
+    register(&iii, &s);
+    let (seen, _dir) = who(&engine, &iii).await;
+    for (name, hosts) in [
+        ("control-plane", "control-plane::attention::respond"),
+        ("approval-gate", "approval::evaluate"),
+        ("provider-claude-code", "provider::claude-code::chat"),
+    ] {
+        let worker = engine.client(name).await;
+        worker.register_function(
+            hosts,
+            RegisterFunction::new_async(|_: Value| async { Ok::<Value, Error>(Value::Null) }),
+        );
+        engine.function(&worker, hosts).await;
+        call(&worker, "test::who", json!({})).await.unwrap();
+        let its = Caller::Other(Some(name.into()));
+        assert_eq!(next(&seen).await, (its, "yes".into()));
+        marked(&worker, "a-chat", "test::who", json!({}))
+            .await
+            .unwrap();
+        let agent = Caller::Agent(Some("a-chat".into()));
+        assert_eq!(next(&seen).await, (agent, "PERSON_ONLY".into()));
+        worker.shutdown_async().await;
+    }
+
+    // The harness calls for an agent, and says so. Its hooks it calls by itself, before each step of any chat.
+    let harness = engine.client("harness").await;
+    let step = json!({"point": "pre_generate", "session_id": "a-chat", "turn_id": "t1", "step": 0, "depth": 0,
+        "own_namespace": "default", "messages": []});
+    for hook in ["iii-cloud::on-pre-generate", "iii-cloud::on-first-step"] {
+        engine.function(&harness, hook).await;
+        let answer = call(&harness, hook, step.clone()).await;
+        assert_eq!(code(answer), "yes", "{hook}");
+    }
+    call(&harness, "test::who", json!({})).await.unwrap();
+    assert_eq!(
+        next(&seen).await,
+        (Caller::Relay("harness".into()), "PERSON_ONLY".into())
+    );
+    // It calls a hook through the observer of whoever hears it, and is named there too: who typed the words of a step is
+    // its word (`heard::as_the_harness_says`), and "Deploy the fix" goes by it.
+    const HOOK: &str = "test::hook";
+    harness.register_function(
+        HOOK,
+        RegisterFunction::new_async(|input: Value| async { Ok::<Value, Error>(input) }),
+    );
+    harness.on_observation_deliver_for(HOOK, |_, _| async { Ok::<Value, Error>(Value::Null) });
+    engine.function(&harness, HOOK).await;
+    let hears = iii.observe(Source::function(HOOK), "test::who");
+    tokio::time::timeout(Duration::from_secs(120), hears.ready())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut heard = vec![];
+    for _ in 0..200 {
+        heard = harness.observers(HOOK);
+        if !heard.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let step = CallRequest::observer(&heard[0], json!({ "by_person": true }));
+    harness.call(step).await.unwrap();
+    let (caller, _) = next(&seen).await;
+    let said = iii_cloud::heard::as_the_harness_says(json!({ "by_person": true }), &caller);
+    assert_eq!(said["by_person"], true, "{caller:?}");
 }
 
 /// The engine calls an observer's target in its own name: who made the observer is asked of it.

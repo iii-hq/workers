@@ -9,18 +9,21 @@ import {
   agentAsks,
   agentScope,
   chatDidntStart,
+  heldCall,
   minutesLabel,
   plural,
   sendLabel,
   UNSENT,
   unsent,
   waitsFor,
+  wantsTo,
   when,
 } from './model'
-import type { AgentRun, Status } from './types'
+import type { AgentRun, HandoffKind, Status } from './types'
 
 /** Where the agent is: what the bar and the window say, and which of them show it. */
 export type AgentPhase =
+  | 'approval'
   | 'asks'
   | 'done'
   | 'stalled'
@@ -33,7 +36,8 @@ export type AgentPhase =
   | 'gaveup'
 
 /** The phases the window shows; what only needs a word (send it, done, stopped) stays a bar on the page. */
-export const isFloating = (p: AgentPhase) => ['working', 'starting', 'asks', 'waiting', 'stalled'].includes(p)
+export const isFloating = (p: AgentPhase) =>
+  ['working', 'starting', 'approval', 'asks', 'waiting', 'stalled'].includes(p)
 
 export type AgentBarView = {
   phase: AgentPhase
@@ -49,6 +53,7 @@ export const whereWords = (s: Status, copy = 'in a separate copy') =>
 
 /** What the phases both bars know say: the mark, the title and the chat button. A bar adds its own line under it. */
 const PHASE = {
+  approval: { mark: 'warn', title: () => 'Your agent waits for your OK', chat: 'Open chat' },
   asks: { mark: 'warn', title: () => 'Your agent is waiting for your answer', chat: 'Answer in the chat' },
   done: { mark: 'ok', title: () => "Your agent's part is done", chat: 'Open chat' },
   stalled: { mark: 'warn', title: () => 'Your agent stopped making progress', chat: 'Open chat' },
@@ -131,14 +136,19 @@ export function checkBar(x: {
   running: boolean
   /** The problems the agent has to fix. */
   problems: number
-  /** How many problems lock Deploy (`blockingCount`): the number the stopped and given-up notices say. */
+  /** How many problems lock Deploy (`blockingCount`), whoever they are for. */
   locks: number
+  /** How many of what it was asked are still there: the number the stopped and given-up notices say. */
+  left: number
+  /** The ones that lock Deploy and are an agent's to fix, that it was not asked. */
+  others: string[]
   /** The page knows the person pressed Stop (`hub.stopped`); a stop by anything else is "Your agent stopped". */
   byYou: boolean
   folder?: string
   nudge: { line: string; chat: boolean } | null
   canAsk: boolean
-  ask: () => void
+  /** With ids, only those: they go to its chat at once. */
+  ask: (only?: string[]) => void
   /** For the window: the working state's chat button says it as the window does. */
   float?: boolean
 }): AgentBarView | null {
@@ -148,6 +158,8 @@ export function checkBar(x: {
   if (a.unreachable) return unreachableBar(host, s, a)
   const idle = a.last_activity_at ? now - Date.parse(a.last_activity_at) : 0
   const bar = (phase: keyof typeof PHASE, own?: Parameters<typeof phaseBar>[4]) => phaseBar(host, s, a, phase, own)
+  const held = heldCall(a)
+  if (held) return bar('approval', { sub: `It ${wantsTo(held)}.` })
   if (engaged || asks) {
     const note = [folder, nudge?.line].filter(Boolean).join(' ')
     if (asks) return bar('asks', { sub: a.question ?? 'Your agent has a question in its chat.' })
@@ -184,7 +196,10 @@ export function checkBar(x: {
       chat: float ? 'Talk to it in the chat' : 'Open chat',
     })
   }
-  const locks = x.locks
+  const { locks, left, others } = x
+  const rest = others.length
+    ? `${others.length === 1 ? 'Another problem still locks' : `${others.length} other problems still lock`} Deploy.`
+    : `${plural(locks, 'problem')} left ${locks === 1 ? 'is' : 'are'} yours to fix.`
   // A chat that never started is said by the page's own notice ("The chat didn't start"): not twice.
   if (a.state === 'stopped' && !x.ready && !x.running && locks && !chatDidntStart(s))
     return {
@@ -192,14 +207,27 @@ export function checkBar(x: {
       mark: 'dashed',
       title: x.byYou ? 'You stopped your agent' : 'Your agent stopped',
       // The worker's own reason, when it gives one, alone.
-      sub: a.note || `${plural(locks, 'problem')} ${locks === 1 ? 'is' : 'are'} still its to fix.`,
+      sub: a.note || (left ? `${plural(left, 'problem')} ${left === 1 ? 'is' : 'are'} still its to fix.` : rest),
       acts: null,
+    }
+  // It fixed what the person asked, and what they did not ask is still there: not a failure of the agent's.
+  if (a.state === 'done' && !x.ready && !x.running && locks && !left)
+    return {
+      phase: 'done',
+      mark: 'ok',
+      title: 'Your agent fixed what you asked',
+      sub: rest,
+      acts: others.length ? (
+        <Button variant="secondary" disabled={!x.canAsk} onClick={() => x.ask(others)}>
+          {sendLabel(s, 'ready', 'Fix with your agent')}
+        </Button>
+      ) : null,
     }
   if (a.state === 'done' && !x.ready && !x.running && locks)
     return {
       phase: 'gaveup',
       mark: 'warn',
-      title: `Your agent couldn't fix ${plural(locks, 'problem')}`,
+      title: `Your agent couldn't fix ${plural(left, 'problem')}`,
       sub: 'It stopped before everything was fixed. Read what it tried in its chat, ask it to finish, or check again.',
       acts: (
         <span className="iii-cloud-agent-acts">
@@ -208,7 +236,7 @@ export function checkBar(x: {
               Read what it tried
             </Button>
           ) : null}
-          <Button variant="secondary" disabled={!x.canAsk} onClick={x.ask}>
+          <Button variant="secondary" disabled={!x.canAsk} onClick={() => x.ask()}>
             {sendLabel(s, 'ready', 'Ask your agent to finish')}
           </Button>
         </span>
@@ -217,12 +245,17 @@ export function checkBar(x: {
   return null
 }
 
-/** A failed deployment's bar: your agent on that failure, its state, what it says or asks, its chat and Stop. */
+/** The kinds whose bar is about a failure, not about the check: a deployment that failed, or what is live. */
+export const ofFailure = (kind: HandoffKind | undefined) => kind === 'deploy_fix' || kind === 'live_fix'
+
+/** A failure's bar: your agent on it, its state, what it says or asks, its chat and Stop. */
 export function failureBar(host: Host, status: Status, now: number): AgentBarView | null {
   const a = status.agent
-  if (!a || (a.kind ?? status.handoff_brief?.kind) !== 'deploy_fix') return null
+  if (!a || !ofFailure(a.kind ?? status.handoff_brief?.kind)) return null
   if (a.unreachable) return unreachableBar(host, status, a)
   const bar = (phase: keyof typeof PHASE, own?: Parameters<typeof phaseBar>[4]) => phaseBar(host, status, a, phase, own)
+  const held = heldCall(a)
+  if (held) return bar('approval', { sub: `It ${wantsTo(held)}.` })
   if (agentAsks(status)) return bar('asks', { sub: a.question ?? 'It has a question in its chat.' })
   switch (a.state) {
     case 'starting':
@@ -239,7 +272,7 @@ export function failureBar(host: Host, status: Status, now: number): AgentBarVie
       return bar('starting', { sub: 'Opening its chat with this failure.' })
     case 'working':
       return bar('working', {
-        title: 'Your agent is fixing this failure',
+        title: a.studying ? 'Your agent is reading this failure' : 'Your agent is fixing this failure',
         sub: `working ${minutesLabel(now - Date.parse(a.started_at))}, ${whereWords(status)}${a.current ? ` · ${a.current}` : ''}`,
       })
     case 'waiting':

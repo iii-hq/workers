@@ -232,10 +232,10 @@ impl Chosen {
         Ok(Chosen::of(project, sel))
     }
 
-    /// The one in use (or a hand-off's), of the project in use.
-    pub fn in_use(ctx: &Ctx, sel: Selected) -> Res<Chosen> {
-        let project = ctx.store.read(|s| s.project.clone());
-        Ok(Chosen::of(project.ok_or_else(CloudError::no_project)?, sel))
+    /// The one in use, or a hand-off's: of the project it is of, which may be another than the one in use.
+    pub fn in_use(sel: Selected) -> Res<Chosen> {
+        let project = sel.project.clone().ok_or_else(CloudError::no_project)?;
+        Ok(Chosen::of(*project, sel))
     }
 
     fn of(project: Project, sel: Selected) -> Chosen {
@@ -310,6 +310,7 @@ async fn chosen_from(ctx: &Ctx, environment_id: Option<&str>, here: Res<Chosen>)
             workspace,
             env,
             team_id: place.team,
+            project: None,
         },
         folder,
         known: None,
@@ -389,14 +390,14 @@ struct Use {
 
 impl Used {
     pub fn of(s: &State) -> Used {
-        let here = s.project.as_ref().and_then(|p| {
+        let here = s.projects_in_use().filter_map(|p| {
             let workspace = p.workspace.as_ref()?;
             Some((&workspace.path, &p.environment.as_ref()?.id))
         });
         let recent = s.recent_projects.iter();
         let recent = recent.filter(|r| r.mode == WorkspaceMode::Checkout);
         let recent = recent.filter_map(|r| Some((&r.path, r.environment_id.as_ref()?)));
-        let used = here.into_iter().chain(recent);
+        let used = here.chain(recent);
         let used = used.map(|(folder, environment)| Use {
             folder: folder.clone(),
             environment: environment.clone(),
@@ -729,6 +730,23 @@ fn env_files(dir: &Path) -> Vec<PathBuf> {
     }
     found.insert(0, dir.join(".env"));
     found
+}
+
+/// The secrets of the env files beside the `.env` of each folder, which is read elsewhere: every value of that one is
+/// hidden, and of these only what is no ordinary word.
+pub(crate) fn secrets_beside(dirs: &[PathBuf]) -> Vec<String> {
+    let files = dirs
+        .iter()
+        .flat_map(|dir| env_files(dir).into_iter().skip(1));
+    let texts = files.take(ENV_FILES).filter_map(|file| {
+        match crate::bounded::own(&file, crate::values::MAX_ENV_FILE) {
+            crate::bounded::Own::Bytes(text, _) => Some(text),
+            _ => None,
+        }
+    });
+    let pairs = texts.flat_map(|text| crate::local::parse_env(&String::from_utf8_lossy(&text)));
+    let secret = pairs.filter(|(name, value)| !ordinary(name, value));
+    secret.map(|(_, value)| value).collect()
 }
 
 /// The folders whose `.env` is the project's: its own, those in it, where the environment runs and has its compose

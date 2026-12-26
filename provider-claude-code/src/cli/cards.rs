@@ -9,6 +9,7 @@ use crate::cli::config::{NS, PROVIDER};
 use crate::cli::ended::{Call, Ended};
 use crate::cli::hooks::Abort;
 use crate::cli::permission::{self, Decision, Place, Request};
+use crate::cli::rules;
 use crate::cli::sess::{CardAnswer, Pending, Sess};
 use crate::cli::turns::card_answer_json;
 use crate::cli::util::{now_ms, sleep_ms};
@@ -794,6 +795,7 @@ impl Worker {
         if question.starts_with(crate::cli::held::MSG_PREFIX) {
             return self.on_held_answer(&id, question, &payload, answer.by);
         }
+        let allowed = self.allowed_by(&id, question, &answer);
         if !self.settle(&id, question, Some(answer)) {
             return json!({ "delivered": false });
         }
@@ -803,7 +805,31 @@ impl Worker {
             let me = self.clone();
             tokio::spawn(async move { me.wake(&id, "Answer sent from the card.").await });
         }
-        json!({ "delivered": true })
+        match allowed {
+            Some(allowed) => {
+                json!({ "delivered": true, "decision": if allowed { "allow" } else { "deny" } })
+            }
+            None => json!({ "delivered": true }),
+        }
+    }
+
+    /// Whether `answer` allows what the waiting card `question` asks leave
+    /// for: a tool call, or the folder. `None` for any other card.
+    fn allowed_by(&self, id: &str, question: &str, answer: &CardAnswer) -> Option<bool> {
+        let request = self
+            .with(id, |s| {
+                let waiting = s.asks.iter().find(|(q, _)| q == question)?;
+                Some(waiting.1.request.clone())
+            })
+            .flatten()?;
+        let answer = card_answer_json(answer);
+        if request["permission"].is_object() {
+            Some(permission::decide(&request, &answer).allows())
+        } else {
+            request["trust"]
+                .is_object()
+                .then(|| crate::cli::ask::trusts(&answer))
+        }
     }
 
     /// A hook event from one of this worker's background sessions.
@@ -964,6 +990,11 @@ impl Worker {
             tracing::info!(%tool, rule = %text, "allowed by a conversation rule, armed again");
             return Some(permission::hook_output(&Decision::AllowOnce, &entries));
         }
+        if self.changes_its_fix(id, event, &req, file).await {
+            tracing::info!(%tool, "allowed: a fix the person began changes its own copy");
+            let entries = self.undo_entries(id);
+            return Some(permission::hook_output(&Decision::AllowOnce, &entries));
+        }
         let perm = permission::object(&req, &self.place(id));
         let plain = perm["plain"].as_str().unwrap_or(&tool).to_string();
         let request = permission::card(&perm);
@@ -1023,6 +1054,61 @@ impl Worker {
         let output = permission::hook_output(&decision, &extra);
         tracing::info!(%tool, decision = %output["hookSpecificOutput"]["decision"]["behavior"], choice = %decision.choice(), "permission answered in the Chat");
         Some(output)
+    }
+}
+
+impl Worker {
+    /// Whether this edit needs no person: a fix they began with "Fix with your
+    /// agent" changes `file` of its own copy of the code, which the press
+    /// covers. The worker that keeps the fixes says so, from its records, as
+    /// it does for the approval gate; no answer from it, and the card opens.
+    ///
+    /// Only an edit Claude Code asks about for no other reason than being one
+    /// (it offers to accept them all, in its default mode), and that no `ask`
+    /// rule of the person's names. A command in the terminal always asks.
+    async fn changes_its_fix(
+        self: &Arc<Self>,
+        id: &str,
+        event: &Value,
+        req: &Request,
+        file: Option<&str>,
+    ) -> bool {
+        let Some(file) = file.filter(|file| std::path::Path::new(file).is_absolute()) else {
+            return false;
+        };
+        let only_an_edit = rules::EDIT_TOOLS.contains(&req.tool.as_str())
+            && event["permission_mode"] == "default"
+            && req.suggestions.iter().any(rules::accepts_edits);
+        if !only_an_edit || self.wants_edits_asked(id) {
+            return false;
+        }
+        // Another call's card may have ended the turn: the edit is of that
+        // same turn, as the next card is (`turn_for_card`).
+        let look = |s: &mut Sess| (s.turn_id(), s.waking || !s.asks.is_empty());
+        let turn = match self.with(id, look) {
+            Some((None, true)) => self.turn_for_card(id).await,
+            looked => looked.and_then(|(turn, _)| turn),
+        };
+        let Some(turn) = turn else {
+            return false;
+        };
+        let question = json!({
+            "session_id": id, "turn_id": turn,
+            "function_id": "coder::update-file", "arguments": { "path": file },
+        });
+        let answer = self
+            .call("iii-cloud::handoff::allows", question, 2_000)
+            .await;
+        let covered = answer.is_ok_and(|a| a["allowed"] == true && a["handoff_id"].is_string());
+        if covered {
+            // The history of the conversation's activity says the fix did it.
+            // Claude Code checked the edit before it asked: it is made now.
+            self.call_void(
+                "harness::turn::report",
+                json!({ "session_id": id, "turn_id": turn, "kind": "progress", "file_changed_by_the_fix": true }),
+            );
+        }
+        covered
     }
 }
 
@@ -1210,8 +1296,13 @@ mod tests {
 
     /// The recorded Bash request, from Claude session `u1` in `cwd`.
     fn bash_event(cwd: &str, request_id: &str) -> Value {
+        recorded("bash", cwd, request_id)
+    }
+
+    /// The request recorded in `<name>.json`, as [`bash_event`].
+    fn recorded(name: &str, cwd: &str, request_id: &str) -> Value {
         let file = format!(
-            "{}/tests/fixtures/permission/bash.json",
+            "{}/tests/fixtures/permission/{name}.json",
             env!("CARGO_MANIFEST_DIR")
         );
         let mut event: Value =
@@ -1256,6 +1347,152 @@ mod tests {
         hook
     }
 
+    const ALLOWS: &str = "iii-cloud::handoff::allows";
+
+    // Prevents: a fix in Claude Code asking for each file of its own copy
+    // after the person's press covered them, or what it changed told as
+    // something they approved.
+    #[tokio::test]
+    async fn a_fix_changes_its_own_copy_with_no_card() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        tests_support::reply(&w, ALLOWS, |asked| {
+            let its_own = asked["arguments"]["path"] == "/copies/fix/src/billing.ts";
+            json!({ "allowed": its_own, "handoff_id": its_own.then_some("h1") })
+        });
+        // The copy is not in the folder Claude Code runs in.
+        for (i, name) in ["edit", "write-outside"].into_iter().enumerate() {
+            let mut event = recorded(name, &cwd, &format!("r{i}"));
+            event["tool_input"]["file_path"] = json!("/copies/fix/src/billing.ts");
+            let output = w.on_hook(event, Abort::default()).await.unwrap();
+            assert_eq!(
+                output["hookSpecificOutput"]["decision"],
+                json!({ "behavior": "allow" })
+            );
+        }
+        assert!(calls_to(&w, "harness::ask::open").is_empty());
+        assert_eq!(
+            calls_to(&w, ALLOWS)[0],
+            json!({ "session_id": "c1", "turn_id": "t1", "function_id": "coder::update-file",
+                "arguments": { "path": "/copies/fix/src/billing.ts" } })
+        );
+        let told = json!({ "session_id": "c1", "turn_id": "t1", "kind": "progress",
+            "file_changed_by_the_fix": true });
+        let reports = || {
+            let mut reports = calls_to(&w, "harness::turn::report");
+            reports.retain(|report| report["file_changed_by_the_fix"] == true);
+            reports
+        };
+        assert_eq!(reports(), [told.clone(), told]);
+
+        // A file of the person's own folder: the worker says no, and the card opens.
+        let hook = asked(&w, recorded("edit", &cwd, "r9")).await;
+        assert_eq!(calls_to(&w, "harness::ask::open").len(), 1);
+        assert_eq!(reports().len(), 2);
+        hook.abort();
+    }
+
+    // Prevents: a sub-agent's edit of the fix's own copy asking the person,
+    // or missing from the history, because another one's card ended the turn.
+    #[tokio::test]
+    async fn a_fix_goes_on_changing_its_copy_while_another_card_waits() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        tests_support::reply(
+            &w,
+            ALLOWS,
+            |_| json!({ "allowed": true, "handoff_id": "h1" }),
+        );
+        tests_support::reply(&w, "harness::status", |_| json!({ "turn_id": "t1" }));
+        let command = asked(&w, bash_event(&cwd, "r1")).await;
+        w.with("c1", |s| s.turn = None);
+
+        let output = w.on_hook(recorded("edit", &cwd, "r2"), Abort::default());
+        assert_eq!(
+            output.await.unwrap()["hookSpecificOutput"]["decision"],
+            json!({ "behavior": "allow" })
+        );
+        assert_eq!(calls_to(&w, "harness::ask::open").len(), 1);
+        assert_eq!(calls_to(&w, ALLOWS)[0]["turn_id"], "t1");
+        let reports = calls_to(&w, "harness::turn::report");
+        let told = |r: &Value| r["file_changed_by_the_fix"] == true && r["turn_id"] == "t1";
+        assert_eq!(reports.iter().filter(|r| told(r)).count(), 1);
+        command.abort();
+    }
+
+    // Prevents: the press reaching anything but an edit Claude Code asks
+    // about for being one, or going over a rule of the person's.
+    #[tokio::test]
+    async fn anything_but_a_plain_edit_of_a_fix_is_for_the_person() {
+        let root = tempfile::tempdir().unwrap();
+        let w = worker(root.path());
+        let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
+        let yes = |_: &Value| json!({ "allowed": true, "handoff_id": "h1" });
+        tests_support::reply(&w, ALLOWS, yes);
+        let covered = async |event: &Value| {
+            let req = Request::from_event(event, now_ms());
+            let file = event["tool_input"]["file_path"].as_str();
+            w.changes_its_fix("c1", event, &req, file).await
+        };
+        let edit = recorded("edit", &cwd, "r1");
+        assert!(covered(&edit).await);
+
+        let with = |path: &str, value: Value| {
+            let mut event = edit.clone();
+            *event.pointer_mut(path).unwrap() = value;
+            event
+        };
+        for (why, event) in [
+            ("a command", bash_event(&cwd, "r2")),
+            ("another tool", with("/tool_name", json!("Read"))),
+            (
+                "no whole path",
+                with("/tool_input/file_path", json!("a.ts")),
+            ),
+            ("a plan", with("/permission_mode", json!("plan"))),
+            (
+                "more than an edit",
+                with("/permission_suggestions", json!([])),
+            ),
+        ] {
+            assert!(!covered(&event).await, "{why}");
+        }
+
+        // What the person wrote in Claude Code's settings.
+        let settings = Path::new(&cwd).join(".claude/settings.json");
+        std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+        for (text, goes_on) in [
+            (r#"{"permissions":{"ask":["Bash(git push:*)"]}}"#, true),
+            (r#"{"permissions":{"ask":["Edit(src/**)"]}}"#, false),
+            (r#"{"permissions":{"ask":["Write"]}}"#, false),
+            (r#"{"permissions":{"ask":["*"]}}"#, false),
+            ("{ not json", false),
+        ] {
+            std::fs::write(&settings, text).unwrap();
+            assert_eq!(covered(&edit).await, goes_on, "{text}");
+        }
+        std::fs::remove_file(&settings).unwrap();
+
+        // No clear yes.
+        type Reply = fn(&Value) -> Value;
+        let unclear: [Reply; 4] = [
+            |_| json!({ "__error": "function_not_found" }),
+            |_| json!({}),
+            |_| json!({ "allowed": true }),
+            |_| json!({ "allowed": false, "handoff_id": "h1" }),
+        ];
+        for reply in unclear {
+            tests_support::reply(&w, ALLOWS, reply);
+            assert!(!covered(&edit).await);
+        }
+        tests_support::reply(&w, ALLOWS, yes);
+        assert!(covered(&edit).await);
+        w.with("c1", |s| s.turn = None);
+        assert!(!covered(&edit).await, "no turn runs");
+    }
+
     // Prevents: a v2 card's choice landing as another decision in Claude
     // Code (contract §4), its rule not recorded, or its relay left
     // `applying`.
@@ -1281,7 +1518,7 @@ mod tests {
                 "dismissed": false, "by": { "channel": "chat", "user": "Pixel · 3f2a" },
             }))
             .await;
-        assert_eq!(answer, json!({ "delivered": true }));
+        assert_eq!(answer, json!({ "delivered": true, "decision": "allow" }));
         let output = hook.await.unwrap().unwrap();
         assert_eq!(
             output["hookSpecificOutput"]["decision"],
@@ -1365,11 +1602,13 @@ mod tests {
         let w = worker(root.path());
         let cwd = w.with("c1", |s| s.cwd.clone()).unwrap();
         let hook = asked(&w, bash_event(&cwd, "r1")).await;
-        w.on_answer(json!({
-            "session_id": "c1", "question_id": "cc_p_r1",
-            "answers": [{ "choice": DENY, "other": "Run only the billing tests" }],
-        }))
-        .await;
+        let told = w
+            .on_answer(json!({
+                "session_id": "c1", "question_id": "cc_p_r1",
+                "answers": [{ "choice": DENY, "other": "Run only the billing tests" }],
+            }))
+            .await;
+        assert_eq!(told, json!({ "delivered": true, "decision": "deny" }));
         let denied = hook.await.unwrap().unwrap();
         assert_eq!(
             denied["hookSpecificOutput"]["decision"],
@@ -1944,7 +2183,7 @@ mod tests {
                     "dismissed": false, "by": { "channel": "chat", "user": "Pixel · 3f2a" },
                 }))
                 .await;
-            assert_eq!(answer, json!({ "delivered": true }));
+            assert_eq!(answer, json!({ "delivered": true, "decision": "allow" }));
             let output = hook.await.unwrap().unwrap();
             assert_eq!(
                 output["hookSpecificOutput"]["decision"]["behavior"],

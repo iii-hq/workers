@@ -9,6 +9,7 @@
 
 pub mod accounts;
 pub mod accounts_facade;
+pub mod activity;
 pub mod agent_extend;
 pub mod agents;
 pub mod ask;
@@ -29,6 +30,7 @@ pub mod context_items;
 pub(crate) mod context_path;
 pub mod context_snapshot;
 pub mod contract;
+pub mod decisions;
 pub mod deferred;
 pub mod delegation;
 pub mod deletion_events;

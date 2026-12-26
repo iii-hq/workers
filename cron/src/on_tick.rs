@@ -15,10 +15,16 @@
 //! delivers the tick to the matched observers whose filters accept it. The
 //! handler returns the tick it is called with, so observers observe the tick.
 //! The function is private: only this worker calls it. It has one host per
-//! namespace, so every expression fires once.
+//! namespace, so every expression fires once. A run asked for by hand is a
+//! tick for one observer only ([`Fire::only`]).
+//!
+//! Each tick starts a trace of its own: what its observers' calls came to is
+//! read there ([`crate::went`]).
 
 use std::sync::Arc;
 
+use chrono::DateTime;
+use iii_helpers::observability::opentelemetry::trace::FutureExt;
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::{FunctionRef, IIIConnectionState};
 use iii_sdk::{
@@ -29,6 +35,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::activities::{Provider, fire_context};
+use crate::bus::new_trace;
 use crate::scheduler::{Scheduler, Ticker};
 use crate::titles;
 
@@ -68,19 +76,39 @@ pub struct CronTick {
     pub actual_time: String,
 }
 
+/// What the function is called with.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub struct Fire {
+    #[serde(flatten)]
+    pub tick: CronTick,
+    /// The one observer it is for, when somebody asked for a run by hand:
+    /// the others of its expression do not get it. Never in the output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<String>,
+}
+
 /// Sets the hooks of [`ON_TICK_FN`] over `scheduler` by id, then registers
 /// it, so the hooks run for every observer.
 ///
 /// `changed` hears of each observer, by its id, once it is added (`true`) or
-/// removed.
-pub fn register(iii: &IIIClient, scheduler: Arc<Scheduler>, changed: Changed) -> FunctionRef {
-    let hooks = OnTickHooks { scheduler, changed };
+/// removed; `activities` once the scheduler holds or has released its job.
+pub fn register(
+    iii: &IIIClient,
+    scheduler: Arc<Scheduler>,
+    activities: Arc<Provider>,
+    changed: Changed,
+) -> FunctionRef {
+    let hooks = OnTickHooks {
+        scheduler,
+        activities,
+        changed,
+    };
     iii.on_observer_added_for(ON_TICK_FN, hooks.clone());
     iii.on_observer_removed_for(ON_TICK_FN, hooks);
     // Each tick goes to the observers of its expression.
     iii.on_observation_match_for(
         ON_TICK_FN,
-        Match::predicate(|obs, call| same_expression(obs.args_value(), &call.input)),
+        Match::predicate(|obs, call| wants(obs.id(), obs.args_value(), &call.input)),
     );
 
     iii.register_function(
@@ -102,17 +130,21 @@ pub fn clear_hooks(iii: &IIIClient) {
 
 /// The function's handler: the tick it is called with is what observers
 /// observe.
-fn on_tick(tick: CronTick) -> Result<CronTick, Error> {
-    Ok(tick)
+fn on_tick(fire: Fire) -> Result<CronTick, Error> {
+    Ok(fire.tick)
 }
 
 /// The match hook's question: do an observer's args and a call's input name
-/// the same `expression`?
-fn same_expression(args: &Value, input: &Value) -> bool {
+/// the same `expression`, and is the call for it?
+fn wants(observer_id: &str, args: &Value, input: &Value) -> bool {
     fn expression(value: &Value) -> Option<&str> {
         value.get("expression")?.as_str()
     }
     expression(args).is_some_and(|wanted| expression(input) == Some(wanted))
+        && input
+            .get("only")
+            .and_then(Value::as_str)
+            .is_none_or(|only| only == observer_id)
 }
 
 /// Hears of an observer added (`true`) or removed.
@@ -122,6 +154,9 @@ pub type Changed = Arc<dyn Fn(&str, bool) + Send + Sync>;
 #[derive(Clone)]
 pub struct OnTickHooks {
     scheduler: Arc<Scheduler>,
+    /// Told after the scheduler holds or has released a job, so the
+    /// schedules the control plane sees are the ones that fire.
+    activities: Arc<Provider>,
     changed: Changed,
 }
 
@@ -132,6 +167,9 @@ impl AddedHook for OnTickHooks {
         // Retained before the ack: the first fire after the observer becomes
         // active reaches it.
         admit(&self.scheduler, obs.id(), &expression).await?;
+        self.activities
+            .scheduled(obs.id(), &expression, obs.target())
+            .await;
         tracing::info!(observer = %obs.id(), target = %obs.target(), expression = %expression, "cron::on-tick observer added");
         (self.changed)(obs.id(), true);
         Ok(())
@@ -140,7 +178,9 @@ impl AddedHook for OnTickHooks {
 
 impl RemovedHook for OnTickHooks {
     async fn on_removed(&self, obs: Observer) {
-        self.scheduler.release(obs.id()).await;
+        if self.scheduler.release(obs.id()).await {
+            self.activities.removed(obs.id()).await;
+        }
         tracing::info!(observer = %obs.id(), "cron::on-tick observer removed");
         (self.changed)(obs.id(), false);
     }
@@ -164,16 +204,18 @@ async fn admit(
 /// observer.
 pub struct OnTickCaller {
     iii: Arc<IIIClient>,
+    /// Names the schedule a fire is made for, and learns of each fire.
+    activities: Arc<Provider>,
 }
 
 impl OnTickCaller {
-    pub fn new(iii: Arc<IIIClient>) -> Self {
-        Self { iii }
+    pub fn new(iii: Arc<IIIClient>, activities: Arc<Provider>) -> Self {
+        Self { iii, activities }
     }
 }
 
 impl Ticker for OnTickCaller {
-    fn tick(&self, tick: CronTick) -> bool {
+    fn tick(&self, run_id: &str, fire: Fire) -> bool {
         // A tick while the connection is down would wait in the SDK's report
         // buffer and reach its observers with every other one at reconnect:
         // it is skipped, like a fire while the worker is stopped.
@@ -182,21 +224,36 @@ impl Ticker for OnTickCaller {
         {
             return false;
         }
-        let input = match serde_json::to_value(&tick) {
+        let input = match serde_json::to_value(&fire) {
             Ok(input) => input,
             Err(error) => {
-                tracing::error!(expression = %tick.expression, %error, "cron tick did not serialize");
+                tracing::error!(expression = %fire.tick.expression, %error, "cron tick did not serialize");
                 return false;
             }
         };
         let iii = self.iii.clone();
+        let activities = self.activities.clone();
+        let trace = new_trace(run_id);
         tokio::spawn(async move {
+            let Fire { tick, only } = fire;
             let request = CallRequest {
                 action: Some(CallAction::Void),
                 ..CallRequest::new(ON_TICK_FN, input)
             };
-            if let Err(error) = iii.call(request).await {
+            // Whatever the observers start from this fire came from the
+            // schedule (D46).
+            let context = match &only {
+                Some(observer_id) => activities.context_of(observer_id),
+                None => fire_context(activities.reference_of(&tick.expression).await.as_deref()),
+            };
+            let call = iii_activity::with_context(&context, iii.call(request))
+                .with_context(trace)
+                .await;
+            if let Err(error) = call {
                 tracing::warn!(expression = %tick.expression, %error, "cron::on-tick call failed");
+            }
+            if let Ok(fired) = DateTime::parse_from_rfc3339(&tick.scheduled_time) {
+                activities.fired(&tick.expression, fired.to_utc()).await;
             }
         });
         true
@@ -252,7 +309,14 @@ mod tests {
             scheduled_time: "2026-10-20T00:00:00+00:00".into(),
             actual_time: "2026-10-20T00:00:00.004+00:00".into(),
         };
-        assert_eq!(on_tick(tick.clone()).unwrap(), tick);
+        // Whoever observes a run by hand gets a tick like any other.
+        for only in [None, Some("o1".to_string())] {
+            let fire = Fire {
+                tick: tick.clone(),
+                only,
+            };
+            assert_eq!(on_tick(fire).unwrap(), tick);
+        }
     }
 
     /// An observer wants the ticks of the expression in its args, and no
@@ -268,11 +332,17 @@ mod tests {
             })
             .unwrap()
         };
-        assert!(same_expression(&args, &tick("0 0 9 * * Mon-Fri")));
-        assert!(!same_expression(&args, &tick("0 0 10 * * Mon-Fri")));
-        assert!(!same_expression(&args, &json!({})));
-        assert!(!same_expression(&json!({}), &json!({})));
-        assert!(!same_expression(
+        assert!(wants("o1", &args, &tick("0 0 9 * * Mon-Fri")));
+        assert!(!wants("o1", &args, &tick("0 0 10 * * Mon-Fri")));
+        assert!(!wants("o1", &args, &json!({})));
+        // One made by hand is for the observer it was asked of.
+        let mut by_hand = tick("0 0 9 * * Mon-Fri");
+        by_hand["only"] = json!("o1");
+        assert!(wants("o1", &args, &by_hand));
+        assert!(!wants("o2", &args, &by_hand));
+        assert!(!wants("o1", &json!({}), &json!({})));
+        assert!(!wants(
+            "o1",
             &json!({ "expression": 5 }),
             &json!({ "expression": 5 })
         ));

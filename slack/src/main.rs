@@ -123,6 +123,9 @@ async fn main() -> Result<()> {
     // Serve the bridge HTTP routes if the bridge is configured.
     ingress::apply(&deps).await;
 
+    // The installed app is enough for the channel: say where it posts.
+    tokio::spawn(slack::channel::announce_until_said(deps.clone(), true));
+
     tracing::info!("slack worker ready, waiting for invocations");
     tokio::signal::ctrl_c().await?;
     tracing::info!("slack worker shutting down");

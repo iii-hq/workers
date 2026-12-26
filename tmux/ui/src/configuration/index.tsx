@@ -48,6 +48,7 @@ import {
 
 const NUMBER_DESCRIPTIONS: Record<NumberField, string> = {
   poll_interval_ms: 'How often sessions and agent states refresh.',
+  activity_poll_interval_ms: 'How often agents in panes are looked at for the control plane.',
   ports_interval_ms: 'How often processes and ports are scanned.',
   busy_window_ms: 'An agent counts as working if its pane changed this recently.',
   command_timeout_ms: 'How long one tmux command may run.',
@@ -421,6 +422,20 @@ export function TmuxConfigForm(props: ConfigFormProps) {
               onChange={(next) => change(withNumber(props.value, field, next))}
             />
           ))}
+        </SettingsList>
+      </SettingsSection>
+
+      <SettingsSection
+        title="Control plane"
+        description="Runs while the control plane watches, with no tmux page open."
+      >
+        <SettingsList>
+          <NumberSetting
+            field="activity_poll_interval_ms"
+            value={numberValue(model, 'activity_poll_interval_ms')}
+            error={error('/activity_poll_interval_ms')}
+            onChange={(next) => change(withNumber(props.value, 'activity_poll_interval_ms', next))}
+          />
         </SettingsList>
       </SettingsSection>
 

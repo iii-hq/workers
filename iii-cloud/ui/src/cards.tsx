@@ -14,6 +14,7 @@ import {
   isFailedDeploy,
   needsAction,
   PAGE_ID,
+  PUSH_ID,
   peopleToDecide,
   planHeld,
   planLine,
@@ -25,6 +26,7 @@ import { openDeploy } from './openDeploy'
 import { PROPOSE_ID, ProposeCard, ProposeRefused, proposeError } from './ProposeCard'
 import { Dot, StatePill } from './parts'
 import type { Route } from './route'
+import { HeldSend } from './SendsView'
 import type { Check, Connection, Deploy, Proposal, SecretRequest } from './types'
 
 const CHIP_TONE = { success: 'ok', warning: 'warn', danger: 'alert', neutral: 'edge' } as const
@@ -273,7 +275,9 @@ function render(host: Host, m: FunctionCallMessage): ReactNode | null {
 export function createCloudRenderer(host: Host): FunctionCallRenderer {
   return {
     id: 'iii-cloud/page.js#renderer',
-    isMatch: (fid) => CALL_IDS.includes(fid),
+    isMatch: (fid) => fid === PUSH_ID || CALL_IDS.includes(fid),
+    tryRenderPreview: (m) => (m.functionId === PUSH_ID ? <HeldSend host={host} message={m} /> : null),
+    rowSummary: (m) => (m.functionId === PUSH_ID ? { title: 'Send a fix to GitHub' } : null),
     tryRender: (m) => render(host, m),
     tryRenderDisplay: (m) => render(host, m),
     metadata: { display: true },

@@ -1,0 +1,79 @@
+// @vitest-environment jsdom
+import type { Host } from '@iii-dev/console-ui'
+import { act, type ButtonHTMLAttributes, type ReactElement, type ReactNode } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+const opened = vi.hoisted(() => [] as (string | null)[])
+vi.mock('@iii-dev/console-ui', () => {
+  const none = () => null
+  const box = ({ children }: { children?: ReactNode }) => <div>{children}</div>
+  const button = ({ variant: _v, size: _s, ...p }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: string; size?: string }) => <button {...p} />
+  const empty = ({ title, description, action }: { title: string; description: string; action?: { label: string; onClick: () => void } }) => (
+    <p>
+      {`${title}. ${description}`}
+      {action && <button onClick={action.onClick}>{action.label}</button>}
+    </p>
+  )
+  const settings = ({ configurationId }: { configurationId: string | null }) => {
+    if (configurationId) opened.push(configurationId)
+    return null
+  }
+  return { Badge: box, Button: button, IconButton: button, DropdownMenuItem: button, Switch: none, EmptyState: empty, Select: none, SegmentedControl: none, Skeleton: none, StatusPanel: ({ action }: { action?: ReactNode }) => <div>{action}</div>, WorkerConfigurationDialog: settings }
+})
+vi.mock('@iii-dev/console-ui/format', () => ({ errorCode: () => 'failed', errorMessage: String, formatBytes: String, formatRelative: String, formatDuration: String }))
+vi.mock('@iii-dev/native-ui-web/parts', () => ({ Meter: () => null }))
+vi.mock('./live', () => ({ useRead: () => ({ data: board, loading: false, error: null, refresh: () => undefined }) }))
+import { PoliciesView, ResourcesView } from './views'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const config = { budgets: { machine: {}, projects: {}, kinds: {} }, policies: [], priorities: [] }
+const summary = { machine: null, top: [], by_project: [], ports: [], cost_today: { usd: 1 }, capabilities: {} }
+let board: Record<string, unknown>
+const none = () => undefined
+const host = {} as Host
+
+let box: HTMLElement
+let unmount: () => void
+function draw(view: ReactElement) {
+  box = document.createElement('div')
+  const root = createRoot(box)
+  act(() => root.render(view))
+  unmount = () => act(() => root.unmount())
+}
+const press = (name: string) => act(() => [...box.querySelectorAll('button')].find((b) => b.textContent?.trim() === name)?.click())
+const budgets = () => box.querySelector('[aria-label="Budgets"]')?.textContent ?? ''
+
+beforeEach(() => {
+  opened.length = 0
+  const fleet = { on: true, at: 1, stale: false, budgets: [{ scope: '*', kind: 'daily_cost_usd', limit: 5, used_elsewhere: 0 }] }
+  board = { fleet, config, view: { summary, cpu: [], leases: [] }, policies: { effective: config, enforceable: {}, warnings: ["`x` can't run"] }, summary, active: [], leases: [], projectSeries: {} }
+})
+afterEach(() => unmount())
+
+const policies = <PoliciesView host={host} configurationId="maquina-a-control-plane" projects={[]} />
+const resources = <ResourcesView host={host} configurationId="maquina-a-control-plane" active={[]} projects={[]} onOpen={none} onStop={none} />
+
+it.each([
+  ['Set a budget', policies],
+  ['Edit budget', policies],
+  ['Edit', policies],
+  ['Change', resources],
+])('%s opens the settings of this worker, wherever the page is (D-135)', (name, view) => {
+  draw(view)
+  press(name)
+  expect(opened).toContain('maquina-a-control-plane')
+})
+
+it.each([['Policies', policies], ['Resources', resources]])('%s does not say there are no limits while the ones across machines hold (D-135)', (_, view) => {
+  draw(view)
+  expect(budgets()).not.toContain('No budget is set')
+  expect(budgets()).toContain('This machine has no budget of its own. The budgets across my machines still count. They change in iii cloud.')
+})
+
+it('with no limit anywhere it says so', () => {
+  board.fleet = { on: false, at: null, stale: false, budgets: [] }
+  draw(policies)
+  expect(budgets()).toContain('No budget is set. Agents start work as soon as they ask.')
+})

@@ -480,7 +480,7 @@ pub(crate) enum TurnEvent {
     /// this text a person reads.
     Remove(String),
     /// The person answered a card; the turn says whether it was its open one.
-    Answer(AnswerRequest, oneshot::Sender<bool>),
+    Answer(AnswerRequest, oneshot::Sender<AnswerResponse>),
     /// A message's text blocks the person sent while the turn runs, and the
     /// person's row, written before the agent gets the message; the turn says
     /// why it cannot take it now, else sends it to the agent.
@@ -641,11 +641,10 @@ impl Manager {
     /// the agent when the card is its open one.
     pub async fn answer(&self, key: &str, req: AnswerRequest) -> AnswerResponse {
         let (session_id, turn_id) = (req.session_id.clone(), req.turn_id.clone());
-        let (reply, delivered) = oneshot::channel();
+        let (reply, answered) = oneshot::channel();
         self.send_event(key, &session_id, &turn_id, TurnEvent::Answer(req, reply));
         // Dropped unanswered when no such turn runs, or it ended first.
-        let delivered = delivered.await.unwrap_or(false);
-        AnswerResponse { delivered }
+        answered.await.unwrap_or_default()
     }
 
     /// Hands a message the person sent while `turn_id` runs to that turn,

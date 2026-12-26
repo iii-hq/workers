@@ -9,6 +9,7 @@ import {
   Eyebrow,
   Skeleton,
 } from '@iii-dev/console-ui'
+import { formatDateTime } from '@iii-dev/console-ui/format'
 import { Bot, Ellipsis, ExternalLink, RotateCw } from '@iii-workers/icons'
 import { Fragment, type ReactNode, useState } from 'react'
 import { useCloud } from './api'
@@ -16,6 +17,7 @@ import * as cl from './cloud'
 import { useDeploymentStats } from './cloudData'
 import { type DeploymentList, useBars } from './EnvOverview'
 import { FailureCard, FailurePeek, FixButton, failureTitle } from './FailureCard'
+import { FixLineCard } from './fixLine'
 import { LOCKED_WHY, useLocked } from './hub'
 import { OpenInIde, workspaceDir } from './ide'
 import {
@@ -140,7 +142,7 @@ function sourceOf(o: Origin, type: string, branch: string | undefined, note: str
 /** A day's heading: "Today · Dec 14", "Wed · Dec 2". */
 function dayLabel(iso: string): string {
   const d = new Date(iso)
-  const md = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+  const md = formatDateTime(d, { date: { month: 'short', day: 'numeric' }, time: false, locale: 'en-US' })
   const wd =
     d.toDateString() === new Date().toDateString() ? 'Today' : d.toLocaleDateString('en-US', { weekday: 'short' })
   return `${wd} · ${md}`
@@ -195,7 +197,7 @@ function Kpis({
   const days = stats?.days ?? []
   const top = [...days].sort((a, b) => sum(b.counts) - sum(a.counts))[0]
   const busiest = top
-    ? `${new Date(`${top.date}T12:00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })} (${sum(top.counts)})`
+    ? `${formatDateTime(`${top.date}T12:00:00`, { date: { weekday: 'short', month: 'short', day: 'numeric' }, time: false, locale: 'en-US' })} (${sum(top.counts)})`
     : null
   return (
     <cl.KpiStrip label="Deployments in numbers">
@@ -369,7 +371,6 @@ export function Deployments({
                 variant="secondary"
                 size="sm"
                 icon={<Bot size={16} aria-hidden />}
-                label="Ask your agent to fix it"
               />
               {rollbackTo('sm')}
             </span>
@@ -393,6 +394,8 @@ export function Deployments({
           }
         />
       ) : null}
+      {/* The fix of another one that is ready, or at work: this failure has a button of its own (D-158). */}
+      {head ? <FixLineCard host={host} status={status} here={head.id} /> : null}
       {all.length ? <Kpis host={host} status={status} envId={envId} rows={all} live={live} /> : null}
       {all.length ? (
         <div className="iii-cloud-dfilters">

@@ -186,6 +186,36 @@ pub struct PendingApprovalRecord {
     /// Redacted — safe to forward to notification channels.
     #[serde(default)]
     pub arguments_excerpt: Value,
+    /// What the call does, and to what, in one line, written from the whole
+    /// arguments ([`crate::words`]). It may carry a command or a path: unlike
+    /// the excerpt it is for the person who decides, not for a channel.
+    /// Absent from a record an older gate wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
+    /// The call does something `words` does not say, or says shortened: who
+    /// shows the line offers the whole call beside it.
+    #[serde(default)]
+    pub words_cut: bool,
+    /// The person is asked about this function every time: the deployment's
+    /// `always_ask` lists it, or no grant lifts the hold. Who shows the call
+    /// offers no "approve always" beside it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub every_time: bool,
+    /// Why the agent makes the call, in its own words: the `description` it
+    /// wrote on it for the person. Theirs, never a fact of this gate. Absent
+    /// when it wrote none, and from an older gate or harness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    /// What the call deletes, when its arguments leave no doubt of it. Absent
+    /// says nothing: the call may delete all the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removes: Option<Removes>,
+    /// Of a fix's sending to GitHub, what the person decides on, as the worker
+    /// that makes it writes it (`iii-cloud::handoff::allows`): what changes,
+    /// where it goes and what can be taken back. Its title is `words`. Like
+    /// `why`, some of it is the agent's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sends: Option<Value>,
     /// ms epoch
     pub pending_at: i64,
 
@@ -223,6 +253,17 @@ pub struct PendingApprovalRecord {
     pub approved: bool,
 }
 
+/// The files and folders a call deletes, on this machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Removes {
+    /// Absolute, as the call says them: a link in one is not followed.
+    pub paths: Vec<String>,
+    /// The same, as `words` names them.
+    pub target: String,
+    /// A folder goes with everything in it.
+    pub recursive: bool,
+}
+
 /// Event of `approval::on-pending-created` — the inbox record just written,
 /// with `status: "pending"`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -256,6 +297,17 @@ pub enum ResolvedOutcome {
     Aborted,
 }
 
+impl ResolvedOutcome {
+    /// How a hold that no decision of this gate settled ended.
+    pub fn of(standing: Option<Standing>) -> Self {
+        match standing.map(Standing::decision) {
+            Some(ResolveDecision::Allow) => Self::Allow,
+            Some(ResolveDecision::Deny) => Self::Deny,
+            None => Self::Aborted,
+        }
+    }
+}
+
 /// Event of `approval::on-pending-resolved` — a pending call left the
 /// inbox. Called exactly once per record (gated on the record delete).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -264,6 +316,9 @@ pub struct PendingResolvedEvent {
     pub turn_id: String,
     pub function_call_id: String,
     pub function_id: String,
+    /// The `pending_at` of the hold that ended: the same call can be held
+    /// again under the same ids, and this says nothing of the new hold.
+    pub pending_at: i64,
     pub outcome: ResolvedOutcome,
     /// Operator-supplied on deny.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -273,6 +328,25 @@ pub struct PendingResolvedEvent {
     pub session_metadata: Option<JsonMap>,
     /// ms epoch
     pub resolved_at: i64,
+}
+
+/// Event of `approval::on-answered` — a person allowed or denied a held call,
+/// from any surface. Not called for a call a rule let through, nor for one
+/// that ended with nobody's answer (`outcome: "aborted"`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AnsweredEvent {
+    pub session_id: String,
+    pub function_call_id: String,
+    /// The `pending_at` of the hold that was answered: the same call can be
+    /// held again under the same ids, and each hold has its own answer.
+    pub pending_at: i64,
+    /// What the person said, also when a `never` rule then refused the call.
+    pub decision: ResolveDecision,
+    /// Tenancy routing, from the record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_metadata: Option<JsonMap>,
+    /// ms epoch
+    pub answered_at: i64,
 }
 
 // ---------------------------------------------------------------------------
@@ -293,6 +367,15 @@ pub struct HookCall {
     pub implicit_namespace: Option<String>,
     #[serde(default)]
     pub arguments: Value,
+    /// What the agent says the call is for. Absent from an older harness.
+    #[serde(default)]
+    pub description: Option<String>,
+    /// This gate held the call and a person's allow released it. The harness
+    /// says so to the gate's later observers of the same call: by then the
+    /// pending record is gone. Absent from an older harness, which still has
+    /// the marked record there.
+    #[serde(default)]
+    pub released: bool,
 }
 
 /// `result.details.error` on a dispatch failure. New harness versions fill
@@ -328,6 +411,34 @@ pub struct HookResult {
     pub details: HookResultDetails,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ParentTurn {
+    pub session_id: String,
+    pub turn_id: String,
+}
+
+/// A call of a fix that went on with nobody asked, kept with its result (its
+/// entry's `origin.without_ok`): the person's press covers it, or a rule, a
+/// mode or the policy let it. It is what the fix did, never what they approved.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct WithoutOk {
+    pub without_ok: FixDid,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct FixDid {
+    pub did: Did,
+    pub handoff_id: String,
+}
+
+/// What a fix does with no approval, as the history of its activity says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Did {
+    FileChangedByTheFix,
+    SentByTheFix,
+}
+
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct HookInput {
     #[serde(default)]
@@ -339,6 +450,10 @@ pub struct HookInput {
     /// Sub-agent depth (hooks run for child turns too).
     #[serde(default)]
     pub depth: i64,
+    /// On a sub-agent's turn, the turn that spawned it, as the harness keeps
+    /// it; an older harness does not say.
+    #[serde(default)]
+    pub parent: Option<ParentTurn>,
     /// The per-send tracing metadata (`metadata.fs_scope.root` is the
     /// user-picked session workspace, absolute + canonical).
     #[serde(default)]
@@ -352,10 +467,27 @@ pub struct HookInput {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct ArgumentsMutation {
+    pub arguments: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 #[serde(tag = "decision", rename_all = "lowercase")]
 pub enum HookOutput {
     Continue,
-    Deny { reason: String },
+    /// The call goes on with these arguments in place of its own.
+    #[serde(rename = "continue")]
+    ContinueWith {
+        mutations: ArgumentsMutation,
+    },
+    /// The call of a fix goes on with nobody asked.
+    #[serde(rename = "continue")]
+    ContinueFor {
+        annotations: WithoutOk,
+    },
+    Deny {
+        reason: String,
+    },
     Hold,
 }
 
@@ -421,13 +553,46 @@ pub struct ResolveRequest {
     /// call held in another namespace.
     #[serde(default)]
     pub namespace: Option<String>,
+    /// The `pending_at` of the record the person read. A call can be held
+    /// again under the same ids (for a folder it needs, after it was
+    /// allowed): with this set, a decision on the earlier hold settles
+    /// nothing and answers `resolved: false`.
+    #[serde(default)]
+    pub pending_at: Option<i64>,
+}
+
+/// The decision that stands for a hold: the first one the harness took.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Standing {
+    /// Allowed. Nothing says that the function ran.
+    Approved,
+    /// Allowed, and the function ran.
+    Ran,
+    Denied,
+}
+
+impl Standing {
+    pub fn decision(self) -> ResolveDecision {
+        match self {
+            Standing::Approved | Standing::Ran => ResolveDecision::Allow,
+            Standing::Denied => ResolveDecision::Deny,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct ResolveResponse {
-    /// false: unknown/already-resolved pending call.
+    /// true: this is the decision that counts, and an allowed function runs
+    /// after this answer or already did. false: it decided nothing, because
+    /// the call is unknown or was already resolved.
     pub resolved: bool,
-    /// Passthrough from harness::function::resolve.
+    /// The decision that stands, when another answer came first: what to tell
+    /// the person whose own did not count. Absent when it is not known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub standing: Option<Standing>,
+    /// Passthrough from harness::function::resolve: whether the turn goes on
+    /// without another decision.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn_resumed: Option<bool>,
 }
@@ -680,6 +845,12 @@ mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments_excerpt: json!({ "cmd": "ls" }),
+            words: None,
+            words_cut: false,
+            every_time: false,
+            why: None,
+            removes: None,
+            sends: None,
             pending_at: 100,
             session_title: None,
             session_description: None,
@@ -719,6 +890,12 @@ mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments_excerpt: json!({ "path": "/a/b/x" }),
+            words: None,
+            words_cut: false,
+            every_time: false,
+            why: None,
+            removes: None,
+            sends: None,
             pending_at: 100,
             session_title: None,
             session_description: None,

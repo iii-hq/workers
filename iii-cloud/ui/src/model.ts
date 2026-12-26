@@ -1,7 +1,8 @@
 import { formatDuration, formatRelative, unwrapEnvelope } from '@iii-dev/console-ui/format'
-import { clock } from './asked'
+import { clock, SEND_IT, shortDate } from './asked'
 import type { BarPart } from './StageBar'
 import type {
+  AgentRun,
   AgentState,
   AutoMode,
   Check,
@@ -9,13 +10,13 @@ import type {
   Connection,
   Deploy,
   DeploymentList,
-  DiagnosisEvidence,
-  DiagnosisView,
   HandoffKind,
   Health,
+  HeldCall,
   Members,
   Problem,
   Run,
+  Sends,
   Stage,
   Status,
   WorkerError,
@@ -131,6 +132,17 @@ const RUN_LABELS: Record<Stage['name'], string> = {
   healthcheck: 'Healthcheck',
 }
 export const stageLabel = (name: Stage['name']) => RUN_LABELS[name] ?? name
+
+/**
+ * What of the code failed in the local run that iii cloud does the same way, so it should fail there too. Only the
+ * build and the workers' start: anything else that stops a run may be this machine's.
+ */
+export const failsThereToo = (code: string | undefined): { what: string; why: string } | null =>
+  code === 'BUILD_FAILED'
+    ? { what: 'the build failed here', why: 'iii cloud runs the same build, so it should fail there too' }
+    : code === 'WORKERS_NOT_READY'
+      ? { what: "a worker didn't start here", why: 'iii cloud starts the same code, so it should fail there too' }
+      : null
 
 /** The right-hand cell of a run stage: counts for workers and routes, the status for the healthcheck, else the time. */
 export function stageTime(r: Run, s: Stage): string {
@@ -470,10 +482,10 @@ const PERSON_FIX: Record<string, string> = {
 }
 
 /** The faint "iii <cloud version>" the engine-mismatch row names, for the sentence that tells what to install. */
-const localEngineFix = (title: string) => {
-  const cloud = title.match(/cloud runs ([\w.\-+]+)/)?.[1]
-  return `Install iii ${cloud ?? 'the version iii cloud runs'} beside yours and set it in this worker's settings (iii binary).`
-}
+const localEngineFix = (title: string) =>
+  title.includes(' here, the cloud runs ')
+    ? 'Run `iii update` in a terminal, then check again.'
+    : "Install iii, or set where it is in this worker's settings (iii binary), then check again."
 
 const AGENT_SENTENCE =
   /^(?:verify|never|do not|don't|note only|info only|stage)\b|\byou(?:'ll|'re)?\b|\bthe person\b|\btool input\b|\bcall's input\b|::|harness|\bworktrees?\b|\b(?:log_tail|context\.\w+|run\.\w+|status\.\w+)/i
@@ -502,7 +514,8 @@ export function fixWords(
   owner: 'agent' | 'person' | 'none',
   title = '',
 ): string | null {
-  if (code === 'LOCAL_ENGINE_VERSION') return localEngineFix(title)
+  // With an iii newer than iii cloud's the worker sends no fix: nothing to do.
+  if (code === 'LOCAL_ENGINE_VERSION') return fix ? localEngineFix(title) : null
   if (owner !== 'agent' && code && PERSON_FIX[code]) return PERSON_FIX[code]
   if (!fix) return null
   const own = fix.trim().replace(/^in the worktree,\s*(\S)/i, (_, ch: string) => ch.toUpperCase())
@@ -556,12 +569,15 @@ export function activeSameKind(s: Status, kind: HandoffKind): boolean {
   return (a.kind ?? s.handoff_brief?.kind ?? 'ready') === kind
 }
 
+/** The items the agent was asked to fix (`Problem.id`s, `local_run`): [] is all of them. */
+export const askedFor = (s: Status): string[] => s.agent?.problem_ids ?? s.handoff_brief?.problem_ids ?? []
+
 /** The items the active ready hand-off covers: null when none is active, [] when it covers all. */
 export function agentScope(s: Status): string[] | null {
   const a = s.agent
   if (!a || !['starting', 'working', 'waiting_for_you', 'waiting', 'stalled', 'done'].includes(a.state)) return null
   if ((a.kind ?? s.handoff_brief?.kind ?? 'ready') !== 'ready') return null
-  return a.problem_ids ?? s.handoff_brief?.problem_ids ?? []
+  return askedFor(s)
 }
 
 /** An active ready hand-off covers this item (`Problem.id` or `local_run`). */
@@ -569,6 +585,15 @@ export function inAgentScope(s: Status, id: string): boolean {
   const scope = agentScope(s)
   return scope !== null && (scope.length === 0 || scope.includes(id))
 }
+
+/** The commit of the deploy on its way to `envId`: pressed here or elsewhere, with no deployment yet. */
+export const sendingTo = (
+  s: Pick<Status, 'project' | 'sending' | 'sending_deploys'>,
+  envId: string | null | undefined,
+): string | null =>
+  (s.project?.environment?.id === envId
+    ? s.sending
+    : s.sending_deploys?.find((d) => d.environment_id === envId)?.commit) ?? null
 
 /** The deploy-fix agent is on this deployment (an older worker's brief names none: then it is). */
 export const fixingThis = (s: Status, d: Deploy) =>
@@ -615,6 +640,28 @@ export function mergedAndLive(s: Status, serving?: { id: string; sha: string } |
   if (!d) return false
   const sha = 'sha' in d ? d.sha : d.commit.sha
   return s.deploys.find((x) => x.id === d.id)?.pr === p.number || sha === p.head_sha || sha === s.check?.commit
+}
+
+/** This check was deployed, by the worker or by its pull request merged on GitHub: it is no next step. */
+export const wentUp = (s: Status, c: Check): boolean =>
+  (!!c.went_up && !s.deploys.some((d) => d.check_id === c.id && d.outcome === 'canceled')) ||
+  (s.pr?.state === 'MERGED' &&
+    s.pr.head_sha === c.commit &&
+    s.deploys.some((d) => d.environment_id === c.environment_id && Date.parse(d.created_at) > Date.parse(c.checked_at)))
+
+/**
+ * What came after a failed deployment: the first one that went live, or the one its fix goes out with now. `fix`: it
+ * has this one's fix, by the worker's record. Null when it still has to be fixed. Rolling back fixes nothing.
+ */
+export function cameOf(s: Status, failed: Deploy): { deploy: Deploy; fix: boolean; live: boolean } | null {
+  const later = s.deploys
+    .filter((d) => d.environment_id === failed.environment_id && d.number > failed.number && d.type !== 'rollback')
+    .sort((a, b) => a.number - b.number)
+  const has = (d: Deploy) => !!d.fixes?.includes(failed.id)
+  const live = later.find((d) => d.outcome === 'ready')
+  if (live) return { deploy: live, fix: has(live), live: true }
+  const out = later.find((d) => d.outcome === 'running' && has(d))
+  return out ? { deploy: out, fix: true, live: false } : null
 }
 
 /** The repository's default branch, as the worker reports it. */
@@ -735,9 +782,6 @@ export function liveOf(list: CloudDeployment[] | null | undefined, nextCursor?: 
   return { label: 'Nothing live yet', tone: 'ghost', sha: null }
 }
 
-/** 3 Dec: a short date in English whatever the browser's language. */
-export const shortDate = (iso: string) => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })
-
 /** 14:34 today, else 3 Dec. */
 export function when(iso: string): string {
   return new Date(iso).toDateString() === new Date().toDateString() ? clock(iso) : shortDate(iso)
@@ -816,6 +860,26 @@ export function deployOrigin(
   return { by, from, checked, pr, origin, line: `${origin}${checked ? ' · checked' : ', not checked'}` }
 }
 
+/**
+ * The pull request whose merge brought a deployment, when it takes another environment of the project into this one
+ * (D-225). GitHub says the number in the commit ("Merge pull request #1 from ada/iii-cloud/test", "… (#1)"); which
+ * environment, its branch there or the title `iii-cloud::promote` gave it (`Promote test to production: 12 commits`).
+ */
+export function promotedBy(s: Status, d: Deploy): { pr: string; from: string } | null {
+  const envs = s.project?.environments ?? []
+  const to = envs.find((e) => e.id === d.environment_id)
+  const lines = (d.commit.message ?? '').split('\n')
+  const merge = /^Merge pull request #(\d+) from [^/\s]+\/(\S+)/.exec(lines[0])
+  const pr = merge?.[1] ?? /\(#(\d+)\)\s*$/.exec(lines[0])?.[1]
+  if (!to || !pr) return null
+  const titled = (name: string) => {
+    const title = `Promote ${name} to ${to.name}`
+    return lines.some((l) => l.startsWith(title) && /^(?:[:\s]|$)/.test(l.slice(title.length)))
+  }
+  const from = envs.find((e) => e.id !== to.id && (e.branch === merge?.[2] || titled(e.name)))
+  return from ? { pr, from: from.name } : null
+}
+
 // Colour codes (with or without their escape character), and the lines that are only drawing.
 export const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;]*[A-Za-z]|\\[[0-9;]*m(?![\\w.-]*\\])`, 'g')
 const DRAWING = /^[\s\-=_*#~.\u2500-\u257f]+$/
@@ -863,6 +927,40 @@ export function runTail(log: string[], max = 6, names: string[] = []): string[] 
   if (!pick) return kept.slice(-max).map((l) => l.raw)
   const f = pick.from
   return kept.slice(f, f + max).map((l) => l.raw)
+}
+
+/** The call the agent waits on for the person's OK; null when it waits for nothing of the kind. */
+export function heldCall(a: AgentRun | null | undefined): HeldCall | null {
+  if (!a || a.state !== 'waiting_for_you' || a.question_source !== 'approval' || a.unreachable) return null
+  return a.approval ?? null
+}
+/** "wants to delete testes/dist, with everything in it"; the function's name when the machine has no words for it. */
+export const wantsTo = ({ words, function_id: fn, namespace: ns }: HeldCall) => {
+  const what = words
+    ? words.charAt(0).toLowerCase() + words.slice(1).replace(/\.$/, '')
+    : fn && words === null
+      ? `call ${fn}`
+      : 'do something that needs your OK'
+  return `wants to ${what}${ns ? `, in ${ns}` : ''}`
+}
+
+/** The call with which a fix sends its branch to GitHub. */
+export const PUSH_ID = 'iii-cloud::handoff::push'
+
+/** One line for each change of a sending: "Adds the comma · brindes.py · Not tested". */
+export function sendLines(sends: Sends): string[] {
+  const tested = ({ tested, with: how }: Sends['changes'][number]) => {
+    if (tested === 'no') return 'Not tested'
+    if (tested !== 'said') return null
+    if (!how) return 'Tested, the agent says'
+    return how === 'run' ? 'Tested when it runs here' : `Tested with ${how}, the agent says`
+  }
+  const lines = sends.changes.map((c) => {
+    const what = c.what ?? (sends.changes.length > 1 ? 'Also changes, with no word of the agent' : null)
+    return [what, c.files.map((f) => f.file).join(', '), tested(c)].filter(Boolean).join(' · ')
+  })
+  const more = sends.more_files ?? 0
+  return more > 0 ? [...lines, `${more} more ${more === 1 ? 'file' : 'files'}`] : lines
 }
 
 /**
@@ -918,8 +1016,59 @@ export function followUp(s: Status, kind: HandoffKind): boolean {
   if (!a || !['starting', 'working'].includes(a.state)) return false
   return (a.kind ?? s.handoff_brief?.kind ?? 'ready') !== kind
 }
-export const sendLabel = (s: Status, kind: HandoffKind, normal: string) =>
-  followUp(s, kind) ? 'Send to your agent' : normal
+
+/**
+ * The message of another hand-off waits in its chat for the person to send it, and this request would reach nobody: the
+ * worker takes it for that agent, which has not begun. A fix of a deployment, or of what is live, takes its place and
+ * begins (`fix::join`).
+ */
+export const draftFirst = (s: Status, kind: HandoffKind): boolean =>
+  followUp(s, kind) && unsent(s.agent) && kind !== 'deploy_fix' && kind !== 'live_fix'
+
+/**
+ * "Do it for me" is at work on this environment and the request goes into its chat: the worker starts no other agent
+ * (`handoff::create`). Only the check's problems do: a fix of a deployment, or of what is live, waits for that agent
+ * and then begins as its own (`fix::join`).
+ */
+const goesToAuto = (s: Status, kind: HandoffKind, envId: string | undefined): boolean => {
+  const a = s.agent
+  return (
+    kind === 'ready' &&
+    !!a &&
+    (a.kind ?? s.handoff_brief?.kind) === 'auto' &&
+    (a.environment_id ?? s.project?.environment?.id) === envId &&
+    ['starting', 'working', 'waiting'].includes(a.state)
+  )
+}
+
+/**
+ * What the press of a fix of this environment lets it do, said beside the button (`PressNote`). Outside production no
+ * pull request is opened; an environment that is not known counts as production, as in the worker (`leave.rs`). iii
+ * cloud says the same beside "Fix on <machine>" (`reachWords`). What goes to the automatic agent is under that button's
+ * words, not these: it asks as any chat, and deploys what is not production (`auto::deploy`). While a message waits to
+ * be sent, the button only leads to it.
+ */
+export const pressAllows = (s: Status, kind: HandoffKind, envId = s.project?.environment?.id): string => {
+  const p = s.project
+  if (draftFirst(s, kind) && (s.agent?.environment_id ?? p?.environment?.id) === envId) return SEND_IT
+  const env = p?.environments.find((e) => e.id === envId) ?? (p?.environment?.id === envId ? p?.environment : null)
+  if (goesToAuto(s, kind, envId))
+    return `This goes to the agent already working on ${env?.name ?? 'this environment'}. It asks for your OK as any chat here does${env?.production === false ? ', and deploys when the check passes.' : '. Nothing goes live.'}`
+  const sends =
+    env?.production === false
+      ? ' and pushes it to a branch of its own'
+      : ', pushes it to a branch of its own and opens the pull request'
+  return `Your agent edits a copy of your code, runs it on this machine${sends}, without asking. Your CI runs on that push. Nothing goes live.`
+}
+
+/** The same beside "Publish with your agent", which is only of production. `it`: the commits that go. */
+export const publishAllows = (it: string): string =>
+  `Your agent runs ${it} here in a copy of your code, changes the copy only if something breaks, pushes it to a branch of its own and opens the pull request, without asking. Your CI runs on that push. You deploy it.`
+
+export const sendLabel = (s: Status, kind: HandoffKind, normal: string) => {
+  if (draftFirst(s, kind)) return 'Open chat'
+  return followUp(s, kind) && !unsent(s.agent) ? 'Send to your agent' : normal
+}
 
 /** A page of an environment in the iii cloud console (default: the selected one): '' is its overview, else `config`, `deployments`, `deployments/<n>`, `new-environment`. */
 export function envPageUrl(s: Status, page: string, env?: string): string | null {
@@ -1389,6 +1538,20 @@ export function autoMessage(s: Status, mode: AutoMode): string {
     : `Take ${what} to iii cloud the whole way, ready for production.`
 }
 
+/**
+ * What the chat of a check or of "Do it for me" is called, short, as the worker names its own ("Fix #8 · production"):
+ * by the person's commits when one of them goes, else by the agent's work alone. In production, the commits only their
+ * folder has stay in it.
+ */
+export function workName(s: Status): string {
+  const { environment: env, checkout } = s.project ?? {}
+  if (!env) return 'iii cloud'
+  const stay = env.production ? (checkout?.unsent ?? []) : []
+  // With nothing live, all there is goes.
+  const goes = checkout?.not_served?.some((c) => !stay.some((x) => x.sha === c.sha)) ?? true
+  return `${goes ? 'Publish commits' : 'Prepare the deploy'} · ${env.name}`
+}
+
 /** The mode to recommend: a test while the environment is not production (or not imported yet). */
 export const recommendedMode = (s: Status): AutoMode => (s.project?.environment?.production ? 'production' : 'test')
 
@@ -1451,7 +1614,8 @@ export function pullRequestMessage(s: Status): string {
 }
 
 export function fixMessage(d: Deploy, s: Status): string {
-  return `The deploy ${sha7(d.commit.sha)} of ${envName(s) || 'this environment'} failed at ${failedStage(d)}. Fix it.`
+  const [sha, env] = [sha7(d.commit.sha), envName(s) || 'this environment']
+  return `${planHeld(d) ? `iii cloud's plan blocks ${sha} on ${env}` : `The deploy ${sha} of ${env} failed at ${failedStage(d)}`}. Fix it.`
 }
 
 /** A function result as the card gets it: the `details` of the harness envelope, null on an error. */
@@ -1691,35 +1855,14 @@ export function whatWaits(s: Status): string[] {
   const held = s.deploys.find((d) => d.environment_id === s.project?.environment?.id && needsAction(d))
   return [
     s.agent?.state === 'waiting_for_you' && !s.agent.unreachable && !chatDidntStart(s)
-      ? 'your agent has a question'
+      ? heldCall(s.agent)
+        ? 'your agent waits for your OK'
+        : 'your agent has a question'
       : null,
     secrets ? `${plural(secrets, 'secret')} ${secrets === 1 ? 'is' : 'are'} waiting` : null,
     held ? `deploy #${held.number} needs your action` : null,
     typed ? 'what you typed is not saved' : null,
   ].filter((w): w is string => !!w)
-}
-
-export type Diagnosed = { cause: string; nextStep: string; evidence: DiagnosisEvidence[] }
-/** The diagnosis when it has a likely cause and is done; the evidence it names, in the order it names it. */
-export function diagnosed(view: DiagnosisView | null | undefined): Diagnosed | null {
-  const d = view?.diagnosis
-  const r = d?.diagnosis.result
-  if (!d || d.diagnosis.state !== 'done' || r?.kind !== 'likely_cause') return null
-  const evidence = r.cause.evidence_ids.flatMap((id) => d.evidence.filter((e) => e.id === id))
-  return { cause: r.cause.text, nextStep: r.next_step, evidence }
-}
-
-const NOT_SET = /not set|undefined|missing|unset|required|empty/i
-/**
- * The variable a diagnosed failure lacks: a name its cause gives that a log line says is not set and the environment's
- * names do not have. The person's alone to set: the worker (problems.rs `missing_variable`) refuses to hand it to the agent.
- */
-export function missingVariable(d: Diagnosed, names: string[]): string | null {
-  const logs = d.evidence.filter((e) => e.locator.kind === 'log').map((e) => e.excerpt ?? '')
-  const named = (t: string): string[] => t.match(new RegExp(VARIABLE, 'g')) ?? []
-  return (
-    named(d.cause).find((n) => !names.includes(n) && logs.some((l) => NOT_SET.test(l) && named(l).includes(n))) ?? null
-  )
 }
 
 // ---- stage bars, the rollback and the watch (canvas "Next") ----
@@ -1820,6 +1963,19 @@ export function dealtIn(d: Timed, now = Date.now()): string {
 
 /** How long a deployment is watched after it goes live. */
 export const WATCH_MS = 600_000
+
+/**
+ * What iii cloud knows of the health of what went live at `since`. It answers `down` of an environment it has not
+ * looked at yet too, as of a moment before that or with no worker: that says nothing of what is live (D-205).
+ */
+export function healthNow<H extends { status: string; checked_at: string; workers?: unknown[] }>(
+  health: H | null | undefined,
+  since: string | null | undefined,
+): H | null {
+  if (health?.status !== 'down') return health ?? null
+  const before = !!since && Date.parse(health.checked_at) < Date.parse(since)
+  return before || health.workers?.length === 0 ? null : health
+}
 
 /** Restarts of the workers since `since`, from iii cloud's health: the marks on the timeline, and how many per worker. */
 export function watchOf(h: Health | null | undefined, since: string) {

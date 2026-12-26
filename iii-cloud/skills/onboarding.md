@@ -173,8 +173,8 @@ Call `iii-cloud::check`. Read `plan`, `here` and every problem.
 ## 5. Write the `cloud:` block
 
 Put `web`, `build`, `release` and `healthcheck` in the production compose
-file, so they are versioned with the code. The block needs the iii version iii cloud's engine runs on this machine:
-iii 0.26 refuses it. `LOCAL_ENGINE_VERSION` says when it is the wrong one.
+file, so they are versioned with the code. The block needs, on this machine, the iii version iii cloud's engine runs or a newer one:
+iii 0.26 refuses it. `LOCAL_ENGINE_VERSION` blocks when yours is too old.
 Only iii cloud's plan checks the block's content.
 
 ## 6. The web part
@@ -212,17 +212,18 @@ On a failed stage, read `run.error` and `run.log_tail`, and the code in `iii-clo
 
 ## 9. Commit, push, and for production open the pull request
 
+In a hand-off, one call does it: `iii-cloud::handoff::push` (step 5 of the "Fix loop" of `iii-cloud`). Without one:
+
 ```
 git add <the files you changed> && git commit -m "<message>"
-git push --force-with-lease -u origin HEAD
+git push -u origin HEAD
 gh pr create --base <environment branch> --head <fix branch> \
   --title "<title>" --body "<check.report>
 
 Changes: <one line of what you changed>"
 ```
 
-Run it from the worktree. The fix branch is `worktree.branch` of the brief
-(`project.workspace.branch`).
+Run it from the worktree. The fix branch is `project.workspace.branch`.
 
 An environment that is not production (`pushes_directly` in the brief) has no
 pull request: it gets an assisted deploy. Push only your fix branch, check and
@@ -238,11 +239,13 @@ own GitHub login. Run `iii-cloud::status {refresh: true}` to see the pull reques
 
 Your job ends when `check {run: true}` passed on the commit. Tell the person
 to review and deploy on the page: the "Merge and deploy…" button for production
-(its dialog merges and deploys), "Deploy <commit> to <env>" for any other
+(its dialog merges and deploys), the "Deploy" button for any other
 environment (an assisted deploy). Only the person deploys, merges, confirms a
 waiting deployment, rolls back, or writes variables and settings:
 `iii-cloud::deploy` and `iii-cloud::api::write` are denied to you, and you
-never do it another way (`gh pr merge`, raw HTTP), even when asked. The merge
+never do it another way (`gh pr merge`, raw HTTP), even when asked. (A ready
+fix that the person asks you to put live, in a chat of theirs that is no
+hand-off's, is another thing: the `iii-cloud` skill's Boundaries.) The merge
 is pinned to what you checked: the merged tree must equal the checked commit's
 tree, and its first parent must be the base. If the person merges on GitHub
 instead, tell them to confirm the waiting deployment on the page ("Confirm

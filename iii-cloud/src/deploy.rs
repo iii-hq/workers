@@ -729,39 +729,103 @@ async fn create_deployment(
     }
 }
 
-/// The environments with a deploy being sent.
-static SENDING: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// The environments something is being sent to, each with the commit that goes when it is a deploy.
+static SENDING: std::sync::Mutex<Vec<(String, Option<String>)>> = std::sync::Mutex::new(Vec::new());
+
+/// Keyed with the store's folder: one worker has one, a test process has many.
+fn sending_key(ctx: &Ctx, env: &str) -> String {
+    format!("{}:{env}", ctx.store.dir().display())
+}
+
+/// The commit of the deploy that is being sent to `env`: it has no deployment yet, or its answer
+/// is still to come.
+pub(crate) fn sending(ctx: &Ctx, env: &str) -> Option<String> {
+    let key = sending_key(ctx, env);
+    let busy = SENDING.lock().unwrap();
+    busy.iter().find(|(e, _)| *e == key)?.1.clone()
+}
+
+/// The same, of every environment.
+pub(crate) fn every_sending(ctx: &Ctx) -> Vec<SendingDeploy> {
+    let mine = sending_key(ctx, "");
+    let busy = SENDING.lock().unwrap();
+    let going = busy.iter().filter_map(|(key, commit)| {
+        Some(SendingDeploy {
+            environment_id: key.strip_prefix(&mine)?.to_owned(),
+            commit: Some(commit.clone()?),
+        })
+    });
+    going.collect()
+}
 
 /// Frees the environment when the deploy ends, however it ends.
-pub(crate) struct Sending(String);
+pub(crate) struct Sending {
+    ctx: Arc<Ctx>,
+    env: String,
+    /// A deploy goes, and not something else an agent does there.
+    deploy: bool,
+}
+
+impl Sending {
+    fn tell(&self) {
+        if !self.deploy {
+            return;
+        }
+        let going = SendingDeploy {
+            environment_id: self.env.clone(),
+            commit: sending(&self.ctx, &self.env),
+        };
+        let summary = match &going.commit {
+            Some(c) => format!("the deploy of {} is being sent", crate::ctx::short(c)),
+            None => "no deploy is being sent".to_owned(),
+        };
+        let ended = going.commit.is_none();
+        self.ctx
+            .emit(EventKind::Sending, &self.env, ended, summary, &going);
+    }
+}
 
 impl Drop for Sending {
     fn drop(&mut self) {
-        SENDING.lock().unwrap().retain(|e| *e != self.0);
+        let key = sending_key(&self.ctx, &self.env);
+        SENDING.lock().unwrap().retain(|(e, _)| *e != key);
+        self.tell();
     }
 }
 
 /// One deploy of an environment at a time (a second tab's call refuses): two
 /// could read the same manifest and one's switch back would undo the other's.
 /// Whatever an agent does to the environment waits for it too, and it for that.
-pub(crate) fn take(ctx: &Ctx, env: &EnvironmentInfo) -> Res<Sending> {
-    // Keyed with the store's folder: one worker has one, a test process has many.
-    let key = format!("{}:{}", ctx.store.dir().display(), env.id);
-    let mut busy = SENDING.lock().unwrap();
-    if busy.contains(&key) {
-        return Err(CloudError::new(
-            "DEPLOY_BUSY",
-            format!("A deploy of {} is already being sent.", env.name),
-        ));
+/// `commit`: of a deploy, what goes.
+pub(crate) fn take(ctx: &Arc<Ctx>, env: &EnvironmentInfo, commit: Option<String>) -> Res<Sending> {
+    let key = sending_key(ctx, &env.id);
+    let deploy = commit.is_some();
+    {
+        let mut busy = SENDING.lock().unwrap();
+        if busy.iter().any(|(e, _)| *e == key) {
+            return Err(CloudError::new(
+                "DEPLOY_BUSY",
+                format!("A deploy of {} is already being sent.", env.name),
+            ));
+        }
+        busy.push((key, commit));
     }
-    busy.push(key.clone());
-    Ok(Sending(key))
+    let going = Sending {
+        ctx: ctx.clone(),
+        env: env.id.clone(),
+        deploy,
+    };
+    going.tell();
+    Ok(going)
 }
 
 pub async fn deploy(ctx: &Arc<Ctx>, request: DeployRequest) -> Res<Deploy> {
-    let sel = crate::check::selected_for(ctx, request.handoff_id.as_deref()).await?;
-    let _sending = take(ctx, &sel.env)?;
-    send(ctx, request, sel, None).await
+    let sel = crate::kept::to_deploy(ctx, &request).await?;
+    let commit = ctx
+        .store
+        .read(|s| s.find_check(&request.check_id).map(|c| c.commit.clone()));
+    let _sending = take(ctx, &sel.env, Some(commit.unwrap_or_default()))?;
+    sent(ctx, request, sel, None).await
 }
 
 /// An agent's deploy, under the permit it was given: asked again before each write.
@@ -770,7 +834,23 @@ pub(crate) async fn deploy_for(
     request: DeployRequest,
     permit: &Permit,
 ) -> Res<Deploy> {
-    send(ctx, request, permit.sel.clone(), Some(permit)).await
+    sent(ctx, request, permit.sel.clone(), Some(permit)).await
+}
+
+/// Send it, then what is up with it: the kept fixes that it has.
+async fn sent(
+    ctx: &Arc<Ctx>,
+    request: DeployRequest,
+    sel: Selected,
+    permit: Option<&Permit>,
+) -> Res<Deploy> {
+    let (env, check) = (sel.env.id.clone(), request.check_id.clone());
+    // Boxed: it is the longest of them, and every caller would keep it whole.
+    let sent = Box::pin(send(ctx, request, sel, permit)).await;
+    // A merge stays when what comes after it fails.
+    crate::kept::went_live(ctx, &env, &check).await;
+    crate::taken_along::follow(ctx);
+    sent
 }
 
 async fn send(
@@ -827,7 +907,10 @@ async fn send(
             "The checked commit does not contain the base it was checked against. Check again.",
         ));
     }
-    let repo = crate::home::repository(ctx, request.handoff_id.as_deref())
+    let repo = sel
+        .project
+        .as_ref()
+        .map(|p| p.repository.clone())
         .ok_or_else(CloudError::no_project)?;
     let base = format!(
         "/teams/{}/environments/{}/deployments",
@@ -1201,13 +1284,7 @@ async fn send(
                     match crate::project::live_default_branch(&sel.workspace).await {
                         Ok(d) => (Some(d), true),
                         Err(_) => (
-                            ctx.store.read(|s| {
-                                let p = s.project.as_ref()?;
-                                // Another project's default branch says nothing about this one's.
-                                p.repository
-                                    .eq_ignore_ascii_case(&repo)
-                                    .then(|| p.default_branch.clone())?
-                            }),
+                            sel.project.as_ref().and_then(|p| p.default_branch.clone()),
                             false,
                         ),
                     };
@@ -1572,22 +1649,7 @@ async fn send(
     if let Some(id) = created.get("id").and_then(Value::as_str) {
         crate::home::keep_origin(ctx, request.handoff_id.as_deref(), id);
     }
-    let own = request.handoff_id.as_deref().and_then(|id| {
-        ctx.store
-            .read(|s| crate::home::origin(s, s.handoffs.iter().find(|h| h.is(id))?))
-    });
-    let (team, project) = ctx.store.read(|s| {
-        // Its own project's names, whatever is selected.
-        if let Some(o) = own {
-            return (o.team_slug, o.project_slug);
-        }
-        let p = s.project.as_ref();
-        (
-            p.and_then(|p| p.team.as_ref()).map(|t| t.slug.clone()),
-            p.and_then(|p| p.cloud_project.as_ref())
-                .map(|c| c.slug.clone()),
-        )
-    });
+    let (team, project) = sel.slugs();
     let mut record_ = to_deploy(
         &cfg.cloud_url,
         (team.as_deref(), project.as_deref(), &sel.env.name),
@@ -1605,6 +1667,7 @@ async fn send(
     record_.approved_by_worker = approved;
     record_.checked_ready = check.ready;
     record_.check_id = Some(check.id.clone());
+    record_.fixes = crate::kept::mends(ctx, &sel.env.id, &check).await;
     record_.by = permit.map(Permit::by);
     if record_.environment_id.is_empty() {
         record_.environment_id = sel.env.id.clone();
@@ -1669,7 +1732,8 @@ async fn push_env_branch(ws: &Path, branch: &str, commit: &str, expected: Option
     let refspec = format!("{commit}:refs/heads/{branch}");
     let out = tool::run(
         "git",
-        &["push", "origin", &refspec],
+        // The person's deploy is the one push a fix's worktree lets through to this branch.
+        &["-c", crate::fix::DEPLOYS, "push", "origin", &refspec],
         Some(ws),
         None,
         "TOOL_MISSING",

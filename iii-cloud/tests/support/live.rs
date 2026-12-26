@@ -731,20 +731,9 @@ pub fn moment() -> Moment {
 
 pub fn request(kind: HandoffKind) -> HandoffRequest {
     HandoffRequest {
-        check_id: None,
         kind,
-        deployment_id: None,
-        text: None,
-        candidate: None,
-        problem_ids: None,
-        draft: None,
-        mode: None,
-        intent: None,
-        context: None,
         environment_id: Some(COURIER.into()),
-        moment: None,
-        reach: None,
-        device: Default::default(),
+        ..Default::default()
     }
 }
 
@@ -909,6 +898,8 @@ pub fn found_ready(s: &Setup, handoff: &str, commit: &str) -> String {
                 manifest: None,
                 handoff_id: Some(handoff.into()),
                 commits: vec![],
+                unsent: vec![],
+                went_up: false,
             },
             false,
         )
@@ -972,9 +963,15 @@ impl Setup {
     }
 
     pub async fn stop(&self, id: &str) {
-        iii_cloud::handoff::stop(&self.h.ctx, HandoffStopRequest { id: id.into() })
-            .await
-            .unwrap();
+        iii_cloud::handoff::stop(
+            &self.h.ctx,
+            HandoffStopRequest {
+                id: id.into(),
+                waiting: None,
+            },
+        )
+        .await
+        .unwrap();
     }
 
     pub async fn brief(&self, id: &str) -> Value {

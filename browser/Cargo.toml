@@ -24,6 +24,8 @@ path = "src/lib.rs"
 iii-sdk = "=0.27.0"
 iii-worker-paths = { path = "../crates/worker-paths" }
 iii-config-client = { path = "../crates/config-client" }
+# The activity provider contract (src/activities.rs).
+iii-activity = { path = "../crates/activity" }
 iii-console-ui = { path = "../crates/console-ui" }
 # The native app for the iii app (src/native_ui.rs): descriptor, bundle, hot reload.
 iii-native-ui = { path = "../crates/native-ui" }

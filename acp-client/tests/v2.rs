@@ -898,7 +898,10 @@ async fn a_permission_card_asks_the_agents_title_and_says_why() {
         "dismissed": false, "_caller_worker_id": "w",
     });
     let delivered = s.host.invoke("acp-fake::harness::answer", answer).await;
-    assert_eq!(delivered.unwrap(), json!({"delivered": true}));
+    assert_eq!(
+        delivered.unwrap(),
+        json!({"delivered": true, "decision": "allow"})
+    );
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
     let answered = s.log().into_iter().find(|f| f["id"] == "perm-1").unwrap();
     assert_eq!(
@@ -957,7 +960,10 @@ async fn a_long_permanent_allow_is_cut_with_a_mark_and_shown_whole() {
         "dismissed": false, "_caller_worker_id": "w",
     });
     let delivered = s.host.invoke("acp-fake::harness::answer", answer).await;
-    assert_eq!(delivered.unwrap(), json!({"delivered": true}));
+    assert_eq!(
+        delivered.unwrap(),
+        json!({"delivered": true, "decision": "allow"})
+    );
     assert_eq!(s.completed("s1", "t1").await["status"], "completed");
     // The worker's own requests carry numeric ids too: the answer is the one with no method.
     let answered = s

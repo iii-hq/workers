@@ -1,0 +1,1063 @@
+{
+  "description": "What iii cloud runs of the code in some folders of this machine: for each folder its repository, branch and unpushed work, every iii cloud project it belongs to with its environments (what is live, what is on its way, the health, what waits for a person, the commits that are not live yet), and the commits made here. It only reads: the project selected on the page stays the same. When the person asks to publish the commits that are not live, call iii-cloud::publish.",
+  "function_id": "iii-cloud::project::status",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "description": "`iii-cloud::project::status` input.",
+    "properties": {
+      "chosen": {
+        "default": [],
+        "description": "iii cloud projects the person linked to these folders: each one the account can read comes in every folder's `projects`, with `how: chosen`.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "folders": {
+        "description": "Folders on this machine, at most 20; the answer has one entry for each, in this order.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "removed": {
+        "default": [],
+        "description": "iii cloud projects the person unlinked from these folders: they are not among the projects of this machine (`iii-cloud::status` `linked_projects`).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "folders"
+    ],
+    "title": "ProjectStatusRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "AccountState": {
+        "oneOf": [
+          {
+            "enum": [
+              "connected",
+              "signed_out"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "iii cloud did not answer: `projects` are the ones of `read_at`.",
+            "enum": [
+              "unreachable"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "iii cloud answered with an error: `projects` are the ones of `read_at`.",
+            "enum": [
+              "error"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Signed in with an API key, which reads one environment: no folder is linked.",
+            "enum": [
+              "api_key"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "BornCommit": {
+        "description": "A commit made on this machine.",
+        "properties": {
+          "at": {
+            "description": "When, in Unix milliseconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "folder_key": {
+            "description": "The worktree it was made in, as the harness's activities name it (`workspace_key`).",
+            "type": "string"
+          },
+          "sha": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "folder_key",
+          "sha"
+        ],
+        "type": "object"
+      },
+      "CheckoutBrief": {
+        "properties": {
+          "branch": {
+            "description": "Null when no branch is checked out.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "changed": {
+            "description": "Files that are in no commit as they are, one by one: a new folder counts each of its files, and what git ignores is not one.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "counted_at": {
+            "description": "When git counted both, in Unix milliseconds. Absent: it did not say, and they are not zero but not known.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "head": {
+            "type": "string"
+          },
+          "unpushed": {
+            "description": "Commits that are not on the branch's upstream or, without one, on no branch of origin.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "changed",
+          "head",
+          "unpushed"
+        ],
+        "type": "object"
+      },
+      "CommitLine": {
+        "properties": {
+          "message": {
+            "description": "The subject line.",
+            "type": "string"
+          },
+          "sha": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "message",
+          "sha"
+        ],
+        "type": "object"
+      },
+      "EnvironmentNeed": {
+        "properties": {
+          "count": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "kind": {
+            "description": "`deployment_waits`, `deployment_failed`, `start_failed`, `crash_loop` or `included_use_spent`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "count",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "FileIs": {
+        "enum": [
+          "new",
+          "deleted"
+        ],
+        "type": "string"
+      },
+      "FixCause": {
+        "enum": [
+          "found",
+          "not_found"
+        ],
+        "type": "string"
+      },
+      "FixChange": {
+        "description": "A change of a fix.",
+        "properties": {
+          "at": {
+            "description": "With `seen`: when that ended, in Unix milliseconds.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "files": {
+            "items": {
+              "$ref": "#/definitions/FixFile"
+            },
+            "type": "array"
+          },
+          "tested": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/Tested"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent: nobody said."
+          },
+          "what": {
+            "description": "The agent's words for it. Absent: it said nothing of these files.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "with": {
+            "description": "The command, as the agent ran it, or `run`: the app, run here by this worker.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "yours": {
+            "description": "The person's own commits changed these files, and the agent did not: nothing else is said of them. Of a sending, one commit of theirs, and `what` is its name.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "files"
+        ],
+        "type": "object"
+      },
+      "FixFile": {
+        "description": "A file a fix changed, as git has it.",
+        "properties": {
+          "added": {
+            "description": "Lines. Absent: the file is not text.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "file": {
+            "type": "string"
+          },
+          "is": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/FileIs"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent: it was there before, and still is."
+          },
+          "removed": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "type": "object"
+      },
+      "FixState": {
+        "oneOf": [
+          {
+            "enum": [
+              "starting",
+              "working",
+              "failed"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It waits for the person's answer.",
+            "enum": [
+              "asking"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Done and checked: the person can deploy it.",
+            "enum": [
+              "ready"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The person stopped it.",
+            "enum": [
+              "stopped"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "FixStatus": {
+        "description": "A fix one of this worker's agents has in hand.",
+        "properties": {
+          "about": {
+            "default": "",
+            "description": "What it is about: the deployment, the incident, `errors` or `unpublished`.",
+            "type": "string"
+          },
+          "asides": {
+            "description": "The messages of its chat, by id, that only asked for another fix: what the agent answered to them is not of this one.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "asked_in": {
+            "description": "The other conversations where the person asked for it, by session. Absent: they asked for it nowhere else.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "carries": {
+            "description": "With `ready`: the fixes that go up with it, the oldest first. `files` and its pull request have their changes too. Absent: none.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "cause": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/FixCause"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the agent saw the cause in what failed or in the code, or only took a guess at it. Absent: it did not say."
+          },
+          "changes": {
+            "description": "Of a fix that is ready, or goes with one: what it changed, as its agent told it, then the files it changed and said nothing of, and last, of `unpublished`, the ones that only the person changed (`yours`). Absent: git did not say.",
+            "items": {
+              "$ref": "#/definitions/FixChange"
+            },
+            "type": "array"
+          },
+          "check_id": {
+            "default": null,
+            "description": "When `ready`, what `iii-cloud::deploy` takes: the check that passed, and the pull request (none on an environment that is not production).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "checked_at": {
+            "description": "When the fix's commit last passed the check.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "commit": {
+            "default": null,
+            "description": "When `ready`, the commit that passed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "commits": {
+            "description": "With `ready`, of `unpublished`: the person's own commits that go live with it, the newest first, at most 50. While nothing is live there, only the newest. Absent: none of theirs goes, or git did not say.",
+            "items": {
+              "$ref": "#/definitions/CommitLine"
+            },
+            "type": "array"
+          },
+          "deployed": {
+            "description": "Once it was put up: the deployment that has it, also while its agent answers something else and it is not `ready`. Absent: it was not, or nobody knows its deployment.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "deployment_id": {
+            "description": "The deployment that failed, when it is about one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "deployment_number": {
+            "description": "Its number, as the person knows it. Absent: it is about no deployment, or iii cloud did not say it.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "environment_id": {
+            "type": "string"
+          },
+          "files": {
+            "description": "Files the fix changes.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "fixed_by": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/FixedBy"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With `failed` and `why: already_fixed`: the ready fix that fixes this failure too. Its agent began over that one, saw the cause, and changed nothing after it. Absent: that one is not here any more."
+          },
+          "goes_with": {
+            "description": "With `stopped` and `why: replaced`: the fix that has its commits. That one's deploy puts both up, and this one has none of its own while that one is ready.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "handoff_id": {
+            "type": "string"
+          },
+          "incident_id": {
+            "description": "The incident it is about, as it was given: the worker does not read it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "leaves_out": {
+            "description": "With `ready`: the ones that only their folder has, and that stay behind when it goes.",
+            "items": {
+              "$ref": "#/definitions/CommitLine"
+            },
+            "type": "array"
+          },
+          "more_files": {
+            "description": "The files it changed that are not in `changes`, which has 60 at most.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "pull_request": {
+            "default": null,
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "pull_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "review": {
+            "description": "Asked for with \"Do it for me\": what goes live, and what it creates there, is the person's to read at its review on the page first.",
+            "type": "boolean"
+          },
+          "risk": {
+            "default": null,
+            "description": "Why it asks before it fixes: `prompt_injection`, `asks_for_secrets` or `destructive`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/definitions/FixState"
+          },
+          "takes": {
+            "description": "Of `unpublished`: how many of the person's commits it was asked to take live, also once it did. Absent: none.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "waits_for": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/WaitsFor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Another agent it waits for: it is in the queue of its environment, and nothing of it began. Absent: it is its turn, it goes, or it is over."
+          },
+          "why": {
+            "description": "Why it failed, a short code.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "worker": {
+            "description": "The worker of the app it is about, when it was asked for one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "environment_id",
+          "files",
+          "handoff_id",
+          "session_id",
+          "state"
+        ],
+        "type": "object"
+      },
+      "FixedBy": {
+        "description": "The fix that has another failure's fix in it.",
+        "properties": {
+          "about": {
+            "description": "What it is about, as its own `about` says.",
+            "type": "string"
+          },
+          "handoff_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "about",
+          "handoff_id"
+        ],
+        "type": "object"
+      },
+      "FolderStatus": {
+        "properties": {
+          "checkout": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/CheckoutBrief"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null without git, without a commit, and when git does not say where it is within 5 seconds."
+          },
+          "commits": {
+            "description": "The commits born on this machine in the last 14 days, in any worktree of the repository, newest first.",
+            "items": {
+              "$ref": "#/definitions/BornCommit"
+            },
+            "type": "array"
+          },
+          "folder": {
+            "description": "As it was asked.",
+            "type": "string"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/definitions/LinkedProject"
+            },
+            "type": "array"
+          },
+          "repository": {
+            "description": "`owner/name` of its GitHub origin.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "root": {
+            "description": "The top of its git repository.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "why": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/NoProject"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it has no iii cloud project; null when it has one, and when iii cloud could not be read."
+          }
+        },
+        "required": [
+          "commits",
+          "folder",
+          "projects"
+        ],
+        "type": "object"
+      },
+      "LinkedEnvironment": {
+        "properties": {
+          "branch": {
+            "description": "The branch it follows; null in a project without a repository.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "current": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/LiveDeployment"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What serves it now."
+          },
+          "health": {
+            "description": "`healthy`, `degraded`, `down` or `stopped`; null when iii cloud does not know, or has not looked at what is live yet.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "latest": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/NewestDeployment"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its newest deployment, when that is not `current`."
+          },
+          "name": {
+            "type": "string"
+          },
+          "needs": {
+            "description": "What waits for a person in it.",
+            "items": {
+              "$ref": "#/definitions/EnvironmentNeed"
+            },
+            "type": "array"
+          },
+          "not_live": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/NotLive"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the folder has and it does not serve: for production, for an environment that follows the folder's branch, and for one that had a fix or a deployment from this folder. While the person's commits wait for their press there, only the ones that go. Null for the others, while nothing is live, and when the commit it serves is not in the folder and can't be fetched."
+          },
+          "production": {
+            "type": "boolean"
+          },
+          "status": {
+            "description": "`active`, `stopped` or `deleting`.",
+            "type": "string"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "needs",
+          "production",
+          "status"
+        ],
+        "type": "object"
+      },
+      "LinkedHow": {
+        "description": "Why a project is a folder's; the first that holds.",
+        "oneOf": [
+          {
+            "description": "The person linked it (`chosen` in the request).",
+            "enum": [
+              "chosen"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The person used it from this folder, on this worker's page.",
+            "enum": [
+              "used"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "It is built from the folder's repository.",
+            "enum": [
+              "repository"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "LinkedProject": {
+        "properties": {
+          "environments": {
+            "items": {
+              "$ref": "#/definitions/LinkedEnvironment"
+            },
+            "type": "array"
+          },
+          "how": {
+            "$ref": "#/definitions/LinkedHow"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "team_id": {
+            "type": "string"
+          },
+          "team_slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "environments",
+          "how",
+          "id",
+          "name",
+          "slug",
+          "team_id",
+          "team_slug"
+        ],
+        "type": "object"
+      },
+      "LiveDeployment": {
+        "properties": {
+          "commits": {
+            "description": "The last 10 commits it serves, newest first, as the folder's git has them.",
+            "items": {
+              "$ref": "#/definitions/CommitLine"
+            },
+            "type": "array"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "made": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/MadeHere"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Of production: which of the folder's `commits` it runs. Null when the folder does not have what is live, or its git did not answer."
+          },
+          "number": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "pull_head": {
+            "description": "The head of the pull request that brought `sha`, when `sha` was not born on this machine: GitHub makes another commit in a squash.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rollback": {
+            "default": false,
+            "description": "It put an earlier deployment back, so it brought no new code.",
+            "type": "boolean"
+          },
+          "sha": {
+            "description": "Null for code a CI sent without saying its commit.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "commits",
+          "id",
+          "number"
+        ],
+        "type": "object"
+      },
+      "MadeHere": {
+        "description": "The commits made on this machine, in any worktree, against what is live. One in neither list was amended, rebased or left behind with its branch, and says nothing.",
+        "properties": {
+          "live": {
+            "description": "What is live has them, itself or through the pull request that GitHub squashed.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "not_live": {
+            "description": "It does not, and a branch still does.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "live",
+          "not_live"
+        ],
+        "type": "object"
+      },
+      "NewestDeployment": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "number": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "sha": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stage": {
+            "description": "The stage it is in, or where it failed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "`queued`, `in_progress`, `needs_action`, `failed`, `canceled`, `ready` or `replaced`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "number",
+          "status"
+        ],
+        "type": "object"
+      },
+      "NoProject": {
+        "oneOf": [
+          {
+            "enum": [
+              "no_git",
+              "no_commits"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The folder is not there.",
+            "enum": [
+              "no_folder"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "No `origin` remote on GitHub.",
+            "enum": [
+              "no_github"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "No iii cloud project of the person's teams uses its repository.",
+            "enum": [
+              "not_in_iii_cloud"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "NotLive": {
+        "properties": {
+          "commits": {
+            "description": "Newest first, at most 50.",
+            "items": {
+              "$ref": "#/definitions/CommitLine"
+            },
+            "type": "array"
+          },
+          "count": {
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "on_github": {
+            "description": "How many of them are already on the branch the environment follows, as of the last fetch.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "served": {
+            "description": "The commit the environment serves, which the count starts from. The commits of the pull request that GitHub squashed into it are live too.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "commits",
+          "count",
+          "on_github",
+          "served"
+        ],
+        "type": "object"
+      },
+      "Tested": {
+        "description": "Whether a change was tested, and who says it.",
+        "oneOf": [
+          {
+            "description": "This machine saw what the agent says tests it run after the last edit of its files, and pass.",
+            "enum": [
+              "seen"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent says so, and this machine did not see it.",
+            "enum": [
+              "said"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The agent says it did not test it.",
+            "enum": [
+              "no"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "WaitsFor": {
+        "description": "What a fix in the queue waits for.",
+        "properties": {
+          "asks": {
+            "description": "That agent waits for the person's answer, and the queue with it.",
+            "type": "boolean"
+          },
+          "deployment_number": {
+            "description": "The number of the deployment that agent fixes. Absent: it fixes no deployment, or its number is not known.",
+            "format": "uint64",
+            "minimum": 0.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "draft": {
+            "description": "That agent has not begun: its message is a draft in a chat of this machine, and the queue waits for the person to send it. After 30 minutes the queue goes on without it. Absent: false.",
+            "type": "boolean"
+          },
+          "handoff_id": {
+            "description": "The hand-off whose agent is before it: of another fix, or of a check, which is not in the list of fixes before it is ready.",
+            "type": "string"
+          },
+          "position": {
+            "description": "Its place, from 1: the first begins when that agent ends.",
+            "format": "uint32",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "risk": {
+            "default": null,
+            "description": "With `asks`, the risk that agent asks about, as `FixStatus` says one. It is of that agent, and not of the fix that waits.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "asks",
+          "handoff_id",
+          "position"
+        ],
+        "type": "object"
+      }
+    },
+    "description": "`iii-cloud::project::status` output: what iii cloud runs of each folder. It only reads: the selected project, the candidate and the recent projects stay as they are.",
+    "properties": {
+      "account": {
+        "$ref": "#/definitions/AccountState"
+      },
+      "fixes": {
+        "description": "The fixes this worker's agents have in hand, of any folder.",
+        "items": {
+          "$ref": "#/definitions/FixStatus"
+        },
+        "type": "array"
+      },
+      "folders": {
+        "items": {
+          "$ref": "#/definitions/FolderStatus"
+        },
+        "type": "array"
+      },
+      "iii_version": {
+        "description": "The iii installed on this machine; null when it could not be read.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "read_at": {
+        "description": "When iii cloud last answered, for what `projects` say; null when it never did.",
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "required": [
+      "account",
+      "fixes",
+      "folders"
+    ],
+    "title": "ProjectStatus",
+    "type": "object"
+  }
+}

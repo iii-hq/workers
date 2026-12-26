@@ -19,6 +19,7 @@ path = "src/main.rs"
 iii-sdk = "=0.27.0"
 iii-console-ui = { path = "../crates/console-ui" }
 iii-config-client = { path = "../crates/config-client" }
+iii-activity = { path = "../crates/activity" }
 arc-swap = "1"
 base64 = "0.22"
 # The official tmux build: fetched (already in the graph through iii-sdk, with

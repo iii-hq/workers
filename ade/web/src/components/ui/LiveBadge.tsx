@@ -1,3 +1,4 @@
+import { LoaderCircle } from '@iii-workers/icons'
 import type * as React from 'react'
 import { cn } from '@/lib/utils'
 
@@ -7,6 +8,8 @@ export interface LiveBadgeProps
   live: boolean
   /** The source can't be reached: amber, whatever `live` says. */
   error?: boolean
+  /** Connecting again: a spinner in place of the dot. */
+  busy?: boolean
   /** The words, when "Live" / "Polling" / "Unreachable" don't fit the page. */
   label?: React.ReactNode
 }
@@ -21,13 +24,13 @@ export interface LiveBadgeProps
 export function LiveBadge({
   live,
   error = false,
+  busy = false,
   label,
   className,
   ...props
 }: LiveBadgeProps) {
   const state = error ? 'error' : live ? 'live' : 'idle'
-  const words =
-    label ?? (error ? 'Unreachable' : live ? 'Live' : 'Polling')
+  const words = label ?? (error ? 'Unreachable' : live ? 'Live' : 'Polling')
   return (
     <span
       role="status"
@@ -39,15 +42,22 @@ export function LiveBadge({
       )}
       {...props}
     >
-      <span
-        aria-hidden
-        className={cn(
-          'size-1.5 shrink-0 rounded-full',
-          state === 'live' && 'bg-ok outline-3 outline-ok-muted',
-          state === 'idle' && 'bg-ink-ghost',
-          state === 'error' && 'bg-warn outline-3 outline-warn-muted',
-        )}
-      />
+      {busy ? (
+        <LoaderCircle
+          aria-hidden
+          className="size-4 shrink-0 animate-spin motion-reduce:animate-none"
+        />
+      ) : (
+        <span
+          aria-hidden
+          className={cn(
+            'size-1.5 shrink-0 rounded-full',
+            state === 'live' && 'bg-ok outline-3 outline-ok-muted',
+            state === 'idle' && 'bg-ink-ghost',
+            state === 'error' && 'bg-warn outline-3 outline-warn-muted',
+          )}
+        />
+      )}
       {words}
     </span>
   )

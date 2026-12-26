@@ -23,6 +23,11 @@ pub struct StopRequest {
     /// end on its observer's next notification, its deadline included.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quiet_deadlines: bool,
+    /// Jobs the stop leaves running: they are shared with other work (the
+    /// local control plane names them). Passed to `shell::kill-session-jobs`
+    /// as `except_job_ids`; a stop that names none kills every job of the tree.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keep_job_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -101,6 +106,7 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
                 session_id: node.session_id.clone(),
                 turn_id: None,
                 quiet_deadlines: req.quiet_deadlines,
+                keep_job_ids: Vec::new(),
             };
             match super::ext_turn::stop(deps, &foreign).await {
                 Ok(Some(answer)) => {
@@ -133,6 +139,7 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
                 session_id: node.session_id.clone(),
                 turn_id: None,
                 quiet_deadlines: req.quiet_deadlines,
+                keep_job_ids: Vec::new(),
             },
             asked_at,
         )
@@ -151,7 +158,7 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
     for (session_id, reports) in &dropped {
         crate::child_report::close_parked(deps, session_id, reports).await;
     }
-    kill_session_jobs(deps, session_ids).await;
+    kill_session_jobs(deps, session_ids, &req.keep_job_ids).await;
     if !errors.is_empty() {
         return Err(HarnessError::Dependency(errors.join("; ")));
     }
@@ -166,11 +173,11 @@ pub async fn handle(deps: &Deps, req: StopRequest) -> Result<StopResponse, Harne
 // ponytail: an exec_bg dispatch already in flight when the stop lands can
 // register its job after this sweep (MOT-3682 territory); wait on the
 // session's dispatch witnesses first if that leak shows up.
-async fn kill_session_jobs(deps: &Deps, session_ids: Vec<String>) {
+async fn kill_session_jobs(deps: &Deps, session_ids: Vec<String>, keep_job_ids: &[String]) {
     if session_ids.is_empty() {
         return;
     }
-    let payload = serde_json::json!({ "session_ids": session_ids });
+    let payload = kill_payload(session_ids, keep_job_ids);
     // A job started with `namespace` runs under that namespace's shell. The
     // kill id is internal (never listed), so the exec_bg rows name the shells.
     // shortcut: a shell that no longer lists exec_bg at stop time is not swept.
@@ -187,6 +194,16 @@ async fn kill_session_jobs(deps: &Deps, session_ids: Vec<String>) {
         .chain(others.into_iter().map(Some))
         .map(|namespace| kill_jobs_in(deps, namespace, payload.clone()));
     futures_util::future::join_all(sweeps).await;
+}
+
+/// The `shell::kill-session-jobs` request: `except_job_ids` (C2) only when
+/// the stop names jobs to keep, so a plain stop sends what it always did.
+pub(crate) fn kill_payload(session_ids: Vec<String>, keep_job_ids: &[String]) -> serde_json::Value {
+    let mut payload = serde_json::json!({ "session_ids": session_ids });
+    if !keep_job_ids.is_empty() {
+        payload["except_job_ids"] = serde_json::json!(keep_job_ids);
+    }
+    payload
 }
 
 async fn kill_jobs_in(deps: &Deps, namespace: Option<String>, payload: serde_json::Value) {
@@ -501,4 +518,32 @@ pub(crate) fn has_unconfirmed_external_pending(record: &crate::types::turn::Turn
             && call.held_by.is_none()
             && call.child_session_id.is_none()
     })
+}
+
+#[cfg(test)]
+mod keep_tests {
+    use super::*;
+
+    #[test]
+    fn kept_jobs_travel_as_except_job_ids_and_a_plain_stop_sends_none() {
+        let plain = kill_payload(vec!["s_1".into()], &[]);
+        assert_eq!(plain, serde_json::json!({ "session_ids": ["s_1"] }));
+        let kept = kill_payload(vec!["s_1".into()], &["job-9".to_string()]);
+        assert_eq!(kept["except_job_ids"], serde_json::json!(["job-9"]));
+        assert_eq!(kept["session_ids"], serde_json::json!(["s_1"]));
+    }
+
+    #[test]
+    fn a_stop_request_without_keep_job_ids_still_parses() {
+        let req: StopRequest = serde_json::from_value(serde_json::json!({
+            "session_id": "s_1", "quiet_deadlines": true
+        }))
+        .unwrap();
+        assert!(req.keep_job_ids.is_empty());
+        let req: StopRequest = serde_json::from_value(serde_json::json!({
+            "session_id": "s_1", "keep_job_ids": ["job-1"]
+        }))
+        .unwrap();
+        assert_eq!(req.keep_job_ids, vec!["job-1"]);
+    }
 }

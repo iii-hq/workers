@@ -34,6 +34,25 @@ const assistantMessage: AssistantMessage = {
 }
 
 describe('AssistantMessage', () => {
+  it('draws no text for an answer that has no words, and still copies what was written', () => {
+    const html = (streaming: boolean) =>
+      renderToStaticMarkup(
+        <Message
+          message={{
+            ...assistantMessage,
+            content: '',
+            written: '{"cause":"Maybe the key.","cause_found":false}',
+            streaming,
+          }}
+        />,
+      )
+    expect(html(false)).not.toContain('chat-prose')
+    expect(html(false)).not.toContain('cause_found')
+    expect(html(false)).toContain('Copy reply')
+    // While it is written it is the agent at work.
+    expect(html(true)).toContain('thinking')
+  })
+
   it('shows the session agent profile name in the message header', () => {
     const html = renderToStaticMarkup(
       <Message message={assistantMessage} agentName="Researcher" />,

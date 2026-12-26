@@ -1,4 +1,5 @@
 import {
+  Activity,
   Box,
   Brain,
   Clock,
@@ -18,7 +19,6 @@ import {
   Milestone,
   Monitor,
   Puzzle,
-  RadioTower,
   SquareCode,
   SquareFunction,
   SquareKanban,
@@ -83,8 +83,8 @@ const EXT_PAGE_PRESENTATION: Readonly<Record<string, PagePresentation>> = {
   },
   cron: {
     icon: Clock,
-    description: 'Scheduled jobs.',
-    keywords: ['schedule', 'jobs'],
+    description: 'Work that starts at a time.',
+    keywords: ['cron', 'schedule', 'jobs'],
   },
   'eval-benchmarks': {
     icon: Gauge,
@@ -140,9 +140,13 @@ const EXT_PAGE_PRESENTATION: Readonly<Record<string, PagePresentation>> = {
     description: 'Shared runtime state.',
   },
   'control-plane': {
-    icon: RadioTower,
-    description: 'Project progress, runs, and what needs you.',
-    keywords: ['overview', 'runs', 'approvals'],
+    icon: Activity,
+    description: "What's running on this machine, and what needs you.",
+    keywords: ['overview', 'runs', 'approvals', 'attention', 'resources'],
+  },
+  'control-plane-activity': {
+    icon: Activity,
+    description: 'One activity on this machine.',
   },
   'state-manager': {
     icon: HardDrive,

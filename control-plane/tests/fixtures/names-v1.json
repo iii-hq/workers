@@ -1,0 +1,69 @@
+{
+  "browser": {
+    "fingerprint": "3062 fb9a 8bb3 59cb",
+    "private_key": "Epg-0hTLpeaI-Qb4odFJSUaB8CtHZyr61QaeUXOfiGw",
+    "public_key": "lhR9LlZJ-ZF86BaaeTgsI1wab547VIKFsAO56Rtd0jA"
+  },
+  "contract": "iii-fleet-names-v1",
+  "direction": "machine to browser: sealed by the machine key, for the browser key",
+  "encoding": "base64url without padding; info, aad and plaintext are UTF-8",
+  "info": "iii-fleet-names-v1",
+  "joined": {
+    "items": {
+      "control-plane:failure:default:workflow:workflow.run:r_1:1766389990000": {
+        "step": "Publish"
+      },
+      "control-plane:message:default:messages:message.thread:t_1:1": {
+        "risk": "prompt_injection",
+        "who": "Alex"
+      },
+      "default:harness:attention:needs-you:ny_a_3_s_1.call_7@1766389990000": {
+        "words": "Delete loja-api/testes/dist, with everything in it"
+      },
+      "default:harness:attention:needs-you:ny_a_3_s_1.call_8@1766389995000": {
+        "cut": true,
+        "words": "Write loja-api/src/frete.ts"
+      }
+    },
+    "names": {
+      "default:harness:agent.session:s_1": "Fix the checkout",
+      "default:kanban:ticket:KAN-52": "KAN-52 · Ação nº 7 “olá” 🚀",
+      "default:messages:message.thread:t_1": "Alex · Slack DM",
+      "default:shell:shell.job:j_1": "Job (npm)",
+      "default:workflow:workflow.node:r_1:3": "Publish",
+      "default:workflow:workflow.run:r_1": "Release 1.4"
+    }
+  },
+  "key_id": "2d3e4f50-6172-4839-9a4b-5c6d7e8f9012",
+  "local_id": "6d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6",
+  "machine": {
+    "fingerprint": "8d17 95c6 ebdd 88f2",
+    "private_key": "OQvW6RHu9bT5eJCCP86w8dKLhe2e9UkTrZ6pgRo8JB0",
+    "public_key": "0-xevW1ucVwXqKpyYwdhRSRZoV2GwTrsknOOLePX8X4"
+  },
+  "parts": [
+    {
+      "aad": "names:6d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6:2d3e4f50-6172-4839-9a4b-5c6d7e8f9012:1766390000000:0:2",
+      "plaintext": "{\"v\":1,\"local_id\":\"6d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6\",\"key_id\":\"2d3e4f50-6172-4839-9a4b-5c6d7e8f9012\",\"rev\":1766390000000,\"part\":0,\"of\":2,\"at\":1766390000000,\"names\":{\"default:harness:agent.session:s_1\":\"Fix the checkout\",\"default:workflow:workflow.run:r_1\":\"Release 1.4\",\"default:messages:message.thread:t_1\":\"Alex · Slack DM\"},\"items\":{\"control-plane:message:default:messages:message.thread:t_1:1\":{\"who\":\"Alex\",\"risk\":\"prompt_injection\"},\"control-plane:failure:default:workflow:workflow.run:r_1:1766389990000\":{\"step\":\"Publish\"}}}",
+      "sealed": {
+        "ct": "Utu7TpSTKOW5AYo1ZgIjJyGbGmVcBE0ymJHcWgh3JfbdJozS4Jja-YSXyQ61e_Pz4kL_Xp1i3LrWKxonGCiKkQ81ECQ21Y8Oxg8dDBmHZ0dkILYnFyhgiTBa80t3SDZvgHAQIK4afvDXDnCIcyEURkV0PPNA0p6y4RFR1hO1xN7NIU2OfxvO6N-NafQhu_p0hRZRPGJ5aiafJ8uDjOqbTmuh8zZTMf_QQ0tpccGrPmvZKmPBoHHkwfy-nZ4fplCSzRrECexOUhJo4S3dn6JuGnfMCpEMDuNjF74LzUCB96ADKQNW3H5DDCsY9B15K3UHL01FwmGwwtpuyuQnP5H_1u3glZWWpA5Tp5JaWxqHJKkXBOggpD4fXcMgi0vlHk_Yfqrnz2N0diEG5GoY-j9CR2prkdFcaM1PGp0rs5TC0avx1PdLNlxH8svIa26qij9YD0NwoVIEdX8OUa1D25Wjptj8xrcaHOgWlkYq7LbR5iO-naxv41JLQ5D6QUToNDBSijziLm4XymB9WssxKh36SgXByfsIwcP1YorKvcCZS3UJzglYzjHzc0_fdizG5Z3pLLEI5TkVY5J1gkKLTpWSbGKgMHZjjNDq0ipoLUOaYeIXy3dqVELsHo_duF6iKHxiNNsZ-2yv806slB5xDQ3W_k8aHasKQpQsvBKGgZpMoLzMV_V2aOD5IySWSXxu_ThTKIykWZrQBpVeJLiFfieVdx2vpewyeXhb",
+        "enc": "bJQombjgsqcEkll9UNOo90ITe1HpNL9_T1vhY6ViUjw"
+      }
+    },
+    {
+      "aad": "names:6d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6:2d3e4f50-6172-4839-9a4b-5c6d7e8f9012:1766390000000:1:2",
+      "plaintext": "{\"v\":1,\"local_id\":\"6d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6\",\"key_id\":\"2d3e4f50-6172-4839-9a4b-5c6d7e8f9012\",\"rev\":1766390000000,\"part\":1,\"of\":2,\"at\":1766390000000,\"names\":{\"default:workflow:workflow.node:r_1:3\":\"Publish\",\"default:shell:shell.job:j_1\":\"Job (npm)\",\"default:kanban:ticket:KAN-52\":\"KAN-52 · Ação nº 7 “olá” 🚀\"},\"items\":{\"default:harness:attention:needs-you:ny_a_3_s_1.call_7@1766389990000\":{\"words\":\"Delete loja-api/testes/dist, with everything in it\"},\"default:harness:attention:needs-you:ny_a_3_s_1.call_8@1766389995000\":{\"words\":\"Write loja-api/src/frete.ts\",\"cut\":true}}}",
+      "sealed": {
+        "ct": "o5btJkhSqWHCP7HcxhPKocIbY0VW4ZRQwGCAHJ5H42xWvLScQ0JsEtUfUaM3KVUbrf_d08-gGbL69bhPg4qCk7Ij2JqsHeWFnGHLKCbzEhhCCE8IAT8xma4itkKdoa10ZxSlw-5Zlcg-j3JkeBTDRFW8eZ-IOCwdQoBHRIDkx5L-wpczIR22FVB1FvICDb9FX5tsNr_-OhdYdVWSs-E4RYYAnR-O0B_VCo5fFwCp-bBpZLECpLk5CpZe5xc8kgleN7tA9XOao3XFDtIkPp8BKHywOouEpaXcm4SaQ69m0i4UcCGIud2iApPSlyQ-oCTOTe0uA_sz2cka9-EqezqyCrH-uWn8MKleHcKIRkcbsxQgo68M6zt6bzIno9GzpN5FptcwSth7EFcPKDnINJ3puFVOQvYJAFICuyjoG36fGOCj564gHZn70zRGdVTUF9Kq0H6U8XvdFN6zVe024jc9UgpmN2enPhUMIxcBeVw3keBPh6IG8jks6vag0vYBVyB5jyym5T0VEIkDPwPxschAS_dfg370DJ62-6vLDQs3w0GixrvDT1M_cq4zaftxyuqRtrllK-_AR3lJR-MPhBu6OPVXR39_q-_-Dcwo7FNbtywOvBD1YvssU62MNDoAVBwadK0P98KfatwwpA3rgF_GF_T8Q-UfWbBYhTRPzB8FQoBAzsJ0vsvtATL_hWiPLZFf458cPItp9_zhUN2RaAllY--AQIzwTSA4MY8n95QioEz6I0NH_njcY1zN_fwnCbnGHJFabzu1hQNRpdT5CPTqFtaV_nwvJAmPyh0ZX7RZLMZa39uYVw",
+        "enc": "TfJWtSx-2CSv16BbaiqENsaeRtZCA1QwjBZE-AAksWE"
+      }
+    }
+  ],
+  "rev": 1766390000000,
+  "suite": {
+    "aead": "AES-256-GCM",
+    "kdf": "HKDF-SHA256",
+    "kem": "DHKEM(X25519, HKDF-SHA256)",
+    "mode": "auth"
+  }
+}

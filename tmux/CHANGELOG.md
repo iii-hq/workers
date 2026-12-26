@@ -80,6 +80,60 @@
   unreadable, or with no `inFlight.kinds`): only a job that lists no sub-agent lets it move. A tmux window on that folder with
   such a command waits as before: moving it would end the command.
 
+### Added
+
+- **Claude Code and Codex outside tmux are `terminal.agent` activities.** Found
+  by process in the slow loop (`where: "outside"`, `observed`, `inspect` and
+  `stop`), left out when under a pane or started by iii; Claude Code's state
+  comes from its `sessions/<pid>.json`, the project from the folder. A Claude
+  Code background session also has `open`, which answers with the argv of
+  `claude::terminal::describe`. The `cwd` and `where` attributes are declared by
+  the kind.
+
+### Fixed
+
+- **An idle terminal agent is still running.** At its prompt between two turns
+  it is `running` with reason `idle`, not `completed`: it stays in the
+  control plane's tree and takes the next message (a message to it was dropped
+  as sent to finished work).
+- **Each wait is its own "needs you" item.** Its id is
+  `tmux:waiting:<agent>:<opened>`; a Claude Code that asks for permission again
+  after idling opens a new item (the control plane never reopens one that
+  closed). `respond` still reads the old `tmux:waiting:<agent>` ids.
+
+### Added
+
+- **Terminal agents are controlled through tmux.** A `terminal.agent` activity is
+  `managed` and declares `inspect`, `open`, `message` and `stop`. The
+  `action_required` item it raises offers Approve, Deny, Answer and Open pane;
+  `respond` types the option number, `y`/`n` or the text plus Enter into that
+  pane, chosen from what the screen shows. `message` types text and Enter.
+  `stop` sends the agent's interrupt and closes the pane if the agent keeps
+  running.
+
+### Removed
+
+- The `adoptable: false` mark and the `observed` management of terminal agents:
+  they are no longer only watched.
+
+### Changed
+
+- A `terminal.agent` activity is named `<label> · <pane title>` (local only), or
+  `<label> · <session:window.pane>` when the pane has no title of its own.
+
+### Added
+
+- **Agents in panes are activities of the control plane.** The worker registers the
+  `tmux` activity provider (`tmux::activities::snapshot`, `on-changed`, `inspect`):
+  each Claude Code, Codex or opencode in a pane is a `terminal.agent` activity,
+  `observed` and not adoptable, with the agent's process as its identity, the
+  harness project whose folders hold the pane's directory, and `started_from:
+  terminal`. While one waits for you there is an `action_required` item with the
+  action "Open pane", which opens this page on that pane.
+- **`activity_poll_interval_ms`** (default 5000): how often agents are looked at while
+  the control plane observes the provider, with no tmux page open.
+- **The page takes `context: { pane }`** and selects that pane.
+
 ## 0.4.0
 
 ### Added

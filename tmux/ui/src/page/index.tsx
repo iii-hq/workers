@@ -41,6 +41,8 @@ import {
   buildSessionTree,
   claudeMissing,
   compactRequest,
+  contextPane,
+  findPane,
   findSession,
   pickInitialSession,
   type SessionRow,
@@ -74,6 +76,7 @@ export function TmuxPage({
   paneId,
   onRequestClose,
   commands,
+  panelContext,
 }: PageRenderProps & { host: Host; router: OutputRouter }) {
   const api = useMemo(() => createApi(host.iii), [host])
   const overview = useTmuxOverview(host.iii, api)
@@ -152,6 +155,32 @@ export function TmuxPage({
     },
     [showTerminal, terminal],
   )
+
+  // host.panels.open({ pageId: 'tmux', context: { pane } }), as the "Open pane"
+  // action of a terminal agent's attention item does: show that pane. Each
+  // context is applied once, when the overview first knows the pane.
+  const appliedContext = useRef(0)
+  useEffect(() => {
+    if (!panelContext || panelContext.id === appliedContext.current) return
+    const pane = contextPane(panelContext.context)
+    if (!pane) {
+      appliedContext.current = panelContext.id
+      return
+    }
+    if (!overview.sessions) return
+    appliedContext.current = panelContext.id
+    const place = findPane(overview.sessions, pane)
+    if (!place) {
+      fail(`Could not open pane ${pane}`, new Error('it is gone'))
+      return
+    }
+    api
+      .selectPane(pane)
+      .then(
+        () => selectWindow(place.session.id, place.window.id),
+        (error) => fail(`Could not open pane ${pane}`, error),
+      )
+  }, [api, fail, overview.sessions, panelContext, selectWindow])
 
   const selectSubagent = useCallback(
     (sub: SubagentRow) => {

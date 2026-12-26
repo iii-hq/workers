@@ -210,6 +210,27 @@ fn default_prompt_teaches_asking_the_user() {
 }
 
 #[test]
+fn default_prompt_tells_a_persons_no_from_a_policys() {
+    // The `FAILED:` line is for a policy's no, which a pipeline reads; after a person's Deny the agent
+    // used it too, in English, and called the person the operator (D-111).
+    let path = repo_root().join("harness/prompts/default.txt");
+    let name = label(&path);
+    let body = std::fs::read_to_string(&path)
+        .expect("prompt is readable")
+        .replace('\n', " ");
+    for rule in [
+        "If policy denies a function the task needs, the task FAILED",
+        "your final reply's FIRST line is `FAILED: <function> is denied by policy; needed to <purpose>`, then partial results",
+        "Never bury the denial",
+        "A call the person denied is their decision: no `FAILED:`",
+        "Start by telling them, in the response language, that they denied it, then what was left undone",
+        "Never reach that result another way unless their reason says how",
+    ] {
+        assert!(body.contains(rule), "{name} never says: {rule}");
+    }
+}
+
+#[test]
 fn default_prompt_says_a_spawned_child_reports_back() {
     // A spawn from a turn creates the parent's child-report observer, so the prompt must
     // not tell the model to build its own return channel for every child.

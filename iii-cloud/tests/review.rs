@@ -43,6 +43,8 @@ fn a_check(id: &str, commit: &str, run: Option<Run>) -> Check {
         manifest: None,
         handoff_id: None,
         commits: vec![],
+        unsent: vec![],
+        went_up: false,
     }
 }
 
@@ -91,10 +93,7 @@ fn ready_req() -> HandoffRequest {
         mode: None,
         intent: None,
         context: None,
-        environment_id: None,
-        moment: None,
-        reach: None,
-        device: Default::default(),
+        ..Default::default()
     }
 }
 
@@ -181,52 +180,130 @@ async fn progress_is_bound_to_the_callers_handoff() {
     assert_eq!(err.code, "INVALID_REQUEST");
 }
 
+/// M14: only the record of an earlier request says that a commit is of an earlier try. Its age says nothing, and
+/// what nobody knows of holds nothing back.
+/// D-245: two of the three are on GitHub's main, as one commit of its own.
 #[tokio::test]
-async fn commits_from_an_earlier_try_block_ready_and_the_brief_names_the_base() {
+async fn a_check_calls_unsent_only_what_github_has_in_no_commit() {
     let (h, _s, repo, ws) = setup().await;
-    let a = create(&h.ctx, ready_req()).await.unwrap();
-    let base = git(&repo.origin, &["rev-parse", "main"]);
-    let brief = |h: &Harness| {
-        iii_cloud::handoff::brief(
-            &h.ctx.store.read(|s| s.clone()),
-            &h.ctx.store.read(|s| s.handoffs[0].clone()),
-            &[],
-        )
+    let folder = &repo.checkout;
+    let commits = |file: &str, message: &str| {
+        std::fs::write(folder.join(file), message).unwrap();
+        git(folder, &["add", "."]);
+        git(folder, &["commit", "-qm", message]);
     };
-    assert_eq!(
-        brief(&h).base,
-        Some(BriefBase {
-            branch: "main".into(),
-            sha: base.clone()
-        })
+    for text in ["one day", "two days"] {
+        commits("lead.txt", text);
+    }
+    let main = git(folder, &["rev-parse", "origin/main"]);
+    let squash = ["commit-tree", "HEAD^{tree}", "-p", &main, "-m", "Both (#8)"];
+    let to = format!("{}:refs/heads/main", git(folder, &squash));
+    git(folder, &["push", "-q", "origin", &to]);
+    commits("zones.txt", "zones");
+    let mine = git(folder, &["rev-parse", "HEAD"]);
+    git(&ws, &["merge", "-q", "--ff-only", &mine]);
+    let made = create(&h.ctx, ready_req()).await.unwrap();
+    let request = || CheckRequest {
+        handoff_id: Some(made.id.clone()),
+        ..Default::default()
+    };
+    let checked = check(&h.ctx, request()).await.unwrap();
+    let names: Vec<&str> = checked.unsent.iter().map(|c| &*c.message).collect();
+    assert_eq!(names, ["zones"]);
+
+    // One more that the agent brought: it goes, by the identifier that it has in their folder (D-244).
+    commits("phone.txt", "phone");
+    let theirs = git(folder, &["rev-parse", "HEAD"]);
+    later(&ws, &["cherry-pick", &theirs]);
+    let brought = git(&ws, &["rev-parse", "HEAD"]);
+    let checked = check(&h.ctx, request()).await.unwrap();
+    let shas: Vec<&str> = checked.unsent.iter().map(|c| &*c.sha).collect();
+    assert_ne!(brought, theirs);
+    assert_eq!(shas, [&theirs, &mine]);
+}
+
+#[tokio::test]
+async fn a_commit_is_of_an_earlier_try_only_by_its_record() {
+    let (h, _s, repo, ws) = setup().await;
+    let base = git(&repo.origin, &["rev-parse", "main"]);
+    commit_at(&repo.checkout, "mine.txt", "2020-01-01T00:00:00Z");
+    let mine = git(&repo.checkout, &["rev-parse", "HEAD"]);
+    git(&ws, &["merge", "-q", "--ff-only", &mine]);
+    let a = create(&h.ctx, ready_req()).await.unwrap();
+    let brief = iii_cloud::handoff::brief(
+        &h.ctx.store.read(|s| s.clone()),
+        &h.ctx.store.read(|s| s.handoffs[0].clone()),
+        &[],
     );
-    // A commit made before this worktree started, not on the base.
+    let named = BriefBase {
+        branch: "main".into(),
+        sha: base,
+    };
+    assert_eq!(brief.base, Some(named));
+    let of_the_agent = || CheckRequest {
+        handoff_id: Some(a.id.clone()),
+        ..Default::default()
+    };
+    let has = || git(&ws, &["log", "--format=%s", "origin/main..HEAD"]);
+
+    // Old, and nothing says whose: it goes, and so does the person's.
     commit_at(&ws, "old.txt", "2020-01-01T00:00:00Z");
-    let c = check(&h.ctx, CheckRequest::default()).await.unwrap();
-    let p = c
-        .problems
-        .iter()
-        .find(|p| p.code == "OLD_ATTEMPT_COMMITS")
-        .expect("an earlier try's commit is a problem");
-    assert_eq!((p.owner, p.severity), (Owner::Agent, Severity::Block));
-    assert!(p.title.contains("earlier try"));
-    assert!(
-        p.detail
-            .as_deref()
-            .unwrap()
-            .contains(&format!("git reset --hard main ({base})"))
+    let c = check(&h.ctx, of_the_agent()).await.unwrap();
+    let codes = |c: &Check| -> Vec<String> { c.problems.iter().map(|p| p.code.clone()).collect() };
+    assert!(!codes(&c).contains(&"OLD_ATTEMPT_COMMITS".to_owned()));
+    assert_eq!((has(), c.commits.len()), ("old.txt\nmine.txt".into(), 2));
+    assert_eq!(c.unsent.len(), 1, "{:?}", c.unsent);
+    assert_eq!(
+        (&c.unsent[0].sha, &*c.unsent[0].message),
+        (&mine, "mine.txt")
     );
-    assert!(!c.ready);
-    // Start from the base and redo it: a commit made now is this try's.
-    git(&ws, &["reset", "--hard", &base]);
+
+    // The agent of an earlier request had this one checked, before this copy began.
+    let tried = |id: &str| {
+        let mut before = c.clone();
+        (before.id, before.handoff_id) = (id.into(), Some("earlier".into()));
+        before.commit = git(&ws, &["rev-parse", "HEAD"]);
+        before.checked_at = "2026-01-01T00:00:00Z".into();
+        h.ctx
+            .store
+            .update(|s| s.put_check_for(before.clone(), false));
+        before.commit
+    };
+    let old = tried("one");
     commit_at(&ws, "new.txt", &chrono::Utc::now().to_rfc3339());
-    let c = check(&h.ctx, CheckRequest::default()).await.unwrap();
-    assert!(
-        !c.problems.iter().any(|p| p.code == "OLD_ATTEMPT_COMMITS"),
-        "{:?}",
-        c.problems.iter().map(|p| &p.code).collect::<Vec<_>>()
+    // With something open, nothing is touched.
+    std::fs::write(ws.join("new.txt"), "open").unwrap();
+    check(&h.ctx, of_the_agent()).await.unwrap();
+    assert_eq!(has(), "new.txt\nold.txt\nmine.txt");
+    git(&ws, &["checkout", "-q", "--", "new.txt"]);
+    // The copy begins again by itself, with the person's commit and what was made since.
+    let branch = git(&ws, &["branch", "--show-current"]);
+    let c = check(&h.ctx, of_the_agent()).await.unwrap();
+    assert_eq!(has(), "new.txt\nmine.txt");
+    assert_eq!(git(&ws, &["branch", "--show-current"]), branch);
+    assert_eq!(c.commit, git(&ws, &["rev-parse", "HEAD"]));
+    assert!(!ws.join("old.txt").exists());
+    let kept = git(
+        &ws,
+        &["branch", "--contains", &old, "--format=%(refname:short)"],
     );
-    let _ = a;
+    assert!(kept.starts_with(&format!("{branch}-before-")), "{kept}");
+
+    // What was made since needs it: the copy stays as it was, and it goes along.
+    let made = |content: &str, message: &str| {
+        std::fs::write(ws.join("shared.txt"), content).unwrap();
+        git(&ws, &["add", "."]);
+        git(&ws, &["commit", "-qm", message]);
+    };
+    made("one\n", "Shared");
+    tried("two");
+    made("two\n", "Over it");
+    let head = git(&ws, &["rev-parse", "HEAD"]);
+    let c = check(&h.ctx, of_the_agent()).await.unwrap();
+    assert_eq!(
+        (&c.commit, git(&ws, &["status", "--porcelain"])),
+        (&head, String::new())
+    );
 }
 
 #[tokio::test]
@@ -271,6 +348,8 @@ async fn an_empty_repository_is_told_to_commit_first() {
                 changed_files: vec![],
                 ahead: 0,
                 not_served: None,
+                live_as_another: vec![],
+                unsent: None,
                 branches: vec![],
             },
             team: None,

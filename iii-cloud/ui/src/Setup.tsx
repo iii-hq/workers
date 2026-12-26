@@ -8,7 +8,7 @@ import { ConnectView } from './ConnectView'
 import { useActions } from './hub'
 import { needsConnect, signInRequired } from './model'
 import { Notice } from './parts'
-import type { AreaProps, Route, RouteAt } from './route'
+import { type AreaProps, known, type Route, type RouteAt } from './route'
 import type { Status } from './types'
 
 /** Signed out, or signed in on an expired sign-in: the sign-in comes first. */
@@ -17,7 +17,7 @@ export const setupSignedOut = (status: Status) =>
 
 /** Leaving Add a project goes back to Projects once there is a project to go back to. */
 export const setupCancel = (route: RouteAt<'setup'>, status: Status): Route | null =>
-  route.adding || status.project?.workspace || status.recent_projects?.length ? { at: 'start' } : null
+  route.adding || known(status) ? { at: 'start' } : null
 
 /**
  * First time, from the route: sign in until the person is signed in, then add the project, as a sheet. `over`: the

@@ -11,7 +11,10 @@
 //! | `system::on-workers` | observable, private | every 3 s while observed: `{at, workers}` |
 //! | `system::on-containers` | observable, private | every 3 s while observed: `{at, containers}` |
 //!
-//! `system::native-ui` (the System page) is registered by
+//! The control plane's resource functions (`system::processes::usage`,
+//! `system::ports::list`, `system::capabilities`, `system::processes::stop`)
+//! and the container functions (`system::containers::*`, [`crate::containers`])
+//! are in [`crate::resources`]; `system::native-ui` (the System page) is registered by
 //! [`crate::native_ui`].
 
 use std::sync::Arc;
@@ -251,6 +254,8 @@ pub fn register(iii: &IIIClient, shared: Arc<Shared>, streams: Arc<Streams>) -> 
             ),
         );
     }
+    functions.extend(crate::resources::register(iii, shared));
+    functions.extend(crate::containers::register(iii));
     functions
 }
 

@@ -173,6 +173,10 @@ pub struct Entry {
     pub answer_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<AnswerBy>,
+    /// The person answered it in a client of theirs, or in iii cloud, by who
+    /// calls and not by what `by` says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_person: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<Outcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -201,6 +205,33 @@ impl Entry {
     /// takes an answer.
     pub(crate) fn is_open(&self) -> bool {
         matches!(self.state, AskState::Open | AskState::Expired)
+    }
+
+    /// Whether a person settled the card, and whether they dismissed it:
+    /// `None` when its time ran out, or its asker took it back.
+    fn settled_by_person(&self) -> Option<bool> {
+        let in_terminal = |w: &Withdrawal| w.reason == Some(WithdrawReason::AnsweredInTerminal);
+        match self.outcome? {
+            Outcome::Answered => Some(false),
+            Outcome::Dismissed => Some(true),
+            Outcome::Withdrawn if self.withdraw.as_ref().is_some_and(in_terminal) => Some(false),
+            _ => None,
+        }
+    }
+
+    /// What the person decided in the agent's terminal on a card that asks
+    /// for leave, when the worker that withdrew it could tell.
+    fn allowed_in_terminal(&self) -> Option<bool> {
+        self.card.permission.as_ref()?;
+        let withdraw = self.withdraw.as_ref()?;
+        if withdraw.reason != Some(WithdrawReason::AnsweredInTerminal) {
+            return None;
+        }
+        match withdraw.detail.as_deref()? {
+            "allowed" => Some(true),
+            "denied" => Some(false),
+            _ => None,
+        }
     }
 
     fn already_answered(&self) -> HarnessError {
@@ -471,6 +502,7 @@ pub async fn accept_card(
         answers: None,
         answer_text: None,
         by: None,
+        by_person: false,
         outcome: None,
         settled_at: None,
         deliver_to,
@@ -517,14 +549,23 @@ pub(crate) fn same_card(
         && entry.deliver_to.as_deref() == deliver_to
 }
 
-/// Exactly the chat card's `formatAnswer`: question/option order, trimmed
-/// free text last on a multi-select, and `(skipped)` on skipped questions.
-fn answer_text(entry: &Entry, answers: &[Answer]) -> Result<String, HarnessError> {
+/// What a skipped question reads when the person skipped every question of its
+/// card: a message of nothing but `(skipped)` tells the agent to go on with
+/// nothing.
+const ALL_LEFT: &str = "(skipped) I leave this one to you: go on with your own judgement.";
+
+/// The chat card's `formatAnswer`: question/option order, trimmed free text
+/// last on a multi-select, and `(skipped)` on skipped questions. With several
+/// questions and every one skipped, each line says what that means
+/// ([`ALL_LEFT`]).
+pub(crate) fn answer_text(entry: &Entry, answers: &[Answer]) -> Result<String, HarnessError> {
     if answers.len() != entry.questions.len() {
         return Err(invalid(
             "answers must have one entry per question in question order",
         ));
     }
+    let all_left = answers.len() > 1 && answers.iter().all(|a| a.skipped == Some(true));
+    let skipped = if all_left { ALL_LEFT } else { "(skipped)" };
     entry
         .questions
         .iter()
@@ -545,7 +586,7 @@ fn answer_text(entry: &Entry, answers: &[Answer]) -> Result<String, HarnessError
                 if a.choice.is_some() || a.choices.is_some() || a.other.is_some() {
                     return Err(invalid("skipped cannot be combined with an answer"));
                 }
-                return Ok(format!("{}: (skipped)", q.header));
+                return Ok(format!("{}: {skipped}", q.header));
             }
             if a.choice.is_some() && (q.multi_select || a.choices.is_some() || !other.is_empty()) {
                 return Err(invalid(
@@ -679,17 +720,34 @@ fn reserve(entry: &Entry, req: AnswerRequest) -> Result<Entry, HarnessError> {
     })
 }
 
-pub async fn answer(deps: &Deps, req: AnswerRequest) -> Result<Entry, HarnessError> {
+/// `by_person`: see [`Entry::by_person`].
+pub async fn answer(
+    deps: &Deps,
+    req: AnswerRequest,
+    by_person: bool,
+) -> Result<Entry, HarnessError> {
     loop {
         let before = get(deps, &req.session_id, &req.question_id).await?;
-        let next = reserve(&before, req.clone())?;
+        let next = Entry {
+            by_person,
+            ..reserve(&before, req.clone())?
+        };
         if cas(deps, Some(&before), &next).await? {
             deps.ask_timers
                 .cancel(&format!("ask-expiry:{}", next.key()));
-            crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
+            note_settled(deps, &next).await;
             return deliver(deps, next).await;
         }
     }
+}
+
+/// The card no longer waits: who settled it is told before its item closes,
+/// or the item reads as closed on its own.
+async fn note_settled(deps: &Deps, card: &Entry) {
+    if let Some(dismissed) = card.settled_by_person() {
+        deps.activity.question_answered(deps, card, dismissed).await;
+    }
+    crate::needs_you::note_ask(deps, &card.session_id, &card.question_id).await;
 }
 
 /// An `answering` entry has everything needed for crash replay. A missing
@@ -705,7 +763,13 @@ async fn deliver(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> {
 async fn deliver_once(deps: &Deps, entry: Entry) -> Result<Entry, HarnessError> {
     let block = entry.outcome.is_none();
     let delivered = match entry.deliver_to.as_deref() {
-        Some(namespace) => answer_worker(deps, &entry, namespace).await,
+        Some(namespace) => {
+            let answer = answer_worker(deps, &entry, namespace).await;
+            if let Some(allowed) = answer.allowed {
+                deps.activity.card_answered(deps, &entry, allowed).await;
+            }
+            answer.delivered
+        }
         None => send_answer(deps, &entry, block).await?,
     };
     let mut before = entry;
@@ -764,7 +828,8 @@ async fn send_answer(deps: &Deps, entry: &Entry, block: bool) -> Result<bool, Ha
                 "idempotency_key": format!("{}:{}", if block { "ask-expiry" } else { "ask" }, entry.key()),
                 "options": { "require_existing_session": true } }))
             .map_err(|error| HarnessError::State(format!("ask delivery request: {error}")))?;
-        let sent = crate::functions::send::handle_ask(deps, request).await;
+        let by_person = goes_on_by_the_person(deps, entry).await?;
+        let sent = crate::functions::send::handle_ask(deps, request, by_person).await;
         if let Err(error) = sent {
             exists = deps.session().await.exists(&entry.session_id).await?;
             if exists {
@@ -777,13 +842,53 @@ async fn send_answer(deps: &Deps, entry: &Entry, block: bool) -> Result<bool, Ha
     Ok(exists)
 }
 
+/// Whose words the turn that reads an answer goes by. The person's answer is no
+/// new request: the turn stays as the session was, theirs or not. Anyone
+/// else's ends that, and a card whose time ran out has nobody's.
+async fn goes_on_by_the_person(deps: &Deps, entry: &Entry) -> Result<Option<bool>, HarnessError> {
+    if matches!(&entry.by, Some(by) if by.channel == Channel::Expiry) {
+        return Ok(None);
+    }
+    if !entry.by_person {
+        return Ok(Some(false));
+    }
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let turn = crate::state::get_turn_unhydrated(&deps.iii, &entry.session_id, timeout).await?;
+    Ok(Some(turn.is_some_and(|turn| turn.by_person)))
+}
+
 /// How long `<namespace>::harness::answer` may take.
 pub const WORKER_ANSWER_TIMEOUT_MS: u64 = 10_000;
+
+/// What a worker says of an answer it was handed.
+#[derive(Default)]
+struct WorkerAnswer {
+    delivered: bool,
+    /// `decision`, on a card that asked for leave (`allow` or `deny`): only
+    /// the worker that wrote the options knows which of them allow. `None`
+    /// on any other card, and from an older worker.
+    allowed: Option<bool>,
+}
+
+impl WorkerAnswer {
+    fn read(answer: &Value) -> Self {
+        let delivered = answer.get("delivered") == Some(&Value::Bool(true));
+        let allowed = match answer.get("decision").and_then(Value::as_str) {
+            Some("allow") => Some(true),
+            Some("deny") => Some(false),
+            _ => None,
+        };
+        Self {
+            delivered,
+            allowed: allowed.filter(|_| delivered),
+        }
+    }
+}
 
 /// Hand a worker's card answer to `<namespace>::harness::answer`. Any answer
 /// but `delivered: true` is final: the agent request it answers ends with
 /// the agent's prompt, so it is never retried and never becomes a send.
-async fn answer_worker(deps: &Deps, entry: &Entry, namespace: &str) -> bool {
+async fn answer_worker(deps: &Deps, entry: &Entry, namespace: &str) -> WorkerAnswer {
     let function_id = format!("{namespace}{}", crate::functions::harnesses::ANSWER_SUFFIX);
     let call = deps.iii.call(iii_sdk::protocol::CallRequest {
         function_id: function_id.clone(),
@@ -803,14 +908,14 @@ async fn answer_worker(deps: &Deps, entry: &Entry, namespace: &str) -> bool {
     });
     let timeout = std::time::Duration::from_millis(WORKER_ANSWER_TIMEOUT_MS);
     match tokio::time::timeout(timeout, call).await {
-        Ok(Ok(answer)) => answer.get("delivered") == Some(&Value::Bool(true)),
+        Ok(Ok(answer)) => WorkerAnswer::read(&answer),
         Ok(Err(error)) => {
             tracing::warn!(%function_id, %error, "a worker's question answer failed");
-            false
+            WorkerAnswer::default()
         }
         Err(_) => {
             tracing::warn!(%function_id, "a worker's question answer timed out");
-            false
+            WorkerAnswer::default()
         }
     }
 }
@@ -845,7 +950,10 @@ pub async fn withdraw(deps: &Deps, req: WithdrawRequest) -> Result<Entry, Harnes
     deps.ask_timers
         .cancel(&format!("ask-expiry:{}", next.key()));
     announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
-    crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
+    if let Some(allowed) = next.allowed_in_terminal() {
+        deps.activity.card_answered(deps, &next, allowed).await;
+    }
+    note_settled(deps, &next).await;
     Ok(next)
 }
 
@@ -1229,7 +1337,7 @@ pub async fn dismiss(deps: &Deps, req: DismissRequest) -> Result<Entry, HarnessE
     deps.ask_timers
         .cancel(&format!("ask-expiry:{}", next.key()));
     announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
-    crate::needs_you::note_ask(deps, &next.session_id, &next.question_id).await;
+    note_settled(deps, &next).await;
     if let Err(error) = release_awaiting(deps, &req.session_id, None).await {
         tracing::warn!(session_id = %req.session_id, %error, "ask dismissed; awaiting-answer status not cleared");
     }
@@ -1375,7 +1483,7 @@ async fn close_quietly(
             deps.ask_timers
                 .cancel(&format!("ask-expiry:{}", next.key()));
             announce(deps, crate::events::ON_ASK_SETTLED_FN, &next).await;
-            crate::needs_you::note_ask(deps, session_id, question_id).await;
+            note_settled(deps, &next).await;
             return Ok(Some(next));
         }
     }
@@ -1631,7 +1739,8 @@ fn message_after(
     let Some(AgentMessage::User(user)) = &entry.message else {
         return None;
     };
-    if entry.origin.is_some() || is_ask_delivery(&entry.entry_id) || user.timestamp <= asked_at {
+    let theirs = iii_activity::is_the_persons(entry.origin.as_ref());
+    if !theirs || is_ask_delivery(&entry.entry_id) || user.timestamp <= asked_at {
         return None;
     }
     let text = crate::types::content::ContentBlock::join_text(&user.content);
@@ -1681,7 +1790,7 @@ async fn person_stamps_since(deps: &Deps) -> Result<i64, HarnessError> {
 /// ([`crate::types::turn::IdemRecord::person`]); `seen` keeps the answers
 /// of one pass. Nothing else on the row can tell: an agent's send to
 /// another session and a side chat's summary prompt carry no origin either.
-async fn stamped_by_person(
+pub(crate) async fn stamped_by_person(
     deps: &Deps,
     session_id: &str,
     entry_id: &str,

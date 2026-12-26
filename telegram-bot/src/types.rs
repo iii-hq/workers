@@ -22,7 +22,16 @@ pub struct TelegramUpdate {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct TelegramMessage {
     pub message_id: i64,
+    /// When it was sent, in Unix seconds.
+    #[serde(default)]
+    pub date: Option<i64>,
     pub chat: TelegramChat,
+    /// Who wrote it (absent on some channel posts).
+    #[serde(default)]
+    pub from: Option<TelegramUser>,
+    /// The message this one answers.
+    #[serde(default)]
+    pub reply_to_message: Option<Box<TelegramMessage>>,
     #[serde(default)]
     pub text: Option<String>,
     #[serde(default)]
@@ -55,6 +64,12 @@ pub struct TelegramVoice {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct TelegramChat {
     pub id: i64,
+    /// `private`, `group`, `supergroup` or `channel`.
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+    /// The title of a group or channel.
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -70,6 +85,10 @@ pub struct TelegramCallbackQuery {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct TelegramUser {
     pub id: i64,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub first_name: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -179,6 +198,9 @@ pub struct PendingApprovalRecord {
     pub arguments_excerpt: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// Since when it waits (ms epoch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -186,6 +208,25 @@ pub struct PendingResolvedEvent {
     pub session_id: String,
     pub function_call_id: String,
     pub outcome: String,
+    /// The `pending_at` of the hold that ended; none from an older gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_at: Option<i64>,
+    /// When it ended (ms epoch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at: Option<i64>,
+}
+
+impl PendingResolvedEvent {
+    /// Whether the hold since `shown` is the one that ended. The same call can
+    /// be held again before that end is heard; an older gate does not say
+    /// which hold it was, so it is one that began before the end.
+    pub fn ends(&self, shown: Option<i64>) -> bool {
+        match (shown, self.pending_at, self.resolved_at) {
+            (Some(shown), Some(ended), _) => shown == ended,
+            (Some(shown), None, Some(at)) => shown < at,
+            _ => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -202,6 +243,18 @@ pub struct ApprovalCallbackData {
     pub function_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub namespace: Option<String>,
+    /// Since when the call its message shows waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_at: Option<i64>,
+}
+
+/// The message that asks for a held call: the newest hold's.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApprovalMessage {
+    pub message_id: i64,
+    /// Since when the call it shows waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -143,6 +143,7 @@ containers:
             port: 993
             tls: true
             folders: ["INBOX"]
+            sent_folder: "Sent"        # optional, see "Mail addressed to the person"
             username: ${SMTP_USERNAME}
             password: ${SMTP_PASSWORD}
       limits:
@@ -250,15 +251,118 @@ The event (`NewMailEvent`), once per inbound message:
   "from":       "sender@example.com",
   "subject":    "Ticket #42",
   "snippet":    "first ~200 chars of body",
-  "ts":         "2026-05-28T10:14:00+00:00"
+  "ts":         "2026-05-28T10:14:00+00:00",
+  "authentication": { "dkim": "pass", "domain": "example.com", "aligned": true }
 }
 ```
+
+`authentication` is what the account's own provider verified about the
+sender: the DKIM result read from the topmost `Authentication-Results`
+header (the one the receiving server added; any instance below it is never
+read). `dkim` is `pass`, `fail` or `none`; `aligned` is true when a passing
+signature's domain is the `From` domain or its parent.
 
 The call is event-driven off the server's `EXISTS` push, within
 milliseconds of a new message landing in the watched folder. The worker
 watches every folder listed in an account's `imap.folders`; an observer of a
 folder no account lists receives nothing. While nothing observes the
 function, the worker builds no event.
+
+## Attention channel
+
+The worker is also a channel for what needs the person (the control plane's
+"needs you"): `email::attention::deliver`, `email::attention::withdraw` and
+`email::attention::status`, which answer only the control plane (the worker
+that registers `control-plane::status`). The control plane decides when to
+deliver and what goes; the worker transports. Every project goes to the
+channel, and only the address it sends to answers.
+
+The channel uses the first account (by name) that has both `smtp` and `imap`
+with `provider: imap`. Its manifest `pairing` is `config`: the worker calls
+`control-plane::channels::pair` with that account's address (its label has the name of `from` too) at
+start and whenever the configuration changes. There is no pairing code. Once the
+channel sends somewhere, only the person changes it, in the Console: a changed
+configuration asks them, and they may write another address there
+(`email::attention::connect {sends_to}`), which gets one mail that says so. After the person disconnects the channel in the Console, only
+their Connect (`email::attention::connect {connected: true}`) brings it back; mail
+to the person is still reported.
+
+- **Delivery.** A mail to that address whose `Message-ID` is
+  `<{item_ref}.iii@{domain of the account's from}>`; the subject and body hold
+  the machine, the project, the kind and, for an approval, the function id or, of a fix that asks to be sent to
+  GitHub, what it does and changes.
+  A question always carries its text and its lettered options (`A.`, `B.`, ...).
+  `email::attention::status` returns `{ready, account}`, the address mail is
+  sent from.
+- **Answer.** Reply to the delivery; `In-Reply-To` names the item. The first
+  non-quoted line of the text body is `approve` or `deny` for an approval. For
+  a question, a letter (`A`, `B`, ...) is sent as `option_index` and the control
+  plane maps it to the option; anything else is sent as your own text. A reply
+  from any other address, to an old mail too, changes nothing and is told so. The
+  worker sends `sender {id, verified, label}` and `given_in`
+  (the `From` address; `verified` is true when the provider's
+  `Authentication-Results` says `dkim=pass` aligned with the `From` domain, for
+  the record only).
+- **Terminal wait.** An agent waiting in a terminal (`terminal_wait`) arrives
+  as "<agent> waits for you in the terminal." Reply `approve` or `deny` on the
+  first line, or write your answer there (sent as `answer` with `text`).
+- **Withdraw.** A sent mail cannot be taken back, and a closing mail is noise,
+  so nothing is sent (a person who answered by mail already got "Your answer was
+  applied."). A later reply is told where the item was resolved. The worker
+  remembers the last 256 deliveries and outcomes in memory only.
+
+The worker sends a short answer to whoever replied: applied, already resolved,
+"That answer does not fit this item. Nothing was changed." or "That could not
+be applied. Try again." A refusal never names the item.
+
+## What arrives while the machine is off
+
+Once the control plane takes this account as a place it sends to, the state
+(scope `email`, key `inbound:read:<account>:<folder>`) keeps the last mail handed
+over in each watched folder. At each connection the worker hands over what came
+since, oldest first: reports and answers alike. A mail nobody took is offered
+again every 1 to 60 seconds and holds the ones after it, so nothing is lost,
+goes out of order or goes twice. A folder the server numbered again
+(`UIDVALIDITY` changed) starts from its newest mail. Without a control plane there
+is no mark and nothing older is read, and `email::on-new-mail` keeps telling its
+observers only what arrives while the worker is connected.
+
+## Mail addressed to the person
+
+The same account that serves the attention channel (and any other account with
+both `smtp` and `imap`) also reports the mail people send the person, so the
+control plane can show it and the person can answer it. The manifest carries
+`inbound: {reply: "email::inbound::reply", sends_as: "person"}`.
+
+- **What is reported.** A new message in `INBOX` is sent to
+  `control-plane::messages::received` with `why: to` when the account's address
+  is in `To` or `Cc`; it did not come from the account itself; it has no
+  `List-Id` or `List-Unsubscribe`, `Auto-Submitted` is absent or `no`, and
+  `Precedence` is not `bulk`, `list` or `junk`; and it is not an answer to a
+  delivery of the attention channel (those stay with `channels::reply`).
+- **The conversation.** `thread_ref` is the first id of `References`, else the
+  `In-Reply-To`, else the message's own `Message-ID`. `where` is
+  `{kind: email, label: subject}`; `text` is the text part up to 24 KiB;
+  `from.label` is the display name, else the address. Attachments go by name only.
+- **The answer.** `email::inbound::reply {thread_ref, text, in_reply_to?}`
+  (only the control plane may call it) sends from the same account: To the
+  sender, Cc the others of `To` and `Cc` without the account, `Re: <subject>`
+  (never `Re: Re:`), `In-Reply-To` and `References`. It answers
+  `{message_ref, at}` or `{refused: {reason: "failed"}}`. What it needs
+  (sender, Cc, subject, last message id) is kept per `thread_ref` in the
+  engine's `state` worker, scope `email`, key `inbound:thread:<thread_ref>`. A
+  conversation whose mail is not known to the worker (it was reported by
+  another instance, or the state was cleared) cannot be answered.
+- **`imap.sent_folder`.** Optional, per account: the folder sent mail lands in
+  (`Sent`, `[Gmail]/Sent Mail`). IDLE watches it as well, and a mail there that
+  belongs to a conversation already reported is reported as the person's own
+  (`from.me`, no `why`), which closes the item. Without it, an answer given in
+  another mail program is not seen. Mail the worker sent itself is not reported
+  twice. The folder is not one `email::list` and the other reads accept: it is
+  only watched.
+- **Local mail servers.** `imap.tls: false` is accepted only for a password
+  login on a loopback host (`localhost`, `127.0.0.1`, `::1`), for a local test
+  server such as GreenMail; anywhere else plain IMAP is refused (`E615`).
 
 ## Local development & testing
 
@@ -270,7 +374,7 @@ iii
 cargo run --release -- --url ws://127.0.0.1:49134 --config ./docs/examples/config.yaml
 ```
 
-The worker registers 8 functions plus `email::on-new-mail`, then spawns one
+The worker registers 8 functions, the two `email::attention::*` functions, `email::inbound::reply` and `email::on-new-mail`, then spawns one
 persistent IMAP+IDLE supervisor per `(account, folder)` configured with
 `provider: imap`. Reads (`list`/`get`/`search`/`flag`/`move`/`attachment::get`)
 borrow an on-demand session from a separate pool so the half-duplex IMAP

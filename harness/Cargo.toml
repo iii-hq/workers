@@ -32,6 +32,9 @@ iii-harness-accounts = { path = "../crates/harness-accounts", default-features =
 # Worker-side injectable console UI (content function + `ade::ui::asset`
 # observers + hot-reload watcher) — direct link, never published.
 iii-console-ui = { path = "../crates/console-ui" }
+# The activity provider contract of the local control plane: record types,
+# Execution Context baggage, provider runtime, admission client.
+iii-activity = { path = "../crates/activity" }
 # Compose-aware path resolution (III_COMPOSE_DIR, `~/`, absolute) for configured files.
 iii-worker-paths = { path = "../crates/worker-paths" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "signal", "time", "fs"] }

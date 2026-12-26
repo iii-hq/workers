@@ -199,6 +199,7 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
             "iii-cloud::handoff::reach",
             "iii-cloud::handoff::bind",
             "iii-cloud::handoff::stop",
+            "iii-cloud::agent::feed",
             "iii-cloud::agent::send",
             "iii-cloud::agent::answer",
             "iii-cloud::values::save",
@@ -206,6 +207,14 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
             "iii-cloud::problem::skip",
             "iii-cloud::config::import",
             "iii-cloud::override::choose",
+            "iii-cloud::promote",
+            "iii-cloud::secret::generate",
+            "iii-cloud::clone",
+            // It lists the folders of the person's home.
+            "iii-cloud::folders",
+            // What a fix may do with no approval is for the gate to ask, and for the person to renew.
+            "iii-cloud::handoff::allows",
+            "iii-cloud::handoff::check_again",
         ] {
             assert!(
                 matches!(
@@ -215,12 +224,35 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
                 "{id} should be denied"
             );
         }
+        // It writes on the person's GitHub: no rule lets it through, and only a fix that the person
+        // began on this machine goes without waiting for them (`iii-cloud::handoff::allows`).
+        let push = "iii-cloud::handoff::push";
+        assert_eq!(
+            permissions.check(push, &json!({}), PermissionMode::Manual),
+            Decision::NeedsApproval
+        );
         for id in [
+            "iii-cloud::alerts",
             "iii-cloud::api",
             "iii-cloud::check",
             "iii-cloud::check::get",
+            "iii-cloud::check::read",
+            "iii-cloud::connect",
+            "iii-cloud::handoff::brief",
+            "iii-cloud::handoff::progress",
             "iii-cloud::handoff::worktree",
+            "iii-cloud::logs::lines",
+            "iii-cloud::logs::said",
+            "iii-cloud::machine::status",
+            "iii-cloud::project::resolve",
+            "iii-cloud::project::status",
+            "iii-cloud::project::use",
+            "iii-cloud::propose",
+            "iii-cloud::secret",
+            "iii-cloud::site::preview",
             "iii-cloud::values",
+            "iii-cloud::version::changes",
+            "iii-cloud::version::file",
             "iii-cloud::watch",
             "iii-cloud::status",
             "iii-cloud::handoffs",
@@ -241,6 +273,42 @@ fn iii_cloud_deploy_and_writes_are_person_only_in_root_and_worker_permissions() 
                 "{id} should be allowed"
             );
         }
+    }
+}
+
+/// The control plane decides who puts a fix live, and refuses the rest: a question on top asks for what the person
+/// just asked. Any other answer to what waits is asked about.
+#[test]
+fn putting_a_ready_fix_live_asks_nothing_here_and_any_other_answer_does() {
+    let permissions = repository_permissions();
+    let respond = |item: &str, action: &str| {
+        let args = json!({ "item_id": item, "action_id": action });
+        permissions.check(
+            "control-plane::attention::respond",
+            &args,
+            PermissionMode::Manual,
+        )
+    };
+    // And who reads what was said in a conversation.
+    let read = permissions.check(
+        "control-plane::activities::transcript",
+        &json!({ "activity_id": "a" }),
+        PermissionMode::Manual,
+    );
+    assert!(matches!(read, Decision::Allow { .. }));
+    let fix = "control-plane:fix:1a2b";
+    assert!(matches!(respond(fix, "deploy"), Decision::Allow { .. }));
+    for (item, action) in [
+        (fix, "dismiss"),
+        (fix, "check_again"),
+        ("approval-gate:s1:c1", "approve"),
+        ("mail:control-plane:fix:1", "deploy"),
+    ] {
+        let told = respond(item, action);
+        assert!(
+            matches!(told, Decision::NeedsApproval),
+            "{item} {action}: {told:?}"
+        );
     }
 }
 

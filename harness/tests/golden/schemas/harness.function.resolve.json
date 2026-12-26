@@ -200,7 +200,7 @@
     },
     "properties": {
       "action": {
-        "description": "`deliver` (default) supplies the result; `execute` releases a hook-held call through the remaining call pipeline.",
+        "description": "`deliver` (default) supplies the result; `execute` releases a hook-held call through the remaining call pipeline; `read` decides nothing and says the `answer` that stands for `hold`.",
         "type": [
           "string",
           "null"
@@ -230,6 +230,14 @@
       "function_call_id": {
         "type": "string"
       },
+      "hold": {
+        "description": "The holder's own mark of the hold this answers (approval-gate's `pending_at`). A call can be held more than once: it tells whose `answer` a later request asks for.",
+        "format": "int64",
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "is_error": {
         "type": [
           "boolean",
@@ -240,6 +248,7 @@
         "type": "string"
       },
       "turn_id": {
+        "description": "Not looked at by `read`.",
         "type": "string"
       }
     },
@@ -253,13 +262,52 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "HoldAnswer": {
+        "description": "The answer that stands for a hold.",
+        "oneOf": [
+          {
+            "description": "The call was released. Nothing says that its function ran.",
+            "enum": [
+              "released"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The call was released and its function ran.",
+            "enum": [
+              "ran"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "The call did not run: a result was delivered in its place (a denial).",
+            "enum": [
+              "delivered"
+            ],
+            "type": "string"
+          }
+        ]
+      }
+    },
     "properties": {
+      "answer": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/HoldAnswer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "With `resolved: false`: the answer that stands for the request's `hold`, given before this one. Absent when none is known: the hold ended some other way, or a later turn took the place of its own."
+      },
       "resolved": {
-        "description": "False when the call is unknown, already done, or (execute) not held.",
+        "description": "False when the call is unknown, already done or answered, or (execute) not held. True for a held call says that the answer is recorded and will be carried out, not that the released function ended.",
         "type": "boolean"
       },
       "turn_resumed": {
-        "description": "True when this resolve re-enqueued the turn.",
+        "description": "True when the turn goes on without another answer.",
         "type": "boolean"
       }
     },

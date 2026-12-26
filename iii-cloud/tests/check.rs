@@ -67,6 +67,21 @@ fn codes(c: &Check) -> Vec<&str> {
     c.problems.iter().map(|p| p.code.as_str()).collect()
 }
 
+/// A check reads a folder an agent, or the person, may be committing in.
+#[tokio::test]
+async fn a_check_takes_no_lock_of_the_folders_git() {
+    let server = MockServer::start().await;
+    let (h, _repo, ws) = ready(&server, 200).await;
+    let index = git(&ws, &["rev-parse", "--absolute-git-dir"]) + "/index";
+    let index = std::path::Path::new(&index);
+    out_of_date(&ws.join("worker-compose.yaml"));
+    let before = lock_mark(index);
+    check(&h.ctx, CheckRequest::default()).await.unwrap();
+    assert!(lock_mark(index) == before, "a check wrote the index");
+    git(&ws, &["status", "--porcelain"]);
+    assert!(lock_mark(index) != before);
+}
+
 #[tokio::test]
 async fn uncommitted_changes_and_a_base_that_moved_block_ready() {
     let server = MockServer::start().await;
@@ -296,6 +311,7 @@ async fn the_commit_goes_to_the_cloud_in_lowercase() {
             manifest: None,
             push: None,
             force: None,
+            cause_found: None,
             from_page: false,
         },
     )
@@ -330,6 +346,7 @@ async fn the_commit_goes_to_the_cloud_in_lowercase() {
             manifest: None,
             push: None,
             force: None,
+            cause_found: None,
             from_page: false,
         },
     )
@@ -791,7 +808,10 @@ async fn push_sends_the_fix_branch_first_and_never_a_branch_an_environment_deplo
     let c = check(&h.ctx, pushing()).await.unwrap();
     assert_eq!(c.plan.status, PlanStatus::Clean);
     assert_eq!(
-        git(&repo.origin, &["rev-parse", "iii-cloud/ready-production"]),
+        git(
+            &repo.origin,
+            &["rev-parse", "iii-cloud/ready-production-0a1b2"]
+        ),
         c.commit
     );
     // The commit the check resolved is pushed, not whatever HEAD is meanwhile.
@@ -809,7 +829,10 @@ async fn push_sends_the_fix_branch_first_and_never_a_branch_an_environment_deplo
     .await
     .unwrap();
     assert_eq!(
-        git(&repo.origin, &["rev-parse", "iii-cloud/ready-production"]),
+        git(
+            &repo.origin,
+            &["rev-parse", "iii-cloud/ready-production-0a1b2"]
+        ),
         at.commit,
         "not the later HEAD"
     );
@@ -823,7 +846,7 @@ async fn push_sends_the_fix_branch_first_and_never_a_branch_an_environment_deplo
                 id: "e2".into(),
                 name: "preview".into(),
                 production: false,
-                branch: "iii-cloud/ready-production".into(),
+                branch: "iii-cloud/ready-production-0a1b2".into(),
             })
     });
     std::fs::write(ws.join("more.txt"), "m").unwrap();
@@ -832,7 +855,10 @@ async fn push_sends_the_fix_branch_first_and_never_a_branch_an_environment_deplo
     let err = check(&h.ctx, pushing()).await.unwrap_err();
     assert_eq!(err.code, "PUSH_REFUSED");
     assert_eq!(
-        git(&repo.origin, &["rev-parse", "iii-cloud/ready-production"]),
+        git(
+            &repo.origin,
+            &["rev-parse", "iii-cloud/ready-production-0a1b2"]
+        ),
         c.commit,
         "origin is unchanged"
     );
@@ -1212,8 +1238,13 @@ async fn the_answers_after_the_one_fetch_follow_the_remote() {
 /// A key-connected context whose `iii` reports the cloud's engine and whose
 /// run ends quickly; returns the commit's workspace.
 async fn with_fast_runs(h: &Harness) {
+    with_fast_runs_of(h, "0.27.0").await
+}
+
+async fn with_fast_runs_of(h: &Harness, version: &str) {
     let script = h.dir.path().join("iii");
-    std::fs::write(&script, "#!/bin/sh\necho 'iii 0.27.0'\nexit 1\n").unwrap();
+    let says = format!("#!/bin/sh\necho 'iii {version}'\nexit 1\n");
+    std::fs::write(&script, says).unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let cfg = h.ctx.config().await;
@@ -1248,51 +1279,75 @@ fn run_req() -> CheckRequest {
     }
 }
 
+/// The check of `request`, once the run it started or followed is over. A call answers at its
+/// deadline (2.4 s under the test tick) with the run still going, and a busy machine takes longer
+/// than that: the end of the run is what is asked here, and git is free for the test after it.
+async fn ran(h: &Harness, request: CheckRequest) -> Check {
+    let begun = std::time::Instant::now();
+    let answered = check(&h.ctx, request).await.unwrap();
+    assert!(
+        running(answered.run.as_ref()).status != RunStatus::Running
+            || begun.elapsed() >= iii_cloud::run::call_wait(&h.ctx),
+        "the call answered before its run ended and before its deadline"
+    );
+    let over = async {
+        while !h.ctx.runs.lock().unwrap().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(60), over)
+        .await
+        .expect("the run ends");
+    h.ctx
+        .store
+        .read(|s| s.find_check(&answered.id).cloned())
+        .unwrap()
+}
+
 #[tokio::test]
 async fn a_passed_run_is_reused_until_something_it_was_made_from_changes() {
     let server = MockServer::start().await;
     let (h, _repo, ws) = ready(&server, 200).await;
     with_fast_runs(&h).await;
-    let first = check(&h.ctx, run_req()).await.unwrap();
+    let first = ran(&h, run_req()).await;
     let first_run = running(first.run.as_ref());
     assert!(!first_run.reused);
     assert_ne!(first_run.status, RunStatus::Passed, "the fake engine fails");
     // A failed run is never reused.
-    let again = check(&h.ctx, run_req()).await.unwrap();
+    let again = ran(&h, run_req()).await;
     assert_ne!(running(again.run.as_ref()).id, first_run.id);
     assert!(!running(again.run.as_ref()).reused);
     // Once a run passed, the same commit, file and environment answer with it.
     pass_stored_runs(&h);
     let passed = running(again.run.as_ref()).id;
-    let reused = check(&h.ctx, run_req()).await.unwrap();
+    let reused = ran(&h, run_req()).await;
     let r = running(reused.run.as_ref());
     assert!(r.reused && r.id == passed && r.status == RunStatus::Passed);
     assert_eq!(r.check_id, reused.id);
     assert_eq!(r.commit, reused.commit);
     // The reuse itself survives a second call.
-    assert!(running(check(&h.ctx, run_req()).await.unwrap().run.as_ref()).reused);
+    assert!(running(ran(&h, run_req()).await.run.as_ref()).reused);
     // `force` runs again.
-    let forced = check(
-        &h.ctx,
+    let forced = ran(
+        &h,
         CheckRequest {
             force: Some(true),
             from_page: false,
             ..run_req()
         },
     )
-    .await
-    .unwrap();
+    .await;
     assert!(!running(forced.run.as_ref()).reused);
     assert_ne!(running(forced.run.as_ref()).id, passed);
     pass_stored_runs(&h);
     // A changed env value runs again; the value is nowhere in the store.
     std::fs::write(ws.join(".env"), "A=one-value-0042\n").unwrap();
-    let env1 = check(&h.ctx, run_req()).await.unwrap();
+    let env1 = ran(&h, run_req()).await;
     assert!(!running(env1.run.as_ref()).reused);
     pass_stored_runs(&h);
-    assert!(running(check(&h.ctx, run_req()).await.unwrap().run.as_ref()).reused);
+    assert!(running(ran(&h, run_req()).await.run.as_ref()).reused);
     std::fs::write(ws.join(".env"), "A=other-value-0043\n").unwrap();
-    let env2 = check(&h.ctx, run_req()).await.unwrap();
+    let env2 = ran(&h, run_req()).await;
     assert!(!running(env2.run.as_ref()).reused);
     let state = h.ctx.store.read(|s| serde_json::to_string(s).unwrap());
     assert!(!state.contains("one-value-0042") && !state.contains("other-value-0043"));
@@ -1303,17 +1358,55 @@ async fn a_passed_run_is_reused_until_something_it_was_made_from_changes() {
         "containers: {}\n# changed\n",
     )
     .unwrap();
-    let compose = check(&h.ctx, run_req()).await.unwrap();
+    let compose = ran(&h, run_req()).await;
     assert!(!running(compose.run.as_ref()).reused);
     git(&ws, &["checkout", "worker-compose.yaml"]);
     pass_stored_runs(&h);
-    assert!(running(check(&h.ctx, run_req()).await.unwrap().run.as_ref()).reused);
+    assert!(running(ran(&h, run_req()).await.run.as_ref()).reused);
     // Another commit with the same compose file runs again.
     std::fs::write(ws.join("other.txt"), "o").unwrap();
     git(&ws, &["add", "."]);
     git(&ws, &["commit", "-qm", "other"]);
-    let other = check(&h.ctx, run_req()).await.unwrap();
+    let other = ran(&h, run_req()).await;
     assert!(!running(other.run.as_ref()).reused);
+}
+
+/// The cloud runs 0.27.0. A newer iii here runs the project, and the check can be ready; an older one does not.
+#[tokio::test]
+async fn a_newer_iii_here_is_a_warning_and_an_older_one_has_no_run() {
+    let server = MockServer::start().await;
+    let (h, _repo, _ws) = ready(&server, 200).await;
+    let noted = |c: &Check| {
+        c.problems
+            .iter()
+            .find(|p| p.code == "LOCAL_ENGINE_VERSION")
+            .cloned()
+            .expect("the version is said")
+    };
+    let failed_at = |c: &Check| running(c.run.as_ref()).error.unwrap();
+
+    with_fast_runs_of(&h, "0.26.0").await;
+    let old = ran(&h, run_req()).await;
+    assert_eq!(noted(&old).severity, Severity::Block);
+    assert_eq!(failed_at(&old).code, "LOCAL_ENGINE_VERSION");
+
+    with_fast_runs_of(&h, "0.28.0").await;
+    let new = ran(&h, run_req()).await;
+    let note = noted(&new);
+    assert_eq!((note.severity, note.owner), (Severity::Warn, Owner::None));
+    assert_eq!(note.title, "iii 0.28.0 here, the cloud runs 0.27.0");
+    assert_eq!(note.fix, None);
+    assert_ne!(failed_at(&new).code, "LOCAL_ENGINE_VERSION", "it runs");
+    pass_stored_runs(&h);
+    let again = ran(&h, run_req()).await;
+    assert!(running(again.run.as_ref()).reused);
+    let only_that = [noted(&again)];
+    assert!(iii_cloud::check::is_ready(
+        &again.plan,
+        &only_that,
+        again.run.as_ref(),
+        &again.commit
+    ));
 }
 
 /// Success, then a forced run of the same inputs that fails: the failure is the answer from then
@@ -1323,24 +1416,23 @@ async fn a_forced_run_that_fails_after_a_pass_is_never_answered_by_the_pass() {
     let server = MockServer::start().await;
     let (h, _repo, _ws) = ready(&server, 200).await;
     with_fast_runs(&h).await;
-    let first = check(&h.ctx, run_req()).await.unwrap();
+    let first = ran(&h, run_req()).await;
     pass_stored_runs(&h);
     let passed = running(first.run.as_ref()).id;
-    let forced = check(
-        &h.ctx,
+    let forced = ran(
+        &h,
         CheckRequest {
             force: Some(true),
             ..run_req()
         },
     )
-    .await
-    .unwrap();
+    .await;
     let failed = running(forced.run.as_ref());
     assert_eq!(failed.status, RunStatus::Failed, "the fake engine fails");
     let quick = check(&h.ctx, CheckRequest::default()).await.unwrap();
     assert_eq!(running(quick.run.as_ref()).id, failed.id);
     assert!(!quick.ready);
-    let again = check(&h.ctx, run_req()).await.unwrap();
+    let again = ran(&h, run_req()).await;
     let r = running(again.run.as_ref());
     assert!(!r.reused, "the older pass came back: {r:?}");
     assert_ne!(r.id, passed);
@@ -1352,7 +1444,7 @@ async fn a_check_without_a_run_keeps_the_failed_run_of_its_commit() {
     let server = MockServer::start().await;
     let (h, _repo, _ws) = ready(&server, 200).await;
     with_fast_runs(&h).await;
-    let first = check(&h.ctx, run_req()).await.unwrap();
+    let first = ran(&h, run_req()).await;
     let failed = running(first.run.as_ref()).clone();
     assert_eq!(failed.status, RunStatus::Failed, "the fake engine fails");
     // The worker's quick check after an agent turn asks for no run: the failure stays shown,
@@ -1569,25 +1661,25 @@ async fn a_slow_plan_read_takes_its_time_from_the_calls_deadline() {
     with_waiting_runs(&h, &ws).await;
     // Pushed, so the cloud's plan is read (and takes its 2.2 s).
     git(&ws, &["push", "-q", "origin", "HEAD:main"]);
-    let begun = std::time::Instant::now();
     let c = check(&h.ctx, run_req()).await.unwrap();
-    // The run says who it waits on 0.6 s after it starts (about 2.8 s in), after the
-    // deadline (2.4 s): the call ends at the deadline with the run still going, so it says
-    // nothing of that yet. A wait of its own after the read would hear it, or end at 4.6 s:
-    // the limit leaves room for a slow machine.
-    assert!(
-        begun.elapsed() < std::time::Duration::from_millis(4000),
-        "{:?}",
-        begun.elapsed()
-    );
+    // The run says who it waits on 0.6 s after it starts, after the deadline (2.4 s): the call
+    // ends at the deadline with the run still going, so it says nothing of that yet. A wait of its
+    // own after the read would hear it. No clock here: a slow machine is late too.
     let run = running(c.run.as_ref());
     assert_eq!(run.status, RunStatus::Running);
-    assert!(
-        run.waiting_on.is_none(),
-        "{:?} {:?}",
-        begun.elapsed(),
-        run.waiting_on
-    );
+    assert!(run.waiting_on.is_none(), "{:?}", run.waiting_on);
+    // And the run does say it, once the call is gone.
+    let said = async {
+        while h.ctx.store.read(|s| {
+            let run = s.find_check(&c.id).and_then(|c| c.run.as_ref());
+            running(run).waiting_on.is_none()
+        }) {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(20), said)
+        .await
+        .expect("the run says who it waits on");
 }
 
 /// A stopped run that is still stopping at the deadline is not this call's run: the
@@ -1693,10 +1785,7 @@ async fn a_hand_offs_check_of_another_environment_still_records_its_compose_file
             mode: None,
             intent: None,
             context: None,
-            environment_id: None,
-            moment: None,
-            reach: None,
-            device: Default::default(),
+            ..Default::default()
         },
     )
     .await
@@ -1731,7 +1820,7 @@ async fn a_check_that_asks_for_no_run_takes_over_the_passed_run_and_never_starts
     // No passed run yet: a plain check carries none, and starts none.
     let plain = check(&h.ctx, CheckRequest::default()).await.unwrap();
     assert!(plain.run.is_none());
-    check(&h.ctx, run_req()).await.unwrap();
+    ran(&h, run_req()).await;
     pass_stored_runs(&h);
     let id = h.ctx.store.read(|s| {
         s.checks

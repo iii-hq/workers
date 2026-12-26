@@ -441,6 +441,12 @@ async function call(functionId, payload = {}, options) {
     case 'compose::up':
     case 'compose::down':
       return { status: 'ok', changed: true }
+    // The strip of `header=…` (header.jsx).
+    case 'ade::workspace::get':
+      return { value: harness.layout ?? {} }
+    case 'ade::workspace::set':
+      harness.layout = payload.value
+      return { value: payload.value }
     default:
       throw new Error(`Unexpected mocked RPC: ${functionId}`)
   }
@@ -449,6 +455,11 @@ async function call(functionId, payload = {}, options) {
 const iii = {
   browserId: 'workers-harness',
   call,
+  connection: {
+    wsUrl: 'ws://localhost:3113/ws',
+    namespace: 'default',
+    engineUrl: 'ws://127.0.0.1:49134',
+  },
   on(id, handler) {
     const target = `${id}::${iii.browserId}`
     handlers.set(target, handler)

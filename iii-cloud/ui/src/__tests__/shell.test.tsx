@@ -1,6 +1,6 @@
 // The shell (U1; frozen with CloudPage.tsx): the router, the step rail, the Manage sidebar, env header and tabs.
 import { act } from 'react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { CloudPage } from '../CloudPage'
 import { boards } from '../fixtures'
 import { agent, apiPath, base, ENV, earlierReady, signedOut } from '../fixtures/base'
@@ -147,6 +147,23 @@ describe('Manage', () => {
     expect(uses(h)).toHaveLength(1)
   })
 
+  it('a button of another tab leads where it says, also the first one after the console loads again (D-182)', async () => {
+    // What this pane keeps of the last button it followed, before the person moved on by themself.
+    ui.panes['iii-cloud:context:t'] = `${performance.timeOrigin}:1`
+    ui.panes['iii-cloud:route:t'] = { at: 'env', env: ENV.id }
+    const pressed = async () => {
+      await act(async () => root.render(null))
+      await mount(base, ctx({ at: 'deploy', env: ENV.id }, 1))
+    }
+    await pressed()
+    expect(where()).toBe('Home / registry · production')
+    // The console loaded again, and an older one counts from 1 again.
+    const load = vi.spyOn(performance, 'timeOrigin', 'get').mockReturnValue(performance.timeOrigin + 5000)
+    await pressed()
+    expect(where()).toBe('Home / registry · production / Check')
+    load.mockRestore()
+  })
+
   it('a stored env route restored on mount whose env is not selected opens the selected one, with no project::use', async () => {
     ui.panes['iii-cloud:route:t'] = { at: 'env', env: 'e-dev' }
     const h = await mount(live)
@@ -171,14 +188,33 @@ describe('Manage', () => {
     }
   })
 
-  it('a pane whose env another pane moved the selection away from opens the selected one, not a skeleton', async () => {
-    const h = await mount(live, ctx({ at: 'env', env: ENV.id }))
-    expect(path()).toBe('Home / registry · production')
+  it('a project event of another environment (another screen, an agent) moves nothing here (D-226)', async () => {
+    const h = await mount({ ...live, agent: agent('working') }, ctx({ at: 'env', env: ENV.id }))
+    const before = h.called.mock.calls.length
     const project = { ...live.project!, environment: { ...dev, manifest: null, url: null } }
     await fire(h, { kind: 'project', id: 'p1', terminal: true, summary: '', record: project })
+    expect(path()).toBe('Home / registry · production')
+    expect(uses(h)).toEqual([])
+    // Home's list has the other one: the status is read again, for where this screen is.
+    const read = h.called.mock.calls.slice(before).filter((c) => c[0] === 'iii-cloud::status')
+    expect(read.map((c) => c[1])).toEqual([{ _screen: ENV.id }])
+  })
+
+  it('a pane left on an environment lands on the one another pane of this tab opened since, and says so', async () => {
+    let st = live
+    const h = await mount(() => st, ctx({ at: 'env', env: ENV.id }))
+    st = { ...live, project: { ...live.project!, environment: { ...dev, manifest: null, url: null } } }
+    await act(async () => {
+      hubOf(h.host).used('e-dev')
+      await hubOf(h.host).refresh(false)
+    })
     expect(path()).toBe('Home / registry · dev')
     expect(el.querySelector('.iii-cloud-skeleton')).toBeNull()
     expect(uses(h)).toEqual([])
+    expect(text()).toContain('dev was opened in another tab or window.')
+    // Said once (board Ov18's success note): Dismiss takes it away.
+    await click(btn('Dismiss'))
+    expect(text()).not.toContain('was opened in another tab')
   })
 
   it("a narrow pane: no sidebar; the environments are in the bar's one switcher, and the mark leads to Projects", async () => {
@@ -207,24 +243,6 @@ describe('Manage', () => {
     await click(btn('New environment'))
     expect(el.querySelector('[role=dialog]')).not.toBeNull()
     for (const name of ['production', 'dev']) expect(envItem(name)?.textContent).toMatch(/Not deployed yet$/)
-  })
-
-  it('the agent moving the selection to another environment says so on the page it lands on', async () => {
-    const h = await mount({ ...live, agent: agent('working') }, ctx({ at: 'env', env: ENV.id }))
-    const project = { ...live.project!, environment: { ...dev, manifest: null, url: null } }
-    await fire(h, { kind: 'project', id: 'p9', terminal: true, summary: '', record: project })
-    expect(text()).toContain('Your agent selected dev.')
-    // Said once (board Ov18's success note): Dismiss takes it away.
-    await click(btn('Dismiss'))
-    expect(text()).not.toContain('Your agent selected dev.')
-  })
-
-  it('with no agent at work, a selection moved elsewhere is put on another tab, not on an agent', async () => {
-    const h = await mount(live, ctx({ at: 'env', env: ENV.id }))
-    const project = { ...live.project!, environment: { ...dev, manifest: null, url: null } }
-    await fire(h, { kind: 'project', id: 'p9', terminal: true, summary: '', record: project })
-    expect(text()).toContain('dev was opened in another tab or window.')
-    expect(text()).not.toContain('Your agent selected')
   })
 
   it('the header description is who is signed in, on Home and on setup too; a project’s places say it in the team menu', async () => {
@@ -264,8 +282,8 @@ describe('Manage', () => {
   })
 
   it('an environment in no project of this machine is an empty state with the way to Projects', async () => {
-    const h = await mount(live, ctx({ at: 'env', env: 'nope' }))
-    expect(text()).toContain('Not in a project on this machine')
+    const h = await mount(live, ctx({ at: 'env', env: 'nope' }), cloudAnswers({}))
+    expect(text()).toContain("iii cloud doesn't show this environment")
     expect(uses(h)).toEqual([])
     // No Home button in the sidebar: the empty state's own action goes home.
     expect(el.querySelector('aside button[aria-label="Home"]')).toBeNull()
@@ -528,9 +546,9 @@ describe('the hand-over between places, end to end', () => {
     expect(path()).toBe('Home / registry · dev')
   })
 
-  it('the Deploy screen: Go to <env> returns to the environment', async () => {
+  it('the Deploy screen: its tab returns to the environment', async () => {
     await board('deploy-follow-live')
-    await click(btn('Go to dev'))
+    await click(tab('Overview'))
     expect(path()).toBe('Home / registry · dev')
   })
 
@@ -643,7 +661,7 @@ describe('the hand-over between places, end to end', () => {
       await mount(live, ctx(route, i + 1), cloudAnswers({ [apiPath('/deployments')]: { deployments: [] } }))
       await settle()
       expect(path()).toMatch(shown)
-      expect(text()).not.toContain('Not in a project on this machine')
+      expect(text()).not.toContain("iii cloud doesn't show this environment")
     }
   })
 })

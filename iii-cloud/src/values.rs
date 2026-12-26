@@ -415,7 +415,7 @@ async fn read(ctx: &Arc<Ctx>, request: ValuesRequest) -> Res<Values> {
                     "handoff_id is of another environment than environment_id",
                 ));
             }
-            Chosen::in_use(ctx, sel)?
+            Chosen::in_use(sel)?
         }
     };
     let sel = &chosen.sel;
@@ -1184,7 +1184,7 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
             let item = request.items[i].clone();
             tasks.0.push((
                 i,
-                tokio::spawn(async move {
+                tokio::spawn(crate::in_use::carried(async move {
                     let (ctx, sel) = (&ctx, &sel);
                     let item = &item;
                     let name = item.name();
@@ -1262,7 +1262,7 @@ pub async fn save(ctx: &Arc<Ctx>, request: ValuesSave) -> Res<ValuesSaved> {
                             (i, Ok((value, written)))
                         }
                     }
-                }),
+                })),
             ));
         }
         // Awaited in the request's order, whichever write ends first. A task that

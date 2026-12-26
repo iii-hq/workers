@@ -3,7 +3,9 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { removeSavedEngine, upsertSavedEngine } from '@/lib/engines'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
+import { describeMachine, forgetSaid } from '@/lib/ui-slots'
 import {
   connectionStatusLabel,
   EngineIndicator,
@@ -181,6 +183,75 @@ describe('EngineIndicator', () => {
     expect(host.querySelector('button')?.getAttribute('aria-label')).toMatch(
       /Switch engine$/,
     )
+  })
+
+  it('says the name of the machine a worker describes, and the way to the others', async () => {
+    const worker = {}
+    const others = {
+      label: '2 other machines',
+      detail: 'Open in iii cloud',
+      needs: 3,
+      href: 'https://cloud.example.com/account/machines',
+    }
+    describeMachine(worker, { name: 'Machine A', others })
+    try {
+      await act(async () => root.render(<EngineIndicator />))
+      await act(async () => changeConnection('connected'))
+      const trigger = host.querySelector('button')
+      expect(trigger?.textContent).toBe('Machine A')
+      expect(trigger?.getAttribute('aria-label')).toBe(
+        'This machine: Machine A, Connected',
+      )
+      await act(async () => changeConnection('reconnecting'))
+      expect(trigger?.textContent).toBe('Machine AReconnecting…')
+
+      await act(async () => trigger?.click())
+      const popover = document.querySelector('[data-slot="popover-content"]')
+      expect(popover?.textContent).toContain('You are here.')
+      expect(popover?.textContent).toContain('127.0.0.1:49134')
+      // Its engine is the only one: it is this machine, already named above.
+      expect(popover?.querySelector('[data-engine-row]')).toBeNull()
+      expect(popover?.textContent).not.toContain('Switch engine')
+      expect(popover?.querySelector('[data-engine-add]')?.textContent).toBe(
+        'Add engineUse another machine or iii Cloud here',
+      )
+      const link = popover?.querySelector('a')
+      expect(link?.href).toBe(others.href)
+      expect(link?.textContent).toContain('2 other machines')
+      expect(link?.querySelector('[data-needs="3"]')).not.toBeNull()
+
+      // The address comes from a worker: never a script.
+      await act(async () =>
+        describeMachine(worker, {
+          name: 'Machine A',
+          others: { ...others, href: 'javascript:alert(1)' },
+        }),
+      )
+      expect(popover?.querySelector('a')).toBeNull()
+      expect(popover?.textContent).toContain('2 other machines')
+    } finally {
+      await act(async () => forgetSaid(worker))
+    }
+    expect(host.querySelector('button')?.textContent).toContain('Local engine')
+  })
+
+  it('lists the engines once there is another one to switch to', async () => {
+    upsertSavedEngine({
+      id: 'e2',
+      name: 'Office',
+      url: 'ws://10.0.0.2:49134',
+      addedAt: 1,
+    })
+    try {
+      await act(async () => root.render(<EngineIndicator />))
+      await act(async () => host.querySelector('button')?.click())
+      const popover = document.querySelector('[data-slot="popover-content"]')
+      expect(popover?.textContent).toContain('Switch engine')
+      expect(popover?.querySelectorAll('[data-engine-row]')).toHaveLength(2)
+      expect(popover?.querySelector('[data-engine-add]')).not.toBeNull()
+    } finally {
+      removeSavedEngine('e2')
+    }
   })
 
   it('renders nothing for a backend without an engine', async () => {

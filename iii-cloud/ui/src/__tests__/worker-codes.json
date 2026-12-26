@@ -100,6 +100,10 @@
     "message": "The deployment is not waiting for action."
   },
   {
+    "code": "NOT_WAITING",
+    "message": "This fix does not wait: its agent has it, or nobody asked for it."
+  },
+  {
     "code": "NOT_TEST_MODE",
     "message": "Only the person's \"just test the deploy\" choice lets the worker fill names. Ask the person for the rest, with `iii-cloud::secret`."
   },
@@ -174,6 +178,10 @@
   {
     "code": "PUSH_REFUSED",
     "message": "See Deployments."
+  },
+  {
+    "code": "PULL_REQUEST_REFUSED",
+    "message": "The pull request was not opened: a secret would go with it, in {}. Its text is the messages of the branch's commits, which are on GitHub already. Tell the person: that value has to be replaced, and they open the pull request."
   },
   {
     "code": "WRONG_WORKTREE",
@@ -894,6 +902,38 @@
   {
     "code": "FOLDER_MISSING",
     "message": "The folder is no longer at ~/work/hello-iii: put it back, or remove the project from this list."
+  },
+  {
+    "code": "AGENT_BUSY",
+    "message": "An agent is starting on this environment: ask again in a moment."
+  },
+  {
+    "code": "ALREADY_FIXED",
+    "message": "#43 is live on production, after #41."
+  },
+  {
+    "code": "CHAT_NOT_STARTED",
+    "message": "The chat of the fix did not start on this machine. Try again."
+  },
+  {
+    "code": "NEEDS_VALUE",
+    "message": "DATABASE_URL is not set in production. Only the person sets variables."
+  },
+  {
+    "code": "NOT_FAILED",
+    "message": "#42 did not fail."
+  },
+  {
+    "code": "NOT_FOUND",
+    "message": "Shop has no such environment."
+  },
+  {
+    "code": "NO_DEFAULT_MODEL",
+    "message": "This machine has no default model: choose one in its chat settings, then ask again."
+  },
+  {
+    "code": "OTHER_REPOSITORY",
+    "message": "Shop deploys another repository than the one of this folder."
   },
   {
     "code": "ASK_AN_OWNER",

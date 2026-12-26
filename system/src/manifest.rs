@@ -14,6 +14,11 @@ use crate::model::{
     ContainersEvent, Empty, HistoryRequest, HistoryResponse, Options, ProcessesEvent, SampleEvent,
     Snapshot, WorkersEvent,
 };
+use crate::resources::{
+    CAPABILITIES_DESCRIPTION, CAPABILITIES_FN, Capabilities, PORTS_DESCRIPTION, PORTS_FN, Ports,
+    PortsRequest, STOP_DESCRIPTION, STOP_FN, StopRequest, StopResponse, USAGE_DESCRIPTION,
+    USAGE_FN, Usage, UsageRequest,
+};
 use crate::sampler::ON_SAMPLE_FN;
 use crate::streams::{ON_CONTAINERS_FN, ON_PROCESSES_FN, ON_WORKERS_FN};
 
@@ -125,6 +130,34 @@ pub fn build_manifest() -> ModuleManifest {
                 schema::<ContainersEvent>(),
                 true,
             ),
+            function(
+                USAGE_FN,
+                USAGE_DESCRIPTION,
+                schema::<UsageRequest>(),
+                schema::<Usage>(),
+                false,
+            ),
+            function(
+                PORTS_FN,
+                PORTS_DESCRIPTION,
+                schema::<PortsRequest>(),
+                schema::<Ports>(),
+                false,
+            ),
+            function(
+                CAPABILITIES_FN,
+                CAPABILITIES_DESCRIPTION,
+                schema::<PortsRequest>(),
+                schema::<Capabilities>(),
+                false,
+            ),
+            function(
+                STOP_FN,
+                STOP_DESCRIPTION,
+                schema::<StopRequest>(),
+                schema::<StopResponse>(),
+                false,
+            ),
         ],
     }
 }
@@ -157,6 +190,10 @@ mod tests {
                 "system::on-processes",
                 "system::on-workers",
                 "system::on-containers",
+                "system::processes::usage",
+                "system::ports::list",
+                "system::capabilities",
+                "system::processes::stop",
             ]
         );
         for f in v["functions"].as_array().unwrap() {

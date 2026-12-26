@@ -4,6 +4,12 @@
 
 ### Added
 
+- **Several questions of one card are answered in Activity and in iii cloud.**
+  The activity item of a `harness::ask` with two to four questions has Answer,
+  not Dismiss alone: its input is `questions`, and it takes `{"answers": [...]}`,
+  one for each question in order, all or nothing, `null` for one left to the
+  agent. With every one left to it the agent is told so, question by question,
+  and goes on. A card of one question is told and answered as before.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index
@@ -93,6 +99,21 @@
 
 ### Added
 
+- The local control plane's provider (`harness::activities::*`, provider `harness`, kind
+  `agent.session`). Every session is an activity (`running`, `waiting`, `completed`, `failed`,
+  `stopped`) with its cumulative usage and, on root sessions, the `workspace_key` and
+  `workspace_ancestors` hashes of its working folder; `stop` runs `harness::stop`. Open questions
+  and the needs-you items are attention items, answered through `harness::activities::respond`.
+  Each turn step carries `iii.activity.id`, `iii.activity.root` and `iii.project.id` in its
+  baggage, and a session stores what it was created under in `metadata.activity_context`.
+  `harness::stop` takes `keep_job_ids`, passed to `shell::kill-session-jobs` as `except_job_ids`.
+  `harness::spawn` asks the control plane for admission first and refuses a held spawn with its
+  reason. A needs-you item's `ref` gains `function_id` for a held call.
+- `harness::activities::start`: iii cloud's orders start a new root `agent.session` in a project's
+  folder on the machine's default model (`start_input`: `message`, optional `title`), idempotent by
+  order id.
+- `control-plane` is no longer an automated sender (`AUTOMATED_SENDERS` has nine entries), and a
+  card answered from the Activity page reads "Answered from Activity."
 - **Spoken side chats**: `harness::send` takes `options.voice: { heard?, returnable? }`, a message
   said aloud whose reply is read aloud. In a side chat a notice asks for a short reply that names file and
   line, once while it stays in the window, and another says how far a cut reply was heard. Such a
@@ -256,6 +277,26 @@
 
 ### Fixed
 
+- `harness::activities::transcript` names the function an `agent_call` reached
+  (`control-plane::attention::respond`), not the wrapper.
+- A question's attention item carries the question, whole, as its `description`
+  (it carried the conversation's title, so the Console and the channels showed
+  the title instead of what was asked).
+- **An approval is taken at once, however long the approved function runs.**
+  `harness::function::resolve` answered only when the released function ended, under the session's
+  lock: past 30 s whoever approved read a timeout, the request stayed listed while its function ran,
+  and an answer to a second call of the same step waited behind the first. It now records the answer
+  and returns, and the call runs after. The answer stays on record until the call settled: one a
+  harness took before it died is carried out by the next, and a call that was already running then is
+  closed as interrupted, not run again. Out of time, the answer may have been taken: the next one is
+  told. A hook that held a call and observes it again after the release reads `call.released: true`.
+- **An answer to a held call that came second is told the one that stands** (D-117). Whoever holds a
+  call names the hold in `hold` (approval-gate sends its `pending_at`), and the harness keeps the
+  first answer of each hold with the call. `harness::function::resolve` says it in `answer`
+  (`released`, `ran` when the function ran with no error, or `delivered`) next to `resolved: false`,
+  and to `action: "read"`, which decides nothing. It is known while the call's turn is the
+  conversation's last. An item answered from the Console, iii cloud or a channel says it too
+  (`harness::activities::respond` answers `standing` with `not_open`).
 - **The end of a turn in another harness is announced when its queue cannot be read.** The end
   reads the session's queued messages after the turn is written as ended, and a read that failed
   there returned its error: no `harness::on-turn-completed` went out, a parent agent was not told
@@ -491,6 +532,9 @@
 
 ### Changed
 
+- A binding of `harness::observe` may call `harness::send`, so a schedule an agent wires on
+  `cron::on-tick` starts or messages an agent ("liberar tudo", L19 of the local control
+  plane's limits). The harness's other functions are still not binding targets.
 - A turn's step reads the chat from its latest `compaction` record (or from the kept tail it
   names, when that starts before it) with `session::messages { start_at }`, instead of every
   page of the active path: on a 2,000-entry compacted chat, 33 entries instead of 2,022. The

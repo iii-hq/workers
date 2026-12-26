@@ -361,6 +361,7 @@ function Editor(props: { params: JsonObject; schedule: Schedule | null }) {
         agent: {
           prompt: prompt().trim(),
           ...(oldAgent?.sessionId ? { session_id: oldAgent.sessionId } : {}),
+          ...(oldAgent?.folder ? { folder: oldAgent.folder } : {}),
           ...(as ?? {}),
         },
       }

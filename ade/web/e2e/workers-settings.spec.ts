@@ -88,9 +88,13 @@ async function selectWorker(page: Page, name = 'ade') {
       has: page.locator('span', { hasText: new RegExp(`^${name}$`) }),
     })
     .first()
-  if (!(await worker.isVisible())) {
-    await page.getByRole('button', { name: 'Workers', exact: true }).click()
-  }
+  // In a narrow pane the list is behind the Workers button. Right after a load
+  // neither is drawn yet, and a wide pane never draws the button.
+  const back = page.getByRole('button', { name: 'Workers', exact: true })
+  await expect
+    .poll(async () => (await worker.isVisible()) || (await back.isVisible()))
+    .toBe(true)
+  if (!(await worker.isVisible())) await back.click()
   await worker.click()
 }
 

@@ -28,6 +28,7 @@ use crate::types::{
     AccessRequest, HookCall, HookInput, HookOutput, PendingApprovalRecord, PendingKind, now_ms,
     validate_id,
 };
+use crate::words;
 
 pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, ApprovalError> {
     match filesystem_access::extract_hint(&input) {
@@ -215,6 +216,7 @@ async fn hold(deps: &Deps, input: &HookInput, call: &HookCall, hint: AccessReque
         )
         .await;
 
+    let told = words::of_access(call, input.metadata.as_ref(), &hint);
     let record = PendingApprovalRecord {
         session_id: input.session_id.clone(),
         turn_id: input.turn_id.clone(),
@@ -223,6 +225,15 @@ async fn hold(deps: &Deps, input: &HookInput, call: &HookCall, hint: AccessReque
         namespace: call.namespace.clone(),
         implicit_namespace: call.implicit_namespace.clone(),
         arguments_excerpt: redact(&call.arguments),
+        words: Some(told.line),
+        words_cut: told.cut,
+        every_time: false,
+        why: call
+            .description
+            .clone()
+            .filter(|why| !why.trim().is_empty()),
+        removes: words::removes(call, input.metadata.as_ref()),
+        sends: None,
         pending_at: now_ms(),
         session_title,
         session_description,
@@ -234,7 +245,11 @@ async fn hold(deps: &Deps, input: &HookInput, call: &HookCall, hint: AccessReque
         approved: false,
     };
 
-    match pending::put(iii, &record).await {
+    let written = {
+        let _handover = deps.handover.lock().await;
+        pending::put(iii, &record).await
+    };
+    match written {
         Err(e) => {
             tracing::warn!(
                 session_id = %input.session_id,
@@ -246,7 +261,7 @@ async fn hold(deps: &Deps, input: &HookInput, call: &HookCall, hint: AccessReque
         }
         Ok(Some(prior)) => {
             // A generic pre-call approval can transition into this
-            // filesystem approval while approval::resolve is still running.
+            // filesystem approval while approval::resolve still cleans up.
             // put() has already replaced it atomically; emit the new request
             // so the UI explains why the call remains paused. Same-kind
             // duplicates were returned by evaluate() before reaching here.
@@ -545,6 +560,12 @@ mod tests {
                 namespace: None,
                 implicit_namespace: None,
                 arguments_excerpt: json!({ "path": "/a/b" }),
+                words: None,
+                words_cut: false,
+                every_time: false,
+                why: None,
+                removes: None,
+                sends: None,
                 pending_at: 100,
                 session_title: None,
                 session_description: None,
@@ -593,6 +614,12 @@ mod tests {
             namespace: Some("laptop".into()),
             implicit_namespace: Some("default".into()),
             arguments_excerpt: json!({ "path": "/a/b" }),
+            words: None,
+            words_cut: false,
+            every_time: false,
+            why: None,
+            removes: None,
+            sends: None,
             pending_at: 100,
             session_title: None,
             session_description: None,
@@ -632,6 +659,7 @@ mod tests {
                 reason: None,
                 access_duration: Some(crate::types::AccessDuration::Always),
                 namespace: None,
+                pending_at: None,
             };
             let out = crate::functions::resolve::handle(&stack.deps, always).await;
             assert!(
@@ -665,6 +693,7 @@ mod tests {
                 reason: None,
                 access_duration: None,
                 namespace: namespace.map(str::to_string),
+                pending_at: None,
             };
             let old = crate::functions::resolve::handle(&stack.deps, allow(None)).await;
             assert!(
@@ -727,6 +756,32 @@ mod tests {
 
             settle().await;
             assert_eq!(log_snapshot(&stack.created).len(), 1);
+        })
+        .await;
+    }
+
+    /// The approved function may fail on a folder while `approval::resolve`
+    /// still removes the record of its approval: the new request waits for
+    /// that, so the removal never takes it along.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_new_request_is_not_written_while_the_last_answer_is_cleaned_up() {
+        with_stack(BootOpts::needs_approval(), |stack| async move {
+            register_workspace_fakes(&stack, vec![]);
+            let cleaning = stack.deps.handover.lock().await;
+            let watch = handle(&stack.deps, jail_input("s_1", "c_1", "/data"));
+            tokio::pin!(watch);
+            tokio::time::timeout(std::time::Duration::from_millis(500), &mut watch)
+                .await
+                .expect_err("the request was written over the clean-up");
+            assert!(
+                state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1")
+                    .await
+                    .is_null()
+            );
+            drop(cleaning);
+            assert_eq!(watch.await.unwrap(), HookOutput::Hold);
+            let record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            assert_eq!(record["kind"], json!("filesystem_access"));
         })
         .await;
     }
@@ -799,6 +854,7 @@ mod tests {
                 reason: None,
                 access_duration: Some(crate::types::AccessDuration::Always),
                 namespace: None,
+                pending_at: None,
             };
             let out = crate::functions::resolve::handle(&stack.deps, always).await;
             assert!(
@@ -827,6 +883,7 @@ mod tests {
                 reason: None,
                 access_duration: Some(crate::types::AccessDuration::Always),
                 namespace: None,
+                pending_at: None,
             };
 
             // Generic-record arm: held for (default, default).

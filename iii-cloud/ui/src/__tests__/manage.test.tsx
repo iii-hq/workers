@@ -1,12 +1,13 @@
 // Manage (U5): the project's sidebar around an environment, an environment of another project, the page states (Mng9).
 // The home, the phone home and the env cards are gone: the project opens on its environment.
-import { describe, expect, it } from 'vitest'
-import { clock } from '../asked'
+import { act } from 'react'
+import { describe, expect, it, vi } from 'vitest'
+import { clock, shortDate } from '../asked'
 import { boards } from '../fixtures'
-import { agent, apiPath, base, ENV, problems, T, TEAM } from '../fixtures/base'
+import { agent, apiPath, base, ENV, failedDeploy, pr, problems, T, TEAM } from '../fixtures/base'
 import { DEV, home, homeCloud, LIVE_SHA, NEW_SHA } from '../fixtures/manage'
-import { drafts, shortDate } from '../model'
-import type { Status } from '../types'
+import { drafts, EVENTS_FN } from '../model'
+import type { Check, Deploy, Status } from '../types'
 import {
   board,
   btn,
@@ -401,6 +402,88 @@ describe('page states (Mng9)', () => {
     await click(btn('Try again'))
     expect(text()).not.toContain("isn't answering")
     expect((btn('Review and deploy') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  describe('it follows what goes live with the page open (D-167)', () => {
+    const b = boards['manage-stale']
+    const check = b.status.check as Check
+    const next = () => el.querySelector('section[aria-label=Next]')?.textContent ?? ''
+    const one = (number: number, over: Partial<Deploy>): Deploy => ({
+      ...failedDeploy,
+      id: `dep-${number}`,
+      number,
+      environment_id: DEV.id,
+      check_id: null,
+      created_at: new Date().toISOString(),
+      finished_at: new Date().toISOString(),
+      ...over,
+    })
+    /** The Overview, which offers the check, and a way for the worker to say that something changed. */
+    const open = async (now: () => Status) => {
+      const h = await mount(now as unknown as Status, ctx({ at: 'env', env: DEV.id }), cloudAnswers(b.cloud ?? {}))
+      await settle()
+      expect(next()).toContain('passed the check')
+      const reads = () => h.calls.filter((c) => c.id === 'iii-cloud::status')
+      const says = async (kind: 'deploy' | 'check', record: Deploy | Check) => {
+        await act(async () => void h.handlers.get(`${EVENTS_FN}::console-test`)?.({ kind, id: record.id, record }))
+        await settle()
+      }
+      return { reads, says }
+    }
+    const live = one(20, { outcome: 'ready', status: 'ready', error: null, check_id: check.id })
+    const up = { ...check, went_up: true }
+
+    it('put live from iii cloud, it is offered no more, and what fails after it is what comes next', async () => {
+      let status = b.status
+      const { says } = await open(() => status)
+      status = { ...status, deploys: [live, ...status.deploys], check: up }
+      await says('deploy', live)
+      await says('check', up)
+      expect(next()).not.toContain('passed the check')
+      const failed = one(21, {})
+      status = { ...status, deploys: [failed, ...status.deploys] }
+      await says('deploy', failed)
+      expect(next()).toContain('#21 failed')
+    })
+
+    it('merged on GitHub, no event says so of the check: a new deployment has the page read it', async () => {
+      let status = b.status
+      const { reads, says } = await open(() => status)
+      const merged = { ...pr, state: 'MERGED' as const, head_sha: check.commit }
+      const running = one(20, { outcome: 'running', status: 'in_progress', error: null, finished_at: null })
+      status = { ...status, deploys: [running, ...status.deploys], pr: merged }
+      const before = reads().length
+      await says('deploy', running)
+      expect(
+        reads()
+          .slice(before)
+          .map((c) => c.payload),
+      ).toEqual([{ refresh: true }])
+      expect(next()).not.toContain('passed the check')
+      // Each stage of a deployment is no news of the rest.
+      await says('deploy', { ...running, status_detail: 'Building web' })
+      expect(reads()).toHaveLength(before + 1)
+    })
+
+    it('a worker that started again has read nothing yet: the page asks for it as it opens (D-174)', async () => {
+      const { reads } = await open(() => ({ ...b.status, refreshed_at: null }))
+      expect(reads().at(-1)?.payload).toEqual({ refresh: true })
+    })
+
+    it('behind another tab nothing is heard: coming back reads it', async () => {
+      let status = b.status
+      const { reads } = await open(() => status)
+      const seen = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+      const before = reads().length
+      status = { ...status, deploys: [live, ...status.deploys], check: up }
+      await act(async () => void document.dispatchEvent(new Event('visibilitychange')))
+      expect(reads()).toHaveLength(before)
+      expect(next()).toContain('passed the check')
+      seen.mockRestore()
+      await act(async () => void document.dispatchEvent(new Event('visibilitychange')))
+      await settle()
+      expect(next()).not.toContain('passed the check')
+    })
   })
 
   it('deleted: the project is gone in iii cloud, with the restore date and the way to the console', async () => {

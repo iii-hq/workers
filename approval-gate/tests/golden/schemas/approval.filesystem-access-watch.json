@@ -9,6 +9,14 @@
           "arguments": {
             "default": null
           },
+          "description": {
+            "default": null,
+            "description": "What the agent says the call is for. Absent from an older harness.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "function_id": {
             "type": "string"
           },
@@ -30,6 +38,11 @@
               "string",
               "null"
             ]
+          },
+          "released": {
+            "default": false,
+            "description": "This gate held the call and a person's allow released it. The harness says so to the gate's later observers of the same call: by then the pending record is gone. Absent from an older harness, which still has the marked record there.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -100,6 +113,21 @@
         ],
         "type": "object"
       },
+      "ParentTurn": {
+        "properties": {
+          "session_id": {
+            "type": "string"
+          },
+          "turn_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "turn_id"
+        ],
+        "type": "object"
+      },
       "TextBlock": {
         "properties": {
           "text": {
@@ -143,6 +171,18 @@
           "null"
         ]
       },
+      "parent": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/ParentTurn"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "On a sub-agent's turn, the turn that spawned it, as the harness keeps it; an older harness does not say."
+      },
       "point": {
         "default": null,
         "type": [
@@ -185,7 +225,7 @@
   },
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "oneOf": [
+    "anyOf": [
       {
         "properties": {
           "decision": {
@@ -196,6 +236,44 @@
           }
         },
         "required": [
+          "decision"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "The call goes on with these arguments in place of its own.",
+        "properties": {
+          "decision": {
+            "enum": [
+              "continue"
+            ],
+            "type": "string"
+          },
+          "mutations": {
+            "$ref": "#/definitions/ArgumentsMutation"
+          }
+        },
+        "required": [
+          "decision",
+          "mutations"
+        ],
+        "type": "object"
+      },
+      {
+        "description": "The call of a fix goes on with nobody asked.",
+        "properties": {
+          "annotations": {
+            "$ref": "#/definitions/WithoutOk"
+          },
+          "decision": {
+            "enum": [
+              "continue"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "annotations",
           "decision"
         ],
         "type": "object"
@@ -233,6 +311,52 @@
         "type": "object"
       }
     ],
+    "definitions": {
+      "ArgumentsMutation": {
+        "properties": {
+          "arguments": true
+        },
+        "required": [
+          "arguments"
+        ],
+        "type": "object"
+      },
+      "Did": {
+        "description": "What a fix does with no approval, as the history of its activity says it.",
+        "enum": [
+          "file_changed_by_the_fix",
+          "sent_by_the_fix"
+        ],
+        "type": "string"
+      },
+      "FixDid": {
+        "properties": {
+          "did": {
+            "$ref": "#/definitions/Did"
+          },
+          "handoff_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "did",
+          "handoff_id"
+        ],
+        "type": "object"
+      },
+      "WithoutOk": {
+        "description": "A call of a fix that went on with nobody asked, kept with its result (its entry's `origin.without_ok`): the person's press covers it, or a rule, a mode or the policy let it. It is what the fix did, never what they approved.",
+        "properties": {
+          "without_ok": {
+            "$ref": "#/definitions/FixDid"
+          }
+        },
+        "required": [
+          "without_ok"
+        ],
+        "type": "object"
+      }
+    },
     "title": "HookOutput"
   }
 }

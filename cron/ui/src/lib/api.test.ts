@@ -74,6 +74,30 @@ describe('allowScheduleCalls', () => {
   })
 })
 
+describe('a schedule call that was already waiting', () => {
+  it('is released as it was read', async () => {
+    const { host, call } = fakeHost({
+      'engine::functions::list': () => ({
+        functions: ['approval::approve-always', 'approval::list-pending', 'approval::resolve'].map((function_id) => ({
+          function_id,
+        })),
+      }),
+      'approval::approve-always': () => ({}),
+      'approval::list-pending': () => ({
+        pending: [{ function_id: 'harness::observe', function_call_id: 'c1', pending_at: 1700 }],
+      }),
+      'approval::resolve': () => ({ resolved: true }),
+    })
+    await allowScheduleCalls(host, 's1')
+    expect(call).toHaveBeenCalledWith('approval::resolve', {
+      session_id: 's1',
+      function_call_id: 'c1',
+      decision: 'allow',
+      pending_at: 1700,
+    })
+  })
+})
+
 describe('listAllSchedules', () => {
   it('finds a schedule an agent made in an ordinary chat, with that chat as its owner', async () => {
     const { host } = fakeHost({
