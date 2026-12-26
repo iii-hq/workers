@@ -5119,6 +5119,7 @@ export function ChatView({
                                 : (phaseDetail ?? waitingFallback)
                           }
                           density={density}
+                          sideChat={side !== undefined}
                           onResolveApproval={resolveApproval}
                           onAlwaysAllow={handleAlwaysAllow}
                           onResolveFilesystemAccess={handleFilesystemResolve}

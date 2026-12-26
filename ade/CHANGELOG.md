@@ -4,6 +4,8 @@
 
 ### Changed
 
+- **A line map beside a chat.** One line for each message you sent: hover to read it and the reply to
+  it, click to go there, arrows for the next and the one before. The lines in view are brighter.
 - **A chat opens where you left it.** Also after a reload, and in older messages that aren't loaded
   yet. A chat left at its end opens at its end. The place is kept in this browser tab only.
 - **The line you read stays where it is** when the pane changes its width, a picture above it

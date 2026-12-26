@@ -43,7 +43,7 @@ export default defineConfig({
       // Safari's engine scrolls on a thread of its own, so a written offset
       // can be put back or clamped there.
       name: 'webkit',
-      testMatch: /transcript-(reading|place)\.spec\.ts/,
+      testMatch: /transcript-(reading|place|map)\.spec\.ts/,
       use: { ...devices['Desktop Safari'], viewport, deviceScaleFactor: 1 },
     },
   ],

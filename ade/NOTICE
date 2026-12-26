@@ -10,7 +10,13 @@ Anthropic, Google Antigravity, Cursor, OpenCode, Pi, Kiro, Muse, fx, xAI and
 Grok, ElevenLabs, OpenRouter and Ollama. The drawings and their colours for
 light and dark are unchanged; Grok shows xAI's, where T3 Code shows Cursor's.
 OpenRouter, Ollama and Anthropic are Simple Icons' drawings
-(https://simpleicons.org, CC0 1.0). T3 Code is under this license:
+(https://simpleicons.org, CC0 1.0).
+
+The line map beside a chat comes from T3 Code too (commit
+01468ea622e6cc9fd62ce5f07a98666ad3d18ff0), adapted to this console:
+TimelineMinimap.tsx, TimelineMinimapNavigation.tsx, TimelineMinimapPreview.tsx,
+timeline-minimap-geometry.ts and timeline-minimap-items.ts in
+web/src/components/chat. T3 Code is under this license:
 
 MIT License
 
