@@ -174,6 +174,22 @@ describe('how long it stays', () => {
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
+  it('does not go from under the pointer, however long it was there', async () => {
+    await mount()
+    await add({ title: 'Seen', data: { dismissAfterVisibleMs: 5_000 } })
+    const over = (target: Element) =>
+      act(async () => {
+        target.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+      })
+    await pass(4_800)
+    await over(messages()[0])
+    await pass(20_000)
+    expect(titles()).toEqual(['Seen'])
+    await over(document.body)
+    await pass(5_500)
+    expect(titles()).toEqual([])
+  })
+
   it('counts only the time in front of the person, from the last update', async () => {
     await mount()
     const message: StackedToastOptions = {
@@ -246,6 +262,22 @@ describe('what can be done with it', () => {
       await pass(6_000)
       expect(titles()).toEqual(['Cloned notes'])
       await over(document.body)
+      await pass(6_000)
+      expect(titles()).toEqual([])
+    })
+
+    it('a finger was on', async () => {
+      const { stop, done } = await cloning()
+      await act(async () => {
+        const tap = new MouseEvent('pointerdown', { bubbles: true })
+        Object.assign(tap, { pointerType: 'touch' })
+        stop.dispatchEvent(tap)
+        const up = new MouseEvent('pointerup', { bubbles: true })
+        Object.assign(up, { pointerType: 'touch' })
+        stop.dispatchEvent(up)
+      })
+      await over(stop)
+      await done()
       await pass(6_000)
       expect(titles()).toEqual([])
     })

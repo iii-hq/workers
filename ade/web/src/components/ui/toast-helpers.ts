@@ -2,8 +2,9 @@
  * From T3 Code (apps/web/src/components/ui/toastHelpers.ts at 72387102edd).
  * Copyright (c) 2026 T3 Tools Inc., MIT: see ade/NOTICE.
  *
- * Changed for iii: the name (T3's says "thread"), and every field is in the
- * result, so an update keeps nothing of the message it replaces.
+ * Changed for iii: the name (T3's says "thread"), and every field that is drawn
+ * is in the result, so an update shows nothing of the message it replaces. The
+ * `onClose` it was added with stays.
  */
 import type { ToastManagerAddOptions } from '@base-ui/react/toast'
 import type { ComponentPropsWithoutRef, ReactNode } from 'react'

@@ -67,13 +67,16 @@ export const toastManager = createBufferedToastManager()
 function ToastVisibleAutoDismiss({
   toastId,
   dismissAfterVisibleMs,
+  held,
 }: {
   toastId: string
   dismissAfterVisibleMs: number | undefined
+  /** The pointer or the focus is on the messages: its time starts after that. */
+  held: boolean
 }) {
   // It pauses on visibilitychange, focus and blur: only visible time counts.
   useEffect(() => {
-    if (!dismissAfterVisibleMs || dismissAfterVisibleMs <= 0) return
+    if (held || !dismissAfterVisibleMs || dismissAfterVisibleMs <= 0) return
     let remainingMs = dismissAfterVisibleMs
     let startedAtMs: number | null = null
     let timeoutId: number | undefined
@@ -107,7 +110,7 @@ function ToastVisibleAutoDismiss({
       window.removeEventListener('blur', syncTimer)
       pause()
     }
-  }, [dismissAfterVisibleMs, toastId])
+  }, [held, dismissAfterVisibleMs, toastId])
 
   return null
 }
@@ -151,26 +154,39 @@ function useLeaveOfGoneButtons(
   viewport: RefObject<HTMLElement | null>,
   toasts: readonly unknown[],
 ) {
+  const touched = useRef(false)
+  const pointerLeft = useEffectEvent((to: EventTarget | null) => {
+    viewport.current?.dispatchEvent(
+      new MouseEvent('mouseout', { bubbles: true, relatedTarget: to }),
+    )
+  })
+
   // biome-ignore lint/correctness/useExhaustiveDependencies: looks after every change of a toast.
   useEffect(() => {
     if (!viewport.current?.contains(document.activeElement))
       viewport.current?.dispatchEvent(
         new FocusEvent('focusout', { bubbles: true }),
       )
+    // A tap counts as a pointer that came, and no finger ever says it left.
+    if (touched.current) pointerLeft(document.body)
   }, [viewport, toasts])
 
   useEffect(() => {
     let inside = false
+    const down = ({ pointerType }: PointerEvent) => {
+      touched.current = pointerType === 'touch'
+    }
     const over = ({ target }: MouseEvent) => {
       const was = inside
       inside = viewport.current?.contains(target as Node) ?? false
-      if (was && !inside)
-        viewport.current?.dispatchEvent(
-          new MouseEvent('mouseout', { bubbles: true, relatedTarget: target }),
-        )
+      if (was && !inside) pointerLeft(target)
     }
     document.addEventListener('mouseover', over)
-    return () => document.removeEventListener('mouseover', over)
+    document.addEventListener('pointerdown', down, true)
+    return () => {
+      document.removeEventListener('mouseover', over)
+      document.removeEventListener('pointerdown', down, true)
+    }
   }, [viewport])
 }
 
@@ -243,12 +259,6 @@ function Toasts() {
             swipeDirection={['right', 'up']}
             toast={toast}
           >
-            {/* An update in place starts its time again. */}
-            <ToastVisibleAutoDismiss
-              key={`dismiss-${toast.updateKey}`}
-              dismissAfterVisibleMs={toast.data?.dismissAfterVisibleMs}
-              toastId={toast.id}
-            />
             <div className="absolute -top-1.5 -right-1.5 z-20">
               <Button
                 aria-label="Dismiss notification"
@@ -265,6 +275,13 @@ function Toasts() {
               render={(props, { expanded, behind }) => (
                 <div {...props}>
                   {props.children}
+                  {/* An update in place starts its time again. */}
+                  <ToastVisibleAutoDismiss
+                    key={`dismiss-${toast.updateKey}`}
+                    dismissAfterVisibleMs={toast.data?.dismissAfterVisibleMs}
+                    held={expanded}
+                    toastId={toast.id}
+                  />
                   {(expanded || !behind) &&
                   !toast.limited &&
                   toast.transitionStatus !== 'ending' ? (
