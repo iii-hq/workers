@@ -22,9 +22,13 @@
     "iii-sdk": "0.27.0"
   },
   "devDependencies": {
+    "@types/jsdom": "^30.0.0",
     "@types/node": "^22.10.0",
     "ajv": "^8.17.1",
     "esbuild": "^0.25.0",
+    "jsdom": "^30.0.1",
+    "react": "^19.2.8",
+    "react-dom": "^19.2.8",
     "typescript": "^5.7.0"
   }
 }
