@@ -515,6 +515,7 @@ rules:
   - '!slack::on-config-change'
   - '!slack::on-message-added'
   - '!slack::on-message-updated'
+  - '!slack::on-turn-started'
   - '!slack::on-turn-completed'
   - '!slack::on-pending-created'
   - '!slack::on-pending-resolved'
@@ -905,8 +906,8 @@ rules:
   - github::search::prs
   - github::search::code
   # The reads behind its native UI; that UI's writes (issue::reopen,
-  # pr::dismiss-review, pr::disable-auto-merge, pr::revert, pr::viewed) keep
-  # needs_approval.
+  # pr::ready, pr::dismiss-review, pr::disable-auto-merge, pr::revert,
+  # pr::viewed) keep needs_approval.
   - github::pending
   - github::item
   - github::repo::recent
