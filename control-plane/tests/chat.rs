@@ -3613,13 +3613,36 @@ async fn the_browsers_know_where_the_person_is_called() {
     quiet(&count).await;
     let paired = iii_activity::channel::pair(&worker, &group).await;
     assert!(paired.unwrap().paired);
-    let telegram = |state: &str| json!([{ "channel": "telegram", "state": state, "to": "Release room", "shared": true }]);
-    says(telegram("off")).await;
+    let receives = |state: &str, kinds: &[&str]| json!([{ "channel": "telegram", "state": state, "kinds": kinds, "to": "Release room", "shared": true }]);
+    let telegram = |state: &str| receives(state, &["approval", "question"]);
+    says(receives("off", &[])).await;
     quiet(&count).await;
     let set = json!({ "channel": "telegram", "enabled": true });
     let set = call(&w.person, "control-plane::channels::set", set).await;
     set.unwrap();
     says(telegram("on")).await;
+    // The kinds follow what the person marks, always in one order (D-332). A machine with much
+    // work tells its names every 30 seconds, and this does not wait for the next.
+    for i in 0..130 {
+        let mut much = session(&format!("much-{i}"), Some("p1"));
+        much.name = "\u{1F680}".repeat(120);
+        w.put(much).await;
+    }
+    let big = until(45, || async {
+        let view = w.names(json!([])).await;
+        let names = w.open_set(&w.a, &view)?["names"].as_object()?.len();
+        (names >= 130).then_some(())
+    });
+    big.await.expect("a set of more than one part");
+    for kinds in [&["failure", "approval"][..], &["question", "approval"]] {
+        quiet(&count).await;
+        let set = json!({ "channel": "telegram", "kinds": kinds });
+        let set = call(&w.person, "control-plane::channels::set", set).await;
+        set.unwrap();
+        let mut kinds = kinds.to_vec();
+        kinds.sort_unstable();
+        says(receives("on", &kinds)).await;
+    }
 
     // One that did not arrive, and the next that did.
     w.put(session("s1", Some("p1"))).await;

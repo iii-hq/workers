@@ -8,7 +8,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 use tokio::sync::Notify;
 
-use super::{Found, Status, channels_in, status_of};
+use super::{Found, KINDS, Status, channels_in, status_of};
 use crate::config::{self, ChannelSettings};
 use crate::ctx::Ctx;
 
@@ -19,6 +19,9 @@ pub struct Told {
     channel: String,
     /// `on`, `failing` (the last one did not arrive) or `off` (the person turned it off).
     state: &'static str,
+    /// What it receives now, in the order of [`KINDS`]; empty when it is off. An older machine
+    /// does not say.
+    kinds: Vec<&'static str>,
     /// Where it sends, as the channel calls it.
     #[serde(skip_serializing_if = "Option::is_none")]
     to: Option<String>,
@@ -34,6 +37,20 @@ pub struct State {
     /// `None` until the channels were read.
     told: Mutex<Option<Vec<Told>>>,
     look: Notify,
+}
+
+#[cfg(test)]
+impl Told {
+    pub(crate) fn sample(channel: &str, kinds: &[&'static str]) -> Self {
+        Self {
+            channel: channel.into(),
+            state: "on",
+            kinds: kinds.to_vec(),
+            to: Some("x".repeat(120)),
+            shared: Some(true),
+            failed_at: None,
+        }
+    }
 }
 
 impl State {
@@ -68,6 +85,8 @@ pub async fn run(ctx: std::sync::Arc<Ctx>) {
                 })
             });
             if read.is_ok_and(|told| ctx.channels.told.keep(told)) {
+                // The person looks at the switch they have just moved.
+                ctx.federation.names.renew();
                 ctx.federation.kick();
             }
         }
@@ -105,10 +124,10 @@ fn read(
         if !ready.contains(&channel) {
             continue;
         }
-        let sends = {
-            let setting = setting(&channel);
-            setting.enabled && !setting.kinds.is_empty()
-        };
+        let setting = setting(&channel);
+        let on = |kind: &&str| setting.enabled && setting.kinds.iter().any(|k| k == kind);
+        let kinds: Vec<_> = KINDS.into_iter().filter(on).collect();
+        let sends = !kinds.is_empty();
         let failed_at: Option<i64> = row.get::<_, Option<i64>>(3)?.filter(|_| sends);
         told.push(Told {
             state: match failed_at {
@@ -116,6 +135,7 @@ fn read(
                 Some(_) => "failing",
                 None => "on",
             },
+            kinds,
             to: row
                 .get::<_, Option<String>>(2)?
                 .as_deref()
@@ -187,18 +207,25 @@ mod tests {
                         enabled: channel != "whatsapp",
                         ..ChannelSettings::default()
                     };
-                    if channel == "email" {
-                        setting.kinds.clear();
+                    match channel {
+                        "email" => setting.kinds.clear(),
+                        // As the person marked them, one twice and one nobody knows.
+                        "slack" => {
+                            setting.kinds = ["orphan", "failure", "approval", "failure", "new"]
+                                .map(str::to_owned)
+                                .into();
+                        }
+                        _ => {}
                     }
                     setting
                 })?;
                 assert_eq!(
                     json!(told),
                     json!([
-                        { "channel": "email", "state": "off", "to": "a@example.org" },
-                        { "channel": "slack", "state": "on", "to": "#channel-a", "shared": true },
-                        { "channel": "telegram", "state": "failing", "shared": false, "failed_at": 6 },
-                        { "channel": "whatsapp", "state": "off", "to": "Group", "shared": true },
+                        { "channel": "email", "state": "off", "kinds": [], "to": "a@example.org" },
+                        { "channel": "slack", "state": "on", "kinds": ["approval", "failure", "orphan"], "to": "#channel-a", "shared": true },
+                        { "channel": "telegram", "state": "failing", "kinds": ["approval", "question"], "shared": false, "failed_at": 6 },
+                        { "channel": "whatsapp", "state": "off", "kinds": [], "to": "Group", "shared": true },
                     ])
                 );
                 Ok(())
@@ -232,7 +259,7 @@ mod tests {
                 let row = rows.iter().find(|row| row["channel"] == channel).unwrap();
                 ChannelSettings {
                     enabled: row["state"] != "off",
-                    ..ChannelSettings::default()
+                    kinds: serde_json::from_value(row["kinds"].clone()).unwrap(),
                 }
             })
         });

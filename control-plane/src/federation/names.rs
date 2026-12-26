@@ -1121,6 +1121,46 @@ mod tests {
         );
     }
 
+    /// D-332: what each channel receives counts in the size of its part, and the only thing that leaves
+    /// a full set for it is the work that ended first.
+    #[test]
+    fn what_a_channel_receives_takes_the_room_of_the_oldest_work_alone() {
+        let store = crate::store::Store::open_in_memory().unwrap();
+        let name = "\u{1F680}".repeat(NAME_MAX);
+        let work = |i: usize| json!({ "id": format!("w{i:05}"), "observed_state": if i < 200 { "running" } else { "completed" }, "started_at": 1, "finished_at": 9_000 - i });
+        let work: Vec<Value> = (0..2_500).map(work).collect();
+        let read = |kinds: &[&'static str]| {
+            let channels = ["email", "slack", "telegram", "whatsapp"];
+            let around = Around {
+                channels: Some(channels.map(|c| Told::sample(c, kinds)).into()),
+                ..alone()
+            };
+            let read = store.with_tx(|c| {
+                for id in work.iter().filter_map(|a| a["id"].as_str()) {
+                    c.execute(
+                        "INSERT OR IGNORE INTO activities (id, kind, external_id, project_id, name, observed_state)
+                         VALUES (?1, 'agent.session', ?1, 'p', ?2, 'completed')",
+                        params![id, name],
+                    )?;
+                }
+                super::read(c, &shared(0), &work, &[], around, None, 1_000)
+            });
+            read.unwrap()
+        };
+        let names = |parts: &[Part]| -> Vec<String> {
+            parts.iter().flat_map(|p| p.names.keys().cloned()).collect()
+        };
+        let (none, all) = (read(&[]), read(&crate::channels::KINDS));
+        assert!(!same(&none, &all), "another set of kinds is another set");
+        for part in &all {
+            let body = json!({ "names": part.names, "channels": part.channels });
+            assert!(body.to_string().len() <= PART_BYTES);
+        }
+        let (none, all) = (names(&none), names(&all));
+        assert!(all.len() < none.len() && none.len() - all.len() <= PARTS_MAX);
+        assert_eq!(all[..], none[..all.len()], "only the last ones left");
+    }
+
     /// D-301: where else a work was asked for goes first when the set has no room, and nothing goes for it.
     #[test]
     fn where_a_work_was_asked_for_takes_the_room_of_nothing_else() {

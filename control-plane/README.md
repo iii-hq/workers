@@ -490,9 +490,11 @@ closed with nobody's name, or that was put aside, is not a decision, and nothing
 told. The answer is the harness's: it is read from `harness::ask::list`,
 kept in memory, and read again after a restart; absent means that this machine does not know it.
 
-**Where the person is called.** The first part of the set has `channels: [{channel, state, to, shared, failed_at}]`: the
+**Where the person is called.** The first part of the set has `channels: [{channel, state, kinds, to, shared, failed_at}]`: the
 channels that have where to send and whose worker is connected and set up. `state` is `on`, `failing` (the last one did
-not arrive, at `failed_at`) or `off`. `to` is the place as the channel calls it. `shared` says that others may read and
+not arrive, at `failed_at`) or `off`. `kinds` is what it receives now, in this order: `approval`, `question`, `failure`,
+`terminal_wait`, `orphan`; empty when it is off, absent from an older machine, and said again as soon as the person marks
+or unmarks one. `to` is the place as the channel calls it. `shared` says that others may read and
 answer there: a channel or a group of Slack, a group of Telegram or WhatsApp; it is absent when the address does not
 say, as with e-mail. An empty list means that no channel is connected, and no list that they were not read yet. They are
 read again when something of them changes and once an hour, because some workers ask their platform.
