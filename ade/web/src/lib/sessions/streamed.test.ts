@@ -180,7 +180,7 @@ describe('a streaming reply put together from its pieces', () => {
     expect(contents()).toEqual([[text('a')], [text('all')]])
   })
 
-  it('reads what still streams once more when asked, and nothing else', async () => {
+  it('reads what still streams when asked, and nothing else', async () => {
     vi.useFakeTimers()
     const replies = setup()
     replies.whole('e', { revision: 1, message: reply([text('a')]) })
@@ -188,9 +188,23 @@ describe('a streaming reply put together from its pieces', () => {
     replies.readAgain()
     replies.readAgain()
     expect(reads).toHaveLength(1)
-    reads[0].reject(new Error('an older session-manager'))
+    // Right after a restart the read may not be there yet. Never, with an
+    // older session-manager: then it gives up.
+    for (let n = 0; n < 5; n++) {
+      reads[n].reject(new Error('not found'))
+      await vi.advanceTimersByTimeAsync(5_000)
+    }
     await vi.advanceTimersByTimeAsync(60_000)
-    expect(reads).toHaveLength(1)
+    expect(reads).toHaveLength(5)
+  })
+
+  it('gives what it read the time of the last event, not of this clock', async () => {
+    const replies = setup()
+    replies.whole('e', { revision: 1, message: reply([text('a')]) }, 5)
+    replies.readAgain()
+    reads[0].resolve({ revision: 2, message: reply([text('ab')]) })
+    await vi.waitFor(() => expect(seen).toHaveLength(1))
+    expect(seen[0].timestamp).toBe(5)
   })
 
   it('reads again by itself after a failure, also when no piece follows', async () => {

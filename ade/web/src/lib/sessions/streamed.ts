@@ -28,17 +28,21 @@ export interface StoredMessage {
 /** The first wait after a read that failed; each further one is twice as long, up to the longest. */
 export const READ_AGAIN_MS = 1_000
 const LONGEST_WAIT_MS = 5_000
+/** How often `readAgain` repeats a read that failed: an older session-manager may never answer it. */
+const READ_AGAIN_TRIES = 4
 
 interface Held {
   revision: number
   /** Absent once the reply has ended: late pieces are dropped by revision. */
   reply?: Reply
   origin?: Record<string, unknown>
+  /** The engine's time of the last event. The browser's clock may differ. */
+  timestamp?: number
 }
 
 export interface StreamedReplies {
   /** A message that arrived whole: from here on it is what is held. */
-  whole(entryId: string, stored: StoredMessage): void
+  whole(entryId: string, stored: StoredMessage, timestamp?: number): void
   piece(event: MessageStreamedEvent): void
   /** Reads every reply that still streams: something may have been missed. */
   readAgain(): void
@@ -55,7 +59,11 @@ export function streamedReplies(options: {
   const reading = new Map<string, MessageStreamedEvent[]>()
   let disposed = false
 
-  const whole = (entryId: string, stored: StoredMessage): boolean => {
+  const whole = (
+    entryId: string,
+    stored: StoredMessage,
+    timestamp?: number,
+  ): boolean => {
     const last = held.get(entryId)
     if (last && stored.revision <= last.revision) return false
     const { message, revision, origin } = stored
@@ -64,6 +72,7 @@ export function streamedReplies(options: {
       revision,
       ...(message.streaming ? { reply: message } : {}),
       origin: origin ?? last?.origin,
+      timestamp: timestamp ?? last?.timestamp,
     })
     return true
   }
@@ -78,7 +87,7 @@ export function streamedReplies(options: {
     read(event.entry_id, READ_AGAIN_MS)
   }
 
-  const read = (entryId: string, wait: number) => {
+  const read = (entryId: string, wait: number, tries = 0) => {
     // The newest one tells what the read has to bring; it brings the others.
     reading.set(entryId, (reading.get(entryId) ?? []).slice(-1))
     options.read(entryId).then(
@@ -89,11 +98,13 @@ export function streamedReplies(options: {
         // Not left to the next piece: the writer may have stopped for good.
         setTimeout(() => {
           if (disposed) return
-          const last = held.get(entryId)?.revision ?? -1
-          const missing = reading.get(entryId) ?? []
-          if (missing.every(({ revision }) => revision <= last)) {
-            reading.delete(entryId)
-          } else read(entryId, Math.min(wait * 2, LONGEST_WAIT_MS))
+          const last = held.get(entryId)
+          const missing = reading
+            .get(entryId)
+            ?.some(({ revision }) => revision > (last?.revision ?? -1))
+          if (missing || (tries > 0 && last?.reply)) {
+            read(entryId, Math.min(wait * 2, LONGEST_WAIT_MS), tries - 1)
+          } else reading.delete(entryId)
         }, wait)
       },
     )
@@ -116,7 +127,10 @@ export function streamedReplies(options: {
         revision: ended ? revision - 0.5 : revision,
         origin: held.get(entryId)?.origin,
         // Of the newest piece: after several tries the first one is old.
-        timestamp: pieces.at(-1)?.timestamp ?? Date.now(),
+        timestamp:
+          pieces.at(-1)?.timestamp ??
+          held.get(entryId)?.timestamp ??
+          message.timestamp,
       })
     }
     for (const piece of pieces) take(piece)
@@ -136,7 +150,12 @@ export function streamedReplies(options: {
       return
     }
     const reply: Reply = { ...last.reply, content }
-    held.set(event.entry_id, { ...last, revision: event.revision, reply })
+    held.set(event.entry_id, {
+      ...last,
+      revision: event.revision,
+      reply,
+      timestamp: event.timestamp,
+    })
     options.onUpdate({
       session_id: event.session_id,
       entry_id: event.entry_id,
@@ -148,11 +167,13 @@ export function streamedReplies(options: {
   }
 
   return {
-    whole: (entryId, stored) => void whole(entryId, stored),
+    whole: (entryId, stored, timestamp) =>
+      void whole(entryId, stored, timestamp),
     piece: take,
     readAgain() {
       for (const [entryId, { reply }] of held) {
-        if (reply && !reading.has(entryId)) read(entryId, READ_AGAIN_MS)
+        if (reply && !reading.has(entryId))
+          read(entryId, READ_AGAIN_MS, READ_AGAIN_TRIES)
       }
     },
     dispose() {

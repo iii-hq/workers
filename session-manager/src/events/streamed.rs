@@ -365,17 +365,24 @@ mod tests {
     }
 
     /// What this event is for: 30,000 characters, written 48 at a time, were
-    /// 9 MB as whole messages. Each piece has about 135 bytes around its text.
+    /// 9 MB as whole messages. Each piece has about 210 bytes around its text.
     #[test]
-    fn a_long_reply_stays_within_five_times_its_size() {
+    fn a_long_reply_stays_within_six_times_its_size() {
         let streams = Streams::default();
         let reply = "The tests pass. ".repeat(1_875);
         let bytes: usize = (1..=reply.len() / 48)
             .map(|n| write("e", n as u64, text(&reply[..n * 48]), true))
-            .map(|write| streams.changed(&write).unwrap())
-            .map(|piece| serde_json::to_string(&piece.event).unwrap().len())
+            .map(|write| streams.changed(&write).unwrap().event)
+            .map(|piece| MessageStreamedEvent {
+                // As long as real ones are.
+                session_id: format!("s_{}", "0".repeat(32)),
+                entry_id: format!("e_{}", "0".repeat(32)),
+                timestamp: 1_700_000_000_000,
+                ..piece
+            })
+            .map(|piece| serde_json::to_string(&piece).unwrap().len())
             .sum();
-        assert!(bytes < 5 * reply.len(), "{bytes} bytes");
+        assert!(bytes < 6 * reply.len(), "{bytes} bytes");
     }
 
     #[test]

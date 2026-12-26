@@ -172,7 +172,7 @@ export function subscribeSessionTranscript(
     onUpdate: handlers.onMessageUpdated,
   })
   const onUpdated = guard((event: MessageUpdatedEvent) => {
-    replies.whole(event.entry_id, event)
+    replies.whole(event.entry_id, event, event.timestamp)
     handlers.onMessageUpdated(event)
   })
 
@@ -182,13 +182,14 @@ export function subscribeSessionTranscript(
   let turn = 0
   const observeUpdated = () => {
     const older = [...updated]
+    const everyWrite = !pieces
     updated.push(
       bind(
         client,
         'session::on-message-updated',
-        pieces
-          ? { ...filters, 'input.message.streaming': { $ne: true } }
-          : filters,
+        everyWrite
+          ? filters
+          : { ...filters, 'input.message.streaming': { $ne: true } },
         onUpdated,
         `${scope}_${++turn}`,
         older.length > 0
@@ -198,7 +199,7 @@ export function subscribeSessionTranscript(
               if (state !== 'active') return
               for (const off of older) off(LATE_DELIVERY_MS)
               // Without pieces a write may have reached no observer until now.
-              if (!pieces) replies.readAgain()
+              if (everyWrite) replies.readAgain()
             }
           : undefined,
       ),
@@ -212,11 +213,15 @@ export function subscribeSessionTranscript(
         filters,
         guard((event: MessageAddedEvent) => {
           if (event.message)
-            replies.whole(event.entry_id, {
-              revision: 0,
-              message: event.message,
-              origin: event.origin,
-            })
+            replies.whole(
+              event.entry_id,
+              {
+                revision: 0,
+                message: event.message,
+                origin: event.origin,
+              },
+              event.timestamp,
+            )
           handlers.onMessageAdded(event)
         }),
         scope,
