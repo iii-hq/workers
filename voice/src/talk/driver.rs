@@ -56,7 +56,7 @@ const LEFTOVERS_EVERY: Duration = Duration::from_secs(2);
 /// Sound that came together leaves together, up to this.
 const MOST_SOUND: usize = 96 * 1024;
 /// Entries of the side chat that a talk begins with, and the most of each.
-const BEFORE: usize = 12;
+pub const BEFORE: usize = 12;
 const BEFORE_CHARS: usize = 1_200;
 
 /// What goes to the model that talks. No more of it: the talk ends.

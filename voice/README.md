@@ -852,7 +852,8 @@ iii call voice::talk::stop talk_id=k_… talk_token=…
 - **One talk at a time on an engine.** A new one ends the one that is open, in
   whatever side chat and app (`replaced`): each is paid by the minute.
 - **Nothing leaves without a yes.** `agreed.talk` names who may hear the person
-  and get the conversation's beginning, last messages and news; `agreed.consult`
+  and get the conversation's beginning, last messages and news, and the side
+  chat's own messages; `agreed.consult`
   whose model may read the conversation, when it is not the one that has it.
   `question` in `options` is what to ask, with who gets what, word for word and
   unasked, and the price, and what a yes puts in `agreed`. Show it as it is. `start` refuses
@@ -904,8 +905,9 @@ What it sends is below, and what the engine's traces keep of it is in
   its conversation runs on.
 - **A talk sends more**: the person's voice, silence included, how the
   conversation began and its last messages word for word with their commands (up to
-  18 KB), what is new in it about every 20 seconds, and the text of the answers,
-  all to the service that talks. The harness masks secrets of a known shape in
+  18 KB), what is new in it about every 20 seconds, the side chat's own last 12
+  messages, and the text of the answers, those to what is typed there meanwhile
+  too, all to the service that talks. The harness masks secrets of a known shape in
   what it gives, which is a help and not a promise. What the side chat's agent reads to answer goes to the
   model that looks things up. `voice::talk::start` needs
   [a yes to each](#talks-a-side-chat-in-real-time).

@@ -14,6 +14,7 @@ use crate::config::TalkConfig;
 use crate::language_choice;
 use crate::problem::{Problem, Service, WayOut};
 use crate::session::{MAX_PUSH_BYTES, validate_output_function_id};
+use crate::talk::driver::BEFORE;
 use crate::talk::driver::{Over, Refused, Start};
 use crate::talk::machine::{NEWS_SECS, NO_AUDIO_SECS};
 use crate::talk::trouble::{self, Why};
@@ -269,8 +270,9 @@ fn voice_for(cfg: &TalkConfig, talker: &Talker, language: Option<&str>) -> Strin
 const OPENING_KB: u32 = 18;
 
 /// The question before the first talk: what goes to whom, all of it, in the
-/// words of what is sent. Nobody asks for the opening and the news: they go by
-/// themselves, whoever looks things up. That secrets with a known shape are
+/// words of what is sent. Nobody asks for the opening, the news, or what was
+/// said and typed in the side chat itself: they go by themselves, whoever looks
+/// things up. That secrets with a known shape are
 /// masked on the way is a help and no promise, so it is not said here.
 fn question(
     service: &Service,
@@ -288,7 +290,8 @@ fn question(
         "Your voice goes to {talks} while the microphone is on. It also gets this conversation, \
          without you asking: how it began and its last messages, word for word and with their \
          commands (up to {OPENING_KB} KB), and then what is new in it, about every {NEWS_SECS:.0} \
-         seconds until the talk ends. Every answer that is looked up goes to it too, to be spoken."
+         seconds until the talk ends. And of this side chat it gets the last {BEFORE} messages, \
+         every answer that is looked up, to be spoken, and the answers to what you type here."
     );
     let mut agreed = AgreedTo {
         talk: vec![service.id.clone()],
@@ -709,7 +712,9 @@ mod tests {
             "It also gets this conversation, without you asking",
             "its last messages, word for word and with their commands (up to 18 KB)",
             "what is new in it, about every 20 seconds until the talk ends",
-            "Every answer that is looked up goes to it too",
+            "of this side chat it gets the last 12 messages",
+            "every answer that is looked up, to be spoken",
+            "the answers to what you type here",
         ];
         // One company hears and reads: it is told of both all the same.
         let same = ask(Some(0.05), consult("openai", "gpt-6-luna", true));
