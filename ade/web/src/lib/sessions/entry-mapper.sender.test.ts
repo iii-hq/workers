@@ -1,0 +1,71 @@
+import { describe, expect, it } from 'vitest'
+import type { Message } from '@/types/chat'
+import { applyEntryUpsert, transcriptToMessages } from './entry-mapper'
+import { parseChatSender } from './sender'
+import type { TranscriptItem } from './types'
+
+const item = (extra: Partial<TranscriptItem> = {}): TranscriptItem => ({
+  entry_id: 'e_1',
+  message: {
+    role: 'user',
+    content: [{ type: 'text', text: 'Tests are green' }],
+    timestamp: 5,
+  },
+  ...extra,
+})
+const wire = { kind: 'session', session_id: 's_login', title: 'Fix login bug' }
+const sender = {
+  kind: 'session',
+  sessionId: 's_login',
+  title: 'Fix login bug',
+}
+const senderOf = (messages: Message[]) =>
+  messages[0].role === 'user' ? messages[0].sender : 'not a user row'
+
+describe('parseChatSender', () => {
+  it('reads a chat, with or without its title then', () => {
+    expect(parseChatSender(wire)).toEqual(sender)
+    expect(parseChatSender({ kind: 'session', session_id: 's' })).toEqual({
+      kind: 'session',
+      sessionId: 's',
+    })
+  })
+
+  it('ignores a kind it does not know, and anything malformed', () => {
+    for (const raw of [
+      undefined,
+      null,
+      'session',
+      { kind: 'automation', session_id: 's' },
+      { kind: 'session' },
+      { kind: 'session', session_id: '' },
+      { session_id: 's' },
+    ])
+      expect(parseChatSender(raw)).toBeNull()
+  })
+})
+
+describe('the sender of a user message', () => {
+  it('comes with a read and with a live event', () => {
+    expect(senderOf(transcriptToMessages([item({ sender: wire })]))).toEqual(
+      sender,
+    )
+    expect(senderOf(applyEntryUpsert([], item({ sender: wire })))).toEqual(
+      sender,
+    )
+  })
+
+  it('is absent when none is known', () => {
+    const [plain] = transcriptToMessages([item()])
+    expect(plain).not.toHaveProperty('sender')
+    const [other] = transcriptToMessages([
+      item({ sender: { kind: 'guest', name: 'x' } }),
+    ])
+    expect(other).not.toHaveProperty('sender')
+  })
+
+  it('survives an update that does not name it', () => {
+    const before = applyEntryUpsert([], item({ sender: wire }))
+    expect(senderOf(applyEntryUpsert(before, item()))).toEqual(sender)
+  })
+})

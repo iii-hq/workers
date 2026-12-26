@@ -40,6 +40,20 @@ const transcript: Message[] = [
 ]
 
 describe('handoffTranscript', () => {
+  it("keeps another chat's words, but not as the person's", () => {
+    expect(
+      handoffTranscript([
+        {
+          id: 'm1',
+          role: 'user',
+          createdAt: 1,
+          content: 'Use tabs',
+          sender: { kind: 'session', sessionId: 's_other' },
+        },
+      ]),
+    ).toBe('Another chat: Use tabs')
+  })
+
   it('keeps the words, the calls and earlier summaries, not thoughts', () => {
     const text = handoffTranscript(transcript)
     expect(text).toContain(

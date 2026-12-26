@@ -8,6 +8,7 @@
 import { getIiiClient } from '@/lib/iii-client'
 import { fetchTranscript } from '@/lib/sessions/api'
 import { transcriptToMessages } from '@/lib/sessions/entry-mapper'
+import { withoutRepeatedStops } from '@/lib/sessions/turn-stopped'
 import type {
   Attachment,
   Conversation,
@@ -51,7 +52,12 @@ function renderAttachments(attachments: readonly Attachment[]): string {
 function renderMessage(message: Message): string {
   switch (message.role) {
     case 'user': {
-      const parts: string[] = ['## User', message.content || '_(empty)_']
+      const { sender } = message
+      const title = sender?.title ? `${JSON.stringify(sender.title)} ` : ''
+      const from = sender
+        ? `## From chat ${title}(\`${sender.sessionId}\`)`
+        : '## User'
+      const parts: string[] = [from, message.content || '_(empty)_']
       if (message.attachments && message.attachments.length > 0) {
         parts.push('', renderAttachments(message.attachments))
       }
@@ -113,7 +119,7 @@ function renderFunctionCall(message: FunctionCallMessage): string {
 }
 /** Transcript body shared by the single-session and sub-agent exporters. */
 export function messagesToMarkdown(messages: Message[]): string {
-  return messages.map(renderMessage).join('\n\n')
+  return withoutRepeatedStops(messages).map(renderMessage).join('\n\n')
 }
 
 /** One connected worker as reported by `engine::workers::list`. */

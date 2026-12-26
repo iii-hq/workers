@@ -1,8 +1,14 @@
 // @vitest-environment jsdom
+
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getIiiClient } from '@/lib/iii-client'
+import {
+  chatMentionViews,
+  publishLiveMentionViews,
+} from '@/lib/mentions/live-views'
+import { getMentionViewState } from '@/lib/mentions/views'
 import {
   fetchTranscriptTail,
   getSession,
@@ -150,6 +156,20 @@ describe('useConversations.remove', () => {
     expect(
       vi.mocked(releaseConsoleClaimIfAny).mock.calls.map(([id]) => id),
     ).toEqual(completed.deleted_session_ids)
+  })
+
+  it('leaves a removed chat known as deleted, under the title it had', async () => {
+    publishLiveMentionViews(
+      'session',
+      chatMentionViews([{ id: 'child2', title: 'Newest name' }]),
+    )
+    vi.mocked(deleteSessionTree).mockResolvedValueOnce(completed)
+    await act(async () => api.remove('child2'))
+    publishLiveMentionViews('session', new Map())
+    expect(getMentionViewState('session', 'child2')).toEqual({
+      status: 'missing',
+      label: 'Newest name',
+    })
   })
 
   it('exposes failures without losing rows, watches or claims and allows retry', async () => {

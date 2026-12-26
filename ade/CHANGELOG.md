@@ -15,11 +15,24 @@
   worker's manager token to the page's `secrets::set`, `access`, `import` and `delete` calls. A
   `secrets` worker from before the token gets the calls unchanged. Update the ADE before
   `secrets`: with an older ADE, a newer `secrets` refuses to store a key from the Console.
+- **A mentioned chat shows its title as it is now.** Rename a chat and every `@session` pill and
+  its preview card say the new name at once, in every open tab; delete it and the pill stops being
+  a link. Before, a pill kept the title it had read until it was drawn again. A title that is
+  cleared goes away too, also in the chat list, where the old one stayed until a reload.
 - Opening the console no longer installs `voice` in the background. Click the
   microphone in the composer to install it and start dictation.
 
 ### Added
 
+- **You see which chat stopped a run.** "Stopped by Fix login bug", with the name to click, in
+  place of the general notice.
+- **You see which chat sent a message.** One that another chat sent into this chat is folded to
+  one line with that chat's name and its first words, so your own messages stand out. The name opens
+  the chat, and says its title as it is now. Click the line to read the message in place; copy,
+  find in page and "Show in conversation" reach a folded one too. A chat that wrote to itself says
+  so. The Markdown export and the handoff summary name such a message as another chat's, not as
+  yours. It needs a harness and a session-manager that record the sender (`sender` on the entry);
+  older messages look as before.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

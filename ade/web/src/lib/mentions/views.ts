@@ -4,7 +4,8 @@
  * on screen while they refresh.
  */
 
-import { useEffect, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import { getLiveMentionView, subscribeLiveMentionViews } from './live-views'
 import {
   findMentionProvider,
   getMentionProvidersSnapshot,
@@ -21,7 +22,8 @@ import type { MentionItem, MentionView } from './types'
 export type MentionViewState =
   | { status: 'loading' }
   | { status: 'ready'; view: MentionView }
-  | { status: 'missing' }
+  /** `label`: what it was last called here, when that is known. */
+  | { status: 'missing'; label?: string }
   | { status: 'error'; message: string }
   | { status: 'unknown-provider' }
 
@@ -33,7 +35,15 @@ interface Entry {
   /** When `state` was fetched; 0 = provisional (refresh on first read). */
   at: number
   inflight: boolean
+  /** The read this entry waits for: the answer of an earlier one is dropped. */
+  read?: number
+  /** Renamed to this while a read was on its way, which may not know it yet. */
+  expect?: string
 }
+
+let lastRead = 0
+/** Reads on their way whose item was deleted since: their answer is older. */
+const outdated = new Set<number>()
 
 const LOADING: MentionViewState = { status: 'loading' }
 const entries = new Map<string, Entry>()
@@ -87,16 +97,34 @@ export async function requestMentionView(
   if (!force && !isStale(existing)) return
   if (existing?.inflight) return
   const generation = mentionRuntimeGeneration()
-  // A stale view stays on screen while it refreshes.
-  const shown = existing?.state.status === 'ready' ? existing.state : LOADING
-  setEntry(key, { state: shown, at: existing?.at ?? 0, inflight: true })
+  lastRead += 1
+  const read = lastRead
+  // A stale view stays on screen while it refreshes, a deleted item's too.
+  const shown =
+    existing?.state.status === 'ready' || existing?.state.status === 'missing'
+      ? existing.state
+      : LOADING
+  setEntry(key, { state: shown, at: existing?.at ?? 0, inflight: true, read })
 
   const settle = (state: MentionViewState) => {
+    if (outdated.delete(read)) return
     if (generation !== mentionRuntimeGeneration()) return
-    // A refresh that fails keeps the view it had.
+    const now = entries.get(key)
+    if (now && now.read !== read) return
+    // A refresh that fails keeps the view it had. Either way it goes by the
+    // newest name, also when the read below for the rest fails.
     const keep =
-      state.status === 'error' && shown.status === 'ready' ? shown : state
+      state.status === 'error' && shown.status !== 'loading'
+        ? withLabel(shown, now?.expect)
+        : withLabel(state, now?.expect)
     setEntry(key, { state: keep, at: Date.now(), inflight: false })
+    if (
+      now?.expect !== undefined &&
+      state.status === 'ready' &&
+      state.view.label !== now.expect
+    ) {
+      void requestMentionView(name, id, { force: true })
+    }
   }
 
   if (getMentionProvidersSnapshot().status !== 'ready') {
@@ -113,7 +141,11 @@ export async function requestMentionView(
   }
   try {
     const view = await getMentionRuntime().get(provider, id)
-    settle(view ? { status: 'ready', view } : { status: 'missing' })
+    settle(
+      view
+        ? { status: 'ready', view }
+        : { status: 'missing', label: labelOf(shown) },
+    )
   } catch (error) {
     settle({
       status: 'error',
@@ -146,6 +178,54 @@ export function primeMentionView(name: string, item: MentionItem): void {
   })
 }
 
+function withLabel(state: MentionViewState, label?: string): MentionViewState {
+  if (state.status !== 'ready' || label === undefined) return state
+  return { ...state, view: { ...state.view, label } }
+}
+
+function labelOf(state: MentionViewState): string | undefined {
+  if (state.status === 'ready') return state.view.label
+  return state.status === 'missing' ? state.label : undefined
+}
+
+/**
+ * An item is called `label` now: read it again if something shows it under
+ * another name. A read already on its way may have missed the change, so its
+ * answer is checked against the name.
+ */
+export function mentionRenamed(name: string, id: string, label: string): void {
+  const entry = entries.get(mentionKey(name, id))
+  if (!entry) return
+  const same =
+    entry.state.status === 'ready' && entry.state.view.label === label
+  if (same && !entry.inflight) return
+  // The new name is known: the read is for the rest, and may fail.
+  setEntry(mentionKey(name, id), {
+    ...entry,
+    state: withLabel(entry.state, label),
+    expect: entry.inflight ? label : undefined,
+  })
+  if (!entry.inflight) void requestMentionView(name, id, { force: true })
+}
+
+/**
+ * An item was deleted: whatever shows it says so at once. No read, which could
+ * fail, and the answer of one already on its way no longer counts.
+ */
+export function mentionDeleted(name: string, id: string): void {
+  const key = mentionKey(name, id)
+  const entry = entries.get(key)
+  const live = getLiveMentionView(name, id)
+  if (!entry && !live) return
+  if (entry?.inflight && entry.read !== undefined) outdated.add(entry.read)
+  const label = live?.label ?? (entry && labelOf(entry.state))
+  setEntry(key, {
+    state: { status: 'missing', label },
+    at: Date.now(),
+    inflight: false,
+  })
+}
+
 /** Drop cached views (all of a provider's, or one item's). */
 export function invalidateMentionViews(name?: string, id?: string): void {
   if (name !== undefined && id !== undefined) {
@@ -160,15 +240,35 @@ export function invalidateMentionViews(name?: string, id?: string): void {
   emit()
 }
 
-/** One mention's view, fetched on first use and refreshed when stale. */
-export function useMentionView(name: string, id: string): MentionViewState {
-  const state = useSyncExternalStore(
+/**
+ * One mention's view, fetched on first use and refreshed when stale. What the
+ * tab holds live (`live-views`) shows at once and wins over the cached answer.
+ * `readLive: false` leaves an item the tab holds unread, for a reader that
+ * needs no more than its name.
+ */
+export function useMentionView(
+  name: string,
+  id: string,
+  { readLive = true }: { readLive?: boolean } = {},
+): MentionViewState {
+  const cached = useSyncExternalStore(
     subscribe,
     () => getMentionViewState(name, id),
     () => getMentionViewState(name, id),
   )
+  const live = useSyncExternalStore(
+    subscribeLiveMentionViews,
+    () => getLiveMentionView(name, id),
+    () => getLiveMentionView(name, id),
+  )
+  const isLive = live !== undefined
   useEffect(() => {
+    if (isLive && !readLive) return
     void requestMentionView(name, id)
-  }, [name, id])
-  return state
+  }, [name, id, isLive, readLive])
+  return useMemo(() => {
+    if (!live) return cached
+    const view = cached.status === 'ready' ? cached.view : { id }
+    return { status: 'ready', view: { ...view, ...live } }
+  }, [cached, live, id])
 }
