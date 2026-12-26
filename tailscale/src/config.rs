@@ -24,8 +24,15 @@ pub struct WorkerConfig {
     pub allow_funnel: bool,
     /// Maximum time for one Tailscale CLI invocation.
     pub command_timeout_ms: u64,
-    /// The tailnet admin API (`tailscale::devices::*`).
+    /// The tailnet admin API (`tailscale::devices::*` and `tailscale::keys::*`).
     pub api: ApiConfig,
+    /// Egress routes: ways out to the internet through a chosen exit node, for the programs
+    /// pointed at them (`tailscale::egress::*`).
+    pub egress: crate::egress::config::EgressConfig,
+    /// What the worker may change on this node, whoever calls: the serve ports and node-wide
+    /// actions named here, nothing else. Unset, nothing is guarded.
+    #[serde(deserialize_with = "crate::guard::read_guard")]
+    pub node_guard: Option<crate::guard::NodeGuard>,
 }
 
 impl Default for WorkerConfig {
@@ -37,6 +44,8 @@ impl Default for WorkerConfig {
             allow_funnel: false,
             command_timeout_ms: 20_000,
             api: ApiConfig::default(),
+            egress: crate::egress::config::EgressConfig::default(),
+            node_guard: None,
         }
     }
 }
@@ -190,7 +199,8 @@ impl WorkerConfig {
         if !self.console_url.is_empty() {
             validate_console_url(&self.console_url)?;
         }
-        self.api.validate()
+        self.api.validate()?;
+        self.egress.validate()
     }
 }
 

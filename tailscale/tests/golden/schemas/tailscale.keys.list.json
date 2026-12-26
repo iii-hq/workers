@@ -1,0 +1,125 @@
+{
+  "description": "List the tailnet's auth keys, OAuth clients and other API credentials that the worker's credential may read, without their values. Without all=true, an OAuth client credential sees only OAuth clients.",
+  "function_id": "tailscale::keys::list",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "additionalProperties": false,
+    "properties": {
+      "all": {
+        "default": false,
+        "description": "Every key the credential may read. Without it, a user's API access token lists only that user's keys, and an OAuth client only the tailnet's OAuth clients.",
+        "type": "boolean"
+      }
+    },
+    "title": "ListInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Key": {
+        "properties": {
+          "created": {
+            "description": "When it was created (RFC 3339).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "description": "Description given at creation.",
+            "type": "string"
+          },
+          "ephemeral": {
+            "description": "Auth keys: devices it adds are removed once offline; null when the API does not say.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "expires": {
+            "description": "When it expires (RFC 3339).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "description": "Key id.",
+            "type": "string"
+          },
+          "invalid": {
+            "description": "Whether it can no longer be used; null when the API does not say.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "key_type": {
+            "description": "`auth` (adds devices), `client` (an OAuth client), `api` (an API access token) or `federated`; null when the API does not say.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "preauthorized": {
+            "description": "Auth keys: devices it adds need no approval; null when the API does not say.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "reusable": {
+            "description": "Auth keys: usable more than once; null when the API does not say.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "revoked": {
+            "description": "When it was revoked, if it was.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scopes": {
+            "description": "OAuth clients: granted scopes.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "tags": {
+            "description": "Tags given to the devices it adds, or that an OAuth client may set.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "description",
+          "id",
+          "scopes",
+          "tags"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "keys": {
+        "description": "Keys, without values.",
+        "items": {
+          "$ref": "#/definitions/Key"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "keys"
+    ],
+    "title": "ListOutput",
+    "type": "object"
+  }
+}

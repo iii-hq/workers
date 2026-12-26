@@ -1,0 +1,302 @@
+//! Settings for egress routes: named ways out to the internet through a
+//! chosen exit node, each served by a userspace `tailscaled` of its own.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct EgressConfig {
+    /// Routes by name (lowercase letters, digits and `-`, starting with a letter). Empty runs
+    /// nothing.
+    pub routes: BTreeMap<String, RouteConfig>,
+    /// `tailscaled` executable name or absolute path. Version 1.100 is refused: it can send a
+    /// route's traffic out directly.
+    pub tailscaled_binary: String,
+    /// Where each route keeps its node state, relative to the project folder. Empty:
+    /// `data/tailscale-egress`.
+    pub state_dir: String,
+    /// Seconds between reading each route's daemon.
+    pub check_seconds: u64,
+    /// A page that answers with the caller's public address, fetched by `egress::verify`.
+    pub check_url: String,
+}
+
+impl Default for EgressConfig {
+    fn default() -> Self {
+        Self {
+            routes: BTreeMap::new(),
+            tailscaled_binary: "tailscaled".to_string(),
+            state_dir: String::new(),
+            check_seconds: 5,
+            check_url: "https://api.ipify.org".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum OnDown {
+    /// Keep the first exit node; while it is down, traffic through the route fails.
+    #[default]
+    FailClosed,
+    /// Move to the next exit node in the list that is online, and back once an earlier one has
+    /// been online for `switch_back_minutes`.
+    FailOver,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct RouteConfig {
+    /// Exit nodes in order of preference, by host name, MagicDNS name or Tailscale IP.
+    pub exit_nodes: Vec<String>,
+    /// What to do while the exit node in use is down.
+    pub on_down: OnDown,
+    /// With `fail-over`: how long an earlier exit node must be back before the route returns to
+    /// it, and how long one that failed its probes is passed over.
+    pub switch_back_minutes: u64,
+    /// Loopback port of the route's SOCKS5 proxy. Each route needs its own.
+    pub socks5_port: u16,
+    /// Loopback port of the route's HTTP proxy (CONNECT and plain HTTP); 0: none.
+    pub http_port: u16,
+    /// UDP port the route's `tailscaled` takes for WireGuard, on every interface, as any
+    /// Tailscale node does; 0: one the system picks. A fixed one lets a firewall, or a check of
+    /// the machine's listening ports, tell it from anything else.
+    pub wireguard_port: u16,
+    /// Seconds between probes that fetch `check_url` through the route, to catch an exit node
+    /// that looks online but passes no traffic; 0: off. With probes on, the route is up only
+    /// after a probe through its exit node has passed.
+    pub probe_seconds: u64,
+    /// Probes that must fail in a row before the exit node in use counts as down.
+    pub probe_failures: u32,
+    /// Auth key for the route's node, as `secret://NAME`: used when the node has to sign in, at
+    /// first and again once Tailscale expires its own key.
+    pub auth_key: String,
+    /// Instead of `auth_key`: a tag, such as `tag:egress`. Whenever the node has to sign in, the
+    /// worker makes a key for it through the admin API, for one device and with this tag alone.
+    /// The worker's OAuth client must carry exactly this tag, or a tag that owns it.
+    pub tag: String,
+    /// Host name of the route's node on the tailnet. Empty: `iii-egress-<route>`.
+    pub hostname: String,
+    /// Addresses `egress::verify` must see. Empty: the check page must see one of the exit
+    /// node's public endpoints, as the route's own node reports them.
+    pub expect_addresses: Vec<String>,
+}
+
+impl Default for RouteConfig {
+    fn default() -> Self {
+        Self {
+            exit_nodes: Vec::new(),
+            on_down: OnDown::FailClosed,
+            switch_back_minutes: 10,
+            socks5_port: 0,
+            http_port: 0,
+            wireguard_port: 0,
+            probe_seconds: 0,
+            probe_failures: 2,
+            auth_key: String::new(),
+            tag: String::new(),
+            hostname: String::new(),
+            expect_addresses: Vec::new(),
+        }
+    }
+}
+
+/// Lowercase letters, digits and `-`, starting with a letter, 32 at most.
+pub fn valid_route_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name.len() <= 32
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// `tag:` and a name of letters, digits and `-`, starting with a letter.
+fn valid_tag(tag: &str) -> bool {
+    tag.strip_prefix("tag:").is_some_and(|name| {
+        name.starts_with(|c: char| c.is_ascii_alphabetic())
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    })
+}
+
+impl EgressConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.tailscaled_binary.trim().is_empty() {
+            return Err("egress.tailscaled_binary must not be empty".to_string());
+        }
+        if self.check_seconds == 0 {
+            return Err("egress.check_seconds must be greater than zero".to_string());
+        }
+        if !self.check_url.is_empty() {
+            let url = url::Url::parse(&self.check_url)
+                .map_err(|error| format!("egress.check_url is not a URL: {error}"))?;
+            let loopback = matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
+                && std::env::var(crate::config::LOOPBACK_ENV).is_ok_and(|v| v == "1");
+            if url.scheme() != "https" && !loopback {
+                return Err("egress.check_url must be https".to_string());
+            }
+        }
+        let mut ports = std::collections::HashSet::new();
+        let mut wireguard = std::collections::HashSet::new();
+        for (name, route) in &self.routes {
+            let at = format!("egress.routes.{name}");
+            if !valid_route_name(name) {
+                return Err(format!(
+                    "{at}: a route name is lowercase letters, digits and `-`, starting with a letter, 32 at most"
+                ));
+            }
+            if route.exit_nodes.is_empty() || route.exit_nodes.iter().any(|n| n.trim().is_empty()) {
+                return Err(format!("{at}.exit_nodes must name at least one exit node"));
+            }
+            if route.socks5_port == 0 {
+                return Err(format!("{at}.socks5_port must be set"));
+            }
+            if !ports.insert(route.socks5_port) {
+                return Err(format!("{at}.socks5_port is used by another route"));
+            }
+            if route.wireguard_port != 0 && !wireguard.insert(route.wireguard_port) {
+                return Err(format!("{at}.wireguard_port is used by another route"));
+            }
+            if route.http_port != 0 && !ports.insert(route.http_port) {
+                return Err(format!("{at}.http_port is used by another port of a route"));
+            }
+            if route.probe_failures == 0 {
+                return Err(format!("{at}.probe_failures must be at least 1"));
+            }
+            if route.probe_seconds > 0 && self.check_url.is_empty() {
+                return Err(format!("{at}.probe_seconds needs egress.check_url"));
+            }
+            if !route.auth_key.is_empty()
+                && (crate::api::secrets::reference(&route.auth_key).is_none()
+                    || route.auth_key.contains("tskey-"))
+            {
+                return Err(format!(
+                    "{at}.auth_key must be a reference (secret://NAME or env://NAME), never the key"
+                ));
+            }
+            if !route.tag.is_empty() {
+                // Not repeated: a key pasted here would be.
+                if !valid_tag(&route.tag) {
+                    return Err(format!("{at}.tag must be one tag, such as tag:egress"));
+                }
+                if !route.auth_key.is_empty() {
+                    return Err(format!("{at} takes auth_key or tag, not both"));
+                }
+            }
+            if !route.hostname.is_empty() && !valid_hostname(&route.hostname) {
+                return Err(format!("{at}.hostname must be a DNS label"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The folder that holds each route's own.
+    pub fn state_root(&self) -> PathBuf {
+        let configured = self.state_dir.trim();
+        iii_worker_paths::resolve_path(if configured.is_empty() {
+            "data/tailscale-egress"
+        } else {
+            configured
+        })
+    }
+}
+
+fn valid_hostname(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 63
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_routes_cannot_share_a_wireguard_port() {
+        let route = |socks5_port| RouteConfig {
+            exit_nodes: vec!["home".into()],
+            socks5_port,
+            wireguard_port: 41642,
+            ..RouteConfig::default()
+        };
+        let mut config = EgressConfig::default();
+        config.routes.insert("a".into(), route(1055));
+        config.routes.insert("b".into(), route(1057));
+        assert!(config.validate().unwrap_err().contains("wireguard_port"));
+    }
+
+    fn route(port: u16) -> RouteConfig {
+        RouteConfig {
+            exit_nodes: vec!["home".into()],
+            socks5_port: port,
+            ..RouteConfig::default()
+        }
+    }
+
+    #[test]
+    fn routes_are_checked() {
+        let mut config = EgressConfig::default();
+        config.routes.insert("home".into(), route(1055));
+        config.validate().unwrap();
+
+        config.routes.insert("Bad Name".into(), route(1056));
+        assert!(config.validate().is_err());
+        config.routes.remove("Bad Name");
+
+        config.routes.insert("other".into(), route(1055));
+        assert!(
+            config
+                .validate()
+                .unwrap_err()
+                .contains("used by another route")
+        );
+        config.routes.remove("other");
+
+        config.routes.get_mut("home").unwrap().auth_key = "tskey-auth-x".into();
+        assert!(config.validate().unwrap_err().contains("never the key"));
+        config.routes.get_mut("home").unwrap().auth_key = "secret://HOME_EGRESS_KEY".into();
+        config.validate().unwrap();
+
+        config.routes.get_mut("home").unwrap().exit_nodes.clear();
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn a_route_has_one_tag_or_a_key() {
+        let mut config = EgressConfig::default();
+        config.routes.insert("home".into(), route(1055));
+        let mut with = |tag: &str, auth_key: &str| {
+            let route = config.routes.get_mut("home").unwrap();
+            route.tag = tag.into();
+            route.auth_key = auth_key.into();
+            config.validate()
+        };
+        with("tag:home-egress", "").unwrap();
+        for bad in [
+            "egress",
+            "tag:",
+            "tag:a b",
+            "tag:a,tag:b",
+            "tag:-x",
+            "tag:1",
+        ] {
+            assert!(with(bad, "").unwrap_err().contains(".tag must be"), "{bad}");
+        }
+        let error = with("tskey-auth-SECRET", "").unwrap_err();
+        assert!(!error.contains("SECRET"), "{error}");
+        let error = with("tag:egress", "secret://HOME_KEY").unwrap_err();
+        assert!(error.contains("not both"), "{error}");
+    }
+
+    #[test]
+    fn on_down_is_kebab_case() {
+        let route: RouteConfig =
+            serde_json::from_value(serde_json::json!({"on_down": "fail-over"})).unwrap();
+        assert_eq!(route.on_down, OnDown::FailOver);
+    }
+}

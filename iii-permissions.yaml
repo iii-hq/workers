@@ -827,8 +827,15 @@ rules:
   - tailscale::lock::status
   - tailscale::accounts::list
   - tailscale::metrics
-  # tailscale::devices::* has no rule on purpose, reads included: with an admin
-  # API credential they read owners, hostnames and subnet routes across the
+  # egress::use, routes::set and routes::remove change where traffic leaves, and
+  # a route with a tag has the worker make auth keys, so they fall through to
+  # needs_approval.
+  - tailscale::egress::status
+  - tailscale::egress::verify
+  - tailscale::egress::routes::list
+  # tailscale::devices::* and tailscale::keys::* have no rule on purpose, reads
+  # included: with an admin API credential they read owners, hostnames, subnet
+  # routes, and what each auth key and OAuth client may do across the
   # credential's whole inventory, so they fall through to needs_approval
   # unless an operator grants that inventory access.
   # Read-only code surface (coder::*, now served by the shell worker).

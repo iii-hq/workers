@@ -1,7 +1,10 @@
 //! A stand-in for what the admin API functions talk to: the admin API itself
 //! (a `wiremock` server on loopback) and the engine functions they call
-//! (`auth::get_token`, `secrets::*`, `state::*`), kept in memory.
+//! (`auth::get_token`, `secrets::*`, `state::*`, `configuration::*`), kept in memory.
+//! [`socket`] serves the same engine over the SDK's WebSocket, for the worker binary.
 #![allow(dead_code)]
+
+pub mod socket;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -17,12 +20,26 @@ pub struct Engine {
     pub token_hook: Option<Value>,
     /// Vault secrets: name -> (value, consumers).
     pub secrets: HashMap<String, (String, Vec<String>)>,
+    /// No `secrets` worker is connected.
+    pub no_secrets_worker: bool,
+    /// What `secrets::status` answers.
+    pub secrets_status: Value,
+    /// The manager token without which a secret takes no consumer but its creator.
+    pub manager_token: Option<String>,
+    /// How `secrets::compare-and-set` fails, when it does.
+    pub store_error: Option<String>,
+    /// The error that takes the place of `secrets::compare-and-set`'s answer, once it is done.
+    pub answer_lost: Option<String>,
+    /// The consumers of a secret that takes the name between the check and the store.
+    pub name_race: Option<Vec<String>>,
     /// `state`: (scope, key) -> value.
     pub state: HashMap<(String, String), Value>,
     /// Scopes claimed by a worker (`state::claim-namespace`).
     pub claimed: Vec<String>,
     /// Every call made, in order: (function id, payload).
     pub calls: Vec<(String, Value)>,
+    /// The worker's own settings entry.
+    pub config: Option<Value>,
 }
 
 pub type Shared = Arc<Mutex<Engine>>;
@@ -34,13 +51,16 @@ pub fn engine(shared: Shared) -> EngineCall {
     })
 }
 
-fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, String> {
+pub fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, String> {
     let mut engine = shared.lock().unwrap();
     engine
         .calls
         .push((function_id.to_string(), payload.clone()));
     let text = |field: &str| payload[field].as_str().unwrap_or_default().to_string();
     match function_id {
+        id if id.starts_with("secrets::") && engine.no_secrets_worker => {
+            Err(format!("remote error (function_not_found): {id}"))
+        }
         "engine::functions::list" => Ok(json!({ "functions": if engine.token_hook.is_some() {
             json!([{ "function_id": "auth::get_token" }])
         } else {
@@ -65,11 +85,27 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
             Some((_, consumers)) => {
                 Ok(json!({ "ref": format!("secret://{}", text("name")), "consumers": consumers }))
             }
-            None => Err("remote error (SECRET_NOT_FOUND): no such secret".to_string()),
+            None => Ok(Value::Null),
         },
+        "secrets::status" => Ok(engine.secrets_status.clone()),
         "secrets::compare-and-set" => {
+            if let Some(error) = &engine.store_error {
+                return Err(error.clone());
+            }
             let name = text("name");
-            if engine.secrets.contains_key(&name) {
+            if let Some(consumers) = engine.name_race.take() {
+                engine
+                    .secrets
+                    .insert(name.clone(), ("theirs".into(), consumers));
+            }
+            if let Some((_, consumers)) = engine.secrets.get(&name) {
+                // Like the real worker: who may write comes before what is there.
+                if let Some(error) = &engine.answer_lost {
+                    return Err(error.clone());
+                }
+                if !consumers.iter().any(|c| c == "tailscale") {
+                    return Err("remote error (SECRET_FORBIDDEN): not a consumer".to_string());
+                }
                 return Ok(json!({ "swapped": false }));
             }
             let consumers: Vec<String> =
@@ -79,8 +115,29 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
                     "remote error (INVALID_REQUEST): consumers must include the caller".to_string(),
                 );
             }
+            if consumers.len() > 1
+                && let Some(token) = &engine.manager_token
+                && payload["manager_token"].as_str() != Some(token)
+            {
+                return Err("remote error (SECRET_FORBIDDEN): no manager token".to_string());
+            }
             engine.secrets.insert(name, (text("value"), consumers));
+            if let Some(error) = &engine.answer_lost {
+                return Err(error.clone());
+            }
             Ok(json!({ "swapped": true }))
+        }
+        "configuration::ensure" => Ok(json!({ "id": text("id") })),
+        "configuration::get" => {
+            let mut value = engine.config.clone().unwrap_or(Value::Null);
+            if payload["raw"] != true {
+                fill_in(&mut value);
+            }
+            Ok(json!({ "id": text("id"), "value": value }))
+        }
+        "configuration::set" => {
+            engine.config = Some(payload["value"].clone());
+            Ok(json!({ "id": text("id") }))
         }
         "state::claim-namespace" => {
             for scope in payload["scopes"].as_array().into_iter().flatten() {
@@ -115,6 +172,25 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
     }
 }
 
+/// Every `${NAME:default}` string in `value` as its default, as the configuration worker answers
+/// a read that is not `raw`.
+fn fill_in(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            if let Some((_, default)) = text
+                .strip_prefix("${")
+                .and_then(|rest| rest.strip_suffix('}'))
+                .and_then(|rest| rest.split_once(':'))
+            {
+                *text = default.to_string();
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(fill_in),
+        Value::Object(fields) => fields.values_mut().for_each(fill_in),
+        _ => {}
+    }
+}
+
 pub struct World {
     pub server: MockServer,
     pub engine: Shared,
@@ -123,6 +199,14 @@ pub struct World {
 
 /// A stand-in API and engine. `token_hook` is what `auth::get_token` answers.
 pub async fn world(token_hook: Option<Value>, configure: impl FnOnce(&mut ApiConfig)) -> World {
+    world_with(token_hook, |config| configure(&mut config.api)).await
+}
+
+/// [`world`], with the whole worker configuration to set.
+pub async fn world_with(
+    token_hook: Option<Value>,
+    configure: impl FnOnce(&mut WorkerConfig),
+) -> World {
     allow_loopback();
     let server = MockServer::start().await;
     let engine: Shared = Arc::new(Mutex::new(Engine {
@@ -131,7 +215,7 @@ pub async fn world(token_hook: Option<Value>, configure: impl FnOnce(&mut ApiCon
     }));
     let mut config = WorkerConfig::default();
     config.api.base_url = server.uri();
-    configure(&mut config.api);
+    configure(&mut config);
     config.validate().expect("test configuration is valid");
     let api = Api::new(config.into_shared(), self::engine(engine.clone()));
     World {
@@ -151,4 +235,17 @@ pub fn allow_loopback() {
 /// A token from `auth::get_token`, as a credential vault would answer.
 pub fn hook_token() -> Option<Value> {
     Some(json!({ "access_token": "hook-token", "expires_at": 4_102_444_800u64 }))
+}
+
+/// A free port below the ephemeral range, which the worker's daemons draw their own ports from: a
+/// port not held for a moment must not be handed to one of them.
+pub fn route_port() -> u16 {
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    let base = 20_000 + (std::process::id() % 500) as u16 * 20;
+    loop {
+        let port = base + NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 2_000;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }

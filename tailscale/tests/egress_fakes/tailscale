@@ -1,0 +1,35 @@
+#!/bin/sh
+# Stand-in for the `tailscale` CLI against one route's daemon: answers `status --json` from
+# status.json beside the socket (written by the test) and `debug netmap` from netmap.json, and
+# records `up` and `set`; while up.refuse is there, `up` refuses the key.
+# FAKE_TAILSCALE_SLOW=<command>:<seconds>: that command says it has begun (<command>.waiting
+# beside the socket) and then takes that long, as a CLI whose daemon does not answer would. Run
+# through a link named slow-<command>, it takes 30 seconds over that command.
+socket=""
+for arg in "$@"; do
+  case "$arg" in --socket=*) socket="${arg#--socket=}" ;; esac
+done
+dir=$(dirname "$socket")
+shift
+slow="${FAKE_TAILSCALE_SLOW:-}"
+case "${0##*/}" in slow-*) slow="${0##*/slow-}:30" ;; esac
+if [ -n "$slow" ] && [ "${slow%%:*}" = "$1" ]; then
+  : > "$dir/$1.waiting"
+  # A wait that names the socket, so it is found by it (and killed) should the CLI call it
+  # belongs to be killed first.
+  python3 -c 'import sys, time; time.sleep(float(sys.argv[1]))' "${slow#*:}" "--socket=$socket"
+fi
+case "$1" in
+  status)
+    if [ -f "$dir/status.json" ]; then cat "$dir/status.json"; else echo '{"BackendState":"NeedsLogin"}'; exit 1; fi ;;
+  debug)
+    if [ -f "$dir/netmap.json" ]; then cat "$dir/netmap.json"; else exit 1; fi ;;
+  up)
+    if [ -f "$dir/up.refuse" ]; then echo "invalid key" >&2; exit 1; fi
+    echo "$@" > "$dir/up.args"
+    for arg in "$@"; do
+      case "$arg" in --auth-key=file:*) cat "${arg#--auth-key=file:}" > "$dir/up.key" ;; esac
+    done ;;
+  set)
+    echo "$@" >> "$dir/set.args" ;;
+esac

@@ -3,10 +3,9 @@ name: tailscale
 description: >-
   Operate this host's Tailscale node and administer the whole tailnet from iii:
   connectivity and peers, exit nodes and preferences, Serve and Funnel,
-  Taildrop, certificates, and through the admin API every device
-  and its routes. Use it for anything a person
-  would otherwise do with the `tailscale` CLI, the Tailscale app or the admin
-  console.
+  Taildrop, certificates, and through the admin API every device and its
+  routes, auth keys and OAuth clients. Use it for anything a person would
+  otherwise do with the `tailscale` CLI, the Tailscale app or the admin console.
 ---
 
 # tailscale
@@ -41,7 +40,10 @@ unless `serve::reset` is called with `confirm=true`.
 - A person wants to send a file to another device or collect files from the
   Taildrop inbox, get an HTTPS certificate for this node, switch accounts,
   check tailnet lock, or update the client.
-- A person wants a device approved, tagged or removed, or its routes enabled.
+- A person wants a device approved, tagged or removed, its routes enabled, or
+  an auth key or OAuth client created, listed or revoked.
+- A program's traffic must leave from another place, such as a home address,
+  while the rest of the host stays as it is.
 
 ## Boundaries
 
@@ -50,8 +52,9 @@ unless `serve::reset` is called with `confirm=true`.
   Everything else changes the node or the network and is approval-gated; do
   not chain approvals for a person, ask once per action.
 - `whois` with a `capability` goes to approval: it reads the tailnet policy.
-- Every `devices::*` function goes to approval, reads included, unless an
-  operator granted it: the admin API reads every device the credential sees.
+- No `devices::*` or `keys::*` function is allowed by default, reads included,
+  since the admin API reads everything the credential sees. A call waits for
+  approval unless the session runs in full mode or it was already allowed.
 - A device write that answers `refreshed: null` has applied; `refresh_error`
   says why the read back failed. Retry only `devices::get`, never the change.
 - Never publish anything publicly (`mode: funnel`) without the person's
@@ -69,13 +72,18 @@ unless `serve::reset` is called with `confirm=true`.
 - The worker does not run `tailscale ssh`, `nc`, or `web`, and it does not
   edit the tailnet policy file.
 - Tag and route changes can cut devices off, the person's own included.
+- Before sending through an egress route, call `egress::status` and stop when
+  `up` is false. `routes::set` takes the name of the secret that holds the
+  auth key, never the key.
+- An answer starting with `refused:` comes from the operator's `node_guard`
+  setting and holds for every caller: report it, do not look for another way.
 
 ## Functions
 
 Node and session:
 
 - `tailscale::status` — connectivity, node identity, health, Funnel allowed, peer counts, exit node in use, active routes.
-- `tailscale::configuration` — non-secret worker settings plus the raw Serve configuration.
+- `tailscale::configuration` — non-secret worker settings, the node guard in force, and the raw Serve configuration.
 - `tailscale::connect` / `tailscale::disconnect` — `tailscale up` / `tailscale down`; connect returns a sign-in URL when the node needs a login.
 - `tailscale::login` / `tailscale::logout` — start a sign-in (returns the browser URL) or expire the node key.
 - `tailscale::version` — installed client version, optionally the latest upstream release.
@@ -95,7 +103,7 @@ Publishing:
 
 - `tailscale::share` / `tailscale::share::stop` — publish or stop the iii Console on a port and path.
 - `tailscale::serve::list` / `tailscale::serve::add` / `tailscale::serve::remove` — list every route; publish any local port, loopback URL, or directory; remove one route.
-- `tailscale::serve::reset` — remove every Serve and Funnel route on this node; needs `confirm=true`.
+- `tailscale::serve::reset` — remove every Serve and Funnel route on this node (with a node guard, those on the ports it names); needs `confirm=true`.
 
 Files and certificates:
 
@@ -115,3 +123,11 @@ Tailnet (admin API):
 
 - `tailscale::devices::list` / `tailscale::devices::get` / `tailscale::devices::routes::list` — every device: owner, OS, tags, online, last seen, key expiry, routes and exit node.
 - `tailscale::devices::authorize` / `tailscale::devices::delete` / `tailscale::devices::expire` / `tailscale::devices::rename` / `tailscale::devices::tags::set` / `tailscale::devices::ip::set` / `tailscale::devices::key-expiry::set` / `tailscale::devices::routes::set` — approve, remove or expire a device; change its name, tags, IPv4 or key expiry; enable its subnet routes or exit node.
+- `tailscale::keys::list` / `tailscale::keys::get` / `tailscale::keys::create` / `tailscale::keys::delete` — list, read, create or revoke auth keys and OAuth clients.
+
+Egress routes:
+
+- `tailscale::egress::routes::list` / `tailscale::egress::routes::set` / `tailscale::egress::routes::remove` — the routes out through a chosen exit node, each with a proxy on loopback; create, change or remove one. Its node signs in with `auth_key` (`secret://NAME`), or with a one-time key the worker makes when `tag` is given.
+- `tailscale::egress::status` / `tailscale::egress::verify` — whether a route is up and its proxy; which public address its traffic leaves from.
+- `tailscale::egress::use` — send a route through another of its exit nodes for a while.
+- `tailscale::egress::on-changed` — observe it to hear when a route goes up or down or changes exit node.
