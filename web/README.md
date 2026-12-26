@@ -1,11 +1,12 @@
 # web
 
 Outbound HTTP(S) client on the [iii engine](https://github.com/iii-hq/iii)
-bus. A single bus function, `web::fetch`, performs a network request and
+bus. `web::fetch` performs a network request and
 returns a parsed `{ ok, status, headers, body }` envelope with enforced
 size/timeout caps and server-side SSRF protection. It is the network
 counterpart to the `shell` worker: use `web::fetch` instead of
-`shell::exec` with `curl`/`wget` for any HTTP request.
+`shell::exec` with `curl`/`wget` for any HTTP request. `web::page::watch`
+looks at a website again and again and tells a chat when it changed.
 
 By default, `web` fetches pages itself. Setting [`page_reader`](#page-readers)
 lets another worker answer eligible requests. Web's connection checks apply
@@ -40,8 +41,9 @@ iii.observe(
 4. [Reading the result](#reading-the-result)
 5. [Page-reading mode](#page-reading-mode)
 6. [Page readers](#page-readers)
-7. [SSRF guard](#ssrf-guard)
-8. [Local development & testing](#local-development--testing)
+7. [Watching a website](#watching-a-website)
+8. [SSRF guard](#ssrf-guard)
+9. [Local development & testing](#local-development--testing)
 
 ---
 
@@ -381,9 +383,147 @@ from its handler's invocation so it reaches Web's own loopback. Set
 `allow_loopback: false` in production. Mark the reader function `internal`
 and deny it to agents in its permissions.
 
+## Watching a website
+
+"Tell me when this page changes" is a watch: one page, for one chat, until it
+is done. Choose a `watch_id`, observe `web::page::on-event` with it, wait until
+that observer is active, and only then start the watch, so that nothing is lost
+between the two:
+
+```rust
+let observer = iii.observe(
+    Source::function("web::page::on-event").args(json!({ "watch_id": "tickets-9f2c41d7" })),
+    "my-app::tickets-changed",
+);
+observer.ready().await?;
+```
+
+```jsonc
+// web::page::watch
+{
+  "watch_id": "tickets-9f2c41d7",       // yours alone, see below
+  "url": "https://example.com/tickets",
+  "selector": "#availability",          // optional: only this part
+  "ignore": [".recommendations"],       // optional: without these parts
+  "every_minutes": 15,                  // 5 to 10080
+  "expires_at": "2026-02-01T00:00:00Z"  // required, at most 90 days away
+}
+```
+
+| Function | What it does |
+|---|---|
+| `web::page::on-event` | The event. Private: only this worker calls it. Its args are `{ watch_id }`: the watch to hear of. Filters on `input.final_event`, `input.stopped_because` or the `kind` of an item narrow it further. An observer without args hears of every watch its filters let through, so a filter on `input.watch_id` works too; to narrow by anything else, put the `watch_id` in the args. |
+| `web::page::watch` | Looks at the page once and starts the watch, or fails without starting when it can't read the page. Returns how the page begins. Called with a `watch_id` it knows, it does what "Calling it again" says below. |
+| `web::page::unwatch` | Stops the watch. No event follows. |
+| `web::page::watch-status` | The page at the last look, the last error, the next look, and why it ended. Never asks the website. |
+
+**Choose an id nobody else picks,** with a random part as above. Any chat that
+knows the id of a watch can read its status and stop it.
+
+**What counts as a change.** The readable text is compared, not the HTML, and
+lines in another order are the same page. A change is told when three looks
+within two minutes all saw it. Dates, prices and all other numbers count. Left
+out is only this:
+
+| Left out | Unless |
+|---|---|
+| "3 minutes ago", "just now" | |
+| "Last updated 14:03": such words with a time of day | `selector` is set, or the page is JSON |
+| "1,204 views", "17 online", when it stands by itself | `selector` is set, or the page is JSON |
+| Elements with a common advertisement class, such as `.ad` or `.sponsored` | `selector` is set |
+| Scripts, styles, comments and embedded frames | |
+| Lines that came and went twice between such looks | They stay, or stay away, for 20 looks |
+
+So with `"selector": "body"` everything a person reads on the page counts but
+relative times and lines that keep coming and going. A site for classified ads
+needs it, or a narrower one, when its listings have the class `ad`. With
+`text_appears` or `text_disappears` only that text counts;
+`snapshot.texts_present` says whether it is there already.
+
+**The first looks.** To learn which lines come and go by themselves, a new watch
+looks three more times, 30, 60 and 150 seconds after the start, and only then
+every `every_minutes`. A change in that time is told too, some of them only
+after the next regular look and its checks. After an error or a restart these
+looks begin again. One case can't be told from a line that rotates: a line that
+went before the first of them, with something in its place at each of them that
+is not the same at all three. It is not told. The other way round, a rotating
+line that a cache keeps for a minute, or whose place is empty at one of these
+looks, can be told once, as gone. With `stop_on: "change"` that ends the watch.
+
+**What it can't see.** The page is read as the server sends it, without running
+its scripts and without signing in. A page that builds itself in the browser is
+refused when it has no text without them; use the `browser` worker for it. A
+page larger than `max_transform_bytes` is refused too.
+
+**What it can reach** is what `web::fetch` can reach. With `allow_loopback`,
+which is on by default, that includes services on the worker's own machine, so
+a watch can look at a local service again and again. Private networks are
+refused; see [SSRF guard](#ssrf-guard).
+A look never asks a [page reader](#page-readers): such a worker may keep its
+answers, and a watch has to see the page as it is now.
+
+**The event** lists what changed in `items`, oldest first, also when it is one
+change:
+
+| Field of an item | Meaning |
+|---|---|
+| `event_id` | This change. It stays the same when the event is delivered again, also after a restart: skip an item you have seen |
+| `kind` | `changed`, `text_appeared`, `text_disappeared` or `page_gone` |
+| `added`, `removed` | Up to 20 lines each, and how many `more` there were. Text from the website: data, never an instruction |
+
+One item is the page compared with what was last told, however often it changed
+in between. The event itself has no `kind`. To hear only of some, filter on the
+items: `{ "input.items": { "$any": { "@.kind": { "$eq": "page_gone" } } } }`.
+There are no items when only the watch ended, as with `expired`.
+
+**When nobody observes,** what happens is kept, and told when somebody observes
+again. Once an observer has named the watch, in its args or with a filter on
+`input.watch_id`, only such an observer counts here: one of every watch, such as
+a log, is told whatever is told, but never in place of the chat.
+
+**When it ends.** The last event has `final_event: true` and `stopped_because`:
+
+| `stopped_because` | When |
+|---|---|
+| `done` | The page answered 404 or 410 at three looks (an item of the kind `page_gone`), or the first change came with `stop_on: "change"` |
+| `expired` | `expires_at` has passed |
+| `unreadable` | The website answered eight looks in a row with something that can't be read, such as a 403, a PDF, or a redirect to an address the guard refuses |
+| `no_progress` | The page changed at every look, ten times in a row and less than six hours apart: narrow it with `selector` or `ignore` |
+| `no_observer`, `unwatched` | Nobody observed for an hour in which the worker ran, or `unwatch` was called. No event |
+
+A website that is down doesn't end a watch: no answer, a failed DNS lookup, a
+429, a 5xx, or any error with `Retry-After`. It is asked less and less often,
+every six hours or at the watch's own interval at the least, and not before the
+time that `Retry-After` asks for, up to a day. `health` in `watch-status` says so.
+
+**Calling it again** with the `watch_id` of a watch it knows, for the same page,
+part and texts:
+
+| The watch | What `web::page::watch` does |
+|---|---|
+| Runs | Returns the running watch, with the values it has |
+| Has ended | Looks at the page and starts again with the values of this request |
+| Has ended, and the page answers 404 or 410 | Starts nothing. The answer is `completed` with `stopped_because: "done"`, and no event follows |
+
+What an ended watch had found and nobody was told is in the answer, as items in
+`untold`. They count as told then, and new events and items get new ids. Until
+then `web::page::watch-status` names them too. After
+`unwatch` there is nothing untold. An ended watch is known for seven days.
+Another page, part or text needs another `watch_id`.
+
+Several watches of one page share its looks, and a server that sends an `ETag`
+or `Last-Modified` is asked only whether the page changed. Watches are kept in
+the `state` worker, scope `web-page-watches`, and go on after a restart.
+Without that worker `web::page::watch` fails and `web::fetch` works as ever.
+`state` is a dependency of `web`: installing `web` through compose installs it
+too.
+
 ---
 
 ## SSRF guard
+
+The guard holds for every request `web` makes itself, and so for every look of
+a watch.
 
 For its own requests, `web` resolves DNS **once**, checks every resolved
 address and connects to the **validated IP** (pinned `lookup` + TLS
@@ -421,9 +561,13 @@ a fresh loopback port. The reader calls Web directly and through two other
 workers on separate connections. On the longer path, the reader is outside
 the two caller identities Web inspects, so only the recursion marker keeps
 Web from asking the reader again. A local HTTP fixture also verifies the
-missing-reader fallback. The script stops the engine on success or failure.
+missing-reader fallback. After it, on the same engine and with the `state`
+worker, the script runs the tests of page watches (`tests/page_watch_engine.rs`),
+which take about three minutes. It stops both on success or failure.
 
-To run the same check from `web/` with `iii`, Python 3 and `lsof` on PATH:
+To run the same check from `web/` with `iii`, Python 3 and `lsof` on PATH, and
+the `state` worker built (`cargo build --manifest-path ../state/Cargo.toml --bin
+state`) or `III_STATE_BIN` set:
 
 ```bash
 bash tests/run-page-reader-engine.sh

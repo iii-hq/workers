@@ -550,6 +550,14 @@ jobs:
           worker: ${{ matrix.worker }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      # web: a chat's watch of a website is kept in State. Its tests skip
+      # themselves without an engine, so the step below gives them both.
+      - name: Build State (web)
+        if: github.event_name == 'pull_request' && matrix.worker == 'web'
+        run: |
+          (cd ../state/ui && pnpm install --frozen-lockfile && pnpm build)
+          cargo build --locked --manifest-path ../state/Cargo.toml --bin state
+
       # The smoke action installed the pinned CLI. Use a fresh engine for
       # the handoff so only the test's workers can answer its calls.
       - name: Test Web page reader on a dedicated engine

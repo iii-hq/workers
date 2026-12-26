@@ -1,0 +1,20 @@
+# Agent permissions for the web worker. First match wins.
+#
+# NOTE: the policy the checked-in harness actually loads is the repo-root
+# iii-permissions.yaml, which carries the rule for web::fetch; those for
+# watches follow. This per-worker copy documents the worker's intended posture
+# for other deployments.
+version: 1
+
+rules:
+  # The configuration worker calls it.
+  - '!web::on-config-change'
+  # web::page::on-event has no rule: a deny would keep a chat from observing it.
+  # It is private, so only this worker calls it.
+  # Size and time limits and the address guard hold for every request this worker
+  # makes itself.
+  - web::fetch
+  # A watch only reads, with the same limits and guard as web::fetch.
+  - web::page::watch
+  - web::page::unwatch
+  - web::page::watch-status

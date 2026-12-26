@@ -15,3 +15,4 @@ pub mod page_reader;
 pub mod schemas;
 pub mod ssrf;
 pub mod ui;
+pub mod watch;

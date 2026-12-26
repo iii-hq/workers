@@ -1,9 +1,13 @@
 ---
 type: index
 title: web
-description: Outbound HTTP(S) client on the iii bus — the single web::fetch function. Use instead of shell::exec curl. Authoring guide for an agent calling it: the minimal call, the full request/response envelope, the ok:true-vs-ok:false rule (HTTP 4xx/5xx are ok:true), an error→cause→fix table, the json-vs-body and response_format rules, page-reading mode (format:"markdown" → HTML→Markdown, browser UA, viewable images), and the SSRF guard (blocked ranges, pin-to-IP, per-hop redirect re-check, cross-origin auth stripping). Self-contained — read once via directory::skills::get; do not re-fetch.
+description: Outbound HTTP(S) client on the iii bus — web::fetch, and web::page::watch to be told when a website changed. Use instead of shell::exec curl. Authoring guide for an agent calling it: the minimal call, the full request/response envelope, the ok:true-vs-ok:false rule (HTTP 4xx/5xx are ok:true), an error→cause→fix table, the json-vs-body and response_format rules, page-reading mode (format:"markdown" → HTML→Markdown, browser UA, viewable images), and the SSRF guard (blocked ranges, pin-to-IP, per-hop redirect re-check, cross-origin auth stripping). Self-contained — read once via directory::skills::get; do not re-fetch.
 functions:
   - web::fetch
+  - web::page::watch
+  - web::page::unwatch
+  - web::page::watch-status
+  - web::page::on-event
 ---
 
 > **Callable id:** `web::fetch` — pass to `agent_call { function: "web::fetch" }` (NOT the `iii://...` skill path; that's docs, not a function id). Use this **instead of** `shell::exec` with `curl`/`wget` for any HTTP request: you get a parsed `{ ok, status, headers, body }` envelope, enforced size/timeout caps, and server-side SSRF protection a shell `curl` doesn't have.
@@ -18,6 +22,7 @@ functions:
 | POST/PUT JSON | `{ "url": "…", "method": "post", "json": { … } }` |
 | Send a raw body / form | `{ "url": "…", "method": "post", "body": "…", "headers": { "content-type": "…" } }` |
 | Download binary | `{ "url": "…", "response_format": "base64" }` |
+| **Be told when a website changes** | `web::page::watch`, see [Observing events](#observing-events) |
 | Run a shell `curl` | ❌ stop — use `web::fetch` |
 
 # Minimal call
@@ -179,6 +184,40 @@ On each 3xx the `Location` is re-resolved and **re-validated** before following,
 { "url": "https://example.com/big.log", "max_bytes": 65536 }
 // → { ok:true, body:"<first 64 KiB>", bytes_truncated:true }
 ```
+
+## Observing events
+
+"Tell me when this page changes" is `web::page::on-event`. Don't fetch the page
+on a timer yourself. What the calls take and return is in their live
+descriptions; the order is what matters:
+
+1. Observe first, with a `watch_id` you make up, or a change right after the
+   start is lost. Give it a random part: whoever knows it can stop the watch.
+
+```json
+{
+  "function_id": "web::page::on-event",
+  "args": { "watch_id": "tickets-9f2c41d7" },
+  "lifecycle": { "expires_in_ms": 2592000000 }
+}
+```
+
+   Make `expires_in_ms` a little longer than the watch. This is 30 days.
+
+2. Call `web::page::watch` with the same `watch_id` and `expires_at`, the end the
+   person named or one you tell them, at most 90 days away. Tell the person what
+   `snapshot.beginning` says it watches. If it fails, nothing was started: when
+   it refuses the end, call it once more with a right one, since it says what
+   time it is; else remove the observer.
+3. When you are notified, tell the person what is new in `items`. Unless
+   `final_event` is true, observe again the same way, then call
+   `web::page::watch-status`.
+4. If the watch has ended meanwhile, tell the person what is in `untold`,
+   whatever ended it; no event follows for it. After `no_observer` you were away
+   too long: call `web::page::watch` again with the same `watch_id`; its answer
+   names the same items once more. If it is `completed`, the page is gone:
+   remove the observer. After any other end, start again only if the person
+   still wants it.
 
 # Authoritative schema
 
