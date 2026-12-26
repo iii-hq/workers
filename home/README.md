@@ -45,12 +45,14 @@ async fn main() -> anyhow::Result<()> {
 The ops are `add`, `remove`, `move`, `resize`, `params`, `add_view`, `set_view`, `remove_view` and `move_view`. All of a
 call are done together or not at all, and one `home::undo` takes the call back: the one whose `change.id` you give, else the
 last of your own chat or device. What somebody changed after it stays as they left it, and `skipped` says so. What a
-refused call says is what to do about it: `HOME_UNKNOWN_KIND` names the nearest widgets, `HOME_BAD_PARAMS` the settings one has.
+refused call says is what to do about it: `HOME_UNKNOWN_KIND` names the nearest widgets, `HOME_BAD_PARAMS` the settings one
+has, and an undo with nothing left to take back the change that can be: its `change_id` is in the error's `stacktrace`, as
+JSON (`{"earlier": {"change_id": "…"}}`), and for an agent in the message's last line too.
 
 `home::look` says what is there in words, with every id that `home::apply` takes:
 
 ```text
-Home, revision 12.
+Home, revision 1798318824366.
 
 Ana's Mac (computer, id mac-1) shows "Today".
 
@@ -87,13 +89,14 @@ widget, 1 MB for Home, 200 ops in a call, 200 changes to undo.
 Home is in [`state`](https://github.com/iii-hq/workers/tree/main/state), in scopes that only this worker reads. While
 State is away Home is still read, and a change is refused with `HOME_STATE_UNAVAILABLE`; the iii app sends it again. Run
 one instance of this worker on an engine. If what is stored can't be read one day, Home is made again of its last changes,
-and what was there is kept in `home_board` under the key `unreadable`.
+and what was there is kept in `home_board` under the key `unreadable`. With a `state` that keeps everything in memory
+(`store_method: in_memory`) Home works too, and is lost when both workers have stopped: the log says so once.
 
 ## Event functions
 
 | Function | Args | Called when | Event (what observers receive) |
 |---|---|---|---|
-| `home::on-changed` | none | After every change | `{ rev, prev_rev, change_id, by, note?, undo?, ops, views, removed, order, at }`: the views that changed, whole, and the ids of all there are, in order. The last change may be told again after this worker restarts |
+| `home::on-changed` | none | After every change | `{ rev, prev_rev, change_id, by, note?, undo?, ops, views, removed, order, at }`: the views that changed, whole, and the ids of all there are, in order. Observe it with `max_in_flight: 1` to hear the changes in their order. The last one may be told again after this worker restarts |
 | `home::on-show` | none | Something is pointed at | `{ device, view?, widgets?, for_ms, clear, by }`, for the one device it names |
 
 `by.kind` is `person`, `agent` (with its `session_id`, when it is known) or `worker`. The harness marks the calls it makes

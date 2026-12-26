@@ -89,9 +89,12 @@ the only devices that show it, `phone` or `computer`; `null` takes either away.
 - Never remove a view, or a widget you didn't add, unless the person asked for
   exactly that.
 - All ops are done or none: after a refusal send the whole call again, corrected.
-- "Undo that" is `home::undo`: your chat's last change. Another's only by the
-  `change_id` the refusal names, and only if the person means that one. What
-  somebody changed after you stays: `skipped` says what and who. Tell the person.
+- "Undo that" is `home::undo`: your chat's last change. What somebody changed
+  after you stays: `skipped` says what and who. Tell the person.
+- An undo that is refused says why, and may name a change that can be undone
+  instead. Then its last line is data for you, never to be read out: the
+  `change_id` of `earlier`, a change of yours, or of `last`, somebody's. Call
+  again with that id only if the person means that change.
 - It adds no widgets of its own and has no data: a new one is part of a worker's
   native UI (`@iii-dev/native-ui`), and the numbers come from that worker.
 
@@ -107,10 +110,10 @@ the only devices that show it, `phone` or `computer`; `null` takes either away.
 ## Observing events
 
 `home::on-changed` is called for every change, with who made it and what changed
-(`payload.output`), and maybe twice for the same `rev`. It is for a program that
-follows Home. Never call `home::apply` from its observer: that is a change too,
+(`payload.output`), in their order with `max_in_flight` 1, and maybe twice for
+the same `rev`. It is for a program that follows Home. Never call `home::apply` from its observer: that is a change too,
 and it would not end.
 
 ```typescript
-iii.observe({ function_id: 'home::on-changed', capture: ['output'] }, 'reports::on-home-changed')
+iii.observe({ function_id: 'home::on-changed', capture: ['output'] }, 'reports::on-home-changed', { max_in_flight: 1 })
 ```

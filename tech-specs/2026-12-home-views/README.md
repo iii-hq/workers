@@ -60,8 +60,10 @@ kinds and sizes are kept, and the rest is done.
 
 `change_id` (up to 64 characters) makes a call safe to send again: a repeat gets the first answer, for the 200 changes
 that are kept. The same id with other ops, or from another chat or device, is `HOME_BAD_OP`: the first answer would hide
-that nothing was done. The worker makes an id when the call has none. **A device sends the `id` of every view and widget
-that it adds**: a call sent again after those 200 is then skipped as one whose ids are taken, and adds nothing twice.
+that nothing was done. The ops are compared as they were sent, before a name in them is looked up: the device a repeat
+names may have left. The worker makes an id when the call has none. **A device sends the `id` of every view and widget
+that it adds**: a call sent again after those 200 is then skipped as one whose ids are taken. What was removed since, or
+moved to another view, is not taken there any more, and is added again.
 
 ### Ops
 
@@ -89,8 +91,9 @@ device does with what it hears; the three apps run both files against their own 
   another kind under a built-in's key is `HOME_BAD_OP`.
 - **H3** More than one of `at`, `before` and `after` is `HOME_BAD_OP`. Leniently, a neighbour that is gone means the
   end. Devices send `before` or `after`, which land right when somebody else changed the view meanwhile.
-- **H4** `params: null` takes the settings away; with `merge`, a null value takes that key away. The normalised op has
-  the whole params and never `merge`.
+- **H4** `params: null` takes the settings away, with `merge` or without it. With `merge`, a null value takes that key
+  away; without it, a null value is no setting: `HOME_BAD_PARAMS`, and leniently the key is left out, in `add` and `items`
+  too. The normalised op has the whole params and never `merge`.
 - **H5** One call is one revision. `updated_at` moves for each view whose content differs at the end of the call;
   `move_view` changes no view.
 - **H6** The last view that isn't temporary can't be removed (`HOME_LAST_VIEW`).
@@ -115,6 +118,10 @@ device does with what it hears; the three apps run both files against their own 
 `HOME_BAD_OP`, `HOME_LIMIT`, `HOME_LAST_VIEW`, `HOME_STALE` (only with `if_rev`), `HOME_NOTHING_TO_UNDO`,
 `HOME_PERSON_ONLY` (H21), `HOME_STATE_UNAVAILABLE`.
 
+What a program needs of a refusal beside the sentence is JSON in the error's `stacktrace`, the only field left of an error
+on the wire. Today that is a `change_id` of `home::undo` (H18, H32). A model gets the message alone, so for an agent the
+same JSON is the message's last line; an app shows the message as it is.
+
 ## 3. The event
 
 `home::on-changed {rev, prev_rev, change_id, by, note?, undo?, ops, views, removed, order, at}`: `views` are the changed
@@ -122,7 +129,10 @@ ones, whole; `order` has the ids of all there are. A board at `prev_rev` puts `v
 sorts by it; any other asks `home::get`. The answer of a change follows the same rule.
 
 - **H16 The same change may be told twice.** A worker that died between the board and the event would leave the devices
-  behind, so a restarted one tells the last change again. `rev` says so.
+  behind, so a restarted one tells the last change again. `rev` says so. Otherwise the events go out in the order of the
+  changes, each once the one before is out. An observer hears them so with `max_in_flight: 1`: the engine gives any other
+  up to 64 at once. One whose record can't be read holds the ones after it for a minute, and is then left out.
+  `home::on-show` is of the moment: what the engine isn't there for is not told later.
 
 ## 4. Keeping it
 
@@ -135,17 +145,29 @@ compare-and-set with `durable: true`:
 
 A change writes its record first and then the board that names it. A crash between the two leaves a record nobody names,
 which the next change writes over: nothing was done. When the board was changed by somebody else (another worker, by
-mistake; two for a moment during an update), the worker takes theirs, tells their changes and puts its own on top.
+mistake; two for a moment during an update), the worker takes theirs, tells their changes and puts its own on top. Two may
+write a record of the same number, each before the other's board: the second keeps the first one's beside its own
+(`beside`, 3 at most), and the board names one of them by the change's id.
+
+State changes its memory before its disk. A write that failed to get to the disk is still what State answers, until it
+stops: a board that is read after a write nobody confirmed is written over itself first, durably, and only then told,
+answered or built on. With State's store in memory there is no disk: Home works, one line in the log says that it goes when
+both stop, and nothing is refused.
+
+A board made where there was none begins at a `rev` of the time in milliseconds, so that devices that knew a Home before
+it hear of a later one: a `rev` never goes back, but for a clock set back or an older copy of State's files put in place
+by hand (H13 is for those).
 
 - **H17 One ring serves repeats and undo**, so both reach 200 changes back. It has one place more than the board names,
   so the record of a change that isn't made after all takes the place of none that is named. A place that already has a
-  record of that number is written over only when the board is still the one this worker knows.
+  record of that number is written only when the board is still the one this worker knows.
 - **H39 What is written is what is read.** A change whose board wouldn't read back as it is in memory is refused before
   anything is written. A stored board that can't be read all the same (not one of a newer worker: that is left alone) is
   copied to the key `unreadable` of `home_board`, logged, and made again: by a worker that has it in memory, of that;
   else each view as the newest record that changed it left it, and one no record has as the broken board has it. Its
   `rev` is one more than any seen, so that devices ask for it. Not the newest record with a whole board, as a record has
-  only the views it changed.
+  only the views it changed. A record that no board named is left out: the names of the changes tell, or the board's `rev`
+  when only that can be read. With neither, a change that was refused last may come back.
 - **H18 Undo.** Without an id: the last change of whoever asks (H32) that is not an undo, not undone, and not the
   worker's own housekeeping (an import, a temporary view whose time came). An undo is a change like any other, so
   undoing it does the change again. A second undo of the same change answers the first. A temporary view comes back with
@@ -157,13 +179,21 @@ mistake; two for a moment during an update), the worker takes theirs, tells thei
   - A view or a widget that the change made stays whole, with all that the change did to it, once a later change
     touched it or, for a view, anything in it.
   - What is left out is in `skipped`: `index` is the op's place in the change that is undone, `by` who made the later
-    change (no other entry has it), and `message` says it in words. With nothing left the undo is refused and the change holds, so it can be undone once the later one
-    is: `HOME_NOTHING_TO_UNDO`, with the same sentences. `HOME_LAST_VIEW` and `HOME_LIMIT` when only that is in the way
-    (a view would be the last, a place is full: an undo pushes no temporary view off). An undo that did a part is done:
-    the rest is not taken back later.
+    change (no other entry has it), and `message` says it in words. With nothing left the undo is refused and the change
+    holds, so it can be undone once the later one is: `HOME_NOTHING_TO_UNDO`, with the same sentences. `HOME_LAST_VIEW`
+    and `HOME_LIMIT` when only that is in the way (a view would be the last, a place is full: an undo pushes no temporary
+    view off). An undo that did a part is done: the rest is not taken back later.
+  - **A dead end shows the way out.** An older change is never undone in silence. When who asks has one, before the
+    refused one, that can still be taken back and would be seen, the refusal names it ("Ana's phone changed the size of
+    tmux since, so it stays. Your change before that, the size of Engine, can still be taken back.") and its data has
+    `earlier: {change_id, note?}`.
+  - **The words are for a person** (`src/said.rs`), as an agent may read them aloud: a widget by the title on its card,
+    with its view or its worker's name only when another one on Home has the same; a view by the name that who asks
+    knew; a device by its name, and who asks is "you". No id and no kind.
 - **H32 "Undo that" is about one's own.** Without an id, an agent takes back the last change of its chat (`session_id`)
   and a person's app the last of its device. With none of its own left, `HOME_NOTHING_TO_UNDO`, whose message says the
-  last change there is, who made it, when, and its `change_id`: another's is taken back only by naming it. A call that
+  last change there is, who made it and when, and whose data has `last: {change_id, note?}`: another's is taken back only
+  by naming it. A call that
   says no chat and no device (a bare `iii call`, a worker) has no change of its own, not even the one it just made: two
   such callers can't be told apart, so the first would take back the second's work. It gives the `change.id` that
   `home::apply` answered, or its `session_id`.
