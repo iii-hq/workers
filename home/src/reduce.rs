@@ -86,8 +86,20 @@ pub fn reduce(board: &Board, ops: &[Value], how: Putting) -> Result<Reduced, Ref
         undo: Vec::new(),
     };
     let mut skipped = Vec::new();
+    // Views that an undo could not take a widget out of. They stay: the widget
+    // was there before them.
+    let mut stay: Vec<(&Value, Refusal)> = Vec::new();
     for (index, op) in ops.iter().enumerate() {
-        if let Err(why) = doing.op(op) {
+        let gone =
+            |(view, _): &&(&Value, Refusal)| op["op"] == "remove_view" && op["view"] == **view;
+        let done = match stay.iter().find(gone) {
+            Some((_, why)) => Err(why.clone()),
+            None => doing.op(op),
+        };
+        if let Err(why) = done {
+            if doing.how.undo && op["to_view"].is_string() {
+                stay.push((&op["view"], why.clone()));
+            }
             let refused = Refused { index, why };
             if doing.how.strict {
                 return Err(refused);

@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{Mutex, Notify};
 
 use crate::bus::{Bus, Event};
-use crate::change::{Answer, Changed, Record};
+use crate::change::{Answer, Changed, Record, Skipped};
 use crate::functions::ON_CHANGED_FN;
 use crate::kinds::Kinds;
 use crate::model::{Board, By, DeviceName, Item, VERSION, View, Who};
@@ -273,6 +273,8 @@ struct Meant {
     quiet: bool,
     brought: Option<DeviceName>,
     asked: Option<String>,
+    /// What an undo leaves for later changes.
+    left: Vec<Skipped>,
 }
 
 impl Meant {
@@ -285,6 +287,7 @@ impl Meant {
             quiet: true,
             brought: None,
             asked: None,
+            left: Vec::new(),
         }
     }
 }
@@ -328,8 +331,8 @@ fn nothing_to_undo(message: &str) -> Refusal {
 }
 
 /// Of a change that nothing can be taken back of: `why`, for each thing.
-fn nothing_left(why: impl IntoIterator<Item = Refusal>) -> Refusal {
-    let mut each: Vec<_> = why.into_iter().map(|why| why.message).collect();
+fn nothing_left(why: impl IntoIterator<Item = String>) -> Refusal {
+    let mut each: Vec<_> = why.into_iter().collect();
     each.dedup();
     let more = each.split_off(each.len().min(MOST_SAID));
     if !more.is_empty() {
@@ -630,6 +633,9 @@ impl Keeper {
         let changed = changed.filter(|view| before.view(&view.id) != Some(*view));
         let gone = before.views.iter();
         let gone = gone.filter(|view| board.view(&view.id).is_none());
+        let skipped = reduced.skipped.into_iter().map(Skipped::from);
+        let mut skipped: Vec<_> = skipped.chain(meant.left).collect();
+        skipped.sort_by_key(|skipped| skipped.index);
         let record = Record {
             n: stored.next,
             changed: Changed {
@@ -645,7 +651,7 @@ impl Keeper {
                 order: board.order(),
                 at: now,
             },
-            skipped: reduced.skipped.into_iter().map(Into::into).collect(),
+            skipped,
             back: reduced.undo,
         };
         let kept = self.keep(held, &record).await;
@@ -773,6 +779,7 @@ impl Keeper {
                 quiet: false,
                 brought: None,
                 asked: Some(print(&asked.ops)),
+                left: Vec::new(),
             };
             let done = self.commit(&mut held, stored, reduced, now, meant).await?;
             if let Some(record) = done {
@@ -844,9 +851,12 @@ impl Keeper {
             }
             let left = undoing.left.into_iter().filter_map(|left| {
                 let (_, record) = since.iter().find(|(kept, _)| kept.n == left.by)?;
-                let why = nothing_to_undo(&record.keeps(&left.op, &reduced.board));
                 let index = left.index;
-                Some(Refused { index, why })
+                let why = nothing_to_undo(&record.keeps(&left.op, &reduced.board));
+                Some(Skipped {
+                    by: Some(record.changed.by.clone()),
+                    ..Refused { index, why }.into()
+                })
             });
             let left: Vec<_> = left.collect();
             if reduced.ops.is_empty() {
@@ -855,13 +865,12 @@ impl Keeper {
                 return Err(match (left.as_slice(), skipped.next()) {
                     ([], Some(why)) => why,
                     (left, first) => {
-                        let left = left.iter().map(|refused| refused.why.clone());
-                        nothing_left(left.chain(first).chain(skipped))
+                        let skipped = first.into_iter().chain(skipped);
+                        let left = left.iter().map(|left| left.message.clone());
+                        nothing_left(left.chain(skipped.map(|why| why.message)))
                     }
                 });
             }
-            reduced.skipped.extend(left);
-            reduced.skipped.sort_by_key(|refused| refused.index);
             let meant = Meant {
                 id: new_change_id(),
                 by: by.clone(),
@@ -870,6 +879,7 @@ impl Keeper {
                 quiet: false,
                 brought: None,
                 asked: None,
+                left,
             };
             let done = self.commit(&mut held, stored, reduced, now, meant).await?;
             if let Some(record) = done {

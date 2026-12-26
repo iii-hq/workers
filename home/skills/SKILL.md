@@ -90,7 +90,8 @@ the only devices that show it, `phone` or `computer`; `null` takes either away.
   exactly that.
 - All ops are done or none: after a refusal send the whole call again, corrected.
 - "Undo that" is `home::undo`: your chat's last change. Another's only by the
-  `change_id` the refusal names, and only if the person means that one.
+  `change_id` the refusal names, and only if the person means that one. What
+  somebody changed after you stays: `skipped` says what and who. Tell the person.
 - It adds no widgets of its own and has no data: a new one is part of a worker's
   native UI (`@iii-dev/native-ui`), and the numbers come from that worker.
 

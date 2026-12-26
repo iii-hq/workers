@@ -46,7 +46,7 @@ By     { kind: "person"|"agent"|"worker", device?: {id, name}, session_id?, harn
 | `home::get` | `{}` | the Board |
 | `home::look` | `{view?}` | `{rev, view, text, devices}`: Home in words for a model (section 6) |
 | `home::widgets` | `{search?, kind?, view?, limit?}` | `{widgets, more?, fits?, nearest?}`: what can go on Home (section 7) |
-| `home::apply` | `{ops, change_id?, note?, device?, strict?: true, if_rev?, session_id?}` | `{rev, prev_rev, change: {id, rev, ops}, views, order, skipped: [{index, code, message}]}` |
+| `home::apply` | `{ops, change_id?, note?, device?, strict?: true, if_rev?, session_id?}` | `{rev, prev_rev, change: {id, rev, ops}, views, order, skipped: [{index, code, message, by?}]}` |
 | `home::undo` | `{change_id?, device?, session_id?}` | as `apply` |
 | `home::show` | `{view?, widgets?, for_ms?, device?, clear?, session_id?}` | `{device: {id, name} \| null}` (section 5) |
 | `home::import` | `{device: {id, name?, form?}, items, saved}` | `{rev, view, board}`: a device's layout of before (section 8) |
@@ -147,12 +147,20 @@ mistake; two for a moment during an update), the worker takes theirs, tells thei
   `rev` is one more than any seen, so that devices ask for it. Not the newest record with a whole board, as a record has
   only the views it changed.
 - **H18 Undo.** Without an id: the last change of whoever asks (H32) that is not an undo, not undone, and not the
-  worker's own housekeeping (an import, a temporary view whose time came). The inverse is put on leniently: what later
-  changes took away is left out. An undo is a change like any other, so undoing it does the change again. A second undo
-  of the same change answers the first. An undo that would do nothing is refused: with `HOME_LAST_VIEW` when what it
-  would take off is the last view, and the change can still be undone later; with `HOME_NOTHING_TO_UNDO` when later
-  changes took away all it did, and "undo" is then about the change before. A temporary view comes back with the `until`
-  it had, or with a day if that passed.
+  worker's own housekeeping (an import, a temporary view whose time came). An undo is a change like any other, so
+  undoing it does the change again. A second undo of the same change answers the first. A temporary view comes back with
+  the `until` it had, or with a day if that passed.
+  - **The later change of a thing wins**, whoever made it. The things: a widget's being there, its size, its settings,
+    its place; a view's being there, its place and each of its keys. An inverse op is done only when no later change
+    that still holds touched the same. The records say so (`src/since.rs` follows each thing through them, and a widget
+    to the view it was moved to); comparing values would not, as two people can set the same size.
+  - A view or a widget that the change made stays whole, with all that the change did to it, once a later change
+    touched it or, for a view, anything in it.
+  - What is left out is in `skipped`: `index` is the op's place in the change that is undone, `by` who made the later
+    change (no other entry has it), and `message` says it in words. With nothing left the undo is refused and the change holds, so it can be undone once the later one
+    is: `HOME_NOTHING_TO_UNDO`, with the same sentences. `HOME_LAST_VIEW` and `HOME_LIMIT` when only that is in the way
+    (a view would be the last, a place is full: an undo pushes no temporary view off). An undo that did a part is done:
+    the rest is not taken back later.
 - **H32 "Undo that" is about one's own.** Without an id, an agent takes back the last change of its chat (`session_id`)
   and a person's app the last of its device. With none of its own left, `HOME_NOTHING_TO_UNDO`, whose message says the
   last change there is, who made it, when, and its `change_id`: another's is taken back only by naming it. A call that

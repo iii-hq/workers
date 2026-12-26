@@ -7,7 +7,7 @@
 //! from a thing while the thing has the version that the change gave it. The
 //! records tell, where two values that are the same would not.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::{Value, json};
 
@@ -103,6 +103,8 @@ type Stays = (u64, Value);
 #[derive(Debug, Clone, Default)]
 struct Things {
     now: BTreeMap<Thing, Version>,
+    /// Where each version is.
+    at: HashMap<Version, Thing>,
     /// Who took a version off its thing last, and the one that came for it.
     taken: HashMap<Version, (u64, Version)>,
     given: usize,
@@ -151,10 +153,18 @@ impl Things {
         now.unwrap_or_else(|| Version::Before(thing.clone()))
     }
 
-    /// Where a version is.
-    fn find(&self, version: &Version) -> Option<&Thing> {
-        let mut now = self.now.iter();
-        now.find(|(_, now)| *now == version).map(|(thing, _)| thing)
+    fn set(&mut self, thing: Thing, version: Version) {
+        let was = self.now.insert(thing.clone(), version.clone());
+        if let Some(was) = was.filter(|was| self.at.get(was) == Some(&thing)) {
+            self.at.remove(&was);
+        }
+        self.at.insert(version, thing);
+    }
+
+    /// What is known of a view and of all in it.
+    fn known(&self, view: &str) -> impl Iterator<Item = (&Thing, &Version)> {
+        let known = self.now.range(Thing::of_view(view, What::There)..);
+        known.take_while(move |(thing, _)| thing.view == view)
     }
 
     /// Does `op`, that `back` takes back, as a part of the change `n`, which
@@ -171,8 +181,8 @@ impl Things {
             let there = of_widget(op, "to_view");
             for (from, to) in of_widget(op, "view").into_iter().zip(there) {
                 let (goes, comes) = (self.version(&from), self.version(&to));
-                self.now.insert(to, goes);
-                self.now.insert(from, comes);
+                self.set(to, goes);
+                self.set(from, comes);
             }
         }
         let touched = self.touched(op, back).into_iter().map(|thing| {
@@ -181,7 +191,7 @@ impl Things {
                 self.given += 1;
                 Version::Given { n, nth: self.given }
             });
-            self.now.insert(thing.clone(), is.clone());
+            self.set(thing.clone(), is.clone());
             self.taken.insert(was.clone(), (n, is.clone()));
             Touch { thing, was, is }
         });
@@ -215,8 +225,8 @@ impl Things {
     /// of one that was there before.
     fn in_view(&self, op: &Value) -> BTreeSet<Thing> {
         let view = text(op, "id");
-        let known = self.now.keys().filter(|thing| thing.view == view);
-        let mut things: BTreeSet<_> = known.cloned().collect();
+        let known = self.known(view).map(|(thing, _)| thing.clone());
+        let mut things: BTreeSet<_> = known.collect();
         let no_keys = ["id", "at", "items", "made_by", "created_at"];
         let own = keys(op).filter(|key| !no_keys.contains(key));
         let own = own.chain(["name", "on", "opens", "temp"]);
@@ -249,7 +259,7 @@ impl Things {
             let mut back = back.clone();
             // It may be in another view since, with what it was given.
             if ["resize", "params"].contains(&text(&back, "op"))
-                && let Some(thing) = touched.first().and_then(|touch| self.find(&touch.is))
+                && let Some(thing) = touched.first().and_then(|touch| self.at.get(&touch.is))
             {
                 back["view"] = thing.view.clone().into();
             }
@@ -309,7 +319,7 @@ impl Things {
     ) -> (Option<Value>, Vec<Stays>) {
         let gone = touched
             .iter()
-            .filter(|touch| self.find(&touch.is).is_none());
+            .filter(|touch| !self.at.contains_key(&touch.is));
         let gone: Vec<_> = gone.map(|touch| (touch, self.since(&touch.is))).collect();
         if text(&back, "op") == "set_view" {
             let mut some = back.clone();
@@ -339,9 +349,13 @@ impl Things {
     /// Who gave the thing that had the version `gone` the one it has.
     fn since(&self, gone: &Version) -> u64 {
         let (mut by, mut gone) = (0, gone);
-        while let Some((n, next)) = self.taken.get(gone) {
+        // One after the other, each once.
+        for _ in 0..self.taken.len() {
+            let Some((n, next)) = self.taken.get(gone) else {
+                break;
+            };
             (by, gone) = (*n, next);
-            if self.find(gone).is_some() {
+            if self.at.contains_key(gone) {
                 break;
             }
         }
@@ -356,10 +370,9 @@ impl Things {
             let view = board.view(view);
             id.is_none_or(|id| view.is_some_and(|view| view.item(id).is_some()))
         };
-        let things = self.now.iter().filter(|(thing, version)| {
-            let made = touched.iter().any(|touch| touch.is == **version);
-            thing.view == view && !made && there(thing)
-        });
+        let made: HashSet<_> = touched.iter().map(|touch| &touch.is).collect();
+        let things = self.known(view);
+        let things = things.filter(|(thing, version)| !made.contains(version) && there(thing));
         let by = things.filter_map(|(_, version)| match version {
             Version::Given { n, .. } => Some(*n),
             Version::Before(_) => None,

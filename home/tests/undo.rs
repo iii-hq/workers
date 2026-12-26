@@ -8,7 +8,7 @@ use std::sync::Arc;
 use common::chance::Chance;
 use common::store::Store;
 use common::worker::{Worker, add, agent, ana, asked, code, on, today};
-use iii_home::change::{Answer, Skipped};
+use iii_home::change::Answer;
 use iii_home::keeper::Asked;
 use iii_home::kinds::Kinds;
 use iii_home::model::{Board, By, Item, View, Who};
@@ -356,18 +356,18 @@ async fn the_later_change_of_a_thing_wins() {
     }
 }
 
+/// What was left out for a later change, and for whose.
 fn skipped(answer: &Answer) -> Vec<(usize, &str)> {
     let skipped = answer.skipped.iter();
-    let each = skipped.map(
-        |Skipped {
-             index,
-             code,
-             message,
-         }| {
-            assert_eq!(code, refusal::NOTHING_TO_UNDO);
-            (*index, message.as_str())
-        },
-    );
+    let each = skipped.map(|left| {
+        assert_eq!(left.code, refusal::NOTHING_TO_UNDO);
+        let device = left.by.as_ref().and_then(|by| by.device.as_ref()).unwrap();
+        assert!(
+            left.message
+                .contains(&format!("person on {} ", device.name))
+        );
+        (left.index, left.message.as_str())
+    });
     each.collect()
 }
 
@@ -469,6 +469,85 @@ async fn a_view_or_a_widget_that_stays_is_as_the_change_made_it() {
         worker.shows().await,
         ["Today: chat tmux acme/jobs", "Night: engine acme/lag"]
     );
+}
+
+#[tokio::test]
+async fn a_view_that_stays_gets_nothing_back_that_the_change_took_out_of_it() {
+    let worker = home().await;
+    let ops = json!([
+        { "op": "add_view", "id": "shop", "name": "Shop", "items": [{ "kind": "chat" }] },
+        { "op": "move", "view": "shop", "id": "chat", "to_view": "night" },
+    ]);
+    worker.does(codex(), ops).await;
+    let ops = json!([{ "op": "set_view", "view": "shop", "name": "Orders" }]);
+    worker.does(ana(), ops).await;
+    let undone = worker.undo_by(codex()).await;
+    assert_eq!(code(undone), refusal::NOTHING_TO_UNDO);
+    assert_eq!(
+        worker.shows().await[1..],
+        ["Night: engine chat", "Orders: "]
+    );
+}
+
+#[tokio::test]
+async fn what_came_and_went_since_keeps_no_view() {
+    let worker = home().await;
+    let ops =
+        json!([{ "op": "add_view", "id": "shop", "name": "Shop", "items": [{ "kind": "chat" }] }]);
+    worker.does(codex(), ops).await;
+    let ops = json!([{ "op": "add", "view": "shop", "kind": "tmux" }]);
+    worker.does(ana(), ops).await;
+    let ops = json!([{ "op": "remove", "view": "shop", "id": "tmux" }]);
+    worker.does(ana(), ops).await;
+    worker.undo_by(codex()).await.unwrap();
+    assert_eq!(worker.board().await.views.len(), 2);
+}
+
+#[tokio::test]
+async fn it_is_the_last_who_changed_a_thing_that_is_named() {
+    let worker = home().await;
+    let engine = json!([{ "op": "add", "view": "today", "kind": "engine" }]);
+    worker.does(codex(), engine).await;
+    let size =
+        |size: &str| json!([{ "op": "resize", "view": "today", "id": "engine", "size": size }]);
+    let params = json!([{ "op": "params", "view": "today", "id": "engine", "params": { "a": 1 } }]);
+    worker.does(on("mac"), size("L")).await;
+    worker.does(on("tablet"), params).await;
+    worker.does(on("phone"), size("S")).await;
+    let refused = worker.undo_by(codex()).await.unwrap_err();
+    let said = "back: the person on Ana's phone changed engine in \"Today\" since. Home";
+    assert!(refused.message.contains(said), "{refused:?}");
+}
+
+#[tokio::test]
+async fn an_undo_that_changes_nothing_by_now_is_done_all_the_same() {
+    for (first, then) in [
+        // Where it would go back to is where it is, as the others are gone.
+        (
+            json!([{ "op": "move", "view": "today", "id": "tmux", "at": 0 }]),
+            json!([
+                { "op": "remove", "view": "today", "id": "chat" },
+                { "op": "remove", "view": "today", "id": "jobs" },
+            ]),
+        ),
+        // The name it had is another's, so it would be the one it has.
+        (
+            json!([{ "op": "set_view", "view": "today", "name": "Today 2" }]),
+            json!([{ "op": "set_view", "view": "night", "name": "Today" }]),
+        ),
+    ] {
+        let worker = home().await;
+        let size = json!([{ "op": "resize", "view": "today", "id": "tmux", "size": "L" }]);
+        worker.does(codex(), size).await;
+        worker.does(codex(), first).await;
+        worker.does(ana(), then).await;
+        let undone = worker.undo_by(codex()).await.unwrap();
+        assert_eq!((undone.views.len(), undone.skipped.len()), (0, 0));
+        assert_eq!(undone.rev, undone.prev_rev + 1);
+        // "Undo that" is about the one before it then.
+        let undone = worker.undo_by(codex()).await.unwrap();
+        assert_eq!(undone.change.ops[0]["size"], "M");
+    }
 }
 
 #[tokio::test]
@@ -624,6 +703,28 @@ async fn an_undo_pushes_nobodys_temporary_view_off() {
         "Four: ",
     ];
     assert_eq!(worker.shows().await, there);
+}
+
+#[tokio::test]
+async fn a_widget_that_has_no_room_to_go_back_to_is_not_lost() {
+    let worker = home().await;
+    let ops = json!([
+        { "op": "add_view", "id": "shop", "name": "Shop" },
+        { "op": "move", "view": "today", "id": "tmux", "to_view": "shop" },
+        { "op": "resize", "view": "night", "id": "engine", "size": "L" },
+    ]);
+    worker.does(codex(), ops).await;
+    let full = (2..60).map(|_| json!({ "op": "add", "view": "today", "kind": "acme/lag" }));
+    worker.does(ana(), full.collect()).await;
+    let undone = worker.undo_by(codex()).await.unwrap();
+    let left: Vec<_> = undone
+        .skipped
+        .iter()
+        .map(|left| (left.index, left.code.as_str()))
+        .collect();
+    assert!(undone.skipped.iter().all(|left| left.by.is_none()));
+    assert_eq!(left, [(0, refusal::LIMIT), (1, refusal::LIMIT)]);
+    assert_eq!(worker.shows().await[1..], ["Night: engine", "Shop: tmux"]);
 }
 
 #[tokio::test]

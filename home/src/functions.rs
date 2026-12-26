@@ -55,8 +55,8 @@ const APPLY_DESCRIPTION: &str = "Changes Home on every device at once: { ops: [{
      Remove a view only when the person asks for it.";
 const UNDO_DESCRIPTION: &str = "Takes back a change of Home: the one with `change_id` (the `change.id` that home::apply \
      answered), or the last one that your chat made. It never guesses at somebody else's change: when none is yours, \
-     the refusal names the last one there is. What later changes took away is left out, and when nothing is left \
-     it is refused. Undoing an undo does the change again.";
+     the refusal names the last one there is. What somebody changed after it stays as they left it: `skipped` says \
+     what and who, and with nothing left to take back it is refused. Undoing an undo does the change again.";
 const SHOW_DESCRIPTION: &str = "Points at Home without changing it: opens `view` on the device that is looking, and \
      lights `widgets` (ids of that view) for a few seconds while the others dim. Answers which device, null when no \
      device shows Home.";

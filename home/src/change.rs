@@ -69,6 +69,9 @@ pub struct Skipped {
     pub index: usize,
     pub code: String,
     pub message: String,
+    /// Of an undo, when a later change set the same: who made that one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<By>,
 }
 
 impl From<Refused> for Skipped {
@@ -77,6 +80,7 @@ impl From<Refused> for Skipped {
             index: refused.index,
             code: refused.why.code.to_string(),
             message: refused.why.said(),
+            by: None,
         }
     }
 }

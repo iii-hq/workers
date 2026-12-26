@@ -72,6 +72,90 @@ fn add(kind: &str, id: &str) -> Value {
     json!({ "ops": [{ "op": "add", "view": "Today", "kind": kind }], "change_id": id })
 }
 
+/// The agent changes a thing, a device the same thing after it, and the agent
+/// takes its own back.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn an_agents_undo_leaves_what_a_device_changed_after_it() {
+    let Some(live) = Live::start().await else {
+        return;
+    };
+    let phone = live.connect_to_home("ide-android-1").await;
+    let views = json!([
+        { "op": "add_view", "id": "today", "name": "Today", "items": [
+            { "kind": "chat" }, { "kind": "tmux", "size": "M" }, { "kind": "engine" },
+            { "kind": "queue/live", "id": "live", "params": { "queue": "mail.out" } },
+        ] },
+        { "op": "add_view", "id": "night", "name": "Night", "opens": { "from": "22:00", "to": "06:00" } },
+    ]);
+    let ana = async |ops: Value| {
+        let ops = json!({ "ops": ops, "device": mac(), "strict": false });
+        let done = call(&phone, "home::apply", ops).await.unwrap();
+        assert_eq!(done["skipped"], json!([]));
+    };
+    let agent = async |ops: Value| {
+        let ops = json!({ "ops": ops, "strict": false });
+        call_as_agent(&phone, "home::apply", ops).await.unwrap();
+    };
+    ana(views).await;
+    for (op, mine, hers, what) in [
+        (
+            json!({ "op": "resize", "view": "today", "id": "tmux" }),
+            json!({ "size": "L" }),
+            json!({ "size": "S" }),
+            "the size of tmux in \"Today\"",
+        ),
+        (
+            json!({ "op": "params", "view": "today", "id": "live" }),
+            json!({ "params": { "queue": "webhooks.out" } }),
+            json!({ "params": { "queue": "inventory.sync" } }),
+            "the settings of queue/live in \"Today\"",
+        ),
+        (
+            json!({ "op": "set_view", "view": "night" }),
+            json!({ "name": "Late" }),
+            json!({ "name": "Evening" }),
+            "the name of \"Evening\"",
+        ),
+        (
+            json!({ "op": "set_view", "view": "night" }),
+            json!({ "opens": { "from": "20:00", "to": "06:00" } }),
+            json!({ "opens": { "from": "23:00", "to": "07:00" } }),
+            "the hours of \"Evening\"",
+        ),
+        (
+            json!({ "op": "move", "view": "today", "id": "engine" }),
+            json!({ "at": 0 }),
+            json!({ "at": 9 }),
+            "the place of engine in \"Today\"",
+        ),
+        (
+            json!({ "op": "add_view" }),
+            json!({ "id": "shop", "name": "Shop", "items": [{ "kind": "chat" }] }),
+            json!({ "op": "add", "view": "shop", "kind": "tmux" }),
+            "\"Shop\"",
+        ),
+    ] {
+        let with = |keys: Value| {
+            let mut op = op.clone();
+            let keys = keys.as_object().unwrap().clone();
+            op.as_object_mut().unwrap().extend(keys);
+            json!([op])
+        };
+        agent(with(mine)).await;
+        ana(with(hers)).await;
+        let left = get(&phone).await;
+        let undone = call_as_agent(&phone, "home::undo", json!({})).await;
+        let Err(Error::Remote { code, message, .. }) = undone else {
+            panic!("not refused: {undone:?}");
+        };
+        assert_eq!(code, "HOME_NOTHING_TO_UNDO");
+        let said = format!("the person on Ana's Mac changed {what} since");
+        assert!(message.contains(&said), "{message}");
+        assert_eq!(get(&phone).await, left);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[serial]
 async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {

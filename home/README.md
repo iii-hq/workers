@@ -44,8 +44,8 @@ async fn main() -> anyhow::Result<()> {
 
 The ops are `add`, `remove`, `move`, `resize`, `params`, `add_view`, `set_view`, `remove_view` and `move_view`. All of a
 call are done together or not at all, and one `home::undo` takes the call back: the one whose `change.id` you give, else the
-last of your own chat or device. What a refused one says is what to do
-about it: `HOME_UNKNOWN_KIND` names the nearest widgets, `HOME_BAD_PARAMS` the settings one has.
+last of your own chat or device. What somebody changed after it stays as they left it, and `skipped` says so. What a
+refused call says is what to do about it: `HOME_UNKNOWN_KIND` names the nearest widgets, `HOME_BAD_PARAMS` the settings one has.
 
 `home::look` says what is there in words, with every id that `home::apply` takes:
 
