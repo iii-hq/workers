@@ -61,7 +61,8 @@ pub struct Reduced {
     /// With the `rev` it had: a call is one revision, whatever its ops.
     pub board: Board,
     /// What was done, normalised: ids filled in, `view` an id, the place
-    /// `at`. What changed nothing is not here.
+    /// `at`. What changed nothing is not here, unless an undo took it back: it
+    /// did so all the same.
     pub ops: Vec<Value>,
     /// The ops that take it back.
     pub undo: Vec<Value>,
@@ -267,7 +268,7 @@ impl Doing<'_> {
             .map(|item| item.id.clone())
             .collect();
         let at = self.place(op, &others, "widget")?;
-        if to == from && at == was_at {
+        if to == from && at == was_at && !self.how.undo {
             return Ok(());
         }
         if to != from {
@@ -387,7 +388,7 @@ impl Doing<'_> {
         let order = self.board.order();
         let mut at = self.place(op, &order, "view")?;
         if let Some(temp) = &temp {
-            self.room_for_temp(&temp.device);
+            self.room_for_temp(&temp.device)?;
             let before = order[..at].iter();
             at = before.filter(|id| self.board.view(id).is_some()).count();
         }
@@ -466,37 +467,36 @@ impl Doing<'_> {
         if let Some(temp) = view.temp.as_ref()
             && self.board.views[at].temp.is_none()
         {
-            self.room_for_temp(&temp.device);
+            self.room_for_temp(&temp.device)?;
             at = find_view(&self.board, &view.id)?;
         }
 
-        // Both ways, only what is not as it was.
+        // Both ways, only what is not as it was, or what an undo takes back.
         let was = std::mem::replace(&mut self.board.views[at], view);
         let view = &self.board.views[at];
-        let keys = |view: &View| {
+        let all = |view: &View| {
             let mut keys = view_added(view, 0);
             keys.retain(|key, _| !["op", "id", "items", "at"].contains(&key.as_str()));
             keys
         };
-        let (before, after) = (keys(&was), keys(view));
-        let differ = |from: &Op, to: &Op, no_temp: Value| {
+        let (before, after) = (all(&was), all(view));
+        let asked = |key: &String| self.how.undo && op.contains_key(key);
+        let keys = before.keys().chain(after.keys());
+        let keys = keys.filter(|key| before.get(*key) != after.get(*key) || asked(key));
+        let keys: Vec<_> = keys.collect();
+        let set = |all: &Op| {
             let mut op = json!({ "op": "set_view", "view": view.id });
-            for key in from
-                .keys()
-                .chain(to.keys())
-                .filter(|key| from.get(*key) != to.get(*key))
-            {
-                op[key] = match to.get(key) {
+            for key in &keys {
+                op[*key] = match all.get(*key) {
                     Some(value) => value.clone(),
-                    None if key == "temp" => no_temp.clone(),
+                    None if *key == "temp" => json!(false),
                     None => Value::Null,
                 };
             }
             op
         };
-        if before != after {
-            let done = differ(&before, &after, json!(false));
-            let back = differ(&after, &before, json!(false));
+        if !keys.is_empty() {
+            let (done, back) = (set(&after), set(&before));
             self.did(done, back);
         }
         Ok(())
@@ -526,8 +526,8 @@ impl Doing<'_> {
     }
 
     /// Makes room for one more temporary view, of `device`: the first that
-    /// came goes, as if an op had removed it.
-    fn room_for_temp(&mut self, device: &str) {
+    /// came goes, as if an op had removed it. An undo takes nobody's place.
+    fn room_for_temp(&mut self, device: &str) -> Result<(), Refusal> {
         loop {
             let of = |view: &&View| view.temp.as_ref().is_some_and(|temp| temp.device == device);
             let temps = self.board.views.iter().filter(|view| view.temp.is_some());
@@ -539,8 +539,12 @@ impl Doing<'_> {
                 () => None,
             };
             let Some(first) = first.map(|view| view.id.clone()) else {
-                return;
+                return Ok(());
             };
+            if self.how.undo {
+                let message = "later temporary views took the place of the one that was there";
+                return Err(Refusal::new(LIMIT, message));
+            }
             self.take_view(&first);
         }
     }
@@ -560,7 +564,7 @@ impl Doing<'_> {
         let mut others = self.board.order();
         others.remove(was_at);
         let at = self.place(op, &others, "view")?;
-        if at == was_at {
+        if at == was_at && !self.how.undo {
             return Ok(());
         }
         let view = self.board.views.remove(was_at);

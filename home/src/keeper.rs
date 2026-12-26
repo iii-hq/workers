@@ -27,10 +27,9 @@ use crate::kinds::Kinds;
 use crate::model::{Board, By, DeviceName, Item, VERSION, View, Who};
 use crate::presence::Device;
 use crate::records::{KEPT, Records, Unavailable};
-use crate::reduce::{MAX_NAME, MAX_OPS, Putting, Reduced, reduce};
-use crate::refusal::{
-    LAST_VIEW, LIMIT, NOTHING_TO_UNDO, Refusal, STALE, STATE_UNAVAILABLE, bad_op,
-};
+use crate::reduce::{MAX_NAME, MAX_OPS, Putting, Reduced, Refused, reduce};
+use crate::refusal::{LIMIT, NOTHING_TO_UNDO, Refusal, STALE, STATE_UNAVAILABLE, bad_op, joined};
+use crate::since::{Past, Undoing, undoing};
 use crate::words::{self, ago};
 
 /// Characters in a change's id.
@@ -46,6 +45,8 @@ const MAX_DEPTH: usize = 32;
 const MAX_DEVICES: usize = 200;
 /// How often a change is made again on what somebody else wrote meanwhile.
 const TRIES: usize = 5;
+/// Things that a refused undo names.
+const MOST_SAID: usize = 3;
 /// After State did not answer.
 const RETRY: Duration = Duration::from_secs(5);
 /// The longest sleep until a temporary view's time: the clock may be changed,
@@ -326,10 +327,21 @@ fn nothing_to_undo(message: &str) -> Refusal {
     Refusal::new(NOTHING_TO_UNDO, message)
 }
 
-fn nothing_left() -> Refusal {
-    nothing_to_undo(
-        "nothing is left of that change to take back: later changes did it. Home is as it was",
-    )
+/// Of a change that nothing can be taken back of: `why`, for each thing.
+fn nothing_left(why: impl IntoIterator<Item = Refusal>) -> Refusal {
+    let mut each: Vec<_> = why.into_iter().map(|why| why.message).collect();
+    each.dedup();
+    let more = each.split_off(each.len().min(MOST_SAID));
+    if !more.is_empty() {
+        each.push(format!("{} more", more.len()));
+    }
+    let why = match each.is_empty() {
+        true => "later changes did it".to_string(),
+        false => joined(each),
+    };
+    nothing_to_undo(&format!(
+        "nothing is left of that change to take back: {why}. Home is as it was. To take an earlier change back, give its change_id"
+    ))
 }
 
 fn shallow(values: &[Value]) -> Result<(), Refusal> {
@@ -783,7 +795,8 @@ impl Keeper {
 
     /// Takes a change back: the one with the id `target`, else the last one of
     /// the chat or the device that asks, and never somebody else's. Taking an
-    /// undo back does the change again. An undo that would do nothing is refused.
+    /// undo back does the change again. What a later change set stays as that one
+    /// left it, and an undo that would do nothing is refused.
     pub async fn undo(&self, target: Option<String>, by: By) -> Result<Answer, Refusal> {
         let mut held = self.held.lock().await;
         for _ in 0..TRIES {
@@ -804,7 +817,7 @@ impl Keeper {
                 let mut back = back.filter(|by| by.undo_of.as_ref() == Some(&kept.id));
                 return match back.next() {
                     Some(back) => self.again(back, &stored.board).await,
-                    None => Err(nothing_left()),
+                    None => Err(nothing_left([])),
                 };
             }
             let now = now_ms();
@@ -812,11 +825,10 @@ impl Keeper {
                 self.sweep(&mut held, now).await?;
                 continue;
             }
-            let record = self.record(kept).await.map_err(unavailable)?;
-            let back = record.map(|record| record.back).ok_or_else(|| {
-                nothing_to_undo("what that change was is no longer kept, so it cannot be undone")
-            })?;
             let id = kept.id.clone();
+            let since = self.since(&stored, kept.n).await?;
+            let undoing = stored.undoing(&since);
+            let (places, ops): (Vec<_>, Vec<_>) = undoing.ops.into_iter().unzip();
             let how = Putting {
                 strict: false,
                 undo: true,
@@ -826,22 +838,30 @@ impl Keeper {
                 kinds: &Kinds::default(),
                 new_id: &mut new_id,
             };
-            let reduced = reduce(&stored.board, &back, how).map_err(|refused| refused.why)?;
-            if reduced.ops.is_empty() {
-                // It holds, and can be taken back once there is another view.
-                let mut skipped = reduced.skipped.into_iter();
-                if let Some(last) = skipped.find(|refused| refused.why.code == LAST_VIEW) {
-                    return Err(last.why);
-                }
-                // Later changes took away all it did. It counts as undone, or
-                // "undo" would mean it for ever.
-                let mut next = stored;
-                next.over(&id);
-                match self.write(&mut held, next).await.map_err(unavailable)? {
-                    true => return Err(nothing_left()),
-                    false => continue,
-                }
+            let mut reduced = reduce(&stored.board, &ops, how).map_err(|refused| refused.why)?;
+            for refused in &mut reduced.skipped {
+                refused.index = places[refused.index];
             }
+            let left = undoing.left.into_iter().filter_map(|left| {
+                let (_, record) = since.iter().find(|(kept, _)| kept.n == left.by)?;
+                let why = nothing_to_undo(&record.keeps(&left.op, &reduced.board));
+                let index = left.index;
+                Some(Refused { index, why })
+            });
+            let left: Vec<_> = left.collect();
+            if reduced.ops.is_empty() {
+                // It holds: when what is in its way is gone, it can be undone.
+                let mut skipped = reduced.skipped.into_iter().map(|refused| refused.why);
+                return Err(match (left.as_slice(), skipped.next()) {
+                    ([], Some(why)) => why,
+                    (left, first) => {
+                        let left = left.iter().map(|refused| refused.why.clone());
+                        nothing_left(left.chain(first).chain(skipped))
+                    }
+                });
+            }
+            reduced.skipped.extend(left);
+            reduced.skipped.sort_by_key(|refused| refused.index);
             let meant = Meant {
                 id: new_change_id(),
                 by: by.clone(),
@@ -857,6 +877,25 @@ impl Keeper {
             }
         }
         Err(crowded())
+    }
+
+    /// The changes from the `n`th on, each with its record.
+    async fn since<'a>(
+        &self,
+        stored: &'a Stored,
+        n: u64,
+    ) -> Result<Vec<(&'a Kept, Record)>, Refusal> {
+        let mut since = Vec::new();
+        for kept in stored.changes.iter().filter(|kept| kept.n >= n) {
+            let record = self.record(kept).await.map_err(unavailable)?;
+            let record = record.ok_or_else(|| {
+                nothing_to_undo(
+                    "what that change was, or one after it, is no longer kept, so it cannot be undone",
+                )
+            })?;
+            since.push((kept, record));
+        }
+        Ok(since)
     }
 
     /// Why an undo without a change's id does nothing. It names the last change
@@ -1076,24 +1115,27 @@ impl Stored {
         whose.and_then(|own| self.asked().find(|kept| kept.whose.as_ref() == Some(own)))
     }
 
-    /// Nothing is left of `target`.
-    fn over(&mut self, target: &str) {
-        for kept in self.changes.iter_mut().filter(|kept| kept.id == target) {
-            kept.undone = true;
-        }
+    /// What takes back the first of `since`, the changes from it on.
+    fn undoing(&self, since: &[(&Kept, Record)]) -> Undoing {
+        let n = |id: &String| self.change(id).map(|kept| kept.n);
+        let past = since.iter().map(|(kept, record)| Past {
+            n: kept.n,
+            ops: &record.changed.ops,
+            back: &record.back,
+            undo_of: kept.undo_of.as_ref().and_then(n),
+        });
+        undoing(&self.board, &past.collect::<Vec<_>>())
     }
 
     /// `target` holds no more. If it had taken another back, that one holds
-    /// again.
+    /// again, and what that one had taken back does not.
     fn take_back(&mut self, target: &str) {
-        let mut again = None;
-        for kept in self.changes.iter_mut().filter(|kept| kept.id == target) {
-            kept.undone = true;
-            again = kept.undo_of.clone();
-        }
-        for kept in &mut self.changes {
-            if Some(&kept.id) == again.as_ref() {
-                kept.undone = false;
+        let (mut next, mut undone) = (Some(target.to_string()), true);
+        while let Some(id) = next.take() {
+            if let Some(kept) = self.changes.iter_mut().rev().find(|kept| kept.id == id) {
+                kept.undone = undone;
+                next = kept.undo_of.clone();
+                undone = !undone;
             }
         }
     }

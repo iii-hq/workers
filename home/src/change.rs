@@ -48,7 +48,8 @@ pub struct Answer {
     pub views: Vec<View>,
     /// The ids of all the views, in the order of the tabs.
     pub order: Vec<String>,
-    /// The ops that were not done, with `strict: false`.
+    /// The ops that were not done, with `strict: false`; of an undo, those that
+    /// were not taken back, or not whole.
     pub skipped: Vec<Skipped>,
 }
 
@@ -64,7 +65,7 @@ pub struct Done {
 /// An op that was not done.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Skipped {
-    /// Its place in the call's `ops`.
+    /// Its place in the call's `ops`, or in those of the change that is undone.
     pub index: usize,
     pub code: String,
     pub message: String,
@@ -146,6 +147,46 @@ impl Record {
             Some(device) => format!("{who} on {}", device.name),
             None => who,
         }
+    }
+
+    /// Why `op`, which takes back something of an earlier change, is not done
+    /// on `board`: this change set the same.
+    pub fn keeps(&self, op: &Value, board: &Board) -> String {
+        let of = |key: &str| op[key].as_str();
+        let id = of("view").or(of("id"));
+        let ended = |back: &Value| {
+            let until = back["temp"]["until"].as_u64();
+            back["id"].as_str() == id && until.is_some_and(|until| until <= self.changed.at)
+        };
+        if self.back.iter().any(ended) {
+            return "that view was temporary, and its time came".to_string();
+        }
+        let view = id.and_then(|id| board.view(id));
+        let named = view.map(|view| format!("\"{}\"", view.name));
+        let named = named.unwrap_or("that view".to_string());
+        // It may be in another view since.
+        let item = view.into_iter().chain(&board.views).find_map(|view| {
+            let at = view.item(of("id")?)?;
+            Some(view.items[at].kind.as_str())
+        });
+        let kind = item.or(of("kind")).unwrap_or("a widget");
+        let keys = op.as_object().into_iter().flat_map(|op| op.keys());
+        let mut keys = keys.filter(|key| !["op", "view"].contains(&key.as_str()));
+        let what = match of("op").unwrap_or_default() {
+            "add" | "remove" => format!("{kind} in {named}"),
+            "resize" => format!("the size of {kind} in {named}"),
+            "params" => format!("the settings of {kind} in {named}"),
+            "move" => format!("the place of {kind} in {named}"),
+            "move_view" => format!("the place of {named}"),
+            "set_view" => match keys.next().map_or("", String::as_str) {
+                "on" => format!("where {named} shows"),
+                "opens" => format!("the hours of {named}"),
+                "temp" => format!("how long {named} stays"),
+                key => format!("the {key} of {named}"),
+            },
+            _ => named,
+        };
+        format!("{} changed {what} since", self.who())
     }
 
     pub fn answer(self) -> Answer {
