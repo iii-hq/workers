@@ -1,0 +1,145 @@
+/* Copyright (c) 2026 T3 Tools Inc. MIT License, see ade/NOTICE.
+   Changed for ADE. What TipTap draws inside `.composer-editor`. */
+
+.composer-rich {
+  position: relative;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-variant-ligatures: normal;
+}
+
+.composer-rich > :first-child {
+  margin-top: 0;
+}
+
+.composer-rich > :last-child {
+  margin-bottom: 0;
+}
+
+.composer-rich :is(ul, ol, blockquote, pre, hr) {
+  margin: 0.375rem 0;
+}
+
+.composer-rich :is(ul, ol) :is(ul, ol) {
+  margin: 0;
+}
+
+.composer-rich :is(h1, h2, h3, h4, h5, h6) {
+  margin: 0.75rem 0 0.25rem;
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.3;
+}
+
+.composer-rich h1 {
+  font-size: 1.25rem;
+}
+
+.composer-rich h2 {
+  font-size: var(--text-lg);
+}
+
+.composer-rich ul {
+  padding-inline-start: 1.25rem;
+  list-style: disc;
+}
+
+.composer-rich ul ul {
+  list-style: circle;
+}
+
+/* The marker the text has, `3)` or a nested `7.`, not the browser's count. */
+.composer-rich ol {
+  padding-inline-start: max(1.25rem, 3ch);
+  list-style: decimal;
+}
+
+.composer-rich
+  ol:has(> li:is([data-marker-width="3"], [data-marker-width="4"])) {
+  padding-inline-start: 5ch;
+}
+
+.composer-rich ol > li[data-marker]::marker {
+  content: attr(data-marker) " ";
+  color: var(--color-ink-faint);
+}
+
+.composer-rich ul[data-type="taskList"] {
+  padding: 0;
+  list-style: none;
+}
+
+.composer-rich ul[data-type="taskList"] ul[data-type="taskList"] {
+  padding-inline-start: 1.375rem;
+}
+
+.composer-rich li[data-checked] {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.composer-rich li[data-checked] > label {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 1lh;
+}
+
+.composer-rich li[data-checked] > div {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.composer-rich blockquote {
+  padding-inline-start: 0.75rem;
+  border-inline-start: 2px solid var(--color-rule-2);
+}
+
+.composer-rich :not(pre) > code {
+  padding: 0.05em 0.25em;
+  border-radius: var(--radius-xs);
+  background: var(--color-surface);
+  font-family: var(--font-code);
+  font-size: 0.875em;
+}
+
+.composer-rich pre {
+  padding: 0.625rem 0.875rem;
+  overflow-x: auto;
+  border: 1px solid var(--color-rule-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  font-family: var(--font-code);
+  /* As in the classic composer. */
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre;
+  tab-size: 2;
+}
+
+/* The language after the fence, which the block itself doesn't show. */
+.composer-rich pre[data-language]::before {
+  content: attr(data-language);
+  display: block;
+  margin-bottom: 0.25rem;
+  color: var(--color-ink-faint);
+  font-family: var(--font-sans);
+  user-select: none;
+}
+
+/* The `**` around styled text, shown as text while the caret is in it. */
+.composer-rich-marker {
+  color: var(--color-ink-faint);
+  font-style: normal;
+  font-weight: var(--font-weight-normal);
+  text-decoration: none;
+}
+
+.composer-rich-marker-hidden {
+  display: none;
+}
+
+.composer-rich .composer-chip-range-selected {
+  border-radius: var(--radius-sm);
+  background: Highlight;
+}
