@@ -146,7 +146,9 @@ Only these two functions write it: `session::patch-meta` (`set` or `unset`),
 `session::create`, `session::ensure` (when it creates) and
 `session::set-harness` (`unset`) refuse `archived_at` with
 `session/invalid_request`; `session::set-meta` keeps the stored value
-whatever map it is given, and `session::fork` drops it.
+whatever map it is given, and `session::fork` drops it. A fork also drops
+`metadata.started_by`, the harness's record of the worker or schedule that
+started a conversation: nothing of that started the copy.
 
 `session::list` and `session::search` take `archived: "exclude" | "only" |
 "any"` (default `any`, so the harness's tree walk and cascade delete still

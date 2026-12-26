@@ -15,6 +15,13 @@
   Secrets of a known shape are masked on the way to a model. Needs a
   provider-claude-code with `claude-code::permissions::check`; an older one
   answers `side_chat_unsupported`, as before.
+- **A conversation says who started it, when no person did.** A worker that
+  sends `session.metadata.started_by: { name?, id? }` with the `harness::send`
+  that creates a session, in any harness, is recorded as
+  `metadata.started_by { kind, worker, name?, id? }`: `kind` is `schedule`,
+  `workflow` or `worker`, `worker` the engine's name for the caller, `name` and
+  `id` its own words for what started it. An agent's or an observer's send
+  leaves none, and one such a request carries is dropped.
 - **A held message is a card** (held-messages §1). `harness::ask::open` takes
   a fourth object, `held_message`: a message another session sent that an
   agent holds until the person delivers or declines it. The Needs-you index

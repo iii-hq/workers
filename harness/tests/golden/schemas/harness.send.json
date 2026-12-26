@@ -339,7 +339,9 @@
               "null"
             ]
           },
-          "metadata": true,
+          "metadata": {
+            "description": "Stored with the session. A worker that starts a conversation by itself sends `started_by: { name?, id? }`, what in it did (a schedule, a report); the harness adds who that is."
+          },
           "title": {
             "type": [
               "string",
