@@ -1,0 +1,69 @@
+name: Writing prompts
+run-name: Eval · writing_prompts · ${{ github.event_name }}
+
+# The titles and drafts of the writing worker, written by a real model: twenty
+# fixed cases, three times each, with and without the editorial rules. The
+# result is in the run's summary. About 120 short calls to a small model.
+
+on:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "A model of Anthropic's, as provider::model"
+        required: false
+        default: 'anthropic::claude-haiku-5-5'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: writing-prompts
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  III_RELEASE_TAG: 'iii/v0.27.0'
+
+jobs:
+  prompts:
+    name: The prompt cases with a real model
+    # A fork has no key.
+    if: github.repository == 'iii-hq/workers'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # v1
+        with:
+          toolchain: 1.97.1
+
+      - name: Install pinned iii engine
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          curl -fsSL --retry 3 --retry-connrefused --retry-delay 5 \
+            https://install.iii.dev/iii/main/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # Before any step that has the key: nothing is built with it.
+      - name: Build the test
+        run: |
+          set -euo pipefail
+          # Cargo builds the worker beside it: only the test's own path.
+          bin="$(cargo test --locked --manifest-path writing/Cargo.toml --test prompts \
+            --no-run --message-format=json |
+            jq -er 'select(.reason == "compiler-artifact" and .target.name == "prompts" and .profile.test) | .executable')"
+          echo "WRITING_PROMPTS_BIN=$bin" >> "$GITHUB_ENV"
+
+      - name: Run the cases
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          WRITING_MODEL: ${{ inputs.model }}
+          III_TELEMETRY_ENABLED: 'false'
+        run: writing/tests/prompts/run.sh
