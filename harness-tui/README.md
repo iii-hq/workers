@@ -210,7 +210,7 @@ does not parse, it is over 20 KB or it is still wider than the window.
 | Send, queue, stop | `harness::send`, `harness::status`, `harness::stop`, `harness::unqueue` |
 | Live transcript | `session::on-message-added`, `session::on-message-updated`, `session::messages-tail`, `session::messages-range` |
 | Conversation list | `session::list` and the `session::on-*` lifecycle events |
-| Rename, fork, delete | `session::set-meta`, `session::fork`, `harness::delete-session-tree` |
+| Name, rename, fork, delete | `session::set-meta`, `session::patch-meta`, `session::fork`, `harness::delete-session-tree` |
 | Questions from the agent | `harness::ask` cards, answered as `Header: answer` lines |
 | Approvals and permission modes | `approval::on-pending-created`, `approval::list-pending`, `approval::resolve`, `approval::approve-always`, `approval::get-settings`, `approval::set-mode` (need approval-gate) |
 | Queued message edits, observers | `harness::edit_queued`, `harness::observers::list`, `harness::on-observers-changed` |
