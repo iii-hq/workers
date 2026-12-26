@@ -1034,7 +1034,7 @@ export function ChatView({
   const [fileOpenError, setFileOpenError] = useState<string | null>(null)
   const handleOpenFileMention = useCallback(
     (ref: FileMentionRef) => {
-      if (!workingDirEnabled || ref.path.endsWith('/')) return
+      if (!workingDirEnabled) return
       setFileOpenError(null)
       try {
         openChatFile(ref, workingDirRef.current)
@@ -5035,7 +5035,9 @@ export function ChatView({
             conversation.history?.hasMore !== true
           }
           workingDir={conversation.workingDir ?? null}
-          enabled={workingDirEnabled}
+          // Not the folder controls' gate: a chat that only reads opens
+          // files too, and a missing IDE is offered on the click.
+          enabled={backend.id === 'real'}
         >
           <RegisteredObserverStatusProvider
             loaded={observersSnapshotSessionId === conversation.id}

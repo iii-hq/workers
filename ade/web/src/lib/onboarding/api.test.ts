@@ -2,11 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   checkProviderKey,
   composeEventProgress,
+  installedWorkerNames,
   judgeFunctionsSignature,
   projectFileFor,
   runStep,
   SignInRequiredError,
   type StepProgress,
+  waitForWorkers,
 } from './api'
 import type { PlanStep } from './plan'
 
@@ -24,11 +26,15 @@ const observers: Observer[] = []
 /** Observers and calls in the order they happened. */
 const order: string[] = []
 const connected = new Set<string>()
+/** Workers of the engine's list that name a namespace, and the console's own. */
+const spaced: { name: string; namespace: string }[] = []
+let connection: { namespace?: string } | undefined
 
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({
     call,
     browserId: 'tab',
+    connection,
     on: (id: string, handler: (payload: unknown) => void) => {
       handlers.set(`${id}::tab`, handler)
       return () => handlers.delete(`${id}::tab`)
@@ -47,7 +53,7 @@ vi.mock('@/lib/iii-client', () => ({
 vi.mock('@/pages/Workers/api/workers', () => ({
   fetchEngineWorkersList: async () => {
     order.push('engine::workers::list')
-    return { workers: [...connected].map((name) => ({ name })) }
+    return { workers: [...[...connected].map((name) => ({ name })), ...spaced] }
   },
 }))
 
@@ -92,6 +98,8 @@ function resetBus() {
   observers.length = 0
   order.length = 0
   connected.clear()
+  spaced.length = 0
+  connection = undefined
 }
 
 const META = {
@@ -442,6 +450,69 @@ describe('runStep add-workers', () => {
       value: true,
       writable: true,
     })
+  })
+})
+
+describe('installedWorkerNames', () => {
+  beforeEach(resetBus)
+
+  it('leaves out a worker of another project on the same engine', async () => {
+    connection = { namespace: 'orchard' }
+    connected.add('state')
+    spaced.push(
+      { name: 'judge', namespace: 'orchard' },
+      { name: 'ide', namespace: 'pantry' },
+    )
+    expect(await installedWorkerNames()).toEqual(new Set(['state', 'judge']))
+  })
+
+  it('takes an unset namespace of its own for the default one', async () => {
+    connected.add('state')
+    spaced.push(
+      { name: 'judge', namespace: 'default' },
+      { name: 'ide', namespace: 'pantry' },
+    )
+    expect(await installedWorkerNames()).toEqual(new Set(['state', 'judge']))
+  })
+})
+
+describe('waitForWorkers with a reason to give up', () => {
+  beforeEach(() => {
+    resetBus()
+    vi.useFakeTimers()
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it('looks at first and when its source is called, not on a timer', async () => {
+    const check = vi.fn(async () => {})
+    const done = waitForWorkers(['ide'], context, {
+      source: { function_id: 'ade::compose::on-changed' },
+      check,
+    })
+    await settle()
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(check).toHaveBeenCalledTimes(1)
+    emit('ade::compose::on-changed', { kind: 'state' })
+    await settle()
+    expect(check).toHaveBeenCalledTimes(2)
+    const failed = expect(done).rejects.toThrow('went down')
+    check.mockRejectedValue(new Error('went down'))
+    emit('ade::compose::on-changed', { kind: 'state' })
+    await failed
+    expect(live('ade::compose::on-changed')).toHaveLength(0)
+  })
+
+  it('does not look once the worker is there', async () => {
+    const check = vi.fn(async () => {})
+    const done = waitForWorkers(['ide'], context, {
+      source: { function_id: 'ade::compose::on-changed' },
+      check,
+    })
+    await settle()
+    connected.add('ide')
+    check.mockRejectedValue(new Error('went down'))
+    emit('ade::compose::on-changed', { kind: 'state' })
+    await expect(done).resolves.toBeUndefined()
   })
 })
 
