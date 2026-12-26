@@ -30,6 +30,7 @@ import {
   useSyncExternalStore,
 } from 'react'
 import { PermissionModePicker } from '@/components/permissions/PermissionModePicker'
+import { PermissionNotePill } from '@/components/permissions/PermissionNotePill'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { LockedModelLabel } from '@/components/ui/LockedModelLabel'
@@ -58,6 +59,7 @@ import {
 } from '@/lib/attachments/prompt-clipboard'
 import type { PermissionMode } from '@/lib/backend/approval-settings'
 import type { ProjectColor } from '@/lib/backend/projects'
+import type { PermissionNote } from '@/lib/chat-permissions'
 import {
   markComposerUsed,
   onComposerAttach,
@@ -316,6 +318,11 @@ interface ComposerProps {
    * to `true` so existing callers / Storybook keep the picker.
    */
   showPermissionMode?: boolean
+  /**
+   * What holds in a chat the mode above does not decide, shown in its place:
+   * Claude Code's own mode, or that nothing asks.
+   */
+  permissionNote?: PermissionNote | null
   thinkingLevel: ThinkingLevel
   /** This chat's inference speed; shown for models that advertise a tier. */
   speed?: SpeedLevel
@@ -610,6 +617,7 @@ export function Composer({
   permissionMode,
   permissionModeLoading,
   showPermissionMode = true,
+  permissionNote,
   thinkingLevel,
   speed,
   onSpeedChange,
@@ -1746,7 +1754,14 @@ export function Composer({
                   />
                 </span>
               ) : null}
-              {showPermissionMode ? (
+              {permissionNote ? (
+                <span
+                  className="composer-fold flex shrink-0 items-center"
+                  data-fold="permission-note"
+                >
+                  <PermissionNotePill note={permissionNote} />
+                </span>
+              ) : showPermissionMode ? (
                 <span
                   className="composer-fold flex shrink-0 items-center"
                   data-fold="permissions"
@@ -1831,6 +1846,7 @@ export function Composer({
         permissionMode={permissionMode}
         permissionModeLoading={permissionModeLoading}
         showPermissionMode={showPermissionMode}
+        permissionNote={permissionNote}
         thinkingLevel={thinkingLevel}
         speed={speed}
         onSpeedChange={onSpeedChange}
