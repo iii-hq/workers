@@ -169,6 +169,7 @@ def test_native_ui_job_runs_for_the_sdk_the_apps_the_crate_and_the_workspace() -
         "browser/native-ui/src/app.tsx",
         "crates/native-ui/src/lib.rs",
         "home/src/widgets.json",
+        "home/tests/say.mjs",
         "pnpm-lock.yaml",
         "pnpm-workspace.yaml",
         ".github/workflows/ci.yml",

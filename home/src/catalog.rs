@@ -55,6 +55,7 @@ pub struct Widget {
     /// Its settings as one sentence. `{key}` is a setting's value, `{key:}` the
     /// same in the middle of a sentence, `{key:with it|without it}` a toggle in
     /// words, and `[ … {key} … ]` a part that is there while its settings are.
+    /// A setting without a value reads "a queue you choose", by its label.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub say: Option<String>,
     /// Its settings, only when asked for by `kind`: what each takes, and for a
@@ -365,21 +366,40 @@ fn declares(ns: &str, widget: &Value) -> Option<(Widget, Shape)> {
     Some((widget, shape))
 }
 
-/// The settings of a widget that nobody wrote a sentence for.
+/// The settings of a widget that nobody wrote a sentence for. What a person
+/// writes, or picks from a list of names, says by itself what it is.
 fn plainly(title: &str, params: &[Value]) -> Option<String> {
+    // The ones that are always there come first, so that no comma does.
+    let sometimes = |param: &&Value| !param["when"].is_null() || !param["sizes"].is_null();
+    let (some, always): (Vec<_>, Vec<_>) = params.iter().partition(sometimes);
     let mut said = String::new();
-    for param in params {
+    for param in always.into_iter().chain(some) {
         let key = param["key"].as_str()?;
-        let label = param["label"].as_str().unwrap_or(key).to_lowercase();
-        let comma = if said.is_empty() { "" } else { ", " };
-        let part = match param["kind"] == "toggle" {
-            true => format!("{comma}{{{key}:with {label}|without {label}}}"),
-            false => format!("{comma}{label} {{{key}}}"),
+        let label = small(param["label"].as_str().unwrap_or(key));
+        let part = match param["kind"].as_str().unwrap_or_default() {
+            "toggle" => format!("{{{key}:with {label}|without {label}}}"),
+            "text" | "from" | "many" => format!("{{{key}:}}"),
+            _ => format!("{label} {{{key}:}}"),
         };
-        let sometimes = !param["when"].is_null() || !param["sizes"].is_null();
-        said += &if sometimes { format!("[{part}]") } else { part };
+        let comma = if said.is_empty() { "" } else { ", " };
+        said += &match sometimes(&param) {
+            true => format!("[{comma}{part}]"),
+            false => format!("{comma}{part}"),
+        };
     }
     (!said.is_empty()).then(|| format!("{title}: {said}"))
+}
+
+/// A label in the middle of a sentence: its first letter small, unless the
+/// second is a capital too, as in "CPU".
+fn small(label: &str) -> String {
+    let mut letters = label.chars();
+    let first = letters.next();
+    if letters.clone().next().is_some_and(char::is_uppercase) {
+        return label.to_string();
+    }
+    let first = first.into_iter().flat_map(char::to_lowercase);
+    first.chain(letters).collect()
 }
 
 /// The words of a blurb that say which question it answers.

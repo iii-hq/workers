@@ -1,7 +1,7 @@
 # Home views: the `home` worker
 
 Status: built on 2026-12-26 (`home` 0.1.0). The apps' side is in `projects/home-views` of the app repository
-(`iii-hq/app`). Decisions H1 to H34 are below, each with the section it belongs to.
+(`iii-hq/app`). Decisions H1 to H36 are below, each with the section it belongs to.
 
 Base: workers `main` at `e87cde3e0`.
 
@@ -221,14 +221,27 @@ Each has `kind, worker, title, blurb, icon, sizes, size, asks, words, say?`:
 - `asks`: the questions it answers, of `me` (does something wait for me?), `ok` (is it healthy?), `run` (what runs now?),
   `code`, `data` and `machine`.
 - `words`: up to 16 lowercase words a person would type to find it, that its title and blurb don't have.
-- `say`: its settings as one sentence. `{key}` is a setting's value; `{key:}` is the same in the middle of a sentence, with
-  the label's first letter small unless the second is a capital too ("CPU"); `{key:with it|without it}` words a toggle;
-  `[ … {key} … ]` is a part that is there only while its settings are shown (`when`, `sizes`).
+- `say`: its settings as one sentence (H35).
 
 The declaration's own `asks` and `say` win; then the table's row; then a guess: the words of the blurb, and
-`Title: label {key}, label {key}`. `home/tests/declared.mjs` runs in CI over the build of every native app of this
-repository and fails for a widget without a row, and for a sentence that doesn't name each setting once.
+`Title: {key:}, label {key:}`, with the label where the value alone doesn't say what it is.
 
+- **H35 The sentence.** `{key}` is a setting's value; `{key:}` is the same in the middle of a sentence; `{key:with it|without
+  it}` words a toggle; `[ … {key} … ]` is a part that is there only while its settings are shown (`when`, `sizes`). How it is
+  read, by the three apps too (`home/tests/fixtures/say.json`, the reference is `home/tests/say.mjs`):
+  - A value reads as the label of its option; several as "CPU, memory and disk"; a text, trimmed; a number, as it is.
+  - With `{key:}` a label has its first letter small, unless the second is a capital too ("CPU"). So for `one`, `many` and
+    the default of a `from`; any other value of a `from` is a name, and stays.
+  - A value of a `from` whose options didn't come, or that isn't among them, is itself, and `any` is "any" with the setting's
+    label: "any schedule".
+  - **Nothing chosen** (an empty text, an empty list, a `from` at `""` without such an option) reads "a field you choose":
+    "a" or "an" and the label, its first letter small; "the metrics you choose" for a list. Never the placeholder, which may
+    be an example and would read as what is chosen. The quotes “ ” around such a setting go: they are for a person's words.
+- **H36 The table and the other workers.** `home/tests/declared.mjs` runs in CI over the build of every native app of this
+  repository. It finds a widget without a row, a sentence that doesn't name each setting once, and one that doesn't read well
+  with what the settings are by themselves, before the workers' lists come and after; `--read` prints them all. In a pull
+  request that changes `home` these fail. In any other they are warnings that say which row to add: a widget without one
+  works, with what its declaration says.
 - **H26** `limit` is 40 by default, 10 with a `search`, and `more` counts the rest. A widget of the app whose worker isn't on the engine is
   left out. A search drops words like "what" and "the" and reads the others without their endings.
 - **H27** With `kind`, the answer has `params`, and for a `from` the options its worker gives now (50 at most, 3 s). An

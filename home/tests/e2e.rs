@@ -778,7 +778,7 @@ async fn the_widgets_of_a_worker_are_there_as_soon_as_it_is() {
         (&json!("acme/orders"), &json!("acme"))
     );
     assert_eq!(found["asks"], json!(["me"]), "by the words of its blurb");
-    assert_eq!(found["say"], "Orders: shop {shop}");
+    assert_eq!(found["say"], "Orders: {shop:}");
     assert!(found.get("params").is_none());
 
     // The best ten, for a model to read; more when it asks.

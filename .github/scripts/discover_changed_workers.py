@@ -188,6 +188,8 @@ NATIVE_UI_PREFIXES = (
     "crates/native-ui/",
     "home/src/widgets.json",
     "home/tests/declared.mjs",
+    "home/tests/say.mjs",
+    "home/tests/fixtures/say.json",
 )
 NATIVE_UI_APP_DIR = "native-ui"
 NATIVE_UI_INFRA_PATHS = {

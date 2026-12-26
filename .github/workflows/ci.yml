@@ -1288,10 +1288,16 @@ jobs:
 
       - name: Every widget has its row in the home worker's table
         # home/src/widgets.json: what a widget answers, the words to find it by
-        # and its settings as one sentence.
+        # and its settings as one sentence. Without a row a widget works with
+        # what it declares, so a change of another worker is only told the row
+        # to add; one of home's own fails.
+        env:
+          OF_HOME: ${{ contains(fromJSON(needs.discover.outputs.source_changed), 'home') }}
         run: |
           pnpm --filter '@iii-workers/*-native-ui' exec node build.mjs
-          node home/tests/declared.mjs
+          warn=()
+          if [[ "$OF_HOME" != true ]]; then warn=(--warn); fi
+          node home/tests/declared.mjs "${warn[@]}"
 
   # iii cloud's screens open every page in every state and room, 12 minutes here: a job of
   # its own, beside the one above, so that no other app waits for them. Same gate and setup.

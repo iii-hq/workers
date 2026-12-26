@@ -108,11 +108,13 @@ async fn a_declaration_says_more_than_the_table_and_the_table_more_than_a_guess(
         { "key": "port", "kind": "text", "label": "Port" },
         { "key": "low", "kind": "toggle", "label": "Low water" },
         { "key": "days", "kind": "number", "sizes": ["M"] },
+        { "key": "by", "kind": "one", "label": "GPU order" },
     ]);
     let there = catalog(json!([app("acme", json!([unknown]))])).await;
     let tides = there.found(Some("tides")).remove(0);
     assert_eq!(tides.asks, ["ok", "run"]);
-    let say = "Tides: port {port}, {low:with low water|without low water}[, days {days}]";
+    let say =
+        "Tides: {port:}, {low:with low water|without low water}, GPU order {by:}[, days {days:}]";
     assert_eq!(tides.say.as_deref(), Some(say));
 }
 
