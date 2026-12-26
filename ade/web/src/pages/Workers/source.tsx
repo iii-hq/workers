@@ -23,6 +23,7 @@ import { SegmentedControl } from '@/components/ui/ModeToggle'
 import { Selector } from '@/components/ui/Selector'
 import { SettingsSection } from '@/components/ui/Settings'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { LiveText } from '@/hooks/use-live-text'
 import { Notice, SearchBox, TextInput } from './components/kit'
 import type {
   Checkout,
@@ -594,7 +595,11 @@ function CheckoutPicker({
           ) : null}
           {checkout.committed_at ? (
             <span className="wk-mono wk-faint" title="Last commit">
-              {formatRelative(checkout.committed_at * 1000)}
+              <LiveText
+                read={() =>
+                  formatRelative((checkout.committed_at as number) * 1000)
+                }
+              />
             </span>
           ) : null}
         </span>

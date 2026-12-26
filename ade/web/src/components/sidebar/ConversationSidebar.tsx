@@ -30,6 +30,7 @@ import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
+import { useLive } from '@/hooks/use-live-text'
 import type { ChatProject } from '@/lib/backend/projects'
 import { hideSideChats } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
@@ -624,16 +625,14 @@ export function ConversationSidebar({
     )
   }, [roots, grouping, pinned, projectsMode, chatProjects, arrangement])
 
-  /* `Date.now()` is read here rather than held in state: the bucket a chat
- falls into is only ever read beside its own relative timestamp, which the
- row computes the same way, and both refresh on the next conversation
- update. */
+  // The buckets count calendar days, so they move at midnight.
+  const today = useLive(() => new Date().setHours(0, 0, 0, 0))
   const sections = useMemo(
     () =>
       groupConversationRoots(
         roots,
         grouping,
-        Date.now(),
+        today,
         pinned,
         projectsMode ? chatProjects : undefined,
         shownArrangement,
@@ -678,6 +677,7 @@ export function ConversationSidebar({
     [
       roots,
       grouping,
+      today,
       projectsMode,
       chatProjects,
       projectsExpanded,

@@ -34,6 +34,7 @@ import {
   StateFunctionView,
 } from '@/components/chat/state'
 import { WebFunctionIdLabel, WebFunctionView } from '@/components/chat/web'
+import { LiveCard } from '@/components/function-call/live-card'
 import { normalizeRowSummary } from '@/components/function-call/row-summary'
 import { ExtErrorChip, ScopedExtension } from '@/lib/ui-loader'
 import { type RegisteredRenderer, useExtRenderers } from '@/lib/ui-slots'
@@ -186,7 +187,7 @@ function fenceInjected(entry: RegisteredRenderer): FunctionCallRenderer {
       if (node == null) return null
       return (
         <ScopedExtension scope={scope} path={path}>
-          {node}
+          <LiveCard node={node} draw={() => render(message)} />
         </ScopedExtension>
       )
     }
