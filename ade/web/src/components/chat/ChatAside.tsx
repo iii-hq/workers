@@ -101,6 +101,7 @@ import type { SessionMeta, TranscriptItem } from '@/lib/sessions/types'
 import { PortalScope } from '@/lib/ui-scope'
 import type { Conversation, SystemMessage } from '@/types/chat'
 import { ChatContextPanel } from './ChatContextPanel'
+import { ChatUnlessInItsWindow } from './ChatInItsWindow'
 import { ChatView } from './ChatView'
 import { ContextSectionsMenu } from './ContextSectionsMenu'
 import type { FinishedChecklist } from './checklist/checklist'
@@ -1070,38 +1071,40 @@ export function ChatAside({
                 }
               />
             )}
-            <ChatView
-              key={`${fork.id}:${composerKey}`}
-              conversation={fork}
-              side={{
-                since,
-                fromEntry: from,
-                empty: <SideChatIntro since={since} />,
-                autoFocus: focusSide,
-                quote: pendingQuote,
-                onRemoveQuote: () => onPendingQuoteChange(null),
-                onQuoteSent: (quote) => {
-                  ctx.setSessionMetadata(fork.id, {
-                    [SIDE_CHAT_QUOTES_KEY]: withSideChatQuote(sent, quote),
-                  })
-                  onPendingQuoteChange(null)
-                },
-                quotes: sent,
-                onJumpToQuote: (quote) => onJumpToMessage(quote.messageId),
-                compact: phone,
-              }}
-              backend={ctx.backend}
-              modelOptions={ctx.modelOptions}
-              catalogLoading={ctx.catalogLoading}
-              density="dock"
-              onUpdateModel={ctx.setModel}
-              onUpdateThinkingLevel={ctx.setThinkingLevel}
-              onUpdateSpeed={ctx.setSpeed}
-              onUpdateWorkingDir={ctx.setWorkingDir}
-              onAppendMessage={ctx.appendMessage}
-              onPatchMessage={ctx.updateMessage}
-              onCompactConversation={ctx.compactConversation}
-            />
+            <ChatUnlessInItsWindow conversation={fork} header={false}>
+              <ChatView
+                key={`${fork.id}:${composerKey}`}
+                conversation={fork}
+                side={{
+                  since,
+                  fromEntry: from,
+                  empty: <SideChatIntro since={since} />,
+                  autoFocus: focusSide,
+                  quote: pendingQuote,
+                  onRemoveQuote: () => onPendingQuoteChange(null),
+                  onQuoteSent: (quote) => {
+                    ctx.setSessionMetadata(fork.id, {
+                      [SIDE_CHAT_QUOTES_KEY]: withSideChatQuote(sent, quote),
+                    })
+                    onPendingQuoteChange(null)
+                  },
+                  quotes: sent,
+                  onJumpToQuote: (quote) => onJumpToMessage(quote.messageId),
+                  compact: phone,
+                }}
+                backend={ctx.backend}
+                modelOptions={ctx.modelOptions}
+                catalogLoading={ctx.catalogLoading}
+                density="dock"
+                onUpdateModel={ctx.setModel}
+                onUpdateThinkingLevel={ctx.setThinkingLevel}
+                onUpdateSpeed={ctx.setSpeed}
+                onUpdateWorkingDir={ctx.setWorkingDir}
+                onAppendMessage={ctx.appendMessage}
+                onPatchMessage={ctx.updateMessage}
+                onCompactConversation={ctx.compactConversation}
+              />
+            </ChatUnlessInItsWindow>
           </>
         ) : forking || forkPending ? (
           <div className="flex flex-col gap-2 px-4 py-3" aria-busy="true">
@@ -1225,54 +1228,56 @@ export function ChatAside({
               compact: phone,
             })}
           />
-          <ChatView
-            key={`${openChat.id}:${composerKey}`}
-            conversation={openChat}
-            side={{
-              since: openSince,
-              fromEntry: openFrom,
-              empty: null,
-              autoFocus: focusSide,
-              quote: pendingQuote,
-              onRemoveQuote: () => onPendingQuoteChange(null),
-              onQuoteSent: (quote) => {
-                ctx.setSessionMetadata(openChat.id, {
-                  [SIDE_CHAT_QUOTES_KEY]: withSideChatQuote(
-                    sideChatQuotes(openChat),
-                    quote,
-                  ),
-                })
-                onPendingQuoteChange(null)
-              },
-              quotes: sideChatQuotes(openChat),
-              onJumpToQuote: (quote) => onJumpToMessage(quote.messageId),
-              // A page of its own on a phone: the full composer row, where
-              // the locked model label sits (§2.3.2).
-              compact: false,
-              locked: {
-                label: phone ? lock.short : lock.label,
-                ...(lock.model ? { model: lock.model } : {}),
-              },
-              placeholder: 'Ask aside…',
-              metaLine: phone ? null : lock.meta,
-              summaries: sideChatSummaries(openChat),
-              onBringBack: bringBack,
-              bringBackLabel: phone
-                ? `Bring back to ${conversation.title}`
-                : 'Bring back',
-            }}
-            backend={ctx.backend}
-            modelOptions={ctx.modelOptions}
-            catalogLoading={ctx.catalogLoading}
-            density="dock"
-            onUpdateModel={ctx.setModel}
-            onUpdateThinkingLevel={ctx.setThinkingLevel}
-            onUpdateSpeed={ctx.setSpeed}
-            onUpdateWorkingDir={ctx.setWorkingDir}
-            onAppendMessage={ctx.appendMessage}
-            onPatchMessage={ctx.updateMessage}
-            onCompactConversation={ctx.compactConversation}
-          />
+          <ChatUnlessInItsWindow conversation={openChat} header={false}>
+            <ChatView
+              key={`${openChat.id}:${composerKey}`}
+              conversation={openChat}
+              side={{
+                since: openSince,
+                fromEntry: openFrom,
+                empty: null,
+                autoFocus: focusSide,
+                quote: pendingQuote,
+                onRemoveQuote: () => onPendingQuoteChange(null),
+                onQuoteSent: (quote) => {
+                  ctx.setSessionMetadata(openChat.id, {
+                    [SIDE_CHAT_QUOTES_KEY]: withSideChatQuote(
+                      sideChatQuotes(openChat),
+                      quote,
+                    ),
+                  })
+                  onPendingQuoteChange(null)
+                },
+                quotes: sideChatQuotes(openChat),
+                onJumpToQuote: (quote) => onJumpToMessage(quote.messageId),
+                // A page of its own on a phone: the full composer row, where
+                // the locked model label sits (§2.3.2).
+                compact: false,
+                locked: {
+                  label: phone ? lock.short : lock.label,
+                  ...(lock.model ? { model: lock.model } : {}),
+                },
+                placeholder: 'Ask aside…',
+                metaLine: phone ? null : lock.meta,
+                summaries: sideChatSummaries(openChat),
+                onBringBack: bringBack,
+                bringBackLabel: phone
+                  ? `Bring back to ${conversation.title}`
+                  : 'Bring back',
+              }}
+              backend={ctx.backend}
+              modelOptions={ctx.modelOptions}
+              catalogLoading={ctx.catalogLoading}
+              density="dock"
+              onUpdateModel={ctx.setModel}
+              onUpdateThinkingLevel={ctx.setThinkingLevel}
+              onUpdateSpeed={ctx.setSpeed}
+              onUpdateWorkingDir={ctx.setWorkingDir}
+              onAppendMessage={ctx.appendMessage}
+              onPatchMessage={ctx.updateMessage}
+              onCompactConversation={ctx.compactConversation}
+            />
+          </ChatUnlessInItsWindow>
         </>
       ) : (
         <div className="flex flex-col gap-2 px-4 py-3" aria-busy="true">

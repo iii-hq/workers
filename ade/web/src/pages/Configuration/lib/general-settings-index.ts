@@ -13,6 +13,11 @@ export const GENERAL_ANCHOR = {
   clock: 'settings-general-clock',
   notifications: 'settings-general-notifications',
   completionBell: 'settings-general-completion-bell',
+  chatNotices: 'settings-general-chat-notifications',
+  noticesOnlyNeedsYou: 'settings-general-notifications-only-needs-you',
+  noticesNames: 'settings-general-notifications-names',
+  noticesPhone: 'settings-general-notifications-phone',
+  noticesQuietHours: 'settings-general-notifications-quiet-hours',
   uiSounds: 'settings-general-ui-sounds',
   soundCheck: 'settings-general-sound-check',
   chat: 'settings-general-chat',
@@ -74,6 +79,10 @@ const BASE_FIELDS: SettingsSearchField[] = [
     trail: [],
     anchor: A.notifications,
   },
+]
+
+/** Notifications › Completion bell, on an engine without chat notices. */
+const BELL_FIELDS: SettingsSearchField[] = [
   {
     key: 'completion-bell',
     label: 'Completion bell',
@@ -82,6 +91,67 @@ const BASE_FIELDS: SettingsSearchField[] = [
     keywords: ['sound', 'audio', 'chime', 'tone', 'finished'],
     anchor: A.completionBell,
   },
+]
+
+/** Notifications for chats, on a harness with `harness::notices::*`. */
+const NOTICE_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'chat-notifications',
+    label: 'Chat notifications',
+    trail: ['Notifications'],
+    description: 'When a chat finishes, fails or needs you, on this device.',
+    keywords: [
+      'notification',
+      'sound',
+      'bell',
+      'alert',
+      'completion',
+      'input',
+      'approval',
+      'desktop',
+      'toast',
+    ],
+    anchor: A.chatNotices,
+  },
+  {
+    key: 'notifications-only-needs-you',
+    label: 'Only when a chat needs me',
+    trail: ['Notifications'],
+    description: 'Finished turns stay quiet.',
+    keywords: ['quiet', 'completion', 'finished', 'approval', 'failure'],
+    anchor: A.noticesOnlyNeedsYou,
+  },
+  {
+    key: 'notifications-names',
+    label: 'Show chat names in system notifications',
+    trail: ['Notifications'],
+    keywords: ['privacy', 'title', 'name', 'hide'],
+    anchor: A.noticesNames,
+  },
+]
+
+/** The phone, once a worker offers a way to one. */
+const PHONE_NOTICE_FIELDS: SettingsSearchField[] = [
+  {
+    key: 'notifications-phone',
+    label: 'Phone',
+    trail: ['Notifications'],
+    description: 'What reaches your phone, set once for all devices.',
+    keywords: ['push', 'mobile', 'notification'],
+    anchor: A.noticesPhone,
+  },
+  {
+    key: 'notifications-quiet-hours',
+    label: 'Quiet hours',
+    trail: ['Notifications'],
+    description: 'Only what needs you reaches your phone.',
+    keywords: ['night', 'do not disturb', 'phone', 'sleep'],
+    anchor: A.noticesQuietHours,
+    fallbackAnchor: A.noticesPhone,
+  },
+]
+
+const SOUND_AND_CHAT_FIELDS: SettingsSearchField[] = [
   {
     key: 'ui-sounds',
     label: 'Interface sounds',
@@ -341,8 +411,8 @@ const TRAILING_FIELDS: SettingsSearchField[] = [
 
 /**
  * The General page's searchable fields; Harnesses, Permissions, Projects,
- * Session descriptions, Claude Code accounts, Skip permission prompts and
- * Auto-compact only when they render.
+ * Session descriptions, Claude Code accounts, Skip permission prompts,
+ * Auto-compact and the notices only when they render.
  */
 export function generalSearchFields(
   approvalGateAvailable: boolean,
@@ -353,10 +423,15 @@ export function generalSearchFields(
     skipPermissions?: boolean
     autocompact?: boolean
     harnesses?: boolean
+    notices?: boolean
+    phoneNotices?: boolean
   } = {},
 ): SettingsSearchField[] {
   return [
     ...BASE_FIELDS,
+    ...(chat.notices ? NOTICE_FIELDS : BELL_FIELDS),
+    ...(chat.notices && chat.phoneNotices ? PHONE_NOTICE_FIELDS : []),
+    ...SOUND_AND_CHAT_FIELDS,
     ...(chat.harnesses ? HARNESS_FIELDS : []),
     ...(chat.projects ? PROJECT_FIELDS : []),
     ...(chat.descriptions ? DESCRIPTION_FIELDS : []),

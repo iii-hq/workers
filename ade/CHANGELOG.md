@@ -36,6 +36,31 @@
   shows once the chat has a choice of its own. A value the agent no longer offers reads as such.
   On a phone the same content is the Mode page of the chat settings sheet. The pill folds to its
   icon in a narrow composer and stays usable while a turn runs.
+- **A chat has an address of its own.** `#/chat/<session id>` opens the ADE around that one chat:
+  no chat list and no workspace tabs, the chat's name as the page's title. It survives a reload and
+  works as a bookmark. Files, terminals and side chats open beside the chat there and never touch
+  the shared workspace layout. A link to another chat goes to that chat's address, and Back returns.
+  "Return to main window" is in the chat's header menu. The page changes only once a message on its
+  way out, a file and the draft have arrived, and says so when they don't.
+- **A file that is not in the saved draft says so.** When a file could not be stored, or the session
+  has lost its copy and the page no longer has the bytes, its chip in the composer reads "not saved"
+  or "attach it again", with the reason on hover. A page that is about to change waits until such a
+  file is removed. Before, the draft went on without it and the chip looked as if it were there.
+- **Notices about chats.** With a harness that has `harness::notices`, the ADE says when a chat is done,
+  has failed, has reached its limit or needs you: as a toast while it is in front, as a system notice
+  while it isn't. The harness decides once for all your devices, so one of them rings, and what you
+  settle on one goes away on the others. The chat you are looking at gets no toast. Settings ›
+  Notifications has sound, notifications, both or off for each device, **Only when a chat needs me**, and
+  **Show chat names in system notifications**, which is off at first. Where the harness knows a function that reaches
+  your phone, **Phone** and **Quiet hours** are there too. With an older harness every browser rings its
+  own bell, as before.
+- **A chat in its own browser window.** "Open in its own window" is in a chat row's menu, the chat's
+  header menu and the command palette. Meanwhile the main window shows "This chat is in its own
+  window" with **Bring back here** and **Show window**. What was typed and attached but not sent
+  goes along in both directions, and a message still on its way out is waited for. A draft written in
+  one window of the browser shows in the others that have the same chat open. Links to other
+  chats, a new chat and pages open in the main window, or in this one when there is no main window.
+  It opens at 1080 × 800 or the last size used. Not offered on a phone.
 - **Skip permission prompts in Claude Code** (project `claude-code-skip-permissions`, contract §5).
   Settings › Chat has a "Skip permission prompts" switch under "Claude Code accounts", and the
   Claude Code provider's own screen (the model picker's Claude Code page) has the same switch after
@@ -87,6 +112,9 @@
   (`X-DNS-Prefetch-Control: off`); Firefox still does on hover.
 - One Mermaid diagram with a theme colour Mermaid can't read no longer makes every later diagram show
   its source until a reload.
+- **A sent message no longer comes back as a draft.** Sent while its draft was still being saved, or
+  after a save whose answer got lost, a message stayed in the session as an unsent draft and was
+  back in the composer after a reload.
 - **The composer's harness picker no longer draws over the buttons beside it.** In a narrow chat
   pane the group of controls on the left shrank under its own buttons, and the harness picker
   and the model sat on top of them. That group now keeps the width of its buttons, the harness

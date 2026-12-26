@@ -222,11 +222,17 @@ export async function setSessionDraft(
   attachmentIds?: string[],
 ): Promise<SetDraftResponse> {
   const client = await getIiiClient()
-  return client.call<SetDraftResponse>('session::set-draft', {
-    session_id: sessionId,
-    ...(draft ? { draft } : {}),
-    ...(attachmentIds !== undefined ? { attachment_ids: attachmentIds } : {}),
-  })
+  return client.call<SetDraftResponse>(
+    'session::set-draft',
+    {
+      session_id: sessionId,
+      ...(draft ? { draft } : {}),
+      ...(attachmentIds !== undefined ? { attachment_ids: attachmentIds } : {}),
+    },
+    // The client never answers a call the connection was lost under. A save
+    // that failed is made again, so it may as well say so soon.
+    { timeoutMs: 15_000 },
+  )
 }
 
 export async function deleteSession(
@@ -304,6 +310,8 @@ export async function getAttachment(input: {
   const resp = await client.call<GetAttachmentResponse | null>(
     'session::get-attachment',
     input,
+    // Only the bytes of a large file may take their time.
+    input.include_data === false ? { timeoutMs: 10_000 } : undefined,
   )
   return resp ?? null
 }

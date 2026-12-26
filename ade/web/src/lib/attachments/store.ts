@@ -91,11 +91,12 @@ export const EMPTY_UPLOAD: UploadedAttachments = {
 /**
  * `true` when a send has something for the store: bytes to upload, or a
  * reference to bytes already stored (a draft chip parked before the send, or
- * restored after a refresh). A conversation reloaded from history carries
- * chips with neither, and answers `false`.
+ * restored after a refresh), or a file the session has lost, which has to be
+ * said. A conversation reloaded from history carries chips with none of these,
+ * and answers `false`.
  */
 export function hasStorableAttachments(attachments: Attachment[]): boolean {
-  return attachments.some((a) => a.file || a.attachmentId)
+  return attachments.some((a) => a.file || a.attachmentId || a.notInDraft)
 }
 
 /**
@@ -144,7 +145,8 @@ export function linkStoredAttachments(
  * original, and a `.heic` no model decodes or a format the console cannot
  * read into a message is exactly the file worth keeping intact. Attachments
  * without their `File` are skipped — a conversation reloaded from history
- * carries chips, not bytes, and those were stored when they were sent.
+ * carries chips, not bytes, and those were stored when they were sent. Only a
+ * file the session has lost is a failure: the message goes without it.
  *
  * A chip that already carries an `attachmentId` was stored while the draft
  * was being composed (or restored from a parked draft): its block is
@@ -169,7 +171,13 @@ export async function uploadAttachments(
   onProgress?: (progress: { done: number; total: number; id?: string }) => void,
 ): Promise<UploadedAttachments> {
   const storable = attachments.filter((a) => a.file || a.attachmentId)
-  if (storable.length === 0) return EMPTY_UPLOAD
+  const failures: AttachmentFailure[] = attachments.flatMap((a) =>
+    a.notInDraft && !a.file && !a.attachmentId
+      ? [{ name: a.name, reason: a.notInDraft }]
+      : [],
+  )
+  if (storable.length === 0)
+    return failures.length > 0 ? { ...EMPTY_UPLOAD, failures } : EMPTY_UPLOAD
   const total = storable.filter((a) => !a.attachmentId).length
   let done = 0
 
@@ -179,7 +187,6 @@ export async function uploadAttachments(
       ? { ...block, offset: attachment.offset }
       : block
   const uploaded: Array<{ id: string; attachmentId: string }> = []
-  const failures: AttachmentFailure[] = []
 
   for (const attachment of storable) {
     if (attachment.attachmentId) {

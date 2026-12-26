@@ -132,7 +132,23 @@ export function AttachmentChip({
       : attachment.name
   if (appearance === 'composer') {
     const image = attachment.type.startsWith('image/')
-    const glyph = image ? (
+    // The draft goes on without this file: said here, where it seems to be.
+    const { notInDraft } = attachment
+    const missing = notInDraft
+      ? attachment.file
+        ? 'not saved'
+        : 'attach it again'
+      : null
+    const title = notInDraft
+      ? `${attachment.name} is not in your saved draft: ${notInDraft}. ${
+          attachment.file
+            ? 'You can still send it.'
+            : 'Remove it here and attach it again.'
+        }`
+      : attachment.name
+    const glyph = notInDraft ? (
+      <TriangleAlert size={16} aria-hidden className="text-warn" />
+    ) : image ? (
       <ImageIcon size={16} aria-hidden className="text-ok" />
     ) : (
       <Icon size={16} aria-hidden className="text-ink-faint" />
@@ -140,6 +156,7 @@ export function AttachmentChip({
     return (
       <div
         data-attachment-chip="composer"
+        data-not-in-draft={notInDraft ? '' : undefined}
         className={cn(
           'inline-flex h-8 max-w-[28rem] items-center overflow-hidden rounded-md bg-surface font-inter text-sm text-ink ring-1 ring-inset ring-edge',
           className,
@@ -158,7 +175,7 @@ export function AttachmentChip({
               <span className="flex size-8 shrink-0 items-center justify-center border-r border-edge">
                 {glyph}
               </span>
-              <span className="min-w-0 truncate px-2.5" title={attachment.name}>
+              <span className="min-w-0 truncate px-2.5" title={title}>
                 {label ?? chipName(attachment)}
               </span>
             </ImageThumbnailButton>
@@ -176,11 +193,20 @@ export function AttachmentChip({
             <span className="flex size-8 shrink-0 items-center justify-center border-r border-edge">
               {glyph}
             </span>
-            <span className="min-w-0 truncate px-2.5" title={attachment.name}>
+            <span className="min-w-0 truncate px-2.5" title={title}>
               {label ?? chipName(attachment)}
             </span>
           </>
         )}
+        {missing ? (
+          <span
+            role="status"
+            className="shrink-0 pr-2.5 text-warn"
+            title={title}
+          >
+            {missing}
+          </span>
+        ) : null}
         {onRemove ? (
           <Pressable
             onClick={() => onRemove(attachment.id)}

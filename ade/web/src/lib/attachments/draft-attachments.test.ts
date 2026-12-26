@@ -209,6 +209,40 @@ describe('mergeSyncedAttachments', () => {
     expect(next[1]).toMatchObject({ id: 'a_2', file, dataUrl: 'data:thumb' })
   })
 
+  it('lets go of the id of a lost copy, for the new one or for none', () => {
+    const composer = [picked('shot', { attachmentId: 'a_1' })]
+    const lost = { lostAttachmentId: 'a_1' }
+    const [none] = mergeSyncedAttachments(composer, [picked('shot', lost)])
+    expect(none.attachmentId).toBeUndefined()
+    const [again] = mergeSyncedAttachments(composer, [
+      picked('shot', { ...lost, attachmentId: 'a_2' }),
+    ])
+    expect(again.attachmentId).toBe('a_2')
+    // Known already: nothing to draw again.
+    const known = [again]
+    expect(
+      mergeSyncedAttachments(known, [
+        picked('shot', { ...lost, attachmentId: 'a_2' }),
+      ]),
+    ).toBe(known)
+  })
+
+  it('takes over that a file is not in the draft, and that it is again', () => {
+    const lost = picked('shot', { notInDraft: 'gone' })
+    const [marked] = mergeSyncedAttachments([picked('shot')], [lost])
+    expect(marked.notInDraft).toBe('gone')
+    const [again] = mergeSyncedAttachments(
+      [marked],
+      [picked('shot', { attachmentId: 'a_2' })],
+    )
+    expect(again).toMatchObject({ attachmentId: 'a_2', notInDraft: undefined })
+  })
+
+  it('keeps an id the store has not heard of', () => {
+    const composer = [picked('shot', { attachmentId: 'a_1' })]
+    expect(mergeSyncedAttachments(composer, [picked('shot')])).toBe(composer)
+  })
+
   it('returns the same list when nothing is new', () => {
     const current = [chip('a', { attachmentId: 'a_a' })]
     expect(
