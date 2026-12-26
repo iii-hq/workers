@@ -92,6 +92,17 @@ pub async fn forget(deps: &Deps, session_id: &str) -> Result<(), HarnessError> {
     crate::state::state_delete(&deps.iii, SCOPE, session_id, timeout).await
 }
 
+/// The choice that keeps the function `named` ([`function_name`]).
+fn always_here(named: &str) -> Always {
+    Always {
+        id: "always_here",
+        label: ALLOW_HERE,
+        scope: "session",
+        offered: "session_only",
+        rule: json!({ "text": named, "plain": format!("every call of {named} in this conversation") }),
+    }
+}
+
 /// Whether the person's "always" stands for this call.
 fn allowed_here(each: bool, always: &[String], function_id: &str, namespace: &str) -> bool {
     !each && always.contains(&function_name(function_id, namespace))
@@ -290,13 +301,7 @@ async fn judge(
             call_id,
             question_id: call_card::question_id("lm_", record, call_id),
             card,
-            always: (!each).then(|| Always {
-                id: "always_here",
-                label: ALLOW_HERE,
-                scope: "session",
-                offered: "session_only",
-                rule: json!({ "text": named, "plain": format!("every call of {named} in this conversation") }),
-            }),
+            always: (!each).then(|| always_here(&named)),
             asker: "The agent asks",
             on_deny: "The agent goes on without it",
             deliver_to: DELIVER_TO,

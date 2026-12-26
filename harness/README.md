@@ -1717,9 +1717,10 @@ limits starts a sub-agent only in a harness that declares it (`limits_not_held`)
 
 | Function (internal; never an agent's) | Request | Response |
 |---|---|---|
-| `harness::limits::check` | `{ session_id, command }` | `{ calls_iii, decision: "allow" \| "ask" \| "deny", function_id?, namespace?, reason? }`, or `not_limited` |
+| `harness::limits::check` | `{ session_id, command }` | `{ calls_iii, decision: "allow" \| "ask" \| "deny", function_id?, namespace?, reason?, choice? }`, or `not_limited` |
 | `harness::limits::get` | `{ session_id }` | `{ limited, always: ["slack::chat::post"] }` |
 | `harness::limits::forget` | `{ session_id }` | `{ forgotten }`: the person is asked about each of them again |
+| `harness::limits::always` | `{ session_id, function_id, namespace? }` | as `get`: the person chose the `choice` that `check` gave for the card; `asked_every_time` for a function without one |
 
 `check` reads what the command does with the `iii` command line. `iii call x::y …` alone on
 its line, every special character inside quotes, is that function and is judged as one;

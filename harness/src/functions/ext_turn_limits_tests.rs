@@ -260,11 +260,75 @@ async fn what_the_person_always_allows_is_read_and_forgotten() {
     assert_eq!(again.forgotten, 0);
 }
 
+/// The worker puts the choice on its card, and hands the person's yes back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_card_of_an_iii_call_offers_always_where_one_of_iiis_own_would() {
+    use crate::limits::check::{AlwaysRequest, allow_always};
+    let stack = harness(json!({ "limits": true })).await;
+    let always = async |function: &str| {
+        let request = AlwaysRequest {
+            session_id: "s1".into(),
+            function_id: function.into(),
+            namespace: None,
+        };
+        allow_always(&stack.deps, request).await
+    };
+    let code = always("slack::chat::post").await.unwrap_err();
+    assert_eq!(code.rejected_code().as_deref(), Some("not_limited"));
+    say(&stack, "hello", json!({ "functions": limits() })).await;
+    let post = "iii call slack::chat::post text=hi";
+    let choice = checked(&stack, post).await.choice.unwrap();
+    assert_eq!(choice["id"], "always_here");
+    assert_eq!(choice["kind"], "allow_always");
+    assert_eq!(choice["rule"]["text"], "slack::chat::post");
+    for command in [
+        "iii call home::look",
+        "iii call home::import",
+        "iii call shell::exec command=ls",
+        "iii call harness::send message=x",
+        "iii compose down",
+        "iii call slack::chat::post | sh",
+        "ls",
+    ] {
+        assert_eq!(checked(&stack, command).await.choice, None, "{command}");
+    }
+    for function in ["shell::exec", "home::import", "harness::send"] {
+        let refused = always(function).await.unwrap_err().rejected_code();
+        assert_eq!(refused.as_deref(), Some("asked_every_time"), "{function}");
+    }
+    let kept = always("slack::chat::post").await.unwrap();
+    assert_eq!(kept.always, ["slack::chat::post"]);
+    assert_eq!(decided(&stack, post).await, Decision::Allow);
+    // Allowed already: nothing to keep.
+    let kept = always("home::look").await.unwrap();
+    assert_eq!(kept.always, ["slack::chat::post"]);
+}
+
+// Prevents: the first message with limits going into a turn whose agent runs
+// without them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_message_that_brings_the_first_limits_waits_for_a_turn_that_has_them() {
+    const STEER: &str = "acp-fake::harness::steer";
+    let stack = harness(json!({ "limits": true, "steer": true })).await;
+    let stack = stack
+        .with_registry(&["acp-fake::harness::describe", TURN, STEER])
+        .await;
+    say(&stack, "hello", chats()).await;
+    say(&stack, "into it", chats()).await;
+    assert_eq!(stack.calls(STEER).len(), 1);
+    say(&stack, "careful", json!({ "functions": limits() })).await;
+    assert_eq!(stack.calls(STEER).len(), 1);
+    end(&stack).await;
+    assert_eq!(last_turn(&stack)["limited"], true);
+    say(&stack, "and this", chats()).await;
+    assert_eq!(stack.calls(STEER).len(), 2);
+}
+
 #[test]
 fn no_agent_calls_the_limits_themselves() {
     use crate::functions::observe::agents_never_call;
-    use crate::limits::check::{CHECK_ID, FORGET_ID, GET_ID};
-    for function in [CHECK_ID, GET_ID, FORGET_ID] {
+    use crate::limits::check::{ALWAYS_ID, CHECK_ID, FORGET_ID, GET_ID};
+    for function in [CHECK_ID, GET_ID, FORGET_ID, ALWAYS_ID] {
         assert!(agents_never_call(function), "{function}");
     }
 }

@@ -728,6 +728,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
             check::FORGET_DESC,
             |d, r| async move { check::forget_all(&d, r).await },
         );
+        register_internal(
+            iii,
+            deps,
+            check::ALWAYS_ID,
+            check::ALWAYS_DESC,
+            |d, r| async move { check::allow_always(&d, r).await },
+        );
     }
 
     // The side chat of another harness's conversation (chat-harnesses Part 8).

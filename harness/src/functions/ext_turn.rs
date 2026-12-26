@@ -677,14 +677,19 @@ pub async fn send(
         .as_ref()
         .is_some_and(|r| r.status == TurnStatus::Running);
     let behind = wait_behind(deps, &target, &session_id, &mut last).await?;
+    // The conversation gets its first limits with this message: the turn that
+    // runs began without them, so the message waits for one that has them.
+    let mut limits_begin = false;
     if behind.is_some()
         && let Some(record) = last.as_mut()
     {
+        let had = record.limits.is_some();
         keep_now(deps, record, &mut opts).await?;
+        limits_begin = !had && record.limits.is_some();
     }
     let steered = match last
         .as_ref()
-        .filter(|r| was_running && behind.as_ref() == Some(&r.turn_id))
+        .filter(|r| was_running && !limits_begin && behind.as_ref() == Some(&r.turn_id))
     {
         Some(record) => {
             let entry_id = keyed_entry

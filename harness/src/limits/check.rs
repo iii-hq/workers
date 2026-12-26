@@ -1,12 +1,13 @@
 //! `harness::limits::*`: what another harness's worker asks before its agent
-//! runs a shell command, and what the person's client reads and forgets of a
-//! conversation's "always".
+//! runs a shell command, the "always" the person chose on its card, and what
+//! the person's client reads and forgets of those.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::shell::{self, Call, Reading};
-use super::{allowed_here, always, forget, own_records};
+use super::{allowed_here, always, always_here, forget, keep_always, own_records};
+use crate::call_card::function_name;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::observe::{agents_never_call, is_harness_control};
@@ -16,6 +17,7 @@ use crate::types::turn::FunctionPolicy;
 pub const CHECK_ID: &str = "harness::limits::check";
 pub const GET_ID: &str = "harness::limits::get";
 pub const FORGET_ID: &str = "harness::limits::forget";
+pub const ALWAYS_ID: &str = "harness::limits::always";
 
 pub const CHECK_DESC: &str = "Internal: the worker of another harness asks what a shell command of its agent \
 may do with iii in a conversation with limits (its turns carry `limited: true`). `calls_iii: false`: the \
@@ -26,6 +28,10 @@ pub const GET_DESC: &str = "Whether a conversation has limits (a function policy
 the functions the person always allows in it.";
 pub const FORGET_DESC: &str = "Forget what the person always allows in a conversation: every one of those \
 functions is asked about again. For the person's clients: an agent's call is refused.";
+
+pub const ALWAYS_DESC: &str = "Internal: the worker of another harness hands over the person's \"always\" on the card \
+of a command `harness::limits::check` answered with a `choice`: that function runs by itself in this \
+conversation from now on. Refused (`asked_every_time`) for one without that choice.";
 
 /// The namespace the command line calls in without `-n`, whatever this
 /// harness's own is.
@@ -65,6 +71,11 @@ pub struct CheckResponse {
     /// Why, for the agent (`deny`) or the person (`ask`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// With `ask`: the choice the card may offer beside this once and no
+    /// (`choices[]` of a permission card). The person's yes to it goes to
+    /// `harness::limits::always`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<serde_json::Value>,
 }
 
 impl CheckResponse {
@@ -75,6 +86,7 @@ impl CheckResponse {
             function_id: None,
             namespace: None,
             reason,
+            choice: None,
         }
     }
 }
@@ -82,6 +94,15 @@ impl CheckResponse {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct SessionRequest {
     pub session_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct AlwaysRequest {
+    pub session_id: String,
+    /// As `harness::limits::check` answered them.
+    pub function_id: String,
+    #[serde(default)]
+    pub namespace: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -98,17 +119,22 @@ pub struct ForgetResponse {
     pub forgotten: usize,
 }
 
-pub async fn check(deps: &Deps, req: CheckRequest) -> Result<CheckResponse, HarnessError> {
-    let session_id = &req.session_id;
-    let Some(policy) = policy_of(deps, session_id).await? else {
-        return Err(HarnessError::rejected(
+/// The conversation's policy, or `not_limited`.
+async fn limits_of(deps: &Deps, session_id: &str) -> Result<FunctionPolicy, HarnessError> {
+    policy_of(deps, session_id).await?.ok_or_else(|| {
+        HarnessError::rejected(
             "not_limited",
             format!(
                 "conversation `{session_id}` has no limits: the agent's own rules are all there is"
             ),
             serde_json::json!({ "session_id": session_id }),
-        ));
-    };
+        )
+    })
+}
+
+pub async fn check(deps: &Deps, req: CheckRequest) -> Result<CheckResponse, HarnessError> {
+    let session_id = &req.session_id;
+    let policy = limits_of(deps, session_id).await?;
     let answer = match shell::read(&req.command) {
         Reading::Elsewhere => CheckResponse {
             calls_iii: false,
@@ -128,15 +154,44 @@ pub async fn check(deps: &Deps, req: CheckRequest) -> Result<CheckResponse, Harn
                 tracing::warn!(session_id, %error, "could not read what a conversation always allows; the person is asked");
                 Vec::new()
             });
-            let (decision, reason) = judge(&policy, &call, &always);
+            let judged = judge(&policy, &call, &always);
             CheckResponse {
+                choice: (judged.decision == Decision::Ask && !judged.each)
+                    .then(|| always_here(&name_of(&call)).choice()),
                 function_id: Some(call.function_id),
                 namespace: call.namespace.filter(|ns| ns != COMMAND_LINE_NAMESPACE),
-                ..CheckResponse::new(decision, reason)
+                ..CheckResponse::new(judged.decision, judged.reason)
             }
         }
     };
     Ok(answer)
+}
+
+/// Keep the person's "always" for a function of the kind [`check`] offers it
+/// for: judged again here, by the policy the conversation has now.
+pub async fn allow_always(deps: &Deps, req: AlwaysRequest) -> Result<GetResponse, HarnessError> {
+    let policy = limits_of(deps, &req.session_id).await?;
+    let call = Call {
+        function_id: req.function_id,
+        namespace: req.namespace,
+        given: Vec::new(),
+    };
+    let judged = judge(&policy, &call, &[]);
+    if judged.decision == Decision::Deny || judged.each {
+        return Err(HarnessError::rejected(
+            "asked_every_time",
+            format!(
+                "`{}` is not one the person can always allow in this conversation",
+                call.function_id
+            ),
+            serde_json::json!({ "function_id": call.function_id }),
+        ));
+    }
+    if judged.decision == Decision::Ask {
+        keep_always(deps, &req.session_id, &name_of(&call)).await?;
+    }
+    let session_id = req.session_id;
+    get(deps, SessionRequest { session_id }).await
 }
 
 pub async fn get(deps: &Deps, req: SessionRequest) -> Result<GetResponse, HarnessError> {
@@ -173,14 +228,34 @@ fn never(function_id: &str) -> String {
     format!("Agents never call {function_id}: that is for the person's own screen.")
 }
 
-fn judge(policy: &FunctionPolicy, call: &Call, always: &[String]) -> (Decision, Option<String>) {
+fn namespace_of(call: &Call) -> &str {
+    call.namespace.as_deref().unwrap_or(COMMAND_LINE_NAMESPACE)
+}
+
+fn name_of(call: &Call) -> String {
+    function_name(&call.function_id, namespace_of(call))
+}
+
+struct Judged {
+    decision: Decision,
+    reason: Option<String>,
+    /// Asked about every time, whatever the person said before.
+    each: bool,
+}
+
+fn judge(policy: &FunctionPolicy, call: &Call, always: &[String]) -> Judged {
+    let judged = |decision, reason, each| Judged {
+        decision,
+        reason,
+        each,
+    };
     let id = call.function_id.as_str();
-    let namespace = call.namespace.as_deref().unwrap_or(COMMAND_LINE_NAMESPACE);
+    let namespace = namespace_of(call);
     if agents_never_call(id) {
-        return (Decision::Deny, Some(never(id)));
+        return judged(Decision::Deny, Some(never(id)), false);
     }
     if let Some(reason) = own_records(id, &call.given) {
-        return (Decision::Deny, Some(reason.into()));
+        return judged(Decision::Deny, Some(reason.into()), false);
     }
     let verdict = match CompiledPolicy::from(Some(policy)).verdict(namespace, id) {
         // From a shell these reach the harness as the person's own: a
@@ -189,16 +264,16 @@ fn judge(policy: &FunctionPolicy, call: &Call, always: &[String]) -> (Decision, 
         verdict => verdict,
     };
     match verdict {
-        Verdict::Run => (Decision::Allow, None),
+        Verdict::Run => judged(Decision::Allow, None, false),
         Verdict::Ask { each } if allowed_here(each, always, id, namespace) => {
-            (Decision::Allow, None)
+            judged(Decision::Allow, None, false)
         }
-        Verdict::Ask { .. } => (Decision::Ask, None),
+        Verdict::Ask { each } => judged(Decision::Ask, None, each),
         Verdict::Refuse => {
             let reason = format!(
                 "{id} is not allowed in this conversation. Tell the person if you need it; do not look for another way."
             );
-            (Decision::Deny, Some(reason))
+            judged(Decision::Deny, Some(reason), false)
         }
     }
 }

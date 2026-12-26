@@ -35,6 +35,9 @@
         "description": "`false`: not for these limits to judge.",
         "type": "boolean"
       },
+      "choice": {
+        "description": "With `ask`: the choice the card may offer beside this once and no (`choices[]` of a permission card). The person's yes to it goes to `harness::limits::always`."
+      },
       "decision": {
         "$ref": "#/definitions/Decision"
       },

@@ -29,6 +29,14 @@ pub struct Always {
     pub rule: Value,
 }
 
+impl Always {
+    /// As a card's `choices` have it.
+    pub fn choice(&self) -> Value {
+        json!({ "id": self.id, "label": self.label, "kind": "allow_always",
+            "scope": self.scope, "rule": self.rule })
+    }
+}
+
 /// A card about to be shown.
 pub struct CallCard<'a> {
     pub record: &'a TurnRecord,
@@ -105,12 +113,7 @@ pub async fn open(deps: &Deps, asked: CallCard<'_>) -> Result<(), HarnessError> 
     let mut choices =
         vec![json!({ "id": "allow_once", "label": ALLOW_ONCE, "kind": "allow_once" })];
     let offered = always.as_ref().map_or("none", |always| always.offered);
-    if let Some(always) = always {
-        choices.push(
-            json!({ "id": always.id, "label": always.label, "kind": "allow_always",
-            "scope": always.scope, "rule": always.rule }),
-        );
-    }
+    choices.extend(always.iter().map(Always::choice));
     choices.push(json!({ "id": "deny", "label": DENY, "kind": "deny" }));
     let plain = card
         .get("plain")

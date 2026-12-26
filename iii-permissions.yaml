@@ -345,6 +345,7 @@ rules:
   - '!harness::limits::check'
   - '!harness::limits::get'
   - '!harness::limits::forget'
+  - '!harness::limits::always'
   # The accounts' week split by project reads tmux's measure of the usage
   # outside the Chat, which agents are denied (chat-projects phase 4).
   - '!harness::metrics::account-split'

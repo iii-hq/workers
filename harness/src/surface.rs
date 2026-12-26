@@ -199,6 +199,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::limits::check::SessionRequest, crate::limits::check::ForgetResponse>(
             crate::limits::check::FORGET_ID,
         ),
+        spec::<crate::limits::check::AlwaysRequest, crate::limits::check::GetResponse>(
+            crate::limits::check::ALWAYS_ID,
+        ),
         // chat-projects phase 4
         spec::<crate::accounts::RetryRequest, crate::accounts::RetryResponse>(
             crate::accounts::RETRY_ID,
