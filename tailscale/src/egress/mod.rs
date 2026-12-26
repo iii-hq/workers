@@ -15,6 +15,7 @@
 //! moment the route is defined ([`listeners`]), so no other local process can take them first.
 
 pub mod config;
+mod connect;
 mod daemon;
 pub mod decide;
 pub mod exit_address;
@@ -477,7 +478,10 @@ impl Egress {
                 tracing::error!(
                     "an egress pass did not end in time; stopping every route daemon by its pid"
                 );
-                self.gates.lock().unwrap().clear();
+                // The stuck pass still holds the routes, so nothing else closes their gates.
+                for behind in std::mem::take(&mut *self.gates.lock().unwrap()).into_values() {
+                    behind.gate.close();
+                }
                 daemon::stop_listed().await;
             }
         }

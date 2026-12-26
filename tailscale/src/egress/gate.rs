@@ -23,6 +23,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
+use super::connect;
+use super::listeners::Kind;
+
 /// `ipn.Running`.
 const RUNNING: i64 = 6;
 /// `NotifyInitialState | NotifyInitialPrefs`: the first message carries the state and prefs;
@@ -293,7 +296,7 @@ pub type Upstream = Arc<dyn Fn() -> Option<(Admission, u16)> + Send + Sync>;
 /// it otherwise (no daemon yet, or the route down), and cuts it when the gate closes. The
 /// listener is bound as soon as the route is defined, so the port is the worker's before the
 /// route ever comes up.
-pub async fn serve(listener: TcpListener, upstream: Upstream) {
+pub async fn serve(listener: TcpListener, kind: Kind, upstream: Upstream) {
     // Every connection it passes on is its own task's: when this one is stopped (its route
     // removed, its port changed), they all end with it.
     let mut connections = tokio::task::JoinSet::new();
@@ -312,28 +315,44 @@ pub async fn serve(listener: TcpListener, upstream: Upstream) {
             drop(client);
             continue;
         };
-        connections.spawn(forward(client, inner_port, admission));
+        connections.spawn(forward(client, kind, inner_port, admission));
     }
 }
 
 /// Passes one connection on to the daemon's proxy at `inner_port` while its `admission` holds,
-/// and cuts it when that ends.
-async fn forward(mut client: TcpStream, inner_port: u16, admission: Admission) {
+/// and cuts it when that ends. A SOCKS5 connection the daemon leaves unanswered gets a second one
+/// ([`connect::carry`]).
+async fn forward(client: TcpStream, kind: Kind, inner_port: u16, admission: Admission) {
     let still = admission.clone();
-    let passing = async {
-        let mut inner = TcpStream::connect(("127.0.0.1", inner_port)).await?;
-        // Closed while connecting: nothing is passed on.
-        if still.holds() {
-            tokio::io::copy_bidirectional(&mut client, &mut inner).await?;
+    let carried = async move {
+        match kind {
+            Kind::Socks5 => {
+                let open = || still.holds();
+                connect::carry(client, inner_port, connect::SECOND_AFTER, open).await
+            }
+            Kind::Http => pipe(client, inner_port, &still).await,
         }
-        std::io::Result::Ok(())
     };
     tokio::select! {
         // A close wins over bytes waiting to be passed on.
         biased;
         _ = admission.ended() => {}
-        _ = passing => {}
+        _ = carried => {}
     }
+}
+
+/// Passes `client` on as it comes.
+async fn pipe(
+    mut client: TcpStream,
+    inner_port: u16,
+    admission: &Admission,
+) -> std::io::Result<()> {
+    let mut inner = TcpStream::connect(("127.0.0.1", inner_port)).await?;
+    // Closed while connecting: nothing is passed on.
+    if admission.holds() {
+        tokio::io::copy_bidirectional(&mut client, &mut inner).await?;
+    }
+    Ok(())
 }
 
 /// Follows the daemon's IPN bus at `socket` for as long as the route runs. While it cannot,
@@ -575,7 +594,12 @@ mod tests {
             .await
             .unwrap();
         let (client, _) = route.accept().await.unwrap();
-        let forwarding = tokio::spawn(forward(client, address.port(), gate.admit().unwrap()));
+        let forwarding = tokio::spawn(forward(
+            client,
+            Kind::Http,
+            address.port(),
+            gate.admit().unwrap(),
+        ));
         tokio::time::sleep(short).await;
         assert!(!forwarding.is_finished(), "it waits for the daemon");
         gate.shut();
@@ -684,6 +708,56 @@ mod tests {
                 .expect("a connection from before the close is cut");
             assert!(gate.admit().unwrap().holds(), "a new one goes through");
         }
+    }
+
+    #[tokio::test]
+    async fn no_second_connection_starts_for_a_client_from_before_a_close() {
+        use tokio::io::AsyncReadExt;
+        let gate = Gate::new();
+        gate.running.store(true, Ordering::SeqCst);
+        let lease = Duration::from_secs(60);
+        gate.open_if(gate.epoch(), lease).unwrap();
+        let admission = gate.admit().unwrap();
+
+        // A daemon that accepts and never answers a request.
+        let daemon = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = daemon.local_addr().unwrap().port();
+        let connections = Arc::new(AtomicU64::new(0));
+        let seen = connections.clone();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                let (mut inner, _) = daemon.accept().await.unwrap();
+                seen.fetch_add(1, Ordering::SeqCst);
+                inner.read_exact(&mut [0; 3]).await.unwrap();
+                inner.write_all(&[5, 0]).await.unwrap();
+                held.push(inner);
+            }
+        });
+        let route = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut caller = TcpStream::connect(route.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (client, _) = route.accept().await.unwrap();
+        // Without what cuts the connection, which may run too late.
+        let after = Duration::from_millis(500);
+        let carried = tokio::spawn(connect::carry(client, port, after, move || {
+            admission.holds()
+        }));
+        caller.write_all(&[5, 1, 0]).await.unwrap();
+        caller.read_exact(&mut [0; 2]).await.unwrap();
+        caller
+            .write_all(&[5, 1, 0, 1, 192, 0, 2, 1, 0, 80])
+            .await
+            .unwrap();
+
+        // Closed and open again before the second connection is due.
+        gate.shut();
+        gate.open_if(gate.epoch(), lease).unwrap();
+        tokio::time::sleep(after * 3).await;
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+        assert!(!carried.is_finished(), "the first is still waited for");
+        carried.abort();
     }
 
     #[tokio::test]
