@@ -34,6 +34,7 @@ vi.mock('@/lib/panel-context', () => ({
   requestPanelOpen: mocks.requestPanelOpen,
 }))
 
+import { LIVE_CHECKS_MS } from '@/hooks/use-live-checks'
 import { ChatContextPanel } from './ChatContextPanel'
 
 const GIT: Record<string, string> = {
@@ -700,7 +701,9 @@ describe('ChatContextPanel', () => {
 
     it('shows counts and failing checks, and offers the actions', async () => {
       const view = await open()
-      const row = view.querySelector('section[aria-label="Pull requests"]')
+      const row = view.querySelector(
+        'section[aria-label="Pull requests and issues"]',
+      )
       expect(row?.textContent).toContain('+447')
       expect(row?.textContent).toContain('−50')
       expect(row?.textContent).toContain('1 failing')
@@ -725,6 +728,58 @@ describe('ChatContextPanel', () => {
           item(label)?.querySelector('[data-menu-checkbox]'),
         ).not.toBeNull()
       }
+    })
+
+    it('counts running checks, and reads them again until they end', async () => {
+      const buckets = (pending: number) =>
+        Array.from({ length: 22 }, (_, i) => ({
+          bucket: i < pending ? 'pending' : 'pass',
+        }))
+      let checks = [...buckets(9), { bucket: 'skipping' }]
+      mocks.call.mockImplementation((fn: string, payload) =>
+        fn === 'github::exec' && payload.args[1] === 'checks'
+          ? Promise.resolve({
+              value: {
+                exit_code: 8,
+                stdout: JSON.stringify(checks),
+                stderr: '',
+              },
+            })
+          : respond(fn, payload),
+      )
+      const timers = vi.spyOn(window, 'setInterval')
+      const view = await render(chat('main', { workingDir: '/work/repo' }))
+      const section = view.querySelector(
+        'section[aria-label="Pull requests and issues"]',
+      )
+      expect(section?.textContent).toContain('9 of 22 running')
+      expect(
+        view.querySelector('[aria-label$="checks: 9 of 22 running"]'),
+      ).not.toBeNull()
+
+      const tick = async () => {
+        const live = timers.mock.calls
+          .filter(([, every]) => every === LIVE_CHECKS_MS)
+          .at(-1)?.[0] as () => void
+        await act(async () => {
+          live()
+          await new Promise((resolve) => setTimeout(resolve, 0))
+        })
+      }
+      checks = buckets(3)
+      await tick()
+      expect(section?.textContent).toContain('3 of 22 running')
+      expect(ghCalls().filter((c) => c.startsWith('pr list'))).toHaveLength(1)
+
+      checks = buckets(0)
+      await tick()
+      expect(section?.textContent).toContain('22 passed')
+      // It may have merged by itself: the pull request is read once more.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+      expect(ghCalls().filter((c) => c.startsWith('pr list'))).toHaveLength(2)
+      timers.mockRestore()
     })
 
     it('turns merge when ready on with gh and reads the PR again', async () => {
