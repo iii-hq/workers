@@ -271,6 +271,19 @@ describe('a reply that streams', () => {
     expect(handled(before.target)).toBe(false)
   })
 
+  it('observes nothing anew when it was closed just before a state came', () => {
+    const { client, of } = engine()
+    const off = subscribeSessionTranscript(client, CHAT, {
+      onMessageAdded: vi.fn(),
+      onMessageUpdated: vi.fn(),
+    })
+    const [streamed] = of('streamed')
+    off()
+    streamed.state?.('active')
+    for (const kind of ['added', 'updated', 'streamed'])
+      expect(of(kind)).toHaveLength(0)
+  })
+
   it('reads a running reply once more when it is back to whole copies', async () => {
     const { client, of, send, read } = engine()
     const onMessageUpdated = vi.fn()

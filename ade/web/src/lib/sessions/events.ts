@@ -47,6 +47,7 @@ function bind<P>(
   const offHandler = client.on(localFnId, (payload: unknown) => {
     if (payload && typeof payload === 'object') onEvent(payload as P)
   })
+  let on = true
   // `on()` registers under `<fn>::<browserId>`; the observer targets that id.
   let offObserver: () => void
   try {
@@ -54,13 +55,13 @@ function bind<P>(
       { function_id: functionId, ...(filters ? { filters } : {}) },
       `${localFnId}::${client.browserId}`,
       undefined,
-      onState,
+      // One that was on its way when this ended would start observers anew.
+      onState && ((state) => on && onState(state)),
     )
   } catch (error) {
     offHandler()
     throw error
   }
-  let on = true
   let leaving: ReturnType<typeof setTimeout> | undefined
   return (handlerStaysMs) => {
     if (!handlerStaysMs) {
