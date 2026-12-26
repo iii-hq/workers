@@ -10,20 +10,22 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **A question waits for the person, and an "always" is never chosen for them.**
   With `"auto_allow": true`, and in a chat on Full, three kinds
   of request now show a card: one whose only way to allow is `allow_always`,
-  a question an agent sends as a permission request, and a form or a link an
-  MCP server sends through Codex. Every other approval is still allowed at
-  once, with the first `allow_once` option.
+  a question an agent sends as a permission request, and what an MCP server
+  asks through Codex, a form with no fields (a yes or no) or a link. Every
+  other approval is still allowed at once, with the first `allow_once` option.
   - **A chat nobody watches can now wait at a card where it went on before.**
     If you set `"auto_allow": true` for such chats, look in on them, or stop
     the turn. Between turns, when no card can open, these requests are
     cancelled with a notice.
-  - A question's card keeps up to 12 choices, where it had at most four, and
-    no longer has a "Something else" row. The card of a form or a link shows the
-    server's whole message and the whole address.
-  - **In every chat, some requests are now declined with a notice** instead of
-    showing a card that leaves something out: a question with more than 12
-    choices, and a form or a link whose message or address is longer than 2,048
-    characters, or whose address has characters outside plain ASCII.
+  - **In every chat, a question with 5 to 12 choices gets a card with all of
+    them.** Before, only the first of each kind was kept, and with one kind the
+    question was declined. With more than 12 it is declined with a notice.
+  - The card of such a form or link shows the server's whole message and the
+    whole address. **In every chat, one that can't be shown whole is now declined
+    with a notice:** a message or an address longer than 2,048 characters, an
+    address with a space or characters outside plain ASCII, or a link with none.
+  - The cards of these questions, forms and links have no "Something else" row:
+    what was typed there never reached the agent.
 - **Agents ask by default: a permission request follows the chat's permission
   mode.** With no `auto_allow` in the entry, an agent's permission request
   was allowed with no card in every chat. It is now allowed only in a chat on
@@ -34,7 +36,8 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
     on Full. Without that, a chat nobody watches, such as a delegated one,
     waits at its first permission request until someone answers the card.
   - `true`, `"edits"` and `false` count as before, except for the requests in
-    the entry above, and win over the chat's mode. A mode picked in the agent's own list still makes that chat ask.
+    the entry above, and win over the chat's mode. A mode picked in the agent's
+    own list still makes that chat ask.
   - The new value `"chat"` is the default written out. An acp-client from
     before it doesn't take it: remove it before you go back.
   - The options view's `auto_allow_level` can be `"chat"`.

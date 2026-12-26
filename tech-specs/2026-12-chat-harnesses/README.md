@@ -342,14 +342,16 @@ the code as the design read it, before Part 2.
 
 An ACP agent's permission request becomes that question card, unless
 `acp-client` allows it by itself. By default the chat's permission mode decides
-(`approval::get-settings`, read per request): on Full the request is allowed,
+(`approval::get-settings`, read per request): on Full an approval is allowed,
 on Manual and Auto, or with no answer from approval-gate, it is a card. The
 `acp-client` entry's `auto_allow` overrides that for every chat: `true` allows
-each request, `"edits"` reads and file changes in the chat's folder, `false`
-none, and a value it does not know reads as `false`. Where every request is
-allowed, the worker answers each one made during a turn at once with its first `allow_once`
-option, else its first `allow_always` option, and opens no card: the agent
-then acts with no approval from iii, as in its own `auto` mode. The setting
+each approval, `"edits"` reads and file changes in the chat's folder, `false`
+none, and a value it does not know reads as `false`. Where every approval is
+allowed, the worker answers each one made during a turn at once with its first
+`allow_once` option and opens no card: the agent then acts with no approval
+from iii, as in its own `auto` mode. A request with no `allow_once` option, a
+question sent as a permission request, and an MCP server's yes or no or link
+that Codex hands on still get a card. The setting
 is read per request, and a re-read of the entry that fails turns it off. A
 request with no allow option takes the usual path: a card, or declined when
 it cannot be one. A request that comes while a card is open waits for its

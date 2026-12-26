@@ -210,7 +210,7 @@ describe('AgentOptionsMenu', () => {
   it('says what happens to requests, and when a change applies', async () => {
     const menu = await open(handle())
     expect(menu?.textContent).toContain(
-      'This chat shows you each request. On Full, every request is allowed.',
+      'This chat shows you each request. On Full, every approval is allowed.',
     )
     expect(menu?.textContent).not.toContain('Takes effect')
     expect(row("Use the settings' default")).toBeUndefined()
@@ -220,11 +220,11 @@ describe('AgentOptionsMenu', () => {
     const note = (view: AgentOptionsView, mode: PermissionMode | null) =>
       agentOptionsNotes(view, false, mode).at(-1)
     const asks =
-      'This chat shows you each request. On Full, every request is allowed.'
+      'This chat shows you each request. On Full, every approval is allowed.'
     expect(note(codex, 'manual')).toBe(asks)
     expect(note(codex, 'auto')).toBe(asks)
     expect(note(codex, 'full')).toBe(
-      'This chat is on Full, so every request is allowed. Switch to Manual to be asked.',
+      'This chat is on Full, so every approval is allowed. Switch to Manual to be asked.',
     )
     // No approval gate, so no mode to change.
     expect(note(codex, null)).toBe('This chat shows you each request.')
@@ -258,7 +258,7 @@ describe('AgentOptionsMenu', () => {
     expect(requestsRule({ ...codex, autoAllow: false })).toBe('Shows requests')
     expect(requestsRule({ ...all, asks: true })).toBe('Shows requests')
     expect(agentOptionsNotes(all, false, 'manual')).toEqual([
-      'acp-client allows every request in this chat. Pick a mode to be asked.',
+      'acp-client allows every approval in this chat. Pick a mode to be asked.',
     ])
     await open(handle(all))
     expect(trigger()?.getAttribute('aria-label')).toBe(
@@ -363,7 +363,7 @@ describe('AgentOptionsMenu', () => {
       document.getElementById(pill?.getAttribute('aria-describedby') ?? '')
         ?.textContent,
     ).toBe(
-      'This chat shows you each request. On Full, every request is allowed.',
+      'This chat shows you each request. On Full, every approval is allowed.',
     )
   })
 
