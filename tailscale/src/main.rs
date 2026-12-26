@@ -6,7 +6,9 @@ use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, register_worker};
 
 use tailscale::config::WorkerConfig;
-use tailscale::{configuration, functions, manifest, ui};
+use tailscale::{configuration, functions, guard, manifest, ui};
+
+mod signals;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -25,26 +27,45 @@ struct Cli {
     manifest: bool,
 }
 
-async fn wait_for_shutdown_signal() -> Result<()> {
-    #[cfg(unix)]
-    {
-        let mut sigterm =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-        tokio::select! {
-            result = tokio::signal::ctrl_c() => result?,
-            _ = sigterm.recv() => {}
-        }
-        Ok(())
-    }
-    #[cfg(not(unix))]
-    {
-        tokio::signal::ctrl_c().await?;
-        Ok(())
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    // The routes' daemons are reaped by this worker, which keeps their pids until it does: a
+    // parent that left SIGCHLD ignored would have the kernel reap them first, and free their
+    // pids for reuse. Before the runtime starts, while this is the only thread.
+    signals::reap_own_children().context("taking SIGCHLD back")?;
+    // At least two threads, so that one held up leaves another for the stop signals.
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get().max(2));
+    let runtime = Background(Some(
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(threads)
+            .enable_all()
+            .build()?,
+    ));
+    runtime.block_on(run(cli))
+}
+
+/// The worker's runtime, shut down without waiting for its threads however `run` ends (done,
+/// failed or panicked): a file call that never returns would otherwise hold the exit forever.
+struct Background(Option<tokio::runtime::Runtime>);
+
+impl Background {
+    fn block_on<F: std::future::Future>(&self, future: F) -> F::Output {
+        self.0
+            .as_ref()
+            .expect("the runtime is there until dropped")
+            .block_on(future)
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
+impl Drop for Background {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+async fn run(cli: Cli) -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -52,7 +73,6 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    let cli = Cli::parse();
     if cli.manifest {
         println!(
             "{}",
@@ -100,20 +120,33 @@ async fn main() -> Result<()> {
     let config = configuration::fetch_config(&iii)
         .await
         .map_err(anyhow::Error::msg)
-        .context("loading tailscale configuration")?
-        .into_shared();
+        .context("loading tailscale configuration")?;
+    let config = guard::at_start(config).into_shared();
 
-    functions::register_all(&iii, config.clone());
-    configuration::observe_config_changes(&iii, config);
+    // Listening before any route's daemon starts: from here on a stop signal reaches
+    // `egress.shutdown` below.
+    let mut signals = signals::Signals::install().context("listening for stop signals")?;
+    let egress = functions::register_all(&iii, config.clone());
+    let routes = egress.clone();
+    configuration::observe_config_changes(&iii, config, move || routes.wake());
     ui::register(&iii);
 
     tracing::info!(
         "tailscale worker ready: {} functions registered",
         tailscale::functions::catalog().len()
     );
-    wait_for_shutdown_signal().await?;
-    tracing::info!("tailscale worker shutting down");
-    iii.shutdown_async().await;
+    let signal = signals.first().await;
+    tracing::info!(signal, "tailscale worker shutting down");
+    signals.exit_on_second();
+    // The routes' daemons go first: a worker that only dropped its connection would leave them
+    // running, holding their ports and state folders.
+    egress.shutdown().await;
+    if tokio::time::timeout(tailscale::ENGINE_GOODBYE, iii.shutdown_async())
+        .await
+        .is_err()
+    {
+        tracing::warn!("the engine connection did not close in time");
+    }
     Ok(())
 }
 

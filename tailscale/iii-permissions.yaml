@@ -39,3 +39,8 @@ rules:
   - tailscale::lock::status
   - tailscale::accounts::list
   - tailscale::metrics
+  # egress::use, routes::set and routes::remove change where traffic leaves, so
+  # they fall through to needs_approval.
+  - tailscale::egress::status
+  - tailscale::egress::verify
+  - tailscale::egress::routes::list

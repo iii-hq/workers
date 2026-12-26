@@ -1,7 +1,10 @@
 //! A stand-in for what the admin API functions talk to: the admin API itself
 //! (a `wiremock` server on loopback) and the engine functions they call
-//! (`auth::get_token`, `secrets::*`, `state::*`), kept in memory.
+//! (`auth::get_token`, `secrets::*`, `state::*`, `configuration::*`), kept in memory.
+//! [`socket`] serves the same engine over the SDK's WebSocket, for the worker binary.
 #![allow(dead_code)]
+
+pub mod socket;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -23,6 +26,8 @@ pub struct Engine {
     pub claimed: Vec<String>,
     /// Every call made, in order: (function id, payload).
     pub calls: Vec<(String, Value)>,
+    /// The worker's own settings entry.
+    pub config: Option<Value>,
 }
 
 pub type Shared = Arc<Mutex<Engine>>;
@@ -34,7 +39,7 @@ pub fn engine(shared: Shared) -> EngineCall {
     })
 }
 
-fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, String> {
+pub fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, String> {
     let mut engine = shared.lock().unwrap();
     engine
         .calls
@@ -82,6 +87,18 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
             engine.secrets.insert(name, (text("value"), consumers));
             Ok(json!({ "swapped": true }))
         }
+        "configuration::ensure" => Ok(json!({ "id": text("id") })),
+        "configuration::get" => {
+            let mut value = engine.config.clone().unwrap_or(Value::Null);
+            if payload["raw"] != true {
+                fill_in(&mut value);
+            }
+            Ok(json!({ "id": text("id"), "value": value }))
+        }
+        "configuration::set" => {
+            engine.config = Some(payload["value"].clone());
+            Ok(json!({ "id": text("id") }))
+        }
         "state::claim-namespace" => {
             for scope in payload["scopes"].as_array().into_iter().flatten() {
                 engine.claimed.push(scope.as_str().unwrap().to_string());
@@ -115,6 +132,25 @@ fn answer(shared: &Shared, function_id: &str, payload: Value) -> Result<Value, S
     }
 }
 
+/// Every `${NAME:default}` string in `value` as its default, as the configuration worker answers
+/// a read that is not `raw`.
+fn fill_in(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            if let Some((_, default)) = text
+                .strip_prefix("${")
+                .and_then(|rest| rest.strip_suffix('}'))
+                .and_then(|rest| rest.split_once(':'))
+            {
+                *text = default.to_string();
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(fill_in),
+        Value::Object(fields) => fields.values_mut().for_each(fill_in),
+        _ => {}
+    }
+}
+
 pub struct World {
     pub server: MockServer,
     pub engine: Shared,
@@ -123,6 +159,14 @@ pub struct World {
 
 /// A stand-in API and engine. `token_hook` is what `auth::get_token` answers.
 pub async fn world(token_hook: Option<Value>, configure: impl FnOnce(&mut ApiConfig)) -> World {
+    world_with(token_hook, |config| configure(&mut config.api)).await
+}
+
+/// [`world`], with the whole worker configuration to set.
+pub async fn world_with(
+    token_hook: Option<Value>,
+    configure: impl FnOnce(&mut WorkerConfig),
+) -> World {
     allow_loopback();
     let server = MockServer::start().await;
     let engine: Shared = Arc::new(Mutex::new(Engine {
@@ -131,7 +175,7 @@ pub async fn world(token_hook: Option<Value>, configure: impl FnOnce(&mut ApiCon
     }));
     let mut config = WorkerConfig::default();
     config.api.base_url = server.uri();
-    configure(&mut config.api);
+    configure(&mut config);
     config.validate().expect("test configuration is valid");
     let api = Api::new(config.into_shared(), self::engine(engine.clone()));
     World {
@@ -151,4 +195,17 @@ pub fn allow_loopback() {
 /// A token from `auth::get_token`, as a credential vault would answer.
 pub fn hook_token() -> Option<Value> {
     Some(json!({ "access_token": "hook-token", "expires_at": 4_102_444_800u64 }))
+}
+
+/// A free port below the ephemeral range, which the worker's daemons draw their own ports from: a
+/// port not held for a moment must not be handed to one of them.
+pub fn route_port() -> u16 {
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    let base = 20_000 + (std::process::id() % 500) as u16 * 20;
+    loop {
+        let port = base + NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 2_000;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
