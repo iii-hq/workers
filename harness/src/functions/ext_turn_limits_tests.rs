@@ -341,6 +341,10 @@ async fn the_worker_knows_which_messages_a_person_wrote() {
     assert_eq!(person(last_turn(&stack)), Some(json!(true)));
     send("and this", Some("k3"), chats()).await;
     assert_eq!(person(stack.calls(STEER).pop().unwrap()), Some(json!(true)));
+    // Said aloud: "Allow once" would answer the card that just opened.
+    let aloud = json!({ "voice": {} });
+    send("Allow once", Some("k3b"), aloud).await;
+    assert_eq!(person(stack.calls(STEER).pop().unwrap()), None);
     // Neither the command line, nor what an agent's own call brings.
     send("!ls", None, chats()).await;
     assert_eq!(person(stack.calls(STEER).pop().unwrap()), None);
