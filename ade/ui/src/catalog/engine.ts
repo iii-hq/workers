@@ -79,15 +79,6 @@ function num(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
-function counts(value: unknown): Record<string, number> {
-  if (!isRecord(value)) return {}
-  const out: Record<string, number> = {}
-  for (const [key, n] of Object.entries(value)) {
-    if (typeof n === 'number') out[key] = n
-  }
-  return out
-}
-
 /** `null` and absent both mean "no description"; anything else is dropped. */
 function description(value: unknown): string | null | undefined {
   if (value === null) return null

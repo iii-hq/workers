@@ -42,6 +42,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+const prefilled = (value: unknown) => pretty(value) || '{}'
+
 export function InvokePanel({
   host,
   functionId,
@@ -68,7 +70,7 @@ export function InvokePanel({
   runRef?: MutableRefObject<(() => void) | null>
 }) {
   useDateTimeFormat()
-  const [body, setBody] = useState('{}')
+  const [body, setBody] = useState(() => (prefill ? prefilled(prefill.value) : templateFromSchema(requestSchema)))
   const [running, setRunning] = useState(false)
   const [attempts, setAttempts] = useState<Attempt[]>([])
   const [invalid, setInvalid] = useState<string | null>(null)
@@ -77,19 +79,24 @@ export function InvokePanel({
   // drops the previous function's attempts with it. Keyed on the schema's
   // CONTENT, not its identity — live catalog refreshes rebuild the object
   // every tick, and resetting on identity would wipe a body mid-edit.
-  const schemaKey = JSON.stringify(requestSchema) ?? 'none'
-  useEffect(() => {
+  // Compared while rendering, not in an effect: effects also run when the page
+  // comes back to the screen, and would wipe what was typed.
+  const selection = JSON.stringify([functionId, namespace, requestSchema])
+  const [shown, setShown] = useState(selection)
+  if (shown !== selection) {
+    setShown(selection)
     setBody(templateFromSchema(requestSchema))
     setAttempts([])
     setInvalid(null)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [functionId, namespace, schemaKey])
-
-  useEffect(() => {
-    if (!prefill) return
-    setBody(pretty(prefill.value) || '{}')
-    setInvalid(null)
-  }, [prefill])
+  }
+  const [filled, setFilled] = useState(prefill)
+  if (filled !== prefill) {
+    setFilled(prefill)
+    if (prefill) {
+      setBody(prefilled(prefill.value))
+      setInvalid(null)
+    }
+  }
 
   const completions = useMemo(() => schemaFieldNames(requestSchema), [requestSchema])
 
@@ -147,13 +154,13 @@ export function InvokePanel({
   }
   const stop = () => stopRef.current?.()
 
-  if (runRef) runRef.current = run
   useEffect(() => {
+    if (!runRef) return
+    runRef.current = run
     return () => {
-      if (runRef) runRef.current = null
+      runRef.current = null
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  })
 
   const request = (
     <>

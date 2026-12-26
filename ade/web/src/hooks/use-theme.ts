@@ -92,6 +92,8 @@ export function useTheme(): [Theme, (next: Theme) => void] {
       const next = readTheme()
       setThemeState((prev) => (prev === next ? prev : next))
     }
+    // It may have changed while the page was out of sight.
+    sync()
     const observer = new MutationObserver(sync)
     observer.observe(root, {
       attributes: true,

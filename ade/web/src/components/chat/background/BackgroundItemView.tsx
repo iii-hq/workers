@@ -229,6 +229,8 @@ function ViewBody({
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      // Nobody waits for the answer any more: it can be asked again.
+      setFinding((now) => (now === 'finding' ? 'idle' : now))
     }
   }, [])
   const showInTranscript = onShowInTranscript

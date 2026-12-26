@@ -8,7 +8,7 @@
  */
 
 import { Button, CodeEditor, type Host, JsonHighlight, StatusPanel } from '@iii-dev/console-ui'
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { type InvokeOutcome, invoke } from './engine'
 import { pretty } from './schema'
 
@@ -24,13 +24,17 @@ export function QueuePublish({ host, topic }: { host: Host; topic: string }) {
   const activeTopic = useRef(topic)
   activeTopic.current = topic
 
-  useEffect(() => {
+  // Compared while rendering, not in an effect: effects also run when the page
+  // comes back to the screen, and would wipe what was typed.
+  const [shown, setShown] = useState(topic)
+  if (shown !== topic) {
+    setShown(topic)
     setBody('{}')
     setOutcome(null)
     setInvalid(null)
     setConfirming(false)
     setSending(false)
-  }, [topic])
+  }
 
   const publish = async () => {
     let data: unknown

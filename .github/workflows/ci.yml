@@ -1456,6 +1456,14 @@ jobs:
       - name: ade/ui tests
         run: pnpm --filter '@iii-workers/console-worker-ui' test
 
+      # Clicks between workspaces in a real browser, over a made-up engine, and
+      # fails on counts: ade/web/e2e/stress/workspaces.spec.ts.
+      - name: Workspace switching limits
+        working-directory: ade/web
+        run: |
+          pnpm exec playwright install --with-deps --only-shell chromium
+          pnpm test:workspaces
+
   # ──────────────────────────────────────────────────────────────
   # llm-router lifecycle contract: unlike the regular Rust job, this always
   # supplies the pinned engine and therefore cannot silently self-skip the
