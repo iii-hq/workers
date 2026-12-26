@@ -1,8 +1,9 @@
 //! Recursive argument redaction for pending records and denial envelopes.
 //! Pure and immutable — never mutates its input. Ported behavior-for-
 //! behavior from the proven implementation
-//! (harness/src/approval-gate/redact.ts). This is what makes pending
-//! records safe to forward to notification channels.
+//! (harness/src/approval-gate/redact.ts). This is what makes the arguments in
+//! pending records safe to forward to notification channels; a policy's reason
+//! beside them is the policy's own text and is not redacted.
 
 use serde_json::Value;
 

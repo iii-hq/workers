@@ -56,12 +56,30 @@ pub fn default_policy_timeout_ms() -> u64 {
 #[serde(deny_unknown_fields)]
 pub struct PolicyConfig {
     /// Function id the gate calls (in its own namespace) with
-    /// `{ function_id, namespace?, session_id, args }`.
+    /// `{ function_id, namespace?, session_id, args, judged? }`.
     pub function_id: String,
-    /// Budget for one policy call; a call that takes longer is denied
-    /// (`gate_unavailable`). Default 2000; at least 1, below 4000.
+    /// Budget for everything the policy is asked about one call; without an
+    /// answer in time the call is denied (`gate_unavailable`), or held when
+    /// that was the question `always_judge` has asked. Default 2000; at least
+    /// 1, below 4000.
     #[serde(default = "default_policy_timeout_ms")]
     pub timeout_ms: u64,
+    /// Ask this policy only about the functions `always_judge` lists. Every
+    /// other call is decided as with no policy. Default false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub judged_only: bool,
+}
+
+impl PolicyConfig {
+    /// The same policy with what is left of its budget after `spent`: one
+    /// call's questions share one budget. With nothing left it gives no answer.
+    pub fn after(&self, spent: std::time::Duration) -> Self {
+        let spent = u64::try_from(spent.as_millis()).unwrap_or(u64::MAX);
+        Self {
+            timeout_ms: self.timeout_ms.saturating_sub(spent).max(1),
+            ..self.clone()
+        }
+    }
 }
 
 /// JSON Schema for `policy`, inline (no `$ref`) like `rules`, so the
@@ -69,7 +87,7 @@ pub struct PolicyConfig {
 fn policy_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
     serde_json::from_value(json!({
         "type": ["object", "null"],
-        "description": "Optional policy function the gate asks about a call no inline rule matched (the spec's policy step). Inline `rules` are the operator's explicit lines and still win; the policy decides the rest.\n\nThe gate calls `function_id` with { function_id, namespace?, session_id, args } (args whole, credentials replaced: values under credential-named keys and properties the called function's schema marks writeOnly; every value, with args_withheld: true, when that schema cannot be read or walked through, and an allow then holds the call) and expects { decision: \"allow\" | \"deny\" | \"needs_approval\", reason?, rule_id?, matched_constraint? }. A reply without a valid `decision` holds the call; a failed or timed-out call denies it (gate_unavailable). Absent or null: no match holds, as before.",
+        "description": "Optional policy function the gate asks about a call no inline rule matched (the spec's policy step). Inline `rules` are the operator's explicit lines and still win; the policy decides the rest.\n\nThe gate calls `function_id` with { function_id, namespace?, session_id, args, judged? } (args whole, credentials replaced: values under credential-named keys and properties the called function's schema marks writeOnly; every value, with args_withheld: true, when that schema cannot be read or walked through, and an allow then holds the call) and expects { decision: \"allow\" | \"deny\" | \"needs_approval\", reason?, rule_id?, matched_constraint? }. A reply without a valid `decision` holds the call; a failed or timed-out call denies it (gate_unavailable). A function `always_judge` lists is asked about in every mode, with judged: true; there `allow` lets the gate go on as if it were not listed, and no answer to that question holds the call. Absent or null: no match holds, as before.",
         "additionalProperties": false,
         "required": ["function_id"],
         "properties": {
@@ -83,7 +101,12 @@ fn policy_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schem
                 "minimum": 1,
                 "maximum": crate::policy::POLICY_TIMEOUT_LIMIT_MS - 1,
                 "default": default_policy_timeout_ms(),
-                "description": "Budget for one policy call in milliseconds; a slower answer denies the call. Below 4000: the gate hook itself has 5000 ms, and a hold still needs time to write its record."
+                "description": "Budget in milliseconds for everything the policy is asked about one call: a call `always_judge` lists may take two questions, and both have to fit. No answer in time denies the call, or holds it on the judged question. Below 4000: the gate hook itself has 5000 ms, and a hold still needs time to write its record."
+            },
+            "judged_only": {
+                "type": "boolean",
+                "default": false,
+                "description": "Ask the policy only about the functions `always_judge` lists; every other call is decided as with no policy."
             }
         },
         "default": null,
@@ -123,13 +146,19 @@ fn floor_schema(description: &str) -> schemars::schema::Schema {
 
 fn never_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
     floor_schema(
-        "Functions an agent may never call on this deployment: denied in every mode (manual, auto and full), and no grant lifts it. Checked right after the human-only defense, before mode, grants, `rules` and `policy`. Wins over `always_ask`. While this list or `always_ask` is non-empty, configuration writes (`configuration::set`, `ensure`, `register`, `migrate`) are denied to agents in every mode too, so no agent rewrites this entry through them; keep anything else that can change the stored entry (its files, a shell) away from agents.\n\nA list with an invalid pattern is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
+        "Functions an agent may never call on this deployment: denied in every mode (manual, auto and full), and no grant lifts it. Checked right after the human-only defense, before mode, grants, `rules` and `policy`. Wins over `always_ask`. While this list, `always_ask` or `always_judge` is non-empty, configuration writes (`configuration::set`, `ensure`, `register`, `migrate`) are denied to agents in every mode too, so no agent rewrites this entry through them; keep anything else that can change the stored entry (its files, a shell) away from agents.\n\nA list with an invalid pattern is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
     )
 }
 
 fn always_ask_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
     floor_schema(
         "Functions a person must approve every time: held in every mode (manual, auto and full), even when a rule or the auto-mode trust list allows them. Only an `approved_always` grant for that exact function in the session lets a call through, whenever it was made (`approval::approve-always`, which a console calls when a person picks \"approve always\" on a prompt).\n\nA list with an invalid pattern is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
+    )
+}
+
+fn always_judge_schema(_gen: &mut schemars::r#gen::SchemaGenerator) -> schemars::schema::Schema {
+    floor_schema(
+        "Functions whose arguments the `policy` judges in every mode (manual, auto and full), for a call that needs a person only sometimes: a document strangers can read, an address the model made up. `needs_approval` holds the call and `deny` denies it; no mode, trust list, allow rule or `approved_always` grant skips the question or lifts the answer. `allow` lets the gate go on as if the function were not listed, so this list never lets a call run that would not have run anyway. With no `policy`, or one that fails, answers late or answers nothing readable when it judges, the call holds.\n\nA list with an invalid pattern is refused as a whole: the worker does not boot with it, and a hot reload keeps the last good configuration.",
     )
 }
 
@@ -241,6 +270,11 @@ pub struct WorkerConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(schema_with = "always_ask_schema")]
     pub always_ask: Vec<String>,
+    /// Function patterns the `policy` judges in every mode: its `allow` lets
+    /// the ladder go on, and anything short of an answer holds the call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(schema_with = "always_judge_schema")]
+    pub always_judge: Vec<String>,
 }
 
 impl WorkerConfig {
@@ -281,6 +315,8 @@ impl WorkerConfig {
         self.never_patterns().map_err(|e| format!("never: {e}"))?;
         self.always_ask_patterns()
             .map_err(|e| format!("always_ask: {e}"))?;
+        self.always_judge_patterns()
+            .map_err(|e| format!("always_judge: {e}"))?;
         if let Some(policy) = &self.policy {
             if policy.function_id.trim().is_empty() {
                 return Err("policy.function_id must be a non-empty function id".into());
@@ -389,6 +425,22 @@ impl WorkerConfig {
         PatternList::compile(&self.always_ask)
     }
 
+    /// The compiled `always_judge` list.
+    pub fn always_judge_patterns(&self) -> Result<PatternList, String> {
+        PatternList::compile(&self.always_judge)
+    }
+
+    /// The policy to ask about calls `always_judge` does not list, if any.
+    pub fn policy_for_the_rest(&self) -> Option<&PolicyConfig> {
+        self.policy.as_ref().filter(|policy| !policy.judged_only)
+    }
+
+    /// Whether the deployment keeps a floor at all: while it does, no agent
+    /// may write the configuration that holds it.
+    pub fn has_floor(&self) -> bool {
+        !(self.never.is_empty() && self.always_ask.is_empty() && self.always_judge.is_empty())
+    }
+
     /// Rule specs parsed from the configured `rules` array.
     pub fn rule_specs(&self) -> Vec<RuleSpec> {
         parse_rules_from_config(&Value::Array(self.rules.clone()))
@@ -432,6 +484,7 @@ impl Default for WorkerConfig {
             policy: None,
             never: Vec::new(),
             always_ask: Vec::new(),
+            always_judge: Vec::new(),
         }
     }
 }
@@ -548,6 +601,7 @@ mod tests {
             "policy",
             "never",
             "always_ask",
+            "always_judge",
         ] {
             assert!(
                 props.get(field).is_some(),
@@ -647,6 +701,7 @@ mod tests {
             Some(PolicyConfig {
                 function_id: "policy::check_permissions".into(),
                 timeout_ms: 2_000,
+                judged_only: false,
             })
         );
         let cfg = WorkerConfig::from_yaml(
@@ -716,14 +771,17 @@ mod tests {
         let stored = WorkerConfig::default().to_json();
         assert!(stored.get("never").is_none(), "{stored}");
         assert!(stored.get("always_ask").is_none(), "{stored}");
+        assert!(stored.get("always_judge").is_none(), "{stored}");
         let floored = WorkerConfig {
             never: vec!["secrets::*".into()],
             always_ask: vec!["shell::*".into()],
+            always_judge: vec!["web::fetch".into()],
             ..WorkerConfig::default()
         };
         let stored = floored.to_json();
         assert_eq!(stored["never"], json!(["secrets::*"]));
         assert_eq!(stored["always_ask"], json!(["shell::*"]));
+        assert_eq!(stored["always_judge"], json!(["web::fetch"]));
         assert_eq!(WorkerConfig::from_json(&stored).unwrap(), floored);
     }
 
@@ -749,6 +807,7 @@ mod tests {
             ("never", json!(["!shell::*"])),
             ("always_ask", json!(["shell::*", ""])),
             ("always_ask", json!(["peer::laptop::shell::exec"])),
+            ("always_judge", json!(["!web::fetch"])),
         ] {
             let err = WorkerConfig::from_json(&json!({ field: bad })).unwrap_err();
             assert!(err.starts_with(&format!("{field}: ")), "{err}");
@@ -768,7 +827,7 @@ mod tests {
     #[test]
     fn floor_schemas_are_string_arrays() {
         let schema = WorkerConfig::json_schema();
-        for field in ["never", "always_ask"] {
+        for field in ["never", "always_ask", "always_judge"] {
             let list = &schema["properties"][field];
             assert_eq!(list["type"], json!("array"), "{field}");
             assert_eq!(list["items"]["type"], json!("string"), "{field}");

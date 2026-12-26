@@ -53,7 +53,7 @@ pub fn config_id() -> &'static str {
 const CONFIG_FN_ID: &str = "approval::on-config-change";
 const CONFIG_FN_DESC: &str = "Internal: hot-reload approval-gate from the authoritative \
      configuration when it changes — swaps the per-call snapshot (default_mode, rules, \
-     grant_reask_limit, policy, never, always_ask).";
+     grant_reask_limit, policy, never, always_ask, always_judge).";
 /// The configuration worker's change event, observed by
 /// [`observe_config_changes`].
 const CONFIG_ON_UPDATED_FN: &str = "configuration::on-updated";
@@ -152,7 +152,7 @@ fn stored_config(value: &Value) -> Result<Option<WorkerConfig>, String> {
 /// stored value that validates. A failed read, a value that does not
 /// validate and a `null` all keep the previous snapshot: after startup a
 /// `null` is an entry that is unavailable, not a request for the built-in
-/// default, which would drop `never`, `always_ask` and `policy`.
+/// default, which would drop `never`, `always_ask`, `always_judge` and `policy`.
 fn reloaded(fetched: Result<Option<WorkerConfig>, String>) -> Option<WorkerConfig> {
     match fetched {
         Ok(Some(cfg)) => Some(cfg),

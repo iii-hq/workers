@@ -183,7 +183,8 @@ pub struct PendingApprovalRecord {
     /// Where a call to `function_id` without `namespace` runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub implicit_namespace: Option<String>,
-    /// Redacted — safe to forward to notification channels.
+    /// Redacted — safe to forward to notification channels (`policy_reason`
+    /// is not redacted).
     #[serde(default)]
     pub arguments_excerpt: Value,
     /// ms epoch
@@ -209,6 +210,13 @@ pub struct PendingApprovalRecord {
     /// `HookInput` in v1, so always omitted today.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_excerpt: Option<String>,
+
+    /// Why the deployment's `policy` wants a person for this call: the reason
+    /// it gave, on one line and clipped, or the gate's own when the policy
+    /// could not see the arguments. Not redacted: a policy must not quote an
+    /// argument's value in it. Absent when something else held the call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_reason: Option<String>,
 
     /// `"function"` or `"filesystem_access"`.
     pub kind: PendingKind,
@@ -522,6 +530,12 @@ pub struct EvaluateRequest {
     /// constraints. Defaults to `{}`.
     #[serde(default)]
     pub arguments: Option<serde_json::Value>,
+    /// The caller vouches that it will run the call with exactly these
+    /// `arguments`, `namespace` and `implicit_namespace`. Only then does the
+    /// policy's `allow` answer `allow`; for any other probe it answers
+    /// `needs_approval`. Without `arguments` it counts for nothing.
+    #[serde(default)]
+    pub exact: bool,
 }
 
 /// What [`crate::functions::gate`] WOULD answer for this call.
@@ -686,6 +700,7 @@ mod tests {
             session_metadata: None,
             depth: 0,
             assistant_excerpt: None,
+            policy_reason: None,
             kind: PendingKind::Function,
             access_request: None,
             approved: false,
@@ -725,6 +740,7 @@ mod tests {
             session_metadata: None,
             depth: 0,
             assistant_excerpt: None,
+            policy_reason: None,
             kind: PendingKind::FilesystemAccess,
             access_request: Some(AccessRequest {
                 requested_root: "/a/b".into(),
