@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useState } from 'react'
+import { Activity, act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Conversation } from '@/types/chat'
@@ -278,5 +278,40 @@ describe('ChatPanel in workspace panes', () => {
     )
     await render(<Workspace tab="tab-a" initial="chat-a" />)
     expect(shownIn('tab-a:pane-1')).toBe('chat-b')
+  })
+})
+
+describe('a workspace kept behind another', () => {
+  const show = (shown: 'one' | 'two') =>
+    act(async () =>
+      root?.render(
+        <Store initial="chat-a">
+          {() =>
+            ['one', 'two'].map((tab) => (
+              <Activity key={tab} mode={tab === shown ? 'visible' : 'hidden'}>
+                <section data-pane={tab}>
+                  <ChatPanel density="dock" paneKey={chatPaneKey(tab, 'p')} />
+                </section>
+              </Activity>
+            ))
+          }
+        </Store>,
+      ),
+    )
+  const chatIn = (tab: string) =>
+    host
+      .querySelector(`[data-pane="${tab}"] [data-chat-conversation-id]`)
+      ?.getAttribute('data-chat-conversation-id')
+
+  it('comes back on its own chat, and makes it the active one', async () => {
+    savePaneChat(chatPaneKey('one', 'p'), 'chat-a')
+    savePaneChat(chatPaneKey('two', 'p'), 'chat-b')
+    await show('one')
+    await show('two')
+    expect(globalActive).toBe('chat-b')
+    await show('one')
+    expect(chatIn('one')).toBe('chat-a')
+    expect(globalActive).toBe('chat-a')
+    expect(chatIn('two')).toBe('chat-b')
   })
 })

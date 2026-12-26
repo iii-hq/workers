@@ -34,6 +34,7 @@ import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { LockedModelLabel } from '@/components/ui/LockedModelLabel'
 import { Pressable } from '@/components/ui/Pressable'
+import { UNMOUNT_WHEN_LEFT } from '@/components/workspace/kept-workspaces'
 import { uid } from '@/hooks/use-conversations'
 import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import {
@@ -1299,6 +1300,14 @@ export function Composer({
       onSubmit({ text, attachments: [] })
     }
   }, [submitDisabled, model, onSubmit, handleSubmit, heldSendsRef])
+  // Going to another workspace takes a held Enter back: the draft may be sent
+  // or changed there, and nobody would see this one go.
+  useEffect(
+    () => () => {
+      pendingSubmitRef.current = null
+    },
+    [],
+  )
 
   // The drop zone is the whole chat pane, claimed in the capture phase — see
   // `use-file-drop`. A drop onto the transcript, where people actually let go
@@ -1449,9 +1458,12 @@ export function Composer({
         lexicalEditorRef={lexicalEditorRef}
         ariaLabel={inputLabel}
         onChange={(text) => {
+          // Focus alone is an update of the editor. Reported as a change, it
+          // would replace a draft written on another device with this one.
+          const changed = text !== textRef.current
           textRef.current = text
           setHasText(text.trim().length > 0)
-          if (browseIdRef.current === null) onTextChange?.(text)
+          if (changed && browseIdRef.current === null) onTextChange?.(text)
           if (pendingSubmitRef.current !== text) pendingSubmitRef.current = null
         }}
         onSubmit={handleSubmit}
@@ -1500,6 +1512,8 @@ export function Composer({
       // learn-iii-composer: tour anchor (workers/learn-iii). Do not remove.
       className="learn-iii-composer composer-shell relative"
       data-composer-welcome={showSuggestions || undefined}
+      // Leaving gives a queued message that is being edited back to the host.
+      {...(browseId === null ? null : UNMOUNT_WHEN_LEFT)}
     >
       {/* The tray above the card: where the message runs — the folder and
  a worker's project controls (the branch). */}

@@ -39,6 +39,7 @@ export function CommandCard({
   useEffect(
     () => () => {
       if (flashRef.current != null) window.clearTimeout(flashRef.current)
+      setCopyState('idle')
     },
     [],
   )

@@ -280,6 +280,21 @@ describe('ChatAside side chat', () => {
     expect(view.querySelector('[data-side-chat="fork-1"]')).not.toBeNull()
   })
 
+  it('starts another once the one it had was deleted elsewhere', async () => {
+    route(() => Promise.resolve(forked()))
+    mocks.ctx = makeCtx([main])
+    render({ seq: 1, tab: 'side-chat' })
+    await settle()
+    mocks.ctx = makeCtx([main, fork])
+    render({ seq: 1, tab: 'side-chat' })
+    expect(forkCalls()).toHaveLength(1)
+    mocks.ctx = makeCtx([main])
+    render({ seq: 1, tab: 'side-chat' })
+    render({ seq: 2, tab: 'side-chat' })
+    await settle()
+    expect(forkCalls()).toHaveLength(2)
+  })
+
   it('deletes a fork whose tag could not be written, and says so', async () => {
     route(() => Promise.resolve(forked()))
     mocks.setSessionMeta.mockRejectedValue(new Error('set-meta down'))

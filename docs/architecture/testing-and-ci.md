@@ -92,6 +92,14 @@ fail a run. The limits are counts and sizes, which the machine hardly moves;
 times are printed only. A change that makes opening the console cheaper lowers
 them ([README](../../ade/web/e2e/stress/README.md#cold-start)).
 
+**Workspace switching limits.** The `ade-web` job clicks between workspaces of
+the real console in Chromium, over a made-up engine, and fails when coming back
+to one costs more calls or loses more than
+[`workspaces.spec.ts`](../../ade/web/e2e/stress/workspaces.spec.ts) allows, when
+one out of sight goes on working, or when memory grows with the switches. The
+limits are counts; times are printed only
+([README](../../ade/web/e2e/stress/README.md#workspace-switching)).
+
 ### Rust reproducibility and caches
 
 - [`rust-toolchain.toml`](../../rust-toolchain.toml) pins the compiler used by

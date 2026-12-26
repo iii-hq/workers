@@ -13,6 +13,7 @@
  * only recorded, and imported when a script calls `host.importModule`.
  */
 
+import { useLayoutEffect, useState } from 'react'
 import { decisionChatCapabilities } from '@/components/chat/decision/host'
 import { ErrorBoundary } from '@/components/ui/ErrorBoundary'
 import { hashForWorkerPage, workerRouteFromHash } from '@/hooks/use-hash-route'
@@ -155,20 +156,34 @@ export interface ConversationAdapter {
  * selector-scoped under it); `display: contents` keeps it out of layout.
  * Render-time crashes degrade to a chip naming the script, never a white
  * screen.
+ *
+ * Leaving a workspace runs effect cleanups and keeps what is mounted. A
+ * worker's code starts over on return, unless it says it can be `resumable`:
+ * the cleanup here gives it a new key.
  */
 export function ScopedExtension({
   scope,
   path,
+  resumable = false,
   children,
 }: {
   scope: string
   path: string
+  resumable?: boolean
   children: React.ReactNode
 }) {
+  const [visit, setVisit] = useState(0)
+  useLayoutEffect(
+    () => () => {
+      if (!resumable) setVisit((count) => count + 1)
+    },
+    [resumable],
+  )
   return (
     <ExtensionScopeProvider scope={scope}>
       <div data-iii-ui={scope} style={{ display: 'contents' }}>
         <ErrorBoundary
+          key={visit}
           fallback={(error) => <ExtErrorChip path={path} error={error} />}
         >
           {children}
@@ -241,7 +256,11 @@ function makeHost(
             path,
             render: (renderProps) => (
               <PaneConfigurationProvider configurationId={page.configurationId}>
-                <ScopedExtension scope={scope} path={path}>
+                <ScopedExtension
+                  scope={scope}
+                  path={path}
+                  resumable={page.resumable}
+                >
                   <Body {...renderProps} />
                 </ScopedExtension>
               </PaneConfigurationProvider>
