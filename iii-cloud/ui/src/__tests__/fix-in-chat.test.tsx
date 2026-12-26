@@ -383,6 +383,35 @@ describe('the fix of a conversation', () => {
       }
     })
 
+    it('says what its agent asks, in the words iii cloud has (D-323)', async () => {
+      const words =
+        "Send your commit “Conta como trocar um produto” and the agent's changes to GitHub and open their pull request"
+      const activity_id = 'default:harness:agent.session:chat-work'
+      const push = { id: 'push', kind: 'approval', activity_id, description: null, actions: [], created_at: 2 }
+      const asks = { ...push, id: 'q', kind: 'question', description: '2 questions: Dados, Frequência' }
+      const detail = () => bar().at(-1)
+      let items: object[] = [
+        { ...push, call: { words } },
+        { ...push, id: 'other', activity_id: 'default:harness:agent.session:another', created_at: 9 },
+      ]
+      const h = await show([at('asking')], { [LIST]: () => ({ items }) })
+      expect(bar()).toEqual(['Your commits wait for you', `${words}?`])
+      // It asks something else: the line follows Needs you.
+      items = [asks]
+      await itemsMoved(h)
+      await settle()
+      expect(detail()).toBe('2 questions: Dados, Frequência')
+      // A call the machine has no words for, and nothing known of it yet.
+      items = [{ ...push, call: { words: null, function_id: 'shell::run' } }]
+      await itemsMoved(h)
+      await settle()
+      expect(detail()).toBe('Call shell::run?')
+      items = []
+      await itemsMoved(h)
+      await settle()
+      expect(detail()).toBe('Its agent asks you')
+    })
+
     it('what its agent asks is answered in its conversation', async () => {
       const openConversation = vi.fn()
       await show([at('asking')], {}, quiet, { openConversation })

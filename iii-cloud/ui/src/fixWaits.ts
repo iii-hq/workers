@@ -53,6 +53,54 @@ const wasPressed = (host: Host, id: string) =>
     .then((now) => now?.state === 'resolved' && !now.resolved_by?.reason)
     .catch(() => false)
 
+/** Calls `read` now, and each time Needs you changes. */
+function useNeedsYou(host: Host, read: () => Promise<void>) {
+  const fn = `${EVENTS_FN}-fix-${useId()}`
+  useEffect(() => {
+    void read()
+    const off = host.iii.on(fn, () => void read())
+    const unobserve = host.iii.observe('control-plane::on-attention-required', `${fn}::${host.iii.browserId}`)
+    return () => {
+      unobserve()
+      off()
+    }
+  }, [host, fn, read])
+}
+
+/** An item of an agent that asks: a call it wants the person's OK for, in the words iii cloud has too, or a question. */
+type Asking = Pick<Item, 'description' | 'created_at'> & {
+  activity_id?: string | null
+  kind: string
+  call?: { words?: string | null; function_id?: string | null } | null
+}
+
+/** An approval as the question it is. One that the machine cut stays as it is. */
+const questionOf = (call: Asking['call']) => {
+  const words = call?.words ?? (call?.function_id ? `Call ${call.function_id}` : '')
+  return !words || /[?…]$/.test(words) ? words : `${words}?`
+}
+
+/**
+ * What the agent of a conversation asks the person now, in one line, as iii cloud says it: "Send your commit “…” to
+ * GitHub and open its pull request?". Null: nothing, or the machine has no words for it.
+ */
+export function useAsked(host: Host, sessionId: string): string | null {
+  const [asked, setAsked] = useState<string | null>(null)
+  const last = useRef(0)
+  const read = useCallback(async () => {
+    const mine = ++last.current
+    const answer = await host.iii.call<{ items?: Asking[] }>(LIST, { state: 'open', limit: 200 }).catch(() => null)
+    if (mine !== last.current) return
+    const [item] = (answer?.items ?? [])
+      // An activity's id ends in the one of its session.
+      .filter((i) => ['approval', 'question'].includes(i.kind) && i.activity_id?.endsWith(`:${sessionId}`))
+      .sort((a, b) => (b.created_at ?? 0) - (a.created_at ?? 0))
+    setAsked((item?.kind === 'approval' ? questionOf(item.call) : item?.description) || null)
+  }, [host, sessionId])
+  useNeedsYou(host, read)
+  return asked
+}
+
 /** Its button leads to the review on the page of iii cloud. */
 const reviews = (item: Item) => item.actions.some((a) => a.open)
 
@@ -99,16 +147,7 @@ export function useFixWaits(
     known.current = { items: next, read: mine }
     setItems(next)
   }, [host, away])
-  const fn = `${EVENTS_FN}-fix-${useId()}`
-  useEffect(() => {
-    void read()
-    const off = host.iii.on(fn, () => void read())
-    const unobserve = host.iii.observe('control-plane::on-attention-required', `${fn}::${host.iii.browserId}`)
-    return () => {
-      unobserve()
-      off()
-    }
-  }, [host, fn, read])
+  useNeedsYou(host, read)
   // The item ends with the deployment, which this page may hear of first.
   const newest = status.deploys.find((d) => d.environment_id === envId)
   const at = `${status.agent?.state}:${newest?.id}:${newest?.outcome}`

@@ -8,7 +8,7 @@ import { type ReactNode, useEffect, useState } from 'react'
 import { useCloud, useDeployments } from './api'
 import { sameCommit } from './commits'
 import { type FixStatus, fixName, lineOf, NOT_YET, namedFix, turnWord, useFixes } from './fixLine'
-import { isFixOf, useFixWaits } from './fixWaits'
+import { isFixOf, useAsked, useFixWaits } from './fixWaits'
 import { canOpenChat, openChatFor } from './handoff'
 import { useStatusSnapshot } from './hub'
 import { type Mark, MarkIcon } from './marks'
@@ -204,8 +204,28 @@ function Live({
 
 type Said = { host: Host; status: Status; fixes: readonly FixStatus[] }
 
+/** What the agent of another conversation asks, which is answered there. */
+function Asks({
+  host,
+  sessionId,
+  title,
+  children,
+}: {
+  host: Host
+  sessionId: string
+  title: string
+  children: ReactNode
+}) {
+  const asked = useAsked(host, sessionId)
+  return (
+    <Bar mark="warn" title={title} detail={asked ?? 'Its agent asks you'}>
+      {children}
+    </Bar>
+  )
+}
+
 /** Work of another conversation while its agent has it: in its own, the conversation itself shows all of this. */
-function AtWork({ fix, chat }: { fix: FixStatus; chat: (label?: string) => ReactNode }) {
+function AtWork({ host, fix, chat }: { host: Host; fix: FixStatus; chat: (label?: string) => ReactNode }) {
   const mends = fix.about !== 'unpublished'
   const your = fix.takes ? 'Your commits wait' : 'It waits'
   if (fix.waits_for)
@@ -218,9 +238,9 @@ function AtWork({ fix, chat }: { fix: FixStatus; chat: (label?: string) => React
     )
   if (fix.state === 'asking')
     return (
-      <Bar mark="warn" title={`${mends ? 'The fix waits' : your} for you`} detail="Its agent asks you">
+      <Asks host={host} sessionId={fix.session_id} title={`${mends ? 'The fix waits' : your} for you`}>
         {chat('Answer')}
-      </Bar>
+      </Asks>
     )
   if (fix.state === 'starting' || fix.state === 'working')
     return (
@@ -321,7 +341,7 @@ function Waits({
         </Bar>
       )
     // One that is ready and doesn't wait any more is over.
-    return own || fix.state === 'ready' ? other : <AtWork fix={fix} chat={chat} />
+    return own || fix.state === 'ready' ? other : <AtWork host={host} fix={fix} chat={chat} />
   }
   const n = `#${d.number}`
   // A project that isn't the one in use is read as it is: nothing is taken up to show it.
