@@ -430,7 +430,7 @@ pub async fn again<R: Request>(
             Err(unsent(
                 "changed",
                 &format!(
-                    "It is not as the person read it: {why}. Call it again, so that they are asked anew."
+                    "It is not as the person read it: {why}. Look at it again, and make the call anew when it is still right: they are asked again."
                 ),
             ))
         }

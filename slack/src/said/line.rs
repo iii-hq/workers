@@ -8,7 +8,8 @@ pub const LINE: usize = 256;
 /// The least of a text that has to fit: nobody says yes to words of which they
 /// see none.
 const LEAST: usize = 12;
-/// The room for the words about a text's length, and some more.
+/// The room for the words about a text's length, and some more. A text that is cut
+/// can be longer by so much than the whole one.
 const LENGTH: usize = 60;
 /// A text gives up this much before a name gives way to a count.
 const READABLE: usize = 60;
@@ -76,14 +77,16 @@ impl Line {
         let names = names.max().unwrap_or(0);
         for least in [READABLE, LEAST] {
             for names in (0..=names).rev() {
-                // The shortest first: most lines that have no room fail here.
-                let Some(shortest) = self.written(least, names) else {
+                // A short text may have room whole and none when it is cut.
+                let first = (least..=least + LENGTH)
+                    .find_map(|most| Some((most, self.written(most, names)?)));
+                let Some((most, line)) = first else {
                     continue;
                 };
                 // A text can't grow by more than what is left, and the words about
                 // its length, which go once it is whole.
-                let left = LINE - shortest.chars().count();
-                let mut longest = (least..=LINE.min(least + left + LENGTH)).rev();
+                let left = LINE - line.chars().count();
+                let mut longest = (most..=LINE.min(most + left + LENGTH)).rev();
                 return longest.find_map(|most| self.written(most, names));
             }
         }
@@ -92,7 +95,8 @@ impl Line {
 
     /// How many characters it is too long at its shortest.
     pub fn over(&self) -> usize {
-        let least: usize = self.pieces(LEAST, 0).map(|next| next.chars().count()).sum();
+        let long = |most| -> usize { self.pieces(most, 0).map(|next| next.chars().count()).sum() };
+        let least = (LEAST..=LEAST + LENGTH).map(long).min().unwrap_or(0);
         least.saturating_sub(LINE)
     }
 
@@ -358,6 +362,28 @@ mod tests {
             }
         }
         assert_eq!(line(LINE, "x", 0), None);
+    }
+
+    /// Cut, a short text is longer than whole, by the words about its length. So the
+    /// words beside it give way first.
+    #[test]
+    fn a_short_text_that_has_room_whole_is_whole() {
+        let line = |room: usize| {
+            Line::default()
+                .own("h".repeat(LINE - room))
+                .start("Shall we meet? ".repeat(9), 60)
+                .text("Invoice 13!")
+        };
+        // 13 for the text in its quotes, and as many for the start of the other.
+        for room in 26..=80 {
+            let line = line(room).fit().expect("it has room");
+            assert!(line.ends_with(r#"…""Invoice 13!""#), "{room}: {line}");
+        }
+        assert_eq!((line(25).fit(), line(25).over()), (None, 1));
+        // One that is longer than what is always shown of a text.
+        let long = "t".repeat(90);
+        let line = Line::default().own("h".repeat(LINE - 92)).text(&*long);
+        assert!(line.fit().unwrap().ends_with(&format!("h\"{long}\"")));
     }
 
     #[test]
