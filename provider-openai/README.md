@@ -159,6 +159,32 @@ outside `data/provider-openai/images/` is refused, symlinks included. For
 one-shot use, `generate` also accepts `inline: "preview" | "full"` to embed
 the picture in its own result.
 
+## Talking with GPT-Live
+
+`provider::openai::talk` holds a talk with a GPT-Live model (`gpt-live-1.2`
+unless named) for `router::talk`, whose page describes the two streams
+([llm-router, Talking](https://github.com/iii-hq/workers/tree/main/llm-router#talking)).
+It is one WebSocket to `/v1/live/sessions` beside the configured `api_url`, with
+the key in its header: no other worker, app, log or trace sees the key, and an
+error that repeats it comes without it.
+
+- What GPT-Live cannot answer by itself comes to the caller (`asks`): sessions
+  start with client delegation, so OpenAI runs no other model and no tool.
+- Sessions start with `store: false`, so OpenAI keeps no recording to fetch.
+- OpenAI bills each minute that the session is open ($0.05 on 25 December
+  2026), silence and a muted microphone too. The session closes when the caller
+  ends its stream or stops reading, and after an hour. The reply waits up to 15
+  seconds for OpenAI's own count of the seconds; without it, `confirmed` is
+  `false`.
+- A lost connection ends the talk (`reason: "connection_lost"`). The caller
+  decides on another, because it costs money.
+
+`provider::openai::talk_options` tells whether the key is there and has the
+model, by `GET /v1/models/<id>`, which is free, with the models, their price a
+minute and the voices. The price and the voices come from OpenAI's pages: no
+endpoint lists them. `gpt-live-*` models are not chat models, so they stay out
+of the catalog.
+
 ## Tests
 
 ```bash
