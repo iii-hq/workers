@@ -753,6 +753,7 @@ async fn a_send_while_a_turn_runs_is_queued_not_appended() {
         Some(crate::functions::send::DeliveryChannel::Direct)
     );
     assert_eq!(rows[0].entry_id, ids::queued_entry_id(&rows[0].id));
+    assert_eq!(queued.entry_id.as_ref(), Some(&rows[0].entry_id));
     assert_eq!(
         rows[0].turn_opts.as_ref().and_then(|o| o.model.as_deref()),
         Some("m2")
@@ -1030,6 +1031,7 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         skip_permissions: None,
         failure: None,
         undelivered_entry_id: None,
+        drop_if_refused: false,
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
@@ -1164,6 +1166,7 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         skip_permissions: None,
         failure: None,
         undelivered_entry_id: None,
+        drop_if_refused: false,
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
@@ -1989,6 +1992,7 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         skip_permissions: None,
         failure: None,
         undelivered_entry_id: None,
+        drop_if_refused: false,
         parent_session_id: None,
         user_entry_id: None,
         ended_at: None,
@@ -4400,6 +4404,148 @@ async fn a_held_turn_whose_message_is_gone_lets_a_send_start() {
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0]["turn_id"], response.turn_id.as_str());
     assert_eq!(turns[0]["message"]["content"][0]["text"], "hello");
+}
+
+/// A message for now or not at all: a schedule's prompt.
+async fn send_for_now(stack: &Stack, text: &str) -> SendResponse {
+    handle(
+        &stack.deps,
+        request(json!({ "session_id": "s1", "message": text,
+            "options": { "drop_if_refused": true } })),
+    )
+    .await
+    .unwrap()
+}
+
+async fn take_back(stack: &Stack, entry_id: Option<String>) -> bool {
+    let request = crate::functions::send::UnqueueRequest {
+        session_id: "s1".into(),
+        entry_id: entry_id.unwrap(),
+    };
+    crate::functions::send::unqueue(&stack.deps, request)
+        .await
+        .unwrap()
+        .removed
+}
+
+async fn retry_s1(stack: &Stack) -> Result<crate::accounts::RetryResponse, HarnessError> {
+    crate::accounts::retry(
+        &stack.deps,
+        crate::accounts::RetryRequest {
+            session_id: "s1".into(),
+            report_to_parent: None,
+        },
+    )
+    .await
+}
+
+// Prevents: the prompts of every run that failed while accounts could not be
+// read running in a row once they are back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_for_now_that_is_refused_is_never_handed_over() {
+    let stack = claude_harness(json!({}), json!("down")).await;
+    for text in ["first run", "second run"] {
+        let response = send_for_now(&stack, text).await;
+        assert!(response.queued.is_none() && response.entry_id.is_none());
+        let record = stack.record("s1").await;
+        assert_eq!(record.status, TurnStatus::Failed);
+        assert_eq!(record.turn_id, response.turn_id);
+        assert!(!holds_queue(&record));
+    }
+    stack.data.lock().unwrap().tmux = tmux_accounts();
+
+    let refused = retry_s1(&stack).await.unwrap_err();
+    assert_eq!(refused.rejected_code().as_deref(), Some("nothing_to_retry"));
+    assert!(stack.calls("cc-fake::harness::turn").is_empty());
+
+    let third = send_for_now(&stack, "third run").await;
+    assert!(third.queued.is_none());
+    complete_turn(&stack, &third.turn_id).await;
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["message"]["content"][0]["text"], "third run");
+    assert!(turns[0].get("drop_if_refused").is_none(), "{}", turns[0]);
+    assert!(queued_entries(&stack).await.is_empty());
+}
+
+// Prevents: a schedule's prompt that is refused after it was queued holding
+// back the person's message behind it, or taking its place.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_message_for_now_that_is_refused_lets_the_next_one_go() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    let first = send_text(&stack, "first").await;
+    send_for_now(&stack, "a run").await;
+    // Rows of one millisecond are read in id order.
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let person = send_text(&stack, "second").await;
+    stack.data.lock().unwrap().tmux = json!("down");
+
+    complete_turn(&stack, &first.turn_id).await;
+
+    assert!(queued_entries(&stack).await.is_empty());
+    let record = stack.record("s1").await;
+    assert!(holds_queue(&record));
+    assert_eq!(record.undelivered_entry_id, person.entry_id);
+    stack.data.lock().unwrap().tmux = tmux_accounts();
+    retry_s1(&stack).await.unwrap();
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[1]["message"]["content"][0]["text"], "second");
+}
+
+// Prevents: a run that takes its prompt back taking a person's held message
+// along, or leaving the prompt to run after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_taken_back_leaves_the_held_one_before_it() {
+    let stack = claude_harness(json!({}), json!("down")).await;
+    send_text(&stack, "the person's").await;
+
+    let run = send_for_now(&stack, "a run").await;
+    assert_eq!(run.queued, Some(true));
+    assert!(take_back(&stack, run.entry_id).await);
+
+    assert!(holds_queue(&stack.record("s1").await));
+    stack.data.lock().unwrap().tmux = tmux_accounts();
+    let retried = retry_s1(&stack).await.unwrap();
+    complete_turn(&stack, &retried.turn_id).await;
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["message"]["content"][0]["text"], "the person's");
+}
+
+// Prevents: a message taken back while the end of the turn before starts it,
+// which then runs all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_about_to_start_is_not_taken_back() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    let first = send_text(&stack, "first").await;
+    let run = send_for_now(&stack, "a run").await;
+    // The turn's end, as its report has it: under the session's lock.
+    let ending = stack.deps.locks.guard("s1").await;
+    let end = TurnEnd {
+        status: TurnStatus::Cancelled,
+        reason: Some("stopped".into()),
+        result_error: None,
+        error_notice: None,
+        context: None,
+        harness_ended: false,
+        failure: None,
+        phase: None,
+        detail: None,
+        undelivered: false,
+    };
+    let end_first = async {
+        let ended = finalize_locked(&stack.deps, "s1", &first.turn_id, end).await;
+        drop(ending);
+        ended.unwrap()
+    };
+
+    let (removed, ended) = tokio::join!(take_back(&stack, run.entry_id), end_first);
+
+    assert!(ended && !removed);
+    let turns = stack.calls("cc-fake::harness::turn");
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[1]["message"]["content"][0]["text"], "a run");
 }
 
 // ── Skipping Claude Code's permission prompts (claude-code-skip-permissions §3) ──

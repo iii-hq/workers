@@ -1891,7 +1891,8 @@ whose parent still exists and already heard it end, gets a new once report on
 the parent before the retried turn is seeded, so the parent is notified again when
 it ends; `report_to_parent: false` skips it, and an unfired report already on
 the child reports the retried end itself. Refusals: `nothing_to_retry` (no
-turn, or the last one did not fail) and `busy` (a turn is running). A
+turn, one that did not fail, or one that never handed over a message sent
+with `options.drop_if_refused`) and `busy` (a turn is running). A
 conversation in another harness is retried by its worker when the harness
 declares `retry`: a new turn with `retry: true` and no message, on the failed
 turn's model, provider, effort and folder and a newly resolved account,
@@ -1904,9 +1905,12 @@ ends, so they reach the worker in order. A send or a notification that
 arrives meanwhile is queued behind it as behind a running turn (the send
 answers `queued`), and the harness starts that retry itself, once per new
 message: refused again, the queue stays held and the new message stays
-queued. A send from the harness's own worker (a prompt typed in its
-terminal, output its agent started by itself) starts at once, since the
-agent already runs it. Any other harness answers `unsupported_by_harness`.
+queued. A message sent with `options.drop_if_refused: true` is for now or not
+at all (a schedule's prompt): refused so, it holds nothing back, and neither
+a later send nor `harness::retry` hands it over again. It stays in the
+transcript with its error. A send from the harness's own worker (a prompt
+typed in its terminal, output its agent started by itself) starts at once,
+since the agent already runs it. Any other harness answers `unsupported_by_harness`.
 
 **Claude Code accounts in another harness.** A harness that declares
 `capabilities.accounts` (provider-claude-code's `claude-code`, the Claude
@@ -2490,7 +2494,8 @@ transcript and ends the turn with `harness::turn::report`. A send without
 either, in `default_filesystem_root`, as an iii chat does. A session such a
 send creates stores its folder there.
 
-A send while such a turn runs is queued for after it (`queued: true`),
+A send while such a turn runs is queued for after it (`queued: true`, with
+the `entry_id` that `harness::unqueue` takes it back by, as in iii's own loop),
 unless the harness declared `steer` when the turn started: then it goes into
 the running turn, as a send into an iii turn does (chat-harnesses H24). The
 harness calls `<namespace>::harness::steer { session_id, turn_id, harness,
