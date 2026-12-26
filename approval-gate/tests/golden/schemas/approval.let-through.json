@@ -1,22 +1,19 @@
 {
-  "description": "Replace the session's list of functions that need no yes there: exact ids, honoured in every mode, but only for a call that never, always_ask, the rules and the policy all left undecided. Answers which of them the deployment still stops. Human/console-only.",
+  "description": "Say that the session's own limits do the asking there: a call that never, always_ask, the mode, the rules and the policy all left undecided is not held, while the harness says the session has limits. Human/console-only.",
   "function_id": "approval::let-through",
   "request_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "properties": {
-      "function_ids": {
-        "description": "The whole list, in place of the one before: exact function ids, each bare (the implicit namespace) or `<namespace>/<id>`. At most 500; empty takes the list away.",
-        "items": {
-          "type": "string"
-        },
-        "type": "array"
+      "limits": {
+        "description": "`true`: the session's own limits (the harness's `functions.ask`) do the asking in it. `false`: the gate asks again.",
+        "type": "boolean"
       },
       "session_id": {
         "type": "string"
       }
     },
     "required": [
-      "function_ids",
+      "limits",
       "session_id"
     ],
     "title": "LetThroughRequest",
@@ -72,12 +69,9 @@
             },
             "type": "array"
           },
-          "let_through": {
-            "description": "Consulted in every mode, last: calls nothing else decided on that the person said once need no yes here (`approval::let-through`). Exact ids. Absent while empty, as it is for an older gate.",
-            "items": {
-              "$ref": "#/definitions/AlwaysAllowEntry"
-            },
-            "type": "array"
+          "limits_ask": {
+            "description": "The session's own limits do the asking (`approval::let-through`): a call nothing else decided on runs, in every mode, while the harness says the session has them. Absent while false.",
+            "type": "boolean"
           },
           "mode": {
             "allOf": [
@@ -122,23 +116,16 @@
         "type": "string"
       }
     },
+    "description": "Shared by every settings mutation RPC: the post-mutation record.",
     "properties": {
       "settings": {
         "$ref": "#/definitions/ApprovalSettings"
-      },
-      "stopped": {
-        "description": "The ids, as they were sent, that the deployment still stops or asks about: `never`, `always_ask`, a `deny` rule, rules that cannot be read, or a policy function, which decides each call itself.",
-        "items": {
-          "type": "string"
-        },
-        "type": "array"
       }
     },
     "required": [
-      "settings",
-      "stopped"
+      "settings"
     ],
-    "title": "LetThroughResponse",
+    "title": "SettingsResponse",
     "type": "object"
   }
 }

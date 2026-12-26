@@ -1707,18 +1707,24 @@ under such a policy calls nothing, and any other goes on as it always has. The h
 (`harness::ask`, `harness::todo`, `harness::set-description`, `harness::agent::extend`) are
 answered inside it and ask nothing: `deny` takes them away.
 
-**With approval-gate**, or any other `pre_call` hook, the hooks come first. What they deny
-or hold is theirs; a call the person has just allowed on the gate's card is not asked about
-again; one the gate lets through by a rule of its own is, when the policy asks. Releasing a
-call these limits held runs no hook again, for all of them ran before it was held.
+**With approval-gate**, or any other `pre_call` hook, the hooks come first, and are told
+that the conversation has limits (`limited: true`, as `approval::evaluate` is). What they
+deny or hold is theirs; a call the person has just allowed on the gate's card is not asked
+about again; one the gate lets through by a rule of its own is, when the policy asks. The
+gate's default mode holds every call, and its card has no "Always allow this here": a client
+that starts such a conversation calls `approval::let-through { session_id, limits: true }`,
+and the gate leaves what only its mode would hold to these limits. Releasing a call these
+limits held runs no hook again, for all of them ran before it was held.
 
 **The policy stays.** One that has `ask` (even an empty list) or `ask_each` is the
 conversation's from the message that brings it on, for the turn that is running too. A later
 send whose policy does not ask (a chat client's `allow: ["*"]`), a notification and a queued
-message do not replace it; only another that asks does. No agent sends one
-(`limits_not_yours`), and in such a conversation no agent writes the `harness_*` and
-`approval_*` scopes of the state worker, whatever the policy allows. A sub-agent gets its
-parent's: what it is given on top can only narrow it.
+message do not replace it; only another that asks does. A client that changes the policy
+while messages sent under an earlier one may be on their way (a call that sends it with every
+sentence) numbers its editions, `rev: 7`: one with a lower number than the conversation's is
+left out. No agent sends one (`limits_not_yours`), and in such a conversation no agent writes
+the `harness_*` and `approval_*` scopes of the state worker, whatever the policy allows. A
+sub-agent gets its parent's: what it is given on top can only narrow it.
 
 **In another harness** the policy is kept with the conversation's turn record. The worker
 gets `limited: true` with each turn, never the lists, and `person: true` with a turn or a
@@ -1747,11 +1753,21 @@ a shell they carry none of these limits. A call written any other way (a pipe, `
 redirect, a variable, a path to iii, `env iii`, `sh -c '…'`, a here-document) is denied, with
 how to write it. Another subcommand or another engine (`iii compose …`, `--engine`,
 `III_URL=…`) asks, and so does a command whose name is known only when it runs (`$TOOL x`,
-`timeout $T x`, `find $DIR`, `bash "$SCRIPT"`, `… | sh`), since that may be iii. `calls_iii: false` is a command that does nothing
-with iii that can be read: the agent's own rules judge it. It reads the text it is given: what
-a script file, an alias, a program with an SDK or a variable piped into a shell does is not in
-it. It keeps an agent to its word, and what keeps a hostile command from running is the
-agent's own permission question.
+`timeout $T x`, `find $DIR`, `bash "$SCRIPT"`, `… | sh`), since that may be iii.
+
+What a text says of iii counts by who gets it. Programs that only read or write text
+(`grep`, `rg`, `echo`, `cat`, `jq`, `git commit`, `git log`, `gh pr`; the list is
+`src/limits/shell/texts.rs`) run nothing they are given, so a commit message or a search
+that says `iii start` is no concern of `check`, unless an option of theirs runs something
+(`git -c`, `rg --pre`), what they write goes to a program that is not on the list, or a
+`$(…)` inside it runs. Any other program (`make -f -`, `python3 -c`, `awk`, `sed`) given a
+text with `iii` and a subcommand after it asks.
+
+`calls_iii: false` is a command that does nothing with iii that can be read: the agent's own
+rules judge it. It reads the text it is given: what a script file, an alias, a program with an
+SDK or a variable piped into a shell does is not in it, nor what an earlier command wrote. It
+keeps an agent to its word, and what keeps a hostile command from running is the agent's own
+permission question.
 
 ## Side chats
 

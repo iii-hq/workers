@@ -20,6 +20,11 @@
           "null"
         ]
       },
+      "limited": {
+        "default": false,
+        "description": "The session has limits of its own, by which the harness judges the call too.",
+        "type": "boolean"
+      },
       "namespace": {
         "default": null,
         "description": "Resolved target namespace of the call. Absent from an older harness: a namespaced grant or allow rule then does not match.",
