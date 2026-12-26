@@ -292,6 +292,20 @@ impl Home {
         })
     }
 
+    /// What `home::look` says to somebody at `device`, else at the one looking
+    /// last.
+    pub(crate) async fn brief(&self, device: Option<&str>) -> Result<String, Refusal> {
+        let stored = self.keeper.stored().await?;
+        let board = &stored.board;
+        let devices = self.presence.looking(board, Instant::now());
+        let own = devices
+            .iter()
+            .find(|there| Some(there.id.as_str()) == device);
+        let view = open_on(board, own.or(devices.first()));
+        let now = self.now().await;
+        Ok(look::text(board, view, &devices, &self.catalog, &now))
+    }
+
     /// What the other chats do now, for whoever looks.
     async fn now(&self) -> String {
         let caller = self.callers.now(None).await.ok();

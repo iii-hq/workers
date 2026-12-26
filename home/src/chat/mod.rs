@@ -22,7 +22,9 @@ use crate::bus::{Bus, Event, Outgoing};
 use crate::functions::{Home, event, serve};
 use crate::keeper::now_ms;
 use crate::records::{Records, Unavailable};
-use crate::refusal::{BAD_CHOICE, HARNESS_UNAVAILABLE, Refusal, STALE, STATE_UNAVAILABLE};
+use crate::refusal::{
+    BAD_CHOICE, HARNESS_UNAVAILABLE, Refusal, STALE, STATE_UNAVAILABLE, TALK_MISSING, TALK_OLD,
+};
 use crate::words::line;
 
 pub mod harnesses;
@@ -36,6 +38,7 @@ pub const GET_FN: &str = "home::chat::get";
 pub const SET_FN: &str = "home::chat::set";
 pub const FRESH_FN: &str = "home::chat::fresh";
 pub const HARNESSES_FN: &str = "home::chat::harnesses";
+pub const TALK_FN: &str = "home::chat::talk";
 pub const ON_CHANGED_FN: &str = "home::chat::on-changed";
 
 const GET_DESCRIPTION: &str = "For the iii app: Home's own chat, one on every device. Answers which conversation it is, \
@@ -48,6 +51,9 @@ const FRESH_DESCRIPTION: &str = "For the iii app: begins a new conversation on H
      before stays in Chats.";
 const HARNESSES_DESCRIPTION: &str = "For the iii app: who can run Home's chat, with whether each is told how Home works \
      and how far what the chat may do holds it.";
+const TALK_DESCRIPTION: &str = "For the iii app: what a call with Home's chat needs. The answer goes as it is into \
+     voice::talk::start, and its `session_id` and `conversation` into voice::talk::options, which has the price and \
+     the question to the person. This starts no call.";
 const ON_CHANGED_DESCRIPTION: &str = "Home's chat is another conversation, or who runs it, what it may do or its call \
      changed: observe it, then ask home::chat::get. Only the home worker calls it.";
 /// What whoever is no app of the person is told to do instead.
@@ -60,6 +66,15 @@ pub const III: &str = "iii";
 /// and one that it had before.
 const LET_THROUGH_FN: &str = "approval::let-through";
 const GATE_FN: &str = "approval::get-settings";
+/// What a call goes through, and the field by which each takes a chat that is
+/// no side chat.
+const CALLS: [(&str, &str, &str); 2] = [
+    ("voice", "voice::talk::start", "conversation"),
+    ("harness", "harness::side-chat::said", "own"),
+];
+/// What the voice is told before the first word, as the person is asked about
+/// it: the text of `home::look`.
+const TOLD: &str = "what Home shows, and the titles of the chats that work or wait for you";
 
 /// Of the stored record.
 const VERSION: u32 = 1;
@@ -229,6 +244,13 @@ pub struct FreshRequest {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct HarnessesRequest {}
 
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct TalkRequest {
+    /// The `id` that this device says in `home::here`: the voice is told what
+    /// it shows. Left out: the one looking last.
+    pub device: Option<String>,
+}
+
 /// What a `harness::send` of this chat has besides the message, its key and
 /// `options.metadata`. All of it goes with every message, and nothing of the
 /// app's own policy.
@@ -244,6 +266,27 @@ pub struct Send {
     pub session: Value,
     /// What it is told, what it may do, and the effort.
     pub options: Value,
+}
+
+/// The chat as the voice worker takes it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Conversation {
+    pub send: Send,
+    /// What the voice knows when the call begins.
+    pub brief: String,
+    /// What `brief` tells, for the question to the person.
+    pub about: String,
+    pub name: String,
+    /// Who does what is asked for.
+    pub harness_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Call {
+    pub session_id: String,
+    pub conversation: Conversation,
+    #[serde(flatten)]
+    pub talk: Talk,
 }
 
 /// The call that the app makes before the first message of a `session_id` and
@@ -582,6 +625,62 @@ impl Chats {
         Ok(harnesses::of(&list))
     }
 
+    /// What a call needs, with `brief` for the voice. Refused before the person
+    /// is asked for a yes: nothing would be done of what they say.
+    pub async fn call(&self, brief: String) -> Result<Call, Refusal> {
+        for (worker, function_id, takes) in CALLS {
+            self.takes(worker, function_id, takes).await?;
+        }
+        let choice = self.choice().await?;
+        let (chat, all) = tokio::join!(self.said(choice, true), self.harnesses());
+        if let Some(problem) = chat.problem {
+            let mut refusal = Refusal::new(HARNESS_UNAVAILABLE, problem.message.clone());
+            refusal.data = Some(json!({ "problem": problem }));
+            return Err(refusal);
+        }
+        let own = all.unwrap_or_default().into_iter();
+        let own = own.filter(|harness| harness.id == chat.who.harness);
+        let name = own.map(|harness| harness.name).next();
+        Ok(Call {
+            session_id: chat.session_id,
+            conversation: Conversation {
+                send: chat.send,
+                brief,
+                about: TOLD.to_string(),
+                name: "Home".to_string(),
+                harness_name: name.unwrap_or(chat.who.harness),
+            },
+            talk: chat.talk,
+        })
+    }
+
+    /// Whether `function_id` is there and takes `field`. An engine that does
+    /// not say stops nobody: the call says it then.
+    async fn takes(&self, worker: &str, function_id: &str, field: &str) -> Result<(), Refusal> {
+        let ask = json!({ "function_id": function_id });
+        let refused = |code, message: String| {
+            let mut refusal = Refusal::new(code, message);
+            refusal.data = Some(json!({ "worker": worker }));
+            Err(refusal)
+        };
+        match self.ask("engine::functions::info", ask, ASK).await {
+            // As the engine says it of a function that nobody registered.
+            Err(Error::Remote { code, .. }) if code == "NOT_FOUND" => refused(
+                TALK_MISSING,
+                format!(
+                    "Talking with Home needs the {worker} worker, and it is not running on this engine"
+                ),
+            ),
+            Ok(info) if info["request_schema"]["properties"][field].is_null() => refused(
+                TALK_OLD,
+                format!(
+                    "Update the {worker} worker to talk with Home: this one is older than that"
+                ),
+            ),
+            _ => Ok(()),
+        }
+    }
+
     /// The choice with all that others know of it. What does not answer is left
     /// out, and stops nobody from writing.
     async fn said(&self, choice: Choice, check: bool) -> Chat {
@@ -907,6 +1006,16 @@ pub fn register(iii: &IIIClient, home: &Arc<Home>) -> Vec<FunctionRef> {
             HARNESSES_FN,
             HARNESSES_DESCRIPTION,
             |home, _request: HarnessesRequest| async move { home.chats.harnesses().await },
+        ),
+        serve(
+            iii,
+            home,
+            TALK_FN,
+            TALK_DESCRIPTION,
+            |home, request: TalkRequest| async move {
+                let brief = home.brief(request.device.as_deref()).await?;
+                home.chats.call(brief).await
+            },
         ),
         event::<Changed>(iii, ON_CHANGED_FN, ON_CHANGED_DESCRIPTION),
     ]

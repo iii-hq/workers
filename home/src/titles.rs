@@ -9,7 +9,7 @@ use crate::functions::{
     WIDGETS_FN,
 };
 
-const TITLES: [(&str, &str); 15] = [
+const TITLES: [(&str, &str); 16] = [
     (GET_FN, "Read Home"),
     (LOOK_FN, "Look at Home"),
     (WIDGETS_FN, "Find widgets for Home"),
@@ -24,6 +24,7 @@ const TITLES: [(&str, &str); 15] = [
     (chat::SET_FN, "Choose who runs Home's chat"),
     (chat::FRESH_FN, "Start a new chat on Home"),
     (chat::HARNESSES_FN, "See who can run Home's chat"),
+    (chat::TALK_FN, "Get ready to talk with Home's chat"),
     (chat::ON_CHANGED_FN, "Home's chat changed"),
 ];
 

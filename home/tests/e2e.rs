@@ -631,6 +631,69 @@ async fn only_the_person_says_who_runs_the_chat_and_what_it_may_do() {
     }
 }
 
+/// What a call needs is known before the person says yes to one: from the
+/// engine, which workers can do it, and from Home, what the phone shows.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn a_call_with_the_chat_knows_what_the_device_shows() {
+    let Some(live) = Live::start().await else {
+        return;
+    };
+    let phone = live.connect_to_home("ide-android-1").await;
+    call(&phone, "home::import", today(&["chat"]))
+        .await
+        .unwrap();
+    let shop = json!({ "ops": [{ "op": "add_view", "name": "Shop" }] });
+    call(&phone, "home::apply", shop).await.unwrap();
+    let missing = call(&phone, "home::chat::talk", json!({})).await;
+    assert_eq!(code(missing), "HOME_TALK_MISSING");
+
+    let others = live.connect("others").await;
+    let says = |function_id: &str, takes: &str, answer: Value| {
+        let schema = json!({ "type": "object", "properties": { takes: {} } });
+        let says = RegisterFunction::new(move |_: Value| Ok::<_, Error>(answer.clone()));
+        others.register_function(function_id, says.request_format(schema))
+    };
+    let list = json!({ "harnesses": [
+        { "id": "iii", "name": "iii", "state": "ready", "capabilities": { "limits": true } },
+    ] });
+    let settings = json!({ "default_model": { "model": "anthropic::claude-haiku-5-5" } });
+    says("harness::harnesses::list", "check", list);
+    says("harness::chat-settings::get", "none", settings);
+    says("harness::side-chat::said", "own", json!({}));
+    let old = says("voice::talk::start", "language", json!({}));
+    live.until("voice is there, an old one", async || {
+        let refused = call(&phone, "home::chat::talk", json!({})).await;
+        code(refused) == "HOME_TALK_OLD"
+    })
+    .await;
+    old.unregister();
+    says("voice::talk::start", "conversation", json!({}));
+    live.until("voice is updated", async || {
+        call(&phone, "home::chat::talk", json!({})).await.is_ok()
+    })
+    .await;
+
+    let views = get(&phone).await.views;
+    for (id, view) in [("mac", &views[0].id), ("phone-1", &views[1].id)] {
+        let here = json!({ "device": json!({ "id": id, "name": id, "form": "phone" }), "view": view, "visible": true });
+        call(&phone, "home::here", here).await.unwrap();
+    }
+    let chat = call(&phone, "home::chat::get", json!({})).await.unwrap();
+    for (device, opens) in [("phone-1", "Shop"), ("mac", "Today")] {
+        let talk = call(&phone, "home::chat::talk", json!({ "device": device }));
+        let talk = talk.await.unwrap();
+        assert_eq!(talk["session_id"], chat["session_id"]);
+        assert_eq!(talk["pause_after_secs"], 60);
+        let conversation = &talk["conversation"];
+        assert_eq!(conversation["send"], chat["send"]);
+        assert_eq!(conversation["harness_name"], "iii");
+        let brief = conversation["brief"].as_str().unwrap();
+        let described = brief.lines().find(|line| line.ends_with("described below"));
+        assert!(described.unwrap().contains(opens), "{device}: {brief}");
+    }
+}
+
 /// The name of the view that `device` opens when it brings `kinds`, and the
 /// names of all there are.
 async fn bring(

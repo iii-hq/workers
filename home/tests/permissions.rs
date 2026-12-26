@@ -15,7 +15,7 @@ const FREE: [&str; 6] = [
     "home::undo",
     "home::show",
 ];
-const REFUSED: [&str; 10] = [
+const REFUSED: [&str; 11] = [
     "home::import",
     "home::here",
     "home::on-engine-change",
@@ -24,6 +24,7 @@ const REFUSED: [&str; 10] = [
     "home::chat::set",
     "home::chat::fresh",
     "home::chat::harnesses",
+    "home::chat::talk",
     "home::chat::on-changed",
     "home::state::compare-and-set",
 ];

@@ -94,6 +94,9 @@ impl Bus for Engine {
             Some(Ok(answer)) => Ok(answer.clone()),
             Some(Err(Error::Remote { code, message, .. })) => Err(remote(code, message)),
             Some(Err(_)) => Err(Error::Timeout),
+            None if call.function_id == "engine::functions::info" => {
+                Err(remote("NOT_FOUND", "Function is not registered."))
+            }
             None => Err(absent()),
         };
         Box::pin(async move { answer })
@@ -397,6 +400,85 @@ async fn the_app_is_handed_the_call_that_keeps_by_itself_true() {
     // What another harness runs never meets the gate.
     let claude = chats.set(run_by("claude-code")).await.unwrap();
     assert_eq!(claude.gate, None);
+}
+
+/// A function, as the engine tells of one that takes `field`.
+fn takes(field: &str) -> Value {
+    json!({ "request_schema": { "properties": { "session_id": {}, field: {} } } })
+}
+
+#[tokio::test]
+async fn a_call_is_handed_the_chat_whole_and_as_it_was_chosen() {
+    let (_, engine, chats) = world();
+    engine.says("voice::talk::start", takes("conversation"));
+    engine.says("harness::side-chat::said", takes("own"));
+    chats.set(run_by("claude-code")).await.unwrap();
+    let talk = SetRequest {
+        talk: Some(Talk {
+            pause_after_secs: 180,
+            voice: Some("verse".into()),
+        }),
+        ..SetRequest::default()
+    };
+    let chat = chats.set(talk).await.unwrap();
+    let call = chats.call("Home, revision 3.".into()).await.unwrap();
+    assert_eq!(
+        json!(call),
+        json!({
+            "session_id": chat.session_id,
+            "conversation": {
+                "send": chat.send,
+                "brief": "Home, revision 3.",
+                "about": "what Home shows, and the titles of the chats that work or wait for you",
+                "name": "Home",
+                "harness_name": "Claude Code",
+            },
+            "pause_after_secs": 180,
+            "voice": "verse",
+        })
+    );
+}
+
+/// Before the person is asked for a yes that costs money.
+#[tokio::test]
+async fn a_call_that_would_come_to_nothing_is_refused_with_what_to_do() {
+    let (_, engine, chats) = world();
+    let refused = async || chats.call("Home".into()).await.expect_err("a refusal");
+    let told = |refusal: &Refusal| {
+        (
+            refusal.code,
+            refusal.data.clone().unwrap()["worker"].clone(),
+        )
+    };
+    engine.says("harness::side-chat::said", takes("own"));
+    assert_eq!(
+        told(&refused().await),
+        ("HOME_TALK_MISSING", json!("voice"))
+    );
+    engine.says("voice::talk::start", takes("language"));
+    let old = refused().await;
+    assert_eq!(told(&old), ("HOME_TALK_OLD", json!("voice")));
+    assert!(
+        old.message.contains("Update the voice worker"),
+        "{}",
+        old.message
+    );
+    engine.says("voice::talk::start", takes("conversation"));
+    engine.says("harness::side-chat::said", takes("session_id"));
+    assert_eq!(told(&refused().await), ("HOME_TALK_OLD", json!("harness")));
+    engine.says("harness::side-chat::said", takes("own"));
+
+    // The chat itself could not answer.
+    chats.set(run_by("claude-code")).await.unwrap();
+    engine.says("harness::harnesses::list", harnesses("sign_in"));
+    let refusal = refused().await;
+    assert_eq!(refusal.code, "HOME_HARNESS_UNAVAILABLE");
+    assert_eq!(refusal.data.unwrap()["problem"]["way_out"], "sign_in");
+
+    // An engine that doesn't say in time stops nobody.
+    engine.says("harness::harnesses::list", harnesses("ready"));
+    engine.answers("voice::talk::start", Err(Error::Timeout));
+    chats.call("Home".into()).await.unwrap();
 }
 
 #[tokio::test]
