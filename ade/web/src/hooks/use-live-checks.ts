@@ -94,10 +94,9 @@ export function useLiveChecks({
     const missed = new Map<string, number>()
     /** Rounds since a pull request came into the list. */
     const listed = new Map<string, number>()
-    /** The counts the last read here brought, and those of a row that was
-        read again because it held others. As text: only the numbers matter. */
+    /** The counts the last read here brought, as text: only the numbers
+        matter. */
     const brought = new Map<string, string>()
-    const doubted = new Map<string, string>()
     /** The ones an event came for since they were last read. */
     const told = new Set<string>()
     let over = false
@@ -189,17 +188,10 @@ export function useLiveChecks({
     }
 
     /** A full read can begin before a read here and end after it: then the row
-        holds the older counts. True once for each such counts, or a row that
-        never takes others would be read for ever. */
+        holds the older counts. */
     const overwritten = (key: string, counts: CheckCounts | null) => {
-      const holds = JSON.stringify(counts)
-      if ((brought.get(key) ?? holds) === holds) {
-        doubted.delete(key)
-        return false
-      }
-      if (doubted.get(key) === holds) return false
-      doubted.set(key, holds)
-      return true
+      const last = brought.get(key)
+      return last !== undefined && last !== JSON.stringify(counts)
     }
 
     const round = () => {
