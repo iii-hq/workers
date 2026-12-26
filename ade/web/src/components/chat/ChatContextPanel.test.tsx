@@ -1097,7 +1097,7 @@ describe('ChatContextPanel', () => {
           ?.closest('.iii-ui-tree-item')?.textContent
       hub.down = 'no network'
       await reread()
-      expect(row()).toMatch(/open.*merge when ready/)
+      expect(row()).toMatch(/merge when ready.*open/)
       await render(main, { ...shown('merged'), rerender: true })
       expect(row()).toContain('merged')
       expect(row()).toContain('Branch PR')

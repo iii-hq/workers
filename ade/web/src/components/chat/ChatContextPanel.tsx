@@ -11,6 +11,7 @@ import {
   Copy,
   EllipsisVertical,
   ExternalLink,
+  Eye,
   EyeOff,
   FileCode,
   FileDiff,
@@ -147,6 +148,12 @@ import { openChatFile } from '@/lib/file-navigation'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { mergeWhenReady } from '@/lib/merge-when-ready'
 import { requestPanelOpen } from '@/lib/panel-context'
+import {
+  builtOn,
+  pullRequestButton,
+  whyNoLonger,
+  whyOld,
+} from '@/lib/pull-request-button'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { shortAge } from '@/lib/short-age'
 import { requestChatMessageFocus } from '@/lib/trace-links'
@@ -193,7 +200,13 @@ import {
   ObserverStatus,
   observerTrigger,
 } from './ObserverDetailDialog'
+import { PullRequestButton } from './PullRequestButton'
 import { ReorderHandle, type ReorderTarget } from './ReorderHandle'
+import { useMergeQuestion } from './use-merge-question'
+import {
+  type PullRequestTask,
+  usePullRequestTasks,
+} from './use-pull-request-tasks'
 import { WorktreeOf } from './WorktreeOf'
 
 /**
@@ -238,6 +251,8 @@ interface ChatContextPanelProps {
    * chat's composer for the person to send.
    */
   onAskAgent?: (text: string, send: boolean) => void
+  /** List a dismissed pull request again (`repo#number`). */
+  onRestorePullRequest?: (key: string) => void
   /** Stop listing a pull request in this chat's panel (`repo#number`). */
   onDismissPullRequest?: (key: string) => void
   /** Start (a baseline) or stop (null) auto-fix on a PR (`repo#number`). */
@@ -371,6 +386,7 @@ export function ChatContextPanel({
   landBlocked,
   active = true,
   onAskAgent,
+  onRestorePullRequest,
   onDismissPullRequest,
   onAutoFixChange,
   items = null,
@@ -727,6 +743,14 @@ export function ChatContextPanel({
       .filter((pr) => !readKeys.has(pullRequestKey(pr)))
       .map(withRead),
   ].filter((pr) => !dismissed.has(pullRequestKey(pr)))
+  const dismissedPrs = (onRestorePullRequest ? [...dismissed] : []).map(
+    (key) => ({
+      key,
+      title: [...pullRequests, ...engineRows].find(
+        (pr) => pullRequestKey(pr) === key,
+      )?.title,
+    }),
+  )
   /** Engine rows whose state nobody read (no github worker): no chip, no tint. */
   const unknownState = new Set(
     (items?.pull_requests ?? [])
@@ -743,6 +767,8 @@ export function ChatContextPanel({
     key: string
     text: string
   } | null>(null)
+  const notice = (pr: PullRequestRef, text: string) =>
+    setPrNotice({ key: pullRequestKey(pr), text: `#${pr.number}: ${text}` })
   // "Not merged yet" goes once it is.
   const prError =
     prNotice?.text.endsWith(NOT_YET) &&
@@ -750,24 +776,40 @@ export function ChatContextPanel({
       ? null
       : prNotice?.text
   const rereadPrs = () => setPrTick((tick) => tick + 1)
-  const actOnPr = async (pr: PullRequestRow, action: MenuAction) => {
+  /** Reads it again, after an error too: the row may be old, or it went
+   * through after all. */
+  const answered = (pr: PullRequestRef, error?: string | null) => {
+    if (error) notice(pr, error)
+    rereadPrs()
+    if (!freshKeys.has(pullRequestKey(pr))) void readOnePr(pr)
+  }
+  const { write: writeTask, notice: taskNotice } = usePullRequestTasks({
+    withGh,
+    onAskAgent,
+  })
+  const actOnPr = async (pr: PullRequestRow, action: PrAction) => {
     const gh = await withGh()
     if (!gh) return
     busy(pr, true)
     setPrNotice(null)
     try {
+      // It opens its question, which reads the list again after an answer.
+      if (action === 'merge') {
+        const problem = await askToMerge(gh, pr)
+        if (problem) answered(pr, problem)
+        return
+      }
       const error =
         action === 'merge-when-ready'
-          ? pr.merge && (await mergeWhenReady(gh, pr, pr.merge))
+          ? pr.merge &&
+            (await mergeWhenReady(
+              gh,
+              pr,
+              pr.merge,
+              hasQueue(pr, pr.merge.base),
+            ))
           : await runPullRequestAction(gh, pr, action)
-      if (error)
-        setPrNotice({
-          key: pullRequestKey(pr),
-          text: `#${pr.number}: ${error}`,
-        })
-      // After an error too: the row may be old, or it went through after all.
-      rereadPrs()
-      if (!freshKeys.has(pullRequestKey(pr))) void readOnePr(pr)
+      answered(pr, error)
     } finally {
       busy(pr, false)
     }
@@ -779,6 +821,30 @@ export function ChatContextPanel({
     () => autoFixState({ sessionMetadata }),
     [sessionMetadata],
   )
+  const buttonOf = (pr: PullRequestRow) =>
+    pullRequestButton(pr, {
+      autoFix: pullRequestKey(pr) in autoFixing,
+      onTopOf: builtOn(pr, listedPrs),
+    })
+  // The question stays as it was asked; what the rows learn meanwhile can
+  // only take the answer away.
+  const {
+    ask: askToMerge,
+    dialog: mergeDialog,
+    hasQueue,
+  } = useMergeQuestion(beginRead, answered, (asked, subject) => {
+    const key = pullRequestKey(asked)
+    const row = listedPrs.find((pr) => pullRequestKey(pr) === key)
+    return whyNoLonger(row, subject, row && builtOn(row, listedPrs))
+  })
+  const writePrTask = async (pr: PullRequestRow, kind: PullRequestTask) => {
+    busy(pr, true)
+    try {
+      await writeTask(pr, kind)
+    } finally {
+      busy(pr, false)
+    }
+  }
   const setAutoFix = async (pr: PullRequestRow, on: boolean) => {
     if (!onAutoFixChange) return
     if (!on) {
@@ -1419,7 +1485,7 @@ export function ChatContextPanel({
       </Section>
     ) : null,
     prs:
-      listedPrs.length > 0 ? (
+      listedPrs.length + dismissedPrs.length > 0 ? (
         <Section
           id="prs"
           label="Pull requests"
@@ -1435,6 +1501,8 @@ export function ChatContextPanel({
         >
           {prRows.shown.map((pr) => {
             const stateRead = !unknownState.has(pullRequestKey(pr))
+            const next = buttonOf(pr)
+            const needsAgent = next?.kind === 'fix' || next?.kind === 'resolve'
             return (
               <Row
                 key={`${pr.repo}#${pr.number}`}
@@ -1449,11 +1517,14 @@ export function ChatContextPanel({
                   </>
                 }
                 title={pr.url}
-                ariaLabel={
-                  stateRead
-                    ? `#${pr.number} ${pr.title}, ${PR_STATE_LABEL[pr.state]}`
-                    : `#${pr.number} ${pr.title}`
-                }
+                ariaLabel={[
+                  `#${pr.number} ${pr.title}`,
+                  stateRead && PR_STATE_LABEL[pr.state],
+                  checksText(pr)?.replace(/^(?!checks )/i, 'checks: '),
+                  pr.autoMerge && ARMED,
+                ]
+                  .filter(Boolean)
+                  .join(', ')}
                 onActivate={() => openExternal(pr.url)}
                 description={
                   stateRead ? (
@@ -1468,8 +1539,24 @@ export function ChatContextPanel({
                     </span>
                   )
                 }
+                button={
+                  next && (!needsAgent || onAskAgent) ? (
+                    <PullRequestButton
+                      state={next}
+                      number={pr.number}
+                      busy={!!prBusy[pullRequestKey(pr)]}
+                      onAct={(kind) =>
+                        void (kind === 'fix' || kind === 'resolve'
+                          ? writePrTask(pr, kind)
+                          : actOnPr(pr, kind))
+                      }
+                    />
+                  ) : null
+                }
+                // The line below says it too: there is no room beside a
+                // button, or for what the line says once it merges by itself.
                 meta={
-                  stateRead ? (
+                  stateRead && !next && !pr.autoMerge ? (
                     <span
                       data-pr-state={pr.state}
                       className="rounded-sm bg-surface px-1.5 text-meta leading-4 text-ink-faint"
@@ -1490,6 +1577,9 @@ export function ChatContextPanel({
                         : undefined
                     }
                     busy={!!prBusy[pullRequestKey(pr)]}
+                    canMerge={next?.kind === 'merge' && !next.blocked}
+                    onTopOf={builtOn(pr, listedPrs)}
+                    queues={hasQueue(pr, pr.merge?.base)}
                     canWrite={ghVia !== null}
                     onOpen={() => {
                       if (
@@ -1525,6 +1615,10 @@ export function ChatContextPanel({
             total={listedPrs.length}
             cap={SECTION_CAP}
             onToggle={() => toggle('prs')}
+          />
+          <DismissedPullRequests
+            dismissed={dismissedPrs}
+            onRestore={onRestorePullRequest}
           />
           {prError ? (
             <StatusPanel
@@ -2087,7 +2181,7 @@ export function ChatContextPanel({
             })}
           </div>
         ) : null}
-        {commonCounts.total === 0 && filter === 'all' ? (
+        {commonCounts.total + dismissedPrs.length === 0 && filter === 'all' ? (
           <EmptyState
             compact
             icon={Layers}
@@ -2150,6 +2244,8 @@ export function ChatContextPanel({
             setConfirmObserver(null)
           }}
         />
+        {mergeDialog}
+        {taskNotice}
         <LiveRegion announcement={announcement} />
       </div>
     </SectionMover.Provider>
@@ -2281,50 +2377,132 @@ function ticketTouchText(row: TicketRow): string {
   return row.by ?? 'mentioned'
 }
 
+/** What a row says once GitHub merges it by itself. */
+const ARMED = 'merge when ready'
+
+function checksText({
+  checks,
+  failing,
+  checksRead,
+}: PullRequestRow): string | null {
+  // Neither "none" nor what they were: nobody knows.
+  if (checksRead === false) return 'Checks unavailable'
+  if (!checks) return null
+  return checks === 'fail'
+    ? `${failing || 1} failing`
+    : checks === 'pending'
+      ? 'checks running'
+      : 'checks passed'
+}
+
 function PullRequestFacts({ pr }: { pr: PullRequestRow }) {
+  const checks = checksText(pr)
   return (
     <>
-      <span className="font-mono">
-        #{pr.number} · {pr.state}
-        {pr.mentioned ? ' · mentioned' : ''}
+      {/* First: the line is cut at its end, and this is what changes. Only
+          the checks give way for the words of a click that was a decision. */}
+      {checks || pr.autoMerge ? (
+        <span className="flex max-w-full shrink-0 items-center gap-1.5">
+          {checks && pr.checksRead !== false ? (
+            <StatusDot
+              tone={
+                pr.checks === 'fail'
+                  ? 'alert'
+                  : pr.checks === 'pending'
+                    ? 'accent'
+                    : 'ok'
+              }
+              pulse={pr.checks === 'pending'}
+            />
+          ) : null}
+          {checks ? (
+            <span className="min-w-0 truncate text-ink">{checks}</span>
+          ) : null}
+          {pr.autoMerge ? (
+            <span className="shrink-0 text-ink">
+              {checks ? '· ' : ''}
+              {ARMED}
+            </span>
+          ) : null}
+        </span>
+      ) : null}
+      <span className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+        <span className="font-mono">
+          #{pr.number} · {pr.state}
+          {pr.mentioned ? ' · mentioned' : ''}
+        </span>
+        {pr.additions !== null && pr.deletions !== null ? (
+          <>
+            <span className={cn(deltaClassName, 'text-ok')}>
+              +{pr.additions}
+            </span>
+            <span className={cn(deltaClassName, 'text-alert-strong')}>
+              −{pr.deletions}
+            </span>
+          </>
+        ) : null}
       </span>
-      {pr.additions !== null && pr.deletions !== null ? (
-        <>
-          <span className={cn(deltaClassName, 'text-ok')}>+{pr.additions}</span>
-          <span className={cn(deltaClassName, 'text-alert-strong')}>
-            −{pr.deletions}
-          </span>
-        </>
-      ) : null}
-      {pr.checksRead === false ? (
-        <span className="text-ink">Checks unavailable</span>
-      ) : pr.checks ? (
-        <>
-          <StatusDot
-            tone={
-              pr.checks === 'fail'
-                ? 'alert'
-                : pr.checks === 'pending'
-                  ? 'accent'
-                  : 'ok'
-            }
-            pulse={pr.checks === 'pending'}
+    </>
+  )
+}
+
+/** The pull requests taken off this chat's list, each with its way back. */
+function DismissedPullRequests({
+  dismissed,
+  onRestore,
+}: {
+  dismissed: readonly { key: string; title?: string }[]
+  /** Absent where the chat can't be changed. */
+  onRestore?: (key: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  if (dismissed.length === 0 || !onRestore) return null
+  return (
+    <>
+      <Row
+        icon={
+          <ChevronDown
+            aria-hidden
+            className={open ? undefined : '-rotate-90'}
           />
-          <span className="text-ink">
-            {pr.checks === 'fail'
-              ? `${pr.failing || 1} failing`
-              : pr.checks === 'pending'
-                ? 'checks running'
-                : 'checks passed'}
-          </span>
-        </>
-      ) : null}
-      {pr.autoMerge ? <span>· merge when ready</span> : null}
+        }
+        label={`Show dismissed · ${dismissed.length}`}
+        aria-expanded={open}
+        onActivate={() => setOpen((current) => !current)}
+      />
+      {open
+        ? dismissed.map(({ key, title }) => (
+            <Row
+              key={key}
+              icon={<GitPullRequest aria-hidden />}
+              label={title ?? key}
+              suffix={title ? key : undefined}
+              ariaLabel={`Show ${key} again`}
+              onActivate={() => onRestore(key)}
+              actions={
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <TreeItemAction
+                        aria-label={`Show ${key} in the list again`}
+                        onClick={() => onRestore(key)}
+                      >
+                        <Eye aria-hidden />
+                      </TreeItemAction>
+                    }
+                  />
+                  <TooltipContent side="bottom">Show again</TooltipContent>
+                </Tooltip>
+              }
+            />
+          ))
+        : null}
     </>
   )
 }
 
 type MenuAction = PullRequestAction | 'merge-when-ready'
+type PrAction = MenuAction | 'merge'
 
 /**
  * A pull request's actions. Auto-fix and merge when ready show their state
@@ -2333,7 +2511,10 @@ type MenuAction = PullRequestAction | 'merge-when-ready'
 function PullRequestMenu({
   pr,
   busy,
+  canMerge,
   canWrite,
+  onTopOf,
+  queues,
   onOpen,
   autoFix,
   autoFixAvailable,
@@ -2347,7 +2528,13 @@ function PullRequestMenu({
   onShow?: () => void
   pr: PullRequestRow
   busy: boolean
+  /** The row's button merges it now. */
+  canMerge: boolean
   canWrite: boolean
+  /** The open pull request it is built on. */
+  onTopOf?: number
+  /** The branch it goes into has a merge queue. */
+  queues: boolean
   onOpen: () => void
   autoFix: boolean
   autoFixAvailable: boolean
@@ -2368,6 +2555,7 @@ function PullRequestMenu({
       </span>
     ) : null
   const autoFixReason = autoFixAvailable ? null : 'needs gh'
+  const old = whyOld(pr)
   return (
     <DropdownMenu
       onOpenChange={(open) => {
@@ -2428,12 +2616,16 @@ function PullRequestMenu({
             <MergeWhenReadyItem
               pr={pr}
               canWrite={canWrite}
+              canMerge={canMerge}
               busy={busy}
+              onTopOf={onTopOf}
+              queues={queues}
               onTurnOn={() => onAction('merge-when-ready')}
               onTurnOff={() => onAction('cancel-merge-when-ready')}
             />
             <DropdownMenuItem
-              disabled={!canWrite || busy}
+              disabled={!canWrite || busy || old !== null}
+              aria-describedby={old ? `${ids}-draft` : undefined}
               onSelect={() => onAction(draft ? 'ready' : 'draft')}
             >
               {draft ? (
@@ -2445,6 +2637,7 @@ function PullRequestMenu({
                 />
               )}
               {draft ? 'Ready for review' : 'Convert to draft'}
+              {reason('draft', old)}
             </DropdownMenuItem>
           </>
         ) : null}
@@ -2660,6 +2853,8 @@ interface RowProps
   description?: ReactNode
   /** Status at the row's end. With `actions` it yields to them on hover. */
   meta?: ReactNode
+  /** With `actions`: stays in sight beside them, whatever the pointer does. */
+  button?: ReactNode
   /** Revealed on hover and focus, in place of `meta`. */
   actions?: ReactNode
   title?: string
@@ -2686,6 +2881,7 @@ const Row = forwardRef<HTMLButtonElement, RowProps>(function Row(
     mono,
     description,
     meta,
+    button,
     actions,
     title,
     ariaLabel,
@@ -2788,6 +2984,7 @@ const Row = forwardRef<HTMLButtonElement, RowProps>(function Row(
       >
         {body}
       </Pressable>
+      {button}
       <span className={cn(uiClasses.treeItemTrailing, 'text-ink-ghost')}>
         {meta}
         <span className={uiClasses.treeItemActions}>{actions}</span>

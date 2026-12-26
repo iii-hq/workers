@@ -174,6 +174,7 @@ import {
   requestOnboardingWizard,
 } from '@/lib/onboarding/open'
 import { ProviderAccountsProvider } from '@/lib/provider-accounts'
+import { appendTask } from '@/lib/pull-request-task'
 import { withScreenWakeLock } from '@/lib/screen-wake-lock'
 import { newMessageId } from '@/lib/session-id'
 import { belongsToEntry, isCallSettled } from '@/lib/sessions/entry-mapper'
@@ -3721,11 +3722,10 @@ export function ChatView({
         void handleSubmit({ text, attachments: [] })
         return
       }
-      const typed = conversationsCtx?.getDraftText(conversation.id)?.trim()
-      conversationsCtx?.setDraftText(
-        conversation.id,
-        typed ? `${typed}\n\n${text}` : text,
-      )
+      const typed = conversationsCtx?.getDraftText(conversation.id) ?? ''
+      const next = appendTask(typed, text)
+      if (next === typed) return
+      conversationsCtx?.setDraftText(conversation.id, next)
       setComposerGeneration((generation) => generation + 1)
     },
     [handleSubmit, conversationsCtx, conversation.id],

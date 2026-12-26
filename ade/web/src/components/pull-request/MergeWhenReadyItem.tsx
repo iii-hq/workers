@@ -4,6 +4,7 @@ import { type MouseEvent, useId, useRef } from 'react'
 import { DropdownMenuCheckboxItem } from '@/components/ui/DropdownMenu'
 import type { PullRequestRow } from '@/lib/chat-aside'
 import { mergeQuestion } from '@/lib/merge-when-ready'
+import { buildsOn, nothingMissing, whyOld } from '@/lib/pull-request-button'
 import { PressAgain } from './PressAgain'
 import { SOONEST_MS, useSecondClick } from './use-second-click'
 
@@ -17,25 +18,40 @@ const ANSWERS_MS = 3_000
 export function MergeWhenReadyItem({
   pr,
   canWrite,
+  canMerge,
   busy,
+  onTopOf,
+  queues,
   onTurnOn,
   onTurnOff,
 }: {
   pr: PullRequestRow
   canWrite: boolean
+  /** The row's own button merges it now. */
+  canMerge: boolean
   busy: boolean
+  /** The open pull request it is built on: that one goes in first. */
+  onTopOf?: number
+  /** The branch it goes into is known to have a merge queue. */
+  queues?: boolean
   onTurnOn: () => void
   onTurnOff: () => void
 }) {
   const reasonId = useId()
-  const reason = !canWrite
-    ? 'needs gh'
-    : pr.state === 'draft'
-      ? 'draft'
-      : pr.isOld || (!pr.merge && !pr.autoMerge)
-        ? (pr.problem ?? 'reading…')
-        : null
-  const asks = pr.merge && !pr.autoMerge ? mergeQuestion(pr, pr.merge) : null
+  const whyNot = () => {
+    if (!canWrite) return 'needs gh'
+    if (pr.state === 'draft') return 'draft'
+    if (pr.isOld) return whyOld(pr)
+    if (pr.autoMerge) return null
+    if (onTopOf !== undefined) return buildsOn(onTopOf)
+    if (!pr.merge) return pr.problem ?? 'reading…'
+    // GitHub would not wait any more. The row's button is for that; where it is
+    // another one, as with a failing check nobody requires, this merges now.
+    return canMerge && nothingMissing(pr.merge) ? 'ready: use Merge' : null
+  }
+  const reason = whyNot()
+  const asks =
+    pr.merge && !pr.autoMerge ? mergeQuestion(pr, pr.merge, queues) : null
   const second = useSecondClick(
     [pr.repo, pr.number, pr.merge?.head, asks?.question].join(' '),
   )

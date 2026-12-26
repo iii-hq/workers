@@ -61,9 +61,11 @@ vi.mock('./ChatView', () => ({
 vi.mock('./ChatContextPanel', () => ({
   ChatContextPanel: ({
     active,
+    onRestorePullRequest,
     onShowInConversation,
   }: {
     active?: boolean
+    onRestorePullRequest?: (key: string) => void
     onShowInConversation?: (target: { entryId?: string }) => void
   }) => (
     <div data-context-panel data-active={String(active)}>
@@ -72,6 +74,9 @@ vi.mock('./ChatContextPanel', () => ({
         onClick={() => onShowInConversation?.({ entryId: 'e-482' })}
       >
         show target
+      </button>
+      <button type="button" onClick={() => onRestorePullRequest?.('o/r#9')}>
+        restore
       </button>
     </div>
   ),
@@ -632,6 +637,21 @@ describe('ChatAside context', () => {
     ).toContain('links')
     act(() => button('Expand all groups')?.click())
     expect(window.localStorage.getItem('iii-context-collapsed')).toBe('[]')
+  })
+})
+
+it('takes one dismissed pull request off the list of dismissed ones', () => {
+  const ctx = makeCtx([main])
+  mocks.ctx = ctx
+  render(
+    null,
+    chat('main', {
+      sessionMetadata: { context_dismissed_prs: ['o/r#9', 'o/r#3'] },
+    }),
+  )
+  act(() => button('restore')?.click())
+  expect(ctx.setSessionMetadata).toHaveBeenCalledWith('main', {
+    context_dismissed_prs: ['o/r#3'],
   })
 })
 

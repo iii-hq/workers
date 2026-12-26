@@ -993,6 +993,13 @@ export function ChatAside({
           [AUTO_FIX_KEY]: seen ? { ...rest, [key]: seen } : rest,
         })
       }}
+      onRestorePullRequest={(key) =>
+        ctx.setSessionMetadata(conversation.id, {
+          [DISMISSED_PRS_KEY]: dismissedPullRequests(conversation).filter(
+            (other) => other !== key,
+          ),
+        })
+      }
       onDismissPullRequest={(key) =>
         ctx.setSessionMetadata(conversation.id, {
           [DISMISSED_PRS_KEY]: [...dismissedPullRequests(conversation), key],
