@@ -63,15 +63,15 @@ type Figure =
 const LIMITS: Record<Visit, Record<Figure, number>> = {
   first: {
     files: 155,
-    appKilobytes: 6_700,
+    appKilobytes: 2_090,
     workerFiles: 129,
-    workerKilobytes: 16_500,
+    workerKilobytes: 4_900,
     workerFilesInARow: 50,
     workerFilesAhead: 60,
   },
   again: {
     files: 10,
-    appKilobytes: 25,
+    appKilobytes: 12,
     // Nothing changed, so the browser has them all.
     workerFiles: 0,
     workerKilobytes: 0,
