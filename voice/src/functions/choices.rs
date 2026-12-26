@@ -4,7 +4,7 @@
 //! Voice installs no worker and takes no key. An app does both, and this
 //! worker says what is missing, in the order to do it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -89,6 +89,7 @@ pub struct Desk {
     /// replaced and applied as one.
     deciding: tokio::sync::Mutex<()>,
     on_the_way: Mutex<HashMap<Side, OnTheWay>>,
+    manners: Mutex<Manners>,
     /// Who brings a model, when it is not the engine.
     carrier: Option<Carrier>,
     /// The yes to live words that a service charges for, as it was given on
@@ -100,6 +101,43 @@ pub struct Desk {
     pub(super) summaries: Summaries,
     /// Which models are told the country to read with.
     pub(super) told: router::Told,
+}
+
+/// What calls said of how messages are read, in the order in which they came:
+/// one that takes longer, or waits for a download, gives way to a later one.
+#[derive(Default)]
+struct Manners {
+    /// How many calls came.
+    came: u64,
+    said: VecDeque<(u64, Manner)>,
+}
+
+const MANNERS_KEPT: usize = 64;
+
+impl Manners {
+    fn turn(&mut self) -> u64 {
+        self.came += 1;
+        self.came
+    }
+
+    /// `manner` without what a call after `turn` said something of.
+    fn still(&self, turn: u64, manner: &Manner) -> Manner {
+        let mut manner = manner.clone();
+        for (_, later) in self.said.iter().filter(|(at, _)| *at > turn) {
+            manner.give_way(later);
+        }
+        manner
+    }
+
+    fn keep(&mut self, turn: u64, manner: Manner) {
+        if manner.is_empty() {
+            return;
+        }
+        if self.said.len() >= MANNERS_KEPT {
+            self.said.pop_front();
+        }
+        self.said.push_back((turn, manner));
+    }
 }
 
 /// The workers that serve speech, as the list that began last read them.
@@ -588,6 +626,7 @@ fn checked_id(field: &str, id: Option<String>) -> Result<Option<String>, String>
 }
 
 pub async fn set(state: &AppState, mut req: SetRequest) -> Result<SetResponse, String> {
+    let turn = locked(&state.desk.manners).turn();
     let manner = Manner::checked(req.accents.take(), req.summary.take())?;
     if !manner.is_empty() && req.side != Some(Side::Reading) {
         return Err("`accents` and `summary` go with `for: reading`".into());
@@ -595,7 +634,7 @@ pub async fn set(state: &AppState, mut req: SetRequest) -> Result<SetResponse, S
     let (side, option) = match (req.side, req.option.as_deref()) {
         (Some(side), Some(option)) => (side, option),
         (None, None) => return set_alone(state, req).await,
-        (Some(_), None) if !manner.is_empty() => return set_manner(state, req, manner).await,
+        (Some(_), None) if !manner.is_empty() => return set_manner(state, req, manner, turn).await,
         _ => return Err("`for` and `option` go together".into()),
     };
     let cfg = state.cfg.read().await.clone();
@@ -680,14 +719,15 @@ pub async fn set(state: &AppState, mut req: SetRequest) -> Result<SetResponse, S
 
     let works_now = model.is_none_or(|spec| facts.installed.contains(spec.id))
         && live.is_none_or(|spec| facts.installed.contains(spec.id));
+    let _deciding = state.desk.deciding.lock().await;
     let decision = Decision {
         side,
         pick,
         choice,
         wish,
-        made_over: cfg.clone(),
+        turn,
+        made_over: state.cfg.read().await.clone(),
     };
-    let _deciding = state.desk.deciding.lock().await;
     let comes_already = !coming.is_empty() && state.desk.join(&decision, &coming);
     if !comes_already {
         stop_download(state, side).await;
@@ -722,16 +762,16 @@ async fn set_manner(
     state: &AppState,
     req: SetRequest,
     manner: Manner,
+    turn: u64,
 ) -> Result<SetResponse, String> {
     if req.model.is_some() || req.voice.is_some() {
         return Err("`model` and `voice` need the `option` they are of".into());
     }
     // A choice whose download ends now is kept first, and this after it.
     let _deciding = state.desk.deciding.lock().await;
+    let manner = locked(&state.desk.manners).still(turn, &manner);
     let cfg = write(state, |stored, _| manner.put(stored)).await?;
-    if let Some(it) = locked(&state.desk.on_the_way).get_mut(&Side::Reading) {
-        it.decision.wish.manner.give_way(&manner);
-    }
+    locked(&state.desk.manners).keep(turn, manner);
     // The other screens show it too.
     say_options(&state.emitter).await;
     let facts = facts(state, &cfg).await;
@@ -855,19 +895,24 @@ struct Decision {
     pick: Pick,
     choice: Choice,
     wish: Wish,
-    /// The settings that were on the screen then.
+    /// Of its call, among those of [`Manners`].
+    turn: u64,
+    /// The settings when its turn came.
     made_over: Arc<WorkerConfig>,
 }
 
 impl Decision {
     async fn apply(&self, state: &AppState) -> Result<Arc<WorkerConfig>, String> {
+        let mut wish = self.wish.clone();
+        wish.manner = locked(&state.desk.manners).still(self.turn, &wish.manner);
         let cfg = write(state, |stored, cfg| {
-            // What the settings page changed meanwhile was said later.
-            let mut wish = self.wish.clone();
-            wish.manner.give_way(&Manner::changed(&self.made_over, cfg));
+            // What the settings page changed while it waited was said later.
+            let changed = Manner::changed(&self.made_over, cfg);
+            wish.manner.give_way(&changed);
             choices::apply(stored, cfg, self.side, &self.pick, &self.choice, &wish);
         })
         .await?;
+        locked(&state.desk.manners).keep(self.turn, wish.manner);
         // What the one before kept in memory has no use now.
         state.engine.unload_idle(Duration::ZERO).await;
         self.tell(state, ChoiceState::Chosen, None).await;

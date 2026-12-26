@@ -2938,6 +2938,38 @@ async fn what_was_said_last_of_how_messages_are_read_holds() {
     assert_eq!(summary["model"], "demoai::small-1", "nobody changed it");
 }
 
+/// By when they came, whichever of them takes longer.
+#[tokio::test]
+async fn of_two_calls_at_once_the_later_one_holds() {
+    let world = reads_with_accents().await;
+    let look = Duration::from_millis(200);
+    world.bus.slows("router::provider::list", look);
+    let said = |country: &str, on: bool, model: &str| json!({ "for": "reading", "accents": [country], "summary": { "on": on, "model": model } });
+    let with_who_reads = |mut set: Value| {
+        set["option"] = json!(ELEVEN);
+        set
+    };
+    let (first, last) = (
+        said("pt-PT", true, "demoai::small-1"),
+        said("pt-BR", false, "demoai::small-2"),
+    );
+    for (first, last) in [
+        (with_who_reads(first.clone()), with_who_reads(last.clone())),
+        (first.clone(), with_who_reads(last.clone())),
+        (with_who_reads(first), last),
+    ] {
+        world.wrote(world.kept()).await;
+        let (one, two) = tokio::join!(world.set(first.clone()), world.set(last.clone()));
+        one.unwrap();
+        let tts = world.kept()["tts"].clone();
+        assert_eq!(tts["accents"], json!(["pt-BR"]), "{first} {last}");
+        assert_ne!(tts["summary"]["enabled"], true, "{first} {last}");
+        assert_eq!(tts["summary"]["model"], "demoai::small-2");
+        let told = &two.unwrap()["reading"];
+        assert_eq!(told["summary"]["model"], "demoai::small-2");
+    }
+}
+
 #[tokio::test]
 async fn a_choice_says_who_summarizes_from_now_on() {
     let world = reads_with_accents().await;
