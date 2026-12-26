@@ -14,6 +14,7 @@ OpenRouter, Ollama and Anthropic are Simple Icons' drawings
 
 These files are adapted from T3 Code's web app; each names its source:
 
+  web/src/components/chat/ServersSection.tsx
   web/src/lib/keeps-own-menu.ts
 
 T3 Code is under this license:

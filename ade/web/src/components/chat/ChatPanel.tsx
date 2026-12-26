@@ -62,6 +62,7 @@ import { ClaudeAccountsDialogHost } from './ClaudeAccountsDialog'
 import { ConversationLoadNotice } from './ConversationLoadNotice'
 import { ConversationSkeleton } from './ConversationSkeleton'
 import { ImportConversationsDialog } from './ImportConversationsDialog'
+import { useLeftServers } from './LeftServers'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
@@ -592,6 +593,16 @@ export function ChatPanel({
     [conversations, performRemoval],
   )
 
+  // The servers a chat leaves behind: said when it is archived, asked about
+  // when it is deleted.
+  const leftServers = useLeftServers(conversations)
+  const { ofDeleted, lookBeforeDelete, afterDelete } = leftServers
+  const pendingRemovalId = pendingRemoval?.id
+  useEffect(
+    () => lookBeforeDelete(pendingRemovalId),
+    [lookBeforeDelete, pendingRemovalId],
+  )
+
   const cancelRemoval = useCallback(() => {
     if (removalWaitRef.current) return
     setPendingRemoval(null)
@@ -609,6 +620,7 @@ export function ChatPanel({
     setRemovalError(null)
     try {
       await remove(target.id, { signal: wait.signal })
+      afterDelete(target.title)
     } catch (error) {
       if (!wait.signal.aborted) {
         throw new Error(`The deletion wasn't confirmed: ${errText(error)}`)
@@ -619,7 +631,7 @@ export function ChatPanel({
         setRemovalPending(false)
       }
     }
-  }, [pendingRemoval, remove])
+  }, [pendingRemoval, remove, afterDelete])
 
   const removalAction = pendingRemoval?.hasRunningWork
     ? 'Stop and delete'
@@ -763,6 +775,7 @@ export function ChatPanel({
               onSelect={handleSelect}
               onRename={rename}
               onRemove={requestRemoval}
+              onArchived={leftServers.afterArchive}
               chatProjects={
                 chatProjects.available && chatProjects.loaded
                   ? chatProjects.projects
@@ -858,6 +871,7 @@ export function ChatPanel({
           }
         />
       ) : null}
+      {leftServers.notice}
       <ConfirmDialog
         open={pendingRemoval !== null}
         onOpenChange={(open) => {
@@ -885,7 +899,9 @@ export function ChatPanel({
         error={removalError}
         tone="danger"
         onConfirm={confirmRemoval}
-      />
+      >
+        {ofDeleted}
+      </ConfirmDialog>
     </div>
   )
 }

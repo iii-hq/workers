@@ -101,6 +101,9 @@ export const CONTEXT_PANEL_GROUPS = [
   'changes',
   'tickets',
   'observers',
+  // Later ones: appended, so that the others keep the ranks a worker's
+  // `order` is placed against. `context-groups` says where they go.
+  'servers',
 ] as const
 
 export interface RegisteredComposerAction extends ComposerActionRegistration {

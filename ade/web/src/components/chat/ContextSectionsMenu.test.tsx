@@ -3,7 +3,12 @@ import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
-import { resetFoldedGroups, setSectionHidden } from '@/lib/context-groups'
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
+import {
+  moveSection,
+  resetFoldedGroups,
+  setSectionHidden,
+} from '@/lib/context-groups'
 import { ContextSectionsMenu } from './ContextSectionsMenu'
 
 let root: Root | null = null
@@ -37,6 +42,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root?.unmount())
   root = null
+  setChatCapabilitiesForTests(null)
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
 })
@@ -87,6 +93,15 @@ describe('the Sections menu', () => {
     act(() => links.click())
     expect(stored('iii-context-hidden')).toEqual(['links'])
     expect(links.checked).toBe(false)
+  })
+
+  it('puts Servers beside Project, also into an order kept before', () => {
+    act(() => setChatCapabilitiesForTests({ servers: true }))
+    open()
+    expect(names().slice(7, 10)).toEqual(['project', 'servers', 'changes'])
+    act(() => moveSection(['project', 'links'], 'links', { before: 'project' }))
+    const kept = names()
+    expect(kept.indexOf('servers')).toBe(kept.indexOf('project') + 1)
   })
 
   it('has a tick for each row of Project, which goes with its section', () => {

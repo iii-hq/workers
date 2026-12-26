@@ -378,6 +378,19 @@ export function engineKind(url: string): EngineKind {
   }
 }
 
+/**
+ * Whether the engine runs on the computer this browser is on, so that
+ * `localhost` means the same to both: every address on the way there is this
+ * computer's own. A tunnel can't be told apart from that.
+ */
+export function engineIsHere(connection: {
+  wsUrl: string
+  engineUrl?: string
+}): boolean {
+  const { wsUrl, engineUrl } = connection
+  return [wsUrl, engineUrl ?? wsUrl].every((url) => engineKind(url) === 'local')
+}
+
 export function savedEngineKind(saved: Pick<SavedEngine, 'url' | 'cloud'>) {
   return saved.cloud ? 'cloud' : engineKind(saved.url)
 }

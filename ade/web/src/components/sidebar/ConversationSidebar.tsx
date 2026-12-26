@@ -111,6 +111,8 @@ interface ConversationSidebarProps {
   onSelect: (id: string) => void
   onRename: (id: string, title: string) => void
   onRemove: (id: string) => void
+  /** A chat was put under Archived. */
+  onArchived?: (id: string) => void
   /**
    * The engine's chat projects (chat-projects §1.3.1); absent on an engine
    * without them, where Project groups by folder as before.
@@ -269,6 +271,7 @@ export function ConversationSidebar({
   onSelect,
   onRename,
   onRemove,
+  onArchived,
   chatProjects,
   defaultFolder,
   onSaveDetails,
@@ -933,6 +936,7 @@ export function ConversationSidebar({
                 if (!archivedChats.has(c.id) && pinned.has(c.id))
                   togglePin(c.id)
                 toggleArchiveChat(c.id)
+                if (!archivedChats.has(c.id)) onArchived?.(c.id)
               }
             : undefined
         }

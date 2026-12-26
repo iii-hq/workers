@@ -10,11 +10,15 @@ const mocks = vi.hoisted(() => ({
   remove: vi.fn(),
   getRemovalPreview: vi.fn(),
   watchConversation: vi.fn(() => vi.fn()),
+  call: vi.fn(),
   /** The id the mocked sidebar asks to remove. */
   target: 'child2',
 }))
 vi.mock('@/lib/conversations-context', () => ({
   useConversationsCtx: mocks.useConversationsCtx,
+}))
+vi.mock('@/lib/iii-client', () => ({
+  getIiiClient: () => Promise.resolve({ call: mocks.call }),
 }))
 vi.mock('@/lib/sessions/removal-preview', () => ({
   getRemovalPreview: mocks.getRemovalPreview,
@@ -27,14 +31,26 @@ vi.mock('@/hooks/use-media-query', () => ({
   useMediaQuery: () => false,
 }))
 vi.mock('@/components/sidebar/ConversationSidebar', () => ({
-  ConversationSidebar: ({ onRemove }: { onRemove: (id: string) => void }) => (
-    <button type="button" onClick={() => onRemove(mocks.target)}>
-      Request removal
-    </button>
+  ConversationSidebar: ({
+    onRemove,
+    onArchived,
+  }: {
+    onRemove: (id: string) => void
+    onArchived: (id: string) => void
+  }) => (
+    <>
+      <button type="button" onClick={() => onRemove(mocks.target)}>
+        Request removal
+      </button>
+      <button type="button" onClick={() => onArchived(mocks.target)}>
+        Archive
+      </button>
+    </>
   ),
 }))
 vi.mock('./ChatView', () => ({ ChatView: () => <div>Chat</div> }))
 
+import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
 import { ChatPanel } from './ChatPanel'
 
 function conversation(id: string, parentId?: string): Conversation {
@@ -141,7 +157,127 @@ beforeEach(async () => {
 afterEach(async () => {
   await act(async () => root.unmount())
   host.remove()
+  setChatCapabilitiesForTests(null)
   vi.unstubAllGlobals()
+})
+
+describe('servers a chat leaves behind', () => {
+  const server = (port: number, session_id: string, extra = {}) => ({
+    id: `s-${port}`,
+    port,
+    host: '127.0.0.1',
+    url: `http://localhost:${port}`,
+    name: 'vite',
+    session_id,
+    can_stop: true,
+    ...extra,
+  })
+  let servers: ReturnType<typeof server>[]
+  let refuse: boolean
+  const stopped = () =>
+    mocks.call.mock.calls
+      .filter(([fn]) => fn === 'shell::servers::stop')
+      .map(([, payload]) => payload)
+
+  beforeEach(async () => {
+    refuse = false
+    // Its own, its sub-agent's, and another chat's.
+    servers = [server(5173, 'child2'), server(6000, 'child1')]
+    mocks.call.mockImplementation((fn: string) => {
+      if (fn === 'shell::servers::list')
+        return Promise.resolve({ servers, supported: true, read_at_ms: 1 })
+      if (fn === 'shell::servers::stop')
+        return refuse
+          ? Promise.reject(new Error('it did not end'))
+          : Promise.resolve({ state: 'stopped' })
+      return Promise.reject(new Error(fn))
+    })
+    await act(async () => setChatCapabilitiesForTests({ servers: true }))
+  })
+
+  it('says so when a chat is archived, and stops them there', async () => {
+    servers.push(server(5174, 'grandchild1'))
+    await click('Archive')
+    const text = () => host.textContent ?? ''
+    expect(text()).toContain('2 servers still run')
+    expect(text()).toContain(
+      'vite on 5173, vite on 5174, from “Selected child”',
+    )
+    expect(text()).not.toContain('6000')
+    expect(stopped()).toEqual([])
+    await click('Stop')
+    expect(stopped()).toEqual([{ id: 's-5173' }, { id: 's-5174' }])
+    expect(text()).not.toContain('still run')
+  })
+
+  it('says nothing about a chat without servers', async () => {
+    servers = [server(6000, 'child1')]
+    await click('Archive')
+    expect(host.textContent).not.toContain('still run')
+  })
+
+  it('stops them with the chat, unless the tick is taken away', async () => {
+    await click('Request removal')
+    expect(dialog()?.textContent).toContain('1 server still runs: vite on 5173')
+    const tick = () => dialog()?.querySelector('input')
+    expect(tick()?.checked).toBe(true)
+    await click('Stop and delete')
+    expect(mocks.remove).toHaveBeenCalledOnce()
+    expect(stopped()).toEqual([{ id: 's-5173' }])
+
+    mocks.call.mockClear()
+    await click('Request removal')
+    await act(async () => tick()?.click())
+    await click('Stop and delete')
+    expect(mocks.remove).toHaveBeenCalledTimes(2)
+    expect(stopped()).toEqual([])
+  })
+
+  it('says so when they were read only after the chat was deleted', async () => {
+    let answer = () => {}
+    mocks.call.mockImplementation((fn: string) =>
+      fn === 'shell::servers::list'
+        ? new Promise((resolve) => {
+            answer = () => resolve({ servers, supported: true, read_at_ms: 1 })
+          })
+        : Promise.resolve({ state: 'stopped' }),
+    )
+    await click('Request removal')
+    expect(dialog()?.textContent).not.toContain('still run')
+    await click('Stop and delete')
+    await act(async () => answer())
+    // Nobody was asked, so nothing is stopped.
+    expect(stopped()).toEqual([])
+    expect(host.textContent).toContain('1 server still runs')
+    expect(host.textContent).toContain('which was deleted')
+    await click('Stop')
+    expect(stopped()).toEqual([{ id: 's-5173' }])
+  })
+
+  it('leaves them alone when the chat could not be deleted', async () => {
+    mocks.remove.mockRejectedValueOnce(new Error('no'))
+    await click('Request removal')
+    await click('Stop and delete')
+    expect(stopped()).toEqual([])
+  })
+
+  it('keeps one in sight that could not be stopped', async () => {
+    refuse = true
+    await click('Request removal')
+    await click('Stop and delete')
+    const alert = host.querySelector('[role="alert"]')
+    expect(alert?.textContent).toContain('1 server still runs')
+    expect(alert?.textContent).toContain('it did not end')
+  })
+
+  it('offers no tick for one that needs a question of its own', async () => {
+    servers = [server(5173, 'child2', { ask_first: true })]
+    await click('Request removal')
+    expect(dialog()?.textContent).toContain('1 server still runs')
+    expect(dialog()?.querySelector('input')).toBeNull()
+    await click('Stop and delete')
+    expect(stopped()).toEqual([])
+  })
 })
 
 describe('ChatPanel contextual delete confirmation', () => {

@@ -1,5 +1,6 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
+import { useServersSupported } from '@/lib/running-servers'
 import { CONTEXT_PANEL_GROUPS, useExtContextSections } from '@/lib/ui-slots'
 
 /** The Context panel's own groups, in their default order. */
@@ -21,6 +22,12 @@ const GROUP_LABELS: Record<ContextGroup, string> = {
   changes: 'Changes',
   tickets: 'Tickets',
   observers: 'Observers',
+  servers: 'Servers',
+}
+
+/** The place of a group that isn't its index: between two of the others. */
+const RANKS: Partial<Record<ContextGroup, number>> = {
+  servers: 850,
 }
 
 /** The rows of the Project section: each shows or hides by itself. */
@@ -233,18 +240,21 @@ export function useContextSections(): ContextSectionInfo[] {
   const workers = useExtContextSections()
   const stored = useSyncExternalStore(order.subscribe, order.read, order.read)
   // Sidechats is a section only where the engine has side chats.
-  const sideChats = useKnownChatCapabilities().sideChats
+  const { sideChats, servers } = useKnownChatCapabilities()
+  const hasServers = useServersSupported() && servers
   return useMemo(() => {
     const known: (ContextSectionInfo & { rank: number })[] = [
       ...CONTEXT_GROUPS.flatMap((id, index) =>
-        id === 'sidechats' && !sideChats ? [] : [{ id, index }],
+        (id === 'sidechats' && !sideChats) || (id === 'servers' && !hasServers)
+          ? []
+          : [{ id, index }],
       ).map(({ id, index }) => ({
         id,
         label: GROUP_LABELS[id],
         items: id === 'project' ? PROJECT_ITEMS : undefined,
         // Checklists came later and takes 0: the sections after it keep
         // the ranks a worker's `order` is placed against.
-        rank: index * 100,
+        rank: RANKS[id] ?? index * 100,
       })),
       ...workers.map((section) => ({
         id: section.id,
@@ -264,7 +274,7 @@ export function useContextSections(): ContextSectionInfo[] {
       const { rank: _rank, ...info } = section
       return [info]
     })
-  }, [workers, stored, sideChats])
+  }, [workers, stored, sideChats, hasServers])
 }
 
 /** Tests start from a clean slate. */
