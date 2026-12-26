@@ -59,6 +59,7 @@ describe('what new chats start on', () => {
       { mode: 'set', default: { ...own, model: 'm' } },
       { mode: 'set', default: { ...own, model: 'p::' } },
       { mode: 'set', default: { ...own, options: [{ id: 'effort' }] } },
+      { mode: 'set', default: { ...own, options: null } },
     ])
       expect(parseProjectNewChats(raw)).toEqual({ mode: 'set', default: null })
   })

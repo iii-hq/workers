@@ -914,13 +914,22 @@ describe("the project's Model for new chats", () => {
     act(async () => {
       button('Save')?.click()
     })
+  const choose = (mode: string) =>
+    act(() =>
+      section()
+        .querySelector<HTMLInputElement>(`input[value="${mode}"]`)
+        ?.click(),
+    )
   /** The project as stored, with a default the harness refuses. */
-  const open = (new_chats: unknown = { mode: 'set', default: { id: 'x' } }) => {
+  const open = (
+    new_chats: unknown = { mode: 'set', default: { id: 'x' } },
+    global: unknown = null,
+  ) => {
     setChatCapabilitiesForTests({ chatSettings: true, harnesses: true })
     seedChatSettingsForTests({
       descriptions: { agent_writes: true },
-      new_chats: { default: null },
-    })
+      new_chats: { default: global },
+    } as never)
     engine.calls.length = 0
     render({
       project: { ...billing, new_chats },
@@ -959,17 +968,28 @@ describe("the project's Model for new chats", () => {
 
   it('repairs it with the global setting', async () => {
     open()
-    act(() =>
-      section()
-        .querySelector<HTMLInputElement>('input[value="inherit"]')
-        ?.click(),
-    )
+    choose('inherit')
     expect(section().querySelector('[role="alert"]')).toBeNull()
     await saveIt()
     expect(updates()).toEqual([
       [
         'harness::projects::update',
         { id: 'prj_billing', new_chats: { mode: 'inherit' } },
+      ],
+    ])
+  })
+
+  it('repairs it with a model, which starts from the global one', async () => {
+    const model = { harness: 'iii', model: 'p::m' }
+    open(undefined, model)
+    choose('inherit')
+    choose('set')
+    expect(section().textContent).not.toContain('can’t be read')
+    await saveIt()
+    expect(updates()).toEqual([
+      [
+        'harness::projects::update',
+        { id: 'prj_billing', new_chats: { mode: 'set', default: model } },
       ],
     ])
   })

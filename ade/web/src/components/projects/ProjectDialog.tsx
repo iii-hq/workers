@@ -236,10 +236,12 @@ export function ProjectDialog({
     null,
   )
   // Nothing was picked for a stored one that can't be read yet.
+  const storedNewChats = parseProjectNewChats(project?.new_chats)
   const newChatsUnreadable =
     newChatsMode === 'set' &&
     newChatsModel === null &&
-    parseProjectNewChats(project?.new_chats).mode === 'set'
+    storedNewChats.mode === 'set' &&
+    storedNewChats.default === null
   const [name, setName] = useState('')
   const [color, setColor] = useState<ProjectColor>('blue')
   const [folders, setFolders] = useState<string[]>([])
@@ -430,7 +432,7 @@ export function ProjectDialog({
                 ? {
                     newChats:
                       JSON.stringify(newChats) !==
-                      JSON.stringify(parseProjectNewChats(project.new_chats)),
+                      JSON.stringify(storedNewChats),
                   }
                 : {}),
             }
@@ -663,7 +665,7 @@ export function ProjectDialog({
               error={
                 errors.newChats ??
                 (newChatsUnreadable
-                  ? 'The saved model can’t be read, so new chats here have no default. Choose it again.'
+                  ? 'The saved model can’t be read, so new chats here have no default. Choose a model or use the global setting.'
                   : undefined)
               }
             />

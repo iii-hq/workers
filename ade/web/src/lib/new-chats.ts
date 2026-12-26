@@ -86,7 +86,7 @@ export function parseProjectNewChats(
   const stored = row?.mode === 'set' ? record(row.default) : null
   const own = parseModelSelection(stored)
   const parts = own?.model.split('::') ?? []
-  const options = stored?.options ?? []
+  const options = stored?.options === undefined ? [] : stored.options
   const whole =
     parts.length === 2 &&
     parts.every((part) => part.trim()) &&
