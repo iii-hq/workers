@@ -1,4 +1,5 @@
 /** The contract of `wrapped::report`, as the engine registers it. `tests/schema.test.ts` holds the report to it. */
+import type { Family, Title } from './report/types.ts'
 
 type Schema = Record<string, unknown>
 
@@ -12,7 +13,21 @@ const day = {
   pattern: '^\\d{4}-\\d{2}-\\d{2}$',
   description: 'A day on the person’s clock. It starts at 6 AM.',
 }
-const family = { type: 'string', enum: ['claude', 'gpt', 'gemini', 'grok', 'other'] }
+// The compiler refuses these two when a value is missing here, or gone there.
+const FAMILIES = { claude: true, gpt: true, gemini: true, grok: true, other: true } satisfies Record<Family, true>
+const TITLES = {
+  airTrafficController: true,
+  middleManager: true,
+  absenteeBoss: true,
+  speedrunner: true,
+  nightShift: true,
+  openingShift: true,
+  weekendWarrior: true,
+  freeAgent: true,
+  regular: true,
+} satisfies Record<Title, true>
+
+const family = { type: 'string', enum: Object.keys(FAMILIES) }
 
 const list = (items: Schema, rest: Schema = {}) => ({ type: 'array', items, ...rest })
 /** Every property is always there, except for the optional ones. */
@@ -37,20 +52,7 @@ const report = object(
     settledThreads: { ...integer, description: 'Chats archived in the year.' },
     daily: { ...promptsOfDays, description: 'Every active day, oldest first.' },
     peakAgents: { ...integer, description: 'Most agents working at the same moment.' },
-    title: {
-      type: 'string',
-      enum: [
-        'airTrafficController',
-        'middleManager',
-        'absenteeBoss',
-        'speedrunner',
-        'nightShift',
-        'openingShift',
-        'weekendWarrior',
-        'freeAgent',
-        'regular',
-      ],
-    },
+    title: { type: 'string', enum: Object.keys(TITLES) },
     titleValue: { ...number, description: 'What earned the title: a count, minutes for a prompt, or a share.' },
   },
   {
