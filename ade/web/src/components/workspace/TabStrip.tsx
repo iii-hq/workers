@@ -941,7 +941,7 @@ function TabContextMenu({
         left: Math.min(x, window.innerWidth - 160),
         zIndex: 60,
       }}
-      className="min-w-37.5 rounded-lg bg-popover p-1 font-inter shadow-floating ring-1 ring-popover-edge"
+      className="min-w-37.5 rounded-lg glass bg-popover p-1 font-inter shadow-floating ring-1 ring-popover-edge"
     >
       <Pressable role="menuitem" className={itemCls} onClick={onRename}>
         Rename

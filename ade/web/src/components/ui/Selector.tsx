@@ -381,7 +381,7 @@ export function Selector<T extends string>({
                 initialFocus={() => inputRef.current}
                 className={cn(
                   uiClasses.panel,
-                  'iii-ui-motion-dropdown z-50 flex max-h-[min(28rem,calc(100dvh-1rem))] w-(--anchor-width) max-w-[calc(100vw-1rem)] min-w-[min(18rem,calc(100vw-1rem))] flex-col bg-popover font-inter shadow-floating ring-1 ring-popover-edge',
+                  'iii-ui-motion-dropdown z-50 flex max-h-[min(28rem,calc(100dvh-1rem))] w-(--anchor-width) max-w-[calc(100vw-1rem)] min-w-[min(18rem,calc(100vw-1rem))] flex-col glass bg-popover font-inter shadow-floating ring-1 ring-popover-edge',
                   contentClassName,
                 )}
               >

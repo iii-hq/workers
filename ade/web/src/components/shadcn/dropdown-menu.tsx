@@ -24,6 +24,7 @@ function DropdownMenuContent({
   sideOffset = 4,
   collisionPadding = 10,
   collisionAvoidance,
+  solid = false,
   className,
   ...props
 }: MenuPrimitive.Popup.Props &
@@ -35,7 +36,10 @@ function DropdownMenuContent({
     | 'sideOffset'
     | 'collisionPadding'
     | 'collisionAvoidance'
-  >) {
+  > & {
+    /** Never see-through, for one that takes a secret. */
+    solid?: boolean
+  }) {
   return (
     <MenuPrimitive.Portal>
       {/* A worker's menu stays under its `[data-iii-ui]` CSS scope. */}
@@ -54,6 +58,7 @@ function DropdownMenuContent({
             className={cn(
               NEUTRAL_SURFACE,
               'z-50 max-h-(--available-height) w-auto min-w-44 origin-(--transform-origin) overflow-x-hidden overflow-y-auto overscroll-contain rounded-lg bg-popover p-1.5 font-inter text-popover-foreground shadow-floating ring-1 ring-popover-edge duration-100 outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:overflow-hidden data-closed:fade-out-0 data-closed:zoom-out-95',
+              !solid && 'glass',
               className,
             )}
             {...props}

@@ -20,6 +20,14 @@
 
 ### Added
 
+- **Menu opacity in Settings, Appearance.** Menus and popovers can let the page shine through, from solid,
+  which stays the default, down to 40 %. The settings say from where on quiet text can be hard to read.
+  Dialogs, approvals, the composer and a menu that takes a key stay solid; so do all with more contrast, or when the device asks
+  for less transparency.
+- **Contrast, chat width and panel animation in Settings, Appearance.** Contrast follows the device
+  (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
+  wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and
+  has a reset. Nothing changes until something is chosen.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

@@ -218,6 +218,119 @@
   --inset-highlight: inset 0 1px 0 0 oklch(1 0 0 / 0.06);
 }
 
+/* ── This device's appearance ─────────────────────────────────────────────
+   Settings, Appearance (`lib/appearance-prefs.ts` sets the attributes and
+   `--panel-duration`). Nothing chosen sets nothing, so what stands here
+   first is iii's own look. */
+:root {
+  /* The chat's column: messages, composer and notices share it. */
+  --chat-column: 47.5rem;
+  /* A panel that opens or closes: panes, sidebars, drawers and sheets. */
+  --panel-duration: 220ms;
+}
+
+/* The two wider columns are T3 Code's. */
+:root[data-chat-width="wide"] {
+  --chat-column: 72rem;
+}
+
+:root[data-chat-width="full"] {
+  --chat-column: 100%;
+}
+
+/* See-through menus, solid unless somebody turns them down. The mix, the blur
+   and the saturation are T3 Code's: 18% of a menu's colour stays underneath, so
+   at 40% it is still half solid. Dialogs, approvals and the composer have no
+   `glass`. The rule is this strong because a worker's menu names its own
+   surface, in a stylesheet that comes later. */
+@media (forced-colors: none) {
+  @supports (backdrop-filter: blur(1px)) {
+    :root[data-glass] .glass.glass {
+      background-color: color-mix(
+        in srgb,
+        var(--popover) 18%,
+        color-mix(in srgb, var(--popover) var(--glass-opacity), transparent)
+      );
+      backdrop-filter: blur(12px) saturate(1.14);
+    }
+
+    :root[data-glass][data-theme="dark"] .glass.glass {
+      backdrop-filter: blur(16px) saturate(1.08);
+    }
+  }
+}
+
+/* Softer: only the main text steps back, to about 13:1. Quiet text already
+   sits at the least that reads. */
+:root[data-contrast="softer"]:not([data-theme="dark"]) {
+  --foreground: oklch(0.3 0 0);
+  --card-foreground: oklch(0.3 0 0);
+  --popover-foreground: oklch(0.3 0 0);
+  --sidebar-foreground: oklch(0.3 0 0);
+}
+
+:root[data-contrast="softer"][data-theme="dark"] {
+  --foreground: oklch(0.87 0 0);
+  --card-foreground: oklch(0.87 0 0);
+  --popover-foreground: oklch(0.87 0 0);
+  --sidebar-foreground: oklch(0.87 0 0);
+}
+
+/* More: main and quiet text reach 7:1, status colours read as text, and a
+   field, a focus ring and a button's fill stand clear of what they lie on. Red
+   and green differ in lightness too, for eyes that can't tell them apart. */
+:root[data-contrast="more"] {
+  /* The faintest text steps up to the quiet one. */
+  --color-ink-ghost: var(--muted-foreground);
+}
+
+:root[data-contrast="more"]:not([data-theme="dark"]) {
+  --foreground: oklch(0 0 0);
+  --card-foreground: oklch(0 0 0);
+  --popover-foreground: oklch(0 0 0);
+  --sidebar-foreground: oklch(0 0 0);
+  --muted: oklch(0.93 0 0);
+  --accent: oklch(0.93 0 0);
+  --sidebar-accent: oklch(0.93 0 0);
+  --muted-foreground: oklch(0.37 0 0);
+  --primary: oklch(0.42 0.2 264.376);
+  --sidebar-primary: oklch(0.42 0.2 264.376);
+  --secondary: oklch(0.88 0.002 286.375);
+  --destructive: oklch(0.34 0.14 27.518);
+  --destructive-ink: oklch(0.34 0.14 27.518);
+  --border: oklch(0.75 0 0);
+  --sidebar-border: oklch(0.75 0 0);
+  --input: oklch(0.6 0 0);
+  --ring: oklch(0.45 0 0);
+  --sidebar-ring: oklch(0.45 0 0);
+  --success: oklch(0.48 0.14 149.214);
+  --warning: oklch(0.48 0.12 58.318);
+  --skill: oklch(0.5 0.27 302.321);
+}
+
+:root[data-contrast="more"][data-theme="dark"] {
+  --foreground: oklch(1 0 0);
+  --card-foreground: oklch(1 0 0);
+  --popover-foreground: oklch(1 0 0);
+  --sidebar-foreground: oklch(1 0 0);
+  --muted-foreground: oklch(0.87 0 0);
+  /* A light fill with dark words: only so do both stand out in the dark. */
+  --primary: oklch(0.78 0.11 264.376);
+  --primary-foreground: oklch(0.145 0 0);
+  --sidebar-primary: oklch(0.78 0.11 264.376);
+  --sidebar-primary-foreground: oklch(0.145 0 0);
+  --secondary: oklch(0.37 0.006 286.033);
+  --destructive: oklch(0.72 0.18 22.216);
+  --destructive-ink: oklch(0.72 0.18 22.216);
+  --destructive-foreground: oklch(0.145 0 0);
+  --success: oklch(0.86 0.19 149.579);
+  --border: oklch(1 0 0 / 30%);
+  --sidebar-border: oklch(1 0 0 / 30%);
+  --input: oklch(1 0 0 / 40%);
+  --ring: oklch(0.75 0 0);
+  --sidebar-ring: oklch(0.75 0 0);
+}
+
 /* `static`: every token here reaches :root even when no utility uses it.
    Worker sheets read them with var() (the public inventory in
    packages/console-ui/token-names.mjs), and Tailwind would otherwise drop
@@ -1531,6 +1644,8 @@
     --motion-duration-fast: 0ms;
     --motion-duration-control: 0ms;
     --motion-duration-panel: 0ms;
+    /* Over the device's own choice, which is set on the element. */
+    --panel-duration: 0ms !important;
   }
 
   *,
@@ -1772,22 +1887,24 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .workspace-panel-enter-left > .workspace-panel-surface {
-    animation: workspace-panel-surface-enter-left var(--motion-duration-panel)
+    animation: workspace-panel-surface-enter-left var(--panel-duration)
       var(--motion-ease-enter) both;
   }
 
   .workspace-panel-enter-right > .workspace-panel-surface {
-    animation: workspace-panel-surface-enter-right var(--motion-duration-panel)
+    animation: workspace-panel-surface-enter-right var(--panel-duration)
       var(--motion-ease-enter) both;
   }
 
   .workspace-panel-exit-left > .workspace-panel-surface {
-    animation: workspace-panel-surface-exit-left var(--motion-duration-control)
+    animation: workspace-panel-surface-exit-left
+      min(var(--motion-duration-control), var(--panel-duration))
       var(--motion-ease-exit) both;
   }
 
   .workspace-panel-exit-right > .workspace-panel-surface {
-    animation: workspace-panel-surface-exit-right var(--motion-duration-control)
+    animation: workspace-panel-surface-exit-right
+      min(var(--motion-duration-control), var(--panel-duration))
       var(--motion-ease-exit) both;
   }
 
@@ -1803,25 +1920,25 @@
 @media (min-width: 640px) and (prefers-reduced-motion: no-preference) {
   .workspace-panel-enter-left,
   .workspace-panel-enter-right {
-    animation: workspace-panel-expand var(--motion-duration-panel)
+    animation: workspace-panel-expand var(--panel-duration)
       var(--motion-ease-standard) both;
     will-change: flex-grow, min-width;
   }
 
   .workspace-panel-exit-left,
   .workspace-panel-exit-right {
-    animation: workspace-panel-collapse var(--motion-duration-panel)
+    animation: workspace-panel-collapse var(--panel-duration)
       var(--motion-ease-standard) both;
     will-change: flex-grow, min-width;
   }
 
   .workspace-panel-divider-enter {
-    animation: workspace-panel-divider-expand var(--motion-duration-panel)
+    animation: workspace-panel-divider-expand var(--panel-duration)
       var(--motion-ease-standard) both;
   }
 
   .workspace-panel-divider-exit {
-    animation: workspace-panel-divider-collapse var(--motion-duration-panel)
+    animation: workspace-panel-divider-collapse var(--panel-duration)
       var(--motion-ease-standard) both;
   }
 }
