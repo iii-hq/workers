@@ -233,7 +233,7 @@ pub fn service_of(model: &str) -> Service {
 
 /// The first `provider/<code>` or `router/<code>` of an error. What follows it
 /// is the service's own text.
-fn code_in(error: &str) -> Option<&str> {
+pub(crate) fn code_in(error: &str) -> Option<&str> {
     let start = ["provider/", "router/"]
         .iter()
         .filter_map(|prefix| error.find(prefix))
