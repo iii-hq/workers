@@ -3599,8 +3599,19 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
         handoff.person_check.is_some() && handoff.person_check != handoff.person_check_told;
     let rests = waiting_for.is_none() && !continuing && !local.idle_checked;
     let look = fixing(&handoff) && !confirm_pending && (unheard || rests && !aside);
-    let over = ended && crate::kept::went_up(ctx, id, &session, look).await;
+    // Nor is what was merged looked for while it is sent: the press reads the same branch, and one would stop the other.
+    let going = crate::kept::is_going(ctx, id);
+    let over = ended && !going && crate::kept::went_up(ctx, id, &session, look).await;
     local.idle_checked |= over;
+    // They pressed: nothing of it is judged until what becomes of that is known.
+    if phase == AgentPhase::Done
+        && waiting_for.is_none()
+        && !over
+        && fixing(&handoff)
+        && crate::kept::is_sent(ctx, id)
+    {
+        return Poll::Continue;
+    }
     // The agent ended its turn with no active observer, and the person's own check left something of the
     // agent's: it hears it now (the Done branch judges only the hand-off's own checks).
     let mut person_sent = false;
@@ -3621,8 +3632,11 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
             None => Continue::Refused,
             Some(mine) if mine.is_empty() => Continue::Spent,
             Some(_) if refused_lately => Continue::Refused,
-            Some(mine) => send_continue(ctx, &handoff, &session, mine, &secrets, None).await,
+            Some(mine) => check_says(ctx, &handoff, &session, mine, &secrets, None).await,
         };
+        if sent == Continue::Pressed {
+            return Poll::Continue;
+        }
         if lines.is_some() && sent != Continue::Refused {
             ctx.store.update(|s| {
                 if let Some(h) = s.handoffs.iter_mut().find(|h| h.id == id) {
@@ -3666,8 +3680,11 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                 None => Continue::Refused,
                 Some(mine) if mine.is_empty() => Continue::Spent,
                 Some(_) if refused_lately => Continue::Refused,
-                Some(mine) => send_continue(ctx, &handoff, &session, mine, &secrets, None).await,
+                Some(mine) => check_says(ctx, &handoff, &session, mine, &secrets, None).await,
             };
+            if sent == Continue::Pressed {
+                return Poll::Continue;
+            }
             if lines.as_ref().is_some_and(|l| !l.is_empty()) && sent == Continue::Refused {
                 phase = AgentPhase::Stalled;
                 question = Some(STOPPED_TEXT.to_string());
@@ -3756,6 +3773,11 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                     ..Default::default()
                 };
                 let checked = crate::pipe::unasked(crate::check::check(ctx, request)).await;
+                // They pressed meanwhile.
+                if crate::kept::is_sent(ctx, id) {
+                    local.idle_checked = false;
+                    return Poll::Continue;
+                }
                 match checked {
                     Ok(_) => {
                         if handoff.check_failures > 0 {
@@ -3844,7 +3866,7 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                 // The first notice of a hand-off is information, outside the cap; later ones count.
                 let waits = [line];
                 let notice = Some(Notice::Waiting(&run));
-                let sent = send_continue(ctx, &handoff, &session, &waits, &secrets, notice).await;
+                let sent = check_says(ctx, &handoff, &session, &waits, &secrets, notice).await;
                 phase = if sent == Continue::Sent {
                     AgentPhase::Working
                 } else {
@@ -3854,9 +3876,17 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                     Continue::Sent => question,
                     Continue::Refused => Some(STOPPED_TEXT.to_string()),
                     Continue::Spent => Some(gave_up_text(ctx, &handoff, &obs, &waits)),
+                    Continue::Pressed => {
+                        local.idle_checked = false;
+                        return Poll::Continue;
+                    }
                 };
             } else if !mine.is_empty() {
-                let sent = send_continue(ctx, &handoff, &session, &mine, &secrets, None).await;
+                let sent = check_says(ctx, &handoff, &session, &mine, &secrets, None).await;
+                if sent == Continue::Pressed {
+                    local.idle_checked = false;
+                    return Poll::Continue;
+                }
                 // The window opens; when it passes the stretch is judged again.
                 // A reason that comes from the check itself (the worktree) is read again each poll.
                 local.idle_checked =
@@ -3893,10 +3923,14 @@ async fn poll(ctx: &Arc<Ctx>, id: &str, local: &mut Local) -> Poll {
                     Some(l) if !l.told && !crate::fix::of_a_check(&handoff) => {
                         let notice = Some(Notice::Lacks(&l.commit));
                         let line = std::slice::from_ref(&l.line);
-                        send_continue(ctx, &handoff, &session, line, &secrets, notice).await
+                        check_says(ctx, &handoff, &session, line, &secrets, notice).await
                     }
                     _ => Continue::Spent,
                 };
+                if sent == Continue::Pressed {
+                    local.idle_checked = false;
+                    return Poll::Continue;
+                }
                 if sent == Continue::Sent {
                     phase = AgentPhase::Working;
                 } else if sent == Continue::Refused {
@@ -4560,6 +4594,8 @@ enum Continue {
     Refused,
     /// The limit is reached, the person stopped the hand-off, or it is retired.
     Spent,
+    /// The person pressed for this work: what was found is no news for its agent now.
+    Pressed,
 }
 
 /// A message whose first one in a hand-off goes outside the cap; later ones count.
@@ -4569,6 +4605,21 @@ enum Notice<'a> {
     Waiting(&'a str),
     /// The commit of a fix that lacks something, nothing blocking it.
     Lacks(&'a str),
+}
+
+/// What a check found, for the agent: [`send_continue`], unless the person pressed since it was looked at.
+async fn check_says(
+    ctx: &Ctx,
+    handoff: &Handoff,
+    session: &str,
+    problems: &[(String, String)],
+    secrets: &[String],
+    notice: Option<Notice<'_>>,
+) -> Continue {
+    if crate::kept::is_sent(ctx, &handoff.id) {
+        return Continue::Pressed;
+    }
+    send_continue(ctx, handoff, session, problems, secrets, notice).await
 }
 
 /// Post the "continue" message in the hand-off's chat, at most `MAX_CONTINUES`

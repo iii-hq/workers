@@ -798,6 +798,24 @@ pub(crate) async fn in_another_commit(dir: &Path, base: &str, tip: &str) -> Opti
     found
 }
 
+/// What the environment's branch was on before all of `commit` got there, when `head` has nothing else: the merge of a
+/// work is no commit that its branch lacks. None: there is more on it, or git can't say.
+async fn before_its_merge(ws: &Path, head: &str, commit: &str) -> Option<String> {
+    let files = [head, commit].map(|c| format!("{c}^{{tree}}"));
+    let files = git(ws, &["rev-parse", &files[0], &files[1]]).await.ok()?;
+    let (there, here) = files.trim().split_once('\n')?;
+    if there != here {
+        return None;
+    }
+    let not = format!("^{commit}");
+    let landed = ["log", "--first-parent", "--format=%P", head, &not];
+    let landed = git(ws, &landed).await.ok()?;
+    let before = landed.lines().last()?.split(' ').next()?;
+    is_ancestor(ws, before, commit)
+        .await
+        .then(|| before.to_owned())
+}
+
 /// The commits of a `git log --format=%H%x1f%s`.
 pub fn commit_lines(log: &str) -> Vec<CommitLine> {
     log.lines()
@@ -1785,7 +1803,7 @@ pub(crate) async fn check_and(
             None
         }
     };
-    let ((is_pushed, base_head, ancestor), env_body, matrix, iii_probe, gh_missing) = tokio::join!(
+    let ((is_pushed, mut base_head, mut ancestor), env_body, matrix, iii_probe, gh_missing) = tokio::join!(
         git_part,
         env_part,
         support_matrix(ctx),
@@ -1797,6 +1815,16 @@ pub(crate) async fn check_and(
         && crate::kept::take_in(ctx, id, &sel.workspace, &sel.env.branch).await
     {
         return Box::pin(check_and(ctx, request, worth)).await;
+    }
+    // Or only the merge of its own work: it is checked on what it was made on, as before the person pressed. What it has
+    // there and did not commit is more work, which needs that merge.
+    if let (Some(_), None, Some(false), Ok(head)) =
+        (&request.handoff_id, &request.commit, ancestor, &base_head)
+        && let Some(before) = before_its_merge(&sel.workspace, head, &commit).await
+        && let Some((own, _)) = crate::run::dirty_split(ctx, &sel.workspace).await
+        && own.is_empty()
+    {
+        (base_head, ancestor) = (Ok(before), Some(true));
     }
     // The person who has just deployed it, or whose copy nobody works in, has nothing to bring together by hand.
     if request.from_page

@@ -3989,6 +3989,7 @@ async fn a_fix_has_one_way_to_github() {
 
 /// A GitHub with every pull request, numbered from 41, whose merge is a squash on `main`; and an iii
 /// cloud that deploys each commit of `main`, numbered from 43. `pulls/no-<command>` makes that one fail,
+/// `pulls/hold-<command>` makes it wait until the file is gone,
 /// and `pulls/deploys` says how the deployments are, when not ready.
 async fn hub(w: &World) {
     let dir = w.h.dir.path();
@@ -3999,6 +4000,7 @@ echo "gh $*" >> @dir/gh.log
 flag() { f=$1; shift; while [ $# -gt 0 ]; do [ "$1" = "$f" ] && { echo "$2"; return; }; shift; done; }
 head_of() { cat "$D/$1.at" 2>/dev/null || git -C "$O" rev-parse "$(cat "$D/$1")"; }
 all() { ls "$D" | grep '^[0-9]*$'; }
+[ -e "$D/hold-$2" ] && { touch "$D/held-$2"; while [ -e "$D/hold-$2" ]; do sleep 0.02; done; }
 [ -e "$D/no-$2" ] && { echo "HTTP 403" >&2; exit 1; }
 case "$1 $2" in
 "pr create")
@@ -5841,6 +5843,187 @@ async fn a_fix_merged_on_github_asks_nothing_more_of_its_agent() {
         w.rests().await;
         w.no_more_than(2).await;
         assert_eq!(w.fix(&id).await.state, FixState::Ready, "{method}");
+    }
+}
+
+/// What the end of a turn finds, with a press at its worst time.
+impl World {
+    /// The turn ends, and the check of its end began and did not read GitHub yet. Until `reads`.
+    async fn ends_and_is_checked(&self) {
+        // The first look is for what was merged outside of this worker; the second is the check's.
+        let script = r#"#!/bin/sh
+if [ -e "@D/first" ]; then rm "@D/first"
+elif mv "@D/second" "@D/checking" 2>/dev/null; then while [ -e "@D/checking" ]; do sleep 0.02; done; fi
+exec git upload-pack "$@"
+"#;
+        let pulls = self.h.dir.path().join("pulls");
+        let reader = pulls.join("reader");
+        program(&reader, &script.replace("@D", &pulls.display().to_string()));
+        let reader = reader.display().to_string();
+        let name = "remote.origin.uploadpack";
+        git(&self.repo.checkout, &["config", name, &reader]);
+        for file in ["first", "second"] {
+            std::fs::write(self.hub_file(file), "").unwrap();
+        }
+        self.stops();
+        self.waits_for("checking").await;
+    }
+
+    fn reads(&self) {
+        std::fs::remove_file(self.hub_file("checking")).unwrap();
+    }
+
+    async fn waits_for(&self, file: &str) {
+        for _ in 0..1_000 {
+            if self.hub_file(file).exists() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("never {file}: {:?}", self.handoff().agent);
+    }
+
+    fn checks_made(&self) -> usize {
+        self.h.ctx.store.read(|s| s.checks.len())
+    }
+
+    /// The check of the end of the turn is over: there were `before`.
+    async fn was_checked(&self, before: usize) {
+        for _ in 0..1_000 {
+            if self.checks_made() > before {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("never checked: {:?}", self.handoff().agent);
+    }
+
+    /// The press, as far as the merge of its pull request, which waits until `merges`.
+    fn holds(&self) {
+        std::fs::write(self.hub_file("hold-merge"), "").unwrap();
+    }
+
+    fn merges(&self) {
+        std::fs::remove_file(self.hub_file("hold-merge")).unwrap();
+    }
+}
+
+const THEIRS: &str = "main has commits this branch does not have";
+
+/// D-315: "Deploy the fix" a moment after the agent's last word came while its commit was checked once more. That check
+/// saw the environment's branch as it was by then, and the agent went to work again over a fix that went live.
+#[tokio::test]
+async fn a_press_while_the_end_of_the_turn_is_checked_asks_nothing_of_the_agent() {
+    for method in ["squash", "merge"] {
+        // It is up before that check ends.
+        let (w, id, _) = ready_before_the_turn_ends(method).await;
+        let before = w.checks_made();
+        w.ends_and_is_checked().await;
+        w.puts_up(&id).await.unwrap();
+        // Not only by its own merge: there is something to say, and nobody to say it to.
+        w.main_moves();
+        w.reads();
+        w.was_checked(before).await;
+        w.no_more_than(2).await;
+        w.rests().await;
+        assert_eq!(w.fix(&id).await.state, FixState::Ready, "{method}");
+
+        // It is still on its way then.
+        let (w, id, _) = ready_before_the_turn_ends(method).await;
+        let before = w.checks_made();
+        w.ends_and_is_checked().await;
+        w.holds();
+        let meanwhile = async {
+            w.waits_for("held-merge").await;
+            w.main_moves();
+            w.reads();
+            w.was_checked(before).await;
+            w.no_more_than(2).await;
+            w.merges();
+        };
+        let (pressed, ()) = tokio::join!(w.puts_up(&id), meanwhile);
+        // Somebody's commit went in before the merge: the press says so, and it is merged all the same.
+        assert_eq!(pressed.unwrap_err().code, "MAIN_MOVED", "{method}");
+        w.rests().await;
+        w.no_more_than(2).await;
+    }
+}
+
+/// D-315: nor is a turn that ends while the press is on its way.
+#[tokio::test]
+async fn a_turn_that_ends_after_the_press_is_not_checked() {
+    let (w, id, _) = ready_before_the_turn_ends("squash").await;
+    let before = w.checks_made();
+    w.holds();
+    let meanwhile = async {
+        w.waits_for("held-merge").await;
+        w.main_moves();
+        w.stops();
+        w.no_more_than(2).await;
+        w.merges();
+    };
+    let (pressed, ()) = tokio::join!(w.puts_up(&id), meanwhile);
+    assert_eq!(pressed.unwrap_err().code, "MAIN_MOVED");
+    w.rests().await;
+    w.no_more_than(2).await;
+    assert_eq!(w.checks_made(), before, "it was checked");
+}
+
+/// With no press, and with one that put nothing up, what somebody else put on the environment's branch is for the agent.
+#[tokio::test]
+async fn what_somebody_else_put_on_the_branch_meanwhile_is_for_the_agent() {
+    let (w, ..) = ready_before_the_turn_ends("squash").await;
+    w.ends_and_is_checked().await;
+    w.main_moves();
+    w.reads();
+    let told = w.sends(3).await["message"].to_string();
+    assert!(told.contains(THEIRS), "{told}");
+
+    let (w, id, _) = ready_before_the_turn_ends("squash").await;
+    std::fs::write(w.hub_file("no-merge"), "").unwrap();
+    w.holds();
+    let meanwhile = async {
+        w.waits_for("held-merge").await;
+        w.main_moves();
+        w.stops();
+        w.no_more_than(2).await;
+        w.merges();
+    };
+    let (pressed, ()) = tokio::join!(w.puts_up(&id), meanwhile);
+    pressed.expect_err("GitHub refused it");
+    let told = w.sends(3).await["message"].to_string();
+    assert!(told.contains(THEIRS), "{told}");
+}
+
+/// D-315: the merge of the work is no commit that its branch lacks, whoever merged it; anything else there is.
+#[tokio::test]
+async fn the_merge_of_a_work_is_no_commit_its_branch_lacks() {
+    for method in ["--squash", "--merge"] {
+        let (w, id, done) = ready_before_the_turn_ends("squash").await;
+        let check = async || {
+            let request = CheckRequest {
+                handoff_id: Some(id.clone()),
+                ..Default::default()
+            };
+            iii_cloud::check::check(&w.h.ctx, request).await.unwrap()
+        };
+        let lacks = |c: &Check| c.problems.iter().any(|p| p.title == THEIRS);
+        let before = check().await;
+        w.merges_on_github(41, method);
+        let after = check().await;
+        assert!(!lacks(&after), "{method}: {:?}", after.problems);
+        assert_eq!(after.commit, done.commit, "{method}");
+        // It has what it had: it is as good to deploy, and says the same commits.
+        let of = |c: &Check| (c.base.clone(), c.ready, c.commits.clone());
+        assert_eq!(of(&after), of(&before), "{method}");
+
+        // More of its own over what was merged can't go before it has the merge.
+        w.write("more", "more");
+        w.commits("More");
+        assert!(lacks(&check().await), "{method}");
+        git(&w.worktree(), &["reset", "-q", "--hard", &done.commit]);
+        w.main_moves();
+        assert!(lacks(&check().await), "{method}");
     }
 }
 

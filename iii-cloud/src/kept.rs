@@ -370,6 +370,41 @@ fn is_up(s: &mut State, check: &Check, at_ms: i64) {
     }
 }
 
+/// The person pressed for this work, and it is being sent.
+pub(crate) fn is_going(ctx: &Ctx, id: &str) -> bool {
+    let of = |s: &State| {
+        Some(
+            s.handoffs
+                .iter()
+                .find(|h| h.id == id)?
+                .environment_id
+                .clone(),
+        )
+    };
+    let going = ctx.store.read(of);
+    let Some(sha) = going.and_then(|env| crate::deploy::sending(ctx, &env)) else {
+        return false;
+    };
+    ctx.store.read(|s| {
+        let h = s.handoffs.iter().find(|h| h.id == id);
+        h.is_some_and(|h| {
+            crate::handoff::own_checks(s, h).any(|c| crate::deploy::same_commit(&c.commit, &sha))
+        })
+    })
+}
+
+/// The person pressed for this work: it is being sent, or it went up, whatever became of its deployment. No check of it
+/// is for its agent then, not even one that was on its way when they pressed (D-315).
+pub(crate) fn is_sent(ctx: &Ctx, id: &str) -> bool {
+    // Asked first: by the time that it is over, the hand-off says that it went up.
+    is_going(ctx, id)
+        || ctx.store.read(|s| {
+            let h = s.handoffs.iter().find(|h| h.id == id);
+            h.and_then(|h| h.went_up.as_ref())
+                .is_some_and(|up| !up.more)
+        })
+}
+
 /// Its work is live and its agent is done with it: only what the person asked for since then goes on there.
 pub(crate) fn is_live(h: &Handoff) -> bool {
     let more = |up: &WentUp| up.more && h.agent.owed();
