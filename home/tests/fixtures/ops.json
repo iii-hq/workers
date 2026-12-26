@@ -524,6 +524,57 @@
     "error": {"code":"HOME_BAD_PARAMS","index":0}
   }
 }, {
+  "name": "add: a null setting is refused strictly",
+  "strict": true,
+  "now": 5000,
+  "by": {"kind":"agent","session_id":"s-1"},
+  "kinds": {"queue/depth":{"params":[{"fn":"queue::options","key":"queue","kind":"from","label":"Queue"}],"size":"S","sizes":["S","M"]},"system/machine":{"params":[{"key":"show","kind":"many","label":"Show","max":3,"min":1,"options":[{"label":"CPU","value":"cpu"},{"label":"Memory","value":"memory"},{"label":"Disk","value":"disk"}]},{"key":"graph","kind":"toggle","label":"Graph"}],"size":"M","sizes":["S","M","L"]}},
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"L"},{"id":"tmux","kind":"tmux","size":"M"},{"id":"m4chine1","kind":"system/machine","params":{"show":["cpu","memory"]},"size":"M"},{"id":"engine","kind":"engine","size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Today","updated_at":1000},
+      {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
+  },
+  "ops": [
+    {"id":"mach0001","kind":"system/machine","op":"add","params":{"graph":null},"view":"work0001"}],
+  "result": {
+    "error": {"code":"HOME_BAD_PARAMS","index":0}
+  }
+}, {
+  "name": "add: a null setting is left out leniently, in a new view too",
+  "strict": false,
+  "now": 5000,
+  "by": {"kind":"agent","session_id":"s-1"},
+  "kinds": {"queue/depth":{"params":[{"fn":"queue::options","key":"queue","kind":"from","label":"Queue"}],"size":"S","sizes":["S","M"]},"system/machine":{"params":[{"key":"show","kind":"many","label":"Show","max":3,"min":1,"options":[{"label":"CPU","value":"cpu"},{"label":"Memory","value":"memory"},{"label":"Disk","value":"disk"}]},{"key":"graph","kind":"toggle","label":"Graph"}],"size":"M","sizes":["S","M","L"]}},
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"L"},{"id":"tmux","kind":"tmux","size":"M"},{"id":"m4chine1","kind":"system/machine","params":{"show":["cpu","memory"]},"size":"M"},{"id":"engine","kind":"engine","size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Today","updated_at":1000},
+      {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
+  },
+  "ops": [
+    {"id":"mach0001","kind":"system/machine","op":"add","params":{"graph":true,"show":null},"view":"work0001"},
+    {"id":"shop0001","items":[{"id":"depth001","kind":"queue/depth","params":{"queue":null}}],"name":"Shop","op":"add_view"}],
+  "result": {
+    "board": {
+      "v": 1,
+      "rev": 7,
+      "views": [
+        {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"L"},{"id":"tmux","kind":"tmux","size":"M"},{"id":"m4chine1","kind":"system/machine","params":{"show":["cpu","memory"]},"size":"M"},{"id":"engine","kind":"engine","size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Today","updated_at":1000},
+        {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"},{"id":"mach0001","kind":"system/machine","params":{"graph":true},"size":"M"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":5000},
+        {"created_at":5000,"id":"shop0001","items":[{"id":"depth001","kind":"queue/depth","params":{},"size":"S"}],"made_by":{"kind":"agent","session_id":"s-1"},"name":"Shop","updated_at":5000}]
+    },
+    "ops": [
+      {"at":2,"id":"mach0001","kind":"system/machine","op":"add","params":{"graph":true},"size":"M","view":"work0001"},
+      {"at":2,"id":"shop0001","items":[{"id":"depth001","kind":"queue/depth","params":{},"size":"S"}],"name":"Shop","op":"add_view"}],
+    "skipped": [],
+    "undo": [
+      {"op":"remove_view","view":"shop0001"},
+      {"id":"mach0001","op":"remove","view":"work0001"}]
+  }
+}, {
   "name": "add: without a kind: refused strictly",
   "strict": true,
   "now": 5000,
@@ -1615,6 +1666,85 @@
       {"id":"m4chine1","op":"params","params":null,"view":"today001"}],
     "skipped": [],
     "undo": [
+      {"id":"m4chine1","op":"params","params":{"show":["cpu","memory"]},"view":"today001"}]
+  }
+}, {
+  "name": "params: null with merge takes them all away",
+  "strict": false,
+  "now": 5000,
+  "by": {"kind":"agent","session_id":"s-1"},
+  "kinds": {"queue/depth":{"params":[{"fn":"queue::options","key":"queue","kind":"from","label":"Queue"}],"size":"S","sizes":["S","M"]},"system/machine":{"params":[{"key":"show","kind":"many","label":"Show","max":3,"min":1,"options":[{"label":"CPU","value":"cpu"},{"label":"Memory","value":"memory"},{"label":"Disk","value":"disk"}]},{"key":"graph","kind":"toggle","label":"Graph"}],"size":"M","sizes":["S","M","L"]}},
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"L"},{"id":"tmux","kind":"tmux","size":"M"},{"id":"m4chine1","kind":"system/machine","params":{"show":["cpu","memory"]},"size":"M"},{"id":"engine","kind":"engine","size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Today","updated_at":1000},
+      {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
+  },
+  "ops": [
+    {"id":"m4chine1","merge":true,"op":"params","params":null,"view":"today001"}],
+  "result": {
+    "board": {
+      "v": 1,
+      "rev": 7,
+      "views": [
+        {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"L"},{"id":"tmux","kind":"tmux","size":"M"},{"id":"m4chine1","kind":"system/machine","size":"M"},{"id":"engine","kind":"engine","size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Today","updated_at":5000},
+        {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
+    },
+    "ops": [
+      {"id":"m4chine1","op":"params","params":null,"view":"today001"}],
+    "skipped": [],
+    "undo": [
+      {"id":"m4chine1","op":"params","params":{"show":["cpu","memory"]},"view":"today001"}]
+  }
+}, {
+  "name": "params: a null setting without merge is refused strictly",
+  "strict": true,
+  "now": 5000,
+  "by": {"kind":"agent","session_id":"s-1"},
+  "kinds": {"queue/depth":{"params":[{"fn":"queue::options","key":"queue","kind":"from","label":"Queue"}],"size":"S","sizes":["S","M"]},"system/machine":{"params":[{"key":"show","kind":"many","label":"Show","max":3,"min":1,"options":[{"label":"CPU","value":"cpu"},{"label":"Memory","value":"memory"},{"label":"Disk","value":"disk"}]},{"key":"graph","kind":"toggle","label":"Graph"}],"size":"M","sizes":["S","M","L"]}},
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"L"},{"id":"tmux","kind":"tmux","size":"M"},{"id":"m4chine1","kind":"system/machine","params":{"show":["cpu","memory"]},"size":"M"},{"id":"engine","kind":"engine","size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Today","updated_at":1000},
+      {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
+  },
+  "ops": [
+    {"id":"m4chine1","op":"params","params":{"graph":true,"show":null},"view":"today001"}],
+  "result": {
+    "error": {"code":"HOME_BAD_PARAMS","index":0}
+  }
+}, {
+  "name": "params: a null setting without merge is left out leniently",
+  "strict": false,
+  "now": 5000,
+  "by": {"kind":"agent","session_id":"s-1"},
+  "kinds": {"queue/depth":{"params":[{"fn":"queue::options","key":"queue","kind":"from","label":"Queue"}],"size":"S","sizes":["S","M"]},"system/machine":{"params":[{"key":"show","kind":"many","label":"Show","max":3,"min":1,"options":[{"label":"CPU","value":"cpu"},{"label":"Memory","value":"memory"},{"label":"Disk","value":"disk"}]},{"key":"graph","kind":"toggle","label":"Graph"}],"size":"M","sizes":["S","M","L"]}},
+  "board": {
+    "v": 1,
+    "rev": 7,
+    "views": [
+      {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"L"},{"id":"tmux","kind":"tmux","size":"M"},{"id":"m4chine1","kind":"system/machine","params":{"show":["cpu","memory"]},"size":"M"},{"id":"engine","kind":"engine","size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Today","updated_at":1000},
+      {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{"queue":"orders"},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":1000}]
+  },
+  "ops": [
+    {"id":"m4chine1","op":"params","params":{"graph":true,"show":null},"view":"today001"},
+    {"id":"q7queue1","op":"params","params":{"queue":null},"view":"work0001"}],
+  "result": {
+    "board": {
+      "v": 1,
+      "rev": 7,
+      "views": [
+        {"created_at":1000,"id":"today001","items":[{"id":"chat","kind":"chat","size":"L"},{"id":"tmux","kind":"tmux","size":"M"},{"id":"m4chine1","kind":"system/machine","params":{"graph":true},"size":"M"},{"id":"engine","kind":"engine","size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Today","updated_at":5000},
+        {"created_at":1000,"id":"work0001","items":[{"id":"folders","kind":"folders","size":"M"},{"id":"q7queue1","kind":"queue/depth","params":{},"size":"S"}],"made_by":{"device":{"id":"d-desk","name":"Ana's computer"},"kind":"person"},"name":"Work","updated_at":5000}]
+    },
+    "ops": [
+      {"id":"m4chine1","op":"params","params":{"graph":true},"view":"today001"},
+      {"id":"q7queue1","op":"params","params":{},"view":"work0001"}],
+    "skipped": [],
+    "undo": [
+      {"id":"q7queue1","op":"params","params":{"queue":"orders"},"view":"work0001"},
       {"id":"m4chine1","op":"params","params":{"show":["cpu","memory"]},"view":"today001"}]
   }
 }, {

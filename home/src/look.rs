@@ -34,6 +34,7 @@ pub fn text(
     let mut text = Text {
         said: String::new(),
         most: MAX_TEXT.saturating_sub(now.len()),
+        full: false,
     };
     describe(&mut text, board, view, looking, catalog);
     if !now.is_empty() {
@@ -74,17 +75,18 @@ fn describe(
     );
 }
 
-/// Paragraphs, up to `most` bytes: one that does not fit says how many of its
-/// lines are left.
+/// Paragraphs, up to `most` bytes: the first that does not fit says how many of
+/// its lines are left, and is the last.
 struct Text {
     said: String,
     most: usize,
+    full: bool,
 }
 
 impl Text {
     fn part(&mut self, lines: impl IntoIterator<Item = String>) {
         let lines: Vec<String> = lines.into_iter().collect();
-        if lines.is_empty() {
+        if lines.is_empty() || self.full {
             return;
         }
         if !self.said.is_empty() {
@@ -93,6 +95,7 @@ impl Text {
         for (at, line) in lines.iter().enumerate() {
             if self.said.len() + line.len() + LEFT > self.most {
                 let left = lines.len() - at;
+                self.full = true;
                 self.said +=
                     &format!("… and {left} more that do not fit here; home::get has all.\n");
                 return;

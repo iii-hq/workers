@@ -6,9 +6,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::live::{Live, call, call_as_agent};
+use iii_home::bus::{Bus, EngineBus, Event};
 use iii_home::model::Board;
 use iii_sdk::errors::Error;
-use iii_sdk::{Capture, IIIClient, RegisterFunction, Source};
+use iii_sdk::runtime::IIIConnectionState;
+use iii_sdk::{Capture, IIIClient, ObserverOptions, RegisterFunction, Source};
 use serde_json::{Value, json};
 use serial_test::serial;
 
@@ -19,6 +21,21 @@ fn code(answer: Result<Value, Error>) -> String {
         Err(Error::Remote { code, .. }) => code,
         other => panic!("not refused: {other:?}"),
     }
+}
+
+/// What a refusal says, and its data.
+fn refused(answer: Result<Value, Error>) -> (String, Option<Value>) {
+    let Err(Error::Remote {
+        code,
+        message,
+        stacktrace,
+    }) = answer
+    else {
+        panic!("not refused: {answer:?}");
+    };
+    assert_eq!(code, "HOME_NOTHING_TO_UNDO");
+    let data = stacktrace.map(|data| serde_json::from_str(&data).expect("data"));
+    (message, data)
 }
 
 /// What an observer of `event` is told.
@@ -34,7 +51,9 @@ async fn observe(iii: &IIIClient, event: &str) -> Seen {
         }),
     );
     let source = Source::function(event).capture([Capture::Output]);
-    let observer = iii.observe(source, &target);
+    // One at a time, or the engine gives it several at once, in no order.
+    let one = ObserverOptions::default().max_in_flight(1);
+    let observer = iii.observe_with(source, &target, one);
     observer.ready().await.expect("the event is observed");
     // It lives as long as the connection.
     std::mem::forget(observer);
@@ -72,6 +91,111 @@ fn add(kind: &str, id: &str) -> Value {
     json!({ "ops": [{ "op": "add", "view": "Today", "kind": kind }], "change_id": id })
 }
 
+/// The agent changes a thing, a device the same thing after it, and the agent
+/// takes its own back.
+#[tokio::test(flavor = "multi_thread")]
+#[serial]
+async fn an_agents_undo_leaves_what_a_device_changed_after_it() {
+    let Some(live) = Live::start().await else {
+        return;
+    };
+    let phone = live.connect_to_home("ide-android-1").await;
+    let views = json!([
+        { "op": "add_view", "id": "today", "name": "Today", "items": [
+            { "kind": "chat" }, { "kind": "tmux", "size": "M" }, { "kind": "engine" },
+            { "kind": "queue/live", "id": "live", "params": { "queue": "mail.out" } },
+        ] },
+        { "op": "add_view", "id": "night", "name": "Night", "opens": { "from": "22:00", "to": "06:00" } },
+    ]);
+    let ana = async |ops: Value| {
+        let ops = json!({ "ops": ops, "device": mac(), "strict": false });
+        let done = call(&phone, "home::apply", ops).await.unwrap();
+        assert_eq!(done["skipped"], json!([]));
+    };
+    let agent = async |ops: Value| {
+        let ops = json!({ "ops": ops, "strict": false });
+        call_as_agent(&phone, "home::apply", ops).await.unwrap();
+    };
+    ana(views).await;
+    for (op, mine, hers, what) in [
+        (
+            json!({ "op": "resize", "view": "today", "id": "tmux" }),
+            json!({ "size": "L" }),
+            json!({ "size": "S" }),
+            "the size of tmux since, so it stays",
+        ),
+        (
+            json!({ "op": "params", "view": "today", "id": "live" }),
+            json!({ "params": { "queue": "webhooks.out" } }),
+            json!({ "params": { "queue": "inventory.sync" } }),
+            "the settings of queue's live since, so they stay",
+        ),
+        (
+            json!({ "op": "set_view", "view": "night" }),
+            json!({ "name": "Late" }),
+            json!({ "name": "Evening" }),
+            "renamed",
+        ),
+        (
+            json!({ "op": "set_view", "view": "night" }),
+            json!({ "opens": { "from": "20:00", "to": "06:00" } }),
+            json!({ "opens": { "from": "23:00", "to": "07:00" } }),
+            "the hours of \"Evening\" since, so they stay",
+        ),
+        (
+            json!({ "op": "move", "view": "today", "id": "engine" }),
+            json!({ "at": 0 }),
+            json!({ "at": 9 }),
+            "moved Engine",
+        ),
+        (
+            json!({ "op": "add_view" }),
+            json!({ "id": "shop", "name": "Shop", "items": [{ "kind": "chat" }] }),
+            json!({ "op": "add", "view": "shop", "kind": "tmux" }),
+            "put tmux in \"Shop\" since, so \"Shop\" stays",
+        ),
+    ] {
+        let with = |keys: Value| {
+            let mut op = op.clone();
+            let keys = keys.as_object().unwrap().clone();
+            op.as_object_mut().unwrap().extend(keys);
+            json!([op])
+        };
+        agent(with(mine)).await;
+        ana(with(hers)).await;
+        let left = get(&phone).await;
+        let undone = call_as_agent(&phone, "home::undo", json!({})).await;
+        let (message, data) = refused(undone);
+        assert!(message.starts_with("Ana's Mac "), "{message}");
+        assert!(message.contains(what), "{message}");
+        assert_eq!((message.lines().count(), data), (1, None));
+        assert_eq!(get(&phone).await, left);
+    }
+
+    // The way out of a dead end goes beside the sentence. A model gets only the
+    // message, so there it is a line of its own.
+    let resize =
+        |size: &str| json!([{ "op": "resize", "view": "today", "id": "tmux", "size": size }]);
+    let add = json!({ "op": "add", "view": "today", "id": "files", "kind": "folders" });
+    let ops = json!({ "ops": [add], "note": "Folders at hand" });
+    let added = call_as_agent(&phone, "home::apply", ops).await.unwrap();
+    agent(resize("L")).await;
+    ana(resize("M")).await;
+    let earlier =
+        json!({ "earlier": { "change_id": added["change"]["id"], "note": "Folders at hand" } });
+    let said = "Ana's Mac changed the size of tmux in \"Today\" since, so it stays. Your change before that, Recent folders added to \"Today\", can still be taken back.";
+    let (message, data) = refused(call_as_agent(&phone, "home::undo", json!({})).await);
+    let (sentence, last) = message.split_once('\n').unwrap();
+    assert_eq!(sentence, said);
+    assert_eq!(serde_json::from_str::<Value>(last).unwrap(), earlier);
+    assert_eq!(data, Some(earlier));
+    // A person's app shows the message as it is.
+    let ask = json!({ "device": { "id": "tab", "name": "Ana's tablet", "form": "tablet" } });
+    let (message, data) = refused(call(&phone, "home::undo", ask).await);
+    assert_eq!(message.lines().count(), 1, "{message}");
+    assert!(data.unwrap()["last"]["change_id"].is_string());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[serial]
 async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {
@@ -81,7 +205,7 @@ async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {
     let phone = live.connect_to_home("ide-android-1").await;
     let changes = observe(&phone, "home::on-changed").await;
     let shown = observe(&phone, "home::on-show").await;
-    assert_eq!(get(&phone).await, Board::default());
+    assert_eq!(get(&phone).await.views, []);
 
     let brought = call(&phone, "home::import", today(&["chat", "tmux"])).await;
     let brought = brought.unwrap();
@@ -124,7 +248,11 @@ async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {
         "note": "The engine beside the terminals",
     });
     let done = call_as_agent(&phone, "home::apply", ops).await.unwrap();
-    assert_eq!((&done["prev_rev"], &done["rev"]), (&json!(1), &json!(2)));
+    let rev = brought["rev"].as_u64().unwrap();
+    assert_eq!(
+        (&done["prev_rev"], &done["rev"]),
+        (&json!(rev), &json!(rev + 1))
+    );
     assert_eq!(
         done["change"]["ops"],
         json!([
@@ -132,8 +260,10 @@ async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {
             { "op": "resize", "view": view, "id": "chat", "size": "L" },
         ])
     );
-    live.until("the change is told", async || revs(&changes) == [1, 2])
-        .await;
+    live.until("the change is told", async || {
+        revs(&changes) == [rev, rev + 1]
+    })
+    .await;
     let arranged = done["change"]["id"].clone();
     let told = changes.lock().unwrap()[1].clone();
     assert_eq!(told["by"], json!({ "kind": "agent", "session_id": "s-1" }));
@@ -180,8 +310,10 @@ async fn a_person_and_an_agent_arrange_home_and_every_device_hears() {
     let kinds: Vec<_> = now.views[0].items.iter().map(|item| &item.kind).collect();
     assert_eq!(kinds, ["chat", "tmux"]);
     assert_eq!(now.views[0].items[0].size, "M");
-    live.until("all is told", async || revs(&changes) == [1, 2, 3, 4, 5])
-        .await;
+    live.until("all is told", async || {
+        revs(&changes) == (rev..rev + 5).collect::<Vec<_>>()
+    })
+    .await;
     let told = changes.lock().unwrap()[4].clone();
     assert_eq!(told["undo"], true);
     assert_eq!(told["by"]["device"]["name"], "Ana's Mac");
@@ -225,6 +357,22 @@ async fn a_device_is_known_by_its_name() {
     let nobodys = call_as_agent(&iii, "home::apply", temp("Leo's Mac")).await;
     assert_eq!(code(nobodys), "HOME_BAD_OP");
 
+    // A call sent again after the name in it left is the same call.
+    let mut again = temp("Ana's phone");
+    again["change_id"] = json!("sync-phone");
+    let first = call_as_agent(&iii, "home::apply", again.clone())
+        .await
+        .unwrap();
+    let renamed = json!({ "id": "phone-1", "name": "Ana's new phone", "form": "phone" });
+    call(&iii, "home::here", here(renamed, true)).await.unwrap();
+    let nobodys = call_as_agent(&iii, "home::apply", temp("Ana's phone")).await;
+    assert_eq!(code(nobodys), "HOME_BAD_OP");
+    let same = call_as_agent(&iii, "home::apply", again.clone()).await;
+    assert_eq!(same.unwrap(), first);
+    again["ops"] = json!([{ "op": "add_view", "name": "Another" }]);
+    let other = call_as_agent(&iii, "home::apply", again).await;
+    assert_eq!(code(other), "HOME_BAD_OP");
+
     // Without a name it has its form's.
     for (form, name) in [
         ("phone", "Phone"),
@@ -260,7 +408,7 @@ async fn agents_speak_for_no_device() {
     let here = json!({ "device": mac(), "visible": true });
     let refused = call_as_agent(&iii, "home::here", here).await;
     assert_eq!(code(refused), "HOME_PERSON_ONLY");
-    assert_eq!(get(&iii).await.rev, 0);
+    assert_eq!(get(&iii).await.views, []);
 
     // One that runs outside iii says its chat, and is an agent by it.
     call(&iii, "home::import", today(&["chat"])).await.unwrap();
@@ -423,7 +571,8 @@ async fn the_person_is_only_who_is_known_to_be_one_of_their_apps() {
     assert_eq!(refused["code"], "HOME_NOTHING_TO_UNDO");
     let said = refused["message"].as_str().unwrap();
     assert!(said.contains("by a worker, just now"), "{said}");
-    assert!(said.contains("change_id \"database\""), "{said}");
+    let which = r#"{"last":{"change_id":"database"}}"#;
+    assert!(said.ends_with(which), "{said}");
     let named = json!({ "change_id": "tmux" });
     let undone = live.cli(false, "home::undo", &named).unwrap();
     assert_eq!(undone["change"]["ops"][0]["id"], "tmux");
@@ -539,9 +688,10 @@ async fn a_layout_without_widgets_makes_no_view_beside_others() {
     };
     let iii = live.connect_to_home("ide-android-1").await;
     bring(&iii, mac(), &["chat"], true).await;
+    let before = get(&iii).await;
     let (opens, names) = bring(&iii, phone("phone"), &[], true).await;
     assert_eq!((opens.as_str(), names.len()), ("Today", 1));
-    assert_eq!(get(&iii).await.rev, 1);
+    assert_eq!(get(&iii).await, before);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -618,8 +768,10 @@ async fn home_outlives_the_worker_the_engine_and_state() {
     let again = call(&iii, "home::apply", add("tmux", "a")).await;
     assert_eq!(again.unwrap(), first);
     // It may have died before it said the last change, so it says it again.
-    live.until("the last change is told", async || revs(&changes) == [2])
-        .await;
+    live.until("the last change is told", async || {
+        revs(&changes) == [kept.rev]
+    })
+    .await;
 
     // State goes: Home is read, and not changed.
     live.kill_state();
@@ -630,6 +782,7 @@ async fn home_outlives_the_worker_the_engine_and_state() {
     })
     .await;
     assert_eq!(get(&iii).await, kept);
+    let before = kept.rev;
     let refused = call(&iii, "home::apply", add("engine", "b")).await;
     assert_eq!(code(refused), "HOME_STATE_UNAVAILABLE");
     live.start_state("file_based");
@@ -638,7 +791,8 @@ async fn home_outlives_the_worker_the_engine_and_state() {
     })
     .await;
     let kept = get(&iii).await;
-    assert_eq!((kept.rev, kept.views[0].items.len()), (3, 3));
+    assert_eq!(kept.rev, before + 1);
+    assert_eq!(kept.views[0].items.len(), 3);
 
     // The whole machine, as a power cut would.
     live.kill_engine();
@@ -676,6 +830,68 @@ async fn a_state_that_keeps_nothing_gets_home_again() {
     live.start_home();
     live.home_is_there(&iii).await;
     assert_eq!(get(&iii).await, kept);
+
+    // Both begin again: Home is empty, and goes on from a later revision.
+    live.kill_state();
+    live.kill_home();
+    live.start_state("in_memory");
+    live.start_home();
+    live.home_is_there(&iii).await;
+    let empty = get(&iii).await;
+    assert_eq!(empty.views, []);
+    assert!(empty.rev > kept.rev);
+    let first = call(&iii, "home::import", today(&["chat"])).await.unwrap();
+    assert_eq!(first["rev"], json!(empty.rev + 1));
+    // Once for each of the three times it started, whatever it wrote.
+    assert_eq!(live.log("home").matches("everything in memory").count(), 3);
+}
+
+/// Events are calls of the worker's own functions, which the SDK runs in the
+/// worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[serial]
+async fn events_arrive_in_the_order_they_are_told_in() {
+    const CHANGED: &str = "teller::on-changed";
+    const SHOWN: &str = "teller::on-show";
+    let Some(mut live) = Live::new() else { return };
+    live.start_engine().await;
+    let teller = live.connect("teller").await;
+    for event in [CHANGED, SHOWN] {
+        let echo = RegisterFunction::new(|event: Value| Ok::<_, Error>(event));
+        teller.register_function(event, echo);
+    }
+    let device = live.connect("ide-android-1").await;
+    let changed = observe(&device, CHANGED).await;
+    let shown = observe(&device, SHOWN).await;
+    let bus = EngineBus::new(teller.clone());
+    let tell = |event: &'static str, rev: u64| {
+        bus.emit(Event {
+            function_id: event,
+            // Not all as fast to put in words.
+            event: json!({ "rev": rev, "views": "x".repeat([200_000, 1, 1, 1][rev as usize % 4]) }),
+            waits: event == CHANGED,
+        });
+    };
+    (0..500).for_each(|rev| tell(CHANGED, rev));
+    live.until("all are told", async || revs(&changed).len() == 500)
+        .await;
+    assert_eq!(revs(&changed), (0..500).collect::<Vec<_>>());
+
+    // What is of the moment is not told later; a change is.
+    live.kill_engine();
+    live.until("the engine is away", async || {
+        teller.get_connection_state() != IIIConnectionState::Connected
+    })
+    .await;
+    tell(CHANGED, 500);
+    tell(SHOWN, 1);
+    live.start_engine().await;
+    live.until("the change is told", async || revs(&changed).len() == 501)
+        .await;
+    tell(SHOWN, 2);
+    live.until("the next is told", async || !revs(&shown).is_empty())
+        .await;
+    assert_eq!(revs(&shown), [2]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

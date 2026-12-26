@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use crate::bus::{Bus, Outgoing};
 use crate::kinds::{Kinds, Shape, dice, middle};
 use crate::model::View;
+use crate::said::Titles;
 use crate::table::TABLE;
 use crate::words::line;
 
@@ -130,6 +131,13 @@ impl Catalog {
         there
             .map(|widget| widget.title.clone())
             .or_else(|| own().map(|widget| widget.title.clone()))
+    }
+
+    /// The titles of all there are, for a sentence.
+    pub fn titles(&self) -> Titles {
+        let shown = self.shown();
+        let each = shown.widgets.iter();
+        Titles::with(each.map(|widget| (widget.kind.clone(), widget.title.clone())))
     }
 
     /// The worker that feeds a kind.

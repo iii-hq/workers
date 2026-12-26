@@ -7,6 +7,7 @@
 //! `durable` it answers once the scope is on disk.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use iii_sdk::errors::Error;
@@ -85,7 +86,8 @@ impl From<Error> for Unavailable {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Swap {
     pub swapped: bool,
-    /// What is stored, when it did not swap: `null` when nothing is.
+    /// What is stored, on the disk too, when it did not swap: `null` when
+    /// nothing is.
     pub current: Value,
 }
 
@@ -117,11 +119,16 @@ fn scope(nth: u64) -> String {
 
 pub struct Records {
     bus: Arc<dyn Bus>,
+    /// State said that nothing it has is on a disk, and that was logged.
+    forgets: AtomicBool,
 }
 
 impl Records {
     pub fn new(bus: Arc<dyn Bus>) -> Self {
-        Self { bus }
+        Self {
+            bus,
+            forgets: AtomicBool::new(false),
+        }
     }
 
     async fn call(&self, function_id: &str, payload: Value) -> Result<Value, Error> {
@@ -167,6 +174,11 @@ impl Records {
             request["expected"] = expected.clone();
         }
         let answer = self.ask("home::state::compare-and-set", request).await?;
+        // Home works all the same: that is how somebody set State up.
+        let kept = answer["durable"] == true && answer["volatile"] != true;
+        if !kept && !self.forgets.swap(true, Ordering::Relaxed) {
+            tracing::warn!("State keeps everything in memory: Home is lost when both stop");
+        }
         Ok(Swap {
             swapped: answer["swapped"] == true,
             current: answer["current"].clone(),

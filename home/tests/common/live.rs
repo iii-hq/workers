@@ -244,13 +244,18 @@ impl Live {
         .await;
     }
 
+    /// What a process wrote, all the times it ran.
+    pub fn log(&self, name: &str) -> String {
+        std::fs::read_to_string(self.dir.join(format!("{name}.log"))).unwrap_or_default()
+    }
+
     /// Waits up to 40 seconds, and shows the worker's log if it was not
     /// enough.
     pub async fn until(&self, what: &str, done: impl AsyncFn() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(40);
         while !done().await {
             if Instant::now() > deadline {
-                let log = std::fs::read_to_string(self.dir.join("home.log")).unwrap_or_default();
+                let log = self.log("home");
                 let lines: Vec<&str> = log.lines().collect();
                 let tail = &lines[lines.len().saturating_sub(40)..];
                 panic!("never happened: {what}\n{}", tail.join("\n"));

@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::model::{Board, By, View, Who};
+use crate::model::{Board, By, View};
 use crate::reduce::Refused;
 
 /// `home::on-changed`: one call for each change.
@@ -48,7 +48,8 @@ pub struct Answer {
     pub views: Vec<View>,
     /// The ids of all the views, in the order of the tabs.
     pub order: Vec<String>,
-    /// The ops that were not done, with `strict: false`.
+    /// The ops that were not done, with `strict: false`; of an undo, those that
+    /// were not taken back, or not whole.
     pub skipped: Vec<Skipped>,
 }
 
@@ -64,10 +65,13 @@ pub struct Done {
 /// An op that was not done.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Skipped {
-    /// Its place in the call's `ops`.
+    /// Its place in the call's `ops`, or in those of the change that is undone.
     pub index: usize,
     pub code: String,
     pub message: String,
+    /// Of an undo, when a later change set the same: who made that one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<By>,
 }
 
 impl From<Refused> for Skipped {
@@ -76,6 +80,7 @@ impl From<Refused> for Skipped {
             index: refused.index,
             code: refused.why.code.to_string(),
             message: refused.why.said(),
+            by: None,
         }
     }
 }
@@ -90,62 +95,17 @@ pub struct Record {
     pub skipped: Vec<Skipped>,
     /// The ops that take it back.
     pub back: Vec<Value>,
+    /// Those of the same number, of workers that wrote at the same time: the
+    /// board names one of them all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beside: Vec<Record>,
 }
 
 impl Record {
-    /// What it was, for a sentence: its note, else its first op.
-    pub fn what(&self) -> String {
-        if let Some(note) = &self.changed.note {
-            return format!("\"{note}\"");
-        }
-        let Some(op) = self.changed.ops.first() else {
-            return "a change".to_string();
-        };
-        let view = op["view"].as_str().or(op["id"].as_str());
-        let view = self
-            .changed
-            .views
-            .iter()
-            .find(|own| Some(own.id.as_str()) == view);
-        let view = view.map_or("a view".to_string(), |view| format!("\"{}\"", view.name));
-        let what = match op["op"].as_str().unwrap_or_default() {
-            "add" => format!(
-                "{} added to {view}",
-                op["kind"].as_str().unwrap_or("a widget")
-            ),
-            "remove" => format!("a widget taken off {view}"),
-            "move" => format!("a widget moved in {view}"),
-            "resize" => format!("another size for a widget in {view}"),
-            "params" => format!("other settings for a widget in {view}"),
-            "add_view" => format!("{view} added"),
-            "remove_view" => "a view removed".to_string(),
-            "move_view" => "a view moved".to_string(),
-            _ => format!("{view} changed"),
-        };
-        match self.changed.ops.len() {
-            1 => what,
-            all => format!("{what} and {} more", all - 1),
-        }
-    }
-
-    /// Who made it, for a sentence.
-    pub fn who(&self) -> String {
-        let by = &self.changed.by;
-        let who = match by.kind {
-            Who::Person => "the person".to_string(),
-            Who::Agent => {
-                let harness = by.harness.as_ref();
-                let harness = harness.map_or(String::new(), |named| format!(" of {named}"));
-                let chat = by.session_id.as_ref();
-                let chat = chat.map_or(String::new(), |chat| format!(" in the chat {chat}"));
-                format!("an agent{harness}{chat}")
-            }
-            Who::Worker => "a worker".to_string(),
-        };
-        match &by.device {
-            Some(device) => format!("{who} on {}", device.name),
-            None => who,
-        }
+    /// It, and those beside it.
+    pub fn each(mut self) -> impl Iterator<Item = Self> {
+        let beside = std::mem::take(&mut self.beside);
+        std::iter::once(self).chain(beside)
     }
 
     pub fn answer(self) -> Answer {

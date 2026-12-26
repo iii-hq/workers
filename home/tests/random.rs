@@ -1,8 +1,11 @@
 //! What holds for any board and any ops: thousands of them, the same at every
 //! run.
 
+mod common;
+
 use std::collections::BTreeSet;
 
+use common::chance::Chance;
 use iii_home::kinds::Kinds;
 use iii_home::model::{Board, By, Who};
 use iii_home::reduce::{
@@ -17,32 +20,6 @@ const CALLS: usize = 3_000;
 const ON_ONE: usize = 150;
 const NOW: u64 = 1_800_000_000_000;
 const HOUR: u64 = 60 * 60 * 1000;
-
-/// splitmix64.
-struct Chance(u64);
-
-impl Chance {
-    fn below(&mut self, most: usize) -> usize {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        usize::try_from((z ^ (z >> 31)) % most as u64).unwrap()
-    }
-
-    fn one_in(&mut self, many: usize) -> bool {
-        self.below(many) == 0
-    }
-
-    fn of<'a, T>(&mut self, all: &'a [T]) -> &'a T {
-        &all[self.below(all.len())]
-    }
-
-    fn json(&mut self, all: &str) -> Value {
-        let all: Vec<Value> = serde_json::from_str(all).unwrap();
-        self.of(&all).clone()
-    }
-}
 
 /// Each op, how often it comes, and what it needs and can have.
 const OPS: [(&str, usize, &str, &str); 9] = [

@@ -7,6 +7,8 @@
 //! done; kinds and sizes nobody here knows are stored as they came, and a
 //! place beside a widget or a view that is gone is the end.
 
+use std::collections::HashSet;
+
 use serde_json::{Map, Value, json};
 
 use crate::kinds::{Kinds, is_built_in};
@@ -61,7 +63,8 @@ pub struct Reduced {
     /// With the `rev` it had: a call is one revision, whatever its ops.
     pub board: Board,
     /// What was done, normalised: ids filled in, `view` an id, the place
-    /// `at`. What changed nothing is not here.
+    /// `at`. What changed nothing is not here, unless an undo took it back: it
+    /// did so all the same.
     pub ops: Vec<Value>,
     /// The ops that take it back.
     pub undo: Vec<Value>,
@@ -85,8 +88,20 @@ pub fn reduce(board: &Board, ops: &[Value], how: Putting) -> Result<Reduced, Ref
         undo: Vec::new(),
     };
     let mut skipped = Vec::new();
+    // Views that an undo could not take a widget out of. They stay: the widget
+    // was there before them.
+    let mut stay: Vec<(&Value, Refusal)> = Vec::new();
     for (index, op) in ops.iter().enumerate() {
-        if let Err(why) = doing.op(op) {
+        let gone =
+            |(view, _): &&(&Value, Refusal)| op["op"] == "remove_view" && op["view"] == **view;
+        let done = match stay.iter().find(gone) {
+            Some((_, why)) => Err(why.clone()),
+            None => doing.op(op),
+        };
+        if let Err(why) = done {
+            if doing.how.undo && op["to_view"].is_string() {
+                stay.push((&op["view"], why.clone()));
+            }
             let refused = Refused { index, why };
             if doing.how.strict {
                 return Err(refused);
@@ -225,9 +240,10 @@ impl Doing<'_> {
     fn add(&mut self, op: &Op) -> Result<(), Refusal> {
         let at_view = self.view(op, "view")?;
         let view = &self.board.views[at_view];
-        let taken: Vec<_> = view.items.iter().map(|item| item.id.clone()).collect();
-        let place = self.place(op, &taken, "widget")?;
+        let order: Vec<_> = view.items.iter().map(|item| item.id.clone()).collect();
+        let place = self.place(op, &order, "widget")?;
         room(view.items.len() + 1, &view.name)?;
+        let taken = order.into_iter().collect();
         let item = item(op, &taken, &mut self.how).map_err(|why| match why {
             Wrong::Taken(id) => bad_op(format!(
                 "\"{id}\" is in \"{}\" already; move or resize it instead of adding it",
@@ -267,7 +283,7 @@ impl Doing<'_> {
             .map(|item| item.id.clone())
             .collect();
         let at = self.place(op, &others, "widget")?;
-        if to == from && at == was_at {
+        if to == from && at == was_at && !self.how.undo {
             return Ok(());
         }
         if to != from {
@@ -318,20 +334,23 @@ impl Doing<'_> {
             Some(Value::Null) => None,
             _ => return Err(Refusal::new(BAD_PARAMS, "params is an object of settings")),
         };
+        let merge = flag(op, "merge")?;
         if self.how.strict
             && let Some(given) = given
         {
-            let set = given.iter().filter(|(_, value)| !value.is_null());
+            // Merged, a null takes its key away: it is no value to check.
+            let set = given.iter().filter(|(_, value)| !merge || !value.is_null());
             let set = set
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect();
             let shape = self.how.kinds.known(&item.kind)?;
             shape.takes_params(&item.kind, &item.size, &set)?;
         }
-        let params = match (flag(op, "merge")?, given) {
-            (true, given) => {
+        let params = match given {
+            None => None,
+            Some(given) if merge => {
                 let mut merged = item.params.clone().unwrap_or_default();
-                for (key, value) in given.into_iter().flatten() {
+                for (key, value) in given {
                     match value {
                         Value::Null => merged.remove(key),
                         value => merged.insert(key.clone(), value.clone()),
@@ -339,7 +358,7 @@ impl Doing<'_> {
                 }
                 (item.params.is_some() || !merged.is_empty()).then_some(merged)
             }
-            (false, given) => given.cloned(),
+            Some(given) => Some(settings(given)),
         };
         light(&item.kind, params.as_ref(), &item.extra)?;
         if item.params == params {
@@ -377,8 +396,7 @@ impl Doing<'_> {
         if temp.is_none() {
             views(lasting.count() + 1)?;
         }
-        let items = self.items(op)?;
-        room(items.len(), &name)?;
+        let items = self.items(op, &name)?;
         let on = on(op, self.how.strict)?.flatten();
         let opens = opens(op)?.flatten();
         let mut extra = extra(op);
@@ -387,7 +405,7 @@ impl Doing<'_> {
         let order = self.board.order();
         let mut at = self.place(op, &order, "view")?;
         if let Some(temp) = &temp {
-            self.room_for_temp(&temp.device);
+            self.room_for_temp(&temp.device)?;
             let before = order[..at].iter();
             at = before.filter(|id| self.board.view(id).is_some()).count();
         }
@@ -466,37 +484,36 @@ impl Doing<'_> {
         if let Some(temp) = view.temp.as_ref()
             && self.board.views[at].temp.is_none()
         {
-            self.room_for_temp(&temp.device);
+            self.room_for_temp(&temp.device)?;
             at = find_view(&self.board, &view.id)?;
         }
 
-        // Both ways, only what is not as it was.
+        // Both ways, only what is not as it was, or what an undo takes back.
         let was = std::mem::replace(&mut self.board.views[at], view);
         let view = &self.board.views[at];
-        let keys = |view: &View| {
+        let all = |view: &View| {
             let mut keys = view_added(view, 0);
             keys.retain(|key, _| !["op", "id", "items", "at"].contains(&key.as_str()));
             keys
         };
-        let (before, after) = (keys(&was), keys(view));
-        let differ = |from: &Op, to: &Op, no_temp: Value| {
+        let (before, after) = (all(&was), all(view));
+        let asked = |key: &String| self.how.undo && op.contains_key(key);
+        let keys = before.keys().chain(after.keys());
+        let keys = keys.filter(|key| before.get(*key) != after.get(*key) || asked(key));
+        let keys: Vec<_> = keys.collect();
+        let set = |all: &Op| {
             let mut op = json!({ "op": "set_view", "view": view.id });
-            for key in from
-                .keys()
-                .chain(to.keys())
-                .filter(|key| from.get(*key) != to.get(*key))
-            {
-                op[key] = match to.get(key) {
+            for key in &keys {
+                op[*key] = match all.get(*key) {
                     Some(value) => value.clone(),
-                    None if key == "temp" => no_temp.clone(),
+                    None if *key == "temp" => json!(false),
                     None => Value::Null,
                 };
             }
             op
         };
-        if before != after {
-            let done = differ(&before, &after, json!(false));
-            let back = differ(&after, &before, json!(false));
+        if !keys.is_empty() {
+            let (done, back) = (set(&after), set(&before));
             self.did(done, back);
         }
         Ok(())
@@ -526,8 +543,8 @@ impl Doing<'_> {
     }
 
     /// Makes room for one more temporary view, of `device`: the first that
-    /// came goes, as if an op had removed it.
-    fn room_for_temp(&mut self, device: &str) {
+    /// came goes, as if an op had removed it. An undo takes nobody's place.
+    fn room_for_temp(&mut self, device: &str) -> Result<(), Refusal> {
         loop {
             let of = |view: &&View| view.temp.as_ref().is_some_and(|temp| temp.device == device);
             let temps = self.board.views.iter().filter(|view| view.temp.is_some());
@@ -539,8 +556,12 @@ impl Doing<'_> {
                 () => None,
             };
             let Some(first) = first.map(|view| view.id.clone()) else {
-                return;
+                return Ok(());
             };
+            if self.how.undo {
+                let message = "later temporary views took the place of the one that was there";
+                return Err(Refusal::new(LIMIT, message));
+            }
             self.take_view(&first);
         }
     }
@@ -560,7 +581,7 @@ impl Doing<'_> {
         let mut others = self.board.order();
         others.remove(was_at);
         let at = self.place(op, &others, "view")?;
-        if at == was_at {
+        if at == was_at && !self.how.undo {
             return Ok(());
         }
         let view = self.board.views.remove(was_at);
@@ -680,8 +701,8 @@ impl Doing<'_> {
         Ok(Some(Temp { device, until }))
     }
 
-    /// The widgets a new view starts with.
-    fn items(&mut self, op: &Op) -> Result<Vec<Item>, Refusal> {
+    /// The widgets that a new view called `name` starts with.
+    fn items(&mut self, op: &Op, name: &str) -> Result<Vec<Item>, Refusal> {
         let given = op.get("items").filter(|items| !items.is_null());
         let copy = op.get("copy").filter(|copy| !copy.is_null());
         let wanted: Vec<Value> = match (given, copy) {
@@ -705,21 +726,26 @@ impl Doing<'_> {
         // the same.
         let strict = self.how.strict;
         self.how.strict = strict && copy.is_none();
-        let items = self.make_items(&wanted);
+        let items = self.make_items(&wanted, name);
         self.how.strict = strict;
         items
     }
 
-    fn make_items(&mut self, wanted: &[Value]) -> Result<Vec<Item>, Refusal> {
+    /// Refuses as soon as there are too many, however long the list is.
+    fn make_items(&mut self, wanted: &[Value], name: &str) -> Result<Vec<Item>, Refusal> {
         let mut made: Vec<Item> = Vec::new();
+        let mut taken = HashSet::new();
         for (at, wanted) in wanted.iter().enumerate() {
-            let taken: Vec<_> = made.iter().map(|item| item.id.clone()).collect();
             let result = match wanted.as_object() {
                 Some(wanted) => self.new_item(wanted, &taken),
                 None => Err(Wrong::Else(bad_op("a widget is {kind, size?, params?}"))),
             };
             match result {
-                Ok(item) => made.push(item),
+                Ok(item) => {
+                    room(made.len() + 1, name)?;
+                    taken.insert(item.id.clone());
+                    made.push(item);
+                }
                 // As the app reads a saved Home: what is no widget, or is
                 // there already, is not in it.
                 Err(_) if !self.how.strict => {}
@@ -737,7 +763,7 @@ impl Doing<'_> {
         Ok(made)
     }
 
-    fn new_item(&mut self, wanted: &Op, taken: &[String]) -> Result<Item, Wrong> {
+    fn new_item(&mut self, wanted: &Op, taken: &HashSet<String>) -> Result<Item, Wrong> {
         let mut keys = wanted.keys();
         let odd = keys.find(|key| !OF_AN_ITEM.contains(&key.as_str()));
         if let Some(key) = odd.filter(|_| self.how.strict) {
@@ -826,7 +852,8 @@ fn room(items: usize, view: &str) -> Result<(), Refusal> {
     if items <= MAX_ITEMS {
         return Ok(());
     }
-    let message = format!("\"{view}\" would have {items} widgets; a view has up to {MAX_ITEMS}");
+    let message =
+        format!("\"{view}\" would have more than {MAX_ITEMS} widgets, the most there can be");
     Err(Refusal::new(LIMIT, message))
 }
 
@@ -880,7 +907,7 @@ impl From<Refusal> for Wrong {
 }
 
 /// The widget that `wanted` describes, for a view that has the ids `taken`.
-fn item(wanted: &Op, taken: &[String], how: &mut Putting) -> Result<Item, Wrong> {
+fn item(wanted: &Op, taken: &HashSet<String>, how: &mut Putting) -> Result<Item, Wrong> {
     let kind = wanted.get("kind").and_then(|kind| text(kind, MAX_KIND));
     let kind = kind.ok_or_else(|| {
         bad_op("a widget needs its kind, like \"chat\" or \"system/machine\"; home::widgets lists them")
@@ -911,19 +938,20 @@ fn item(wanted: &Op, taken: &[String], how: &mut Putting) -> Result<Item, Wrong>
         Some(size) => size,
         None => how.kinds.default_size(&kind),
     };
-    let params = match wanted.get("params") {
-        Some(Value::Object(params)) => Some(params.clone()),
+    let given = match wanted.get("params") {
+        Some(Value::Object(params)) => Some(params),
         Some(Value::Null) | None => None,
         Some(_) if !how.strict => None,
         Some(_) => return Err(Refusal::new(BAD_PARAMS, "params is an object of settings").into()),
     };
+    let params = given.map(settings);
     let mut extra = extra(wanted);
     extra.retain(|_, value| !value.is_null());
     light(&kind, params.as_ref(), &extra)?;
     if how.strict
-        && let Some(params) = &params
+        && let Some(given) = given
     {
-        how.kinds.known(&kind)?.takes_params(&kind, &size, params)?;
+        how.kinds.known(&kind)?.takes_params(&kind, &size, given)?;
     }
     Ok(Item {
         id,
@@ -932,6 +960,13 @@ fn item(wanted: &Op, taken: &[String], how: &mut Putting) -> Result<Item, Wrong>
         params,
         extra,
     })
+}
+
+/// The settings that `given` has, as they are kept: one that is null is none.
+fn settings(given: &Op) -> Op {
+    let mut settings = given.clone();
+    settings.retain(|_, value| !value.is_null());
+    settings
 }
 
 /// The size an op gives, checked when strict. `None` when it gives none.
@@ -965,9 +1000,9 @@ fn on(op: &Op, strict: bool) -> Result<Option<Option<Vec<String>>>, Refusal> {
         if !names.contains(&name) {
             names.push(name);
         }
-    }
-    if names.len() > MAX_ON {
-        return Err(wrong());
+        if names.len() > MAX_ON {
+            return Err(wrong());
+        }
     }
     Ok(Some(Some(names)))
 }

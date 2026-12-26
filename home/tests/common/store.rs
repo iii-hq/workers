@@ -17,11 +17,19 @@ pub enum Fault {
     Away,
     /// It is made, and nobody hears of it.
     Unheard,
+    /// It is made in State's memory, and the disk is full.
+    Unflushed,
 }
 
 #[derive(Default)]
 struct Has {
     records: BTreeMap<String, Value>,
+    /// Those of them that a restart of State finds again.
+    disk: BTreeMap<String, Value>,
+    /// What cannot be read now.
+    hidden: Option<String>,
+    /// What another worker writes just before the next write.
+    first: Option<(String, Value)>,
     claimed: bool,
     away: bool,
     /// Of the next writes, in order.
@@ -47,8 +55,14 @@ impl Store {
         has.away = false;
         has.claimed = false;
         if empty {
-            has.records.clear();
+            has.disk.clear();
         }
+        has.records = has.disk.clone();
+    }
+
+    /// Reads of the record at `scope/key` fail, until this is called again.
+    pub fn hides(&self, at: Option<&str>) {
+        self.has().hidden = at.map(str::to_string);
     }
 
     pub fn fails(&self, faults: impl IntoIterator<Item = Fault>) {
@@ -65,7 +79,15 @@ impl Store {
     }
 
     pub fn put(&self, at: &str, value: Value) {
-        self.has().records.insert(at.to_string(), value);
+        let mut has = self.has();
+        has.records.insert(at.to_string(), value.clone());
+        has.disk.insert(at.to_string(), value);
+    }
+
+    /// Another worker writes this after whoever writes next has read what is
+    /// there.
+    pub fn is_overtaken_by(&self, at: &str, value: Value) {
+        self.has().first = Some((at.to_string(), value));
     }
 
     fn call(&self, call: &Outgoing) -> Result<Value, Error> {
@@ -91,22 +113,40 @@ impl Store {
                 Ok(json!({ "claimed": true }))
             }
             id if id.starts_with("home::state::") && !has.claimed => Err(absent()),
+            "home::state::get" if has.hidden.as_ref() == Some(&at) => Err(Error::Timeout),
             "home::state::get" => Ok(has.records.get(&at).cloned().unwrap_or_default()),
             "home::state::compare-and-set" => {
                 assert_eq!(ask["durable"], true);
+                if let Some((at, value)) = has.first.take() {
+                    has.records.insert(at, value);
+                }
                 let fault = has.faults.pop_front().unwrap_or(Fault::None);
                 if fault == Fault::Away {
                     return Err(Error::NotConnected);
                 }
                 let current = has.records.get(&at).cloned().unwrap_or_default();
-                if current != ask["expected"] {
-                    return Ok(json!({ "swapped": false, "current": current }));
+                let swapped = current == ask["expected"];
+                if swapped {
+                    has.records.insert(at.clone(), ask["value"].clone());
+                    has.writes += 1;
                 }
-                has.records.insert(at, ask["value"].clone());
-                has.writes += 1;
-                match fault {
-                    Fault::Unheard => Err(Error::Timeout),
-                    _ => Ok(json!({ "swapped": true, "durable": true })),
+                if fault == Fault::Unflushed {
+                    return Err(Error::Remote {
+                        code: "FLUSH_ERROR".into(),
+                        message: "no space left on the disk".into(),
+                        stacktrace: None,
+                    });
+                }
+                // Also when it did not swap.
+                if let Some(value) = has.records.get(&at).cloned() {
+                    has.disk.insert(at, value);
+                }
+                match (fault, swapped) {
+                    (Fault::Unheard, _) => Err(Error::Timeout),
+                    (_, true) => Ok(json!({ "swapped": true, "durable": true })),
+                    (_, false) => {
+                        Ok(json!({ "swapped": false, "current": current, "durable": true }))
+                    }
                 }
             }
             _ => Err(absent()),
