@@ -48,3 +48,18 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<RouterReadyEvent, ProviderReadyAck>(ON_ROUTER_READY_ID, ON_ROUTER_READY_DESC),
     ]
 }
+
+/// Inputs published by the stream function for Chat Completions and Messages.
+/// The tests in `wire.rs` hold this list to the wire mapping.
+/// Command Code documents text and images in a message, in the OpenAI and
+/// Anthropic schemas both mappers follow
+/// (<https://commandcode.ai/docs/provider>).
+pub const INPUTS: &[llm_router::types::inputs::InputMapping] = {
+    use llm_router::types::inputs::{InputKind, InputMapping, InputTransport};
+    &[
+        InputMapping::new("chat_completions", InputKind::Text, InputTransport::Inline),
+        InputMapping::new("chat_completions", InputKind::Image, InputTransport::Inline),
+        InputMapping::new("messages", InputKind::Text, InputTransport::Inline),
+        InputMapping::new("messages", InputKind::Image, InputTransport::Inline),
+    ]
+};

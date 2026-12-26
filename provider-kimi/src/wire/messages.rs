@@ -567,4 +567,26 @@ mod tests {
         assert_eq!(wire.len(), 1);
         assert_eq!(wire[0]["role"], "user");
     }
+
+    /// A declaration covers both image positions. Check the user image on
+    /// the full request, then probe the limiting case with only a result image.
+    #[test]
+    fn the_declared_inputs_are_what_the_wire_carries() {
+        use llm_router::provider_scaffold::inputs::probe;
+        let mut messages = probe::messages();
+        let full = Value::Array(to_wire_messages(&messages, ""));
+        assert_eq!(
+            full[0]["content"][1]["image_url"]["url"],
+            format!("data:image/png;base64,{}", probe::IMAGE_DATA)
+        );
+        assert!(!full.to_string().contains(probe::RESULT_IMAGE_DATA));
+
+        let AgentMessage::User(user) = &mut messages[0] else {
+            panic!("expected a user message");
+        };
+        user.content
+            .retain(|block| !matches!(block, ContentBlock::Image { .. }));
+        let wire = Value::Array(to_wire_messages(&messages, ""));
+        probe::assert_matches("chat_completions", crate::surface::INPUTS, &wire, &[]);
+    }
 }

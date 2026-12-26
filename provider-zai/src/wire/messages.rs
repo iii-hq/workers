@@ -612,4 +612,11 @@ mod tests {
         );
         assert!(wire.is_empty(), "thinking-only assistant omitted: {wire:?}");
     }
+
+    #[test]
+    fn the_declared_inputs_are_what_the_wire_carries() {
+        use llm_router::provider_scaffold::inputs::probe;
+        let wire = serde_json::Value::Array(to_wire_messages(&probe::messages(), ""));
+        probe::assert_matches("chat_completions", crate::surface::INPUTS, &wire, &[]);
+    }
 }

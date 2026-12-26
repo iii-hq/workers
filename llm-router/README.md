@@ -626,14 +626,28 @@ otherwise, which a caller treats as `no`. Which route a provider uses for a
 call is its own choice (a configured URL, or the tools a request asks for)
 and is not published, so a reader that cannot tell the route takes the
 answer for every route the provider might use. Today only text and inline
-images can be declared for chat. `provider-openai`,
-`provider-anthropic`, `provider-xai` and `provider-deepseek` (text only: it
-replaces an image with a marker) declare their mappings; `provider-xai`
-declares images on Chat Completions only, since its Responses body reuses the
-Chat Completions image part, which nothing shows `/v1/responses` accepts.
-Other providers list nothing yet. A new kind or transport needs the router
-upgraded before a provider declares it: an older router reads a value it
-does not know as nothing known.
+images can be declared for chat.
+
+Every `provider-*` chat worker declares inline text. Support for inline
+images depends on the route. The `cursor` worker is a chat provider too and
+lists nothing yet.
+
+- `provider-anthropic`, `provider-antigravity`, `provider-claude-code`,
+  `provider-command-code`, `provider-gemini`, `provider-llamacpp`,
+  `provider-openai`, `provider-openai-codex`, `provider-opencode-go` and
+  `provider-zai` declare inline images on every chat route.
+- `provider-sarvam` builds image parts for both positions but declares only
+  text, since Sarvam lists the chat models on this route as text only.
+- `provider-xai` declares images on Chat Completions only. Its Responses
+  body reuses the Chat Completions image part, which nothing shows
+  `/v1/responses` accepts.
+- `provider-github-copilot`, `provider-kimi` and `provider-openrouter` send
+  user images but drop images in function results. They declare only text,
+  since an image declaration covers both positions.
+- `provider-deepseek` declares only text. It replaces images with markers.
+
+A new kind or transport needs the router upgraded before a provider
+declares it. An older router reads a value it does not know as nothing known.
 
 ### Content blocks
 
