@@ -201,11 +201,23 @@ describe('the mode that shows is the one the gate says', () => {
     async (name, rpc) => {
       read.mockResolvedValue(base)
       const get = await mount()
+      const entry = {
+        function_id: 'state::get',
+        granted_at: 1,
+        granted_by: 'user_click' as const,
+      }
+      const stored: ApprovalSettings = {
+        ...base,
+        always_allow: [entry],
+        approved_always: [entry],
+      }
       const settle: Array<(ok: boolean) => void> = []
       for (const _ of [1, 2])
         vi.mocked(rpc).mockReturnValueOnce(
           new Promise((resolve, reject) => {
-            settle.push((ok) => (ok ? resolve(base) : reject(new Error('no'))))
+            settle.push((ok) =>
+              ok ? resolve(stored) : reject(new Error('no')),
+            )
           }),
         )
       set.mockResolvedValueOnce({ ...base, mode: 'full' })
@@ -218,10 +230,35 @@ describe('the mode that shows is the one the gate says', () => {
       expect(get().settings.mode).toBe('full')
       await act(async () => settle[1]?.(true))
       expect(get().settings.mode).toBe('full')
-      expect(get().settings.approved_always).toEqual([])
-      expect(get().settings.always_allow).toEqual([])
+      expect(get().settings.approved_always).toEqual([entry])
+      expect(get().settings.always_allow).toEqual([entry])
+      // The answer spoke of another mode, so the gate is asked, once.
+      read.mockResolvedValue(full)
+      const asked = read.mock.calls.length
+      await later(60_000)
+      expect(read.mock.calls.length).toBe(asked + 1)
+      expect(get().settings.mode).toBe('full')
+      expect(get().modeNotice).toBeNull()
     },
   )
+
+  it('shows the older mode when it was written over a pick with a list', async () => {
+    const get = await mount()
+    let store: (settings: ApprovalSettings) => void = () => {}
+    vi.mocked(approveAlways).mockReturnValueOnce(
+      new Promise((resolve) => {
+        store = resolve
+      }),
+    )
+    await act(async () => void get().approveAlways('state::list'))
+    set.mockResolvedValueOnce(base)
+    await act(async () => get().setMode('manual'))
+    await act(async () => store(full))
+    expect(get().settings.mode).toBe('manual')
+    await later(10_000)
+    expect(get().settings.mode).toBe('full')
+    expect(get().modeNotice).toEqual({ kind: 'late', mode: 'full' })
+  })
 
   it('shows none between a pick that failed and the next answer', async () => {
     const get = await mount()

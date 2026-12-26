@@ -40,7 +40,7 @@ async function askGate(sessionId: string): Promise<ApprovalSettings> {
 }
 
 /** What the gate answers to a change of a list. Its mode can be from before a
-    pick that was made meanwhile. */
+    pick that was made meanwhile, so it only raises a doubt (`takeLists`). */
 const butTheMode =
   (next: ApprovalSettings) =>
   (s: ApprovalSettings): ApprovalSettings => ({
@@ -100,6 +100,8 @@ export function useApprovalSettings(
   const pendingRef = useRef(0)
   /** Counts up to start a watch: which pick holds in the end isn't known. */
   const [watches, setWatches] = useState(0)
+  /** A mode was heard that isn't the one that shows: one read settles it. */
+  const doubtRef = useRef(false)
   const shownRef = useRef(settings.mode)
   shownRef.current = settings.mode
 
@@ -202,7 +204,9 @@ export function useApprovalSettings(
     let answered = true
     const goesOn = () =>
       !stopped &&
-      (!answered || Date.now() < (watched.get(sessionId)?.until ?? 0))
+      (!answered ||
+        doubtRef.current ||
+        Date.now() < (watched.get(sessionId)?.until ?? 0))
     void (async () => {
       if (!goesOn()) return
       while (goesOn()) {
@@ -217,6 +221,7 @@ export function useApprovalSettings(
         answered = read !== null
         setLoaded(answered)
         if (!read) continue
+        doubtRef.current = false
         const mayCome = watched.get(sessionId)
         if (mayCome?.asked === read.mode) mayCome.asked = null
         if (!mayCome?.asked)
@@ -304,6 +309,13 @@ export function useApprovalSettings(
 
   const dismissModeNotice = useCallback(() => setModeNotice(null), [])
 
+  const takeLists = useCallback((next: ApprovalSettings) => {
+    setSettings(butTheMode(next))
+    if (next.mode === shownRef.current) return
+    doubtRef.current = true
+    setWatches((n) => n + 1)
+  }, [])
+
   const addAlwaysAllow = useCallback(
     async (functionId: string) => {
       let previous: ApprovalSettings['always_allow'] | null = null
@@ -324,7 +336,7 @@ export function useApprovalSettings(
       })
       try {
         const next = await rpcAddAlwaysAllow(sessionId, functionId)
-        if (activeRef.current === sessionId) setSettings(butTheMode(next))
+        if (activeRef.current === sessionId) takeLists(next)
       } catch (err) {
         console.error('[approval-settings] add_always_allow failed', err)
         const list = previous
@@ -333,7 +345,7 @@ export function useApprovalSettings(
         }
       }
     },
-    [sessionId],
+    [sessionId, takeLists],
   )
 
   const removeAlwaysAllow = useCallback(
@@ -350,7 +362,7 @@ export function useApprovalSettings(
       })
       try {
         const next = await rpcRemoveAlwaysAllow(sessionId, functionId)
-        if (activeRef.current === sessionId) setSettings(butTheMode(next))
+        if (activeRef.current === sessionId) takeLists(next)
       } catch (err) {
         console.error('[approval-settings] remove_always_allow failed', err)
         const list = previous
@@ -359,7 +371,7 @@ export function useApprovalSettings(
         }
       }
     },
-    [sessionId],
+    [sessionId, takeLists],
   )
 
   const approveAlways = useCallback(
@@ -390,7 +402,7 @@ export function useApprovalSettings(
       })
       try {
         const next = await rpcApproveAlways(sessionId, functionId, namespace)
-        if (activeRef.current === sessionId) setSettings(butTheMode(next))
+        if (activeRef.current === sessionId) takeLists(next)
       } catch (err) {
         console.error('[approval-settings] approve_always failed', err)
         const list = previous
@@ -399,7 +411,7 @@ export function useApprovalSettings(
         }
       }
     },
-    [sessionId],
+    [sessionId, takeLists],
   )
 
   return {
