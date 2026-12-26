@@ -269,19 +269,34 @@ fn link(chars: &[char], from: usize) -> Option<(usize, usize)> {
     let (start, mark) = loop {
         let mark = (from..chars.len().saturating_sub(2))
             .find(|&at| chars[at..].starts_with(&[':', '/', '/']))?;
-        let scheme = chars[from..mark].iter().rev().take_while(named).count();
-        let start = mark - scheme;
-        if chars[start].is_ascii_alphabetic() {
-            break (start, mark);
+        let run = mark - chars[from..mark].iter().rev().take_while(named).count();
+        // It begins with a letter: "2.https://…" is the second of a list.
+        let first = chars[run..mark].iter().position(char::is_ascii_alphabetic);
+        if let Some(first) = first {
+            break (run + first, mark);
         }
         // Not a scheme: look behind it.
         from = mark + 3;
     };
-    let closes = |c: &char| "\"<>|`“”«»".contains(*c);
-    let mut end = chars[mark..]
-        .iter()
-        .position(closes)
-        .map_or(chars.len(), |at| mark + at);
+    let closes = |c: char| "\"<>|`“”«»".contains(c);
+    let mut end = mark + 3;
+    // Where the last run of letters that may name a scheme begins.
+    let mut name = end;
+    while end < chars.len() && !closes(chars[end]) {
+        // `https://a.test/x,https://b.test/y`
+        if name > mark + 3
+            && chars[name - 1] == ','
+            && chars[name].is_ascii_alphabetic()
+            && chars[end..].starts_with(&[':', '/', '/'])
+        {
+            end = name - 1;
+            break;
+        }
+        if !named(&&chars[end]) {
+            name = end + 1;
+        }
+        end += 1;
+    }
     // How many more of each bracket close in it than open.
     let mut open = [('(', ')', 0_i64), ('[', ']', 0), ('{', '}', 0)];
     for c in &chars[start..end] {
@@ -564,15 +579,30 @@ mod tests {
 
     #[test]
     fn a_long_message_of_marks_takes_no_time_and_no_stack() {
-        let began = std::time::Instant::now();
-        for text in ["://", "a://", "https://a", ")", "@", "/", "a/"] {
-            let many = text.repeat(200_000 / text.len());
+        for text in [
+            "://",
+            "a://",
+            "https://a",
+            "a://a,",
+            "a://a\"",
+            ")",
+            "@",
+            "/",
+            "a/",
+            "a.",
+            "1://",
+        ] {
+            let many = text.repeat(262_144 / text.len());
             for text in [many.clone(), format!("https://a{many}")] {
+                let began = std::time::Instant::now();
                 assert!(!said(&text, false).is_empty());
+                let took = began.elapsed();
+                assert!(
+                    took < std::time::Duration::from_secs(1),
+                    "{text:.20}: {took:?}"
+                );
             }
         }
-        let took = began.elapsed();
-        assert!(took < std::time::Duration::from_secs(20), "{took:?}");
     }
 
     #[test]

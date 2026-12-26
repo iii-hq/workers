@@ -51,11 +51,10 @@ pub fn streaming_text(text: &str, complete: bool) -> String {
             }
         }
     }
-    let ends = text[..end].ends_with(char::is_whitespace);
-    let mut letters = letters(&text[..end], |_| true);
-    if !ends {
-        hold_back(&mut letters);
-    }
+    let text = &text[..end];
+    let ends = text.ends_with(char::is_whitespace);
+    let mut letters = letters(text, |_| true);
+    hold_back(&mut letters, text);
     let mut prose = spoken(shorten(letters, |_| false));
     if !prose.is_empty() && ends {
         prose.push(' ');
@@ -63,9 +62,14 @@ pub fn streaming_text(text: &str, complete: bool) -> String {
     prose
 }
 
-/// Take the last word away while it is half a link or a path: what is said of
-/// it is not known yet.
-fn hold_back(letters: &mut Vec<Letter>) {
+/// Take the last word of `text` away while it is half a link or a path: what is
+/// said of it is not known yet. What comes behind it without a sound, such as a
+/// block of code, shows that it is whole.
+fn hold_back(letters: &mut Vec<Letter>, text: &str) {
+    let last = letters.last().map_or(0, |(_, at, _)| *at);
+    if text[last..].contains(char::is_whitespace) {
+        return;
+    }
     let from = letters.iter().rposition(|(c, ..)| c.is_whitespace());
     let from = from.map_or(0, |at| at + 1);
     let word: String = letters[from..].iter().map(|(c, ..)| *c).collect();
@@ -97,8 +101,8 @@ pub fn growing(text: &str, complete: bool) -> Prose {
     let mut letters = letters(text, |at| {
         !stray(text, at) && !labels.iter().any(|label| label.contains(&at))
     });
-    if !complete && !text.ends_with(char::is_whitespace) {
-        hold_back(&mut letters);
+    if !complete {
+        hold_back(&mut letters, text);
     }
     let mut prose = shorten(letters, |word| reference(word).is_some());
     if let Some((at, c)) = text.char_indices().next_back()
@@ -416,6 +420,29 @@ mod tests {
         );
         assert_eq!(streaming_text("A &amp", false), "A ");
         assert_eq!(streaming_text("A &amp; B. ", false), "A & B. ");
+    }
+
+    /// The reader has queued it, and stops when it goes.
+    #[test]
+    fn a_word_that_ended_stays_when_something_without_a_sound_comes_behind_it() {
+        for whole in ["Abri src/a.rs.", "Veja https://github.com/acme/shop."] {
+            let said = markdown_text(whole);
+            for behind in ["\n\n```rs\nlet x = 1", "\n\n```", " <!-- a", "\n\n- **b"] {
+                let text = format!("{whole}{behind}");
+                let text = |at: usize| &text[..at];
+                for at in whole.len() + 1..=whole.len() + behind.len() {
+                    let (streamed, grown) = (
+                        streaming_text(text(at), false),
+                        super::spoken(growing(text(at), false)),
+                    );
+                    assert!(streamed.starts_with(&said), "{:?}: {streamed:?}", text(at));
+                    assert!(grown.starts_with(&said), "{:?}: {grown:?}", text(at));
+                }
+            }
+            // It may go on.
+            let half = &whole[..whole.len() - 1];
+            assert!(!streaming_text(half, false).contains('.'), "{half}");
+        }
     }
 
     #[test]

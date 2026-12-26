@@ -1,6 +1,7 @@
 {
   "rule": [
     "scheme://…: http, https, ws, wss, ftp -> the host, without www. and port. Any other scheme (iii://, file://, secret://) -> its last name, or its host where there is no path; never what stands before an @. One without a host (redis://:6379) stays.",
+    "A link begins at the first letter of its scheme (2.https://…), and ends before a comma that another scheme:// follows.",
     "user@host:path -> the host. An e-mail address stays.",
     "A word that begins with ~/ ./ ../ or a drive (C:\\) -> its last name; one that begins with / too, from two parts on (/compact stays).",
     "Its first part is a domain (a dot inside, letters after the last one, no file ending) -> that domain, without www.",
@@ -26,6 +27,11 @@
     ["It is at https://www.example.com/a?b=c#d, now.", "It is at example.com, now."],
     ["(http://localhost:3240/voice)", "(localhost)"],
     ["https://iii.dev", "iii.dev"],
+    ["https://a.example.com/x,https://b.example.com/y", "a.example.com,b.example.com"],
+    ["https://a.example.com/x?at=1,2, then", "a.example.com, then"],
+    ["2.https://acme.example/a, then", "2.acme.example, then"],
+    ["PR:https://github.com/acme/shop/pull/7.", "PR:github.com."],
+    ["example.com:8080/voice", "example.com"],
     ["III_URL=ws://127.0.0.1:49134", "III_URL=127.0.0.1"],
     ["Open iii://storage/builds/iii-voice.apk to install it.", "Open iii-voice.apk to install it."],
     ["file:///home/mira/notes.txt", "notes.txt"],
