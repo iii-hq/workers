@@ -4,6 +4,21 @@
 
 ### Added
 
+- **A conversation can ask the person first** (chat-harnesses Part 9).
+  `options.functions` takes `ask` and `ask_each`, beside `allow` and `deny`: a
+  call only they reach waits for a permission card in the conversation, which
+  any device answers. A card of `ask` offers "Always allow this here", for that
+  function in that conversation. A policy that asks stays with its conversation
+  whatever policy a later client sends, and its sub-agents are held to it. After
+  the `pre_call` hooks, so a yes given on approval-gate's card is enough. An older
+  harness refuses what only the new lists reach.
+- **Another harness's conversation can be told what it is for, and held to such a
+  policy.** `capabilities.instructions`: the turn carries the send's
+  `options.system_prompt` as `instructions`. `capabilities.limits`: the turn
+  carries `limited: true`, and the worker asks `harness::limits::check` about each
+  shell command, which reads an `iii call` as the function it names. New,
+  internal: `harness::limits::check`, `::always`, `::get`, `::forget`. Such a
+  conversation doesn't switch harness.
 - **Side chats of a Claude Code conversation** (chat-harnesses H34–H40). A
   harness that describes `side_chats` has them: iii sessions that consult the
   conversation, on a model of their own, and may do what it may do at that
