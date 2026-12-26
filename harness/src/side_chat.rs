@@ -440,6 +440,8 @@ pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     record.context_snapshot = None;
     record.result = None;
     record.result_error = None;
+    record.task_refused_step = None;
+    record.resolved_step = None;
     record.stop_reason = None;
     record.failure = None;
     // A conversation compacting at its end (D158) can be forked: the

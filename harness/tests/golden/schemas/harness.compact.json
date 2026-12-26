@@ -182,6 +182,13 @@
               "cancelled"
             ],
             "type": "string"
+          },
+          {
+            "description": "A `pre_compact` hook refused it: nothing was summarised.",
+            "enum": [
+              "refused"
+            ],
+            "type": "string"
           }
         ]
       },

@@ -292,6 +292,51 @@ describe('classifyTurnFailure', () => {
     expect(presentation.actions[0]).toMatch(/Add credit/)
   })
 
+  it.each([
+    ['harness.pre_turn_denied', 'pre_turn hook denied: No releases on Friday.'],
+    [
+      'harness.pre_generate_denied',
+      'pre_generate hook denied: No releases on Friday.',
+    ],
+  ])('says a hook stopped the turn, in its own words (%s)', (code, detail) => {
+    const presentation = classifyTurnFailure({
+      content: detail,
+      technicalDetails: { code, detail },
+      nextActions: ['Inspect the failure details.'],
+    })
+    expect(presentation.category).toBe('refused')
+    expect(presentation.owner).toBe('user')
+    expect(presentation.title).toBe('A hook stopped this turn')
+    expect(presentation.ownership).toBe('No releases on Friday.')
+    expect(presentation.actions).toEqual([
+      'Your message stays in this chat, so the hook is asked about it again. Change or repair the hook, or start a new chat.',
+    ])
+  })
+
+  it('says what a hook left standing when it ended the turn after its calls', () => {
+    const detail = 'post_call_batch hook denied: Budget spent.'
+    const presentation = classifyTurnFailure({
+      content: detail,
+      technicalDetails: { code: 'harness.post_call_batch_denied', detail },
+    })
+    expect(presentation.title).toBe('A hook stopped this turn')
+    expect(presentation.ownership).toBe('Budget spent.')
+    expect(presentation.actions).toEqual([
+      'What the agent did so far stays. Send a message to go on, or change the hook first.',
+    ])
+  })
+
+  it('says so when a hook gave no reason', () => {
+    const presentation = classifyTurnFailure({
+      content: 'The turn failed.',
+      technicalDetails: {
+        code: 'harness.pre_turn_denied',
+        detail: 'pre_turn hook denied: denied by hook',
+      },
+    })
+    expect(presentation.ownership).toBe('It gave no reason.')
+  })
+
   it('owns internal failures as iii errors', () => {
     const presentation = classifyTurnFailure({
       content: 'turn failed',

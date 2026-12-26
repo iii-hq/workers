@@ -5,7 +5,7 @@
     "description": "The args of an observer of a `harness::hook::on-<point>` function.",
     "properties": {
       "functions": {
-        "description": "on-pre-call / on-post-call only: called function id globs to consult on. A `<namespace>/<pattern>` entry matches one engine namespace; a bare pattern matches every namespace. A harness older than this one matches no call for a `<namespace>/<pattern>` entry and skips the hook; register one only after a hook input carried `own_namespace`.",
+        "description": "on-pre-call, on-post-call and on-post-call-batch only: called function id globs to consult on; a batch matches when one of its calls does. A `<namespace>/<pattern>` entry matches one engine namespace; a bare pattern matches every namespace. A harness older than this one matches no call for a `<namespace>/<pattern>` entry and skips the hook; register one only after a hook input carried `own_namespace`.",
         "items": {
           "type": "string"
         },
@@ -115,7 +115,7 @@
         ]
       },
       "point": {
-        "description": "The hook point: `pre_turn`, `pre_generate`, `post_generate`, `pre_call`, `post_call` or `post_turn`.",
+        "description": "The hook point, as `harness::hooks::list` names it (`pre_turn`).",
         "type": "string"
       },
       "result": {
@@ -172,7 +172,7 @@
         ]
       },
       "point": {
-        "description": "The hook point: `pre_turn`, `pre_generate`, `post_generate`, `pre_call`, `post_call` or `post_turn`.",
+        "description": "The hook point, as `harness::hooks::list` names it (`pre_turn`).",
         "type": "string"
       },
       "result": {
