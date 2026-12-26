@@ -42,7 +42,7 @@ function change(id: string, patch: Partial<SessionMeta> | null) {
       description: '',
       status: 'done',
       metadata: {},
-      created_at: patch.updated_at ?? 1,
+      created_at: Date.now() + 1_000,
       updated_at: 1,
       message_count: 1,
       ...before,
@@ -130,7 +130,8 @@ beforeEach(async () => {
   log = []
   process = 'p1'
   older = false
-  for (const n of [1, 2, 3, 4, 5]) change(`c${n}`, { updated_at: 100 - n })
+  for (const n of [1, 2, 3, 4, 5])
+    change(`c${n}`, { updated_at: 100 - n, created_at: 1 })
   vi.mocked(getIiiClient).mockResolvedValue({
     call,
     addConnectionStateListener: (listener: typeof connection) => {
@@ -203,7 +204,7 @@ describe('back after a lost connection', () => {
     await act(async () => api.olderConversations.load())
     expect(titleOf('c5')).toBe('Old one')
     // Every page is read now: nothing would bring this one later.
-    await away(() => change('c0', { updated_at: 0, created_at: 300 }))
+    await away(() => change('c0', { updated_at: 0 }))
     expect(shown()).toContain('c0')
   })
 
@@ -253,7 +254,12 @@ describe('back after a lost connection', () => {
 
   it('brings an old chat unarchived meanwhile with its sub-agents', async () => {
     await act(async () => root.unmount())
-    change('old', { updated_at: 50, metadata: { archived_at: 5 } })
+    // Younger than every chat on show, and past the end of the list.
+    change('old', {
+      created_at: 300,
+      updated_at: 50,
+      metadata: { archived_at: 5 },
+    })
     change('its-agent', {
       updated_at: 499,
       metadata: { spawned_by: 'agent', parent_session_id: 'old' },
@@ -261,8 +267,8 @@ describe('back after a lost connection', () => {
     await open()
     expect(shown()).toEqual(['c1', 'c2'])
     // The write names the chat alone.
-    await away(() => change('old', { updated_at: 500, metadata: {} }))
-    expect(shown()).toEqual(expect.arrayContaining(['its-agent', 'old']))
+    await away(() => change('old', { metadata: {} }))
+    expect(shown()).toContain('its-agent')
   })
 
   it('reads an open chat whose own read went down with the connection', async () => {

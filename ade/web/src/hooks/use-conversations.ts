@@ -1051,26 +1051,22 @@ export function changedRowsToTake(
   return { take: [...take.values()], read: [...read] }
 }
 
-/** Whether `rows` name a chat that is older than the list and was not in it:
- * unarchived meanwhile, or written again after a long time. Its sub-agents and
+/** Whether `rows` name a chat from before `since` that is not `held`:
+ * unarchived meanwhile, or changed again after a long time. Its sub-agents and
  * side chats did not change themselves, so only the list brings them. */
 export function bringsBackATree(
   rows: readonly SessionMeta[],
-  known: ReadonlySet<string>,
-  newest: number,
+  held: ReadonlySet<string>,
+  since: number,
 ): boolean {
   return rows.some(
     (meta) =>
-      !known.has(meta.session_id) &&
+      !held.has(meta.session_id) &&
       parentSessionIdOf(meta.metadata) === undefined &&
       !isArchivedMetadata(meta.metadata) &&
-      meta.created_at <= newest,
+      meta.created_at <= since,
   )
 }
-
-/** The newest time the engine gave any of these chats. */
-const newestUpdate = (held: readonly Conversation[]) =>
-  held.reduce((newest, { updatedAt }) => Math.max(newest, updatedAt), 0)
 
 /** The next `limit` candidates after `after` (the last id read by the
  * previous pass), wrapping around: successive reconnects and refreshes go
@@ -2596,6 +2592,8 @@ export function useConversations(
   /** Everything that changed before this cursor is on the client; null when
    *  that is not known, and a reconnect reads the list anew. */
   const changesCursorRef = useRef<string | null>(null)
+  /** When that cursor was asked for, by this clock. */
+  const changesAskedAtRef = useRef(0)
   /** Sessions held that the last list left out and nobody has read since. The
    *  cursor doesn't stand for them: each reconnect reads the next ones. */
   const owedReadsRef = useRef(new Set<string>())
@@ -3129,13 +3127,16 @@ export function useConversations(
         )
         readTranscriptsAgain(exactIds.filter((id) => !read.has(id)))
         /** The cursor counts once all it stands for was taken in. */
+        const askedAt = Date.now()
         const settleAll = (count: number, cursor: string | null) => {
           let left = count
           const settled = () => {
             if (directoryRefreshGenerationRef.current !== refreshGeneration)
               return
             left -= 1
-            if (left <= 0) changesCursorRef.current = cursor
+            if (left > 0) return
+            changesCursorRef.current = cursor
+            changesAskedAtRef.current = askedAt
           }
           if (count === 0) settled()
           return settled
@@ -3162,6 +3163,13 @@ export function useConversations(
           let listed = true
           try {
             const asked = archiveReadBegins(archiveRef.current)
+            // Whatever is younger is in the answer with its whole tree. The
+            // engine's clock may be ahead of this one: its newest time counts.
+            const before = conversationsRef.current.reduce(
+              (newest, { draft, updatedAt }) =>
+                draft ? newest : Math.max(newest, updatedAt),
+              changesAskedAtRef.current,
+            )
             const away =
               since === null
                 ? null
@@ -3176,25 +3184,17 @@ export function useConversations(
               (conversation) => !conversation.draft,
             )
             const archive = archiveRef.current
-            const known = new Set([
-              ...exactIds,
+            const heldIds = new Set([
               ...archive.roots,
               ...held.map((conversation) => conversation.id),
             ])
-            const rows = changedRowsToTake(
-              // One deleted since the question was on its way stays deleted.
-              (away?.sessions ?? []).filter(
-                (meta) =>
-                  !missingSessionLookupGenerationRef.current.has(
-                    meta.session_id,
-                  ),
-              ),
-              { known, listed: onListedPages },
+            // One deleted since the question was on its way stays deleted.
+            const named = (away?.sessions ?? []).filter(
+              (meta) =>
+                !missingSessionLookupGenerationRef.current.has(meta.session_id),
             )
-            if (
-              away &&
-              !bringsBackATree(rows.take, known, newestUpdate(held))
-            ) {
+            if (away && !bringsBackATree(named, heldIds, before)) {
+              const known = new Set([...exactIds, ...heldIds])
               setConversationsLoading(false)
               const changed = new Set(away.deleted)
               for (const meta of away.sessions) changed.add(meta.session_id)
@@ -3207,10 +3207,15 @@ export function useConversations(
               for (const id of watchCountsRef.current.keys())
                 if (
                   !changed.has(id) &&
-                  !held.some((conversation) => conversation.id === id)
+                  !conversationsRef.current.some(
+                    (conversation) => conversation.id === id,
+                  )
                 )
                   lookupSessionMeta(id, { requireWatched: true, retries: 2 })
-              const { take, read: missing } = rows
+              const { take, read: missing } = changedRowsToTake(named, {
+                known,
+                listed: onListedPages,
+              })
               const alone = [
                 ...missing,
                 ...away.deleted.filter((id) => known.has(id)),
