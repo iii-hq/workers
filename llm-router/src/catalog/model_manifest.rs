@@ -80,6 +80,10 @@ impl ModelManifest {
         BUNDLED.clone()
     }
 
+    pub fn updated_at(&self) -> &str {
+        &self.updated_at
+    }
+
     pub fn is_older_than(&self, other: &Self) -> bool {
         self.updated_at < other.updated_at
     }

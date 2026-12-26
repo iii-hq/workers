@@ -568,10 +568,11 @@ starts on the newer of its kept and its built-in copy, and of two with the same
 time on the built-in one. CI refuses an edit that does not. A file that is
 unreachable, broken or older than the built-in copy changes nothing, and no
 request waits for a download. When a new file changes how a
-provider's models read, `router::models::on-changed` is sent for it. The
-download is a plain request for that file, with no key and no model names in
-it; `settings.model_manifest_url` points it elsewhere or, empty, turns it off
-(the last copy stays in use).
+provider's models read, `router::models::on-changed` is sent for it. The log
+names a kept or downloaded file by its `updated_at` when it replaces the one in
+use. The download is a plain request for that file, with no key and no model
+names in it; `settings.model_manifest_url` points it elsewhere or, empty, turns
+it off (the last copy stays in use).
 
 ### Pricing tiers
 
