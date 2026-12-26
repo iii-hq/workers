@@ -68,7 +68,7 @@ flowchart LR
 | Term | Meaning |
 |---|---|
 | **Session** | One conversation: a `SessionMeta` record plus a set of entries. |
-| **Entry** | One stored item, `kind: "message"` (a transcript message) or `kind: "custom"` (bookkeeping, e.g. a compaction record). Entries carry `id`, `parent_id`, `timestamp`, `revision`, optional `origin`. |
+| **Entry** | One stored item, `kind: "message"` (a transcript message) or `kind: "custom"` (bookkeeping, e.g. a compaction record). Entries carry `id`, `parent_id`, `timestamp`, `revision`, optional `origin`; a message also an optional `sender`. |
 | **Parent chain** | Each entry points at its parent. **The chain is the transcript order** — never timestamps, never insertion order. |
 | **Active leaf** | The entry the current conversation path ends at. Appends chain from it and move it. Stored per session. |
 | **Active path** | Walk from the active leaf to the root, reversed (oldest first). What `session::messages` returns. |

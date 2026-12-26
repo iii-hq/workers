@@ -262,7 +262,11 @@ impl Data {
                 let id = p["entry_id"].as_str().ok_or("entry id missing")?;
                 let entries = self.messages.entry(session.into()).or_default();
                 if !entries.iter().any(|e| e["entry_id"] == id) {
-                    entries.push(json!({"entry_id":id,"message":p["message"],"custom":p["custom"],"origin":p["origin"]}));
+                    let mut entry = json!({"entry_id":id,"message":p["message"],"custom":p["custom"],"origin":p["origin"]});
+                    if !p["sender"].is_null() {
+                        entry["sender"] = p["sender"].clone();
+                    }
+                    entries.push(entry);
                 }
                 Ok(json!({"entry_id":id}))
             }
@@ -601,6 +605,45 @@ async fn a_new_foreign_session_is_created_with_its_harness() {
         "s-new"
     );
     assert_eq!(stack.record("s-new").await.turn_id, response.turn_id);
+}
+
+// Prevents: a chat a worker starts not saying which one, or saying what the
+// request claims instead of what the engine knows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_foreign_session_says_which_worker_started_it() {
+    let says = json!({ "worker": "cron", "name": "Weekly" });
+    let started_by = async |worker: Option<&str>, says: Value| {
+        let stack = Stack::new().await.with_fake_worker().await;
+        let ctx = iii_sdk::InvocationCtx {
+            function_id: crate::functions::SEND_ID.into(),
+            invocation_id: "inv".into(),
+            caller: worker.map(|name| iii_sdk::protocol::Caller {
+                worker_name: Some(name.into()),
+                ..Default::default()
+            }),
+            activation: None,
+            observe_depth: 0,
+            metadata: None,
+            traceparent: None,
+            baggage: None,
+        };
+        let send = request(json!({
+            "message": "hello", "harness": "acp-fake",
+            "session": { "metadata": { "keep": 1, "started_by": says } }
+        }));
+        iii_sdk::scope(ctx, Box::pin(handle(&stack.deps, send)))
+            .await
+            .unwrap();
+        let created = stack.calls("session::create")[0]["metadata"].clone();
+        assert_eq!(created["keep"], 1);
+        created["started_by"].clone()
+    };
+    assert_eq!(
+        started_by(Some("reports"), says.clone()).await,
+        json!({ "kind": "worker", "worker": "reports", "name": "Weekly" })
+    );
+    assert_eq!(started_by(Some("reports"), Value::Null).await, Value::Null);
+    assert_eq!(started_by(None, says).await, Value::Null);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -976,6 +1019,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
                 "options":{"require_existing_session":true}})),
             target.clone(),
             Some(read_before.clone()),
+            None,
         )
     };
 
@@ -5099,3 +5143,6 @@ async fn metrics_of_a_foreign_session_with_an_active_observer_are_not_complete()
 
 #[path = "ext_turn_steer_tests.rs"]
 mod steer;
+
+#[path = "ext_turn_sender_tests.rs"]
+mod sender;

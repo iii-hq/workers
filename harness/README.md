@@ -2373,6 +2373,30 @@ through `session::create` / `session::ensure` (session-manager 1.4.0; an
 older one ignores the field). A session created without it reads as its
 `metadata.agent`, else `iii`.
 
+**Who started it.** A worker that starts a session by itself says so in the
+`harness::send` that creates it: `session.metadata.started_by: { name?, id? }`,
+what in it did (a schedule's name and id, say), or `{}`. The session then records
+`metadata.started_by: { kind, worker, name?, id? }`, in any harness. `worker` is
+the caller's name as the engine stamps it, its container's under Compose. `kind`
+is `schedule` or `workflow` when the calling connection registered the cron or
+the workflow worker's functions in this harness's namespace, whatever its name,
+else `worker`. Any other key the worker sends there is dropped.
+
+A worker that passes on what a person wrote (a chat bridge) leaves it out, and
+the session records nothing. Nor is anything recorded for an observer's delivery,
+the CLI, a browser or a client that gave itself no name, even when the request
+asks.
+
+A chat an agent starts from its own turn records `{ "kind": "session",
+"session_id", "name"? }`, the chat it runs in with its title at that time, asked
+or not, and nothing the agent says about itself. When it sends through a worker,
+such as `code-runner`, the harness cannot tell: that worker is named if the
+request asks, else nobody.
+
+Side chats and forks don't keep it. It is a label for people to read, never
+proof: it grants nothing, a worker picks its own name, and any client can change
+a session's metadata.
+
 `harness::harnesses::list {}` (internal, for the console and the apps)
 answers the harnesses a conversation can run in:
 
@@ -2767,6 +2791,38 @@ harness's agent ran on that account), the `harness_switch { from, to }`
 custom entry. A crash between steps leaves a chat that still sends. Callers
 give the call a timeout above the 15 s release (the ADE uses 60 s).
 
+## Chats that call other chats
+
+**Who sent a message.** An agent's `harness::send` leaves a message that knows
+its chat: `sender { kind: "session", session_id, title }` on the transcript
+entry (`session::messages` and its siblings), on the queued row
+(`harness::status` verbose, `queued[].sender`), and for a chat that sends to
+itself. `title` is the title at that moment, for a chat that is gone; show the
+live one. The field is not part of `origin`, so memory, search, titles, hand-off
+and question cards treat the message as before.
+
+The harness fills it in from the call. `harness::send` has no input for it, and
+what the request or its message says is dropped. An agent's call is stamped with
+its session and, when the agent made it in its own turn, with
+`__harness_agent_call`. Any engine client can set such stamps, and a worker picks
+its own name; so they count only when the connection the engine names as the
+caller (`caller.worker_id`) is the one that registered this harness's
+`harness::send`. Any other such call, and one whose caller cannot be read, names
+nobody; so does one made for a chat through `harness::function::call` or by a
+binding.
+
+A send with `session.metadata.started_by` names the worker that makes it, in a
+new chat and in one that is there: `sender { kind, worker, name?, id? }`, the
+fields and the rules of [`started_by`](#harnesses), with `kind` `worker`,
+`schedule` or `workflow`. A worker that passes on what a person wrote leaves it
+out, and the message has no `sender`.
+
+A person who edits a queued message makes it theirs: it loses its `sender`. The
+name is set for `harness::send`, not direct writes to the store: `session::append`
+keeps the `sender` it is given. **A message without a `sender` is therefore not
+proof that a person wrote it**: a call from a shell (`iii call`) or from a worker
+that doesn't say it sends by itself has none.
+
 ## Observable functions
 
 The harness hosts these functions. Every one is private: observers observe it,
@@ -3033,7 +3089,7 @@ briefly for the observer to become active, so `INVALID_ARGS`, `FORBIDDEN`,
 reads the calls of the function it observes that its session and its
 descendants make, and those of other workers, the engine and `publish` (every
 call the harness makes for a session carries `{"__harness_session": "<id>"}` as
-call metadata, so another session's own calls never reach it, though a call
+call metadata, with `"__harness_agent_call": true` when its agent made it, so another session's own calls never reach it, though a call
 another worker relays for it does, and `provider::*` is never observable; see
 architecture/observer-bindings.md § Whose calls reach a binding). The
 session's dispatch policy must allow that function, as it must allow a target

@@ -106,7 +106,7 @@ pub const SUMMARY_TURN_KEY: &str = "side_chat_summary";
 /// Keys the harness writes on a spawned session. A fork copies them and a
 /// side chat must not keep them: deleting it would then notify the parent,
 /// and its approvals would route to the parent (the ADE's `SPAWN_LINK_KEYS`).
-const SPAWN_LINK_KEYS: [&str; 7] = [
+const SPAWN_LINK_KEYS: [&str; 8] = [
     "parent_session_id",
     "parent_turn_id",
     "function_call_id",
@@ -114,6 +114,8 @@ const SPAWN_LINK_KEYS: [&str; 7] = [
     "depth",
     "spawned_by",
     "root_session_id",
+    // A person opened the side chat, whoever started its conversation.
+    crate::started_by::METADATA_KEY,
 ];
 
 /// Keys that name or describe the conversation itself. A side chat has its

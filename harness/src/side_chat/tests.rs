@@ -1632,6 +1632,7 @@ async fn words_written_down_as_an_approval_opens_come_back_too() {
             message: &message,
             entry_id: Some("e_idem_c_1-2"),
             origin: None,
+            sender: None,
             lineage: &send::TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
@@ -2083,13 +2084,12 @@ async fn root_subtree_excludes_side_chats() {
         metadata.insert("parent_session_id".into(), json!("s_root"));
         metadata.insert("parent_turn_id".into(), json!("t_root"));
         metadata.insert("depth".into(), json!(1));
+        metadata.insert("started_by".into(), json!({ "worker": "cron" }));
     }
     let sid = fake.open().await.session_id;
-    assert!(
-        fake.session(&sid)["metadata"]
-            .get("parent_session_id")
-            .is_none()
-    );
+    for dropped in ["parent_session_id", "started_by"] {
+        assert!(fake.session(&sid)["metadata"].get(dropped).is_none());
+    }
 
     let ids = |metrics: &crate::functions::metrics::SessionMetricsResponseV1| {
         metrics
