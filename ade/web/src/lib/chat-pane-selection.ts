@@ -21,6 +21,7 @@
  * it survives a reload); localStorage only seeds a tab opened fresh.
  */
 
+import { useSyncExternalStore } from 'react'
 import { onChatShownRequest } from '@/lib/chat-requests'
 
 const STORAGE_KEY = 'console:chat:pane-chats'
@@ -87,6 +88,12 @@ export function savePaneChat(paneKey: string, conversationId: string): void {
 
 const mounted: string[] = []
 let lead: string | null = null
+const onLead = new Set<() => void>()
+function setLead(paneKey: string | null): void {
+  if (lead === paneKey) return
+  lead = paneKey
+  for (const listener of onLead) listener()
+}
 let pendingShown: string | null = null
 
 onChatShownRequest((conversationId) => {
@@ -103,20 +110,31 @@ export function mountChatPane(paneKey: string): () => void {
   mounted.push(paneKey)
   // The first pane to mount after the request was the one opened for it.
   pendingShown = null
-  if (lead === null || !mounted.includes(lead)) lead = paneKey
+  if (lead === null || !mounted.includes(lead)) setLead(paneKey)
   return () => {
     const index = mounted.indexOf(paneKey)
     if (index !== -1) mounted.splice(index, 1)
-    if (lead === paneKey) lead = mounted[0] ?? null
+    if (lead === paneKey) setLead(mounted[0] ?? null)
   }
 }
 
 export function claimChatPaneLead(paneKey: string): void {
-  lead = paneKey
+  setLead(paneKey)
 }
 
 export function isChatPaneLead(paneKey: string): boolean {
   return lead === paneKey
+}
+
+const watchLead = (listener: () => void) => {
+  onLead.add(listener)
+  return () => void onLead.delete(listener)
+}
+
+/** The same for a render; a chat outside the workspace's panes stands alone. */
+export function useIsChatPaneLead(paneKey: string | undefined): boolean {
+  const leads = () => paneKey === undefined || lead === paneKey
+  return useSyncExternalStore(watchLead, leads, leads)
 }
 
 /**
