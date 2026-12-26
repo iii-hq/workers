@@ -140,31 +140,39 @@ export async function readFamilies(
   )
 }
 
-/** `family` with figures read just now, where its worker reads them that often.
- *  Throws when the answer leaves these accounts out. */
+/** The figures of `family`'s accounts, read just now where their worker reads
+ *  them that often. One that the answer
+ *  leaves out is no figure of it. */
 export async function readUsageNow(
   client: IiiClient,
   family: AccountFamily,
-): Promise<AccountFamily> {
+): Promise<ReadonlyMap<string, AccountLimits['usage']>> {
   const answer = await client.call(
     ACCOUNTS_USAGE_FUNCTION_ID,
     { harness: family.id, refresh: true },
     { timeoutMs: READ_TIMEOUT_MS },
   )
   const read = rows(record(answer).harnesses).find((h) => h.id === family.id)
-  if (!read) throw new Error(`Nobody answered for ${family.name}.`)
-  const usage = new Map(rows(read.accounts).map((a) => [a.id, a.usage]))
+  const usage = new Map(
+    rows(read?.accounts).flatMap((account) => {
+      const id = word(account.id)
+      return id ? [[id, parseUsage(account.usage)] as const] : []
+    }),
+  )
+  return usage
+}
+
+/** `family` as it is now, with `usage` read for its accounts. */
+export function withUsage(
+  family: AccountFamily,
+  usage: ReadonlyMap<string, AccountLimits['usage']>,
+): AccountFamily {
   return {
     ...family,
-    accounts: family.accounts.map((account) =>
-      usage.has(account.id)
-        ? {
-            ...account,
-            // No figures now take none away: the last ones keep their age.
-            usage: parseUsage(usage.get(account.id)) ?? account.usage,
-          }
-        : account,
-    ),
+    accounts: family.accounts.map((account) => ({
+      ...account,
+      usage: usage.get(account.id) ?? null,
+    })),
   }
 }
 
@@ -182,8 +190,12 @@ export function mergeFamilies(
       ...family,
       accounts: family.accounts.map((account) => {
         const old = before.accounts.find(({ id }) => id === account.id)?.usage
-        const newer = old && account.usage && old.asOfMs > account.usage.asOfMs
-        return newer ? { ...account, usage: old } : account
+        // No figures now take none away: the last ones keep their age. Signed
+        // out, an account has none.
+        const keep = account.usage
+          ? old && old.asOfMs > account.usage.asOfMs
+          : old && !account.signedOut
+        return keep ? { ...account, usage: old ?? null } : account
       }),
     }
   })

@@ -78,7 +78,15 @@ beforeEach(() => {
   listed = async () => list()
   current = null
   fresh = async () => ({
-    harnesses: [{ id: 'codex', accounts: [{ id: 'main', usage: usage(100) }] }],
+    harnesses: [
+      {
+        id: 'codex',
+        accounts: [
+          { id: 'main', usage: usage(100) },
+          { id: 'other', usage: null },
+        ],
+      },
+    ],
   })
   host = document.createElement('div')
   root = createRoot(host)
@@ -139,24 +147,85 @@ describe('usage limits', () => {
 
   // Prevents: old figures that look new, because the harness answered without
   // these accounts.
-  it('keeps the figures of before when the answer leaves the accounts out', async () => {
-    fresh = async () => ({ harnesses: [] })
+  it.each([
+    ['all accounts', []],
+    [
+      'one of them',
+      [{ id: 'codex', accounts: [{ id: 'other', usage: null }] }],
+    ],
+  ])(
+    'keeps the figures of before when the answer leaves out %s',
+    async (_what, harnesses) => {
+      fresh = async () => ({ harnesses })
+      await show('acp-codex')
+      await act(async () => limits.open?.())
+      expect(host.textContent).toContain('40%')
+      expect(host.textContent).toContain(
+        'Couldn’t be read just now; these are from an hour ago.',
+      )
+    },
+  )
+
+  // Prevents: good figures of one account lost because another had none.
+  it('takes the figures that came, and says that not all did', async () => {
+    fresh = async () => ({
+      harnesses: [
+        { id: 'codex', accounts: [{ id: 'main', usage: usage(77) }] },
+      ],
+    })
     await show('acp-codex')
     await act(async () => limits.open?.())
-    expect(host.textContent).toContain('40%')
-    expect(host.textContent).toContain(
-      'Couldn’t be read just now; these are from an hour ago.',
-    )
+    expect(accounts()[0]).toContain('77%')
+    expect(host.textContent).toContain('Couldn’t be read just now')
   })
 
   // Prevents: known figures give way to "nobody has read its limits yet".
   it('keeps the figures of before when there are no new ones', async () => {
     fresh = async () => ({
-      harnesses: [{ id: 'codex', accounts: [{ id: 'main', usage: null }] }],
+      harnesses: [
+        {
+          id: 'codex',
+          accounts: [
+            { id: 'main', usage: null },
+            { id: 'other', usage: null },
+          ],
+        },
+      ],
     })
     await show('acp-codex')
     await act(async () => limits.open?.())
     expect(accounts()[0]).toMatch(/40%.*Read an hour ago\.$/)
+  })
+
+  // Prevents: the old default is "this chat" again, because figures that were
+  // asked for earlier bring the old list back.
+  it('puts figures onto the accounts as they are by then', async () => {
+    let arrive = (_: unknown) => {}
+    fresh = () => new Promise((resolve) => (arrive = resolve))
+    await show('acp-codex')
+    await act(async () => limits.open?.())
+    const slow = arrive
+    const later = list()
+    later.harnesses[0].default = 'other'
+    listed = async () => later
+    fresh = async () => Promise.reject(new Error('timeout'))
+    await act(async () => limits.open?.())
+    expect(accounts()[0]).toMatch(/^This chat · Other/)
+    await act(async () =>
+      slow({
+        harnesses: [
+          {
+            id: 'codex',
+            accounts: [
+              { id: 'main', usage: usage(77) },
+              { id: 'other', usage: null },
+            ],
+          },
+        ],
+      }),
+    )
+    expect(accounts()[0]).toMatch(/^This chat · Other/)
+    expect(accounts()[1]).toContain('77%')
   })
 
   it('has the account this chat runs on first', async () => {

@@ -76,7 +76,15 @@ test('shows the figures of the accounts a chat runs on', async ({
     }),
     'usage::read': () => ({
       contract: 1,
-      harnesses: [{ id: 'garden', accounts: [{ id: 'work', usage: fresh() }] }],
+      harnesses: [
+        {
+          id: 'garden',
+          accounts: [
+            { id: 'work', usage: fresh() },
+            { id: 'home', usage: null },
+          ],
+        },
+      ],
     }),
   }
   for (const [name, answer] of Object.entries(answers)) {

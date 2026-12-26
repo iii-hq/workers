@@ -10,6 +10,7 @@ import {
   mergeFamilies,
   readFamilies,
   readUsageNow,
+  withUsage,
 } from '@/lib/account-limits'
 import { useChatCapabilities } from '@/lib/chat-capabilities'
 import { getIiiClient } from '@/lib/iii-client'
@@ -59,9 +60,14 @@ async function readFigures(id: string): Promise<void> {
   await readList()
   const family = families?.find((known) => known.id === id)
   if (!family) return
-  const fresh = await readUsageNow(client, family)
-  const next = (families ?? []).map((old) => (old.id === id ? fresh : old))
+  const usage = await readUsageNow(client, family)
+  // Onto the accounts as they are by now: the list may have been read again.
+  const next = (families ?? []).map((now) =>
+    now.id === id ? withUsage(now, usage) : now,
+  )
   set(mergeFamilies(families ?? [], next))
+  const missing = family.accounts.find((account) => !usage.has(account.id))
+  if (missing) throw new Error(`Nobody answered for ${missing.name}.`)
 }
 
 function subscribe(listener: () => void): () => void {

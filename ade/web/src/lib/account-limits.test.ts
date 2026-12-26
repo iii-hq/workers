@@ -122,6 +122,20 @@ describe('mergeFamilies', () => {
     expect(merged.accounts[0].usage?.asOfMs).toBe(now - 60_000)
   })
 
+  it('keeps figures the new list has none for, unless it is signed out', () => {
+    const none = (signedOut: boolean) => ({
+      ...codex,
+      accounts: codex.accounts.map((a) => ({ ...a, signedOut, usage: null })),
+    })
+    const known = withUsage(5)
+    const usage = known.accounts[0].usage
+    expect(usage).not.toBeNull()
+    expect(mergeFamilies([known], [none(false)])[0].accounts[0].usage).toEqual(
+      usage,
+    )
+    expect(mergeFamilies([known], [none(true)])[0].accounts[0].usage).toBeNull()
+  })
+
   it('does not take an owner that is away for one without accounts', () => {
     const [away] = parseFamilies({
       harnesses: [
