@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef } from 'react'
 import { z } from 'zod'
+import { onEngineReturned } from '@/lib/engine-return'
 import { getIiiClient } from '@/lib/iii-client'
 
 /**
@@ -63,8 +64,11 @@ export interface UseWorkersChangedOptions {
    * re-read on `worker_connected` alone can miss it.
    */
   events?: readonly WorkersChangedKind[]
-  /** Invoked with each matching event. */
-  onChange: (event: WorkersChangedEvent) => void
+  /**
+   * Invoked with each matching event, and without one after a break in the
+   * connection, when events may have been missed.
+   */
+  onChange: (event?: WorkersChangedEvent) => void
 }
 
 const ALL_EVENTS: readonly WorkersChangedKind[] = [
@@ -128,4 +132,9 @@ export function useWorkersChanged(opts: UseWorkersChangedOptions): void {
       offHandler?.()
     }
   }, [enabled, fnId, instanceId, eventsKey])
+
+  useEffect(
+    () => (enabled ? onEngineReturned(() => onChangeRef.current()) : undefined),
+    [enabled],
+  )
 }

@@ -33,6 +33,7 @@ import {
 import { AnsiText } from '@/components/ui/AnsiText'
 import { IconButton } from '@/components/ui/IconButton'
 import { StatusBar, Toolbar } from '@/components/ui/Toolbar'
+import { isConnectionLost } from '@/lib/engine-return'
 import { cn } from '@/lib/utils'
 import type { PageCommandsApi } from '@/types/injectable-ui'
 import { Empty, Notice, SearchBox } from './components/kit'
@@ -578,6 +579,8 @@ function LogTab({
               [...(prev ?? []), ...withIds(own.entries)].slice(-KEEP),
             )
         } catch (cause) {
+          // The connection is back, and the cursor says where to go on.
+          if (isConnectionLost(cause)) continue
           if (!cancelled) setError(errorMessage(cause))
           return
         }

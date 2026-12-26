@@ -1,3 +1,8 @@
+import {
+  askTwice,
+  isConnectionLost,
+  onEngineReturned,
+} from '@/lib/engine-return'
 import { getIiiClient } from '@/lib/iii-client'
 
 export interface SessionTreeDeletionSnapshot {
@@ -52,6 +57,7 @@ export function deleteSessionTree(
       JSON.stringify([value.operation_id, value.attempt])
     let offHandler: (() => void) | undefined
     let offObserver: (() => void) | undefined
+    let offReturned: (() => void) | undefined
     // A terminal event can beat the command's acceptance response. It is
     // usable only after that response identifies this attempt's operation.
     const earlyTerminals = new Map<string, SessionTreeDeletionSnapshot>()
@@ -59,6 +65,7 @@ export function deleteSessionTree(
       clearTimeout(timer)
       signal?.removeEventListener('abort', abort)
       earlyTerminals.clear()
+      offReturned?.()
       try {
         offObserver?.()
       } finally {
@@ -132,9 +139,12 @@ export function deleteSessionTree(
         },
         `${handlerId}::${client.browserId}`,
       )
-      const accepted = await client.call<SessionTreeDeletionSnapshot>(
-        'harness::delete-session-tree',
-        { session_id: sessionId },
+      // Asked twice, the harness goes on with the deletion it has begun.
+      const accepted = await askTwice(() =>
+        client.call<SessionTreeDeletionSnapshot>(
+          'harness::delete-session-tree',
+          { session_id: sessionId },
+        ),
       )
       if (settled) return
       if (!isSnapshot(accepted) || accepted.session_id !== sessionId) {
@@ -144,6 +154,15 @@ export function deleteSessionTree(
       }
       operationId = accepted.operation_id
       attempt = accepted.attempt
+      // Its last event may have come while the connection was gone.
+      offReturned = onEngineReturned(() => {
+        void client
+          .call<SessionTreeDeletionSnapshot | null>(
+            'harness::delete-session-tree-status',
+            { operation_id: accepted.operation_id },
+          )
+          .then(accept, () => undefined)
+      })
       // Always start the single recovery read after acceptance. Do not wait
       // for it before accepting a terminal event (the read may be slow).
       const recovery = client.call<SessionTreeDeletionSnapshot | null>(
@@ -156,7 +175,8 @@ export function deleteSessionTree(
       try {
         accept(await recovery)
       } catch (error) {
-        finish(undefined, error)
+        // It is read again once the page is back.
+        if (!isConnectionLost(error)) finish(undefined, error)
       }
     }
     void start().catch((error: unknown) => finish(undefined, error))

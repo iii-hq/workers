@@ -8,6 +8,7 @@
  */
 
 import { getSkill, skillBodyWithBaseDir } from '@/lib/backend/directory-prompts'
+import { askTwice } from '@/lib/engine-return'
 import { getIiiClient } from '@/lib/iii-client'
 
 export interface SlashCommand {
@@ -259,7 +260,9 @@ async function expandOne(
   }
   try {
     const client = await getIiiClient()
-    const body = skillBodyWithBaseDir(await getSkill(client, inv.id))
+    const body = skillBodyWithBaseDir(
+      await askTwice(() => getSkill(client, inv.id)),
+    )
     return { status: 'attached', block: slashAttachmentBlock(inv, body), inv }
   } catch {
     return { status: 'failed', command }

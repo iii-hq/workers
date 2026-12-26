@@ -16,6 +16,7 @@
  * registered or left since shows or goes). A failed read keeps the last answer.
  */
 import { useEffect, useSyncExternalStore } from 'react'
+import { onEngineReturned } from '@/lib/engine-return'
 import { getIiiClient } from '@/lib/iii-client'
 import { normalizeProviderIconSvg } from '@/lib/provider-icon'
 import type { SessionMeta } from '@/lib/sessions/types'
@@ -348,6 +349,11 @@ export function refreshHarnessCatalog(fresh = false): Promise<HarnessCatalog> {
 export function getHarnessCatalog(): HarnessCatalog {
   return current
 }
+
+// Signing in or out elsewhere changes it, and nothing says so.
+onEngineReturned(() => {
+  if (read) void refreshHarnessCatalog()
+})
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)

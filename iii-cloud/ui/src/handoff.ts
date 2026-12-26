@@ -36,6 +36,20 @@ export async function setReach(host: Host, handoffId: string, reach: Reach): Pro
 const sendBack = (host: Host, handoffId: string, confirm: string) =>
   host.iii.call<ReachResult>('iii-cloud::handoff::reach', { handoff_id: handoffId, reach: 'production', confirm })
 
+/** The console's own connection was gone when the answer came: the call may have arrived. */
+const wasAway = (e: unknown) => (e as { connectionLost?: unknown } | null)?.connectionLost === true
+
+/** Says why a hand-off didn't go. After a lost connection: to look first, at what is read again for it. */
+function refuse(host: Host, e: unknown) {
+  if (!wasAway(e)) {
+    setLaunch({ kind: 'refused', error: workerError(e, errorCode(e), errorMessage(e)) })
+    return
+  }
+  // Without its code, TIMEOUT, whose words are "wait a moment, then try again".
+  setLaunch({ kind: 'refused', error: workerError(e, undefined, errorMessage(e)), lost: true })
+  void hubOf(host).refresh(false)
+}
+
 /**
  * Hands the work to the agent. The message is one plain sentence the person might have typed:
  * the worker registers the hand-off first (`iii-cloud::handoff`) and its marker leads the text;
@@ -119,9 +133,9 @@ export async function handOff(
   } catch (e) {
     // An older worker has no hand-off function, and a timeout or a lost connection may have come after the worker
     // registered it: the message still goes. Any other answer is a refusal: say it, open no chat.
-    const error = workerError(e, errorCode(e), errorMessage(e))
-    if (!isMissingFunction(e) && !isTransportError(error)) {
-      setLaunch({ kind: 'refused', error })
+    // Not when the console itself was away: a chat started from here could put a second agent on the problem.
+    if (wasAway(e) || (!isMissingFunction(e) && !isTransportError(workerError(e, errorCode(e), errorMessage(e))))) {
+      refuse(host, e)
       return false
     }
   }
@@ -137,7 +151,7 @@ export async function handOff(
       await sendBack(host, id, word)
       return true
     } catch (e) {
-      setLaunch({ kind: 'refused', error: workerError(e, errorCode(e), errorMessage(e)) })
+      refuse(host, e)
       return false
     }
   }
@@ -223,7 +237,7 @@ export async function askAgent(
       ...(intent ? { intent } : {}),
     })
   } catch (e) {
-    setLaunch({ kind: 'refused', error: workerError(e, errorCode(e), errorMessage(e)) })
+    refuse(host, e)
     return false
   }
   const check = status.check?.id

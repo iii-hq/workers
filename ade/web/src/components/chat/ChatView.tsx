@@ -141,6 +141,11 @@ import {
 } from '@/lib/conversation-provider'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { syncEditorWorkspace } from '@/lib/editor-sync'
+import {
+  CONNECTION_LOST,
+  isConnectionLost,
+  onEngineReturned,
+} from '@/lib/engine-return'
 import { errText } from '@/lib/errors'
 import type { FileMentionRef } from '@/lib/file-mention-token'
 import { expandFileMentions, parseFileMentions } from '@/lib/file-mentions'
@@ -1402,9 +1407,11 @@ export function ChatView({
         .catch(() => {})
     void refresh()
     const off = backend.onQueuedMessage?.(conversation.id, () => void refresh())
+    const offReturned = onEngineReturned(() => void refresh())
     return () => {
       alive = false
       off?.()
+      offReturned()
     }
   }, [
     streamingIndicator,
@@ -3246,13 +3253,16 @@ export function ChatView({
             )
           } else {
             markQuoteSent()
-            onAppendMessage(
-              conversationId,
-              makeSystemNotice(
-                `your message arrived, but the harness reported an error — ${errText(err)}`,
-                'warn',
-              ),
-            )
+            // Only its answer was lost: nothing has gone wrong.
+            if (!isConnectionLost(err)) {
+              onAppendMessage(
+                conversationId,
+                makeSystemNotice(
+                  `your message arrived, but the harness reported an error — ${errText(err)}`,
+                  'warn',
+                ),
+              )
+            }
           }
         } finally {
           setPendingQueueIds((ids) => {
@@ -3523,13 +3533,13 @@ export function ChatView({
               // said so by returning to Send, and a card restating it under
               // the partial reply is noise.
               if (event.reason === 'aborted' && stopSeenRef.current) break
-              if (
-                event.message?.startsWith(KICKOFF_FAILED_PREFIX) &&
-                (await notSent(
+              if (event.message?.startsWith(KICKOFF_FAILED_PREFIX)) {
+                const unsent = await notSent(
                   `could not send the message${event.message.slice(KICKOFF_FAILED_PREFIX.length)}`,
-                ))
-              ) {
-                break
+                )
+                // It arrived, and only the answer to the send was lost: the
+                // turn runs, and nothing has failed.
+                if (unsent || event.code === CONNECTION_LOST) break
               }
               let noticeContent = formatStopReason(event.reason, event.message)
               if (event.partialResultAvailable) {
@@ -4157,6 +4167,7 @@ export function ChatView({
   // Resolve the working directory to its managed worktree so landed /
   // land-blocked events can be scoped to this conversation.
   const [worktreeRefresh, setWorktreeRefresh] = useState(0)
+  useEffect(() => onEngineReturned(() => setWorktreeRefresh((t) => t + 1)), [])
   const worktreeInfo = useWorktreeBinding(
     conversation.workingDir ?? null,
     worktreeEnabled && workingDirEnabled,

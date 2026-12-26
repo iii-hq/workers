@@ -46,6 +46,7 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { BACKGROUND_FUNCTION_SUFFIXES } from '@/components/chat/background/background-items'
 import { AGENT_OPTIONS_SUFFIXES } from '@/lib/backend/acp-options'
+import { onEngineReturned } from '@/lib/engine-return'
 import { getIiiClient } from '@/lib/iii-client'
 
 export interface ChatCapabilities {
@@ -285,6 +286,7 @@ export function startChatCapabilities(): void {
       const client = await getIiiClient()
       const localFnId = `${WATCH_FN}::${Math.random().toString(36).slice(2, 10)}`
       client.on(localFnId, () => scheduleRefresh())
+      onEngineReturned(scheduleRefresh)
       const target = `${localFnId}::${client.browserId}`
       client.observe('engine::on-functions-changed', target)
       client.observe('engine::on-workers-changed', target)

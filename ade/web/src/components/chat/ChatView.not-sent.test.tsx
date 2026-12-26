@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend, ChatStreamOptions } from '@/lib/backend'
 import { attachToComposer, insertIntoComposer } from '@/lib/composer-insert'
+import { CONNECTION_LOST } from '@/lib/engine-return'
 import type { Attachment, Conversation, Message } from '@/types/chat'
 
 /**
@@ -445,6 +446,23 @@ it('a message an idle chat did get, though the call failed, is not offered again
   await send()
   expect(editor().textContent).not.toContain('Second thought')
   expect(asks()).toEqual(['Second thought'])
+})
+
+it('a message whose answer was lost with the connection has not failed', async () => {
+  draft.text = 'Third thought'
+  await open(chat, {
+    stream: streamOf(
+      { ...refusal, code: CONNECTION_LOST },
+      { kind: 'assistant-end' },
+    ),
+    hasMessage: async () => true,
+  })
+  await send()
+  expect(asks()).toEqual(['Third thought'])
+  expect(notices()).toEqual([])
+  expect(said.map((m) => m.role === 'system' && m.kind)).not.toContain(
+    'turn-failure',
+  )
 })
 
 it('a refusal that comes after a Stop still brings the message back', async () => {

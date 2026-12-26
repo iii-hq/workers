@@ -2931,6 +2931,22 @@ export function useConversations(
               .map((conversation) => conversation.id),
           ]),
         ]
+        // What is read from here on is newer than any event of the lost
+        // connection. By its date alone a move to a project would look older:
+        // it leaves the session's `updated_at` as it is (`touch: false`).
+        setConversations((current) =>
+          current.map((conversation) =>
+            conversation.draft ||
+            (conversation.serverMetadataUpdatedAt === undefined &&
+              conversation.serverStatusUpdatedAt === undefined)
+              ? conversation
+              : {
+                  ...conversation,
+                  serverMetadataUpdatedAt: undefined,
+                  serverStatusUpdatedAt: undefined,
+                },
+          ),
+        )
         if (exactIds.length > 0) {
           const exactSet = new Set(exactIds)
           // A request issued before the connection break cannot be trusted to
