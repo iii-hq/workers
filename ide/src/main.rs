@@ -6,6 +6,7 @@ use iii_sdk::runtime::WorkerMetadata;
 use iii_sdk::{InitOptions, RegisterFunction, register_worker};
 use serde_json::Value;
 
+mod calling;
 mod calls;
 mod code;
 mod config;
@@ -23,6 +24,7 @@ mod observed;
 mod path;
 mod pty;
 mod scode;
+mod servers;
 mod target;
 mod telemetry;
 mod turn_events;
@@ -476,6 +478,11 @@ async fn main() -> Result<()> {
 
     let pty_manager = pty::PtyManager::new(iii.clone(), watch_resolver.clone());
     pty::register(&iii, pty_manager.clone());
+    // The programs that listen on a port, by the chat they were started from.
+    servers::register(
+        &iii,
+        servers::Servers::new(Some(iii.clone()), Some(pty_manager.clone())),
+    );
     register_workspace(&iii, &state);
     register_scm(&iii, &state);
 

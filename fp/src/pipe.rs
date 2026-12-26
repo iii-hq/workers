@@ -476,10 +476,12 @@ fn forbidden_unprefixed_step(
     // Shell control-plane ids sit inside the scoped shell::* prefix but are
     // NOT session functions: config-status is agent-policy hard-denied (it can
     // surface operator paths), kill-session-jobs is the harness::stop sweep
-    // (it reaps any session's jobs) and workspace::* is console picker
+    // (it reaps any session's jobs), servers::stop is the person's click
+    // (it ends any chat's server) and workspace::* is console picker
     // plumbing — all ignore fs_scope, so the stamp gate below would admit them.
     if function_id == "shell::config-status"
         || function_id == "shell::kill-session-jobs"
+        || function_id == "shell::servers::stop"
         || function_id.starts_with("shell::workspace::")
     {
         return Some(
@@ -1373,6 +1375,7 @@ mod tests {
         for (function, needle) in [
             ("shell::config-status", "control-plane"),
             ("shell::kill-session-jobs", "control-plane"),
+            ("shell::servers::stop", "control-plane"),
             ("shell::workspace::roots", "control-plane"),
             ("fp::pipe", "nest"),
             ("engine::observers::dispose", "observer control"),

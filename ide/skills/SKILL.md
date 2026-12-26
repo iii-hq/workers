@@ -122,6 +122,17 @@ agents, pair with the `skills` worker.
 - `shell::list`: enumerate current jobs as lightweight summaries (no argv,
   stdout, or stderr).
 - `shell::kill`: terminate a running background job by `job_id`.
+- `shell::servers::list`: the programs that listen on a port and were started
+  from a chat (port, address, name, folder, `session_id`, `can_stop`, and in
+  `also_ends` the ports of those that end with it); `all: true` adds the
+  others, and one that can't be looked into (often another user's) has a port
+  and no name. `url` is a guess:
+  nothing has asked the port. A server
+  without `session_id` is another chat's or nobody's. Look here before you start
+  a second dev server.
+- `shell::servers::stop-own`: stop one that was started in your own chat, by its
+  `id`, with what it started and what is in `also_ends`. If one of them is
+  another chat's or nobody's, it is refused (`not_this_chat`): ask the person, who can stop it in the console.
 - `shell::config-status` *(operator/automation only — not agent-callable)*:
   report the last hot-reload outcome — `last_outcome` (`applied`/`rejected`),
   `last_error`, and `rejected_reloads` (count since boot). A rejected outcome or
@@ -152,13 +163,15 @@ rather than inlining them.
 
 ## Observable functions
 
-The worker hosts four private event functions: observe them, never call
+The worker hosts five private event functions: observe them, never call
 them. An agent observes through `harness::observe`
 (`{ function_id, args?, filters?, once? }`); a worker uses `iii.observe`.
 
 - `shell::on-job-finished`, args `{ job_id? }`: called once when a
   background job finishes, is killed, or fails, with
-  `{ job_id, argv, status, exit_code, started_at_ms, finished_at_ms, duration_ms }`.
+  `{ job_id, argv, status, exit_code, started_at_ms, finished_at_ms, duration_ms, stopped_by? }`.
+  `stopped_by: "person"` is no crash: a person stopped it, so don't start it
+  again unasked.
   Pass your own `job_id` to `shell::exec_bg` and observe it before starting
   the job, or observe the returned one: an observer added after its job
   finished receives the event while the job is retained. Read the output
@@ -180,6 +193,9 @@ them. An agent observes through `harness::observe`
   the repository `path` sits in changes state, with
   `{ path, worktree?, git_dir?, common_dir?, changes }` (`head`, `index`,
   `refs`, `worktrees`, `repository`).
+- `shell::servers::on-changed`, args `{ all? }`: what `shell::servers::list`
+  answers, once at first and again when it changes, without any `session_id`
+  and `job_id`: list again to see which are yours.
 - `shell::turns::on-changed`, no args (filter on `input.session_id`):
   `{ session_id }` when a session's change history (`shell::turns::list`)
   changes.

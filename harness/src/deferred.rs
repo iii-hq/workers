@@ -407,7 +407,9 @@ pub async fn resolve(
             crate::session_status::write_phase(deps, &record, "running tools").await;
 
             let policy = crate::policy::CompiledPolicy::from(record.options.functions.as_ref());
-            let engine = deps.engine().await;
+            // Only the turn loop parks a call for release, so this one is still
+            // the session's own turn's.
+            let engine = deps.engine().await.in_own_turn();
             // Held calls resume outside the inline loop, so use the same
             // invocation chokepoint to keep subscription session injection/owner
             // checks.

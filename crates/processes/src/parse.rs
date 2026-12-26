@@ -3,8 +3,7 @@
 
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-use super::SocketListener;
-use crate::model::AddressFamily;
+use super::{AddressFamily, SocketListener};
 
 /// One LISTEN row of `/proc/net/tcp` or `/proc/net/tcp6`.
 #[derive(Debug, Clone, PartialEq, Eq)]

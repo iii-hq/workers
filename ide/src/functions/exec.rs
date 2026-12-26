@@ -51,6 +51,8 @@ pub async fn handle(
     // stdin needs no gating (opaque input bytes); it is host-only, enforced by
     // the sandbox backend's is_empty() rejection of any populated override.
     overrides.stdin = req.stdin;
+    // What the command leaves running stays with the chat it was started from.
+    overrides.started_from = crate::calling::caller(req.session_id.as_deref());
 
     let timeout = cfg.resolve_timeout(req.timeout_ms);
     // `resolve_timeout` clamps a longer request down silently. Remember what

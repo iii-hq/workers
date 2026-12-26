@@ -106,6 +106,42 @@ pub const COMPOSE_ENV_KEYS: &[&str] = &[
     "III_CONFIG_NAME",
 ];
 
+/// The chat a command was started from, by its iii session id.
+/// Everything it starts inherits it, so a server it leaves running can be
+/// shown with that chat (`shell::servers::list`). For showing, never for a
+/// right.
+///
+/// Only this worker sets it: one it inherited itself is taken out, and a
+/// caller's `env` may not name it. Not `III_SESSION_ID`: an agent's extension
+/// reads that one as "I am a chat's agent process" (`acp-client/README.md`).
+pub const STARTED_FROM_KEY: &str = "III_STARTED_FROM_SESSION";
+
+/// The iii session id an agent's process, or its shell, has.
+pub const AGENT_SESSION_KEY: &str = "III_SESSION_ID";
+
+/// What names a chat to a child. This worker may itself have been started from
+/// a chat's command, and nothing it starts comes from there: both are taken out
+/// of every child. A caller's `env` may still set [`AGENT_SESSION_KEY`].
+pub const CHAT_ENV_KEYS: &[&str] = &[STARTED_FROM_KEY, AGENT_SESSION_KEY];
+
+/// Why a caller's `env` may not have `key`, when only this worker sets it.
+/// Names compare without case, as Windows does.
+pub fn worker_env_refusal(key: &str) -> Option<String> {
+    key.eq_ignore_ascii_case(STARTED_FROM_KEY).then(|| {
+        format!(
+            "env key '{key}' is set by the worker itself, to the chat the call came from; remove it"
+        )
+    })
+}
+
+/// The value of [`STARTED_FROM_KEY`] for something started from `session`:
+/// nothing for a blank id, or one no environment can hold.
+pub fn started_from_value(session: Option<&str>) -> Option<&str> {
+    session
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && !id.contains('\0'))
+}
+
 /// True if `key` is always rejected. Two layers: (1) family-prefix checks for
 /// the dynamic-loader variables (`LD_*` on glibc, `DYLD_*` on macOS) — the set
 /// of these is open-ended across libc/OS versions, and since the per-call
@@ -189,6 +225,10 @@ pub struct ExecOverrides {
     /// `fs.exec_confinement: landlock`; it implies `cwd` is set, so a sandbox
     /// call carrying it is already refused through [`is_empty`].
     pub write_roots: Option<Vec<PathBuf>>,
+    /// The chat the call came from, for [`STARTED_FROM_KEY`]. Not a caller's
+    /// override, so [`is_empty`](Self::is_empty) leaves it out: a sandbox call
+    /// from a chat is no call with an `env`.
+    pub started_from: Option<String>,
 }
 
 impl ExecOverrides {
@@ -355,6 +395,9 @@ fn validate_env(env: &BTreeMap<String, String>) -> Result<BTreeMap<String, Strin
                 ),
             ));
         }
+        if let Some(refusal) = worker_env_refusal(key) {
+            return Err(ExecError::new("S210", refusal));
+        }
         if is_dangerous_env_key(key) {
             return Err(ExecError::new(
                 "S210",
@@ -453,6 +496,8 @@ pub fn build_overrides(
         env,
         stdin: None,
         write_roots,
+        // The handler's too: it knows who called.
+        started_from: None,
     })
 }
 
@@ -508,6 +553,20 @@ mod tests {
             Some("/work/session-7")
         );
         assert_eq!(scope_root_for_target(&Target::Host, None), None);
+    }
+
+    #[test]
+    fn a_caller_does_not_say_which_chat_a_command_came_from() {
+        for key in [STARTED_FROM_KEY, "iii_started_from_session"] {
+            let env = BTreeMap::from([(key.to_string(), "another-chat".to_string())]);
+            let error = validate_env(&env).unwrap_err();
+            assert_eq!(error.code, "S210");
+            assert!(error.message.contains(key), "{}", error.message);
+        }
+        assert_eq!(started_from_value(Some(" chat ")), Some("chat"));
+        for none in [None, Some(" "), Some("a\0b")] {
+            assert_eq!(started_from_value(none), None);
+        }
     }
 
     #[test]

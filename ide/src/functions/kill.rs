@@ -64,7 +64,7 @@ pub async fn handle(req: KillRequest) -> Result<KillResponse, ExecError> {
         // acquire it immediately to perform the group-kill and finalize.
         drop(h);
         if let Some(n) = notify {
-            n.notify_one();
+            n.kill.notify_one();
         }
         return Ok(KillResponse {
             job_id: req.job_id,
@@ -174,6 +174,7 @@ mod sandbox_kill_tests {
             stderr: String::new(),
             stdout_truncated: false,
             stderr_truncated: false,
+            stopped_by: None,
         };
         jobs::JOBS.map.lock().await.insert(
             id.clone(),
@@ -391,6 +392,7 @@ mod host_kill_tests {
             stderr: String::new(),
             stdout_truncated: false,
             stderr_truncated: false,
+            stopped_by: None,
         };
         jobs::JOBS.map.lock().await.insert(
             id.clone(),

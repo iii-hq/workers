@@ -3163,7 +3163,9 @@ async fn finish_step(
             // intercepted (trusted session injected); everything else invokes the
             // target. Then the post_call chain runs over the result.
             //
-            let raw = match invoke_unless_stopped(deps, &engine, &policy, &record, call, &eff_args)
+            // This session's own turn makes the call.
+            let own = engine.in_own_turn();
+            let raw = match invoke_unless_stopped(deps, &own, &policy, &record, call, &eff_args)
                 .await
             {
                 Some(raw) => raw,

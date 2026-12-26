@@ -2,21 +2,27 @@
 //!
 //! The table comes from `sysinfo` (Linux and macOS alike). Listening sockets
 //! come from `/proc/net/tcp{,6}` plus each process's fd links on Linux, and
-//! from `lsof` on macOS. Both are snapshots: the collector re-scans on its
-//! own cadence and whenever the panes' foreground processes change.
+//! from `lsof` on macOS. Both are snapshots: who uses them scans again when it
+//! needs to.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
-use crate::model::AddressFamily;
-
+mod groups;
+mod iii;
 #[cfg(target_os = "linux")]
 mod linux;
+mod localhost;
 #[cfg(target_os = "macos")]
 mod macos;
 mod parse;
 
+pub use groups::{group_key, group_members, leads_terminal, process_group, session};
+pub use iii::{daemon_namespace, engine_namespace, is_engine};
+pub use localhost::localhost_key;
 pub use parse::{NetEntry, parse_lsof, parse_proc_net_tcp, procargs2_env};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,6 +132,13 @@ impl ProcTable {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AddressFamily {
+    Ipv4,
+    Ipv6,
+}
+
 /// A TCP socket in LISTEN state owned by `pid`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SocketListener {
@@ -133,6 +146,14 @@ pub struct SocketListener {
     pub address: String,
     pub family: AddressFamily,
     pub pid: u32,
+}
+
+/// A TCP socket in LISTEN state whose program can't be read: another user's, or
+/// one that doesn't let itself be looked into.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignPort {
+    pub port: u16,
+    pub address: String,
 }
 
 /// The two environment variables that tie a process to iii.
@@ -144,8 +165,9 @@ pub struct IiiEnv {
 
 pub struct Scanner {
     system: System,
+    foreign: Vec<ForeignPort>,
     #[cfg(target_os = "linux")]
-    inode_owners: HashMap<u64, u32>,
+    inode_owners: linux::Owners,
 }
 
 impl Default for Scanner {
@@ -158,13 +180,17 @@ impl Scanner {
     pub fn new() -> Self {
         Self {
             system: System::new(),
+            foreign: Vec::new(),
             #[cfg(target_os = "linux")]
-            inode_owners: HashMap::new(),
+            inode_owners: linux::Owners::new(),
         }
     }
 
     /// Refresh and copy the process table. Threads are left out. Blocking.
     pub fn processes(&mut self) -> ProcTable {
+        // sysinfo reads a process's name only when it first sees it, so a shell
+        // that became a server (`exec ./server`) would stay a shell for good.
+        self.system = System::new();
         self.system.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
@@ -190,6 +216,14 @@ impl Scanner {
                     cwd: process.cwd().map(|cwd| cwd.to_string_lossy().into_owned()),
                 }),
         )
+    }
+
+    /// When `pid` started, in milliseconds since the epoch, to the second, as
+    /// the last [`Scanner::processes`] read it. For showing;
+    /// [`start_token`] tells two processes with one pid apart.
+    pub fn started_at_ms(&self, pid: u32) -> Option<u64> {
+        let process = self.system.process(Pid::from_u32(pid))?;
+        Some(process.start_time().saturating_mul(1_000)).filter(|ms| *ms > 0)
     }
 
     /// `III_WORKER_NAME` / `III_URL` of the given processes (only those this
@@ -227,10 +261,18 @@ impl Scanner {
         out
     }
 
+    /// The ports whose program can't be read, as the last
+    /// [`Scanner::listeners`] found them. Empty on macOS, which doesn't tell.
+    pub fn foreign_ports(&self) -> &[ForeignPort] {
+        &self.foreign
+    }
+
     /// TCP listening sockets with their owning pid. Blocking.
     #[cfg(target_os = "linux")]
     pub fn listeners(&mut self, table: &ProcTable) -> Result<Vec<SocketListener>, String> {
-        linux::listeners(table, &mut self.inode_owners)
+        let (listeners, foreign) = linux::listeners(table, &mut self.inode_owners)?;
+        self.foreign = foreign;
+        Ok(listeners)
     }
 
     #[cfg(target_os = "macos")]
@@ -272,22 +314,66 @@ pub fn open_files(
     Vec::new()
 }
 
-/// One environment variable of `pid`, when this user may read it: Linux's
-/// `/proc/<pid>/environ`, macOS's `KERN_PROCARGS2`; elsewhere `None`.
-/// Blocking.
+/// One environment variable of `pid`, as [`environ_vars`] reads it. Blocking.
 pub fn environ_var(pid: u32, key: &str) -> Option<String> {
+    environ_vars(pid, &[key])?.remove(key)
+}
+
+/// The variables named in `keys` that `pid` was started with, read now. Only
+/// those are kept: an environment holds passwords, and nothing here logs one.
+/// `None` when this user may not read it. macOS also hides the environment of
+/// the programs that come with it (`/bin/sh`, `/bin/zsh`), which reads as
+/// `None` too, and so does one that a program wrote its title over (nginx,
+/// postgres). `None` never means "without the variable". Blocking.
+pub fn environ_vars(pid: u32, keys: &[&str]) -> Option<HashMap<String, String>> {
     #[cfg(target_os = "linux")]
     {
-        linux::environ_var(pid, key)
+        linux::environ(pid).and_then(|entries| pick(entries, keys))
     }
     #[cfg(target_os = "macos")]
     {
-        macos::environ_var(pid, key)
+        macos::environ(pid).and_then(|entries| pick(entries, keys))
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        let _ = (pid, key);
+        let _ = (pid, keys);
         None
+    }
+}
+
+/// The first entry of each of `keys` among `KEY=value` entries; `None` when
+/// there is no such entry at all, and so no environment.
+#[cfg(any(test, target_os = "linux", target_os = "macos"))]
+fn pick(entries: Vec<String>, keys: &[&str]) -> Option<HashMap<String, String>> {
+    if !entries.iter().any(|entry| entry.contains('=')) {
+        return None;
+    }
+    let mut out = HashMap::new();
+    for entry in entries {
+        if let Some((key, value)) = entry.split_once('=')
+            && keys.contains(&key)
+        {
+            out.entry(key.to_string())
+                .or_insert_with(|| value.to_string());
+        }
+    }
+    Some(out)
+}
+
+/// Whether `pid` runs as this worker's user, read now. Blocking.
+pub fn same_user(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        linux::same_user(pid)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::same_user(pid)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        false
     }
 }
 
@@ -337,6 +423,25 @@ pub fn proc_start(pid: u32) -> Option<ProcStart> {
     #[cfg(target_os = "macos")]
     {
         macos::start_second(pid).map(ProcStart::Second)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+/// A number that tells `pid` from a later process with the same pid: its start
+/// as finely as the system keeps it. Only good for comparing. Elsewhere than on
+/// Linux and macOS `None`. Blocking.
+pub fn start_token(pid: u32) -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::start_ticks(pid)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::start_micros(pid)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
@@ -419,6 +524,77 @@ mod tests {
             &["node", "/usr/lib/node_modules/@openai/codex/bin/codex.js"],
         );
         assert_eq!(p.names().collect::<Vec<_>>(), vec!["node", "node", "codex"]);
+    }
+
+    #[test]
+    fn only_the_asked_variables_are_kept() {
+        let entries = ["A=1", "TOKEN=secret", "AB=2", "A=3", "B=x=y", "broken"]
+            .map(str::to_string)
+            .to_vec();
+        assert_eq!(
+            pick(entries, &["A", "B", "C"]),
+            Some(HashMap::from([
+                ("A".to_string(), "1".to_string()),
+                ("B".to_string(), "x=y".to_string()),
+            ]))
+        );
+        assert_eq!(pick(vec!["B=2".to_string()], &["A"]), Some(HashMap::new()));
+    }
+
+    #[test]
+    fn a_title_written_over_the_environment_is_none() {
+        let title = ["worker process", "", ""].map(str::to_string).to_vec();
+        assert_eq!(pick(title, &["A"]), None);
+    }
+
+    /// `bash -lc 'cd web && exec ./server'`, first seen as the shell.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_program_that_took_a_shells_place_has_its_own_name_and_folder() {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new("sh")
+            .args(["-c", "read line; cd /; exec sleep 30"])
+            .current_dir(std::env::temp_dir())
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let mut scanner = Scanner::new();
+        let before = scanner.processes().get(pid).cloned();
+        child.stdin.take().unwrap().write_all(b"\n").unwrap();
+        let after = (0..200).find_map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            let table = scanner.processes();
+            table.get(pid).filter(|proc| proc.name == "sleep").cloned()
+        });
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let before = before.expect("the shell runs");
+        assert_ne!(before.name, "sleep");
+        assert_ne!(before.cwd.as_deref(), Some("/"));
+        let after = after.expect("the shell became the program");
+        assert_eq!(after.cwd.as_deref(), Some("/"));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn this_process_is_told_apart_and_belongs_to_this_user() {
+        let me = std::process::id();
+        assert!(start_token(me).is_some());
+        assert_eq!(start_token(me), start_token(me));
+        assert!(same_user(me));
+        let environment = environ_vars(me, &["PATH", "III_NO_SUCH_VARIABLE"]).unwrap();
+        assert_eq!(environment.get("PATH"), std::env::var("PATH").ok().as_ref());
+        assert_eq!(environment.len(), 1);
+        let mut scanner = Scanner::new();
+        scanner.processes();
+        assert!(
+            scanner
+                .started_at_ms(me)
+                .is_some_and(|ms| ms > 1_704_067_200_000)
+        );
     }
 
     #[test]
