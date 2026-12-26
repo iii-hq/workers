@@ -2071,6 +2071,7 @@ pub(crate) async fn list_with(ctx: &Ctx, resting: Option<&str>) -> Vec<FixStatus
             takes: fix.takes.len() as u32,
             leaves_out: vec![],
             asides: h.asides.clone(),
+            asked_in: vec![],
         });
     }
     crate::kept::go_together(ctx, &mut out).await;
@@ -2078,6 +2079,7 @@ pub(crate) async fn list_with(ctx: &Ctx, resting: Option<&str>) -> Vec<FixStatus
         let began = |q: &QueuedFix| out.iter().any(|f| f.handoff_id == q.id);
         let queue: Vec<_> = s.fix_queue.iter().filter(|q| !began(q)).collect();
         out.extend(queue.into_iter().map(|q| of_queue(s, q)));
+        crate::stand::asked_in(s, &mut out);
     });
     out
 }
@@ -2130,6 +2132,7 @@ fn of_queue(s: &crate::store::State, q: &QueuedFix) -> FixStatus {
         takes: 0,
         leaves_out: vec![],
         asides: vec![],
+        asked_in: vec![],
     }
 }
 

@@ -487,6 +487,9 @@ pub struct FixStatus {
     /// The messages of its chat, by id, that only asked for another fix: what the agent answered to them is not of this one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asides: Vec<String>,
+    /// The other conversations where the person asked for it, by session. Absent: they asked for it nowhere else.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked_in: Vec<String>,
 }
 
 fn is_zero(number: &u32) -> bool {

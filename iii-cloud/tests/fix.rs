@@ -11384,10 +11384,14 @@ async fn the_conversation_that_asked_for_a_work_hears_once_of_each_change_of_whe
     w.asks("Publish my commits of Shop").await;
     w.sends(1).await;
     assert_eq!(w.wonders("a").await, "", "it was told that its agent began");
+    // Whoever shows that conversation finds the work by it (D-301), and in its own, by its own.
+    let its = w.until("begun", |f| f.asked_in == ["talk"]).await;
+    assert_ne!(its.session_id, "talk");
 
     w.sends_as("Explain the swaps").await;
     w.ends(Value::Null);
     let one = w.until("ready", |f| f.state == FixState::Ready).await;
+    assert_eq!(one.asked_in, ["talk"]);
     let told = w.wonders("b").await;
     has(
         &told,
@@ -11437,7 +11441,8 @@ async fn the_conversation_that_asked_for_a_work_hears_once_of_each_change_of_whe
     w.sends_as("Show the phone").await;
     w.rests().await;
     let is_next = |f: &FixStatus| f.handoff_id != one.handoff_id && f.state == FixState::Ready;
-    w.until("the next ready", is_next).await;
+    let next = w.until("the next ready", is_next).await;
+    assert_eq!(next.asked_in, ["talk"]);
     w.its_deployment_is(&up.id, Outcome::Ready);
 
     // What is not shared with that conversation is not told there.

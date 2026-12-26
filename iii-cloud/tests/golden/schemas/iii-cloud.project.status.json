@@ -322,6 +322,13 @@
             },
             "type": "array"
           },
+          "asked_in": {
+            "description": "The other conversations where the person asked for it, by session. Absent: they asked for it nowhere else.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "carries": {
             "description": "With `ready`: the fixes that go up with it, the oldest first. `files` and its pull request have their changes too. Absent: none.",
             "items": {

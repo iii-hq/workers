@@ -5,7 +5,7 @@
 //! came sealed from the person's browser, keeps which conversation is about what, and puts a
 //! fix that is ready live when the person says so. An agent cannot: it stops at "ready".
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -324,6 +324,8 @@ pub struct Told {
     pub leaves_out: Vec<cloud::Commit>,
     /// The messages of its conversation that only asked for another fix, by id.
     pub asides: Vec<String>,
+    /// The other conversations where the person asked for it, by session. Empty from a worker that does not say it.
+    pub asked_in: Vec<String>,
     #[serde(flatten)]
     pub changed: Changed,
 }
@@ -505,6 +507,8 @@ struct Last {
     /// What the agent answered to these messages is not of this fix.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     asides: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    asked_in: Vec<String>,
     deploy: Option<Deploy>,
     /// The project here, while no conversation says it ([`no_conversation`]).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -700,6 +704,7 @@ pub(super) fn keep(
             commits: Commits::of(&fix.commits),
             leaves_out: Commits::of(&fix.leaves_out),
             asides: fix.asides.clone(),
+            asked_in: fix.asked_in.clone(),
             deploy: before.and_then(|b| {
                 let deploy = b.last.deploy.clone();
                 deploy.filter(|d| d.state != "refused" || still(&b.last))
@@ -842,6 +847,9 @@ pub(super) struct Entry {
     commits: Option<Commits>,
     #[serde(skip_serializing_if = "Option::is_none")]
     leaves_out: Option<Commits>,
+    /// The other conversations where the person asked for it, by activity: each shows it too.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) asked_in: Vec<String>,
     /// What it changed, when it is ready or goes with one.
     #[serde(flatten)]
     changed: Changed,
@@ -876,6 +884,29 @@ pub(crate) fn conversations(conn: &Connection, now: i64) -> rusqlite::Result<Has
         .collect()
 }
 
+/// The conversations of these sessions that the person's browser opens: of a shared project, or of the whole machine
+/// and begun in iii cloud.
+fn conversations_of(
+    conn: &Connection,
+    projects: &BTreeMap<String, SharedProject>,
+    sessions: &BTreeSet<&String>,
+) -> rusqlite::Result<HashMap<String, String>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT a.external_id, a.id, a.project_id,
+                EXISTS (SELECT 1 FROM chat_scopes s WHERE s.activity_id = a.id AND s.created_by = 'cloud'
+                        AND s.scope <> 'project')
+         FROM activities a
+         WHERE a.kind = 'agent.session' AND a.external_id IN (SELECT value FROM json_each(?1))",
+    )?;
+    let rows = statement.query_map([json!(sessions).to_string()], |r| {
+        let shared = r
+            .get::<_, Option<String>>(2)?
+            .is_some_and(|project| projects.contains_key(&project));
+        Ok((shared || r.get(3)?).then_some((r.get(0)?, r.get(1)?)))
+    })?;
+    rows.filter_map(Result::transpose).collect()
+}
+
 /// The fixes of the last 14 days by the work of the shared projects, the newest first. Of one
 /// conversation, the last ten and every one that waits: a queue has no hole in it. `said` is `None`
 /// with the chat off.
@@ -902,6 +933,8 @@ pub(super) fn shown(
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let sessions = rows.iter().flat_map(|(row, ..)| &row.last.asked_in);
+    let asked_in = conversations_of(conn, projects, &sessions.collect())?;
     let mut out: Vec<(String, Vec<Entry>)> = vec![];
     for (row, deployment_id, incident_id, project) in rows {
         if !projects.contains_key(&project) {
@@ -945,8 +978,11 @@ pub(super) fn shown(
             said.filter(|_| over)
                 .and_then(|said| said.said_of_fix(&row.activity, &last.handoff_id, &last.asides))
         });
+        let asked_in = last.asked_in.iter().filter_map(|id| asked_in.get(id));
+        let asked_in = asked_in.filter(|id| **id != row.activity).cloned();
         out[at].1.push(Entry {
             line,
+            asked_in: asked_in.collect(),
             handoff_id: last.handoff_id,
             work_id: last.work_id,
             environment_id: row.environment,
@@ -1773,6 +1809,52 @@ mod tests {
             .unwrap();
     }
 
+    /// D-301: the conversation where the person asked for a work that goes on in another has it too, also once it is
+    /// live. A session that is not known, or that their browser does not open, is not told.
+    #[test]
+    fn a_work_says_in_which_other_conversations_it_was_asked_for() {
+        store()
+            .with_tx(|c| {
+                for (session, project) in [("s1", "p1"), ("talk", "p1"), ("private", "p2")] {
+                    agent(c, session, project);
+                }
+                for (session, by) in [("company", "cloud"), ("console", "machine")] {
+                    agent(c, session, "none");
+                    c.execute(
+                        "UPDATE activities SET project_id = NULL WHERE id = ?1",
+                        [session],
+                    )?;
+                    c.execute(
+                        "INSERT INTO chat_scopes (activity_id, scope, created_by, created_at)
+                         VALUES (?1, 'company', ?2, 1)",
+                        [session, by],
+                    )?;
+                }
+                let now = now_ms();
+                let mut work = Told {
+                    commit: Some("a".into()),
+                    ..told("h1", "s1", "ready")
+                };
+                keep(c, std::slice::from_ref(&work), &BTreeMap::new(), now)?;
+                // As an older worker, or when they asked for it where it goes on.
+                assert_eq!(all(c)["s1"][0].get("asked_in"), None);
+
+                let sessions = ["company", "console", "nobody", "private", "s1", "talk"];
+                work.asked_in = sessions.map(str::to_owned).to_vec();
+                assert!(keep(c, std::slice::from_ref(&work), &BTreeMap::new(), now)?);
+                let asked = json!(["company", "talk"]);
+                assert_eq!(all(c)["s1"][0]["asked_in"], asked);
+                keep(c, &[], &live_with("a"), now + 1)?;
+                let live = all(c)["s1"][0].clone();
+                assert_eq!(
+                    (&live["deploy"]["state"], &live["asked_in"]),
+                    (&json!("sent"), &asked)
+                );
+                Ok(())
+            })
+            .unwrap();
+    }
+
     /// D-120: the ready one stays as it was while the next one works, then says with which it goes.
     #[test]
     fn a_ready_fix_says_what_goes_with_it() {
@@ -2025,6 +2107,7 @@ mod tests {
                 carries: vec![],
                 commits: None,
                 leaves_out: None,
+                asked_in: vec![],
                 changed: Changed::default(),
                 state: "ready".into(),
                 why: None,

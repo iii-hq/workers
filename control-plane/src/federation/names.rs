@@ -265,12 +265,19 @@ pub(crate) fn clip(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
+/// Where else they were asked for is the first thing to go when there is no room.
+fn not_asked_in(fixes: &mut [fixes::Entry]) {
+    fixes.iter_mut().for_each(|fix| fix.asked_in.clear());
+}
+
 /// Puts names and items into parts in the order they are given, until the last part is full.
 struct Packer {
     parts: Vec<Part>,
     used: usize,
     /// Something did not fit: what comes after matters less, and is not read.
     full: bool,
+    /// A fix says where else it was asked for, whether it fitted or not.
+    asked_in: bool,
 }
 
 impl Packer {
@@ -280,6 +287,7 @@ impl Packer {
             parts: vec![Part::default()],
             used: PART_FRAME,
             full: false,
+            asked_in: false,
         }
     }
 
@@ -328,8 +336,13 @@ impl Packer {
         }
     }
 
-    fn fixes(&mut self, activity: &str, fixes: Vec<fixes::Entry>) {
-        let bytes = json!([activity, fixes]).to_string().len();
+    fn fixes(&mut self, activity: &str, mut fixes: Vec<fixes::Entry>) {
+        self.asked_in |= fixes.iter().any(|fix| !fix.asked_in.is_empty());
+        let mut bytes = json!([activity, fixes]).to_string().len();
+        if PART_FRAME + bytes > PART_BYTES {
+            not_asked_in(&mut fixes);
+            bytes = json!([activity, fixes]).to_string().len();
+        }
         if let Some(part) = self.part(bytes) {
             part.fixes.insert(activity.to_owned(), fixes);
         }
@@ -531,12 +544,30 @@ pub(super) fn read(
     said: Option<Said<'_>>,
     now: i64,
 ) -> rusqlite::Result<Vec<Part>> {
+    let work = (activities, items);
+    let set = pack(conn, projects, work, &around, said, now, true)?;
+    Ok(match set.full && set.asked_in {
+        true => pack(conn, projects, work, &around, said, now, false)?.parts,
+        false => set.parts,
+    })
+}
+
+/// The set, with or without where else each fix was asked for.
+fn pack(
+    conn: &Connection,
+    projects: &BTreeMap<String, SharedProject>,
+    (activities, items): (&[Value], &[Value]),
+    around: &Around<'_>,
+    said: Option<Said<'_>>,
+    now: i64,
+    asked_in: bool,
+) -> rusqlite::Result<Packer> {
     let mut packer = Packer::new();
-    if let Some(channels) = around.channels {
-        packer.channels(channels);
+    if let Some(channels) = &around.channels {
+        packer.channels(channels.clone());
     }
     if projects.is_empty() {
-        return Ok(packer.parts);
+        return Ok(packer);
     }
     // Each with the entry that brings it, when it is only its past that does.
     let mut order: Vec<(String, Option<i64>)> = Vec::new();
@@ -565,7 +596,10 @@ pub(super) fn read(
     order.extend(entries(active));
     let mut seen: HashSet<String> = HashSet::new();
     names_of(conn, projects, said, order, &mut seen, &mut packer)?;
-    for (activity, fixes) in fixes::shown(conn, projects, said.map(|said| said.ended), now)? {
+    for (activity, mut fixes) in fixes::shown(conn, projects, said.map(|said| said.ended), now)? {
+        if !asked_in {
+            not_asked_in(&mut fixes);
+        }
         packer.fixes(&activity, fixes);
     }
     for (project, places) in around.places {
@@ -589,7 +623,7 @@ pub(super) fn read(
             .map(|(id, seq)| (id, Some(seq))),
     );
     names_of(conn, projects, said, past, &mut seen, &mut packer)?;
-    Ok(packer.parts)
+    Ok(packer)
 }
 
 /// Puts the names of `order` in the set, each with how it ended, and its parent's and its root's.
@@ -1085,6 +1119,50 @@ mod tests {
                 .to_string()
                 .contains("SENTINEL")
         );
+    }
+
+    /// D-301: where else a work was asked for goes first when the set has no room, and nothing goes for it.
+    #[test]
+    fn where_a_work_was_asked_for_takes_the_room_of_nothing_else() {
+        const NOW: i64 = 1_766_390_000_000;
+        let read = |finished: usize, talk: &str, asked: bool| {
+            let store = crate::store::Store::open_in_memory().unwrap();
+            let name = "\u{1F680}".repeat(NAME_MAX);
+            let past: Vec<Value> = (0..finished)
+                .map(|i| json!({ "id": format!("past-{i:05}"), "observed_state": "completed", "finished_at": i }))
+                .collect();
+            let read = store.with_tx(|c| {
+                let ids = past.iter().filter_map(|a| a["id"].as_str());
+                for id in ids.chain(["work", talk]) {
+                    c.execute(
+                        "INSERT INTO activities (id, kind, external_id, project_id, name, observed_state)
+                         VALUES (?1, 'agent.session', ?1, 'p', ?2, 'completed')",
+                        params![id, name],
+                    )?;
+                }
+                let asked_in = if asked { vec![talk] } else { vec![] };
+                let last = json!({ "handoff_id": "h1", "state": "ready", "asked_in": asked_in });
+                c.execute(
+                    "INSERT INTO fixes (activity_id, environment_id, about, at, last)
+                     VALUES ('work', 'e', 'unpublished', ?1, ?2)",
+                    params![NOW, last.to_string()],
+                )?;
+                super::read(c, &shared(0), &past, &[], alone(), None, NOW)
+            });
+            read.unwrap()
+        };
+        let fix = |parts: &[Part]| {
+            let mut fixes = parts.iter().flat_map(|part| part.fixes.values().flatten());
+            json!(fixes.next().expect("the fix is told"))
+        };
+        assert_eq!(fix(&read(1, "talk", true))["asked_in"], json!(["talk"]));
+        // More than the set takes: it is the one that it would be without it.
+        let full = read(2_500, "talk", true);
+        assert_eq!(full.len(), PARTS_MAX);
+        assert!(full == read(2_500, "talk", false));
+        // More than a part takes.
+        let long = read(1, &"x".repeat(PART_BYTES), true);
+        assert_eq!(fix(&long).get("asked_in"), None);
     }
 
     #[test]

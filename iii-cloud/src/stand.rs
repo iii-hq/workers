@@ -166,6 +166,17 @@ pub(crate) fn asked(ctx: &Ctx, session: &str, id: &str, name: &str, at: At) {
     });
 }
 
+/// Of every work, the conversations where the person asked for it and that it does not go on in.
+pub(crate) fn asked_in(s: &State, fixes: &mut [FixStatus]) {
+    for (session, talk) in &s.talks {
+        let asked = |fix: &&mut FixStatus| talk.works.contains_key(&fix.handoff_id);
+        let elsewhere = fixes.iter_mut().filter(asked);
+        for fix in elsewhere.filter(|fix| fix.session_id != *session) {
+            fix.asked_in.push(session.clone());
+        }
+    }
+}
+
 /// What the agent of a conversation of the person's does not know yet, in one text, however much of it is news: where
 /// the works that go on in it, or that were asked for there, stand, and which of the person's commits are not live in the
 /// projects it dealt with. None: nothing changed, or it can't be told by `until`. `chat`: asked for only when there is

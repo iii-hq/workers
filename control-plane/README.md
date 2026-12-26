@@ -528,7 +528,10 @@ it, up to the next request of the same conversation (with Conversations on); of 
 the agent told it (the first of `changes[].what`, and how many more). `commits` and `leaves_out` (`{count, names}`,
 the newest three subjects) of a ready entry are the person's commits that go live with it, said only of one `about`
 `unpublished`, and the ones that stay in their folder; without `commits`, none of theirs goes. `work_id` of an entry is the order that began it,
-absent when the fix began on the machine: one conversation has the fixes of many orders. The agent stops when the fix is ready; the
+absent when the fix began on the machine: one conversation has the fixes of many orders. `asked_in` has the activities of the
+other conversations where the person asked for it, which show it too ("Publish my commits" goes on in a conversation of
+its own): only the ones that the browser can open, and absent when there is none. In a set with no room for everything it is
+what goes first. The agent stops when the fix is ready; the
 chat's `deploy_fix {activity_id, environment_id?, handoff_id?}` puts it live, needs the chat and `remote_commands`, and
 is one deploy however many times it is asked for. With `handoff_id` it is that fix or none: `not_ready` when another one
 got ready in its place. A merge may outlast the answer, so `ack` means accepted and `fixes[].deploy`

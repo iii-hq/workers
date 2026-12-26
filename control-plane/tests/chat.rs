@@ -4478,9 +4478,12 @@ async fn each_fix_says_its_own_last_sentence() {
     const LATER: &str = "77777777-7777-4777-8777-777777777777";
     let mut all = json!([one(nine, FAILED, "ready"), one(ten, LATER, "ready")]);
     all[0]["asides"] = json!(["m2"]);
+    // The person asked for the second in another conversation, and in one this machine does not know (D-301).
+    all[1]["asked_in"] = json!(["s2", "nobody"]);
     *linked.fixes.lock().unwrap() = all;
     let mut talk = session("s1", Some("p1"));
     w.put(talk.clone()).await;
+    w.put(session("s2", Some("p1"))).await;
     let id = session_id("s1");
     let line_of = |view: &Value, handoff: &str| {
         let set = w.open_set(&w.a, view)?;
@@ -4489,8 +4492,19 @@ async fn each_fix_says_its_own_last_sentence() {
         Some(fix["line"].clone())
     };
     w.moved().await;
-    w.view_where("both are told", |v| line_of(v, nine).is_some())
+    let view = w
+        .view_where("both are told", |v| line_of(v, nine).is_some())
         .await;
+    let set = w.open_set(&w.a, &view).unwrap();
+    let asked_in = |handoff: &str| {
+        let mut fixes = set["fixes"][&id].as_array().unwrap().iter();
+        let fix = fixes.find(|fix| fix["handoff_id"] == handoff);
+        fix.unwrap().get("asked_in").cloned()
+    };
+    assert_eq!(
+        (asked_in(nine), asked_in(ten)),
+        (None, Some(json!([session_id("s2")])))
+    );
     talk.observed_state = ObservedState::Completed;
     talk.finished_at = Some(iii_activity::now_ms());
     w.put(talk).await;

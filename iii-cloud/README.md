@@ -411,6 +411,8 @@ request of the next one shows the commits of both and says `Includes #41.`. In `
 - while the next one works, fails or is stopped, the ready one stays `ready`;
 - when the next one is ready over it, that one has `carries` (the ids that go up with it), and the earlier one is
   `stopped`, `why: replaced`, with `goes_with`. Works again, stopped or failed, it gives the earlier one its `ready` back;
+- `asked_in` has the sessions of the other conversations where the person asked for it ("Publish my commits" begins a work
+  in a conversation of its own), so each of them can show where it stands. It is absent when there is none;
 - when the person puts the earlier one up first, the next one goes on over the new head of the environment's branch. A
   squash leaves other commits there with the same files: the worker writes the merge commit that says so, which changes no
   file, when the fix is sent or checked. A fix that was checked before that is checked again before it is `ready`;
