@@ -526,6 +526,8 @@ struct Last {
     files: u32,
     checked_at: Option<String>,
     pull_url: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    on_message: bool,
     risk: Option<String>,
     /// The commit that is ready: live, it closes the fix whoever deployed it.
     commit: Option<String>,
@@ -723,6 +725,7 @@ pub(super) fn keep(
             files: fix.files,
             checked_at: fix.checked_at.clone(),
             pull_url: fix.pull_url.clone(),
+            on_message: fix.on_message,
             risk: known_risk(fix.risk.clone()),
             commit: fix.commit.clone(),
             cause: fix
@@ -855,6 +858,10 @@ pub(super) struct Entry {
     files: u32,
     checked_at: Option<String>,
     pull_url: Option<String>,
+    /// With `working`: what it says it changed, and its pull request, are of what was ready when the
+    /// person wrote.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    on_message: bool,
     /// "Do it for me": the person reads what goes live, and what it creates, before it does.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     review: bool,
@@ -1077,6 +1084,7 @@ pub(super) fn shown(
             files: last.files,
             checked_at: last.checked_at,
             pull_url: last.pull_url,
+            on_message: last.on_message,
             review: last.review,
             risk: last.risk,
             worker: last.worker,
@@ -2221,6 +2229,34 @@ mod tests {
             .unwrap();
     }
 
+    /// D-363: iii cloud is told that the agent is on the person's message for as long as it is, with what was ready.
+    #[test]
+    fn iii_cloud_is_told_that_the_agent_is_on_the_person_s_message_until_it_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(dir.path()).unwrap();
+        let said = |c: &Connection, state: &str, on_message: bool| {
+            let told: Told = serde_json::from_value(json!({
+                "handoff_id": "h1", "session_id": "s1", "environment_id": "e1", "deployment_id": "d1",
+                "about": "d1", "state": state, "on_message": on_message, "files": 1, "checked_at": "now",
+                "changes": [{ "what": "Reads the port", "files": [{ "file": "a" }] }],
+            }))
+            .unwrap();
+            keep(c, &[told], &BTreeMap::new(), now_ms()).unwrap();
+            all(c)["s1"][0].clone()
+        };
+        store
+            .with_tx(|c| {
+                agent(c, "s1", "p1");
+                assert!(said(c, "ready", false).get("on_message").is_none());
+                let on_it = said(c, "working", true);
+                assert_eq!(on_it["on_message"], true, "{on_it}");
+                assert_eq!(on_it["changes"][0]["what"], "Reads the port", "{on_it}");
+                assert!(said(c, "ready", false).get("on_message").is_none());
+                Ok(())
+            })
+            .unwrap();
+    }
+
     /// D-331: what came back after a message says what changed first, and its line is still of the main change.
     #[test]
     fn what_came_back_after_a_message_is_told_as_far_as_there_is_room() {
@@ -2328,6 +2364,7 @@ mod tests {
                 files: 0,
                 checked_at: None,
                 pull_url: None,
+                on_message: false,
                 review: false,
                 risk: None,
                 deploy: entry.get("deploy").map(|_| Deploy {
