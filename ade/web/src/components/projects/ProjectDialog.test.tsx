@@ -901,3 +901,76 @@ describe("the project's Permission prompts (claude-code-skip-permissions §5)", 
     expect(section()?.getAttribute('aria-describedby')).toBe(alert?.id)
   })
 })
+
+describe("the project's Model for new chats", () => {
+  const section = () =>
+    dialog().querySelector('[data-project-new-chats]') as HTMLElement
+  const checked = () =>
+    section().querySelector<HTMLInputElement>('input[type="radio"]:checked')
+      ?.value
+  const updates = () =>
+    engine.calls.filter(([fn]) => fn === 'harness::projects::update')
+  const saveIt = () =>
+    act(async () => {
+      button('Save')?.click()
+    })
+  /** The project as stored, with a default the harness refuses. */
+  const open = (new_chats: unknown = { mode: 'set', default: { id: 'x' } }) => {
+    setChatCapabilitiesForTests({ chatSettings: true, harnesses: true })
+    seedChatSettingsForTests({
+      descriptions: { agent_writes: true },
+      new_chats: { default: null },
+    })
+    engine.calls.length = 0
+    render({
+      project: { ...billing, new_chats },
+      initialFolders: undefined,
+      save: saveProject,
+    })
+  }
+
+  afterEach(() => {
+    setChatCapabilitiesForTests(null)
+    seedChatSettingsForTests(null)
+  })
+
+  it('says that a stored one can’t be read, not that it follows Settings', () => {
+    open()
+    expect(checked()).toBe('set')
+    expect(section().querySelector('[role="alert"]')?.textContent).toContain(
+      'can’t be read',
+    )
+  })
+
+  it('says nothing of it on a project that follows Settings', () => {
+    open({ mode: 'inherit' })
+    expect(checked()).toBe('inherit')
+    expect(section().querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it('lets a rename through and leaves the unreadable one as it is', async () => {
+    open()
+    typeName('billing')
+    await saveIt()
+    expect(updates()).toEqual([
+      ['harness::projects::update', { id: 'prj_billing', name: 'billing' }],
+    ])
+  })
+
+  it('repairs it with the global setting', async () => {
+    open()
+    act(() =>
+      section()
+        .querySelector<HTMLInputElement>('input[value="inherit"]')
+        ?.click(),
+    )
+    expect(section().querySelector('[role="alert"]')).toBeNull()
+    await saveIt()
+    expect(updates()).toEqual([
+      [
+        'harness::projects::update',
+        { id: 'prj_billing', new_chats: { mode: 'inherit' } },
+      ],
+    ])
+  })
+})

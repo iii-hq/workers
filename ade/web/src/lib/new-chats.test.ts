@@ -44,8 +44,23 @@ describe('what new chats start on', () => {
       mode: 'set',
       default: own,
     })
-    for (const raw of [undefined, { mode: 'inherit' }, { mode: 'set' }, 'x'])
+    for (const raw of [undefined, { mode: 'inherit' }])
       expect(parseProjectNewChats(raw)).toEqual({ mode: 'inherit' })
+  })
+
+  it('of a project that the harness can’t read is not taken for the global one', () => {
+    const own = { harness: 'iii', model: 'p::m' }
+    for (const raw of [
+      null,
+      'x',
+      { mode: 'later' },
+      { mode: 'set' },
+      { mode: 'set', default: { harness: 'iii' } },
+      { mode: 'set', default: { ...own, model: 'm' } },
+      { mode: 'set', default: { ...own, model: 'p::' } },
+      { mode: 'set', default: { ...own, options: [{ id: 'effort' }] } },
+    ])
+      expect(parseProjectNewChats(raw)).toEqual({ mode: 'set', default: null })
   })
 
   it('goes to a chat’s fields and back without a loss', () => {

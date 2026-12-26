@@ -39,6 +39,9 @@ export type ProjectNewChats =
   | { mode: 'inherit' }
   | { mode: 'set'; default: ModelSelection }
 
+/** A stored one that can't be read: a new chat there has no default then. */
+export type UnreadableNewChats = { mode: 'set'; default: null }
+
 const record = (raw: unknown): Record<string, unknown> | null =>
   raw && typeof raw === 'object' && !Array.isArray(raw)
     ? (raw as Record<string, unknown>)
@@ -70,11 +73,28 @@ export function parseNewChats(settings: unknown): NewChats | null {
   return row ? { default: parseModelSelection(row.default) } : null
 }
 
-/** One it can't read follows the global setting, like one that isn't there. */
-export function parseProjectNewChats(raw: unknown): ProjectNewChats {
+/**
+ * A project's own. The harness takes a stored one whole or not at all
+ * (`validate_project_setting`), so one it refuses is not shown as if it counted.
+ */
+export function parseProjectNewChats(
+  raw: unknown,
+): ProjectNewChats | UnreadableNewChats {
   const row = record(raw)
-  const own = row?.mode === 'set' ? parseModelSelection(row.default) : null
-  return own ? { mode: 'set', default: own } : { mode: 'inherit' }
+  // A harness from before the setting sends none.
+  if (raw === undefined || row?.mode === 'inherit') return { mode: 'inherit' }
+  const stored = row?.mode === 'set' ? record(row.default) : null
+  const own = parseModelSelection(stored)
+  const parts = own?.model.split('::') ?? []
+  const options = stored?.options ?? []
+  const whole =
+    parts.length === 2 &&
+    parts.every((part) => part.trim()) &&
+    Array.isArray(options) &&
+    options.length === (own?.options?.length ?? 0)
+  return own && whole
+    ? { mode: 'set', default: own }
+    : { mode: 'set', default: null }
 }
 
 const isSpeed = ({ id }: ProviderOptionSelection) =>

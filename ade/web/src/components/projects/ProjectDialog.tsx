@@ -235,6 +235,11 @@ export function ProjectDialog({
   const [newChatsModel, setNewChatsModel] = useState<ModelSelection | null>(
     null,
   )
+  // Nothing was picked for a stored one that can't be read yet.
+  const newChatsUnreadable =
+    newChatsMode === 'set' &&
+    newChatsModel === null &&
+    parseProjectNewChats(project?.new_chats).mode === 'set'
   const [name, setName] = useState('')
   const [color, setColor] = useState<ProjectColor>('blue')
   const [folders, setFolders] = useState<string[]>([])
@@ -372,7 +377,8 @@ export function ProjectDialog({
     if (withNewChats) {
       if (newChatsMode === 'inherit') newChats = { mode: 'inherit' }
       else if (newChatsModel) newChats = { mode: 'set', default: newChatsModel }
-      else {
+      // It stays as it is stored: a new name must not wait for a new model.
+      else if (!newChatsUnreadable) {
         setErrors({ newChats: 'Choose a model' })
         return
       }
@@ -654,7 +660,12 @@ export function ProjectDialog({
                 setErrors((c) => ({ ...c, newChats: undefined }))
               }}
               catalog={catalog}
-              error={errors.newChats}
+              error={
+                errors.newChats ??
+                (newChatsUnreadable
+                  ? 'The saved model can’t be read, so new chats here have no default. Choose it again.'
+                  : undefined)
+              }
             />
           ) : null}
 
