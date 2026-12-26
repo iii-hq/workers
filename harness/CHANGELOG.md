@@ -39,6 +39,10 @@
 
 ### Fixed
 
+- **A send no longer asks the engine for its function list.** Every send looked
+  there for the directory worker, to find a stored default prompt, and waited for
+  the answer: a second on a busy engine. The harness's own copy of the registry
+  is enough now when it lists the worker.
 - **A worker's card opens while another of its cards waits.** `harness::ask::open`
   took only the session's running turn, and a card ends the turn it opens in, so
   an agent whose sub-agents asked for two permissions at once had the second one

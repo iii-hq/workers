@@ -674,7 +674,7 @@ async fn seed_child(
     let identity = if agent.is_some() {
         String::new()
     } else {
-        prompt::effective_default(&deps.iii).await.identity
+        prompt::effective_default(deps).await.identity
     };
     let identity = identity.as_str();
 

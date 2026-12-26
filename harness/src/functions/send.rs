@@ -1021,7 +1021,7 @@ async fn start_with_delivery_lock(
     let identity = if agent.is_some() {
         String::new()
     } else {
-        crate::prompt::effective_default(&deps.iii).await.identity
+        crate::prompt::effective_default(deps).await.identity
     };
     let mut options = build_options(&cfg, &req, model, provider, agent.as_ref(), &identity);
     // A new session that names neither reasoning field starts on the
