@@ -257,6 +257,42 @@ describe('a reply that streams', () => {
     }
   })
 
+  it('takes nothing more once it is closed, also not what arrives late', () => {
+    const { client, of, handled } = engine()
+    const off = subscribeSessionTranscript(client, CHAT, {
+      onMessageAdded: vi.fn(),
+      onMessageUpdated: vi.fn(),
+    })
+    const [before] = of('updated')
+    of('streamed')[0].state?.('active')
+    of('updated')[1].state?.('active')
+    expect(handled(before.target)).toBe(true)
+    off()
+    expect(handled(before.target)).toBe(false)
+  })
+
+  it('reads a running reply once more when it is back to whole copies', async () => {
+    const { client, of, send, read } = engine()
+    const onMessageUpdated = vi.fn()
+    subscribeSessionTranscript(client, CHAT, {
+      onMessageAdded: vi.fn(),
+      onMessageUpdated,
+    })
+    of('streamed')[0].state?.('active')
+    of('updated')[1].state?.('active')
+    expect(read).not.toHaveBeenCalled()
+    send('added', { entry_id: 'e', parent_id: null, message: reply('') })
+    const entry = { revision: 4, message: reply('Written meanwhile') }
+    read.mockResolvedValue({ entry })
+    of('streamed')[0].state?.('suspended')
+    of('updated')[1].state?.('active')
+    await vi.waitFor(() =>
+      expect(onMessageUpdated).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ entry_id: 'e', ...entry }),
+      ),
+    )
+  })
+
   it('unwraps the end of a reply that arrives late, as the engine sends it', () => {
     vi.useFakeTimers()
     try {

@@ -90,6 +90,56 @@ Feature: engine reactivity — real observers receive filtered events
     And after 1 second the engine observer "R_USER_ONLY" has received exactly 1 delivery
     And every engine delivery to "R_USER_ONLY" has "message.role" = "user"
 
+  # Prevents: a chat window that takes only the new text missing a piece or
+  # the end, or still being sent the whole reply with every write.
+  Scenario: a streaming reply reaches an observer as pieces, and its end whole
+    Given the iii engine is reachable
+    And a fresh unique marker as "M1"
+    And an engine observer "R_PIECES" of "session::on-message-streamed" with filters:
+      """
+      { "input.session_metadata.test_run": { "$eq": "${M1}" } }
+      """
+    And an engine observer "R_ENDS" of "session::on-message-updated" with filters:
+      """
+      {
+        "input.session_metadata.test_run": { "$eq": "${M1}" },
+        "input.message.streaming": { "$ne": true }
+      }
+      """
+    When over the engine I call "session::create" with:
+      """
+      { "metadata": { "test_run": "${M1}" } }
+      """
+    And over the engine I alias the response field "session_id" as "S1"
+    And over the engine I call "session::append" with:
+      """
+      { "session_id": "${S1}", "entry_id": "reply-1",
+        "message": { "role": "assistant", "content": [], "stop_reason": "end", "streaming": true,
+                     "model": "m", "provider": "p", "timestamp": 1 } }
+      """
+    And over the engine I call "session::update-message" with:
+      """
+      { "session_id": "${S1}", "entry_id": "reply-1", "streaming": true,
+        "content": [{ "type": "text", "text": "It " }] }
+      """
+    And over the engine I call "session::update-message" with:
+      """
+      { "session_id": "${S1}", "entry_id": "reply-1", "streaming": true,
+        "content": [{ "type": "text", "text": "It works" }] }
+      """
+    And over the engine I call "session::update-message" with:
+      """
+      { "session_id": "${S1}", "entry_id": "reply-1", "stop_reason": "end",
+        "content": [{ "type": "text", "text": "It works." }] }
+      """
+    Then within 10 seconds the engine observer "R_ENDS" receives at least 1 delivery
+    And within 10 seconds the engine observer "R_PIECES" receives at least 2 deliveries
+    And after 1 second the engine observer "R_PIECES" has received exactly 2 deliveries
+    And some engine delivery to "R_PIECES" has "changes.0.block.text" = "It "
+    And some engine delivery to "R_PIECES" has "changes.0.append" = "works"
+    And after 1 second the engine observer "R_ENDS" has received exactly 1 delivery
+    And every engine delivery to "R_ENDS" has "message.content.0.text" = "It works."
+
   # Prevents: session_id-scoped observers receiving another session's
   # events when both sessions mutate concurrently.
   Scenario: a session_id-scoped observer only sees its session

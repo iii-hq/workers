@@ -337,6 +337,47 @@ mod tests {
         }
     }
 
+    /// The console puts replies together from the same file
+    /// (`ade/web/src/lib/sessions/streamed.test.ts`).
+    #[test]
+    fn the_pieces_are_those_the_console_is_tested_with() {
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../../tests/golden/streamed-replies.json")).unwrap();
+        for case in cases {
+            let streams = Streams::default();
+            let pieces: Vec<Value> = case["writes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .map(|(i, content)| {
+                    let write = write("e", i as u64 + 1, content.clone(), true);
+                    let mut piece =
+                        serde_json::to_value(streams.changed(&write).unwrap().event).unwrap();
+                    for fixed in ["session_id", "entry_id", "timestamp"] {
+                        piece.as_object_mut().unwrap().remove(fixed);
+                    }
+                    piece
+                })
+                .collect();
+            assert_eq!(json!(pieces), case["pieces"], "{}", case["name"]);
+        }
+    }
+
+    /// What this event is for: 30,000 characters, written 48 at a time, were
+    /// 9 MB as whole messages. Each piece has about 135 bytes around its text.
+    #[test]
+    fn a_long_reply_stays_within_five_times_its_size() {
+        let streams = Streams::default();
+        let reply = "The tests pass. ".repeat(1_875);
+        let bytes: usize = (1..=reply.len() / 48)
+            .map(|n| write("e", n as u64, text(&reply[..n * 48]), true))
+            .map(|write| streams.changed(&write).unwrap())
+            .map(|piece| serde_json::to_string(&piece.event).unwrap().len())
+            .sum();
+        assert!(bytes < 5 * reply.len(), "{bytes} bytes");
+    }
+
     #[test]
     fn a_write_that_was_overtaken_is_not_sent() {
         let sent = sent(&[

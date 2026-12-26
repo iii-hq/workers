@@ -1,10 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import {
-  END_EVENT_MS,
-  READ_AGAIN_MS,
-  type StoredMessage,
-  streamedReplies,
-} from './streamed'
+import shared from '../../../../../session-manager/tests/golden/streamed-replies.json'
+import { READ_AGAIN_MS, type StoredMessage, streamedReplies } from './streamed'
 import type {
   AgentMessage,
   ContentBlock,
@@ -44,6 +40,7 @@ let reads: {
 let seen: MessageUpdatedEvent[]
 const setup = () =>
   streamedReplies({
+    sessionId: 's',
     read: () =>
       new Promise((resolve, reject) => reads.push({ resolve, reject })),
     onUpdate: (event) => seen.push(event),
@@ -157,24 +154,43 @@ describe('a streaming reply put together from its pieces', () => {
     expect(reads).toHaveLength(1)
   })
 
-  it('takes the event that ends a reply over a read that saw the end', async () => {
-    vi.useFakeTimers()
-    const end = { revision: 4, message: reply([text('abc.')], false) }
+  it('leaves room for the event that ends a reply when a read saw the end', async () => {
     const replies = setup()
-    replies.piece(piece(3, 2, []))
-    reads[0].resolve(end)
-    await vi.advanceTimersByTimeAsync(END_EVENT_MS - 1)
-    expect(seen).toEqual([])
-    replies.whole('e', end)
-    await vi.advanceTimersByTimeAsync(1)
-    expect(seen).toEqual([])
+    replies.whole('e', { revision: 3, message: reply([text('abc')]) })
+    replies.readAgain()
+    reads[0].resolve({ revision: 4, message: reply([text('abc.')], false) })
+    await vi.waitFor(() => expect(contents()).toEqual([[text('abc.')]]))
+    // Above what is shown, and below the event of the write itself.
+    expect(seen[0].revision).toBeGreaterThan(3)
+    expect(seen[0].revision).toBeLessThan(4)
+  })
 
-    // The event got lost: what was read stands in.
-    const lost = setup()
-    lost.piece(piece(3, 2, []))
-    reads[1].resolve(end)
-    await vi.advanceTimersByTimeAsync(END_EVENT_MS)
-    expect(contents()).toEqual([[text('abc.')]])
+  it('keeps one piece while reads fail, not all of them', async () => {
+    vi.useFakeTimers()
+    const replies = setup()
+    for (let n = 3; n < 40; n++) replies.piece(piece(n, n - 1, []))
+    reads[0].reject(new Error('timed out'))
+    await vi.advanceTimersByTimeAsync(READ_AGAIN_MS)
+    // 38 is gone, so 39 doesn't fit on 37: it asks again.
+    reads[1].resolve({ revision: 37, message: reply([text('a')]) })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(reads).toHaveLength(3)
+    reads[2].resolve({ revision: 39, message: reply([text('all')]) })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(contents()).toEqual([[text('a')], [text('all')]])
+  })
+
+  it('reads what still streams once more when asked, and nothing else', async () => {
+    vi.useFakeTimers()
+    const replies = setup()
+    replies.whole('e', { revision: 1, message: reply([text('a')]) })
+    replies.whole('done', { revision: 1, message: reply([text('b')], false) })
+    replies.readAgain()
+    replies.readAgain()
+    expect(reads).toHaveLength(1)
+    reads[0].reject(new Error('an older session-manager'))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(reads).toHaveLength(1)
   })
 
   it('reads again by itself after a failure, also when no piece follows', async () => {
@@ -221,4 +237,23 @@ describe('a streaming reply put together from its pieces', () => {
     await Promise.resolve()
     expect(seen).toEqual([])
   })
+})
+
+describe('the pieces session-manager is tested to send', () => {
+  for (const { name, writes, pieces } of shared) {
+    it(name, () => {
+      const replies = setup()
+      replies.whole('e', { revision: 0, message: reply([]) })
+      for (const sent of pieces) {
+        replies.piece({
+          session_id: 's',
+          entry_id: 'e',
+          timestamp: 9,
+          ...sent,
+        } as MessageStreamedEvent)
+      }
+      expect(contents()).toEqual(writes)
+      expect(reads).toHaveLength(0)
+    })
+  }
 })

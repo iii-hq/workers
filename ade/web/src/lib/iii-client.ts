@@ -483,6 +483,7 @@ export function wrapSdk(
     )
     const projection = field && { field }
     if (projection) projections.set(handle.id, projection)
+    else projections.delete(handle.id)
     if (onState) handle.onStateChange((state) => onState(state))
     let active = true
     const disposeObserver = () => {

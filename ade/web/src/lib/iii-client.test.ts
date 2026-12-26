@@ -417,6 +417,27 @@ describe('namespaced browser connection', () => {
     }
   })
 
+  it('hands on the envelope when that is what the new owner of an id asks for', async () => {
+    const { sdk, functions } = fakeSdk()
+    const observe = sdk.observe.bind(sdk)
+    sdk.observe = ((source, target, options) =>
+      Object.assign(observe(source, target), {
+        id: options?.id,
+      })) as typeof sdk.observe
+    const client = wrapSdk(sdk, BROWSER_ID)
+    const seen: unknown[] = []
+    client.on(FN, (p) => void seen.push(p))
+    client.observe('session::on-created', SDK_ID, { id: 'mine' })()
+    client.observe(
+      { function_id: 'session::on-created', capture: ['output'] },
+      SDK_ID,
+      { id: 'mine' },
+    )
+    const whole = envelope('mine', { output: 'event' })
+    await functions.get(SDK_ID)?.(whole)
+    expect(seen).toEqual([whole])
+  })
+
   it('hands a legacy deliver-input observer the observed input', async () => {
     const { sdk, functions } = fakeSdk()
     const client = wrapSdk(sdk, BROWSER_ID)

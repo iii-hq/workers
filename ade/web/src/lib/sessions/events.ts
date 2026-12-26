@@ -61,11 +61,15 @@ function bind<P>(
     throw error
   }
   let on = true
+  let leaving: ReturnType<typeof setTimeout> | undefined
   return (handlerStaysMs) => {
+    if (!handlerStaysMs) {
+      clearTimeout(leaving)
+      offHandler()
+    }
     if (!on) return
     on = false
-    if (handlerStaysMs) setTimeout(offHandler, handlerStaysMs)
-    else offHandler()
+    if (handlerStaysMs) leaving = setTimeout(offHandler, handlerStaysMs)
     try {
       offObserver()
     } catch {
@@ -156,6 +160,7 @@ export function subscribeSessionTranscript(
       if (event.session_id === sessionId) fn(event)
     }
   const replies = streamedReplies({
+    sessionId,
     read: async (entryId) => {
       const answer = await client.call<{ entry?: StoredMessage } | null>(
         'session::get-message',
@@ -192,6 +197,8 @@ export function subscribeSessionTranscript(
               // is on its way to an old observer still arrives.
               if (state !== 'active') return
               for (const off of older) off(LATE_DELIVERY_MS)
+              // Without pieces a write may have reached no observer until now.
+              if (!pieces) replies.readAgain()
             }
           : undefined,
       ),
