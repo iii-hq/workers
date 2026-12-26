@@ -1395,6 +1395,73 @@ async fn commits_that_are_live_in_another_one_are_not_told_as_missing() {
     assert_eq!(refresh().await, (vec!["Again".into()], none.clone(), none));
 }
 
+/// D-319: "Your 7 commits are live in #7" was said of one: the folder that never takes GitHub's commits keeps the ones that
+/// went up before too, and the merges it made of them.
+#[tokio::test]
+async fn the_commits_that_are_live_in_another_one_are_of_the_last_deployment() {
+    let server = MockServer::start().await;
+    let r = repo();
+    let h = connected(&server, "worker-compose.yaml").await;
+    feature(&r);
+    git(&r.checkout, &["checkout", "-q", "main"]);
+    use_project(&h.ctx, use_req(&r.checkout)).await.unwrap();
+    // Deployment `number` of what GitHub makes of the folder: one commit over its main.
+    let serve = |number: u64, status: &str, sha: &str| {
+        let d = serde_json::json!({"id": format!("d{number}"), "number": number, "environment_id": ENV, "type": "push",
+            "status": status, "commit": {"sha": sha}, "stages": [], "error": null,
+            "created_at": format!("2026-11-25T10:00:{number}Z")});
+        let place = (None, None, "production");
+        let d = iii_cloud::watch::to_deploy("http://x", place, &d, None, false).unwrap();
+        h.ctx.store.update(|s| s.put_deploy(d));
+    };
+    let squash = |name: &str| {
+        let main = git(&r.origin, &["rev-parse", "main"]);
+        let made = ["commit-tree", "HEAD^{tree}", "-p", &main, "-m", name];
+        let made = git(&r.checkout, &made);
+        let to = format!("{made}:refs/heads/main");
+        git(&r.checkout, &["push", "-q", "origin", &to]);
+        made
+    };
+    let live = || async {
+        let look = iii_cloud::status::checkout(&h.ctx, CheckoutRequest {}).await;
+        let now = look.unwrap().checkout;
+        assert_eq!(now.not_served.unwrap(), [], "all of it is live");
+        let names = now.live_as_another.into_iter().map(|c| c.message);
+        names.collect::<Vec<_>>()
+    };
+
+    for text in ["Say the hours", "Say the price"] {
+        old_commit(&r.checkout, text, text);
+    }
+    let first = squash("Hours and price (#1)");
+    serve(16, "ready", &first);
+    let two = ["Say the price", "Say the hours"];
+    assert_eq!(live().await, two, "nobody knows of one before");
+
+    // The folder takes in what was live, and goes on.
+    git(&r.checkout, &["merge", "-q", "--no-edit", &first]);
+    old_commit(&r.checkout, "cart", "Add the cart");
+    let second = squash("Add the cart (#2)");
+    serve(17, "failed", &second);
+    serve(18, "ready", &second);
+    assert_eq!(live().await, ["Add the cart"]);
+    // The same commit again, as after a Retry or another value: it is the one that is live.
+    serve(19, "ready", &second);
+    assert_eq!(live().await, ["Add the cart"]);
+    // Or goes on, and then takes it in.
+    old_commit(&r.checkout, "gifts", "Add gifts");
+    git(&r.checkout, &["merge", "-q", "--no-edit", &second]);
+    let third = squash("Add gifts (#3)");
+    serve(20, "ready", &third);
+    assert_eq!(live().await, ["Add gifts"]);
+
+    // Somebody else's went live after: none of these did with it.
+    let other = move_main(&r, "other", "Somebody else's");
+    git(&r.checkout, &["fetch", "-q", "origin"]);
+    serve(21, "ready", &other);
+    assert_eq!(live().await, [""; 0]);
+}
+
 #[tokio::test]
 async fn forget_names_its_row_by_folder_and_cloud_project() {
     let server = MockServer::start().await;

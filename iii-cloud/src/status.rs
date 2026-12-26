@@ -717,9 +717,12 @@ pub async fn folder_commits(ctx: &Ctx, project: &Project, fetch: bool) -> Folder
     };
     let branch = format!("origin/{}", env.branch);
     let ready = |d: &&Deploy| d.environment_id == env.id && d.outcome == Outcome::Ready;
-    let (served, sent) = ctx.store.read(|s| {
-        let served = s.deploys.iter().find(ready).map(|d| d.commit.sha.clone());
-        (served, sent_as_another(s, &env.id))
+    let (served, before, sent) = ctx.store.read(|s| {
+        let mut up = s.deploys.iter().filter(ready).map(|d| &d.commit.sha);
+        let served = up.next().cloned();
+        // The same commit again, as after a Retry or another value, is live since the first of them.
+        let before = up.find(|sha| Some(*sha) != served.as_ref()).cloned();
+        (served, before, sent_as_another(s, &env.id))
     });
     // First, for it brings the served commit here.
     let told = match &served {
@@ -727,13 +730,38 @@ pub async fn folder_commits(ctx: &Ctx, project: &Project, fetch: bool) -> Folder
         None => None,
     };
     let (not_served, live_as_another) = told.unzip();
+    let mut live_as_another = live_as_another.unwrap_or_default();
+    if let Some(before) = before.filter(|_| !live_as_another.is_empty()) {
+        went_up_after(dir, &before, tip, &sent, &mut live_as_another).await;
+    }
     // The branch, as this folder last heard of it, can be behind what is live.
     let on = [Some(&*branch), served.as_deref()];
     FolderCommits {
         not_served,
-        live_as_another: live_as_another.unwrap_or_default(),
+        live_as_another,
         unsent: crate::check::only_here(dir, tip, &on, &sent).await,
     }
+}
+
+/// Leaves in `live` what the deployment that serves put there. A folder that is never brought up to date keeps what went
+/// up with the ones `before` it too, and the merges of its own: "Your 7 commits are live in #7" was said of one (D-319).
+/// All of it stays when git can't say.
+async fn went_up_after(
+    dir: &Path,
+    before: &str,
+    tip: &str,
+    sent: &[(String, String)],
+    live: &mut Vec<CommitLine>,
+) {
+    let Some((news, _)) = not_served(dir, before, tip, sent, false).await else {
+        return;
+    };
+    let not = format!("^{before}");
+    let merges = ["log", "--merges", "--format=%H", tip, &not];
+    let Ok(merges) = crate::tool::git(dir, &merges).await else {
+        return;
+    };
+    live.retain(|c| news.iter().any(|new| new.sha == c.sha) && !merges.lines().any(|m| m == c.sha));
 }
 
 /// The commits this worker deployed to `env` that went up as another one, as a squash on GitHub does, each with
