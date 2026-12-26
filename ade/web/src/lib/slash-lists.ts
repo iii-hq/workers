@@ -30,8 +30,9 @@ import {
 
 /** A list this old is read again when a menu opens. */
 const FRESH_MS = 30_000
-/** An agent answers with nothing until it has started; that isn't its list. */
-const EMPTY_FRESH_MS = 2_000
+/** An agent answers with nothing until it has started, so it is believed the
+ *  second time only, this much later. */
+const EMPTY_AGAIN_MS = 2_000
 /** The longest a message waits for the lists that say whose command it is. */
 const LOOK_MS = 3_000
 
@@ -41,6 +42,8 @@ interface SlashList<Entry = SlashCommand> {
   /** The last read failed; `entries` are from before it. */
   failed: boolean
   loading: boolean
+  /** The last read that worked brought nothing. */
+  empty: boolean
   readAt: number
 }
 
@@ -48,6 +51,7 @@ const NOTHING: SlashList<never> = {
   entries: null,
   failed: false,
   loading: false,
+  empty: false,
   readAt: Number.NEGATIVE_INFINITY,
 }
 const SKILLS = 'skills'
@@ -73,6 +77,10 @@ function put(
   for (const listener of listeners) listener()
 }
 
+function ofAgent(source: string): boolean {
+  return source.startsWith('harness:')
+}
+
 /** Reads a list that is missing or old. Resolves once it has been read. */
 function refresh(
   source: string,
@@ -81,8 +89,7 @@ function refresh(
   const running = reading.get(source)
   if (running) return running
   const list = lists.get(source) ?? NOTHING
-  const none = source.startsWith('harness:') && list.entries?.length === 0
-  const fresh = none ? EMPTY_FRESH_MS : FRESH_MS
+  const fresh = ofAgent(source) && list.empty ? EMPTY_AGAIN_MS : FRESH_MS
   if (Date.now() - list.readAt < fresh) return Promise.resolve()
   const done = readList(source, list, read).finally(() =>
     reading.delete(source),
@@ -99,8 +106,11 @@ async function readList(
   put(source, { loading: true })
   try {
     const entries = await read()
+    const empty = entries.length === 0
+    const believed = !empty || !ofAgent(source) || list.empty
     put(source, {
-      entries,
+      entries: believed ? entries : list.entries,
+      empty,
       failed: false,
       loading: false,
       readAt: Date.now(),
@@ -143,8 +153,14 @@ function takenNames(
   return new Set([...names, USAGE_LIMITS_COMMAND, '/goal'])
 }
 
-function readAgent(agent: string): Promise<unknown> {
-  return refresh(`harness:${agent}`, () => fetchHarnessCommands(agent))
+async function readAgent(agent: string): Promise<void> {
+  const source = `harness:${agent}`
+  const read = () => refresh(source, () => fetchHarnessCommands(agent))
+  await read()
+  const { empty, entries } = listOf(source)
+  if (!empty || entries?.length === 0) return
+  await new Promise((resolve) => setTimeout(resolve, EMPTY_AGAIN_MS))
+  await read()
 }
 
 function readCommands(agent: string | null): Promise<unknown> {
@@ -170,8 +186,8 @@ function has(entries: readonly SlashCommand[], command: string): boolean {
 
 /** Nobody can say what it holds. One that is only slow to come again still has
  *  what it had. */
-function unread({ entries, failed, loading }: SlashList<unknown>): boolean {
-  return failed || (loading && !entries)
+function unread({ entries, failed }: SlashList<unknown>): boolean {
+  return failed || !entries
 }
 
 /** Whether the agent of a chat of `harness` has `command` itself. */
@@ -185,9 +201,7 @@ export async function agentHasCommand(
   const known = () => has(list().entries ?? [], command)
   // An agent can bring its commands later than its first answer.
   if (!known()) await inTime(readAgent(agent))
-  if (known()) return true
-  // An engine or harness without the function has no list to go by either.
-  return list().entries === null || unread(list()) ? 'unread' : false
+  return known() || (unread(list()) ? 'unread' : false)
 }
 
 /**
@@ -220,6 +234,16 @@ export async function findListedWorkerCommand(
   // takes no time while the lists are fresh.
   await inTime(readCommands(agent))
   const found = find()
+  if (
+    before &&
+    found &&
+    'command' in before &&
+    'command' in found &&
+    before.command.functionId !== found.command.functionId
+  ) {
+    // The words were for the worker that had the name a moment ago.
+    return { choices: [`/${found.command.worker}:${found.command.name}`] }
+  }
   if (found || taken()?.has(word)) return found
   // Its worker went away just now: it was meant as a command.
   if (before || unread(listOf(WORKERS))) return 'unread'
