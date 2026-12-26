@@ -201,6 +201,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
             crate::handoff::RENDER_ID,
         ),
         spec::<switch::SwitchRequest, switch::SwitchResponse>(switch::SWITCH_ID),
+        spec::<crate::merge_fork::MergeForkRequest, crate::merge_fork::MergeForkResponse>(
+            crate::merge_fork::ID,
+        ),
         // harness-hub W1
         spec::<facade::ListRequest, facade::ListResponse>(accounts_facade::LIST_ID),
         spec::<facade::UsageReadRequest, facade::UsageReadResponse>(accounts_facade::USAGE_READ_ID),

@@ -177,7 +177,9 @@ fails `side_chat_locked`), `harness::side-chat::close { session_id }`
 reply's entry id joins `side_chat_summaries`). Their refusals:
 `nested_side_chat`, `nothing_to_fork`, `side_chat_locked`, `side_chat_busy`,
 `not_side_chat`, `not_found`. Agents are denied the writes and the side-chat
-functions.
+functions. `harness::merge-fork { session_id }` merges what a fork added back into
+the chat it was forked from, as text that chat's next turn reads; refusals are
+`merge_refused` with a `reason`. Agents are denied it.
 
 Internal — the harness drives these; never call them directly:
 `harness::turn` (the durable loop step), `harness::function::call` /

@@ -613,6 +613,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // harness selector, and so is the write behind it.
         || function_id == crate::functions::switch::SWITCH_ID
         || function_id == crate::clients::session::SET_HARNESS_FN
+        // Puts one chat's words into another chat's context, whichever chat
+        // the call names: the person's decision, from the fork's menu.
+        || function_id == crate::merge_fork::ID
         || [
             "harness::state::",
             "provider::openai-codex::login::",
@@ -3287,6 +3290,7 @@ pub(crate) mod tests {
         "claude::harness::adopt",
         "acp-x::harness::sessions",
         "harness::switch",
+        "harness::merge-fork",
         "harness::handoff::render",
         "harness::handoff::later",
         // They reach a foreign harness's adopt one hop later.

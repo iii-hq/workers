@@ -803,6 +803,10 @@ pub struct SessionMeta {
     /// Source session id when created by `session::fork`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forked_from: Option<String>,
+    /// Where `session::fork` cut the source. Absent on sessions it did not
+    /// create, and on forks made before this field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_point: Option<ForkPoint>,
     /// Unsent composer input parked on the session (`session::set-draft`),
     /// so a client reload restores what the user was typing. Never set by
     /// `session::set-meta`; absent when nothing is parked.
@@ -821,6 +825,17 @@ pub struct SessionMeta {
     /// Number of `kind: "message"` entries (custom entries are
     /// bookkeeping and not counted).
     pub message_count: u64,
+}
+
+/// The entry a fork was cut at, under both of its ids: a fork's entries get
+/// fresh ones.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ForkPoint {
+    /// The entry in the source session (`forked_from`).
+    pub source_entry_id: String,
+    /// The fork's own copy of it: what follows it on the active path was
+    /// added in the fork.
+    pub entry_id: String,
 }
 
 impl SessionMeta {
@@ -1125,6 +1140,7 @@ mod tests {
             harness: None,
             metadata: None,
             forked_from: None,
+            fork_point: None,
             draft: None,
             draft_attachments: None,
             created_at: 1,

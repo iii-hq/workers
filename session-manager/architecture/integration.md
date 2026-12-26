@@ -105,6 +105,10 @@ type SessionMeta = {
                                           // absent = metadata.agent, else "iii"
   metadata?: Record<string, unknown>;     // app-defined; THE tenancy hook
   forked_from?: string;                   // set on sessions created by fork
+  fork_point?: {                          // the entry fork cut at, under both ids: what follows
+    source_entry_id: string;              // entry_id on the fork's path was added in the fork.
+    entry_id: string;                     // Absent on forks made before the field existed
+  };
   draft?: string;                         // unsent composer input (set-draft only)
   created_at: number; updated_at: number;
   message_count: number;                  // kind:"message" entries only
@@ -329,7 +333,7 @@ events keep appending at the tail.
 ```typescript
 // session::fork — copy-on-fork: copies the root -> entry_id path (custom
 // entries included) into a NEW session with fresh entry ids, structure
-// preserved, revisions reset to 0, source metadata and kind copied, forked_from set,
+// preserved, revisions reset to 0, source metadata and kind copied, forked_from and fork_point set,
 // active leaf = the copy of entry_id. The compaction record's
 // tail_start_entry_id and a message_order record's after/moved ids are
 // rewritten to the copied entries' ids. Fully independent

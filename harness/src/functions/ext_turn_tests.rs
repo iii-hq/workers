@@ -71,6 +71,8 @@ pub(crate) struct Data {
     /// `session::ensure` answer one listed here with its own row.
     pub(crate) own_sessions: bool,
     pub(crate) sessions: BTreeMap<String, Value>,
+    /// The paths that end at an entry off the active one, by that entry's id.
+    pub(crate) left_paths: BTreeMap<String, Vec<Value>>,
     /// `session::patch-meta` merges its `set`/`unset` into the session's row
     /// in `sessions`, else into `metadata`; unset, it is not registered.
     pub(crate) patch_meta: bool,
@@ -176,10 +178,10 @@ impl Data {
                 Ok(json!({"swapped":swapped,"current":old}))
             }
             "session::get" if self.fail_session_get => Err("store unavailable".into()),
-            "session::get" if self.gone => Ok(Value::Null),
             "session::get" if self.sessions.contains_key(session) => {
                 Ok(json!({"meta": self.sessions[session]}))
             }
+            "session::get" if self.gone => Ok(Value::Null),
             "session::get" => {
                 let status = if self.working { "working" } else { "idle" };
                 let metadata = if self.metadata.is_null() {
@@ -250,7 +252,31 @@ impl Data {
                 if let Some((key, value)) = self.during_messages.take() {
                     self.state.insert(key, value);
                 }
-                Ok(json!({"messages": self.messages.get(session).cloned().unwrap_or_default()}))
+                let mut messages = self.messages.get(session).cloned().unwrap_or_default();
+                if let Some(leaf) = p["from_entry_id"].as_str() {
+                    match messages.iter().position(|e| e["entry_id"] == leaf) {
+                        Some(at) => messages.truncate(at + 1),
+                        None => {
+                            messages = self
+                                .left_paths
+                                .get(leaf)
+                                .cloned()
+                                .ok_or("session/entry_not_found: no such entry")?;
+                        }
+                    }
+                }
+                // As in session-manager, before `after_entry_id` is looked up.
+                if let Some(types) = p["custom_types"].as_array() {
+                    messages.retain(|e| {
+                        e["custom"].is_null() || types.contains(&e["custom"]["custom_type"])
+                    });
+                }
+                if let Some(after) = p["after_entry_id"].as_str() {
+                    let at = messages.iter().position(|e| e["entry_id"] == after);
+                    let at = at.ok_or("session/invalid_cursor: not on the requested path")?;
+                    messages.drain(..=at);
+                }
+                Ok(json!({ "messages": messages }))
             }
             "session::get-message" => Ok(self
                 .messages

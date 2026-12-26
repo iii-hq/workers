@@ -28,6 +28,8 @@ Feature: session::fork — copy history up to an entry into a new session
     And the response field "session_id" is "s_002"
     And the response field "meta.title" is "alt take"
     And the response field "meta.forked_from" is "s_001"
+    And the response field "meta.fork_point.source_entry_id" is "e_002"
+    And the response field "meta.fork_point.entry_id" is "e_005"
     And the response field "meta.status" is "idle"
     And the response field "meta.message_count" is 2
     And the response field "meta.metadata.owner" is "u_1"

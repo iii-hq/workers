@@ -961,6 +961,18 @@ impl SessionClient {
         self.read_path(session_id, true, true).await
     }
 
+    /// The active path with its `model_notice` entries whole and its messages
+    /// without content (`content: "usage"`).
+    pub async fn notices(&self, session_id: &str) -> Result<Vec<LoadedEntry>, HarnessError> {
+        self.read_pages(session_id, |cursor| {
+            let mut payload = path_page_payload(session_id, true, false, cursor);
+            payload["content"] = json!("usage");
+            payload["custom_types"] = json!([crate::window::MODEL_NOTICE]);
+            payload
+        })
+        .await
+    }
+
     /// Whether the active path holds a non-error result of `function_id`:
     /// only function results, without their content (`content: "usage"`
     /// keeps `function_id` and `is_error`).
@@ -1019,12 +1031,26 @@ impl SessionClient {
         include_custom: bool,
         handoff: bool,
     ) -> Result<Vec<LoadedEntry>, HarnessError> {
+        self.read_pages(session_id, |cursor| {
+            path_page_payload(session_id, include_custom, handoff, cursor)
+        })
+        .await
+    }
+
+    /// Every page of a `session::messages` read; `payload` makes the request
+    /// for a cursor.
+    async fn read_pages(
+        &self,
+        session_id: &str,
+        payload: impl Fn(Option<&str>) -> Value,
+    ) -> Result<Vec<LoadedEntry>, HarnessError> {
         let mut out: Vec<LoadedEntry> = Vec::new();
         let mut cursor: Option<String> = None;
         let mut seen_cursors = BTreeSet::new();
         loop {
-            let payload = path_page_payload(session_id, include_custom, handoff, cursor.as_deref());
-            let resp = self.call("session::messages", payload).await?;
+            let resp = self
+                .call("session::messages", payload(cursor.as_deref()))
+                .await?;
             let arr = resp
                 .get("messages")
                 .and_then(Value::as_array)
@@ -1128,21 +1154,61 @@ impl SessionClient {
         after_entry_id: &str,
         include_custom: bool,
     ) -> Result<Option<Vec<LoadedEntry>>, HarnessError> {
-        const PAGE_LIMIT: u64 = 500;
+        self.read_after(session_id, after_entry_id, include_custom, false)
+            .await
+    }
+
+    /// [`Self::messages_without_images`], only the entries strictly after
+    /// `after_entry_id`; `Ok(None)` as [`Self::messages_after`] answers it.
+    pub async fn messages_without_images_after(
+        &self,
+        session_id: &str,
+        after_entry_id: &str,
+    ) -> Result<Option<Vec<LoadedEntry>>, HarnessError> {
+        self.read_after(session_id, after_entry_id, true, true)
+            .await
+    }
+
+    /// [`Self::messages_without_images`] of the path that ends at
+    /// `entry_id`, on the active path or off it. `Ok(None)` when the session
+    /// has no such entry.
+    pub async fn messages_without_images_to(
+        &self,
+        session_id: &str,
+        entry_id: &str,
+    ) -> Result<Option<Vec<LoadedEntry>>, HarnessError> {
+        let read = self
+            .read_pages(session_id, |cursor| {
+                let mut payload = path_page_payload(session_id, true, true, cursor);
+                payload["from_entry_id"] = json!(entry_id);
+                payload
+            })
+            .await;
+        match read {
+            Err(HarnessError::Dependency(msg)) if msg.contains("session/entry_not_found") => {
+                Ok(None)
+            }
+            read => read.map(Some),
+        }
+    }
+
+    async fn read_after(
+        &self,
+        session_id: &str,
+        after_entry_id: &str,
+        include_custom: bool,
+        handoff: bool,
+    ) -> Result<Option<Vec<LoadedEntry>>, HarnessError> {
         let mut out: Vec<LoadedEntry> = Vec::new();
         let mut cursor: Option<String> = None;
         let mut seen_cursors = BTreeSet::new();
         loop {
-            let mut payload = json!({
-                "session_id": session_id,
-                "include_custom": include_custom,
-                "limit": PAGE_LIMIT,
-            });
-            match &cursor {
-                // Later pages resume from the server cursor; only the first
-                // page anchors on the caller's watermark.
-                Some(c) => payload["cursor"] = json!(c),
-                None => payload["after_entry_id"] = json!(after_entry_id),
+            let mut payload =
+                path_page_payload(session_id, include_custom, handoff, cursor.as_deref());
+            // Later pages resume from the server cursor; only the first page
+            // anchors on the caller's watermark.
+            if cursor.is_none() {
+                payload["after_entry_id"] = json!(after_entry_id);
             }
             let resp = match self.call("session::messages", payload).await {
                 Ok(resp) => resp,
@@ -1456,7 +1522,7 @@ mod tests {
         assert_eq!(
             path_page_payload("s_1", true, true, Some("c_1")),
             json!({"session_id": "s_1", "include_custom": true, "include_image_data": false,
-                "custom_types": ["notice", "error", "harness_switch"], "limit": 500, "cursor": "c_1"})
+                "custom_types": ["notice", "error", "harness_switch", "model_notice"], "limit": 500, "cursor": "c_1"})
         );
         // `messages` keeps sending what it sends today.
         assert_eq!(

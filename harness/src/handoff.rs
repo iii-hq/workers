@@ -21,14 +21,17 @@ pub const OPEN_TAG: &str = "<earlier_conversation>";
 pub const CLOSE_TAG: &str = "</earlier_conversation>";
 /// The custom kind of a switch entry.
 pub const SWITCH_ENTRY: &str = "harness_switch";
-/// The custom kinds the renderer keeps; every other custom entry is dropped.
-pub const KEPT_CUSTOM_TYPES: [&str; 3] = ["notice", "error", SWITCH_ENTRY];
+/// The custom kinds the renderer keeps; every other custom entry is dropped,
+/// and so is every `model_notice` but a merged fork's ([`crate::merge_fork`]).
+pub const KEPT_CUSTOM_TYPES: [&str; 4] =
+    ["notice", "error", SWITCH_ENTRY, crate::window::MODEL_NOTICE];
 
-const ESCAPED_CLOSE_TAG: &str = "<\\/earlier_conversation>";
 const ASK_FUNCTION: &str = "harness::ask";
 /// The most bytes of a call's compact JSON input, its title or a card
 /// question that are rendered.
 const INPUT_CAP: usize = 1024;
+/// The least room an item is cut to fit; with less left it is left out.
+const LEAST_CUT: usize = 1024;
 /// acp-client's notices about the agent session itself ("does not remember
 /// the earlier messages"): inside the block they deny the context they sit in.
 const AGENT_SESSION_NOTICES: [&str; 2] = ["no_resume", "context_deferred"];
@@ -125,20 +128,47 @@ fn capped(text: &str) -> String {
     format!("{}…", &text[..text.floor_char_boundary(INPUT_CAP)])
 }
 
-/// `text` with a backslash after the `<` of every `</earlier_conversation`,
-/// in any ASCII case, so no item can close the block.
-fn escape_close_tags(text: &str) -> String {
-    let opening = &CLOSE_TAG[..CLOSE_TAG.len() - 1];
-    // ASCII lower-casing keeps byte offsets.
-    let lowered = text.to_ascii_lowercase();
+/// What stands around the rendered items: `intro`, then the items between
+/// `<tag>` and `</tag>`.
+pub(crate) struct Frame<'a> {
+    pub intro: &'a str,
+    pub tag: &'a str,
+    /// The block's first item, always kept.
+    pub heading: Option<&'a str>,
+    /// Over budget, keep the items up to the person's first message before
+    /// the newest ones, and cap every text at a quarter of it. Without it
+    /// the budget goes to the newest items, whole; the first that no longer
+    /// fits is cut to the room left, and counts as omitted.
+    pub keep_head: bool,
+}
+
+const HANDOFF_FRAME: Frame<'static> = Frame {
+    intro: FRAMING,
+    tag: "earlier_conversation",
+    heading: None,
+    keep_head: true,
+};
+
+/// `text` with a backslash after the `<` of every opening or closing `tag`,
+/// in any ASCII case and with blanks around the slash, so no item can close
+/// the block or open one of its own.
+pub(crate) fn escape_tags(text: &str, tag: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
-    let mut from = 0;
-    for (at, _) in lowered.match_indices(opening) {
-        escaped.push_str(&text[from..at]);
-        escaped.push_str(&ESCAPED_CLOSE_TAG[..2]); // `<\`
-        from = at + 1;
+    let mut rest = text;
+    while let Some(at) = rest.find('<') {
+        let after = &rest[at + 1..];
+        escaped.push_str(&rest[..=at]);
+        let name = after.trim_start();
+        let name = name.strip_prefix('/').unwrap_or(name).trim_start();
+        if name
+            .get(..tag.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(tag))
+        {
+            escaped.push('\\');
+        }
+        rest = after;
     }
-    escaped.push_str(&text[from..]);
+    escaped.push_str(rest);
     escaped
 }
 
@@ -150,7 +180,27 @@ pub fn render_entries(
     answers: &HashMap<String, String>,
     budget: usize,
 ) -> Option<Handoff> {
-    let items = items(entries, before_entry_id, answers, Limits::of(budget));
+    let before = entries
+        .iter()
+        .position(|entry| entry.entry_id == before_entry_id)
+        .unwrap_or(entries.len());
+    render_framed(entries, before, answers, budget, &HANDOFF_FRAME)
+}
+
+/// The first `end` of `entries` as text in `frame`, or `None` when none of
+/// them renders. A call finds its result anywhere in `entries`.
+pub(crate) fn render_framed(
+    entries: &[LoadedEntry],
+    end: usize,
+    answers: &HashMap<String, String>,
+    budget: usize,
+    frame: &Frame<'_>,
+) -> Option<Handoff> {
+    let mut limits = Limits::of(budget);
+    if !frame.keep_head {
+        limits.text = usize::MAX;
+    }
+    let mut items = items(entries, end, answers, limits, frame.tag);
     if items.is_empty() {
         return None;
     }
@@ -159,19 +209,32 @@ pub fn render_entries(
     let head = items
         .iter()
         .position(|item| item.person)
+        .filter(|_| frame.keep_head)
         .map_or(0, |i| i + 1);
     let mut total: usize = items[..head].iter().map(cost).sum();
     let mut kept_head = head;
-    let mut tail = items.len();
+    let count = items.len();
+    let mut tail = count;
+    let mut shortened = false;
     if total > budget {
         kept_head = 0;
     } else {
-        while tail > head && total + cost(&items[tail - 1]) <= budget {
-            total += cost(&items[tail - 1]);
+        while tail > head {
+            let item = &mut items[tail - 1];
+            if total + cost(item) > budget {
+                let room = (budget - total).saturating_sub(2);
+                shortened = !frame.keep_head && (tail == count || room >= LEAST_CUT);
+                if shortened {
+                    item.text = cut(&item.text, room);
+                    tail -= 1;
+                }
+                break;
+            }
+            total += cost(item);
             tail -= 1;
         }
     }
-    let left_out = &items[kept_head..tail];
+    let left_out = &items[kept_head..tail + usize::from(shortened)];
     let omitted = left_out
         .first()
         .zip(left_out.last())
@@ -181,21 +244,29 @@ pub fn render_entries(
             to_entry_id: to.entry_id.clone(),
         });
     let line = omitted.as_ref().map(|o| {
+        let what = if shortened {
+            "left out or cut"
+        } else {
+            "left out"
+        };
         format!(
-            "Items left out for size: {} (entries {} to {}).",
+            "Items {what} for size: {} (entries {} to {}).",
             o.count, o.from_entry_id, o.to_entry_id
         )
     });
-    let kept: Vec<&str> = items[..kept_head]
-        .iter()
-        .chain(&items[tail..])
-        .map(|item| item.text.as_str())
+    let Frame { intro, tag, .. } = frame;
+    let heading = frame.heading.map(|heading| escape_tags(heading, tag));
+    let kept: Vec<&str> = heading
+        .as_deref()
+        .into_iter()
+        .chain(items[..kept_head].iter().map(|item| item.text.as_str()))
+        .chain(items[tail..].iter().map(|item| item.text.as_str()))
         .collect();
     let text = if kept.is_empty() {
-        format!("{FRAMING}\n{}", line.unwrap_or_default())
+        format!("{intro}\n{}", line.unwrap_or_default())
     } else {
         let body = kept.join("\n\n");
-        let block = format!("{FRAMING}\n{OPEN_TAG}\n{body}\n{CLOSE_TAG}");
+        let block = format!("{intro}\n<{tag}>\n{body}\n</{tag}>");
         match line {
             Some(line) => format!("{block}\n{line}"),
             None => block,
@@ -206,9 +277,10 @@ pub fn render_entries(
 
 fn items(
     entries: &[LoadedEntry],
-    before_entry_id: &str,
+    end: usize,
     answers: &HashMap<String, String>,
     limits: Limits,
+    tag: &str,
 ) -> Vec<Item> {
     // The whole path: a sub-agent card's result can land after the next person message.
     let results: HashMap<&str, &FunctionResultMessage> = entries
@@ -221,15 +293,12 @@ fn items(
         })
         .collect();
     let mut items = Vec::new();
-    for entry in entries
-        .iter()
-        .take_while(|entry| entry.entry_id != before_entry_id)
-    {
+    for entry in &entries[..end] {
         let id = &entry.entry_id;
         let mut push = |text: String, person: bool| {
             items.push(Item {
                 entry_id: id.clone(),
-                text: escape_close_tags(&text),
+                text: escape_tags(&text, tag),
                 person,
             });
         };
@@ -275,6 +344,14 @@ fn items(
                         call(provider, id, function_id, arguments, result, limits)
                     };
                     push(text, false);
+                }
+            }
+            (None, Some(custom)) if custom.custom_type == crate::window::MODEL_NOTICE => {
+                if let Some(text) = crate::merge_fork::merged_text(&custom.data) {
+                    push(
+                        format!("[merged fork] {id}\n{}", cut(text, limits.text)),
+                        false,
+                    );
                 }
             }
             (None, Some(custom))

@@ -2542,7 +2542,7 @@ These internal functions serve the owning worker:
   before it; `count` is rendered items, the ids are entry ids. It keeps
   messages, notifications, replies and calls with their harness, card
   answers, notices (not acp-client's `no_resume` and `context_deferred`),
-  errors and harness switches; it drops thinking, images and progress. Long
+  errors, harness switches and merged forks; it drops thinking, images and progress. Long
   items keep their head and tail; the items up to the person's first
   message and the newest that fit `handoff_budget_bytes` (`harness-chat`)
   are kept. It fails only when the transcript cannot be read.
@@ -2651,6 +2651,43 @@ stays the one it started in. A spawn of this kind is refused,
 - `delegation_outside_turn` `{ harness }`: a direct call of `harness::spawn`
   (a guest's code, a client) names `harness`; only an agent's turn vouches for
   the parent.
+
+### Merging a fork back
+
+`harness::merge-fork { session_id }` (internal; agents are denied it) takes a
+chat `session::fork` made and answers `{ session_id, entry_id, messages,
+omitted }`: the source it was merged into, the entry the source got, the
+messages and replies the fork had added, and the items missing for size, in
+whole or in part.
+
+The source gets one `model_notice` entry: `{ kind: "fork-merged", text, fork:
+{ session_id, title }, through_entry_id, messages, omitted, timestamp }`. Its
+next turn's model reads `text`, as it does every model notice; no turn starts.
+The text is rendered as `harness::handoff::render` renders it, within
+`handoff_budget_bytes` and never over 32,000 bytes, between `<merged_fork>`
+tags that nothing in the fork, its title included, can close or open. Unlike a
+hand-off it takes the newest items first and their texts whole (results keep
+their cap). The first item that no longer fits is cut to the room left, those
+before it are left out, and `omitted` counts both; no later merge brings them.
+
+Only what the fork added is taken: what follows its `fork_point.entry_id`
+(session-manager), or `through_entry_id` of the last merge on the source's
+path. When the fork went back past that entry, what its path still shares with
+the one that was merged is left out. A fork made before session-manager kept
+the point is cut by time: a fork's copied messages are older than the fork.
+
+`merge_refused { reason, session_id }`, with a message for the person:
+
+- `fork_running`, `source_running`: a turn runs in that chat, or waits on an
+  approval or a sub-agent, or the source is compacting. An entry between a
+  call and its result would be a message providers reject there.
+- `nothing_to_merge`, `nothing_new`: the fork added nothing since it was
+  forked, or since the last merge.
+- `not_a_fork`, `side_chat` (its summary goes back instead), `fork_deleted`.
+- `source_deleted`, `source_archived`, `source_read_only`.
+- `source_harness`: the source runs in another harness, whose agent keeps the
+  conversation itself and would never read the entry. A fork in another
+  harness can be merged into an iii chat.
 
 ### Switching a chat's harness
 
