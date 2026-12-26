@@ -1000,7 +1000,7 @@ async fn a_stop_abandons_the_summary_and_the_turn_still_completes() {
     // The turn before was stopped too: that is not what ends this compaction,
     // also when the clock was set back since (this turn's is far behind).
     let cancels = &stack.deps.cancels;
-    cancels.note_stop(S, cancels.tick(None));
+    cancels.note_stop(S, cancels.tick(None), None);
     let running = tokio::spawn({
         let stack = stack.clone();
         async move { stack.run(S, 3).await }

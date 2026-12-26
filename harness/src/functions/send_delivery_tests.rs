@@ -7,6 +7,12 @@ use std::sync::{Arc, Mutex};
 
 #[path = "send_held_tests.rs"]
 mod held;
+#[path = "send_sender_tests.rs"]
+mod sender;
+#[path = "stop_stopper_tests.rs"]
+mod stopper;
+
+const NO_REPLY: &str = "__no_reply__";
 
 #[derive(Default)]
 struct Data {
@@ -55,6 +61,14 @@ struct Data {
     model: Value,
     /// `directory::agents::get` answers by id; unset, the directory is down.
     profiles: Value,
+    /// Calls that never get an answer: the function and the session it names,
+    /// `""` for none.
+    hang: Vec<(&'static str, &'static str)>,
+    /// The connection that registered `harness::send`; unset, the engine
+    /// cannot say.
+    connection: Option<&'static str>,
+    /// The titles `session::get` answers, by session.
+    titles: BTreeMap<String, String>,
     /// What happens elsewhere while the next call of this function is on its way.
     meanwhile: Option<(&'static str, Meanwhile)>,
 }
@@ -81,6 +95,10 @@ impl Data {
         self.calls.push((function.into(), p.clone()));
         if let Some((_, happens)) = self.meanwhile.take_if(|(id, _)| *id == function) {
             happens(self);
+        }
+        let named = p["session_id"].as_str().unwrap_or_default();
+        if self.hang.contains(&(function, named)) {
+            return Err(NO_REPLY.into());
         }
         if self.down == Some(function) {
             return Err(format!("{function} unavailable"));
@@ -187,9 +205,11 @@ impl Data {
                         metadata[key] = value.clone();
                     }
                 }
-                Ok(
-                    json!({"meta":{"session_id":session,"metadata":metadata,"harness":self.harness,"forked_from":self.forked_from.get(session)}}),
-                )
+                let mut meta = json!({"session_id":session,"metadata":metadata,"harness":self.harness,"forked_from":self.forked_from.get(session)});
+                if let Some(title) = self.titles.get(session) {
+                    meta["title"] = json!(title);
+                }
+                Ok(json!({ "meta": meta }))
             }
             "session::patch-meta" => {
                 let patched = self.patched.entry(session.into()).or_default();
@@ -236,8 +256,12 @@ impl Data {
                 let id = p["entry_id"].as_str().ok_or("entry id missing")?;
                 let entries = self.messages.entry(session.into()).or_default();
                 if !entries.iter().any(|e| e["entry_id"] == id) {
-                    entries
-                        .push(json!({"entry_id":id,"message":p["message"],"origin":p["origin"]}));
+                    let mut entry =
+                        json!({"entry_id":id,"message":p["message"],"origin":p["origin"]});
+                    if !p["sender"].is_null() {
+                        entry["sender"] = p["sender"].clone();
+                    }
+                    entries.push(entry);
                 }
                 Ok(json!({"entry_id":id}))
             }
@@ -254,6 +278,9 @@ impl Data {
                     "request_schema": {"type": "object"}}))
                 .collect::<Vec<_>>()}))
             }
+            "engine::workers::info" if self.connection.is_some() => Ok(json!({
+                "worker": {"name": p["name"], "namespace": "default", "id": self.connection},
+                "functions": [{"function_id": crate::functions::SEND_ID, "namespace": "default"}]})),
             "engine::workers::register" => Ok(json!({"success":true})),
             "engine::functions::list" => Ok(json!({"functions":[]})),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
@@ -309,6 +336,9 @@ impl Stack {
                             .lock()
                             .unwrap()
                             .rpc(function, &request["data"], &request["action"]);
+                    if matches!(&result, Err(error) if error == NO_REPLY) {
+                        continue;
+                    }
                     let mut reply = json!({"type":"invocationresult","invocation_id":request["invocation_id"],"function_id":function});
                     match result {
                         Ok(value) => reply["result"] = value,
@@ -892,7 +922,7 @@ async fn continuation_rejects_missing_mismatched_or_cross_channel_receipts_befor
         };
         let req = request(session, "Continue", None, Some(&prior));
         let result = if mode == "other-channel" {
-            handle_from_invoke(&stack.deps, req, "caller", false).await
+            handle_from_invoke(&stack.deps, req, "caller", false, None).await
         } else {
             handle(&stack.deps, req).await
         };
@@ -965,7 +995,7 @@ async fn send_as(
     req: SendRequest,
 ) -> Result<SendResponse, HarnessError> {
     if invoked {
-        handle_from_invoke(&stack.deps, req, "caller", false).await
+        handle_from_invoke(&stack.deps, req, "caller", false, None).await
     } else {
         handle(&stack.deps, req).await
     }
@@ -1188,6 +1218,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
             message: &message,
             entry_id: None,
             origin: None,
+            sender: None,
             lineage: &TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
@@ -1229,6 +1260,7 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
         message: &message,
         entry_id: None,
         origin: None,
+        sender: None,
         lineage: &TurnLineage::default(),
         caller_holds_session_lock: false,
         skills_explicit: false,
@@ -1550,7 +1582,13 @@ async fn only_the_workflow_worker_may_join_a_budget_ledger() {
     // is refused even inside the workflow worker's invocation.
     let error = iii_sdk::scope(
         invocation_from("workflow"),
-        handle_from_invoke(&stack.deps, ledger_send("node-a", ledger), "agent", false),
+        handle_from_invoke(
+            &stack.deps,
+            ledger_send("node-a", ledger),
+            "agent",
+            false,
+            None,
+        ),
     )
     .await
     .unwrap_err()
@@ -3332,6 +3370,7 @@ async fn deliver_on_ledger(
             message: &message,
             entry_id: None,
             origin: None,
+            sender: None,
             lineage: &TurnLineage::default(),
             caller_holds_session_lock: false,
             skills_explicit: false,
@@ -3944,6 +3983,32 @@ mod child_reports {
         observe_end(&stack, &c).await;
         assert!(fires(&stack, "p").is_empty());
         assert_closed_cancelled(&stack, "p").await;
+    }
+
+    /// Its turn had ended: the stop finds nothing to write on but the exchange.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_parent_parked_on_its_child_knows_which_chat_stopped_it() {
+        use crate::functions::stop::{StopRequest, handle_call};
+        let stack = super::sender::stack().await;
+        let children = vec!["c".to_string()];
+        let of_p = ("p".to_string(), children);
+        stack.data.lock().unwrap().children.extend([of_p]);
+        park(&stack, "p").await;
+        stack.reset("c", TurnStatus::Running).await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        let req = StopRequest {
+            session_id: "p".into(),
+            ..Default::default()
+        };
+        let ctx = super::sender::call_of("other", super::sender::OWN);
+        let stopped = iii_sdk::scope(ctx, Box::pin(handle_call(&stack.deps, req)));
+        stopped.await.unwrap();
+        assert_closed_cancelled(&stack, "p").await;
+        for session in ["p", "c"] {
+            let by = stored(&stack, session).await.stopped_by;
+            let by = by.expect("the chat that stopped it");
+            assert_eq!(by.session_id(), Some("other"), "{session}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4883,12 +4948,13 @@ mod after_a_stop {
     }
 
     /// A message that came at `at` and took until now to get here.
-    async fn arrives_late(stack: &Stack, text: &str, at: i64) -> SendResponse {
+    pub(super) async fn arrives_late(stack: &Stack, text: &str, at: i64) -> SendResponse {
         let mut req = request("s", text, Some(text), None);
         // A new chat has no turn to take it from.
         req.model = Some("m".into());
         let direct = DeliveryChannel::Direct;
-        let send = handle_with_delivery_lock(&stack.deps, req, false, direct, false, Some(at));
+        let send =
+            handle_with_delivery_lock(&stack.deps, req, false, direct, false, Some(at), None);
         Box::pin(send).await.unwrap()
     }
 
@@ -4907,7 +4973,7 @@ mod after_a_stop {
             session_id: "s".into(),
             ..Default::default()
         };
-        let outcome = stop::stop_one_at(&stack.deps, req, asked_at).await;
+        let outcome = stop::stop_one_at(&stack.deps, req, asked_at, None).await;
         outcome.unwrap().stopping
     }
 
@@ -5172,9 +5238,9 @@ mod after_a_stop {
                 let cancels = &stack.deps.cancels;
                 let at = cancels.tick(None);
                 let asked_at = cancels.tick(None);
-                cancels.note_stop("s", asked_at);
+                cancels.note_stop("s", asked_at, None);
                 if again {
-                    cancels.note_stop("s", cancels.tick(None));
+                    cancels.note_stop("s", cancels.tick(None), None);
                 }
                 let mut record = turn(&stack).await;
                 record.status = TurnStatus::Completed;
@@ -5222,8 +5288,8 @@ mod after_a_stop {
         crate::state::put_turn(&stack.deps.iii, &record, 1000)
             .await
             .unwrap();
-        cancels.note_stop("s", record.written_at.unwrap());
-        cancels.note_stop("s", cancels.tick(None));
+        cancels.note_stop("s", record.written_at.unwrap(), None);
+        cancels.note_stop("s", cancels.tick(None), None);
         let at = cancels.tick(None);
         arrives_late(&stack, "What is left?", at).await;
         let next = turn(&stack).await;
@@ -5243,7 +5309,7 @@ mod after_a_stop {
             let at = stack.deps.cancels.tick(None);
             // One before it was not refused, and still counts.
             let earlier = stack.deps.cancels.tick(None);
-            stack.deps.cancels.note_stop("s", earlier);
+            stack.deps.cancels.note_stop("s", earlier, None);
             let after = stack.deps.cancels.tick(None);
             let fails = move |data: &mut Data| data.down = Some(down);
             stack.data.lock().unwrap().meanwhile = Some(("session::list", Box::new(fails)));
@@ -5287,7 +5353,7 @@ mod after_a_stop {
         let stack = Stack::new().await;
         stack.reset("s", TurnStatus::Completed).await;
         let cancels = stack.deps.cancels.clone();
-        let comes = move |_: &mut Data| cancels.note_stop("s", cancels.tick(None));
+        let comes = move |_: &mut Data| cancels.note_stop("s", cancels.tick(None), None);
         stack.data.lock().unwrap().meanwhile = Some(("state::set", Box::new(comes)));
         let sent = person_says(&stack, "What is left?").await;
         assert!(!turn(&stack).await.abort);
@@ -5757,6 +5823,7 @@ mod sent_again_after_a_crash {
                 message: &message,
                 entry_id: Some(&entry_id),
                 origin: None,
+                sender: None,
                 lineage: &TurnLineage::default(),
                 caller_holds_session_lock: false,
                 skills_explicit: false,

@@ -2160,6 +2160,7 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
                 message: AgentMessage::user_text("[notification] fired"),
                 entry_id: "e_fire_sub_1".into(),
                 origin: None,
+                sender: None,
                 channel: None,
                 written_at: None,
                 turn_opts: None,
@@ -2638,6 +2639,7 @@ async fn queue_three_messages(deps: &Deps) {
             message: AgentMessage::user_text("hi"),
             entry_id: format!("e_{queued_at}"),
             origin: None,
+            sender: None,
             channel: None,
             written_at: None,
             turn_opts: None,
@@ -2729,6 +2731,7 @@ async fn queue_notification_then_message(deps: &Deps) {
             message: AgentMessage::user_text(entry_id),
             entry_id: entry_id.into(),
             origin,
+            sender: None,
             channel: None,
             written_at: None,
             turn_opts: None,
@@ -3226,7 +3229,7 @@ async fn a_second_stop_while_the_first_turn_ends_takes_its_promise_back() {
                     .await
                     .unwrap();
                 if let Some(asked_at) = second_stop {
-                    deps.cancels.stop("t1", asked_at);
+                    deps.cancels.stop("t1", asked_at, None);
                 }
                 answer_after_stop(&deps, &mut record, cfg.session_timeout_ms).await;
             })
@@ -3622,6 +3625,7 @@ async fn finalize_t1_after_queueing_a_notification(
         message: AgentMessage::user_text("[notification] fired"),
         entry_id: "e_fire_sub_1".into(),
         origin: Some(json!({ "notification": true, "binding": "sub" })),
+        sender: None,
         voice: None,
         queued_at: 1,
         channel: None,

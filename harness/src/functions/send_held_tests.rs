@@ -703,7 +703,7 @@ async fn a_message_refused_for_a_turn_that_began_meanwhile_is_in_no_transcript()
         let sent = tokio::spawn(async move { handle(&deps, asks).await });
         until(&stack, |data| !data.get(SCOPE, "s").is_null()).await;
         let other = with_scope("Thanks!", other);
-        handle_from_invoke(&stack.deps, other, "s", true)
+        handle_from_invoke(&stack.deps, other, "s", true, None)
             .await
             .unwrap();
         let running = stored(&stack, "s").await;

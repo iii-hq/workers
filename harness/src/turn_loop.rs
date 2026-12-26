@@ -2061,6 +2061,7 @@ async fn generate_step(
         .filter(|durable| durable.turn_id == record.turn_id)
     {
         record.stopped_at = record.stopped_at.max(durable.stopped_at);
+        record.stopped_by = durable.stopped_by.clone();
         record.written_at = record.written_at.max(durable.written_at);
         record.sends = durable.sends.clone();
         record.options.functions = durable.options.functions.clone();
@@ -2525,7 +2526,8 @@ async fn finish_step(
     if !dispatch_calls.is_empty() {
         crate::session_status::write_phase(deps, &record, "running tools").await;
         let policy = CompiledPolicy::from(record.options.functions.as_ref());
-        let engine = deps.engine().await;
+        // The calls below are this session's agent's own.
+        let engine = deps.engine().await.for_agent_call();
         let session_grants =
             crate::filesystem_grants::roots(&deps.iii, &record.session_id, cfg.session_timeout_ms)
                 .await?;
@@ -3610,12 +3612,13 @@ async fn drain_rows(
             continue;
         };
         session
-            .append(
+            .append_from(
                 session_id,
                 &row.message,
                 Some(&row.entry_id),
                 None,
                 row.origin.as_ref(),
+                row.sender.as_ref(),
             )
             .await?;
         // The retry of a dropped message whose send nobody confirmed is what
@@ -3804,6 +3807,7 @@ async fn settle_unreseeded(
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
+            record.stopped_by.as_ref(),
         )
         .await;
     crate::child_report::on_completed(deps, record, terminal, status);
@@ -4146,6 +4150,7 @@ async fn finalize_completed(
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
+            record.stopped_by.as_ref(),
         )
         .await;
     // An exhausted step cap is reported as its own outcome: `completed` alone
@@ -4447,6 +4452,8 @@ async fn finalize_failed(
     let detail = failure.detail.unwrap_or(public_message);
     let mut terminal = !drained_message && turn_is_terminal(deps, record).await;
     record.status = TurnStatus::Failed;
+    // It failed before the stop reached it.
+    record.stopped_by = None;
     record.exchange_finished = terminal;
     record.continues = drained_message;
     record.result_error = Some(summary.clone());
@@ -4530,6 +4537,7 @@ async fn finalize_failed(
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
+            record.stopped_by.as_ref(),
         )
         .await;
     crate::usage_report::report(deps, record, "failed", Some(failure_class(failure))).await;
@@ -4880,6 +4888,12 @@ pub(crate) async fn finalize_cancelled(
     // after the stop IS that next send, and gets the turn.
     let stopped_at = deps.cancels.stopped_at(&record.turn_id);
     record.stopped_at = record.stopped_at.max(stopped_at);
+    if record.stopped_by.is_none() {
+        // The stop signals the turn before it can write its record.
+        record.stopped_by = deps.cancels.stopped_by(&record.turn_id);
+    }
+    let by = record.stopped_by.as_ref();
+    let reason: &str = &crate::turn_stopped::reason(&record.session_id, by, reason);
     if record.stopped_at.is_none() {
         // Nothing says when it was asked for, as when the harness died before
         // it noted the stop: then what still waits is answered, and nothing
@@ -4936,6 +4950,7 @@ pub(crate) async fn finalize_cancelled(
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
+            record.stopped_by.as_ref(),
         )
         .await;
     crate::child_report::on_completed(deps, record, terminal, "cancelled");
@@ -4991,7 +5006,8 @@ async fn answer_after_stop(deps: &Deps, record: &mut TurnRecord, timeout_ms: u64
     let done = if record.written_after_stop() {
         redeliver_finished(deps, record.clone(), timeout_ms).await
     } else {
-        crate::functions::stop::cancel_continuation(deps, record, timeout_ms).await
+        // Stopped a second time: the first one keeps its name.
+        crate::functions::stop::cancel_continuation(deps, record, None, timeout_ms).await
     };
     if let Err(error) = done {
         tracing::warn!(session_id = %record.session_id, %error, "could not start the turn of a message sent after a stop");
@@ -5002,15 +5018,17 @@ async fn answer_after_stop(deps: &Deps, record: &mut TurnRecord, timeout_ms: u64
 /// reload. Deterministic id so the live `stop-reason` notice (translate.ts) dedupes
 /// against this entry, mirroring `e_{turn}_error`.
 async fn append_stopped_notice(session: &SessionClient, record: &TurnRecord) {
+    let by = record.stopped_by.as_ref();
     let _ = session
         .append_custom(
             &record.session_id,
             "notice",
-            json!({ "reason": "stopped", "message": "stopped by user." }),
+            crate::turn_stopped::notice(&record.session_id, by),
             &format!("e_{}_stopped", record.turn_id),
             Some(&origin(&record.turn_id)),
         )
         .await;
+    crate::turn_stopped::append(session, &record.session_id, &record.turn_id, by).await;
 }
 
 /// End an exchange a stop reached while its session waited on observers, once the
@@ -5097,6 +5115,15 @@ pub(crate) async fn end_stopped_exchange(
         return Ok(false);
     }
     if record.status == TurnStatus::Completed {
+        if !record.abort {
+            // Parked on its sub-agents only: the stop dropped their reports
+            // and had no turn to write on. The last Stop a compaction took
+            // (`compaction_stopped`) was not about this.
+            let spent = record.written_at.filter(|_| record.compaction_stopped);
+            let since = spent.unwrap_or(record.created_at);
+            let session_id = &record.session_id;
+            record.stopped_by = deps.cancels.stopper_since(session_id, Some(since));
+        }
         record.status = TurnStatus::Cancelled;
         record.updated_at = now;
         crate::state::put_turn(&deps.iii, record, cfg.session_timeout_ms).await?;
@@ -5109,6 +5136,8 @@ pub(crate) async fn end_stopped_exchange(
         TurnStatus::Failed => "failed",
         _ => "cancelled",
     };
+    let by = record.stopped_by.as_ref();
+    let reason = crate::turn_stopped::reason(&record.session_id, by, "cancelled by user");
     deps.events
         .emit_completed(
             &record.session_id,
@@ -5116,13 +5145,14 @@ pub(crate) async fn end_stopped_exchange(
             status,
             None,
             record.result_error.as_deref(),
-            Some("cancelled by user"),
+            Some(&reason),
             record.parent.as_ref(),
             record.display_parent_session_id.as_deref(),
             true,
             record.context_snapshot.as_ref(),
             crate::ask_store::open_count(deps, &record.session_id).await?,
             record.account.as_ref(),
+            record.stopped_by.as_ref(),
         )
         .await;
     crate::child_report::on_completed(deps, record, true, status);
@@ -8987,6 +9017,7 @@ mod tests {
             message,
             entry_id: "e".into(),
             origin: None,
+            sender: None,
             channel: None,
             written_at: None,
             turn_opts: None,

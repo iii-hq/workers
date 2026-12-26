@@ -458,6 +458,7 @@ mod tests {
             message: Some(message),
             custom: None,
             origin: None,
+            sender: None,
         }
     }
 
@@ -470,6 +471,7 @@ mod tests {
                 data,
             }),
             origin: None,
+            sender: None,
         }
     }
 

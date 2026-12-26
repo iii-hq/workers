@@ -52,6 +52,7 @@ pub mod reading;
 pub mod resync;
 pub mod runtime;
 pub mod search;
+pub mod sender;
 pub mod service;
 pub mod store;
 pub mod surface;

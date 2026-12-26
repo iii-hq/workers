@@ -425,6 +425,7 @@ pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     record.recall_sent = false;
     record.message_preview = None;
     record.abort = false;
+    record.stopped_by = None;
     record.exchange_finished = false;
     record.continues = false;
     record.owes_completion = false;

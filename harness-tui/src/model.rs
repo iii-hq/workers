@@ -768,6 +768,15 @@ fn custom_item(entry_id: &str, kind: &str, data: &Value, fallback: &str) -> Opti
         "compaction" => ("conversation compacted".to_string(), Tone::Info),
         "error" => (join_label("the turn failed", detail), Tone::Error),
         "notice" => (join_label("notice", detail), Tone::Warn),
+        // Another chat stopped the turn. The notice before it says that much;
+        // this one adds which.
+        "turn_stopped" => {
+            let title = data["stopped_by"]["title"].as_str()?.lines().next()?.trim();
+            if title.is_empty() {
+                return None;
+            }
+            (format!("stopped by the chat “{title}”"), Tone::Warn)
+        }
         other => (join_label(other, detail), Tone::Info),
     };
     Some(Item::Notice {
@@ -1061,6 +1070,27 @@ mod tests {
             notice.map(|n| (n.key(), n.entry_id())),
             Some(("e1#stop", "e1"))
         );
+    }
+
+    #[test]
+    fn a_turn_another_chat_stopped_names_that_chat() {
+        let stopped = |stopped_by: Value| {
+            let mut entry = entry("e_t1_stopped_by", Value::Null);
+            entry.message = None;
+            entry.custom = Some(json!({ "custom_type": "turn_stopped",
+                "data": { "turn_id": "t1", "stopped_by": stopped_by } }));
+            build_items(&[entry], false)
+        };
+        let named = json!({ "kind": "session", "session_id": "s_2", "title": "Fix login bug" });
+        let items = stopped(named);
+        let [Item::Notice { text, tone, .. }] = &items[..] else {
+            panic!("one notice");
+        };
+        assert_eq!(text, "stopped by the chat “Fix login bug”");
+        assert!(matches!(tone, Tone::Warn));
+        // The notice before it already says all there is.
+        let nameless = json!({ "kind": "session", "session_id": "s_2" });
+        assert!(stopped(nameless).is_empty());
     }
 
     #[test]
