@@ -344,6 +344,37 @@ describe('the mode that shows is the one the gate says', () => {
       expect(get().modeNotice).toEqual({ kind: 'unanswered', asked: 'full' })
     })
 
+    it.each([
+      ['it was stored meanwhile', 20_000, () => read.mockResolvedValue(full)],
+      ['nobody watches any more', 400_000, () => {}],
+    ])('is not told after the gate was away when %s', async (_, away, then) => {
+      const get = await pickFull()
+      await setEnabled(false)
+      await later(away)
+      then()
+      await setEnabled(true)
+      expect(get().loaded).toBe(true)
+      expect(get().modeNotice).toBeNull()
+    })
+
+    it('is not told any more once it was refused in the chat of before', async () => {
+      read.mockResolvedValue(base)
+      const get = await mount()
+      let refuse: (error: unknown) => void = () => {}
+      set.mockReturnValueOnce(
+        new Promise((_, reject) => {
+          refuse = reject
+        }),
+      )
+      await act(async () => void get().setMode('full'))
+      await act(async () => mounted?.unmount())
+      const again = await mount()
+      expect(again().modeNotice).toEqual({ kind: 'unanswered', asked: 'full' })
+      await act(async () => refuse(new Error('no')))
+      await later(10_000)
+      expect(again().modeNotice).toBeNull()
+    })
+
     it('is told again when the chat is opened again, until it is known', async () => {
       await pickFull()
       await act(async () => mounted?.unmount())

@@ -145,13 +145,16 @@ export function useApprovalSettings(
         } else {
           setSettings(fetched)
         }
+        // What is still true of a line from before the gate was away.
         const mayCome = watched.get(sessionId)
-        if (
-          mayCome?.asked &&
-          mayCome.asked !== fetched.mode &&
-          Date.now() < mayCome.until
-        )
-          setModeNotice({ kind: 'unanswered', asked: mayCome.asked })
+        if (mayCome?.asked === fetched.mode) mayCome.asked = null
+        const asked =
+          mayCome && Date.now() < mayCome.until ? mayCome.asked : null
+        setModeNotice((n) => {
+          if (n?.kind === 'refused') return n
+          if (asked) return { kind: 'unanswered', asked }
+          return n?.kind === 'late' && n.mode === fetched.mode ? n : null
+        })
         readRef.current = true
         setLoaded(true)
       } catch (err) {
@@ -193,6 +196,8 @@ export function useApprovalSettings(
         if (!read) continue
         const mayCome = watched.get(sessionId)
         if (mayCome?.asked === read.mode) mayCome.asked = null
+        if (!mayCome?.asked)
+          setModeNotice((n) => (n?.kind === 'unanswered' ? null : n))
         if (read.mode !== shownRef.current)
           setModeNotice({ kind: 'late', mode: read.mode })
         setSettings(read)
