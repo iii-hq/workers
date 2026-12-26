@@ -108,7 +108,9 @@ Consumer-facing:
   permission questions answered by the person (chat-harnesses H32); a direct
   call that names `harness` is refused (`delegation_outside_turn`). The task is
   typed as a message: it cannot start with `!`, `/`, `&` or `#`, nor hold a
-  control character.
+  control character. `options.isolation: "worktree"` gives the child a git
+  worktree and branch of its own, from the commit the parent has checked out
+  (its uncommitted changes stay out); the answer and the child's end name both.
 - `harness::observe` / `harness::unobserve` — the agent's observe functions,
   intercepted by the turn loop for the calling session (see Agent observers).
   Called directly (outside a turn) they need `session_id`, the session to act
@@ -162,7 +164,8 @@ Console and app control-plane (internal, list them with
 `engine::functions::list { include_internal: true }`): `harness::folders::list`
 / `upsert` / `delete` (the saved-folder catalogue, formerly
 `harness::projects::*`), `harness::projects::create` / `update` / `delete` /
-`assign` (refusals are one JSON object in the error: `{code, message}` with
+`assign` / `confirm-scripts` (the person's yes to the commands of a project's
+scripts; refusals are one JSON object in the error: `{code, message}` with
 `name_taken`, `folder_taken`, `bad_name`, `bad_color`, `no_folders`,
 `too_many_folders`, `folder_not_absolute`, `not_found`), `harness::context-items`
 (the context pane: subagents, pull requests, links, attachments, images and side

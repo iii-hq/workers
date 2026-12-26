@@ -1437,10 +1437,11 @@ it does not know.
 | Function | Request | Response |
 |---|---|---|
 | `harness::projects::list` | `{ version: 2 }` | `{ version: 2, revision, projects }` |
-| `harness::projects::create` | `{ name, color, folders, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
-| `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
+| `harness::projects::create` | `{ name, color, folders, account?, autocompact?, skip_permissions?, worktree?, scripts?, bring_existing? }` | `{ project, moved }` |
+| `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, worktree?, scripts?, bring_existing? }` | `{ project, moved }` |
 | `harness::projects::delete` | `{ id }` | `{ released }` |
 | `harness::projects::assign` | `{ session_ids, project: <id> \| "none" }` | `{ updated }` |
+| `harness::projects::confirm-scripts` | `{ project_id, scripts: [{ id, command }] }` | `{ project }` |
 
 Like every harness control-plane function these are internal: they stay
 off the default `engine::functions::list` (list them with
@@ -1480,6 +1481,44 @@ reads as `inherit`. A stored value this harness cannot read (written by hand,
 or by a later harness) is kept as written until an update sets it, but counts
 as `off`, and `list` and the writes answer it as `{ mode: "off" }` (see
 [Skipping Claude Code's permission prompts](#claude-code-accounts)).
+Its `worktree` is `{ mode: "inherit" }` (the default: the Chat settings'
+`worktrees.new_chats`), `{ mode: "on" }` or `{ mode: "off" }`: whether a new
+chat in the project gets a git worktree of its own. `base` names the branch
+it starts from (the repository's default branch when absent). `from_remote`
+says whether that branch is fetched first; a project that leaves it out
+follows the Chat settings' `worktrees.from_remote`, with `on` as with
+`inherit`. Its `scripts` are at most 50
+`{ id, name, command, icon?, on_worktree_create?, wait?, on_done? }`, written
+as a whole list; one of them can run in each new worktree (`wait` holds the
+agent until it ends) and one when the chat is done. The harness stores both
+and runs neither.
+
+**A person says yes to each script.** No script should run before a person has
+seen its command. `harness::projects::confirm-scripts { project_id, scripts: [{
+id, command, on_worktree_create?, on_done? }] }` stores that yes for the scripts
+named; the project's others keep what they have. The command and both flags (an
+absent one is `false`) have to be exactly the stored ones, or nothing is kept
+(`scripts_changed`, with the ids that differ in `scripts`; after an edit at that
+very moment, the yes to the others can stay); an unknown project is
+`not_found`. In every answer that carries a project, a script with a yes has
+`confirmed: true`, worked out as it is read; the others have no such key.
+Whoever runs a script checks it first.
+
+The yes is a digest of the command and the two flags in the private state scope
+`harness_confirmed_scripts`, not in the project's record. A new name, icon or
+place in the list keeps it. A changed command loses it, and so does a script that
+now runs by itself; a removed script or project takes it along. When dropping it
+fails (it is logged), the edit stands: that yes counts again only for the very
+script the person saw. A `confirmed` in
+`create` or `update` is ignored, so a client can send back what it got. When the
+store can't be read, nothing counts as confirmed.
+
+**Who can say yes.** Only the person's own clients, by the name their connection
+has at the engine: the ADE's pages (`browser:<8 hex digits>`) and the iii apps
+(`ide-android-…`, `ide-apple-…`, `iii-desktop-…`). Every other caller is refused
+(`person_only`): an agent's turn, an observer, any worker, and the command line
+(`iii call` connects as `iii-cli:call`). It goes by the name a connection gives
+itself, so it is a rule for clients, not a sandbox.
 
 **Descriptions.** `harness::set-description { description, title?, work_remains }` is a
 tool the model gets in every turn (with its own description, in the cached
@@ -1546,7 +1585,7 @@ wrote since is never replaced.
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
-claude_code: { skip_permissions } }`
+claude_code: { skip_permissions }, worktrees: { new_chats, from_remote } }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations after their first turn);
 `harness::chat-settings::set { patch }` merges the patch into the stored
@@ -1568,6 +1607,11 @@ which is not stored. A `claude_code` that is not an object, another key in it,
 or a `skip_permissions` that is not a boolean is `bad_setting`, with `field`
 naming it (`claude_code`, `claude_code.<key>` or
 `claude_code.skip_permissions`).
+
+`worktrees` is `{ new_chats, from_remote }`: whether new chats get a git
+worktree of their own in the projects that inherit it (`false` until someone
+turns it on), and whether its base branch is fetched first (`true`). It is
+stored in `harness-chat` and always in the answer, like `claude_code`.
 
 `default_model` is the model new conversations start with on this engine, for
 every device: the last one picked for a new conversation, also set from
@@ -2573,7 +2617,7 @@ knows the turn is an agent's sub-agent, the `model` and `provider` it named,
 caller's folder or `options.filesystem_root` when that folder lies inside
 it, with its links resolved (the path checked is the path used; the worker
 refuses to start where a link has moved it since). The answer is
-`{ child_session_id, child_turn_id, reused, report }`, and the child's end
+`{ child_session_id, child_turn_id, reused, report, worktree? }`, and the child's end
 notifies the parent like an iii child's: `[notification] child <name> finished:
 …`, then the last reply the child's agent wrote, quoted between
 `<sub_agent_reply>` lines and framed as the sub-agent's own output, not the
@@ -2651,6 +2695,48 @@ stays the one it started in. A spawn of this kind is refused,
 - `delegation_outside_turn` `{ harness }`: a direct call of `harness::spawn`
   (a guest's code, a client) names `harness`; only an agent's turn vouches for
   the parent.
+
+### A sub-agent in its own git worktree
+
+`options.isolation: "worktree"` on an agent's `harness::spawn` gives the child
+a new git worktree, on a branch of its own, in whichever harness it runs:
+
+```json
+{ "task": "Fix the flaky test and commit it", "display": { "name": "Fixer" },
+  "options": { "isolation": "worktree" } }
+```
+
+The harness makes it with the `ide` worker's `shell::worktree::create` before
+the child starts, from the commit the parent has checked out, never from the
+remote. The parent's uncommitted changes are not in it. The child's folder is
+that worktree (the subfolder the parent works in, where it has one) and
+nothing else: it gets no copy of the parent's folder grants, and the child of a
+session held to its folder is held to the worktree.
+
+The answer names it, `worktree { branch, folder, note? }`, and so do the
+notification of the child's end and the child's session metadata (`worktree
+{ branch, folder }`). The parent takes the work over by merging the branch.
+Another spawn into the child's `session_id` finds it in the same worktree, also
+after a task that named another folder or a move of its own; when its folder
+there is gone, it is refused (`no_worktree`). The harness never removes one.
+
+A spawn makes at most one worktree: it is stored as dispatched first, so after
+a restart in between it answers `interrupted`. It is made after everything else
+about the spawn was checked; one that fails after that leaves the worktree
+behind, named in the harness's log. Refused, `harness/rejected`, with nothing
+started:
+
+- `no_worktree`: none could be made (no git repository, no commit yet, no
+  `ide` worker that can), or the reused session has none of its own, or its
+  folder there is gone. Also when
+  the parent is held to a subfolder that the commit does not have: the child
+  would see the whole repository. The child never runs in the parent's folder
+  instead.
+- `isolation_names_folder`: `options.filesystem_root` is set too.
+- `isolation_outside_turn`: a direct call, which has no folder and commit to
+  start from. Call `shell::worktree::create` and pass its folder as
+  `options.filesystem_root`.
+- `parent_stopping` `{ turn_id }`: the parent was stopped meanwhile.
 
 ### Switching a chat's harness
 

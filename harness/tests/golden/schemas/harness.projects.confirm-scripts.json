@@ -1,0 +1,157 @@
+{
+  "function_id": "harness::projects::confirm-scripts",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "SeenScript": {
+        "description": "A script as the person saw it.",
+        "properties": {
+          "command": {
+            "description": "The whole command, as the project's record has it.",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "on_done": {
+            "default": false,
+            "description": "Whether it runs when a chat is archived, as the project's record has it.",
+            "type": "boolean"
+          },
+          "on_worktree_create": {
+            "default": false,
+            "description": "Whether it runs in each new worktree, as the project's record has it.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "command",
+          "id"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "project_id": {
+        "type": "string"
+      },
+      "scripts": {
+        "description": "The scripts the person said yes to. The project's others keep what they have.",
+        "items": {
+          "$ref": "#/definitions/SeenScript"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "project_id",
+      "scripts"
+    ],
+    "title": "ConfirmScriptsRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Project": {
+        "description": "One project.",
+        "properties": {
+          "account": {
+            "additionalProperties": true,
+            "default": {
+              "mode": "global"
+            },
+            "description": "The project's Claude Code account (phase 4); `{mode: \"global\"}` until then. Kept whole, whatever fields it carries.",
+            "type": "object"
+          },
+          "accounts": {
+            "additionalProperties": true,
+            "description": "Its account in every other family that pins it, by family id, as `account` (harness-hub D112): `{codex: {mode: \"pinned\", account_id}}`. Absent while it follows each one's default account.",
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "autocompact": {
+            "additionalProperties": true,
+            "default": {
+              "mode": "inherit"
+            },
+            "description": "The project's autocompact setting (phase 3); `{mode: \"inherit\"}` until then. Kept whole, whatever fields it carries.",
+            "type": "object"
+          },
+          "color": {
+            "description": "One of `COLORS`: `blue`, `purple`, `teal`, `green`, `amber`, `rose`, `peach`, `periwinkle`, `coral`, `matcha`, `orchid`, `titanium`.",
+            "type": "string"
+          },
+          "created_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "folders": {
+            "description": "1-20 absolute, normalised folders on the engine's computer.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "description": "`prj_` + a ULID, made by the server.",
+            "type": "string"
+          },
+          "name": {
+            "description": "1-40 characters, trimmed, unique on the engine without regard to case.",
+            "type": "string"
+          },
+          "scripts": {
+            "description": "The project's scripts: `{id, name, command, icon?, on_worktree_create?, wait?, on_done?}`. In an answer, a script whose command a person said yes to (`harness::projects::confirm-scripts`) has `confirmed: true`. It is never stored: sent, it is ignored.",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "skip_permissions": {
+            "additionalProperties": true,
+            "default": {
+              "mode": "inherit"
+            },
+            "description": "Whether the project's Claude Code conversations skip permission prompts (claude-code-skip-permissions §2): `{mode: \"inherit\"}` (the default: the global Chat setting), `{mode: \"on\"}` or `{mode: \"off\"}`. A record stored before it reads as inherit; a stored value this harness cannot read is kept as written, and counts (and lists) as off (D10).",
+            "type": "object"
+          },
+          "updated_at_ms": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "worktree": {
+            "additionalProperties": true,
+            "default": {
+              "mode": "inherit"
+            },
+            "description": "Whether a new chat in the project gets a git worktree of its own: `{mode: \"inherit\" | \"on\" | \"off\", base?, from_remote?}`. `inherit` follows the Chat setting's `worktrees.new_chats`. The worktree starts from `base` (absent: the repository's default branch). `from_remote` says whether that is fetched first; absent, the Chat setting's `worktrees.from_remote` decides, for `on` as for `inherit`.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "color",
+          "created_at_ms",
+          "folders",
+          "id",
+          "name",
+          "updated_at_ms"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "project": {
+        "$ref": "#/definitions/Project"
+      }
+    },
+    "required": [
+      "project"
+    ],
+    "title": "ConfirmScriptsResponse",
+    "type": "object"
+  }
+}
