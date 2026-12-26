@@ -1,6 +1,7 @@
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { Lock, X } from '@iii-workers/icons'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { ChatUnlessInItsWindow } from '@/components/chat/ChatInItsWindow'
 import { ChatView } from '@/components/chat/ChatView'
 import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
@@ -163,37 +164,39 @@ export function DecisionSideChat({
         />
       ) : null}
       {conversation && ctx ? (
-        <ChatView
-          key={conversation.id}
-          conversation={conversation}
-          side={{
-            since,
-            fromEntry: from,
-            empty: (
-              <p className="decision-muted">
-                Ask the copy about this pending decision.
-              </p>
-            ),
-            autoFocus: true,
-            quote: own.some((message) => message.role === 'user')
-              ? null
-              : quote,
-            onQuoteSent: () => {},
-            quotes: sideChatQuotes(conversation),
-            onJumpToQuote: () => {},
-            compact: true,
-          }}
-          backend={ctx.backend}
-          modelOptions={ctx.modelOptions}
-          catalogLoading={ctx.catalogLoading}
-          density="dock"
-          onUpdateModel={ctx.setModel}
-          onUpdateThinkingLevel={ctx.setThinkingLevel}
-          onUpdateWorkingDir={ctx.setWorkingDir}
-          onAppendMessage={ctx.appendMessage}
-          onPatchMessage={ctx.updateMessage}
-          onCompactConversation={ctx.compactConversation}
-        />
+        <ChatUnlessInItsWindow conversation={conversation} header={false}>
+          <ChatView
+            key={conversation.id}
+            conversation={conversation}
+            side={{
+              since,
+              fromEntry: from,
+              empty: (
+                <p className="decision-muted">
+                  Ask the copy about this pending decision.
+                </p>
+              ),
+              autoFocus: true,
+              quote: own.some((message) => message.role === 'user')
+                ? null
+                : quote,
+              onQuoteSent: () => {},
+              quotes: sideChatQuotes(conversation),
+              onJumpToQuote: () => {},
+              compact: true,
+            }}
+            backend={ctx.backend}
+            modelOptions={ctx.modelOptions}
+            catalogLoading={ctx.catalogLoading}
+            density="dock"
+            onUpdateModel={ctx.setModel}
+            onUpdateThinkingLevel={ctx.setThinkingLevel}
+            onUpdateWorkingDir={ctx.setWorkingDir}
+            onAppendMessage={ctx.appendMessage}
+            onPatchMessage={ctx.updateMessage}
+            onCompactConversation={ctx.compactConversation}
+          />
+        </ChatUnlessInItsWindow>
       ) : !error ? (
         <div
           role="status"

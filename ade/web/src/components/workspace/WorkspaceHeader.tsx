@@ -16,6 +16,7 @@ import { MobileWorkspaceMenu } from '@/components/workspace/MobileWorkspaceMenu'
 import { TabLimitNotice } from '@/components/workspace/TabLimitNotice'
 import { TabStrip } from '@/components/workspace/TabStrip'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
+import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import type { ThemePreference } from '@/hooks/use-theme'
 import type { UseWorkspaceTabsReturn } from '@/hooks/use-workspace-tabs'
 import { shortcutChord } from '@/lib/keybindings/chord'
@@ -40,6 +41,55 @@ export interface WorkspaceHeaderProps {
   onOpenPalette: () => void
   theme: ThemePreference
   onThemeChange: (theme: ThemePreference) => void
+  /** A chat's own window: no tabs and no controls, the chat's header is
+      enough. Only a phone's panel dots stay. */
+  bare?: boolean
+}
+
+function PanelDots({
+  columns,
+  index,
+  onChange,
+}: {
+  columns: number
+  index: number
+  onChange: (index: number) => void
+}) {
+  return (
+    <nav
+      className="flex items-center"
+      aria-label={`panel ${index + 1} of ${columns}`}
+    >
+      {columns <= 7 ? (
+        Array.from({ length: columns }, (_, panel) => (
+          <Pressable
+            // biome-ignore lint/suspicious/noArrayIndexKey: panel dots are positional
+            key={panel}
+            aria-label={`show panel ${panel + 1}`}
+            aria-current={panel === index ? 'true' : undefined}
+            onClick={() => onChange(panel)}
+            className="flex h-control-touch w-6 items-center justify-center rounded-md"
+          >
+            <span
+              className={cn(
+                'size-1.5 rounded-full transition-colors duration-(--motion-duration-control)',
+                panel === index ? 'bg-primary' : 'bg-secondary',
+              )}
+              aria-hidden
+            />
+          </Pressable>
+        ))
+      ) : (
+        <Pressable
+          aria-label="show next panel"
+          onClick={() => onChange((index + 1) % columns)}
+          className="flex h-control-touch items-center rounded-md px-2 font-mono text-body text-muted-foreground tabular-nums"
+        >
+          {index + 1} / {columns}
+        </Pressable>
+      )}
+    </nav>
+  )
 }
 
 /**
@@ -66,17 +116,32 @@ export function WorkspaceHeader({
   onOpenPalette,
   theme,
   onThemeChange,
+  bare = false,
 }: WorkspaceHeaderProps) {
   const { extPageTitles, screenOptions } = useScreenOptions()
   const screenIcons = useMemo(
     () => new Map(screenOptions.map((option) => [option.value, option.icon])),
     [screenOptions],
   )
+  const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const columns = tabColumns(workspace.activeTab)
   const paletteBinding = bindingsFor('palette.toggle')[0] ?? 'Mod+K'
   const paletteTitle = hoverTitle('Search and commands', 'palette.toggle')
   const limitTitle = tabLimitReachedTitle(workspace.tabLimit)
+
+  if (bare)
+    return phone ? (
+      <div className="app-safe-top flex shrink-0 justify-center bg-background">
+        {columns > 1 ? (
+          <PanelDots
+            columns={columns}
+            index={mobilePanelIndex}
+            onChange={onMobilePanelIndexChange}
+          />
+        ) : null}
+      </div>
+    ) : null
 
   return (
     <>
@@ -99,45 +164,11 @@ export function WorkspaceHeader({
         <div className="flex h-12 min-w-12 items-center justify-center">
           {columns > 1 ? (
             // Phones show one panel at a time: tap a dot to switch panels.
-            <nav
-              className="flex items-center"
-              aria-label={`panel ${mobilePanelIndex + 1} of ${columns}`}
-            >
-              {columns <= 7 ? (
-                Array.from({ length: columns }, (_, index) => (
-                  <Pressable
-                    // biome-ignore lint/suspicious/noArrayIndexKey: panel dots are positional
-                    key={index}
-                    aria-label={`show panel ${index + 1}`}
-                    aria-current={
-                      index === mobilePanelIndex ? 'true' : undefined
-                    }
-                    onClick={() => onMobilePanelIndexChange(index)}
-                    className="flex h-control-touch w-6 items-center justify-center rounded-md"
-                  >
-                    <span
-                      className={cn(
-                        'size-1.5 rounded-full transition-colors duration-(--motion-duration-control)',
-                        index === mobilePanelIndex
-                          ? 'bg-primary'
-                          : 'bg-secondary',
-                      )}
-                      aria-hidden
-                    />
-                  </Pressable>
-                ))
-              ) : (
-                <Pressable
-                  aria-label="show next panel"
-                  onClick={() =>
-                    onMobilePanelIndexChange((mobilePanelIndex + 1) % columns)
-                  }
-                  className="flex h-control-touch items-center rounded-md px-2 font-mono text-body text-muted-foreground tabular-nums"
-                >
-                  {mobilePanelIndex + 1} / {columns}
-                </Pressable>
-              )}
-            </nav>
+            <PanelDots
+              columns={columns}
+              index={mobilePanelIndex}
+              onChange={onMobilePanelIndexChange}
+            />
           ) : (
             // One panel: the bar's middle carries the mark, as the desktop
             // bar does, so the header reads as the app's and not as a gap.

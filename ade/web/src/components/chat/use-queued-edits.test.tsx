@@ -3,6 +3,7 @@
 import { act, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { chatSendsSettled, heldMessage } from '@/lib/chat-sends'
 import type { UserMessage } from '@/types/chat'
 import { useQueuedEdits } from './use-queued-edits'
 
@@ -248,6 +249,28 @@ describe('useQueuedEdits', () => {
     // Delivered already: its row stays until the transcript row lands.
     expect(hook.result.current.drafts).toEqual([queued])
     expect(hook.result.current.edits.held.size).toBe(0)
+  })
+
+  it('counts as under way from browsing until the words are in the draft', async () => {
+    const underWay = async () => !(await chatSendsSettled('c1', 5))
+    const answer = deferred<boolean>()
+    const { hook, keepAsDraft } = setup({ removeQueued: () => answer.promise })
+    act(() => void hook.result.current.edits.reserve('q1'))
+    // Browsed twice is still one message.
+    act(() => void hook.result.current.edits.reserve('q1'))
+    // Nothing goes on by itself while the person edits it.
+    expect(heldMessage()).toContain('still editing a queued message')
+    act(() =>
+      hook.result.current.edits.abandon('q1', {
+        text: 'half edited',
+        attachments: [],
+      }),
+    )
+    expect(heldMessage()).toBeNull()
+    expect(await underWay()).toBe(true)
+    await act(async () => answer.resolve(true))
+    expect(keepAsDraft).toHaveBeenCalledOnce()
+    expect(await underWay()).toBe(false)
   })
 
   it('moves an abandoned edit into the draft instead of losing it', async () => {

@@ -44,6 +44,7 @@ import {
   savePaneChat,
 } from '@/lib/chat-pane-selection'
 import { onChatDialogRequest, onChatShownRequest } from '@/lib/chat-requests'
+import { chatWindowSession } from '@/lib/chat-window-identity'
 import { sendDraftWhenReady } from '@/lib/composer-insert'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { errText } from '@/lib/errors'
@@ -57,6 +58,7 @@ import {
 import { saveNewChatNoProject } from '@/lib/storage'
 import { cn } from '@/lib/utils'
 import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
+import { ChatUnlessInItsWindow } from './ChatInItsWindow'
 import { ChatView } from './ChatView'
 import { ClaudeAccountsDialogHost } from './ClaudeAccountsDialog'
 import { ConversationLoadNotice } from './ConversationLoadNotice'
@@ -156,6 +158,7 @@ export function ChatPanel({
     retryConversations,
     missingConversationIds,
     restoreDraft,
+    openConversationInPanel,
   } = useConversationsCtx()
   const [importOpen, setImportOpen] = useState(false)
   const pinned = conversationId !== undefined
@@ -464,6 +467,8 @@ export function ChatPanel({
     (draft: NewChatDraft, { send = true }: { send?: boolean } = {}) => {
       const id = createNew({ text: draft.text, title: draft.title })
       showInPane(id)
+      // A chat's own window has no other pane for it than one beside.
+      if (chatWindowSession() !== null) openConversationInPanel(id)
       setSystemPrompt(id, draft.systemPrompt)
       // The profile first: it sets its own model and effort, and the
       // dialog's pickers (which may have overridden them) apply after.
@@ -496,6 +501,7 @@ export function ChatPanel({
       setWorkingDir,
       chooseNoProject,
       setDraftAttachments,
+      openConversationInPanel,
     ],
   )
 
@@ -781,29 +787,35 @@ export function ChatPanel({
         ) : null}
 
         {showChat && displayedConversation ? (
-          <ChatView
-            key={displayedConversation.id}
+          <ChatUnlessInItsWindow
             conversation={displayedConversation}
-            backend={backend}
-            modelOptions={modelOptions}
-            catalogLoading={catalogLoading}
-            density={density}
-            // The header is the chat's title: no tab row. Chats switch from
-            // the sidebar or the palette (⌘K), so the title gets the room.
-            panelTitle={displayedConversation.title || 'New chat'}
-            onRequestClose={onRequestClose}
-            commands={commands}
+            onClose={onRequestClose}
             onBack={narrow && !pinned ? handleBack : undefined}
-            onUpdateModel={setModel}
-            onUpdateThinkingLevel={setThinkingLevel}
-            onUpdateSpeed={setSpeed}
-            onUpdateWorkingDir={setWorkingDir}
-            onStartNewChat={handleNewChat}
-            onAppendMessage={appendMessage}
-            onPatchMessage={updateMessage}
-            onCompactConversation={compactConversation}
-            asideSide={panelSide === 'right' ? 'left' : 'right'}
-          />
+          >
+            <ChatView
+              key={displayedConversation.id}
+              conversation={displayedConversation}
+              backend={backend}
+              modelOptions={modelOptions}
+              catalogLoading={catalogLoading}
+              density={density}
+              // The header is the chat's title: no tab row. Chats switch from
+              // the sidebar or the palette (⌘K), so the title gets the room.
+              panelTitle={displayedConversation.title || 'New chat'}
+              onRequestClose={onRequestClose}
+              commands={commands}
+              onBack={narrow && !pinned ? handleBack : undefined}
+              onUpdateModel={setModel}
+              onUpdateThinkingLevel={setThinkingLevel}
+              onUpdateSpeed={setSpeed}
+              onUpdateWorkingDir={setWorkingDir}
+              onStartNewChat={handleNewChat}
+              onAppendMessage={appendMessage}
+              onPatchMessage={updateMessage}
+              onCompactConversation={compactConversation}
+              asideSide={panelSide === 'right' ? 'left' : 'right'}
+            />
+          </ChatUnlessInItsWindow>
         ) : !narrow || pinned ? (
           <section className="flex-1 flex flex-col min-w-0 min-h-0">
             <PageHeader title="Chat" onClose={onRequestClose} />
