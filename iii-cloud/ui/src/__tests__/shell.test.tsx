@@ -164,6 +164,29 @@ describe('Manage', () => {
     load.mockRestore()
   })
 
+  it('a button that mounts the pane on another environment opens that one (D-356)', async () => {
+    // The pane was on production, what is read of it is there already, and "Take it to production" leads to another.
+    const h = await mount(live, ctx({ at: 'env', env: ENV.id }, 1))
+    ui.panes['iii-cloud:context:t'] = `${performance.timeOrigin}:1`
+    ui.panes['iii-cloud:route:t'] = { at: 'env', env: ENV.id }
+    await act(async () => root.render(null))
+    await act(async () =>
+      root.render(
+        <CloudPage
+          host={h.host}
+          panelSide="right"
+          tabId="t"
+          onRequestClose={() => undefined}
+          {...ctx({ at: 'env', env: 'e-dev' }, 2)}
+        />,
+      ),
+    )
+    expect(uses(h).map((c) => c.payload)).toEqual([
+      { path: '/home/you/workspaces/registry', environment_id: 'e-dev', mode: 'worktree' },
+    ])
+    expect(text()).not.toContain('was opened in another tab')
+  })
+
   it('a stored env route restored on mount whose env is not selected opens the selected one, with no project::use', async () => {
     ui.panes['iii-cloud:route:t'] = { at: 'env', env: 'e-dev' }
     const h = await mount(live)

@@ -148,7 +148,8 @@ export function CloudPage({
   const want = state === 'switching' ? env : null
   const asked = useRef<string | null>(null)
   useEffect(() => {
-    if (state === 'selected') navigated.current = false
+    // Not of the route that a `panels.open` is about to change: in a pane that mounts with it, both are said at once.
+    if (state === 'selected' && (!ctxId || ctxId === seen)) navigated.current = false
     if (!want) {
       asked.current = null
       return
