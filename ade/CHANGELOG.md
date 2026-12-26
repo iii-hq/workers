@@ -4,6 +4,18 @@
 
 ### Changed
 
+- **Folder and branch leave the composer once a chat has started.** The row above the message box is
+  there while you choose them, and goes with your first message. It comes back when that message
+  was refused, and when the folder is gone or can't be reached. Afterwards both are in the
+  Context pane under Project ("Change folder…", and the branch), in a phone's chat settings, and in
+  the palette as "Change folder" and "Change branch". While that pane is
+  closed or shows a side chat, or with its Project section hidden, the composer has a folder button
+  instead. A narrow composer leaves it out where the pane has the folder.
+  To keep the row as it was: Settings › Chat › "Keep folder and branch above the composer", or
+  "Always show above the composer" in the pane's folder menu.
+- **The model's name stays readable in a narrow composer.** In the message box itself the harness
+  is only its logo (its name is in the tooltip), and the decision model and memory are icons. The
+  permissions, the agent and the effort fold earlier than before, one after the other.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP

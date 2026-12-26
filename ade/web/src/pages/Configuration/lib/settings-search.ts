@@ -244,7 +244,10 @@ export function buildSettingsSearchIndex(
   }
   return {
     docs: indexed,
-    vocabulary: [...vocabulary].filter((word) => word.length >= 3),
+    // "the" is nobody's search, and close to many a typo.
+    vocabulary: [...vocabulary].filter(
+      (word) => word.length >= 3 && word !== 'the',
+    ),
   }
 }
 

@@ -872,14 +872,38 @@
   container-type: inline-size;
 }
 
+/* The harness in the composer's own line is its mark, at any width: its
+   name took the room of the model's. In the tray above it keeps both. */
+:is(.composer-desktop-toolbar, .composer-mobile-toolbar)
+  [data-harness-trigger]
+  :is(.composer-fold-label, [data-iii-icon="chevron-down"]) {
+  display: none;
+}
+
 /* Every picker stays in the row and folds to its icon as the row narrows,
    least important first, so the model's name is the last to give way. The
-   choice stays in each trigger's accessible name. Order: memory, the ACP
-   agent's mode and permissions first, then the judge (the judge worker
-   folds its own picker at the same width, judge/ui/styles.css), then the
-   agent and the harness. */
-@container (max-width: 40rem) {
-  .composer-fold:is([data-fold="memory"], [data-fold="permissions"])
+   choice stays in each trigger's accessible name. The widths are the row's
+   own, 20px less than the composer's 760 at most; with every control there
+   the name keeps some 70px at each of them. Order: the judge and memory
+   (from the start: unfolded they leave the name nothing at 760), the
+   permissions and the ACP agent's mode, the agent, then the effort. The
+   judge worker's own rule folds its picker at 36rem, too late for a row that
+   holds the harness as well. */
+@container (max-width: 48rem) {
+  .composer-fold[data-fold="controls"]
+    :is(
+      .composer-fold-label,
+      .judge-ui-session-trigger-label,
+      .judge-ui-session-trigger > svg:last-child
+    ),
+  .composer-fold[data-fold="memory"]
+    :is([data-slot="select-label"], [data-slot="select-chevron"]) {
+    display: none;
+  }
+}
+
+@container (max-width: 44rem) {
+  .composer-fold[data-fold="permissions"]
     :is([data-slot="select-label"], [data-slot="select-chevron"]) {
     display: none;
   }
@@ -890,19 +914,7 @@
   }
 }
 
-@container (max-width: 36rem) {
-  .composer-fold[data-fold="controls"] .composer-fold-label {
-    display: none;
-  }
-}
-
-@container (max-width: 30rem) {
-  /* The effort gives way before the model's name: a squeezed row read
-     "S.. H", and picking an agent with its own effort shifted the row. */
-  .composer-desktop-toolbar .composer-model-effort {
-    display: none;
-  }
-
+@container (max-width: 40rem) {
   .composer-fold[data-fold="agent"]
     :is(
       .composer-agent-label,
@@ -915,10 +927,32 @@
     justify-content: center;
     min-width: 32px;
   }
+}
 
-  /* The harness keeps its mark: its name took the room of the model's. */
-  .composer-desktop-toolbar [data-harness-trigger]
-    :is(.composer-fold-label, [data-iii-icon="chevron-down"]) {
+@container (max-width: 36rem) {
+  /* The effort gives way before the model's name: a squeezed row read
+     "S.. H", and picking an agent with its own effort shifted the row. */
+  .composer-desktop-toolbar .composer-model-effort {
+    display: none;
+  }
+}
+
+/* Two chats side by side: only icons are left, so they close up, and the
+   model gives its chevron for its name. The folder is in the Context pane,
+   one click away. */
+@container (max-width: 30rem) {
+  .composer-desktop-toolbar [data-folder-in-pane] {
+    display: none;
+  }
+
+  .composer-shell .composer-desktop-toolbar > * {
+    gap: 0;
+  }
+
+  .composer-desktop-toolbar
+    .composer-model
+    [aria-haspopup]
+    > [data-iii-icon="chevron-down"] {
     display: none;
   }
 }

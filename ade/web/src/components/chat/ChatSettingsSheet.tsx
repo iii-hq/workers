@@ -5,7 +5,7 @@ import {
   SlidersHorizontal,
   Sparkles,
 } from '@iii-workers/icons'
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useRef, useState } from 'react'
 import { FullModeConfirmContent } from '@/components/permissions/FullModeConfirmDialog'
 import { PermissionModePickerPanel } from '@/components/permissions/PermissionModePicker'
 import { FolderGlyph } from '@/components/projects/ProjectDot'
@@ -92,6 +92,8 @@ interface ChatSettingsSheetProps {
    * live here, under the model, instead of on the one-row toolbar.
    */
   controls?: ReactNode
+  /** A worker's controls that belong to the folder (its branch). */
+  projectControls?: ReactNode
   /** An ACP agent's mode and other options for this chat; null hides them. */
   agentOptions?: AgentOptionsHandle | null
   /** A turn runs: an option changed now reaches the agent with the next message. */
@@ -166,6 +168,7 @@ export function ChatSettingsSheet({
   onAttachFiles,
   attachDisabled,
   controls,
+  projectControls,
   agentOptions,
   running = false,
   agentOptionsDisabled,
@@ -196,17 +199,28 @@ export function ChatSettingsSheet({
     })
   }
 
+  // Once a worker's control was here it stays, whatever page is shown and also
+  // after this closes: one that is making a worktree still moves the chat.
+  const hadControls = useRef(false)
+  if (open && projectControls) hadControls.current = true
+  const keeps = hadControls.current && Boolean(projectControls)
+  const atSettings = navigation.page === 'settings'
+
   return (
     <BottomSheet open={open} onOpenChange={handleOpenChange}>
       <BottomSheetContent
+        keepMounted={keeps}
         className={
           navigation.page === 'directory'
             ? 'mx-auto h-[min(36rem,calc(100dvh-1.5rem))] max-w-115'
             : 'mx-auto max-w-115'
         }
       >
-        {navigation.page === 'settings' ? (
+        {atSettings || keeps ? (
           <SheetPage
+            className={atSettings ? undefined : 'hidden'}
+            // The page in sight names the sheet.
+            dialogSemantics={atSettings}
             title="Chat settings"
             description="Applies to your next message."
             contentClassName="space-y-5 px-4 pb-1"
@@ -305,6 +319,11 @@ export function ChatSettingsSheet({
                   disabled={disabled || workingDirLocked}
                   onClick={() => navigation.push('directory')}
                 />
+                {projectControls ? (
+                  <div className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-1 has-[>[data-iii-ui]:only-child:empty]:hidden">
+                    {projectControls}
+                  </div>
+                ) : null}
               </SettingsSection>
             ) : null}
           </SheetPage>
@@ -327,7 +346,10 @@ export function ChatSettingsSheet({
               thinkingLevel={thinkingLevel}
               onChange={(next, effort) => {
                 const result = onModelChange(next, effort)
-                if (result instanceof Promise) onOpenChange(false)
+                if (result instanceof Promise) {
+                  navigation.reset()
+                  onOpenChange(false)
+                }
                 return result
               }}
               onThinkingLevelChange={onThinkingLevelChange}
