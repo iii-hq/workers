@@ -9,20 +9,28 @@ by hand.
 The selected source commit must contain the worker's `.deploy/workers.yaml`
 entry and public `iii.worker.yaml`. Release Control owns the exact version
 being released, but the build compiles the package-manifest version into the
-bytes (Rust `CARGO_PKG_VERSION`, Go `main.version`) and Release Control does not
-compare the two. A bump publishes one past the highest published or claimed
+bytes (Rust `CARGO_PKG_VERSION`, Go `main.version`), and Release Control does
+not compare the two. A bump publishes one past the highest published or claimed
 version, while the source manifest holds at most the last published one, so a
-worker that reports its version (sandbox-libkrun's `adapter_version`) reports
-an older one. Until Release Control refuses that mismatch, merge the manifest
-bump first (`manifest_version.py bump <manifest> --kind none --target X.Y.Z`,
-then `manifest_version.py sync-tags`), deploy that commit with the exact
-version `X.Y.Z`, and discard a failed deployment before deploying a fixed
-commit at the same version: a new bump while it is live claims the next one.
-`sync-tags` writes the version into every `Cargo.lock` and `uv.lock` that
-records the worker, including those of workers that depend on it by path, and
-also moves any other manifest still behind its published tag. `sync-lock` only
-updates the worker's own `Cargo.lock`, which leaves `cargo --locked` failing in
-its dependents.
+worker that registers with its manifest version (most Rust workers pass
+`env!("CARGO_PKG_VERSION")`) and is built from an unprepared commit reports the
+previous release's version.
+
+So prepare a release first: run [`prepare-release.yml`](../../.github/workflows/prepare-release.yml)
+with the worker and the exact version `X.Y.Z` it will publish. It runs
+`manifest_version.py prepare <worker> X.Y.Z`, which refuses a version that is
+already published, behind the worker's published history or behind its
+manifest, and writes `X.Y.Z` into the worker's manifest and every `Cargo.lock`
+and `uv.lock` that records it, including those of workers that depend on it by
+path (`sync-lock` alone would leave `cargo --locked` failing in them). It
+commits that to main as `chore(release): prepare <worker> vX.Y.Z` (nothing, when
+the manifest and its locks already carry it), waits for a usable descriptor index run on exactly
+the commit it names in the run's summary, and fails, saying to run it again,
+when main moved on before that commit was indexed. Deploy that commit with the
+exact version `X.Y.Z`, and discard a failed deployment before
+deploying a fixed commit at the same version: a new bump while it is live
+claims the next one. After publishing, `sync-manifest-versions.yml` finds the
+manifest already at the published tag.
 For Go binaries, `package.json` owns that metadata version while `go.mod`
 declares the toolchain and module dependencies. The release build stamps
 `main.version` from the descriptor's package version; see

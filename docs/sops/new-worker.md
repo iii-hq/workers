@@ -103,10 +103,11 @@ captions) and name each entry that fails; see [`screenshots.md`](screenshots.md)
 
 Commit the source metadata in `source.package_manifest`. The descriptor index
 workflow records its version at the merged source SHA, while Release Control
-selects the exact deployment target version independently. Prepare never edits
-the manifest. Ensure each declared
-bundle file exists, every binary target is supported, and OCI Docker inputs are
-fully pinned before requesting a release.
+selects the exact deployment target version independently. Release Control
+never edits the manifest. [Prepare the source commit](release.md#before-starting)
+with that version before deploying it. Ensure each declared bundle file exists,
+every binary target is supported, and OCI Docker inputs are fully pinned before
+requesting a release.
 
 New release policy belongs in Release Control. Do not add another tag-triggered
 or repository-local release orchestrator.

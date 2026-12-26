@@ -14,6 +14,10 @@ Subcommands:
                            assert the file's version equals V
     sync-tags [--remote R] write every worker's highest published tag into
                            its manifest and the repository's lockfiles
+    prepare <worker> <version> [--remote R]
+                           write the exact version a release will publish into
+                           the worker's manifest and the repository's lockfiles,
+                           so the commit a release is built from reports it
     deploy-mode <worker>   print the interface-collection mode
 
 Exit codes: 0 on success, 1 on parse / IO / mismatch failure.
@@ -123,6 +127,15 @@ def cmd_sync_lock(args: argparse.Namespace) -> int:
     return 0
 
 
+def _record_lock_version(lock_versions: dict[str, dict[str, str]], manifest: Path, version: str) -> None:
+    """Note the version a worker's lock entries take, keyed by lock file name and package."""
+    if manifest.name == "Cargo.toml":
+        lock_versions["Cargo.lock"][_lib.read_package_name(manifest)] = version
+    elif manifest.name == "pyproject.toml":
+        name = re.sub(r"[-_.]+", "-", _lib.read_package_name(manifest)).lower()
+        lock_versions["uv.lock"][name] = _lib.pep440_version(version)
+
+
 def sync_manifests(
     catalog: dict[str, _lib.WorkerSpec], tags: Iterable[str], locks: Iterable[Path]
 ) -> tuple[list[str], list[str]]:
@@ -164,11 +177,7 @@ def sync_manifests(
             version = max(current, target, key=_lib.parse_semver)
             # Locks follow the manifest even when it is already current, so a
             # hand bump that skipped its lock converges on the next run.
-            if manifest.name == "Cargo.toml":
-                lock_versions["Cargo.lock"][_lib.read_package_name(manifest)] = version
-            elif manifest.name == "pyproject.toml":
-                name = re.sub(r"[-_.]+", "-", _lib.read_package_name(manifest)).lower()
-                lock_versions["uv.lock"][name] = _lib.pep440_version(version)
+            _record_lock_version(lock_versions, manifest, version)
         except (FileNotFoundError, ValueError) as e:
             errors.append(f"{worker}: {e}")
             continue
@@ -180,19 +189,78 @@ def sync_manifests(
     return changes, errors
 
 
-def cmd_sync_tags(args: argparse.Namespace) -> int:
+def prepare_manifest(
+    catalog: dict[str, _lib.WorkerSpec], worker: str, version: str, tags: Iterable[str], locks: Iterable[Path]
+) -> str:
+    """Write the exact version a release of `worker` will publish into its manifest and every lock.
+
+    Release Control builds a worker from one source commit and chooses the
+    version afterwards, and the build compiles the manifest's version into the
+    bytes. A release cut from the commit this writes reports the version it is
+    published as. The worker must be one the catalog publishes, and the version
+    exactly in the release grammar (no surrounding whitespace) and new: not
+    already a `<worker>/v<version>` tag, not behind the published history
+    (`validate_release_history`), and not behind the manifest. Writing the version the manifest already has only
+    brings the locks along. Raises ValueError naming what is wrong; returns a
+    line saying what changed.
+    """
+    if worker not in catalog:
+        raise ValueError(f"{worker} is not a worker in the catalog")
+    if not catalog[worker].publish:
+        raise ValueError(f"{worker} is not published (publish: false in the catalog)")
+    # The exact string: it is written into the manifest as given.
+    _lib.validate_deployment_target_version(version)
+    _lib.parse_release_version(version)
+    prefix = f"{worker}/v"
+    published = [tag[len(prefix):] for tag in tags if tag.startswith(prefix)]
+    if version in published:
+        raise ValueError(f"{worker} {version} is already published ({prefix}{version})")
+    _lib.validate_release_history(version, published)
+    manifest = catalog[worker].path / str(catalog[worker].manifest)
+    if manifest.name == "pyproject.toml" and _lib.release_maturity(version) == "experimental":
+        raise ValueError(f"{worker} {version}: an experimental version has no PEP 440 spelling for pyproject.toml")
+    current = _lib.read_version(manifest)
+    if _lib.parse_semver(version) < _lib.parse_semver(current):
+        raise ValueError(f"{worker} {version} is behind its manifest's {current}")
+    lock_versions: dict[str, dict[str, str]] = {"Cargo.lock": {}, "uv.lock": {}}
+    _record_lock_version(lock_versions, manifest, version)
+    if version != current:
+        _lib.write_version(manifest, version)
+    for lock in locks:
+        _lib.sync_lock_versions(lock, lock_versions.get(lock.name, {}))
+    if version == current:
+        return f"{worker} {version} (manifest already at it; locks synced)"
+    return f"{worker} {current} -> {version}"
+
+
+def _remote_tags_and_locks(remote: str) -> tuple[list[str], list[Path]]:
+    """The remote's tags, which are authoritative for what is published, and every tracked lock."""
     root = _lib.worker_catalog_path().parents[1]
+    refs = subprocess.check_output(["git", "-C", str(root), "ls-remote", "--tags", "--refs", remote], text=True)
+    tracked = subprocess.check_output(
+        ["git", "-C", str(root), "ls-files", "-z", "--", "*Cargo.lock", "*uv.lock"], text=True
+    )
+    tags = [line.split("\trefs/tags/", 1)[1] for line in refs.splitlines() if "\trefs/tags/" in line]
+    return tags, [root / path for path in tracked.split("\0") if path]
+
+
+def cmd_prepare(args: argparse.Namespace) -> int:
     try:
-        refs = subprocess.check_output(["git", "-C", str(root), "ls-remote", "--tags", "--refs", args.remote], text=True)
-        tracked = subprocess.check_output(
-            ["git", "-C", str(root), "ls-files", "-z", "--", "*Cargo.lock", "*uv.lock"], text=True
-        )
+        tags, locks = _remote_tags_and_locks(args.remote)
+        print(prepare_manifest(_lib.read_worker_catalog(), args.worker, args.version, tags, locks))
+    except (subprocess.CalledProcessError, FileNotFoundError, ValueError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_sync_tags(args: argparse.Namespace) -> int:
+    try:
+        tags, locks = _remote_tags_and_locks(args.remote)
         catalog = _lib.read_worker_catalog()
     except (subprocess.CalledProcessError, FileNotFoundError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    tags = [line.split("\trefs/tags/", 1)[1] for line in refs.splitlines() if "\trefs/tags/" in line]
-    locks = [root / path for path in tracked.split("\0") if path]
     changes, errors = sync_manifests(catalog, tags, locks)
     for change in changes:
         print(change)
@@ -248,6 +316,12 @@ def main(argv: list[str] | None = None) -> int:
     p_st = sub.add_parser("sync-tags", help="write published tag versions into worker manifests")
     p_st.add_argument("--remote", default="origin", help="git remote whose tags are authoritative")
     p_st.set_defaults(func=cmd_sync_tags)
+
+    p_prep = sub.add_parser("prepare", help="write a release's exact version into its worker's manifest and locks")
+    p_prep.add_argument("worker", help="worker name, as in the catalog")
+    p_prep.add_argument("version", help="the exact version the release will publish")
+    p_prep.add_argument("--remote", default="origin", help="git remote whose tags are authoritative")
+    p_prep.set_defaults(func=cmd_prepare)
 
     args = p.parse_args(argv)
     return args.func(args)

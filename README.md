@@ -350,8 +350,10 @@ registered interface, and uploads only immutable, content-addressed bytes:
 
 Release Control reads that manifest and publishes the Registry version, moves
 the `@next` or `@latest` channel by compare-and-swap, creates the versioned
-GitHub release and tags the image. No workflow here knows a version, a channel
-or a Release Control endpoint.
+GitHub release and tags the image. Before building, use
+[`prepare-release.yml`](.github/workflows/prepare-release.yml) to record the
+exact release version in the source commit. Deploy that commit at the same
+version in Release Control.
 
 Step-by-step (variants, troubleshooting, rollback):
 [`docs/sops/release.md`](docs/sops/release.md).
