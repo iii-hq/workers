@@ -34,6 +34,7 @@ import {
   engineSocketUrl,
   redactEngineUrl,
   type SavedEngine,
+  setHomeEngineAddress,
 } from '@/lib/engines'
 
 export type { IIIConnectionState }
@@ -582,6 +583,7 @@ async function resolveNamespace(): Promise<string | undefined> {
     typeof value.engine_url === 'string' && value.engine_url.length > 0
       ? value.engine_url
       : undefined
+  setHomeEngineAddress(_runtimeEngineUrl)
   // Older ADE workers do not report it; `compose::*` then follows the
   // engine's "registered in namespace(s)" answer.
   _runtimeComposeNamespace =

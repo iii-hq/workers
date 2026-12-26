@@ -53,7 +53,7 @@ import {
   requestOnboardingWizard,
   SETUP_WIZARD_KEYWORDS,
 } from '@/lib/onboarding/open'
-import { usePageCommands } from '@/lib/page-commands'
+import { offeredPageCommands, usePageCommands } from '@/lib/page-commands'
 import { chatSearchEntries } from '@/lib/palette/chat-search'
 import { usePaletteSources } from '@/lib/palette/providers'
 import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
@@ -351,15 +351,10 @@ export function PaletteHost({
     // A worker-level command lives exactly as long as its worker's script
     // (the loader tears it down with the rest), so it is listed whether or
     // not that worker registers a page under the id — a worker whose UI is
-    // an overlay has none. The same page in two panes registers twice: one
-    // row.
-    const seenCommands = new Set<string>()
+    // an overlay has none.
     const pageCommandRows: PaletteEntry[] = []
-    for (const entry of pageCommands) {
+    for (const entry of offeredPageCommands(pageCommands)) {
       const page = extPages.find((candidate) => candidate.id === entry.pageId)
-      if (entry.command.enabled?.() === false) continue
-      if (seenCommands.has(entry.key)) continue
-      seenCommands.add(entry.key)
       const pageTitle = capitalised(
         entry.pageTitle ?? page?.title ?? entry.pageId,
       )

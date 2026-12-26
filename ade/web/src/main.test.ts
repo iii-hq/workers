@@ -26,6 +26,28 @@ describe('main.tsx polyfill wiring', () => {
   })
 })
 
+describe('main.tsx unsaved-work wiring', () => {
+  const src = readFileSync(new URL('./main.tsx', import.meta.url), 'utf8')
+
+  // Chromium runs `beforeunload` listeners in the order they were added,
+  // capturing or not: only the first one can keep the others quiet.
+  it('listens for followed links before worker pages load or the app renders', () => {
+    const at = src.indexOf('\nkeepPageOnFollowedLinks()')
+    expect(at).toBeGreaterThan(-1)
+    expect(at).toBeLessThan(src.indexOf('= getIiiClient()'))
+    expect(at).toBeLessThan(src.indexOf('createRoot(root)'))
+  })
+})
+
+describe('editor settings wiring', () => {
+  // A link to an editor may have to ask first; without the dialog the click
+  // would do nothing.
+  it.each(['App', 'Standalone'])('mounts the dialog in %s', (shell) => {
+    const src = readFileSync(new URL(`./${shell}.tsx`, import.meta.url), 'utf8')
+    expect(src).toContain('<EditorSettingsDialog />')
+  })
+})
+
 describe('main.tsx injectable UI readiness wiring', () => {
   const src = readFileSync(new URL('./main.tsx', import.meta.url), 'utf8')
 
