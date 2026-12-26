@@ -17,6 +17,7 @@ import {
 import { flushSync } from 'react-dom'
 import { FilesystemAccessDialog } from '@/components/permissions/FilesystemAccessDialog'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
+import { PermissionModeNotice } from '@/components/permissions/PermissionModeNotice'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import { requestProjectDialog } from '@/components/projects/project-dialog-request'
 import {
@@ -4139,6 +4140,15 @@ export function ChatView({
     ? 'chat-footer-safe px-3 pb-3 pt-2 @2xl:px-4 @2xl:pb-4'
     : 'chat-footer-safe px-3 pb-3 pt-2 @2xl:px-6 @2xl:pb-5 @5xl:px-9 @5xl:pb-6'
 
+  // It speaks of the mode that shows, so not while none does.
+  const permissionModePanel =
+    approvalSettings.loaded && approvalSettings.modeNotice ? (
+      <PermissionModeNotice
+        notice={approvalSettings.modeNotice}
+        onDismiss={approvalSettings.dismissModeNotice}
+      />
+    ) : null
+
   // Model-switch progress belongs to the composer column, like every other
   // footer notice; outside it, the panel spanned the whole pane.
   const modelSwitchPanel =
@@ -5132,6 +5142,7 @@ export function ChatView({
           <footer className={footerPad}>
             <div className="mx-auto max-w-190">
               {modelSwitchPanel}
+              {permissionModePanel}
               {/* A sub-agent's transcript is read-only, and its
                   background items are its own: their tray, and the view its
                   chips and monitor cards open. */}
@@ -5156,6 +5167,7 @@ export function ChatView({
             ) : null}
             <div className="mx-auto max-w-190">
               {modelSwitchPanel}
+              {permissionModePanel}
               {conversationsCtx ? (
                 <ActiveSubagentChips
                   className="mb-1 px-1"
