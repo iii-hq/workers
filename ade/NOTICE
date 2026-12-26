@@ -1,4 +1,4 @@
-ADE third-party notices: the logos in the console
+ADE third-party notices: logos and code in the console
 
 The logos of harnesses and model services belong to their companies and are
 used to name them. iii's own is iii's.
@@ -33,6 +33,13 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+T3 Code's too, under the same license (commit 77834a41996): the ranges of the
+appearance settings and the two wider chat columns
+(web/src/lib/appearance-prefs.ts, web/src/index.css), and the colour
+maths of themes (web/src/lib/theme/color.ts, from
+packages/shared/src/themeColors.ts) and the seed colours of the themes Grove,
+Ocean, Ember and Iris (web/src/lib/theme/themes.ts).
 
 web/src/assets/logos/acp-registry/*.svg come from the Agent Client Protocol
 registry (https://github.com/agentclientprotocol/registry, as published at

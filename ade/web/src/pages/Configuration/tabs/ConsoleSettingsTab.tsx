@@ -73,9 +73,11 @@ import {
   SettingsSection,
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
+import { AppearanceRows } from './AppearanceRows'
 import { DateTimeRows } from './DateTimeRows'
 import { HarnessesSection } from './HarnessesSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
+import { ThemeRows } from './ThemeRows'
 
 // Provider credentials + settings live in the llm-router configuration entry.
 const HARNESS_CONFIG_HASH = hashForWorkersConfiguration('llm-router')
@@ -309,7 +311,11 @@ export function ConsoleSettingsTab({
 
   return (
     <SettingsPageBody>
-      <SettingsSection id={GENERAL_ANCHOR.appearance} title="Appearance">
+      <SettingsSection
+        id={GENERAL_ANCHOR.appearance}
+        title="Appearance"
+        description="Kept on this device. Date and time formats count for everyone."
+      >
         <SettingsList>
           <SettingsRow
             id={GENERAL_ANCHOR.theme}
@@ -339,6 +345,8 @@ export function ConsoleSettingsTab({
               </Select>
             }
           />
+          <ThemeRows />
+          <AppearanceRows />
           <DateTimeRows />
         </SettingsList>
       </SettingsSection>

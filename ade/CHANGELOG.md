@@ -20,6 +20,17 @@
 
 ### Added
 
+- **Themes.** Settings, Appearance has one theme for light and one for dark: iii's own look, which
+  stays the default, or Grove, Ocean, Ember and Iris. Worker pages follow without a new version. The
+  console opens in the theme's colours at once. A theme is colours only, and each one is checked as
+  it is painted: text, buttons and status colours stay readable, also for people who can't tell red
+  from green.
+- **Code follows the theme.** The code editor, code in the chat and the Traces page lie on the chosen
+  theme's page; iii's own code colours stay and are made readable there.
+- **Contrast, chat width and panel animation in Settings, Appearance.** Contrast follows the device
+  (more where it asks for more) or is softer, standard or more; the chat's column is comfortable,
+  wide or full; panels take 0 to 400 ms to open. Each counts for this device, like the theme, and
+  has a reset. Nothing changes until something is chosen.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
