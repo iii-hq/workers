@@ -52,7 +52,7 @@ describe('surviving a remount', () => {
     readOnly: null,
     mode: null,
     size: null,
-    image: 'blob:x',
+    file: { kind: 'image', url: 'blob:x', blob: new Blob() },
   })
 
   it('keeps only unsaved buffers, and hands them back once', async () => {
@@ -66,7 +66,7 @@ describe('surviving a remount', () => {
     expect([...back.keys()]).toEqual(['a.ts'])
     expect(back.get('a.ts')?.draft).toBe('a edited')
     // An image URL was revoked with the old page.
-    expect(back.get('a.ts')?.image).toBeNull()
+    expect(back.get('a.ts')?.file).toBeNull()
     expect(takeUnsavedEdits('pane-1', '/r').size).toBe(0)
   })
 
