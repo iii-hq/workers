@@ -11,8 +11,10 @@ const entry = (id: string, role: string, timestamp: number, rest: object = {}): 
   message: { role, timestamp, ...rest },
 })
 
-export const typed = (when: number) => entry(`e_idem_key-${++keys}`, 'user', when)
+export const typed = (when: number) => entry(`e_idem_msg-${++keys}`, 'user', when)
 export const sent = (when: number) => entry(`e_${++keys}`, 'user', when)
+/** An agent that woke itself, say when its command was done. */
+export const woke = (when: number) => entry(`e_idem_wake-${++keys}`, 'custom', when)
 export const answered = (when: number, model = 'claude-opus-5-6', usd?: number) =>
   entry(`e_${++keys}`, 'assistant', when, {
     model,

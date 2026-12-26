@@ -17,7 +17,7 @@ export interface Prompt {
   readonly at: number
   family: Family
   /** The model that answered it, in `models`. */
-  m?: number
+  m?: number | undefined
 }
 
 /** One year of a person's chats: only when things happened, and what they cost. */
@@ -31,8 +31,8 @@ export interface History {
   readonly turns: (readonly [number, number, number])[]
   /** Work one agent handed to another. */
   readonly tasks: { readonly from?: number; readonly to?: number }[]
-  /** USD of every answer whose price is known, with the UTC day it came. */
-  readonly spend: { readonly day: number; readonly family: Family; readonly usd: number; readonly m?: number }[]
+  /** USD of every answer whose price is known, and when it came. */
+  readonly spend: { readonly at: number; readonly family: Family; readonly usd: number; readonly m?: number }[]
 }
 
 /** How much time one bar covers. Short histories use weeks or days. */

@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { buildHistory, type Chat } from '../src/history.ts'
 import { buildReport } from '../src/report/report.ts'
 import { yearBounds } from '../src/year.ts'
-import { answered, at, chat, DAY, HOUR, MINUTE, madeUpYear, typed } from './made-up.ts'
+import { answered, at, chat, DAY, HOUR, MINUTE, madeUpYear, sent, typed } from './made-up.ts'
 
 const report = (chats: Chat[], timeZone = 'UTC') => {
   const { from, until } = yearBounds(2026, timeZone)
@@ -69,6 +69,23 @@ test('every part of a full year is there', () => {
   )
 })
 
+test('a model without a public name is not passed over for the main model', () => {
+  const days = (count: number, from: number, model: string) =>
+    Array.from({ length: count }, (_, n) => day(`${model}-${n}`, MONDAY + (from + n) * DAY, 3, model))
+  const named = [...days(6, 10, 'claude-opus-5-6'), ...days(5, 20, 'gpt-6-astra')]
+  assert.equal(report([...days(8, 0, 'a-secret-model'), ...named]).mainModel, undefined)
+  assert.deepEqual(
+    report([...days(4, 0, 'a-secret-model'), ...named]).mainModel?.ranking.map((entry) => [
+      entry.model.name,
+      entry.days,
+    ]),
+    [
+      ['Opus 5.6', 6],
+      ['GPT-6 Astra', 5],
+    ],
+  )
+})
+
 test('the money adds up', () => {
   const { spend } = report([day('a', MONDAY, 20, 'gpt-6-astra', 2), day('b', MONDAY, 20, 'claude-secret-9', 1)])
   assert.equal(spend?.totalUsd, 60)
@@ -113,4 +130,57 @@ test('the title comes from what stands out most', () => {
   const three = ['gpt-6-astra', 'claude-opus-5-6', 'gemini-3.8-flash']
   const free = Array.from({ length: 12 }, (_, n) => day(`d${n}`, MONDAY + n * DAY, 5, three[n % 3]))
   assert.equal(report(free).title, 'freeAgent')
+})
+
+test('every other title has its own way to earn it', () => {
+  const calm = Array.from({ length: 12 }, (_, n) => day(`d${n}`, MONDAY + n * DAY, 5))
+  const sprint = report([
+    ...calm,
+    day('sprint', MONDAY + 21 * DAY, 13),
+    ...Array.from({ length: 9 }, (_, n) => day(`s${n}`, MONDAY + 21 * DAY + n * 1_000, 13)),
+  ])
+  assert.deepEqual([sprint.title, sprint.titleValue], ['speedrunner', 130])
+
+  const weekend = report(Array.from({ length: 8 }, (_, n) => day(`w${n}`, MONDAY + (5 + n * 7) * DAY, 8)))
+  assert.deepEqual([weekend.title, weekend.titleValue], ['weekendWarrior', 1])
+
+  const boss = report(
+    Array.from({ length: 80 }, (_, n) =>
+      chat(`l${n}`, [typed(MONDAY + n * DAY), answered(MONDAY + n * DAY + 90 * MINUTE)]),
+    ),
+  )
+  assert.deepEqual([boss.title, boss.titleValue], ['absenteeBoss', 90])
+
+  const children = Array.from({ length: 50 }, (_, n) => {
+    const start = MONDAY + (n % 10) * DAY + 2 * HOUR + n * MINUTE
+    return chat(`c${n}`, [sent(start), answered(start + 20_000)], { metadata: { parent_session_id: 'd0' } })
+  })
+  const manager = report([...calm, ...children])
+  assert.deepEqual([manager.title, manager.titleValue], ['middleManager', 50])
+})
+
+test('costs belong to the person’s days, also at the edges of the year', () => {
+  const paid = [
+    chat('first', [typed(at('2025-12-31T23:20:00Z')), answered(at('2025-12-31T23:30:00Z'), 'gpt-6-astra', 30)]),
+    day('a', MONDAY, 20, 'gpt-6-astra', 1),
+  ]
+  assert.deepEqual(
+    [report(paid, 'Europe/Zurich').spend?.since, report(paid, 'Europe/Zurich').spend?.peakDay],
+    ['2026-01-01', { day: '2026-01-01', usd: 30 }],
+  )
+  const late = [
+    day('a', MONDAY, 20, 'gpt-6-astra', 1),
+    chat('last', [typed(at('2027-01-01T05:00:00Z')), answered(at('2027-01-01T06:00:00Z'), 'gpt-6-astra', 30)]),
+  ]
+  assert.equal(report(late, 'America/Los_Angeles').spend?.until, '2026-12-31')
+})
+
+test('the day with the most work, cut where the person’s day ends', () => {
+  // Zurich's clocks went forward in this night, so 6 AM is an hour earlier than the day before.
+  const start = at('2026-03-29T03:00:00Z')
+  const crowd = Array.from({ length: 20 }, (_, n) => chat(`c${n}`, [typed(start), answered(start + 2.5 * HOUR)]))
+  const { workday } = report(crowd, 'Europe/Zurich')
+  assert.equal(workday?.day, '2026-03-29')
+  assert.equal(workday?.agentHours, 30)
+  assert.equal(workday?.threads.length, 20)
 })

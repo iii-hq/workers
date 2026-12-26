@@ -1,7 +1,7 @@
 // After T3 Code's `wrappedReport.ts`: see NOTICE.
 import { busiestBreak, busiestMoment, busiestWorkday, workingRuns } from './agents.ts'
 import { addDays, daysBetween, splitPeriods, type Turn, type Typed } from './days.ts'
-import { familyShares, handoffs, hoursOfDay, type ModelPrompt, mainModel, trend } from './prompts.ts'
+import { familyShares, handoffs, hoursOfDay, mainModel, trend } from './prompts.ts'
 import { spendReport } from './spend.ts'
 import { titleOf } from './title.ts'
 import { type History, MIN_PROMPTS, type Report, type Unit } from './types.ts'
@@ -95,13 +95,9 @@ export function buildReport(history: History, year: number, timeZone: string): R
         : undefined,
     away: busiestBreak(prompts, turns),
     workday: runs.length > 0 ? busiestWorkday(runs, dayOf) : undefined,
-    spend: spendReport(history, prompts),
+    spend: spendReport(history, prompts, dayOf),
     families: familyShares(periods, unit),
-    mainModel: mainModel(
-      prompts.flatMap((prompt): ModelPrompt[] =>
-        prompt.model === undefined ? [] : [{ ...prompt, model: prompt.model }],
-      ),
-    ),
+    mainModel: mainModel(prompts),
     handoffs: handoffs(tasks),
     promptsPerDay: trend(periods, unit),
     hours: hoursOfDay(prompts),

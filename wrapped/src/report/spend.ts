@@ -4,20 +4,23 @@ import type { Family, History, HistoryModel, Report } from './types.ts'
 
 const MIN_SPEND_USD = 20
 
-const utcDay = (at: number) => new Date(at).toISOString().slice(0, 10)
-
-export function spendReport(history: History, prompts: readonly Typed[]): Report['spend'] {
+export function spendReport(
+  history: History,
+  prompts: readonly Typed[],
+  dayOf: (at: number) => string,
+): Report['spend'] {
   let totalUsd = 0
   let unlistedUsd = 0
   let since = Number.POSITIVE_INFINITY
   let until = 0
   const byModel = new Map<string, { model: HistoryModel; usd: number }>()
   const byFamily = new Map<Family, number>()
-  const byDay = new Map<number, number>()
-  for (const { day, family, usd, m } of history.spend) {
+  const byDay = new Map<string, number>()
+  for (const { at, family, usd, m } of history.spend) {
     totalUsd += usd
-    since = Math.min(since, day)
-    until = Math.max(until, day)
+    since = Math.min(since, at)
+    until = Math.max(until, at)
+    const day = dayOf(at)
     byDay.set(day, (byDay.get(day) ?? 0) + usd)
     byFamily.set(family, (byFamily.get(family) ?? 0) + usd)
     const model = m === undefined ? undefined : history.models[m]
@@ -46,10 +49,10 @@ export function spendReport(history: History, prompts: readonly Typed[]): Report
     led && paid && led.family !== paid.family && led.family !== 'other' && paid.family !== 'other' && spendShare >= 0.55
       ? { promptFamily: led.family, spendFamily: paid.family, spendShare }
       : undefined
-  const [peak] = Array.from(byDay, ([day, usd]) => ({ day: utcDay(day), usd })).sort((a, b) => b.usd - a.usd)
+  const [peak] = Array.from(byDay, ([day, usd]) => ({ day, usd })).sort((a, b) => b.usd - a.usd)
   return {
-    since: utcDay(since),
-    until: utcDay(until),
+    since: dayOf(since),
+    until: dayOf(until),
     totalUsd,
     models: sorted.slice(0, 3),
     restUsd: sorted.slice(3).reduce((sum, { usd }) => sum + usd, unlistedUsd),
