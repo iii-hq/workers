@@ -171,8 +171,14 @@ export const syntaxTheme: PrismTheme = {
       ],
       style: { color: 'var(--color-syntax-attribute)' },
     },
-    { types: ['inserted'], style: { color: 'var(--color-ok)' } },
-    { types: ['deleted'], style: { color: 'var(--color-alert-strong)' } },
+    {
+      types: ['inserted'],
+      style: { color: 'var(--diff-addition, var(--color-ok))' },
+    },
+    {
+      types: ['deleted'],
+      style: { color: 'var(--diff-deletion, var(--color-alert-strong))' },
+    },
   ],
 }
 

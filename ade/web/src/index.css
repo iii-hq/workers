@@ -1522,6 +1522,48 @@
   }
 }
 
+/* A diff's colours where the person chose others than the console's green and
+   red (Settings, Diffs; `lib/diff-colors.ts` sets the attribute). Without a
+   choice nothing is set, and each place falls back to the tone it had. T3
+   Code's blue and orange, the light orange a step darker to read as text. */
+:root[data-diff-color-scheme="blue-orange"] {
+  --diff-addition: oklch(54.6% 0.245 262.881);
+  --diff-deletion: oklch(55.3% 0.195 38.402);
+  /* Behind a word, in place of `--color-ok-muted` and `--color-alert-muted`. */
+  --diff-addition-muted: color-mix(
+    in oklab,
+    var(--diff-addition) 12%,
+    transparent
+  );
+  --diff-deletion-muted: color-mix(
+    in oklab,
+    var(--diff-deletion) 12%,
+    transparent
+  );
+}
+
+/* Not `light-dark()`: inside a diff's own tree that took the dark ones. */
+:root[data-diff-color-scheme="blue-orange"][data-theme="dark"] {
+  --diff-addition: oklch(70.7% 0.165 254.624);
+  --diff-deletion: oklch(75% 0.183 55.934);
+}
+
+@utility text-diff-addition {
+  color: var(--diff-addition, var(--color-ok));
+}
+
+@utility text-diff-deletion {
+  color: var(--diff-deletion, var(--color-alert-strong));
+}
+
+@utility bg-diff-addition {
+  background-color: color-mix(
+    in oklab,
+    var(--diff-addition, var(--color-ok)) 5%,
+    transparent
+  );
+}
+
 @utility pulse-dot {
   animation: pulse-dot 1.6s ease-out infinite;
 }

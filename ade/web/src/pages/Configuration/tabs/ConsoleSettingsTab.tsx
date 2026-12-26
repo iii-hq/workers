@@ -74,6 +74,7 @@ import {
 } from '../components/primitives'
 import { GENERAL_ANCHOR } from '../lib/general-settings-index'
 import { DateTimeRows } from './DateTimeRows'
+import { DiffsSection } from './DiffsSection'
 import { HarnessesSection } from './HarnessesSection'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 
@@ -342,6 +343,8 @@ export function ConsoleSettingsTab({
           <DateTimeRows />
         </SettingsList>
       </SettingsSection>
+
+      <DiffsSection />
 
       <SettingsSection
         id={GENERAL_ANCHOR.notifications}

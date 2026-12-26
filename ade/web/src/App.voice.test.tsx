@@ -12,11 +12,15 @@ import { defaultTabs } from '@/lib/workspace-tabs'
 vi.mock('@/lib/conversations-context', () => ({
   ConversationsProvider: () => null,
 }))
-vi.mock('@/hooks/use-tab-limit', () => ({ useTabLimit: () => 5 }))
+vi.mock('@/hooks/use-tab-limit', () => ({
+  useTabLimit: () => 5,
+  usePanelsFollowChat: () => true,
+}))
 vi.mock('@/hooks/use-workspace-tabs', () => ({
   useWorkspaceTabs: () => {
     const tabs = defaultTabs()
     return {
+      chatPaneIds: [],
       tabs,
       activeTab: tabs[0],
       activeTabId: tabs[0].id,

@@ -4,6 +4,10 @@
 
 ### Changed
 
+- **"Hide whitespace" means what it means in git.** Spaces, tabs and line ends don't count wherever
+  they stand in a line, so `foo(a,b)` and `foo(a, b)` are the same; a hard space still counts.
+  It only looked past the start and the end of a line before.
+- A new file in the chat has the same colours as every other diff.
 - **One set of logos.** A harness, the service behind it and its models show the same logo in the
   same colours in the composer, the chat, the sidebar, the pickers, Settings and setup. Codex was a
   blue cloud in one place and OpenAI's mark in another. The logos are T3 Code's, and the ACP
@@ -20,6 +24,30 @@
 
 ### Added
 
+- **One set of diff settings, for every diff.** Settings has a "Diffs" section: stacked or side by
+  side, red and green or blue and orange, and whether changes in spaces, tabs and line ends are
+  hidden. The chat, the IDE, the Workers page and worker pages follow it at once. It is kept on
+  this device, like the theme. A diff in a narrow place is stacked either way, and so is a new or a
+  deleted file.
+- **Open changes when a turn finishes** (Settings, Diffs; off by default). Source control opens beside
+  the chat when at least 3 files or 50 lines changed in its folder during the turn, in every
+  harness, new files included. It stays closed when a panel or a side chat is open beside the chat,
+  or a panel was opened or closed there since the turn began; after Stop, a failure or an open
+  question; in a window under 1024 px or in the background; for a chat that isn't on screen; and in
+  a folder with more than 500 changed files before the turn. The cursor stays where it is.
+- **A diff says what it leaves out.** Hidden whitespace, with a button to show it; that only the line
+  ends changed. A screen reader hears "Added" and "Removed" with each changed line.
+- **Panels belong to their chat.** A browser or IDE panel opened from a chat is that chat's: switch
+  chats and it leaves with it, switch back and the same panel is there, at its width. The browser
+  page still lists every open browser tab. Two chats side by side each have their own. "Show in
+  every chat" in the pane menu keeps a panel whichever chat is on screen. Panels already open stay
+  in every chat. A worker page joins in with `belongsTo: 'chat'`; every other page stays shared.
+  `tabs.follow_chat: false` in the `console` configuration switches it off.
+- **What an agent opens is shown beside its own chat.** `ade::workspace::open` for the browser or
+  the IDE, called from a chat, opens it as that chat's panel and leaves every other chat and the
+  active tab alone, unless a tab already shares the page. New `conversation_id` input for agents in
+  a shell (`$III_SESSION_ID`), `belongs_to` to override whose a page is, `chat_panels` in `list`.
+  For such a panel the answer has no `tab_id` and no `column`.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it
@@ -70,6 +98,16 @@
 
 ### Fixed
 
+- **A file that changed in nearly every line no longer freezes the console.** Its diff compared each
+  old line with each new one: 3,000 re-indented lines took two seconds, 6,000 ten, 20,000 minutes,
+  with the whole page standing still, in the chat, the IDE and every worker page. After 1,000 edits
+  only the lines both sides have are compared, which is quick and gives as good a diff. What still
+  needs more than 3,000, like a long file sorted anew, is shown as removed, then added.
+  Above some 6,000 changed lines, or 25 of 1,000 characters each, the changed words aren't marked.
+  A line above the diff says so. In a file with many long lines those have no code colours. A file
+  that is this slow to compare is edited above its diff instead of in it.
+- **Hide whitespace changes the diff that is open.** It kept showing the old one until it was
+  opened again.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

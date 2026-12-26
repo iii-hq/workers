@@ -10,9 +10,9 @@ import {
   consoleConfigWriter,
 } from '@/hooks/lib/console-config-writer'
 import type { ConsoleConfigValue } from '@/lib/console-config'
-import { parseTabLimit } from '@/lib/tab-limit'
+import { parseFollowChat, parseTabLimit } from '@/lib/tab-limit'
 
-export function useTabLimit(): number {
+function useConsoleConfig(): ConsoleConfigValue | null | undefined {
   const qc = useQueryClient()
   const writer = consoleConfigWriter(qc)
   const { data } = useQuery<ConsoleConfigValue | null>({
@@ -21,5 +21,14 @@ export function useTabLimit(): number {
     staleTime: 30_000,
     retry: 1,
   })
-  return parseTabLimit(data)
+  return data
+}
+
+export function useTabLimit(): number {
+  return parseTabLimit(useConsoleConfig())
+}
+
+/** Whether panels opened from a chat belong to it (`tabs.follow_chat`). */
+export function usePanelsFollowChat(): boolean {
+  return parseFollowChat(useConsoleConfig())
 }

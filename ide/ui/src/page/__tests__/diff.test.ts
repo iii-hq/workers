@@ -29,6 +29,16 @@ describe('diffLines', () => {
     expect(sames).toEqual(['a', 'c', 'd'])
   })
 
+  it('counts many changed lines one by one, as the diff below shows them', () => {
+    const before = Array.from({ length: 3000 }, (_, i) => `line ${i}`)
+    const after = before.map((line, i) => (i % 6 === 0 ? `${line}, new` : line))
+    const ops = diffLines(before.join('\n'), after.join('\n'))
+    expect(diffTotals(ops)).toEqual({ add: 500, del: 500 })
+    expect(ops.flatMap((op) => (op.type === 'add' ? [] : [op.text]))).toEqual(before)
+    expect(ops.flatMap((op) => (op.type === 'del' ? [] : [op.text]))).toEqual(after)
+    expect(ops.at(-1)).toMatchObject({ type: 'same', oldLine: 3000, newLine: 3000 })
+  })
+
   it('falls back to a coarse replace past the edit-distance budget', () => {
     // 500 fully different lines each side: D ≈ 1000 blows the budget —
     // the result must be the whole middle as del-run then add-run, not

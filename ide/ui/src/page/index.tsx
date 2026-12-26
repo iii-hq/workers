@@ -81,7 +81,7 @@ import {
 import { type CoderInfo, coderInfo, coderReadFile, coderStatFiles, joinPath, workspaceValidate } from './coder'
 import { createTurnCache, loadDiffContents, sameDiffContents } from './diff-load'
 import { type DiffSource, diffSourceFollowsDisk } from './diff-source'
-import { DEFAULT_DIFF_OPTIONS, DiffTab, type DiffOptions, type DiffTabActions, type DiffTabState } from './DiffTab'
+import { DiffTab, type DiffTabActions, type DiffTabState } from './DiffTab'
 import { EditorTabs } from './EditorTabs'
 import { type EditorCache, EditorPane, type ReferenceDelivery, RevisionPane } from './EditorPane'
 import { keepUnsavedEdits, refreshCleanEditorCacheEntry, rejoinKeptEdits, takeUnsavedEdits } from './editor-cache'
@@ -167,6 +167,7 @@ import { describeRevert, revertTurn } from './turn-revert'
 import { useHarnessTurn, useTurnsChanged } from './turn'
 import { fetchSessionTurns, relativeToRoot, type SessionTurnSummary, turnTitle } from './turns'
 import { useCompareRefs } from './use-compare-refs'
+import { restoredDiffOptions, useDiffOptions } from './use-diff-options'
 import { useSourceControl } from './use-source-control'
 import { useWorkspaceTree } from './use-workspace-tree'
 import { WorkspaceBrowser } from './WorkspaceBrowser'
@@ -380,7 +381,12 @@ export function ShellExplorerPage({
     () => tabs.tabs.flatMap((tab) => (tab.target.kind === 'file' ? [tab.target.path] : [])),
     [tabs.tabs],
   )
-  const [diffOptions, setDiffOptions] = useState<DiffOptions>(DEFAULT_DIFF_OPTIONS)
+  const {
+    options: diffOptions,
+    change: changeDiffOptions,
+    pane: paneDiffOptions,
+    setPane: setPaneDiffOptions,
+  } = useDiffOptions()
   const [fileBump, setFileBump] = useState(0)
   // Open file tabs whose file is gone from disk (`missing-files.ts`), and
   // the persisted folder that was gone when the pane came back.
@@ -594,7 +600,7 @@ export function ShellExplorerPage({
       if (slice !== null) setExpanded(slice.expanded)
       setShowHidden(!(restored.hideDotfiles ?? false))
       if (isSideView(restored.sideView)) setSideTab(restored.sideView)
-      if (restored.diffOptions) setDiffOptions({ ...DEFAULT_DIFF_OPTIONS, ...restored.diffOptions })
+      if (restored.diffOptions) setPaneDiffOptions(restoredDiffOptions(restored.diffOptions))
       if (restored.terminalOpen) setTerminalOpen(true)
       if (restored.gitOpen) setGitOpen(true)
       if (restored.gitTab) setGitTab(restored.gitTab)
@@ -1450,7 +1456,7 @@ export function ShellExplorerPage({
       expanded,
       hideDotfiles: showHidden ? undefined : true,
       sideView: sideTab,
-      diffOptions,
+      diffOptions: paneDiffOptions,
       terminalOpen,
       terminalDock,
       terminalActive,
@@ -1468,7 +1474,7 @@ export function ShellExplorerPage({
     expanded,
     showHidden,
     sideTab,
-    diffOptions,
+    paneDiffOptions,
     terminalOpen,
     terminalDock,
     terminalActive,
@@ -2309,7 +2315,7 @@ export function ShellExplorerPage({
           title: 'Toggle word wrap',
           keywords: ['editor', 'wrap', 'lines', 'diff'],
           shortcut: 'Alt+Z',
-          run: () => setDiffOptions((value) => ({ ...value, wordWrap: !value.wordWrap })),
+          run: () => setPaneDiffOptions((pane) => ({ ...pane, wordWrap: pane.wordWrap === false })),
         },
         {
           id: 'revert-last-turn',
@@ -2971,7 +2977,7 @@ export function ShellExplorerPage({
                 sourceTitle={activeSourceTitle}
                 state={activeDiffState}
                 options={diffOptions}
-                onOptionsChange={setDiffOptions}
+                onOptionsChange={changeDiffOptions}
                 onReload={reloadActiveDiff}
                 onRevealDir={revealFolder}
                 actions={diffActions}
