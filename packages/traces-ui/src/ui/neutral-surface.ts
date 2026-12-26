@@ -1,9 +1,8 @@
 /**
- * The redesigned chrome (header, sidebar, chat pane) reads the console's
- * ink and surface tokens through Tailwind's neutral ramp. Put this on a
- * surface's root and every shared recipe inside it — tree rows, chips,
- * cards, the composer's colour-mixes — resolves to neutral without any
- * component knowing. One string, so the two themes cannot drift apart.
+ * iii's own look on the traces page: its ink and surface tokens on Tailwind's
+ * neutral ramp. A chosen theme or contrast (`html[data-theme-id]`,
+ * `html[data-contrast]`) sets those tokens itself, so there the ramp stands
+ * back and the page follows like every other.
  */
 export const NEUTRAL_SURFACE =
-  '[--color-ink:var(--color-neutral-900)] [--color-ink-faint:var(--color-neutral-500)] [--color-ink-ghost:var(--color-neutral-400)] [--color-panel:var(--color-white)] [--color-panel-raised:var(--color-neutral-50)] [--color-surface:var(--color-neutral-100)] [--color-surface-hover:var(--color-neutral-200)] [--color-surface-selected:var(--color-neutral-200)] dark:[--color-ink:var(--color-neutral-50)] dark:[--color-ink-faint:var(--color-neutral-400)] dark:[--color-ink-ghost:var(--color-neutral-500)] dark:[--color-panel:var(--color-black)] dark:[--color-panel-raised:var(--color-neutral-900)] dark:[--color-surface:var(--color-neutral-900)] dark:[--color-surface-hover:var(--color-neutral-800)] dark:[--color-surface-selected:var(--color-neutral-800)]'
+  'in-[:root:not([data-theme-id],[data-contrast])]:[--color-ink:var(--color-neutral-900)] in-[:root:not([data-theme-id],[data-contrast])]:[--color-ink-faint:var(--color-neutral-500)] in-[:root:not([data-theme-id],[data-contrast])]:[--color-ink-ghost:var(--color-neutral-400)] in-[:root:not([data-theme-id],[data-contrast])]:[--color-panel:var(--color-white)] in-[:root:not([data-theme-id],[data-contrast])]:[--color-panel-raised:var(--color-neutral-50)] in-[:root:not([data-theme-id],[data-contrast])]:[--color-surface:var(--color-neutral-100)] in-[:root:not([data-theme-id],[data-contrast])]:[--color-surface-hover:var(--color-neutral-200)] in-[:root:not([data-theme-id],[data-contrast])]:[--color-surface-selected:var(--color-neutral-200)] dark:in-[:root:not([data-theme-id],[data-contrast])]:[--color-ink:var(--color-neutral-50)] dark:in-[:root:not([data-theme-id],[data-contrast])]:[--color-ink-faint:var(--color-neutral-400)] dark:in-[:root:not([data-theme-id],[data-contrast])]:[--color-ink-ghost:var(--color-neutral-500)] dark:in-[:root:not([data-theme-id],[data-contrast])]:[--color-panel:var(--color-black)] dark:in-[:root:not([data-theme-id],[data-contrast])]:[--color-panel-raised:var(--color-neutral-900)] dark:in-[:root:not([data-theme-id],[data-contrast])]:[--color-surface:var(--color-neutral-900)] dark:in-[:root:not([data-theme-id],[data-contrast])]:[--color-surface-hover:var(--color-neutral-800)] dark:in-[:root:not([data-theme-id],[data-contrast])]:[--color-surface-selected:var(--color-neutral-800)]'

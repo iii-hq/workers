@@ -29,7 +29,7 @@
 
 .chat-message-stack {
   width: 100%;
-  max-width: 760px;
+  max-width: var(--chat-column);
 }
 
 .chat-message {
@@ -800,6 +800,12 @@
   background: color-mix(in oklab, var(--foreground) 4%, var(--background));
   /* Its pickers fold against the tray's own width (`.composer-fold`). */
   container-type: inline-size;
+}
+
+/* A theme's own tint: 4% of a near-black ink looks plain grey on it. */
+:root[data-theme-id]
+  :is(.composer-shell .composer-tray, .composer-queue-layer) {
+  background: var(--muted);
 }
 
 /* The queued messages: one more layer on top of the stack, inset further
