@@ -333,7 +333,7 @@ async fn read(
 /// a turn reads before its prompt goes out. An option change goes to the
 /// chat's record only when it is `agents_own`, not the effect of a turn's sets.
 pub(crate) async fn handle(
-    manager: &Manager,
+    manager: &Arc<Manager>,
     key: &str,
     live: &mut Live,
     message: Inbound,
@@ -417,10 +417,12 @@ pub(crate) async fn handle(
 async fn answer(manager: &Manager, live: &mut Live, id: Value, method: &str, params: &Value) {
     let rpc = &live.process.rpc;
     let permission = method != elicitation::METHOD;
-    let level = manager.allows_alone(&live.session_id, &live.key);
     let folder = live.folder.as_ref();
     let allow = match permission {
-        true => allow::answer(level, params, folder, &live.named),
+        true => {
+            let level = manager.level_now(&live.session_id, &live.key).await;
+            allow::answer(level, params, folder, &live.named)
+        }
         false => None,
     };
     let session = params.get("sessionId").and_then(Value::as_str);

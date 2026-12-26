@@ -862,6 +862,28 @@ async fn with_auto_allow_on_a_request_between_turns_is_allowed() {
 }
 
 #[tokio::test]
+async fn between_turns_the_default_follows_the_chats_permission_mode() {
+    for (mode, outcome) in [
+        ("full", json!({"outcome": "selected", "optionId": "allow"})),
+        ("manual", json!({"outcome": "cancelled"})),
+    ] {
+        let script = json!({"prompts": [{
+            "updates": [announce("child-1", "Explore")],
+            "later_delay_ms": 100,
+            "later": [raw_permission("bg-1")],
+        }]});
+        let top = json!({"auto_allow": null});
+        let s = boot_with(script, json!({}), top, fast_run(), None).await;
+        let settings = json!({"settings": {"mode": mode}, "source": "stored"});
+        s.host.answer("approval::get-settings", settings);
+        sessions_echo(&s.host);
+        s.turn("s1", "t1", json!({})).await.unwrap();
+        s.completed("s1", "t1").await;
+        assert_eq!(answer_to(&s, "bg-1").await, json!({"outcome": outcome}));
+    }
+}
+
+#[tokio::test]
 async fn output_with_no_prompt_open_is_its_own_assistant_message() {
     let script = json!({"prompts": [{
         "updates": [msg("Started a task.")],

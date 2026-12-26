@@ -874,13 +874,17 @@
 
 /* Every picker stays in the row and folds to its icon as the row narrows,
    least important first, so the model's name is the last to give way. The
-   choice stays in each trigger's accessible name. Order: memory, the ACP
-   agent's mode and permissions first, then the judge (the judge worker
-   folds its own picker at the same width, judge/ui/styles.css), then the
-   agent and the harness. */
+   choice stays in each trigger's accessible name. Order: memory and the ACP
+   agent's mode first, then the judge (the judge worker folds its own picker
+   at the same width, judge/ui/styles.css), then the agent and the harness.
+   The permission mode drops its chevron, then its shield and Auto's gear (the
+   allowlist stays in Settings), never its word:
+   Manual, Auto or Full decides whether the agent asks, so it reads at a
+   glance at any width. */
 @container (max-width: 40rem) {
-  .composer-fold:is([data-fold="memory"], [data-fold="permissions"])
-    :is([data-slot="select-label"], [data-slot="select-chevron"]) {
+  .composer-fold[data-fold="memory"]
+    :is([data-slot="select-label"], [data-slot="select-chevron"]),
+  .composer-fold[data-fold="permissions"] [data-slot="select-chevron"] {
     display: none;
   }
 
@@ -900,6 +904,14 @@
   /* The effort gives way before the model's name: a squeezed row read
      "S.. H", and picking an agent with its own effort shifted the row. */
   .composer-desktop-toolbar .composer-model-effort {
+    display: none;
+  }
+
+  .composer-fold[data-fold="permissions"]
+    :is([data-slot="select-leading"], .composer-fold-extra),
+  .composer-desktop-toolbar
+    [data-model-trigger]
+    > [data-iii-icon="chevron-down"] {
     display: none;
   }
 
