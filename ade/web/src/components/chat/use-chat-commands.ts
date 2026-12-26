@@ -9,7 +9,7 @@ import {
   parseOwnCommand,
   type SlashCommand,
 } from '@/lib/slash-commands'
-import { findListedWorkerCommand } from '@/lib/slash-lists'
+import { agentHasCommand, findListedWorkerCommand } from '@/lib/slash-lists'
 import {
   type FoundWorkerCommand,
   leadingCommand,
@@ -94,12 +94,14 @@ export function useChatCommands(host: ChatCommandsHost): {
         description:
           'Ask a question in a new side chat; add it after the command',
         disabled: notYet ?? sideFixed,
+        yields: otherAgent,
         text: true,
       },
       {
         command: '/btw',
         description: 'Same as /side',
         disabled: notYet ?? sideFixed,
+        yields: otherAgent,
         text: true,
       },
     ]
@@ -214,8 +216,14 @@ export function useChatCommands(host: ChatCommandsHost): {
     if (found) await askWorker(found, typed)
     return found !== null
   }
+  const unlessTheAgentHas = async (own: OwnCommand, typed: Typed) => {
+    if (await agentHasCommand(host.harness, own.entry.command)) return false
+    await carryOut(own, typed)
+    return true
+  }
   const run = (typed: Typed) => {
     const own = parseOwnCommand(typed.text, commands)
+    if (own?.entry.yields) return unlessTheAgentHas(own, typed)
     if (own) return carryOut(own, typed).then(() => true)
     // Null at once for all that can't be one: a message must not wait.
     return enabled && leadingCommand(typed.text) ? ofWorker(typed) : null

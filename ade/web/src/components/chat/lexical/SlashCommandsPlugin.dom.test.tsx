@@ -355,6 +355,18 @@ it("puts the page's command in the place of the agent's", async () => {
   expect(document.body.textContent).toContain('choose a model')
 })
 
+it("leaves the agent's command where the page's comes second", async () => {
+  answers = {
+    [SKILLS]: () => skills(),
+    [COMMANDS]: () => commands('Side'),
+  }
+  const side = { command: '/side', description: 'of the page', yields: true }
+  const btw = { ...side, command: '/btw' }
+  await open('/', 'acp-own', [side, btw])
+  expect(rows()).toEqual(['btw', 'Side'])
+  expect(document.body.textContent).toContain('does Side')
+})
+
 it('labels each skill with where it comes from', async () => {
   const from = (id: string, source?: object) => ({ id, title: id, source })
   answers = {

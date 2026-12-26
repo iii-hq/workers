@@ -32,6 +32,8 @@ export interface SlashCommand {
   anywhere?: boolean
   /** Why it can't run in this chat now: listed, but not to be picked. */
   disabled?: string
+  /** The chat's agent comes first when it has a command of this name. */
+  yields?: boolean
   /** Picked, it acts at once and only its own letters go. */
   run?: () => void
 }
