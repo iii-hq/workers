@@ -17,6 +17,9 @@ const MAX_QUESTIONS: usize = 4;
 const MAX_OPTIONS: usize = 4;
 const MAX_LABEL: usize = 80;
 const MAX_HEADER: usize = 40;
+/// The harness's `MAX_PREVIEW_CHARS`. Counted here in UTF-16 units, never
+/// fewer than characters, so a preview cut to it always fits.
+const MAX_PREVIEW: usize = 4_000;
 
 /// A question card and, per question, each label it shows with the label Claude wrote.
 #[derive(Debug, Clone, PartialEq)]
@@ -27,14 +30,27 @@ pub struct Card {
     pub labels: Vec<Vec<(String, String)>>,
 }
 
+/// At most `max` characters, cut before a trailing space.
+fn cut(text: &str, max: usize) -> String {
+    if js::utf16_len(text) > max {
+        format!("{}…", js::trim_end(js::utf16_prefix(text, max - 1)))
+    } else {
+        text.to_string()
+    }
+}
+
 /// One line, at most `max` characters, cut before a trailing space.
 fn one_line(text: &str, max: usize) -> String {
-    let line = js::one_line(text);
-    if js::utf16_len(&line) > max {
-        format!("{}…", js::trim_end(js::utf16_prefix(&line, max - 1)))
-    } else {
-        line
-    }
+    cut(&js::one_line(text), max)
+}
+
+/// An option's preview as Claude wrote it (markdown, so its lines stay), cut
+/// to what a card takes; None when there is nothing to show. A harness from
+/// before previews ignores the field.
+fn option_preview(option: &Value) -> Option<String> {
+    let preview = js::trim_end(option.get("preview")?.as_str()?);
+    // The harness's own idea of blank, which is wider than JavaScript's.
+    (!preview.trim().is_empty()).then(|| cut(preview, MAX_PREVIEW))
 }
 
 /// Labels on one line, at most 80 characters and unique within the question.
@@ -116,6 +132,9 @@ pub fn question_card(questions: &Value) -> Option<Card> {
                 let description = js::or_empty(o.get("description"));
                 if !js::trim(&description).is_empty() {
                     option["description"] = Value::String(one_line(&description, 300));
+                }
+                if let Some(preview) = option_preview(o) {
+                    option["preview"] = Value::String(preview);
                 }
                 option
             })
@@ -555,6 +574,25 @@ mod tests {
             .as_str()
             .unwrap();
         assert_eq!(description, format!("{}…", "d ".repeat(150).trim_end()));
+    }
+
+    #[test]
+    fn an_options_preview_goes_on_the_card() {
+        let markdown = "  let a = 1;\n\n```sql\nselect 1;\n```";
+        let card = question_card(&json!([{ "question": "Q", "options": [
+            { "label": "a", "preview": format!("{markdown}\n") },
+            { "label": "b", "preview": "é😀".repeat(2_000) },
+            { "label": "c", "preview": " \n " },
+            { "label": "d", "preview": 7 },
+        ] }]))
+        .unwrap();
+        let options = card.request["questions"][0]["options"].as_array().unwrap();
+        // Lines and the first line's indent stay.
+        assert_eq!(options[0]["preview"], markdown);
+        let cut = options[1]["preview"].as_str().unwrap();
+        assert!(cut.ends_with('…') && cut.starts_with("é😀"), "{cut}");
+        assert!(js::utf16_len(cut) <= MAX_PREVIEW);
+        assert!(options[2].get("preview").is_none() && options[3].get("preview").is_none());
     }
 
     #[test]
