@@ -114,7 +114,8 @@ implementation):
    reply without a valid `decision` → **hold**; a failed or timed-out call →
    **deny** (`gate_unavailable`). With no `policy` configured → **hold**.
 9. a call all of this allows, but that the agent itself wants a person for
-   (`needs_human`) → **hold**, in every mode (below)
+   (`needs_human`) → **hold**, in every mode (below). So is a write to the
+   gate's own configuration entry
 10. a call that is still allowed, of a function its own worker marks as
     needing a person (`metadata.needs_human`) → **hold**, in every mode. An
     `approved_always` grant lifts the mark unless it is `"each_time"` or cannot
@@ -241,8 +242,14 @@ or in `never`, as with `state::*` writes below. A person changes the floor
 with `configuration::set`, whose
 calls do not pass through the gate; the console's form for this entry has
 fields for `default_mode`, `grant_reask_limit` and `rules`, not yet for
-`never`, `always_ask` or `policy`, and saving it keeps them as they are. With both lists
-and `needs_no_human` empty the gate does not guard configuration writes at all.
+`never`, `always_ask` or `policy`, and saving it keeps them as they are.
+
+With both lists and `needs_no_human` empty, those functions go through the ladder
+as usual, but a write to the gate's own entry that everything else allows waits
+for a person, in every mode and past every grant. Otherwise an agent could list a
+function in `needs_no_human` with it and so lift its worker's mark. Other entries
+are not guarded then. The pending record of such a write carries
+`each_time: true`, so a surface offers no "always" for it.
 
 `needs_no_human` (below) belongs to the floor: while it lists anything, the same
 guard is on. The console's form has no field for it yet either, and keeps it.
@@ -545,8 +552,9 @@ denies every `approval::*` call, in every mode, and while `never`,
 `always_ask` or `needs_no_human` lists anything it denies the `configuration::*` writes
 (`set`, `ensure`, `register`, `migrate`) in every mode as well. Without a
 floor, a `configuration::*` call goes through the ladder like any other
-function, so mode `full`, a grant, an `allow` rule or the policy can let it
-through: keeping it off agent allow-lists is then the only defense.
+function, and only a write to the gate's own entry waits for a person on top.
+Mode `full`, a grant, an `allow` rule or the policy can let any other through:
+keeping it off agent allow-lists is then the only defense.
 `list_pending` / `get_pending` are read-only and redacted, but they
 enumerate held calls **across sessions** — keep them off agent allow-lists
 too.

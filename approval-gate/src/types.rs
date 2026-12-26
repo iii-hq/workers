@@ -193,7 +193,8 @@ pub struct PendingApprovalRecord {
     /// not ask.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needs_human: Option<String>,
-    /// The function's worker wants a person for every single call: an "always"
+    /// A person allows every single call, because the function's worker wants it
+    /// or because the call writes the gate's own configuration entry: an "always"
     /// does not cover the next one, so a surface offers none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub each_time: bool,
