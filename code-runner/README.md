@@ -209,7 +209,7 @@ result = answer["value"]
 ## What this cannot do
 
 The in-process Node and Python bus bridges refuse `state::claim-namespace`,
-`harness::state::*`, `provider-openai-codex::state::*`,
+`harness::state::*`, `provider-openai-codex::state::*`, `tailscale::state::*`,
 `provider::openai-codex::{login,auth}::*`, `mcp-client::*`,
 `engine::observers::dispose` and `secrets::*`, except the metadata reads
 `secrets::{list,get,status,detect}`. They also refuse what drives an agent

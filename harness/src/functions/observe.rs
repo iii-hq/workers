@@ -618,6 +618,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
             "provider::openai-codex::login::",
             "provider::openai-codex::auth::",
             "provider-openai-codex::state::",
+            // The access policy tailscale::policy::rollback restores.
+            "tailscale::state::",
             "mcp-client::",
             // `acp-client::agents::probe` starts processes.
             "acp-client::",
@@ -3242,6 +3244,9 @@ pub(crate) mod tests {
         "provider-openai-codex::state::get",
         "provider-openai-codex::state::list",
         "provider-openai-codex::state::compare-and-set",
+        "tailscale::state::get",
+        "tailscale::state::list",
+        "tailscale::state::compare-and-set",
         "provider::openai-codex::login::future-operation",
         "provider::openai-codex::auth::future-operation",
         // Re-entering the pipeline for the caller's own session would wait on

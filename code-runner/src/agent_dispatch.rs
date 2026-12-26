@@ -106,6 +106,7 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "provider::openai-codex::login::",
             "provider::openai-codex::auth::",
             "provider-openai-codex::state::",
+            "tailscale::state::",
             "mcp-client::",
             // `acp-client::agents::probe` starts processes.
             "acp-client::",

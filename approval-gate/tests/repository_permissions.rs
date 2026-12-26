@@ -840,3 +840,29 @@ fn agents_read_accounts_and_ask_the_person_to_change_them() {
         );
     }
 }
+
+/// The access policy names people and can lock them out, so reads ask as well; the kept
+/// version `tailscale::policy::rollback` restores is the worker's own.
+#[test]
+fn the_tailnets_access_policy_asks_and_its_rollback_scope_is_denied() {
+    for permissions in [
+        repository_permissions(),
+        permissions_from_yaml(include_str!("../../tailscale/iii-permissions.yaml")),
+    ] {
+        let check = |id: &str| permissions.check(id, &json!({}), PermissionMode::Manual);
+        for id in ["get", "validate", "preview", "set", "rollback"] {
+            let id = format!("tailscale::policy::{id}");
+            assert!(
+                matches!(check(&id), Decision::NeedsApproval),
+                "{id} should need approval"
+            );
+        }
+        for id in ["get", "list", "compare-and-set"] {
+            let id = format!("tailscale::state::{id}");
+            assert!(
+                matches!(check(&id), Decision::Deny { .. }),
+                "{id} should be denied"
+            );
+        }
+    }
+}

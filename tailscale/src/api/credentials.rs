@@ -82,7 +82,7 @@ impl Tokens {
         Ok(token)
     }
 
-    async fn fetch(&self, settings: &ApiConfig) -> Result<(String, Duration), String> {
+    pub(super) async fn fetch(&self, settings: &ApiConfig) -> Result<(String, Duration), String> {
         let hook_note = if settings.auth_provider.trim().is_empty() {
             "api.auth_provider is empty".to_string()
         } else if !self.hook_available().await {
@@ -132,7 +132,7 @@ impl Tokens {
         )
         .await
         {
-            Ok(listed) => lists_function(&listed, GET_TOKEN_FN),
+            Ok(listed) => lists_function(&listed, GET_TOKEN_FN, &super::own_namespace()),
             // Cannot tell: ask the hook itself, and read its answer.
             Err(_) => true,
         }
@@ -228,7 +228,9 @@ fn parse_hook_answer(answer: &Value) -> Option<(String, Duration)> {
         .map(|key| (key, DEFAULT_LIFETIME))
 }
 
-fn lists_function(listed: &Value, function_id: &str) -> bool {
+/// Whether `namespace` has `function_id`. `engine::functions::list` answers every namespace, and
+/// a call reaches only one: [`own_namespace`](super::own_namespace) for this worker's.
+pub(crate) fn lists_function(listed: &Value, function_id: &str, namespace: &str) -> bool {
     let items = match listed {
         Value::Array(items) => items.as_slice(),
         Value::Object(map) => map
@@ -240,11 +242,13 @@ fn lists_function(listed: &Value, function_id: &str) -> bool {
         _ => &[],
     };
     items.iter().any(|item| {
+        let of = item.get("namespace").and_then(Value::as_str);
         item.get("function_id")
             .or_else(|| item.get("id"))
             .or_else(|| item.get("name"))
             .and_then(Value::as_str)
             == Some(function_id)
+            && of.is_none_or(|of| of == namespace)
     })
 }
 
@@ -272,6 +276,25 @@ fn fingerprint(settings: &ApiConfig) -> [u8; 32] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_function_of_the_asked_namespace_is_listed() {
+        let of = |namespace: &str| {
+            json!({ "functions": [
+                { "function_id": "state::get", "namespace": "default" },
+                { "function_id": "state::entries", "namespace": namespace },
+            ] })
+        };
+        let entries = |listed: &Value, ours: &str| lists_function(listed, "state::entries", ours);
+        for ours in ["default", "orders-1234abcd"] {
+            assert!(entries(&of(ours), ours), "{ours}");
+        }
+        assert!(!entries(&of("orders-1234abcd"), "default"));
+        assert!(!entries(&of("default"), "orders-1234abcd"));
+        // An engine that names no namespace has only one.
+        let unnamed = json!([{ "function_id": "state::entries" }]);
+        assert!(entries(&unnamed, "default"));
+    }
 
     #[test]
     fn hook_answers_in_both_shapes() {

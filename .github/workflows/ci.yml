@@ -469,9 +469,10 @@ jobs:
         run: cargo test --locked
 
       # cron: its saved schedules against an engine and a State that the tests
-      # kill themselves. Without both the suite above skips them.
-      - name: Install pinned iii engine and build State (cron)
-        if: matrix.worker == 'cron'
+      # kill themselves. tailscale: the version an access policy rolls back to,
+      # kept by that State. Without both the suite above skips them.
+      - name: Install pinned iii engine and build State (cron, tailscale)
+        if: matrix.worker == 'cron' || matrix.worker == 'tailscale'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -496,6 +497,12 @@ jobs:
         env:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e_saved
+
+      - name: Policy rollback end to end (tailscale)
+        if: matrix.worker == 'tailscale'
+        env:
+          III_E2E_REQUIRE: '1'
+        run: cargo test --locked --test e2e_policy
 
       # sandbox-libkrun: --all-features would turn on embed-init and
       # embed-libkrunfw without a built guest init, so it gets its own steps.

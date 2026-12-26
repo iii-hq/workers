@@ -1,0 +1,28 @@
+{
+  "description": "Read the tailnet's access policy file as HuJSON text, with the etag policy::set needs.",
+  "function_id": "tailscale::policy::get",
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "GetInput",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+      "etag": {
+        "description": "Version tag; pass it to policy::set.",
+        "type": "string"
+      },
+      "policy": {
+        "description": "The policy file, HuJSON, exactly as stored.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "etag",
+      "policy"
+    ],
+    "title": "GetOutput",
+    "type": "object"
+  }
+}
