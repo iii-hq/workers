@@ -337,6 +337,10 @@ describe('the result of a resolved message', () => {
     expect(other('approval', by('new_type', 'local'))).toBe('Approved by someone')
     expect(other('question', by('agent', 'local'))).toBe('Answered by an agent')
     expect(other('failure', by('user', 'local'), 'dismissed')).toBe('Dismissed by you')
+    const left = (by: object) => other('question', { ...by, left: true })
+    expect(left(by('user', 'local'))).toBe('Left to the agent by you')
+    expect(left(by('user', 'channel', 'slack'))).toBe('Left to the agent from Slack')
+    expect(left({ ...by('user', 'channel', 'slack'), account: '@bob' })).toBe('@bob left it to the agent from Slack')
     expect(other('resource_warning', by('user', 'local'))).toBe('Closed by you')
   })
   it('says what happened to what nobody answered', () => {

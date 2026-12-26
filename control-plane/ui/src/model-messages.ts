@@ -8,6 +8,7 @@
 import { askingOf, channelState, channelWord, CLOSED_BY_DISCONNECT, ticketKey } from './company'
 import { monthDay } from './dates'
 import { type DotTone, minutesWord, nameIn, type RowKind, rowKindIn, statusOf } from './model-work'
+import { LEFT } from './questions'
 import type { ActivitySummary, AttentionItem, ChannelRow, MessageChange, MessageContext, MessageProject, RefusalCode, SendsAs, ThreadAnswer, ThreadMessage } from './types'
 
 /**
@@ -100,12 +101,12 @@ export function resultText(item: Pick<AttentionItem, 'kind' | 'state' | 'activit
   const message = isMessageItem(item)
   const dismissed = item.state === 'dismissed'
   if (message && dismissed) return 'Dismissed'
-  const verb = (askingOf(item) ? ['Accepted', 'Refused'] : (RESULT_VERB[item.kind] ?? ['Closed', 'Dismissed']))[dismissed ? 1 : 0]
+  const verb = by.left ? LEFT : (askingOf(item) ? ['Accepted', 'Refused'] : (RESULT_VERB[item.kind] ?? ['Closed', 'Dismissed']))[dismissed ? 1 : 0]
   if (by.origin === 'channel') {
     const channel = by.actor?.id ?? (message ? (activities.find((a) => a.id === item.activity_id)?.started_from ?? channelOfThread(item.activity_id)) : null)
     const place = isMessageChannel(channel) ? channelWord(channel) : 'the channel'
     // Anybody there can answer what an agent asks, so it says who did. In a conversation it was the person.
-    return !message && by.account ? `${by.account} ${verb.toLowerCase()} it from ${place}` : `${verb} ${message ? 'in' : 'from'} ${place}`
+    return !message && by.account ? `${by.account} ${by.left ? 'left it to the agent' : `${verb.toLowerCase()} it`} from ${place}` : `${verb} ${message ? 'in' : 'from'} ${place}`
   }
   const who = message && type === 'agent' ? 'the agent, as you' : (RESULT_WHO[type] ?? 'someone')
   // Where the person was when they answered, never the channel of the conversation.

@@ -140,7 +140,7 @@ export interface AttentionItem {
   /** The label stored with the activity, for when it is no longer in the snapshot. */
   activity_label?: string | null
   resolved_at?: number | null
-  resolved_by?: { actor?: { id?: string; type?: string }; type?: string; reason?: string; origin?: string; account?: string | null; deployment?: number } | null
+  resolved_by?: { actor?: { id?: string; type?: string }; type?: string; reason?: string; origin?: string; account?: string | null; deployment?: number; /** Every question of it was left to the agent; absent from an older worker. */ left?: boolean } | null
   /** Where the item was also sent (§1.7). */
   deliveries?: Delivery[]
   /** On a message: the kind of risk its brief found. */

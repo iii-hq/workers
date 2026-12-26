@@ -248,7 +248,7 @@ async fn what_a_person_decides_on_an_agents_card_is_told_to_the_control_plane() 
         return;
     };
     let store: Store = Arc::default();
-    for question in ["allow", "deny", "older", "terminal", "closed"] {
+    for question in ["allow", "deny", "older", "left", "terminal", "closed"] {
         let mut card = answered_card();
         for field in ["outcome", "settled_at", "answers", "by"] {
             card.as_object_mut().unwrap().remove(field);
@@ -320,6 +320,11 @@ async fn what_a_person_decides_on_an_agents_card_is_told_to_the_control_plane() 
             "answered"
         );
     }
+    let left = json!({
+        "session_id": "s", "question_id": "left", "dismissed": false, "by": { "channel": "chat" },
+        "answers": [{ "header": "Permission", "skipped": true }],
+    });
+    assert_eq!(ask("harness::ask::answer", left).await["state"], "answered");
     // In the agent's terminal: the worker could tell the denial, and only that the other one closed.
     for (question, detail) in [("terminal", "denied"), ("closed", "closed_in_terminal")] {
         let withdraw = json!({
@@ -355,7 +360,8 @@ async fn what_a_person_decides_on_an_agents_card_is_told_to_the_control_plane() 
     tokio::time::sleep(Duration::from_millis(300)).await;
     let item = |question: &str| format!("default:harness:attention:ask:s:{question}");
     // Each of them, whatever it decided, is told as answered by a person before its item closes (D-141).
-    for question in ["allow", "deny", "older", "terminal", "closed"] {
+    // One left to the agent is told as that too, and first: an older control plane reads the other alone.
+    for question in ["allow", "deny", "older", "left", "terminal", "closed"] {
         let told = told.lock().unwrap();
         let mut of: Vec<&Value> = told
             .iter()
@@ -366,13 +372,14 @@ async fn what_a_person_decides_on_an_agents_card_is_told_to_the_control_plane() 
         let ops: Vec<&str> = of
             .iter()
             .filter_map(|event| event["op"].as_str())
-            .filter(|op| ["attention_answered", "attention_clear"].contains(op))
+            .filter(|op| ["attention_left", "attention_answered", "attention_clear"].contains(op))
             .collect();
-        assert_eq!(
-            ops.first(),
-            Some(&"attention_answered"),
-            "{question}: {ops:?}"
-        );
+        let first: &[&str] = match question {
+            "left" => &["attention_left", "attention_answered"],
+            _ => &["attention_answered"],
+        };
+        assert!(ops.starts_with(first), "{question}: {ops:?}");
+        assert_eq!(ops.contains(&"attention_left"), question == "left");
     }
     assert_eq!(
         answers(),

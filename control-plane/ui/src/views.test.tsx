@@ -24,13 +24,13 @@ vi.mock('@iii-dev/console-ui', () => {
 vi.mock('@iii-dev/console-ui/format', () => ({ errorCode: () => 'failed', errorMessage: String, formatBytes: String, formatRelative: String, formatDuration: String }))
 vi.mock('@iii-dev/native-ui-web/parts', () => ({ Meter: () => null }))
 vi.mock('./live', () => ({ useRead: () => ({ data: board, loading: false, error: null, refresh: () => undefined }) }))
-import { PoliciesView, ResourcesView } from './views'
+import { PoliciesView, RecentlyResolved, ResourcesView } from './views'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const config = { budgets: { machine: {}, projects: {}, kinds: {} }, policies: [], priorities: [] }
 const summary = { machine: null, top: [], by_project: [], ports: [], cost_today: { usd: 1 }, capabilities: {} }
-let board: Record<string, unknown>
+let board: any
 const none = () => undefined
 const host = {} as Host
 
@@ -76,4 +76,13 @@ it('with no limit anywhere it says so', () => {
   board.fleet = { on: false, at: null, stale: false, budgets: [] }
   draw(policies)
   expect(budgets()).toContain('No budget is set. Agents start work as soon as they ask.')
+})
+
+it('what was resolved says a set as a set, and that it was left to the agent (D-309)', () => {
+  const questions = [{ header: 'Dados', question: 'Com quais dados testar?' }, { header: 'Frequência', question: 'Com que frequência?' }]
+  const set = { id: 'q', kind: 'question', state: 'resolved', title: 'Com quais dados testar?', description: '2 questions: Dados, Frequência', actions: [{ id: 'answer', label: 'Answer', input: { type: 'questions', questions } }], resolved_by: { origin: 'cloud', actor: { type: 'cloud_user' }, left: true } }
+  const one = { ...set, id: 'one', description: 'Which one? The long form.', title: 'Which one?', actions: [{ id: 'answer', label: 'Answer' }], resolved_by: { origin: 'local', actor: { type: 'user' } } }
+  board = [set, one]
+  draw(<RecentlyResolved host={host} activities={[]} />)
+  expect([...box.querySelectorAll('.cp-ui-token')].map((t) => t.textContent)).toEqual(['2 questions: Dados, Frequência Left to the agent by you · iii cloud', 'Which one? Answered by you'])
 })

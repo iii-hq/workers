@@ -15,7 +15,7 @@ import { previewOf, type QueueEntry, queueEntries } from './model'
 import { placeClosed, rowKindOf } from './model-work'
 import { type MessageHandlers, MessageRow } from './messages'
 import { isMessageItem, type MessageRowModel } from './model-messages'
-import { allLeft, countWords, forget, LEFT, questionsOf, said, severalOf, useGiven } from './questions'
+import { allLeft, countWords, forget, LEFT, LEFT_WHAT, questionsOf, said, severalOf, useGiven } from './questions'
 import { QuestionSet } from './questions-view'
 import type { QueueHandlers } from './queue'
 import { isNavigation } from './queue'
@@ -289,7 +289,7 @@ export function NeedsYouRow({
   }
 
   const done = phase === 'done' || phase === 'leaving'
-  const doneText = asked ? { text: 'an agent is on it', chip: allLeft(given) ? LEFT : 'Answered' } : doneWords(item, picked?.id ?? null)
+  const doneText = asked ? { text: LEFT_WHAT, chip: allLeft(given) ? LEFT : 'Answered' } : doneWords(item, picked?.id ?? null)
   const busy = phase === 'busy'
   const doneBadge = <Badge variant="ok" className={asked ? 'cp-qs-sent' : undefined}>{doneText.chip}</Badge>
   const press = (b: RowButton) => void act(b.action, b.input)

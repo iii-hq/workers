@@ -6,6 +6,7 @@
  */
 
 import { isOutside } from './model-outside'
+import { LEFT, LEFT_WHAT } from './questions'
 import type {
   ActivitySummary,
   AttentionItem,
@@ -369,6 +370,7 @@ export function closedWords(item: Pick<AttentionItem, 'kind' | 'activity_kind'> 
 function answer(kind: string, state: string, by: NonNullable<AttentionItem['resolved_by']>): { text: string; chip: string } {
   if (kind === 'approval') return state === 'dismissed' ? { text: 'was denied', chip: doneChip('Denied', by) } : { text: 'can call it now', chip: doneChip('Approved', by) }
   if (state === 'dismissed') return { text: 'was dismissed', chip: doneChip('Dismissed', by) }
+  if (by.left) return { text: LEFT_WHAT, chip: doneChip(LEFT, by) }
   return kind === 'question' || kind === 'action_required' ? { text: 'got your answer', chip: doneChip('Answered', by) } : { text: 'is done', chip: doneChip('Done', by) }
 }
 

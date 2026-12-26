@@ -292,7 +292,7 @@ impl Hub {
     }
 
     /// A person answered a question of an agent, or `dismissed` it: that they
-    /// did, never what they said.
+    /// did, never what they said, but for one that they left to the agent.
     pub async fn question_answered(
         &self,
         deps: &Deps,
@@ -302,6 +302,10 @@ impl Hub {
         if let Some(runtime) = self.observed(deps) {
             let ns = crate::clients::engine::own_namespace();
             let id = attention::ask_attention_id(&ns, &card.session_id, &card.question_id);
+            let answers = card.answers.as_deref().unwrap_or_default();
+            if !dismissed && crate::ask_store::all_left(answers) {
+                runtime.emit_question_left(&id).await;
+            }
             runtime.emit_question_answered(&id, dismissed).await;
         }
     }

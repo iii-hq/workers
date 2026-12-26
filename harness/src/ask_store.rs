@@ -549,6 +549,11 @@ pub(crate) fn same_card(
         && entry.deliver_to.as_deref() == deliver_to
 }
 
+/// Whether the person skipped every question of a card.
+pub(crate) fn all_left(answers: &[Answer]) -> bool {
+    !answers.is_empty() && answers.iter().all(|a| a.skipped == Some(true))
+}
+
 /// What a skipped question reads when the person skipped every question of its
 /// card: a message of nothing but `(skipped)` tells the agent to go on with
 /// nothing.
@@ -564,8 +569,11 @@ pub(crate) fn answer_text(entry: &Entry, answers: &[Answer]) -> Result<String, H
             "answers must have one entry per question in question order",
         ));
     }
-    let all_left = answers.len() > 1 && answers.iter().all(|a| a.skipped == Some(true));
-    let skipped = if all_left { ALL_LEFT } else { "(skipped)" };
+    let skipped = if answers.len() > 1 && all_left(answers) {
+        ALL_LEFT
+    } else {
+        "(skipped)"
+    };
     entry
         .questions
         .iter()

@@ -37,7 +37,7 @@ The control plane finds providers with `engine::functions::list` (metadata key `
   `revision`, ms timestamps. Names and attributes hold only safe parts: never argv, env, URL, prompt, path.
 * Event (`ProviderEvent`): `{instance_id, instance_started_at, seq, at, op, activity?, attention?, attention_id?,
   activity_id?}`; `op` is `upsert | attention_set | attention_clear | attention_approved | attention_denied |
-  attention_answered | attention_dismissed`, or
+  attention_answered | attention_left | attention_dismissed`, or
   `file_changed_by_the_fix | sent_by_the_fix`: what a fix did in `activity_id` with nobody asked: its press covers it, or a
   rule, a mode or a policy let it. That is
   one entry of the activity's history and changes nothing else; it never says which file. `seq` is +1 per event from 1 per instance and
@@ -45,7 +45,8 @@ The control plane finds providers with `engine::functions::list` (metadata key `
   `attention_approved` and `attention_denied` carry the `attention_id` alone: a person answered it, wherever they
   did. Send it when you know what they said, never for an item that a rule let through or that just ended.
   `attention_answered` and `attention_dismissed` say the same of a question, never what the answer was. Without one of
-  the four, before the clear or after it, the item is shown as closed on its own.
+  the four, before the clear or after it, the item is shown as closed on its own. `attention_left` comes right before
+  `attention_answered` when every question was left to the agent: an older control plane reads the second alone.
 * Snapshot: request `{since_ms?, cursor?, limit?}`, response `{instance_id, instance_started_at, as_of_seq,
   activities, attention, cursor}`; `as_of_seq` is read before the page is built. `since_ms` only adds the
   activities that ended after it: every active one and every open attention item are always there, and the control

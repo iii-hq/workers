@@ -708,6 +708,7 @@ pub fn apply_event(
             EventOp::AttentionApproved
             | EventOp::AttentionDenied
             | EventOp::AttentionAnswered
+            | EventOp::AttentionLeft
             | EventOp::AttentionDismissed => {
                 out.answered = event.attention_id.clone().zip(Said::of(event.op));
             }

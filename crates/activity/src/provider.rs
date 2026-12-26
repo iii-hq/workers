@@ -426,6 +426,19 @@ impl ProviderRuntime {
             .await
     }
 
+    /// Says that a person left every question of the item to the agent. Send
+    /// it right before [`Self::emit_question_answered`]. Same rules as
+    /// [`Self::emit_upsert`].
+    pub async fn emit_question_left(&self, attention_id: &str) -> u64 {
+        self.emit(
+            EventOp::AttentionLeft,
+            None,
+            None,
+            Some(attention_id.to_owned()),
+        )
+        .await
+    }
+
     async fn emit(
         &self,
         op: EventOp,

@@ -158,6 +158,8 @@ describe('a row that closed by itself', () => {
     expect(closedWords(approval, { state: 'dismissed', resolved_by: by('cloud_user', { origin: 'cloud' }) })).toEqual({ text: 'was denied', chip: 'Denied · iii cloud' })
     expect(closedWords({ kind: 'question' }, { state: 'resolved', resolved_by: by('user') })).toEqual({ text: 'got your answer', chip: 'Answered' })
     expect(closedWords({ kind: 'failure' }, { state: 'dismissed', resolved_by: by('user') })?.text).toBe('was dismissed')
+    // Every question left to the agent: the words of the row where it is done (D-309).
+    expect(closedWords({ kind: 'question' }, { state: 'resolved', resolved_by: by('cloud_user', { origin: 'cloud', left: true }) })).toEqual({ text: 'an agent is on it', chip: 'Left to the agent · iii cloud' })
   })
   it('a fix deployed from iii cloud is on its way', () => {
     const fix = { id: 'control-plane:fix:a:1', kind: 'action_required', activity_kind: 'agent.session' }

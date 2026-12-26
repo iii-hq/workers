@@ -3181,6 +3181,12 @@ async fn several_questions_asked_at_once_are_answered_together_from_the_browser(
     let sent = w.seen.lock().unwrap().responds[1].clone();
     assert_eq!(sent.action_id, "answer");
     assert_eq!(sent.input, Some(json!({ "answers": [null, null] })));
+    // The machine keeps that it was, with who said so and where (D-309).
+    let by = async |id: &str| w.item(&json!(id)).await["resolved_by"].clone();
+    let (some, all) = (by(&ask).await, by(&left).await);
+    assert_eq!(all["left"], true, "{all}");
+    assert_eq!(all["origin"], "cloud", "{all}");
+    assert!(some["left"].is_null(), "{some}");
 
     *w.asks.lock().unwrap() = json!({ "entries": [{
         "session_id": external, "question_id": "q1", "state": "answered",

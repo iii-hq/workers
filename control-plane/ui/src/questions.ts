@@ -19,6 +19,8 @@ export const NOTHING: Given = { picked: [], own: false, text: '', skipped: false
 export const SKIPPED = 'Skipped'
 /** What is said when every one of them was. */
 export const LEFT = 'Left to the agent'
+/** What the work does then, on its row. */
+export const LEFT_WHAT = 'an agent is on it'
 
 export const allLeft = (given: readonly Given[]): boolean => given.length > 0 && given.every((g) => g.skipped)
 

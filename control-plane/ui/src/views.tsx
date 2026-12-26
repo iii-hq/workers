@@ -26,6 +26,7 @@ import {
   treeInput,
 } from './board-data'
 import { askLine } from './approval'
+import { questionText } from './company'
 import { buildTimeline, type LaneBy } from './charts'
 import { ArcGauge, GuaranteeMarks, type Mark, NestedGauge, PortGraph, QueueTokens, queueLanes, Treemap, Trend } from './drawings'
 import { coresText, machineCores } from './cores'
@@ -35,6 +36,7 @@ import { useIsPhone } from './media'
 import { actionWord, attentionKindWord, glyphOf, kindWord } from './model'
 import { endedRow } from './model-work'
 import { resultText } from './model-messages'
+import { severalOf } from './questions'
 import { useInPlace } from './still'
 import { MarkerCard, TimelineChart } from './timeline'
 import type { ActivitySummary, AttentionItem, Capabilities, HistoryEntry, ProjectRow } from './types'
@@ -86,7 +88,7 @@ export function RecentlyResolved({ host, activities }: { host: Host; activities:
           <span key={item.id} className="cp-ui-token">
             <Check size={16} />
             <span>
-              <b>{askLine(item) ?? item.title ?? attentionKindWord(item.kind)}</b>{' '}
+              <b>{askLine(item) ?? (severalOf(item) ? questionText(item) : item.title) ?? attentionKindWord(item.kind)}</b>{' '}
               <span className="cp-ui-faint">
                 {resultText(item, activities)}
                 {item.resolved_at ? ` · ${formatRelative(item.resolved_at)}` : ''}

@@ -887,13 +887,30 @@ fn cleared(conn: &Connection, id: &str, rev: i64) -> rusqlite::Result<AttentionE
     })
 }
 
+/// Who closed an item, as it is kept: `left` says that every question of it was left to the agent. Whoever
+/// reads only who answered finds it as before.
+fn signed(by: &Authority, left: bool) -> Value {
+    let mut by = json!(by);
+    if left {
+        by["left"] = json!(true);
+    }
+    by
+}
+
+/// Whether an answer leaves every question of an item to its agent.
+fn leaves_all(request: &AttentionRespondRequest) -> bool {
+    let answers = request.input.as_ref().and_then(|i| i["answers"].as_array());
+    request.action_id == "answer"
+        && answers.is_some_and(|all| !all.is_empty() && all.iter().all(Value::is_null))
+}
+
 /// Closes an item in the name of the person who answered it. Its worker's own clear, or the end of its
 /// activity, may have closed it a moment before: neither says who, and the item gets the name then (D-141).
 /// What a person closed stays theirs.
 fn close_by_person(
     conn: &Connection,
     id: &str,
-    by: &Authority,
+    by: &Value,
     state: &str,
 ) -> rusqlite::Result<Option<AttentionEvent>> {
     if let Some(event) = close_in(conn, id, by, state)? {
@@ -904,7 +921,7 @@ fn close_by_person(
         "UPDATE attention SET state = ?2, resolved_by = ?3, cp_rev = ?4
          WHERE id = ?1 AND state != 'open'
            AND (resolved_by IS NULL OR json_extract(resolved_by, '$.type') = 'system')",
-        params![id, state, json!(by).to_string(), rev],
+        params![id, state, by.to_string(), rev],
     )?;
     match signed {
         0 => Ok(None),
@@ -1063,12 +1080,30 @@ pub async fn respond_as(
     out
 }
 
-/// What a person said of an item, as its worker tells it: never what a question was answered.
+/// The item a person closed already was left to the agent: its worker tells the two together, and they may come
+/// in either order.
+fn mark_left(conn: &Connection, id: &str) -> rusqlite::Result<Option<AttentionEvent>> {
+    let rev = rows::next_rev(conn)?;
+    let marked = conn.execute(
+        "UPDATE attention SET resolved_by = json_set(resolved_by, '$.left', json('true')), cp_rev = ?2
+         WHERE id = ?1 AND state = 'resolved' AND json_extract(resolved_by, '$.actor') IS NOT NULL
+           AND json_extract(resolved_by, '$.left') IS NULL",
+        params![id, rev],
+    )?;
+    match marked {
+        0 => Ok(None),
+        _ => cleared(conn, id, rev).map(Some),
+    }
+}
+
+/// What a person said of an item, as its worker tells it: never what a question was answered, but that all of
+/// it was left to the agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Said {
     Approved,
     Denied,
     Answered,
+    Left,
     Dismissed,
 }
 
@@ -1079,6 +1114,7 @@ impl Said {
             EventOp::AttentionApproved => Some(Self::Approved),
             EventOp::AttentionDenied => Some(Self::Denied),
             EventOp::AttentionAnswered => Some(Self::Answered),
+            EventOp::AttentionLeft => Some(Self::Left),
             EventOp::AttentionDismissed => Some(Self::Dismissed),
             _ => None,
         }
@@ -1089,7 +1125,7 @@ impl Said {
         match self {
             Self::Approved => Some(true),
             Self::Denied => Some(false),
-            Self::Answered | Self::Dismissed => None,
+            Self::Answered | Self::Left | Self::Dismissed => None,
         }
     }
 
@@ -1180,7 +1216,7 @@ impl Drop for AnsweringHere<'_> {
 pub async fn answered_there(ctx: &Ctx, item: &str, said: Said) {
     if let Some(entry) = ctx.answering.items().get_mut(item) {
         // An agent's card tells both: that it was answered, and then what that decided.
-        if said.approved().is_some() || entry.1.is_none() {
+        if said.approved().is_some() || said == Said::Left || entry.1.is_none() {
             entry.1 = Some(said);
         }
         return;
@@ -1216,7 +1252,11 @@ fn keep_answer(
             .cloned()
             .or(closed_by)
             .unwrap_or_else(Authority::local_user);
-        let event = close_by_person(conn, item, &by, said.state(&kind))?;
+        let left = said == Said::Left;
+        let mut event = close_by_person(conn, item, &signed(&by, left), said.state(&kind))?;
+        if left && event.is_none() {
+            event = mark_left(conn, item)?;
+        }
         let Some(approved) = said.approved() else {
             return Ok(event);
         };
@@ -1500,9 +1540,10 @@ async fn forward(
             "deny" | "dismiss" => "dismissed",
             _ => "resolved",
         };
+        let left = leaves_all(request);
         let closed = ctx
             .store
-            .with_tx(|conn| close_by_person(conn, &request.item_id, by, state));
+            .with_tx(|conn| close_by_person(conn, &request.item_id, &signed(by, left), state));
         tell(ctx, closed.unwrap_or_default()).await;
     }
     Ok(serde_json::to_value(response).unwrap_or_default())

@@ -1373,6 +1373,44 @@ async fn an_answered_item_says_who_answered_it_and_from_where() {
         }
         assert_eq!(settled(name).await, by(state, "local", "user"), "{name}");
     }
+    // Every question of it left to the agent, there or from here, is kept as that (D-309).
+    raise("left-there", "question").await;
+    w.runtime.emit_question_left(&item("left-there")).await;
+    w.runtime
+        .emit_question_answered(&item("left-there"), false)
+        .await;
+    w.runtime.emit_attention_clear(&item("left-there")).await;
+    // The two are sent together, and may come in either order.
+    raise("left-late", "question").await;
+    w.runtime
+        .emit_question_answered(&item("left-late"), false)
+        .await;
+    assert_eq!(settled("left-late").await, by("resolved", "local", "user"));
+    w.runtime.emit_question_left(&item("left-late")).await;
+    raise("left-here", "question").await;
+    let respond = json!({ "item_id": item("left-here"), "action_id": "answer", "input": { "answers": [null, null] } });
+    call(&w.person, "control-plane::attention::respond", respond)
+        .await
+        .unwrap();
+    for (name, left) in [
+        ("left-there", json!(true)),
+        ("left-late", json!(true)),
+        ("left-here", json!(true)),
+        ("question", Value::Null),
+        ("asked", Value::Null),
+    ] {
+        assert_eq!(
+            settled(name).await,
+            by("resolved", "local", "user"),
+            "{name}"
+        );
+        until(10, || async {
+            let read = listed(name).await?;
+            (read["resolved_by"]["left"] == left).then_some(())
+        })
+        .await
+        .unwrap_or_else(|| panic!("{name}: left is not {left}"));
+    }
     raise("dismissed", "question").await;
     w.runtime
         .emit_question_answered(&item("dismissed"), true)
