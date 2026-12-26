@@ -288,8 +288,8 @@ fn question(
     };
     let mut text = format!(
         "Your voice goes to {talks} while the microphone is on. It also gets this conversation, \
-         without you asking: how it began and its last messages, word for word and with their \
-         commands (up to {OPENING_KB} KB), and then what is new in it, about every {NEWS_SECS:.0} \
+         without you asking: its title, how it began and its last messages, word for word and with \
+         their commands (up to {OPENING_KB} KB), and then what is new in it, about every {NEWS_SECS:.0} \
          seconds until the talk ends. And of this side chat it gets the last {BEFORE} messages, \
          every answer that is looked up, to be spoken, and the answers to what you type here."
     );
@@ -306,7 +306,7 @@ fn question(
         let also = if same { "also by" } else { "by" };
         text += &format!(
             " {who}, {also} {company}, looks things up: this conversation goes to it word for \
-             word, with what it reads of files, of commands and of the web."
+             word, with the path of its folder and what it reads of files, of commands and of the web."
         );
     }
     text += &match usd_per_minute {
@@ -709,7 +709,7 @@ mod tests {
         let ask = |price, consult| question(&openai, talker.model(), price, &consult);
         let always = [
             "Your voice goes to GPT-Live 1.2, by OpenAI,",
-            "It also gets this conversation, without you asking",
+            "It also gets this conversation, without you asking: its title, how it began",
             "its last messages, word for word and with their commands (up to 18 KB)",
             "what is new in it, about every 20 seconds until the talk ends",
             "of this side chat it gets the last 12 messages",
@@ -723,7 +723,7 @@ mod tests {
         assert_eq!(same.agreed.consult, ["openai"]);
         for part in [
             "gpt-6-luna, also by OpenAI, looks things up: this conversation goes to it word for word",
-            "of files, of commands and of the web",
+            "with the path of its folder and what it reads of files, of commands and of the web",
             "US$ 0.05 a minute",
             "silence included",
         ] {

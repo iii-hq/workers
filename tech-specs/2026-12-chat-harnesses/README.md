@@ -749,7 +749,8 @@ Asked for: a side chat to talk with in real time, as with GPT; an iii session,
 never a Claude Code one, which consults the conversation; its permissions apply.
 The person chose a real-time speech model over Claude's voice, and over a copy of
 Claude Code's own session. Built against a stand-in for OpenAI written from its
-documentation: nothing here was tried with a real key yet.
+documentation, and then tried with the real service on 26 December
+([what it showed](#measured-with-the-real-service-2026-12-26)).
 
 **In short:** GPT-Live listens and speaks. When it needs to look something up or
 do something it hands the work over ("client delegation"), and iii's own loop
@@ -765,7 +766,7 @@ By default it is `gpt-6-luna`, on the key that talks (choice 1).
 | H37 | **What is left of "the account syncs":** nothing for the voice, billed to the person's own OpenAI key, nor for a consulting model of another provider. Only a `claude-code/` consulting model follows the conversation: it runs on the account of the conversation's next message, resolved per reply; one in progress ends on the account it began on. | A turn already keeps its account (`accounts.rs:589`). |
 | H38 | The harness judges every call of the side chat by what the conversation may do at that moment (table below). Where approval-gate runs too, the stricter answer wins. | An engine may run no gate, and there an iii session runs `shell::exec` unasked. |
 | H39 | The connection lives in **provider-openai**: `provider::openai::talk`, behind `router::talk`, over GPT-Live's WebSocket. The app sends its microphone to the voice worker (`voice::talk::*`), as in today's call; voice passes sound and text on. | The key is the one the OpenAI provider already has (`router::provider::resolve`, one set-up). It never enters voice, the app, a log or a trace. No app needs a WebRTC library. |
-| H40 | Both sides are written to the session. Voice joins the fragments into stretches (`harness::side-chat::said`); GPT-Live marks no turns. | The side chat reads the same afterwards, spoken or typed, and "Bring back" works on it. |
+| H40 | Both sides are written to the session. Voice joins the fragments into stretches (`harness::side-chat::said`); GPT-Live marks no turns, and writes the person's last words down after it began to answer: words within 1.5 s of the last go on with it. | The side chat reads the same afterwards, spoken or typed, and "Bring back" works on it. |
 | H41 | Nothing leaves before a yes, per device, engine and provider: `talk` for who talks, `consult` for a consulting model whose provider is not the conversation's own, typed side chats included. The three yeses voice has (sound, text, answers) count for neither. Without them `voice::talk::start` and the side chat's send refuse `not_agreed`. | Here the conversation's text goes too. |
 
 **Closed as before:** the side chat never writes to the conversation, answers its
@@ -793,7 +794,8 @@ cards, steers or stops it, starts sub-agents, or changes a Claude Code rule.
    person has been quiet for 1 s (2.5 s when the microphone heard something
    whose words did not come yet) the turn may read, but nothing that acts runs
    and no card is opened. New words before that take the turn back and send the
-   whole phrase: one text, one turn, no card from the dropped half.
+   whole phrase: one text, one turn, no card from the dropped half. A space or a
+   mark alone is no word: it takes nothing back and holds no link open.
 6. **A card** (H38) shows in the sheet. The voice says that something waits for
    a tap and nothing more: a spoken "yes" is delivered to nobody while a card
    waits (`waits_for_person`, as today), and no function lets the model answer.
@@ -837,11 +839,11 @@ for GPT-Live, so the text sent to it is in the minute. The look-ups are billed
 First time on a device, before the microphone opens: **"Talk through OpenAI?"**
 The text is the worker's (`question` of `voice::talk::options`), so that it
 changes with what is sent and every app shows the same: who talks (GPT-Live, by
-OpenAI), that it gets the conversation *without being asked for it* (how it began
-and its last messages word for word with their commands, up to 18 KB; then what is
-new, about every 20 seconds), the last 12 messages of the side chat itself, every
-looked-up answer and the answers to what is typed meanwhile; who looks things up,
-and what that one reads; the price. Buttons: "Start talking", "Not now".
+OpenAI), that it gets the conversation *without being asked for it* (its title, how
+it began and its last messages word for word with their commands, up to 18 KB; then
+what is new, about every 20 seconds), the last 12 messages of the side chat itself,
+every looked-up answer and the answers to what is typed meanwhile; who looks things
+up, and what that one reads, the path of the folder with it; the price. Buttons: "Start talking", "Not now".
 
 | Who consults | To OpenAI | To the consulting provider |
 |---|---|---|
@@ -1062,15 +1064,58 @@ under both.
 - **The Realtime API:** one model hears, thinks and calls tools, so the loop
   would be OpenAI's, not the harness's, and all the outline would go to it.
 
-### Needs a key to be known
+### Measured with the real service, 2026-12-26
 
-Time from the end of speech to the first sound, against 1.6 s, and what the hop
-through the engine adds; Portuguese, with the voices `bossa` and `tempo`; whether
-it hands over when it should and invents nothing from the digest; how well
-`gpt-6-luna` consults, against Haiku's 5 of 5; its own voice in an open speaker;
-whether its sound comes at the pace it plays (the apps drop none of it when the
-person speaks over it: ahead of its pace, what is queued would still be heard);
-the length of a session; the real count of seconds.
+Fourteen talks, 761 seconds, about $0.66 in all by our own count ($0.634 of
+minutes, $0.022 of look-ups by `gpt-6-luna`; the bill itself was not seen). A test
+engine with these workers, a made-up shop's conversation in Portuguese with three
+made-up secrets in it, and a person played by recorded voices. The sound went in at
+the pace of a microphone, from one machine, some 45 ms from the service.
+
+| | Measures | Median | Range |
+|---|---|---|---|
+| End of speech → first sound, answered by itself | 27 | 1.6 s | 0.1–2.2 s |
+| The same, when it looks something up ("I'll check how the payment was left") | 12 | 2.1 s | 1.8–2.4 s |
+| End of speech → what was looked up is there | 12 | 4.1 s | 2.2–8.0 s |
+| End of speech → it begins to say that | 9 | 4.2 s | 2.5–6.7 s |
+| End of speech → the person's last word written down | 41 | 1.2 s | 0.9–1.6 s |
+| Asking for a talk → it listens | 14 | 2.1 s | 1.7–3.1 s |
+
+- **The engine's hop** adds about 1 ms (0.8 median, 1.1 at p95, measured without
+  the service). Nearly all of the time is the model's.
+- **It hands over when it should and invents nothing.** Ten questions whose answers
+  are not in the opening, all looked up: the seven that the conversation answers were
+  right, for the two that it does not the answer was that it does not say, and for a
+  password that the harness had masked, "I can't recover it, it is masked in the
+  history". What the opening has (what Claude Code does now, how many tests passed)
+  it said by itself, right each time. While a card waited it answered none of five
+  questions, and said that a tap is missing.
+- **Portuguese** (`bossa`): a speech recogniser of another maker, run locally over
+  eight talks, wrote 96% of the words that the service says it spoke. It heard every question right.
+- **Speaking over it:** quiet 1.5 s after the person began, then the answer to what
+  they said (one measure). Its sound came at most 0.3 s ahead of its pace, once 0.4,
+  so next to nothing is queued.
+- **"At ten... no, at twelve":** one card, for twelve. A spoken "yes, go ahead" ran
+  nothing, and it said that a tap is still missing. The tap ran it.
+- **The pause:** closed after 61 s of silence, and no connection was open then or
+  10 s later. A tap went on, knowing what was talked about. No talk left one open.
+- **Its own voice back into the microphone**, simulated 12 dB lower and 120 ms late:
+  no word of it was taken for the person's, but the look-up waited 2.5 s instead of
+  1, for a room that is never quiet. A real loudspeaker was not tried.
+- **The conversation goes on meanwhile:** it knew what Claude Code had done in those
+  23 seconds, and what was typed, and read neither out by itself.
+- **What left:** the opening had none of the three made-up secrets. The bytes sent
+  match the sound and the opening. The question did not name two things that go: the
+  conversation's title, and the path of its folder, to the model that looks things
+  up. Now it does.
+
+It found two defects, both mended in voice, with what the service really sent as the
+test: one exchange became five messages, because the person's last words come after
+the voice began, and a space or a full stop alone took a line, could take a
+request back and kept the link from going idle.
+
+**Still not known:** an open loudspeaker in a room, other accents and noise, how long
+OpenAI lets a session last, and its own bill against our count.
 
 ### Choices, settled on 2026-12-25
 

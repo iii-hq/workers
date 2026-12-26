@@ -989,13 +989,14 @@ What it sends is below, and what the engine's traces keep of it is in
   as they keep the message in the conversation.
 - **A call's words go to the agent**, as messages of the side chat, on the model
   its conversation runs on.
-- **A talk sends more**: the person's voice, silence included, how the
-  conversation began and its last messages word for word with their commands (up to
-  18 KB), what is new in it about every 20 seconds, the side chat's own last 12
-  messages, and the text of the answers, those to what is typed there meanwhile
-  too, all to the service that talks. The harness masks secrets of a known shape in
-  what it gives, which is a help and not a promise. What the side chat's agent reads to answer goes to the
-  model that looks things up. `voice::talk::start` needs
+- **A talk sends more**: the person's voice, silence included, the title of the
+  conversation, how it began and its last messages word for word with their
+  commands (up to 18 KB), what is new in it about every 20 seconds, the side chat's
+  own last 12 messages, and the text of the answers, those to what is typed there
+  meanwhile too, all to the service that talks. The harness masks secrets of a known
+  shape in what it gives, which is a help and not a promise. The model that looks
+  things up gets the conversation word for word, the path of its folder, and what
+  the side chat's agent reads to answer. `voice::talk::start` needs
   [a yes to each](#talks-a-side-chat-in-real-time).
 - **A service or an address you chose gets what it is for**: the sound of a
   dictation, or the text to read aloud. `goes_to` of `voice::choices::list` says

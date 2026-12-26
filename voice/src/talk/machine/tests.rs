@@ -292,6 +292,142 @@ fn what_was_heard_and_has_no_words_yet_is_waited_for() {
     assert!(!effects.contains(&Effect::Settle(1)));
 }
 
+// As the service sent them (2026-12-26): the voice begins before the person's
+// last words are written down, and a phrase ends with a space by itself.
+// Prevents: "Oi," / "bem" / "tudo" / "bem? ..." as four messages.
+#[test]
+fn words_written_down_late_go_on_with_what_the_person_said() {
+    let mut talk = Talk::new();
+    let mut seen = Vec::new();
+    for (at, who, text) in [
+        (3.0, Speaker::Person, "Oi, tudo bem"),
+        (3.2, Speaker::Person, " "),
+        (3.9, Speaker::Person, "? Você"),
+        (4.4, Speaker::Person, " me ouve"),
+        (4.5, Speaker::Voice, "Oi,"),
+        (4.7, Speaker::Person, " bem"),
+        (4.7, Speaker::Voice, " tudo"),
+        (4.9, Speaker::Person, " "),
+        (4.9, Speaker::Voice, " bem?"),
+        (5.1, Speaker::Voice, " Tô te ouvindo."),
+        (9.0, Speaker::Person, "Em uma frase"),
+        (9.1, Speaker::Person, " "),
+        (9.9, Speaker::Person, "do que trata?"),
+    ] {
+        let (events, _) = talk.now(|m| {
+            m.at(at);
+            match who {
+                Speaker::Person => m.heard(text),
+                Speaker::Voice => m.spoken(text),
+            }
+        });
+        for line in lines(&events) {
+            assert!(!line.text.is_empty(), "at {at}");
+            match seen.iter_mut().find(|(id, _)| *id == line.id) {
+                Some((_, had)) => *had = line.text.clone(),
+                None => seen.push((line.id.clone(), line.text.clone())),
+            }
+        }
+    }
+    let texts: Vec<_> = seen.iter().map(|(_, text)| &**text).collect();
+    assert_eq!(
+        texts,
+        [
+            "Oi, tudo bem? Você me ouve bem",
+            "Oi, tudo bem? Tô te ouvindo.",
+            "Em uma frase do que trata?"
+        ]
+    );
+}
+
+#[test]
+fn a_space_after_a_request_takes_nothing_back_and_a_late_word_does() {
+    let mut talk = Talk::new();
+    talk.hears("Agenda para as dez");
+    talk.now(|m| m.asks("item_1".into()));
+    talk.now(|m| m.sent(1, Ok("turn_1".into())));
+    talk.now(|m| m.spoken("Vou ver."));
+    let (events, effects) = talk.hears(" ");
+    assert!(
+        lines(&events).is_empty() && effects.is_empty(),
+        "{effects:?}"
+    );
+    // Its line, though the voice spoke in between.
+    let (events, effects) = talk.hears(" horas");
+    assert_eq!(effects, [Effect::TakeBack(1)]);
+    assert_eq!(
+        (&*lines(&events)[0].id, &*lines(&events)[0].text),
+        ("k_1-w1", "Agenda para as dez horas")
+    );
+}
+
+// Prevents: a full stop that the service writes seconds later, for a noise in
+// the room, as a message of the person's, or as a link that never idles.
+#[test]
+fn a_mark_without_a_word_is_nobody_speaking() {
+    let mut talk = Talk::new();
+    talk.hears("O que mudou");
+    let (events, _) = talk.hears("?");
+    assert_eq!(&*lines(&events)[0].text, "O que mudou?");
+    talk.now(|m| m.asks("item_1".into()));
+    talk.now(|m| m.sent(1, Ok("turn_1".into())));
+    // Its request left: the words are the same, and it goes on.
+    let (events, effects) = talk.hears("...");
+    assert!(
+        lines(&events).is_empty() && effects.is_empty(),
+        "{effects:?}"
+    );
+    // And a word after it changes it, with what came in between.
+    let (events, effects) = talk.hears(" no carrinho");
+    assert_eq!(effects, [Effect::TakeBack(1)]);
+    assert_eq!(&*lines(&events)[0].text, "O que mudou?... no carrinho");
+
+    let mut talk = Talk::new();
+    talk.hears("Certo.");
+    talk.now(|m| m.spoken("Beleza."));
+    let mut ended = None;
+    for quarter in 1..=280 {
+        let at = f64::from(quarter) * 0.25;
+        let (events, _) = talk.now(|m| {
+            m.at(at);
+            m.pushed(false, false);
+            if quarter % 40 == 0 {
+                m.heard(".");
+            }
+            m.tick();
+        });
+        assert!(lines(&events).is_empty(), "at {at}");
+        if events
+            .iter()
+            .any(|event| event.reason == Some(TalkOver::Idle))
+        {
+            ended = Some(at);
+        }
+    }
+    assert_eq!(ended, Some(RULES.idle_secs));
+}
+
+// The person speaks over the voice, some time after their own last word: that
+// is another thing they say.
+#[test]
+fn an_interruption_is_a_line_of_its_own() {
+    let mut talk = Talk::new();
+    talk.hears("O que mudou?");
+    talk.now(|m| m.spoken("Primeiro o pagamento,"));
+    talk.wait(TRAILING_WORDS_SECS);
+    let (events, _) = talk.hears("Espera");
+    assert_eq!(&*lines(&events)[0].text, "Espera");
+    let (events, _) = talk.now(|m| m.spoken(" depois"));
+    let voice = lines(&events)[0].id.clone();
+    let (events, _) = talk.hears(", só o carrinho.");
+    assert_eq!(&*lines(&events)[0].text, "Espera, só o carrinho.");
+    let (events, _) = talk.now(|m| m.spoken(" o carrinho."));
+    assert_eq!(
+        (&lines(&events)[0].id, &*lines(&events)[0].text),
+        (&voice, "depois o carrinho.")
+    );
+}
+
 #[test]
 fn words_that_come_after_their_request_still_go_with_it() {
     let mut talk = Talk::new();
@@ -408,6 +544,7 @@ fn what_the_two_said_by_themselves_is_written_once_it_is_over() {
     // Before a request, what came before it; after it, what the voice told.
     talk.hears("Tudo certo?");
     talk.now(|m| m.spoken("Tudo."));
+    talk.wait(TRAILING_WORDS_SECS);
     talk.hears("E o teste?");
     let (_, effects) = talk.now(|m| m.asks("item_1".into()));
     assert_eq!(
@@ -561,6 +698,7 @@ fn a_link_that_breaks_is_replaced_and_what_goes_on_is_told_to_the_new_one() {
     let mut talk = Talk::new();
     talk.hears("Oi.");
     talk.now(|m| m.spoken("Oi!"));
+    talk.wait(TRAILING_WORDS_SECS);
     talk.asks_for("O que quebrou?");
     talk.now(|m| m.waiting(vec![card("n1")]));
     talk.hears("Sim");

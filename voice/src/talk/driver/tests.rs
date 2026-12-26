@@ -363,14 +363,14 @@ async fn a_link_that_breaks_is_opened_again_with_what_was_said() {
     service.says(FromLink::Spoken("Oi!".into()));
     for _ in 0..7 {
         talking.silence(9).await;
-        service.says(FromLink::Heard(".".into()));
+        service.says(FromLink::Heard("Hm.".into()));
     }
     // What the conversation did is asked from where it was read to.
     world.does(r#"news after {"entry_id":"e_4","n":4}"#).await;
     drop(service);
     let next = world.service().await;
     let said: Vec<_> = next.history[1..].iter().map(|it| &it["text"]).collect();
-    assert_eq!(said, ["Before.", "Oi.", "Oi!", "......."]);
+    assert_eq!(said, ["Before.", "Oi.", "Oi!", "Hm.Hm.Hm.Hm.Hm.Hm.Hm."]);
     talking.silence(1).await;
     let state = *talking.talk.state.borrow();
     assert_eq!(state, TalkState::Listening);

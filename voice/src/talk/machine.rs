@@ -21,6 +21,10 @@ pub const SETTLE_SECS: f64 = 1.0;
 const LOUD_SETTLE_SECS: f64 = 2.5;
 /// Seconds that the words of a request may come after the request.
 const LATE_WORDS_SECS: f64 = 1.5;
+/// Seconds after a word of the person in which the next still goes on with it,
+/// though the voice has begun: their words are written down a moment after they
+/// are said, and the voice begins sooner than that.
+const TRAILING_WORDS_SECS: f64 = 1.5;
 /// Seconds after which the person's last words are of no new request.
 const OLD_WORDS_SECS: f64 = 15.0;
 /// Seconds without a word of the voice after which its speech is over.
@@ -224,6 +228,9 @@ pub struct Machine {
     said: Vec<Stretch>,
     lines: u64,
     last_heard: f64,
+    /// What the service wrote between two words of the person: the spaces that
+    /// it ends a phrase with, and marks that came after their request left.
+    gap: String,
     last_loud: f64,
     last_spoken: f64,
     last_activity: f64,
@@ -277,6 +284,7 @@ impl Machine {
             said: Vec::new(),
             lines: 0,
             last_heard: f64::NEG_INFINITY,
+            gap: String::new(),
             last_loud: f64::NEG_INFINITY,
             last_spoken: f64::NEG_INFINITY,
             last_activity: 0.0,
@@ -548,12 +556,30 @@ impl Machine {
         if self.over.is_some() || text.is_empty() {
             return;
         }
-        self.last_heard = self.now;
-        self.active();
+        let trails = self.now - self.last_heard < TRAILING_WORDS_SECS;
+        let word = text.contains(char::is_alphanumeric);
+        if word || trails {
+            self.last_heard = self.now;
+        }
         // Said over what waits for a tap: nobody gets it, whatever it is.
         let waits = !self.waiting.is_empty();
-        let last = self.said.last().filter(|said| said.who == Speaker::Person);
-        let (last, new) = match (last.map(|said| said.place), waits) {
+        let person = |said: &Stretch| said.who == Speaker::Person;
+        let last = self.said.iter().rposition(person);
+        let last = last.filter(|&at| trails || at + 1 == self.said.len());
+        // A space or a full stop is nobody speaking: it holds no link open,
+        // changes no request, and stands in no line of its own.
+        if !word {
+            self.gap.push_str(text);
+            let marks = !text.trim().is_empty() && trails && !waits;
+            if let Some(at) = last.filter(|&at| marks && self.said[at].place == Place::Open) {
+                let marks = std::mem::take(&mut self.gap);
+                self.said[at].text.push_str(marks.trim_start());
+                self.line(at);
+            }
+            return;
+        }
+        self.active();
+        let (goes_on, new) = match (last.map(|at| self.said[at].place), waits) {
             (Some(Place::Dropped), true) | (Some(Place::Open), false) => (true, Place::Open),
             (Some(Place::Sent(number)), false) if self.goes_on(number) => (true, Place::Open),
             (_, true) => (false, Place::Dropped),
@@ -563,10 +589,17 @@ impl Machine {
                 None => (false, Place::Open),
             },
         };
-        let index = match last {
-            true => self.said.len() - 1,
-            false => self.stretch(Speaker::Person, new),
+        let index = match last.filter(|_| goes_on) {
+            Some(at) => at,
+            None => self.stretch(Speaker::Person, new),
         };
+        let gap = std::mem::take(&mut self.gap);
+        if goes_on {
+            // What follows brings a space of its own, or needs none ("?").
+            let own = text.starts_with(char::is_alphanumeric);
+            let gap = if own { &gap } else { gap.trim_end() };
+            self.said[index].text.push_str(gap);
+        }
         self.said[index].text.push_str(text);
         self.line(index);
         if let Some(asked) = self.asked.back_mut()
@@ -597,6 +630,7 @@ impl Machine {
         let open = |said: &&Stretch| said.who == Speaker::Voice && said.place == Place::Open;
         let index = match self.said.last().filter(open) {
             Some(_) => self.said.len() - 1,
+            None if text.trim().is_empty() => return,
             None => self.stretch(Speaker::Voice, Place::Open),
         };
         let answers = self.answers.take();
