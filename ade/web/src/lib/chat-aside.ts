@@ -36,15 +36,11 @@ export interface SideChatQuote {
 }
 
 /**
- * Set by a chat that has a side panel: asks about a quote in its side chat,
- * and names the messages the side chat holds quotes of. Messages read it to
- * offer "Ask in side chat" and to mark themselves; absent, they do neither.
+ * Set by a chat that has a side panel: the messages its side chats hold
+ * quotes of or were forked at, which mark themselves.
  */
-export const AskInSideChatContext = createContext<{
-  ask: (quote: SideChatQuote) => void
+export const SideChatMarksContext = createContext<{
   quotedIds: ReadonlySet<string>
-  /** "Side chat" on a reply: fork at its entry (engine side chats). */
-  fork?: (entryId: string) => void
   /** The side chats forked at each message, by message id: the marks. */
   marks?: ReadonlyMap<string, readonly SideChatMark[]>
   /** Open a side chat from its mark. */

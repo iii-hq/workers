@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
     vi.fn<(id: string, harness: string, model?: string | null) => void>(),
   append: vi.fn(),
   stream: vi.fn<ChatBackend['stream']>(async function* () {}),
+  list: null as { composer?: unknown } | null,
   composer: null as null | {
     onSubmit: (payload: ComposerSubmitPayload) => Promise<void>
     modelOptions: { id: string }[]
@@ -84,7 +85,10 @@ vi.mock('./ChatAside', async (importOriginal) => ({
 }))
 vi.mock('./MessageList', async (importOriginal) => ({
   ...(await importOriginal<object>()),
-  MessageList: () => null,
+  MessageList: (props: { composer?: unknown }) => {
+    mocks.list = props
+    return null
+  },
 }))
 
 import { ChatView } from './ChatView'
@@ -311,4 +315,16 @@ it('a draft gets its starting model before any transcript read', async () => {
     'claude-code',
     'claude-code::one',
   )
+})
+
+it("tells the transcript the chat's own agent before the engine lists its harnesses, and no composer when read-only", async () => {
+  setChatCapabilitiesForTests({})
+  const codex = { ...switched, harness: 'acp-codex', model: 'acp-codex::gpt' }
+  await open(codex)
+  expect(mocks.list?.composer).toEqual({
+    agent: 'acp-codex',
+    model: 'acp-codex::gpt',
+  })
+  await open({ ...codex, id: 'c-ro', sessionMetadata: { read_only: true } })
+  expect(mocks.list?.composer).toBeUndefined()
 })

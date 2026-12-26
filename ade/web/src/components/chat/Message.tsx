@@ -3,15 +3,9 @@ import {
   Check,
   Copy,
   CornerDownLeft,
-  Download,
-  Ellipsis,
-  FileCode,
-  FileIcon,
-  FileText,
   MessageSquareQuote,
   MessagesSquare,
   Sparkles,
-  Trash2,
 } from '@iii-workers/icons'
 import {
   type RefObject,
@@ -27,38 +21,28 @@ import type { ObserverRegistration } from '@/components/observer-activity/model'
 import { ObserverActivityCard } from '@/components/observer-activity/ObserverActivityCard'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
 import { Button } from '@/components/shadcn/button'
-import {
-  DropdownMenu,
-  DropdownMenuTrigger,
-} from '@/components/shadcn/dropdown-menu'
 import { Badge } from '@/components/ui/Badge'
-import { ChatMenuContent, ChatMenuItem } from '@/components/ui/ChatMenu'
 import { Chip } from '@/components/ui/Chip'
-import { IconButton } from '@/components/ui/IconButton'
 import { Pressable } from '@/components/ui/Pressable'
 import { Prompt } from '@/components/ui/Prompt'
 import { Card, CardBody, CardHeader } from '@/components/ui/Surface'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import {
-  AskInSideChatContext,
   isSummaryPrompt,
+  SideChatMarksContext,
   SideChatQuotesContext,
   SideChatRepliesContext,
   splitQuotedMessage,
 } from '@/lib/chat-aside'
 import { copyTextToClipboard } from '@/lib/clipboard'
-import { FileMessageContext, useOpenMessageFile } from '@/lib/file-navigation'
+import { FileMessageContext } from '@/lib/file-navigation'
 import { BUILT_IN_CATALOG, harnessEntry } from '@/lib/harnesses'
 import { Markdown } from '@/lib/markdown'
 import { splitMessageBlocks } from '@/lib/message-blocks'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { invocationCommand, parseSlashInvocations } from '@/lib/slash-commands'
 import { JsonHighlight } from '@/lib/syntax'
-import {
-  type ChangedFile,
-  formatReplyClock,
-  formatTurnDuration,
-} from '@/lib/turn-summary'
+import { formatReplyClock } from '@/lib/turn-summary'
 import { useExtMessageBlockRenderers } from '@/lib/ui-slots'
 import {
   type AssistantMessage as AssistantMessageType,
@@ -71,14 +55,18 @@ import {
 import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
-import { CopyMessageButton, downloadReply } from './CopyMessageButton'
+import { CopyMessageButton } from './CopyMessageButton'
 import { MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
 import { ModelIdentityMeta, modelIdentityTitle } from './ModelIdentity'
 import { ModelMark } from './ModelMark'
-import { formatModelLabel, providerName } from './model-picker-presentation'
-import { ReplyHarnessContext } from './reply-harness'
+import { providerName } from './model-picker-presentation'
+import {
+  ReplyHarnessContext,
+  replyAgentLabel,
+  replyModelLabel,
+} from './reply-harness'
 import { SystemNotice } from './SystemNotice'
 import { ThoughtMessage } from './ThoughtMessage'
 import { UploadStatus } from './UploadStatus'
@@ -154,10 +142,6 @@ interface MessageProps {
    * reading pace instead of dropping it in.
    */
   revealOnMount?: boolean
-  /** How long the turn took up to this reply; null when unknown. */
-  turnDurationMs?: number | null
-  /** Files the turn's calls wrote, for the reply footer's chips. */
-  changedFiles?: ChangedFile[]
   /**
    * The conversation's session id, for chips whose original bytes live in
    * that session's attachment store. Absent on surfaces with no live session
@@ -200,8 +184,6 @@ function MessageBody({
   agentName,
   showHeader,
   revealOnMount,
-  turnDurationMs,
-  changedFiles,
 }: MessageProps) {
   switch (message.role) {
     case 'user':
@@ -229,8 +211,6 @@ function MessageBody({
           agentName={agentName}
           showHeader={showHeader}
           revealOnMount={revealOnMount}
-          turnDurationMs={turnDurationMs}
-          changedFiles={changedFiles}
         />
       )
     case 'thought':
@@ -647,6 +627,7 @@ function UserMessage({
     () => splitMessageBlocks(text, blockRenderers),
     [text, blockRenderers],
   )
+  const replyHarness = useContext(ReplyHarnessContext)
   const bubbleRef = useRef<HTMLDivElement>(null)
   useComposerHandoff(message.id, bubbleRef)
   // The summary prompt `harness::side-chat::summarize` sent: one quiet line.
@@ -677,7 +658,13 @@ function UserMessage({
           className="flex max-w-[92%] flex-col gap-1 rounded-md bg-surface px-3 py-2 text-left hover:bg-surface-active @2xl:max-w-[80%]"
         >
           <Eyebrow className="text-ink-ghost">
-            Quoted · {quoted.quote.agent || 'Agent'}
+            Quoted ·{' '}
+            {quoted.quote.agent
+              ? replyAgentLabel(
+                  replyHarness?.catalog ?? BUILT_IN_CATALOG,
+                  quoted.quote.agent,
+                )
+              : 'Agent'}
           </Eyebrow>
           <span className="line-clamp-3 text-xs leading-4.5 text-ink-faint">
             {quoted.quote.text}
@@ -781,8 +768,6 @@ function AssistantMessage({
   agentName,
   showHeader = true,
   revealOnMount = false,
-  turnDurationMs = null,
-  changedFiles,
 }: {
   message: AssistantMessageType
   sessionId?: string
@@ -790,8 +775,6 @@ function AssistantMessage({
   agentName?: string
   showHeader?: boolean
   revealOnMount?: boolean
-  turnDurationMs?: number | null
-  changedFiles?: ChangedFile[]
 }) {
   const generating = !!message.streaming
   const pictures = message.pictures ?? []
@@ -801,16 +784,25 @@ function AssistantMessage({
   // produced (it appeared live, or was still empty and generating); then the
   // text is written out at reading pace instead of dropped in.
   const [watched] = useState(revealOnMount || (generating && !message.content))
-  // The footer (copy, timing, changed files) waits for the prose to finish
+  // The footer (copy, the time) waits for the prose to finish
   // writing out, so it never lands under a half-written reply.
   const [revealing, setRevealing] = useState(watched)
-  const sideChat = useContext(AskInSideChatContext)
+  const sideChat = useContext(SideChatMarksContext)
   // A turn of only function calls has no prose but still carries a copy payload (its
   // function calls) via copyText; direct renders without a list-provided
   // payload fall back to the prose gate.
   const copySource = copyText ?? (message.content || undefined)
   const quoted = sideChat?.quotedIds.has(message.id) === true
   const replyProviderId = message.provider || replyProvider(message.model)
+  // An agent worker names itself on the message; the harness's own turns do
+  // not. Fall back to the session's configured profile name, then to the
+  // literal "Agent": a model id is not a name, since two agents can run the
+  // same model.
+  const replyHarness = useContext(ReplyHarnessContext)
+  const agentLabel = message.agent
+    ? replyAgentLabel(replyHarness?.catalog ?? BUILT_IN_CATALOG, message.agent)
+    : agentName || 'Agent'
+  const modelLabel = replyModelLabel(replyHarness?.modelOptions ?? [], message)
   // A side chat's summary reply (`side_chat_summaries`): the summary card.
   const sideReplies = useContext(SideChatRepliesContext)
   if (
@@ -831,23 +823,20 @@ function AssistantMessage({
     <article
       className="chat-message group flex flex-col gap-2"
       data-message-role="assistant"
-      data-continuation={showHeader ? undefined : ''}
+      // Nothing on screen says who wrote this any more, only where it is.
+      aria-label={`Reply from ${agentLabel}`}
     >
       {showHeader || message.memory || quoted ? (
         <header className="chat-agent-header flex flex-wrap items-center font-sans">
           {showHeader ? (
             <>
-              {/* An agent worker names itself on the message; the harness's own
- turns do not. Fall back to the session's configured profile
- name, then to the literal "Agent" — a model id is not a name,
- since two agents can run the same model. */}
-              <span className="chat-agent-name">
-                {message.agent || agentName || 'Agent'}
-              </span>
-              {message.model ? (
+              <span className="chat-agent-name">{agentLabel}</span>
+              {message.model && modelLabel ? (
                 <ReplyModel
                   model={message.model}
+                  name={modelLabel}
                   providerId={replyProviderId}
+                  agentLabel={agentLabel}
                 />
               ) : null}
             </>
@@ -891,13 +880,7 @@ function AssistantMessage({
           className="chat-reply-footer-slot"
           data-arrived={watched ? '' : undefined}
         >
-          <ReplyFooter
-            message={message}
-            copySource={copySource}
-            agentName={agentName}
-            turnDurationMs={turnDurationMs}
-            changedFiles={changedFiles ?? []}
-          />
+          <ReplyFooter message={message} copySource={copySource} />
         </div>
       ) : null}
       <ForkMarks messageId={message.id} />
@@ -970,7 +953,7 @@ function SummaryCard({
  * "Sidechat from here · <title>"; a click opens it (chat-projects §2.3.1).
  */
 function ForkMarks({ messageId }: { messageId: string }) {
-  const sideChat = useContext(AskInSideChatContext)
+  const sideChat = useContext(SideChatMarksContext)
   const marks = sideChat?.marks?.get(messageId)
   const open = sideChat?.open
   if (!marks?.length || !open) return null
@@ -993,138 +976,24 @@ function ForkMarks({ messageId }: { messageId: string }) {
   )
 }
 
-const FILE_CHIP_ICONS: [RegExp, typeof FileIcon][] = [
-  [/\.(pdf|md|txt|docx?)$/i, FileText],
-  [
-    /\.(html?|json|jsx?|tsx?|mjs|cjs|css|ya?ml|toml|sh|py|rs|go|rb|java|kt|swift|sql)$/i,
-    FileCode,
-  ],
-]
-
-/** How many file chips show before the rest fold into "+N more". */
-const VISIBLE_FILE_CHIPS = 2
-
-function ChangedFileChip({
-  file,
-  onOpen,
-}: {
-  file: ChangedFile
-  onOpen?: (path: string) => void
-}) {
-  const Icon =
-    file.kind === 'delete'
-      ? Trash2
-      : (FILE_CHIP_ICONS.find(([pattern]) => pattern.test(file.name))?.[1] ??
-        FileIcon)
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Pressable
-            className="chat-reply-chip"
-            data-reply-file={file.path}
-            data-kind={file.kind}
-            onClick={() => onOpen?.(file.path)}
-          >
-            <Icon aria-hidden className="size-4 shrink-0 text-ink-faint" />
-            <span className="chat-reply-chip__name">{file.name}</span>
-            {file.additions > 0 ? (
-              <span className="chat-reply-chip__stat" data-sign="plus">
-                +{file.additions}
-              </span>
-            ) : null}
-            {file.deletions > 0 ? (
-              <span className="chat-reply-chip__stat" data-sign="minus">
-                −{file.deletions}
-              </span>
-            ) : null}
-          </Pressable>
-        }
-      />
-      <TooltipContent side="top">{file.path}</TooltipContent>
-    </Tooltip>
-  )
-}
-
 /**
- * The line under a reply: how long the turn took and when it landed, a copy
- * button, a menu for the rarer actions, and a chip per file the turn wrote
- * (the first two, then "+N more" with the rest's totals that unfolds). All
- * of it is always on show; a reader should not have to hunt for the tools.
+ * The line under a reply: what a reader can do with it, then when it landed.
+ * On show for a pointer over the reply and for keyboard focus, always for a
+ * finger (`.chat-reply-actions`). Further actions on one reply go between
+ * Copy and the time. "Bring back" is what a side chat is for, so it never
+ * hides.
  */
 function ReplyFooter({
   message,
   copySource,
-  agentName,
-  turnDurationMs,
-  changedFiles,
 }: {
   message: AssistantMessageType
   copySource?: string | (() => string)
-  agentName?: string
-  turnDurationMs: number | null
-  changedFiles: ChangedFile[]
 }) {
   useDateTimeFormat()
-  const sideChat = useContext(AskInSideChatContext)
   const sideReplies = useContext(SideChatRepliesContext)
-  const fork = sideChat?.fork
-  const forkHere = fork ? () => fork(entryIdOfMessage(message.id)) : undefined
-  const openFile = useOpenMessageFile()
-  const [showAllFiles, setShowAllFiles] = useState(false)
-  const visible = showAllFiles
-    ? changedFiles
-    : changedFiles.slice(0, VISIBLE_FILE_CHIPS)
-  const folded = showAllFiles ? [] : changedFiles.slice(VISIBLE_FILE_CHIPS)
-  const foldedAdditions = folded.reduce((n, f) => n + f.additions, 0)
-  const foldedDeletions = folded.reduce((n, f) => n + f.deletions, 0)
-  const open = openFile ? (path: string) => void openFile({ path }) : undefined
   return (
     <footer className="chat-reply-footer" data-reply-footer="">
-      <span className="chat-reply-meta" data-reply-meta="">
-        {turnDurationMs !== null ? (
-          <>
-            <Tooltip>
-              <TooltipTrigger
-                render={<span>{formatTurnDuration(turnDurationMs)}</span>}
-              />
-              <TooltipContent side="top">
-                Time from your message to this reply
-              </TooltipContent>
-            </Tooltip>
-            <span className="chat-reply-meta__dot" aria-hidden>
-              ·
-            </span>
-          </>
-        ) : null}
-        <Tooltip>
-          <TooltipTrigger
-            render={<span>{formatReplyClock(message.createdAt)}</span>}
-          />
-          <TooltipContent side="top">When the reply landed</TooltipContent>
-        </Tooltip>
-      </span>
-      {copySource !== undefined ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={<CopyMessageButton text={copySource} label="Copy reply" />}
-          />
-          <TooltipContent side="top">Copy reply</TooltipContent>
-        </Tooltip>
-      ) : null}
-      {forkHere ? (
-        // Next to Copy on wide screens; in the menu on phones (§2.3.1).
-        <IconButton
-          label="Side chat"
-          tooltipSide="top"
-          size="sm"
-          data-message-action="side-chat"
-          className="relative max-sm:hidden"
-          onClick={forkHere}
-        >
-          <MessagesSquare className="size-4 shrink-0" aria-hidden />
-        </IconButton>
-      ) : null}
       {sideReplies && message.content ? (
         <Button
           type="button"
@@ -1138,87 +1007,28 @@ function ReplyFooter({
           {sideReplies.bringBackLabel}
         </Button>
       ) : null}
-      <DropdownMenu>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <DropdownMenuTrigger
-                render={
-                  <Pressable className="chat-message-action relative flex size-12 shrink-0 cursor-pointer items-center justify-center text-ink-ghost hover:text-ink sm:size-5" />
-                }
-                aria-label="More reply actions"
-                data-message-action="more"
-              >
-                <Ellipsis className="size-4 shrink-0" aria-hidden />
-              </DropdownMenuTrigger>
-            }
-          />
-          <TooltipContent side="top">More</TooltipContent>
-        </Tooltip>
-        <ChatMenuContent align="start" sideOffset={6} className="min-w-52">
-          {forkHere ? (
-            <ChatMenuItem className="sm:hidden" onClick={forkHere}>
-              <MessagesSquare aria-hidden />
-              Side chat
-            </ChatMenuItem>
-          ) : null}
-          {sideChat && message.content ? (
-            <ChatMenuItem
-              onClick={() =>
-                sideChat.ask({
-                  messageId: message.id,
-                  text: message.content,
-                  agent: message.agent || agentName,
-                })
+      <div className="chat-reply-actions" data-reply-actions="">
+        {copySource !== undefined ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <CopyMessageButton text={copySource} label="Copy reply" />
               }
-            >
-              <MessageSquareQuote aria-hidden />
-              Ask about this in side chat
-            </ChatMenuItem>
-          ) : null}
-          <ChatMenuItem onClick={() => downloadReply(message)}>
-            <Download aria-hidden />
-            Download as Markdown
-          </ChatMenuItem>
-        </ChatMenuContent>
-      </DropdownMenu>
-      {visible.map((file) => (
-        <ChangedFileChip key={file.path} file={file} onOpen={open} />
-      ))}
-      {folded.length > 0 ? (
+            />
+            <TooltipContent side="top">Copy reply</TooltipContent>
+          </Tooltip>
+        ) : null}
         <Tooltip>
           <TooltipTrigger
             render={
-              <Pressable
-                className="chat-reply-chip"
-                data-reply-more-files={folded.length}
-                onClick={() => setShowAllFiles(true)}
-              >
-                <FileIcon
-                  aria-hidden
-                  className="size-4 shrink-0 text-ink-faint"
-                />
-                <span className="chat-reply-chip__name">
-                  +{folded.length} more
-                </span>
-                {foldedAdditions > 0 ? (
-                  <span className="chat-reply-chip__stat" data-sign="plus">
-                    +{foldedAdditions}
-                  </span>
-                ) : null}
-                {foldedDeletions > 0 ? (
-                  <span className="chat-reply-chip__stat" data-sign="minus">
-                    −{foldedDeletions}
-                  </span>
-                ) : null}
-              </Pressable>
+              <span className="chat-reply-meta" data-reply-meta="">
+                {formatReplyClock(message.createdAt)}
+              </span>
             }
           />
-          <TooltipContent side="top">
-            {folded.map((f) => f.path).join('\n')}
-          </TooltipContent>
+          <TooltipContent side="top">When the reply landed</TooltipContent>
         </Tooltip>
-      ) : null}
+      </div>
     </footer>
   )
 }
@@ -1368,28 +1178,31 @@ function StreamingMarkdown({
 }
 
 /**
- * The provider that served a reply, from its model id's first segment
- * (`openrouter/aion-labs/aion-3.5` → `openrouter`), so the reply wears that
- * provider's logo rather than a letter tile. `null` for a bare model id.
- */
-/**
  * Who answered, in the header: the model's name, the provider that served
- * it and how it is paid for; the raw id stays in the tooltip.
+ * it and how it is paid for; the raw id stays in the tooltip. A provider that
+ * is the agent itself (Codex on Codex) is not said twice.
  */
 function ReplyModel({
   model,
+  name,
   providerId,
+  agentLabel,
 }: {
   model: string
+  name: string
   providerId: string | null
+  agentLabel: string
 }) {
   const provider = providerId ? rememberedProvider(providerId) : undefined
   const providerLabel = providerName(providerId, provider?.display_name)
+  const isAgent =
+    providerLabel === agentLabel ||
+    (providerId !== null &&
+      replyAgentLabel(BUILT_IN_CATALOG, providerId) === agentLabel)
   // A reply records no account: the one in use now may not be the one that
   // answered (the chat or the global account changed since), so a past
   // reply names its provider and how it is paid for, never an account.
   const account = null
-  const name = formatModelLabel(replyModelName(model, providerId))
   const title = modelIdentityTitle({
     modelLabel: name,
     providerLabel,
@@ -1420,7 +1233,7 @@ function ReplyModel({
       >
         <ModelIdentityMeta
           providerId={providerId}
-          providerLabel={providerLabel}
+          providerLabel={isAgent ? null : providerLabel}
           provider={provider}
           account={account}
           className="text-meta"
@@ -1430,22 +1243,11 @@ function ReplyModel({
   )
 }
 
-/** The model half of a reply's model id (`openrouter/aion-labs/aion-3.5` →
- *  `aion-3.5`, `openai-codex::gpt-5` → `gpt-5`). */
-export function replyModelName(
-  model: string,
-  providerId: string | null,
-): string {
-  const keyed = model.split(CATALOG_MODEL_KEY_SEP)
-  const bare =
-    keyed.length > 1 ? keyed.slice(1).join(CATALOG_MODEL_KEY_SEP) : model
-  const withoutProvider =
-    providerId && bare.startsWith(`${providerId}/`)
-      ? bare.slice(providerId.length + 1)
-      : bare
-  return withoutProvider.split('/').at(-1) || withoutProvider
-}
-
+/**
+ * The provider that served a reply, from its model id's first segment
+ * (`openrouter/aion-labs/aion-3.5` → `openrouter`), so the reply wears that
+ * provider's logo rather than a letter tile. `null` for a bare model id.
+ */
 export function replyProvider(model: string | null | undefined): string | null {
   // A catalog key (`anthropic::claude-…`) names its provider before the `::`.
   const keyed = model?.indexOf(CATALOG_MODEL_KEY_SEP) ?? -1

@@ -1612,7 +1612,7 @@ export function ChatContextPanel({
       >
         {sideChats.rows.length === 0 ? (
           <p className="px-2 py-1.5 font-inter text-xs text-ink-faint">
-            No side chats yet. “Side chat” on a reply, or New, starts one.
+            No side chats yet. New starts one, or select text in a reply.
           </p>
         ) : null}
         {sideChats.rows.map((row) => (

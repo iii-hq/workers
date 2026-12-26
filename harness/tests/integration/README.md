@@ -159,8 +159,7 @@ compiled send through the SDK or submits through the Console UI.
 UI-007 (`console-side-chat`) needs two stimuli. After the manifest's `send`
 completes (reply `Five attempts cover the provider's usual outage window.`),
 the Console opens a side chat of the manifest's session at that reply
-(`harness::side-chat::open`: "Side chat" on the reply, or "+ New" in the
-Sidechats section) and sends `Why five attempts and not eight?` in it
+(`harness::side-chat::open`: "New" in the Sidechats section) and sends `Why five attempts and not eight?` in it
 through `harness::send` with no `model`, `provider` or effort option. The
 scripted provider answers `Eight would outlast the delivery receipt's
 expiry.` The run holds until that second generation was served, then takes

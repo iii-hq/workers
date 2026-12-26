@@ -338,3 +338,12 @@ export async function openSession(
 export function expectPassingResult(result: PlaygroundResult): void {
   expect(result.classification).toBe('pass')
 }
+
+/** Start a side chat the way a person does: New, in the context pane. */
+export async function newSideChat(page: Page): Promise<void> {
+  const pane = page.locator('[data-context-pane-button]')
+  if ((await pane.getAttribute('aria-label')) !== 'Hide context pane') {
+    await pane.click()
+  }
+  await page.locator('[data-side-chat-new]').click()
+}

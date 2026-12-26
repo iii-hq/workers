@@ -69,6 +69,14 @@
   grid-area: 1 / 1;
 }
 
+.chat-tool-group__worked {
+  flex-shrink: 0;
+  font-size: 13px;
+  font-weight: var(--font-weight-normal);
+  color: var(--color-ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
 .chat-tool-group__failed {
   flex-shrink: 0;
   font-size: 13px;

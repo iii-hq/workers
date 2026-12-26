@@ -2,11 +2,10 @@ import { describe, expect, it } from 'vitest'
 import type { FunctionCallMessage, Message } from '@/types/chat'
 import {
   assistantHeaderIds,
-  changedFilesFromCalls,
   formatReplyClock,
   formatTurnDuration,
   harnessTurnOf,
-  turnDurationMs,
+  turnTimes,
 } from './turn-summary'
 
 function call(
@@ -16,196 +15,6 @@ function call(
 ): FunctionCallMessage {
   return { id, role: 'function-call', functionId, input, createdAt: 0 }
 }
-
-describe('changedFilesFromCalls', () => {
-  it('counts lines written by the coder and merges by path', () => {
-    const files = changedFilesFromCalls([
-      call('coder::create-file', {
-        files: [{ path: '/repo/src/App.tsx', content: 'a\nb\nc' }],
-      }),
-      call(
-        'coder::update-file',
-        {
-          files: [
-            {
-              path: '/repo/src/App.tsx',
-              ops: [
-                { op: 'insert', at_line: 1, content: 'x\ny' },
-                { op: 'remove', from_line: 2, to_line: 4 },
-                { op: 'replace', pattern: 'a', replacement: 'b' },
-              ],
-            },
-          ],
-        },
-        'u1',
-      ),
-      call('coder::delete-file', { paths: ['/repo/old.txt'] }),
-    ])
-    expect(files).toEqual([
-      {
-        path: '/repo/src/App.tsx',
-        name: 'App.tsx',
-        additions: 6,
-        deletions: 4,
-        kind: 'write',
-      },
-      {
-        path: '/repo/old.txt',
-        name: 'old.txt',
-        additions: 0,
-        deletions: 0,
-        kind: 'delete',
-      },
-    ])
-  })
-
-  it('reads shell writes and peels the iii envelope', () => {
-    const files = changedFilesFromCalls([
-      call('shell::fs::write', {
-        content: [{ type: 'text', text: '' }],
-        details: { path: '/w/notes.md', content: 'one\ntwo' },
-      }),
-      call('shell::fs::sed', { path: '/w/notes.md' }, 's1'),
-      call('shell::exec', { command: 'ls' }),
-    ])
-    expect(files).toEqual([
-      {
-        path: '/w/notes.md',
-        name: 'notes.md',
-        additions: 3,
-        deletions: 1,
-        kind: 'write',
-      },
-    ])
-  })
-
-  it('ignores calls still waiting for approval', () => {
-    expect(
-      changedFilesFromCalls([
-        {
-          ...call('coder::create-file', {
-            files: [{ path: '/a', content: 'x' }],
-          }),
-          pendingApproval: true,
-        },
-      ]),
-    ).toEqual([])
-  })
-})
-
-describe('turnDurationMs', () => {
-  const messages: Message[] = [
-    { id: 'u1', role: 'user', content: 'hi', createdAt: 1000 },
-    { id: 'a1', role: 'assistant', content: 'hello', createdAt: 4200 },
-    { id: 'u2', role: 'user', content: 'more', createdAt: 9000 },
-    { id: 'a2', role: 'assistant', content: 'sure', createdAt: 8000 },
-  ]
-  it('measures from the user message that started the turn', () => {
-    expect(turnDurationMs(messages, 'a1')).toBe(3200)
-  })
-  it('is null without a preceding user message or with a backwards clock', () => {
-    expect(turnDurationMs(messages, 'a2')).toBeNull()
-    expect(turnDurationMs(messages.slice(1), 'a1')).toBeNull()
-  })
-  it('shows no duration for a reply stamped with its message’s own time', () => {
-    const copied: Message[] = [
-      { id: 'u1', role: 'user', content: 'hi', createdAt: 5000 },
-      { id: 'a1', role: 'assistant', content: 'hello', createdAt: 5000 },
-    ]
-    expect(turnDurationMs(copied, 'a1')).toBeNull()
-  })
-  it('skips a /compact sent while the turn ran', () => {
-    // The harness's command row carries no time of its own: a re-read gives
-    // it the time it was read, after the reply.
-    const compacted: Message[] = [
-      messages[0],
-      {
-        id: 'e_idem_c1',
-        role: 'user',
-        content: '/compact',
-        createdAt: 99_000,
-        command: true,
-      },
-      messages[1],
-    ]
-    expect(turnDurationMs(compacted, 'a1')).toBe(3200)
-  })
-
-  // The live acceptance: the turn failed on its account's limit, Continue
-  // re-ran it 27 s later, and the reply came in under a second.
-  const rerun: Message[] = [
-    { id: 'e_idem_m1', role: 'user', content: 'Go', createdAt: 1_000 },
-    {
-      id: 'e_t_1_error',
-      role: 'system',
-      kind: 'turn-failure',
-      content: 'Claude Code usage limit reached.',
-      createdAt: 1_500,
-    },
-    {
-      id: 'e_t_2_0_assistant:0',
-      role: 'assistant',
-      content: 'Done',
-      createdAt: 28_400,
-    },
-  ]
-
-  it('measures a re-run turn from its own start, never the failed turn’s message', () => {
-    const starts = new Map([['t_2', 27_700]])
-    expect(
-      turnDurationMs(rerun, 'e_t_2_0_assistant:0', (t) => starts.get(t)),
-    ).toBe(700)
-    // A re-run this tab didn't time (another client, a reload): no duration.
-    expect(
-      turnDurationMs(rerun, 'e_t_2_0_assistant:0', () => undefined),
-    ).toBeNull()
-    // An earlier turn's reply in between says the same.
-    const afterReply: Message[] = [
-      rerun[0],
-      {
-        id: 'e_t_1_0_assistant:0',
-        role: 'assistant',
-        content: 'Part',
-        createdAt: 1_400,
-      },
-      rerun[2],
-    ]
-    expect(
-      turnDurationMs(afterReply, 'e_t_2_0_assistant:0', () => undefined),
-    ).toBeNull()
-  })
-
-  it("keeps measuring a turn's later steps from its message", () => {
-    const steps: Message[] = [
-      { id: 'e_idem_m1', role: 'user', content: 'Go', createdAt: 1_000 },
-      {
-        id: 'e_t_1_0_assistant:0',
-        role: 'assistant',
-        content: 'Looking',
-        createdAt: 2_000,
-      },
-      {
-        id: 'e_t_1_fc_1',
-        role: 'function-call',
-        functionId: 'shell::exec',
-        input: {},
-        createdAt: 2_100,
-      },
-      {
-        id: 'e_t_1_1_assistant:0',
-        role: 'assistant',
-        content: 'Done',
-        createdAt: 9_000,
-      },
-    ]
-    expect(turnDurationMs(steps, 'e_t_1_1_assistant:0', () => undefined)).toBe(
-      8_000,
-    )
-    expect(harnessTurnOf('e_t_1_1_assistant:0')).toBe('t_1')
-    expect(harnessTurnOf('e_t_1_1_assistant')).toBe('t_1')
-    expect(harnessTurnOf('local-uid')).toBeNull()
-  })
-})
 
 describe('formatting', () => {
   it('formats durations on a human scale', () => {
@@ -240,7 +49,7 @@ describe('assistantHeaderIds', () => {
     createdAt: 0,
   })
 
-  it('names the author once in the chat, again only when it changes', () => {
+  it('names the author only where it changes, never on the first reply', () => {
     const ids = assistantHeaderIds([
       { id: 'u1', role: 'user', content: 'go', createdAt: 0 },
       reply('a1'),
@@ -252,7 +61,265 @@ describe('assistantHeaderIds', () => {
       reply('a5', 'claude-opus-5-5'),
       reply('a6', 'claude-opus-5-5', 'pi'),
     ])
-    // a5 is a new turn on the same model: no header repeated.
-    expect([...ids]).toEqual(['a1', 'a3', 'a6'])
+    expect([...ids]).toEqual(['a3', 'a6'])
+  })
+
+  it('takes a reply without a model for no change', () => {
+    const ids = assistantHeaderIds([
+      reply('a1', ''),
+      reply('a2'),
+      reply('a3', ''),
+      reply('a4'),
+      reply('a5', 'claude-opus-5-5'),
+    ])
+    expect([...ids]).toEqual(['a5'])
+  })
+})
+
+describe('a reply of an ACP agent that reported no model', () => {
+  const codex = (id: string, model: string): Message => ({
+    id,
+    role: 'assistant',
+    content: id,
+    agent: 'acp-codex',
+    model,
+    createdAt: 0,
+  })
+
+  it('is no change of model, before or after one that names it', () => {
+    expect([
+      ...assistantHeaderIds([
+        codex('a1', 'acp-codex'),
+        codex('a2', 'gpt-6-astra'),
+        codex('a3', 'acp-codex'),
+        codex('a4', 'gpt-6-astra'),
+        codex('a5', 'gpt-6-luna'),
+      ]),
+    ]).toEqual(['a5'])
+  })
+})
+
+describe('turnTimes', () => {
+  const user = (createdAt: number, more: Partial<Message> = {}): Message =>
+    ({
+      id: `e_idem_${createdAt}`,
+      role: 'user',
+      content: 'go',
+      createdAt,
+      ...more,
+    }) as Message
+  const reply = (turn: string, step: number, createdAt: number): Message => ({
+    id: `e_${turn}_${step}_assistant:0`,
+    role: 'assistant',
+    content: 'text',
+    createdAt,
+  })
+  const calls = (turn: string, step: number, createdAt: number): Message => ({
+    ...call('shell::exec', {}, `e_${turn}_${step}_assistant:1`),
+    createdAt,
+  })
+  const failure = (turn: string, createdAt: number): Message => ({
+    id: `e_${turn}_error`,
+    role: 'system',
+    kind: 'turn-failure',
+    content: 'Usage limit reached.',
+    createdAt,
+  })
+  const none = () => undefined
+  const worked = (
+    messages: Message[],
+    idle = true,
+    ended?: ReadonlySet<string>,
+    startedAt: (turn: string) => number | undefined = none,
+    partial = false,
+  ) =>
+    Object.fromEntries(
+      turnTimes(messages, { idle, ended, startedAt, partial }).worked,
+    )
+  const first = (turn: string, step = 0) => `e_${turn}_${step}_assistant:1`
+
+  const turn = [
+    user(1_000),
+    calls('t_1', 0, 2_000),
+    reply('t_1', 1, 3_000),
+    calls('t_1', 1, 3_000),
+    reply('t_1', 2, 49_000),
+  ]
+
+  it('is the whole turn, said once, by its first call', () => {
+    expect(worked(turn)).toEqual({ [first('t_1')]: 48_000 })
+  })
+
+  it('waits for the turn to be over, and a new message does not reopen it', () => {
+    expect(worked(turn, false)).toEqual({ [first('t_1')]: null })
+    const sent = [...turn, user(60_000)]
+    expect(worked(sent, false)).toEqual({ [first('t_1')]: null })
+    expect(worked(sent, false, new Set(['t_1']))).toEqual({
+      [first('t_1')]: 48_000,
+    })
+    expect(worked([...sent, reply('t_2', 0, 61_000)], false)).toEqual({
+      [first('t_1')]: 48_000,
+    })
+  })
+
+  it('is not split by a message sent while the turn runs', () => {
+    const steered = [
+      user(1_000),
+      calls('t_1', 0, 2_000),
+      reply('t_1', 1, 5_000),
+      user(6_000),
+      calls('t_1', 2, 7_000),
+    ]
+    expect(worked(steered, false)).toEqual({ [first('t_1')]: null })
+    expect(worked([...steered, reply('t_1', 3, 61_000)])).toEqual({
+      [first('t_1')]: 60_000,
+    })
+  })
+
+  it('does not count a /compact sent while the turn ran as its start', () => {
+    // The command row carries no time of its own: a re-read gives it the time
+    // it was read, after the reply.
+    const compacted = [
+      turn[0],
+      user(99_000, { content: '/compact', command: true }),
+      ...turn.slice(1),
+    ]
+    expect(worked(compacted)).toEqual({ [first('t_1')]: 48_000 })
+  })
+
+  it('has no time for a turn stopped in its calls: its end is not known', () => {
+    expect(worked(turn.slice(0, 4))).toEqual({ [first('t_1')]: null })
+  })
+
+  it('has no time when the start is not loaded, the clock ran backwards or none passed', () => {
+    expect(worked(turn.slice(1))).toEqual({ [first('t_1')]: null })
+    for (const at of [500, 1_000]) {
+      expect(
+        worked([user(1_000), calls('t_1', 0, 900), reply('t_1', 1, at)]),
+      ).toEqual({ [first('t_1')]: null })
+    }
+  })
+
+  // The live acceptance: the turn failed on its account's limit, Continue
+  // re-ran it 27 s later, and the reply came in under a second.
+  it('measures a re-run turn from its own start, never the failed turn’s message', () => {
+    const rerun = [
+      user(1_000),
+      failure('t_1', 1_500),
+      calls('t_2', 0, 28_000),
+      reply('t_2', 1, 28_400),
+    ]
+    expect(
+      worked(rerun, true, undefined, (t) => (t === 't_2' ? 27_700 : undefined)),
+    ).toEqual({ [first('t_2')]: 700 })
+    // A re-run this tab didn't time (another client, a reload), or one after
+    // a reply of the turn before it.
+    expect(worked(rerun)).toEqual({ [first('t_2')]: null })
+    expect(
+      worked([rerun[0], reply('t_1', 0, 1_400), ...rerun.slice(2)]),
+    ).toEqual({ [first('t_2')]: null })
+  })
+
+  it('has no time for the first turn of a page that starts inside it', () => {
+    const page = [
+      user(40_000),
+      calls('t_1', 3, 41_000),
+      reply('t_1', 4, 61_000),
+      ...[user(70_000), calls('t_2', 0, 71_000), reply('t_2', 1, 75_000)],
+    ]
+    expect(worked(page, true, undefined, none, true)).toEqual({
+      [first('t_1', 3)]: null,
+      [first('t_2')]: 5_000,
+    })
+  })
+
+  it('does not count the time a message waited for the turn before it', () => {
+    expect(
+      worked([
+        ...turn.slice(0, 4),
+        user(5_000),
+        reply('t_1', 2, 95_000),
+        calls('t_2', 0, 96_000),
+        reply('t_2', 1, 100_000),
+      ]),
+    ).toEqual({ [first('t_1')]: 94_000, [first('t_2')]: null })
+    expect(
+      worked([
+        ...turn.slice(0, 4),
+        reply('t_1', 2, 95_000),
+        user(5_000),
+        calls('t_2', 0, 96_000),
+        reply('t_2', 1, 100_000),
+      ]),
+    ).toEqual({ [first('t_1')]: 94_000, [first('t_2')]: 5_000 })
+  })
+
+  it('is not split by a row this tab made, such as a sub-agent’s approval', () => {
+    const local = (createdAt: number): Message => ({
+      ...call('shell::exec', {}, `local-${createdAt}`),
+      createdAt,
+    })
+    const open = [
+      user(1_000),
+      calls('t_1', 0, 2_000),
+      reply('t_1', 1, 9_000),
+      local(10_000),
+    ]
+    expect(worked(open, false)).toEqual({ [first('t_1')]: null })
+    expect(worked(open)).toEqual({ [first('t_1')]: null })
+    expect(worked([...open, reply('t_1', 2, 20_000)])).toEqual({
+      [first('t_1')]: 19_000,
+    })
+    expect(
+      worked([
+        ...open.slice(0, 3),
+        user(9_500),
+        local(10_000),
+        reply('t_1', 2, 20_000),
+      ]),
+    ).toEqual({ [first('t_1')]: 19_000 })
+  })
+
+  // A sub-agent the `claude-code` worker runs: its entries are `cc-<uuid>`.
+  it('times a Claude Code sub-agent’s turns from their messages', () => {
+    const cc = (m: Message, uuid: string): Message => ({
+      ...m,
+      id: `cc-${uuid}`,
+    })
+    const run = [
+      cc(user(1_000), 'u1'),
+      cc(calls('', 0, 2_000), 'a1:1'),
+      cc(reply('', 1, 31_000), 'a2:0'),
+    ]
+    expect(worked(run)).toEqual({ 'cc-a1:1': 30_000 })
+    expect(worked(run, false)).toEqual({ 'cc-a1:1': null })
+    expect(worked(run.slice(0, 2))).toEqual({ 'cc-a1:1': null })
+    const again = [
+      ...run,
+      cc(user(60_000), 'u2'),
+      cc(calls('', 0, 61_000), 'a3:1'),
+    ]
+    expect(worked(again, false)).toEqual({ 'cc-a1:1': 30_000, 'cc-a3:1': null })
+    expect(worked([...again, cc(reply('', 1, 65_000), 'a4:0')])).toEqual({
+      'cc-a1:1': 30_000,
+      'cc-a3:1': 5_000,
+    })
+    // Older messages not loaded: the prompt still opens its turn, and a page
+    // that starts after the prompt has no start.
+    expect(worked(run, true, undefined, none, true)).toEqual({
+      'cc-a1:1': 30_000,
+    })
+    expect(worked(run.slice(1), true, undefined, none, true)).toEqual({})
+  })
+
+  it('has no time for copies that name no turn', () => {
+    const fork = turn.map((m, n) => ({ ...m, id: `e_${n}f3a:0` }))
+    expect(worked(fork)).toEqual({})
+  })
+
+  it('reads the turn off an entry id', () => {
+    expect(harnessTurnOf('e_t_1_1_assistant:0')).toBe('t_1')
+    expect(harnessTurnOf('e_t_1_1_assistant')).toBe('t_1')
+    expect(harnessTurnOf('local-uid')).toBeNull()
   })
 })

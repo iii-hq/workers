@@ -4,7 +4,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AskInSideChatContext } from '@/lib/chat-aside'
+import { SideChatMarksContext, SideChatRepliesContext } from '@/lib/chat-aside'
 import { ALL_HARNESS_CAPABILITIES } from '@/lib/harnesses'
 import { ScopedExtension } from '@/lib/ui-loader'
 import { registerExtMessageBlockRenderer } from '@/lib/ui-slots'
@@ -168,17 +168,41 @@ describe('Message in a chat with a side panel', () => {
   }
   const render = (quotedIds: string[]) =>
     renderToStaticMarkup(
-      <AskInSideChatContext.Provider
-        value={{ ask: () => {}, quotedIds: new Set(quotedIds) }}
-      >
+      <SideChatMarksContext.Provider value={{ quotedIds: new Set(quotedIds) }}>
         <Message message={reply} />
-      </AskInSideChatContext.Provider>,
+      </SideChatMarksContext.Provider>,
     )
 
-  it('offers the reply menu, where "Ask in side chat" lives, on an agent reply', () => {
-    const html = render([])
-    expect(html).toContain('aria-label="More reply actions"')
-    expect(html).toContain('data-reply-footer=""')
+  it('offers copy and the time under a reply, and nothing else', () => {
+    const host = document.createElement('div')
+    host.innerHTML = render([])
+    const footer = host.querySelector('[data-reply-footer]')
+    expect(
+      [...(footer?.querySelectorAll('button') ?? [])].map((button) =>
+        button.getAttribute('aria-label'),
+      ),
+    ).toEqual(['Copy reply'])
+    expect(footer?.querySelector('[data-reply-meta]')?.textContent).toMatch(
+      /\d:\d\d [AP]M$/,
+    )
+  })
+
+  it('keeps "Bring back" out of the part that hides, in a side chat', () => {
+    const host = document.createElement('div')
+    host.innerHTML = renderToStaticMarkup(
+      <SideChatRepliesContext.Provider
+        value={{
+          summaries: new Set(),
+          bringBack: () => {},
+          bringBackLabel: 'Bring back',
+        }}
+      >
+        <Message message={reply} />
+      </SideChatRepliesContext.Provider>,
+    )
+    const bringBack = host.querySelector('[data-bring-back]')
+    expect(bringBack).not.toBeNull()
+    expect(bringBack?.closest('[data-reply-actions]')).toBeNull()
   })
 
   it('marks a reply the side chat holds a quote of', () => {
@@ -370,8 +394,6 @@ describe('HarnessSwitchDivider', () => {
     const html = renderToStaticMarkup(
       <ReplyHarnessContext.Provider
         value={{
-          id: 'claude-code',
-          name: 'Claude Code',
           modelOptions: [],
           catalog: {
             default: 'iii',
@@ -413,5 +435,99 @@ describe('replyProvider', () => {
     expect(replyProvider('claude-code/claude-sonnet-5')).toBe('claude-code')
     expect(replyProvider('gpt-5')).toBeNull()
     expect(replyProvider(undefined)).toBeNull()
+  })
+})
+
+describe('the header of a reply whose agent or model changed', () => {
+  const acpCodex = {
+    id: 'acp-codex',
+    name: 'Codex',
+    description: '',
+    worker: 'acp-client',
+    state: 'ready' as const,
+    capabilities: ALL_HARNESS_CAPABILITIES,
+  }
+  const header = (
+    message: Partial<AssistantMessage>,
+    listed = true,
+    showHeader = true,
+  ) => {
+    const host = document.createElement('div')
+    host.innerHTML = renderToStaticMarkup(
+      <ReplyHarnessContext.Provider
+        value={{
+          modelOptions: listed
+            ? [{ id: 'acp-codex::gpt-6-astra', label: 'gpt 6.0 astra' }]
+            : [],
+          catalog: { default: 'iii', harnesses: listed ? [acpCodex] : [] },
+        }}
+      >
+        <Message
+          message={{
+            id: 'r',
+            role: 'assistant',
+            content: 'ready',
+            createdAt: 1,
+            ...message,
+          }}
+          showHeader={showHeader}
+        />
+      </ReplyHarnessContext.Provider>,
+    )
+    return host
+  }
+  const codex = {
+    agent: 'acp-codex',
+    provider: 'acp-codex',
+    model: 'gpt-6-astra',
+  }
+
+  /** Every name the header shows: the agent, the model, the provider. */
+  const names = (host: HTMLElement) =>
+    [
+      ...host.querySelectorAll(
+        '.chat-agent-name, .chat-agent-model .truncate, [data-model-provider]',
+      ),
+    ].map((node) => node.textContent)
+
+  it('names an ACP agent and its model as a person knows them, once each', () => {
+    expect(names(header(codex))).toEqual(['Codex', 'GPT-6.0 Astra'])
+  })
+
+  it('reads the names off the ids when no list has them', () => {
+    expect(names(header(codex, false))).toEqual(['Codex', 'GPT-6 Astra'])
+    const claude = {
+      agent: 'claude-code',
+      provider: 'claude-code',
+      model: 'claude-opus-5-6',
+    }
+    expect(names(header(claude, false))).toEqual(['Claude Code', 'Opus 5.6'])
+  })
+
+  it.each([
+    ['claude-haiku-4-5-20251001', 'Haiku 4.5'],
+    ['gpt-4o-2024-08-06', 'GPT-4o'],
+    ['llama-3-8b-instruct', 'Llama 3 8b Instruct'],
+    ['gemma-3-27b-it', 'Gemma 3 27b It'],
+    ['claude-3-5-sonnet-20241022', '3.5 Sonnet'],
+    ['gpt-5.6-luna', 'GPT-5.6 Luna'],
+    ['claude-opus-5-6[1m]', 'Opus 5.6[1m]'],
+  ])('spells %s out as %s', (model, name) => {
+    expect(names(header({ provider: 'x', model }, false))[1]).toBe(name)
+  })
+
+  it('shows no model when the agent reported none', () => {
+    expect(names(header({ ...codex, model: 'acp-codex' }))).toEqual(['Codex'])
+  })
+
+  it('keeps a provider that is not the agent', () => {
+    const iii = { provider: 'anthropic', model: 'claude-opus-5-6' }
+    expect(names(header(iii))).toEqual(['Agent', 'Opus 5.6', 'Anthropic'])
+  })
+
+  it('names nobody on any other reply, above or below', () => {
+    const host = header(codex, true, false)
+    expect(host.querySelector('header')).toBeNull()
+    expect(host.textContent).not.toMatch(/codex|astra/i)
   })
 })

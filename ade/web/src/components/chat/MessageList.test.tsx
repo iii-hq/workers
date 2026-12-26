@@ -352,6 +352,73 @@ describe('MessageList paged history', () => {
     } satisfies FunctionCallMessage
   }
 
+  it('says how long the turn worked once, on its first batch', () => {
+    const step = (n: number, at: number, functionId?: string): Message =>
+      functionId
+        ? {
+            ...call(`e_t_1_${n}_assistant:1`),
+            functionId,
+            createdAt: at,
+          }
+        : {
+            ...assistant(`e_t_1_${n}_assistant:0`, 'text', 'end'),
+            createdAt: at,
+          }
+    const messages: Message[] = [
+      { id: 'e_idem_a', role: 'user', content: 'go', createdAt: 1_000 },
+      step(0, 2_000, 'shell::run'),
+      step(1, 3_000),
+      step(1, 3_000, 'shell::run'),
+      step(2, 49_000),
+    ]
+    const shown = (phase: 'idle' | 'calling') =>
+      renderToStaticMarkup(
+        <MessageList messages={messages} turnVisualPhase={phase} />,
+      ).match(/data-turn-worked="">[^<]*/g)
+    expect(shown('idle')).toEqual(['data-turn-worked="">Worked for 48s'])
+    expect(shown('calling')).toBeNull()
+  })
+
+  it('says it on a batch that opens with observer records', () => {
+    const fired = (n: number): Message[] => [
+      {
+        id: `e_obsfired_obs_${n}_1`,
+        role: 'system',
+        kind: 'observer-fired',
+        content: 'build · notified this chat',
+        observer: {
+          observer_id: `obs_${n}`,
+          target: 'harness::send',
+          once: false,
+          retired: false,
+          fired_at: 1,
+        },
+        createdAt: 1_000,
+      },
+      {
+        id: `e_fire_obs_${n}_1`,
+        role: 'user',
+        content: '[notification] build: {"ok":true}',
+        createdAt: 1_000,
+        notification: true,
+      },
+    ]
+    const html = renderToStaticMarkup(
+      <MessageList
+        messages={[
+          ...fired(1),
+          ...fired(2),
+          { ...call('e_t_1_0_assistant:1'), createdAt: 2_000 },
+          {
+            ...assistant('e_t_1_1_assistant:0', 'Done.', 'end'),
+            createdAt: 9_000,
+          },
+        ]}
+      />,
+    )
+    expect(html).toContain('Worked for 8s')
+  })
+
   it('says when earlier messages are loading', () => {
     const html = renderToStaticMarkup(
       <MessageList
@@ -363,12 +430,12 @@ describe('MessageList paged history', () => {
     expect(html).toContain('loading earlier messages…')
   })
 
-  it('marks the beginning of the conversation when nothing is above', () => {
+  it('says nothing at the beginning of the conversation, and keeps the row', () => {
     const html = renderToStaticMarkup(
       <MessageList messages={transcript()} history={{ hasMore: false }} />,
     )
     expect(html).toContain('data-history-edge="beginning"')
-    expect(html).toContain('beginning of conversation')
+    expect(html).not.toContain('beginning of conversation')
   })
 
   it('offers a retry when the last page failed', () => {

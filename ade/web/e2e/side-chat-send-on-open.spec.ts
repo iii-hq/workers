@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { expect, openSession, test } from './harness-stack'
+import { expect, newSideChat, openSession, test } from './harness-stack'
 
 /**
  * P31: a message sent in a side chat the moment it opens is sent, to that
@@ -141,9 +141,6 @@ test.describe('a side chat sent in as it opens', () => {
         `[data-chat-session-id="${conversationId}"]`,
       )
       await expect(transcript).toContainText(REPLY)
-      const reply = transcript
-        .locator('[data-message-role="assistant"]')
-        .first()
       const view = page.locator('[data-side-chat-view]')
       const sideChat = view.locator('[data-chat-session-id]')
       const input = view.getByRole('textbox', { name: 'Ask aside…' })
@@ -151,8 +148,7 @@ test.describe('a side chat sent in as it opens', () => {
 
       for (let i = 1; i <= PER_ROUND; i += 1) {
         const message = `Why five attempts and not eight? (${round}.${i})`
-        await reply.hover()
-        await reply.locator('[data-message-action="side-chat"]').click()
+        await newSideChat(page)
         await input.click()
         // The window the race lives in: the composer is there, the side
         // chat's transcript not read yet.
@@ -201,8 +197,7 @@ test.describe('a side chat sent in as it opens', () => {
       if (round === 1) {
         // An empty side chat shows its fork strip over an empty transcript,
         // not the app's "New session / Connect a model".
-        await reply.hover()
-        await reply.locator('[data-message-action="side-chat"]').click()
+        await newSideChat(page)
         await expect(sideChat).toHaveAttribute(
           'data-chat-session-hydrated',
           'true',
@@ -220,8 +215,7 @@ test.describe('a side chat sent in as it opens', () => {
       }
 
       // Left at once, unread and empty: discarded all the same.
-      await reply.hover()
-      await reply.locator('[data-message-action="side-chat"]').click()
+      await newSideChat(page)
       await expect(sideChat).toHaveAttribute(
         'data-chat-session-hydrated',
         'false',
