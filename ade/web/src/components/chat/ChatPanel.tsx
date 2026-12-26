@@ -154,6 +154,7 @@ export function ChatPanel({
     conversationsError,
     conversationLoadErrors,
     retryConversations,
+    olderConversations,
     missingConversationIds,
     restoreDraft,
   } = useConversationsCtx()
@@ -747,6 +748,7 @@ export function ChatPanel({
           >
             <ConversationSidebar
               conversations={listedConversations}
+              older={olderConversations}
               finishedUnseen={finishedUnseen}
               activeId={displayedId ?? null}
               narrow={narrow}
