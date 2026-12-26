@@ -7,7 +7,8 @@
  * with iii as the only harness on a real engine.
  *
  * An engine without the catalogue (`harness::harnesses::list` absent) has iii
- * alone: no chip, no marks, no Settings section, and the composer keeps every
+ * alone: no choice in the model picker, no marks, no Settings section, and the
+ * composer keeps every
  * control (`useChatCapabilities().harnesses`).
  *
  * One store for the whole tab. The catalogue is read when the engine has it,
@@ -355,6 +356,11 @@ function subscribe(listener: () => void): () => void {
     listeners.delete(listener)
   }
 }
+
+/** Whether agent profiles hold on it (D2); one nobody knows is taken at its word. */
+export const takesProfiles = (catalog: HarnessCatalog, id: string): boolean =>
+  catalog.harnesses.find((entry) => entry.id === id)?.capabilities.profiles !==
+  false
 
 /**
  * The catalogue. `enabled` is the engine's `harnesses` capability: without

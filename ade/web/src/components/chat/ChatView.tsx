@@ -39,6 +39,7 @@ import { useChatSettings } from '@/hooks/use-chat-settings'
 import { harnessStartingModel, uid } from '@/hooks/use-conversations'
 import { useFilesystemGrants } from '@/hooks/use-filesystem-grants'
 import { useFunctionsCatalog } from '@/hooks/use-functions-catalog'
+import { readHarnessModel } from '@/hooks/use-harness-models'
 import {
   harnessComposerPlaceholder,
   isChatBlockedByHarness,
@@ -52,6 +53,7 @@ import {
   WIDE_HEADER_QUERY,
 } from '@/hooks/use-media-query'
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
+import { useNewChatStart } from '@/hooks/use-new-chat-start'
 import { useProviderAccountsValue } from '@/hooks/use-provider-accounts-value'
 import { useSideChatParent } from '@/hooks/use-side-chat-parent'
 import { useTurnAutocompact } from '@/hooks/use-turn-autocompact'
@@ -108,6 +110,7 @@ import type {
   ContextUsageReport,
   QueuedMessagePreview,
 } from '@/lib/backend/types'
+import { parseCatalogModelKey } from '@/lib/catalog-model-key'
 import { isWaitingOnAnswer, WAITING_ON_ANSWER_LABEL } from '@/lib/chat-activity'
 import {
   AskInSideChatContext,
@@ -152,6 +155,8 @@ import {
   compactIsCommand,
   DEFAULT_HARNESS_ID,
   harnessEntry,
+  harnessPickable,
+  harnessStateLabel,
   harnessSwitchBlock,
   refreshHarnessCatalog,
   useHarnessCatalog,
@@ -240,6 +245,7 @@ import {
   type ObserverFiredData,
   type SpeedLevel,
   type SystemMessage,
+  THINKING_LOWEST,
   type ThinkingLevel,
   type ThoughtMessage,
   type UserMessage,
@@ -256,9 +262,15 @@ import { AgentProfilePicker } from './AgentProfilePicker'
 import { subagentName } from './active-subagents'
 import { DEFAULT_AGENT_ID, idleComposerPlaceholder } from './agent-defaults'
 import {
+  pickForAgent,
+  pillOptions,
+  withAgentValues,
+} from './agent-options/pill-options'
+import {
   optionChanges,
   useAgentOptions,
 } from './agent-options/use-agent-options'
+import { useKeepsOptions } from './agent-options/use-keeps-options'
 import {
   actionRequiredText,
   approvedAlwaysText,
@@ -279,11 +291,6 @@ import {
   QuoteChip,
   SelectionToolbar,
 } from './ChatAside'
-import {
-  Composer,
-  type ComposerSubmitPayload,
-  composerControlNodes,
-} from './Composer'
 import { ContextUsage } from './ContextUsage'
 import {
   ConversationDetailsDialog,
@@ -294,12 +301,23 @@ import { ChecklistDock, ChecklistStatus } from './checklist/ChecklistDock'
 import { checklistRefreshKey, checklistShown } from './checklist/checklist'
 import { useChecklist } from './checklist/use-checklist'
 import { requestClaudeAccountsDialog } from './claude-accounts-dialog-request'
+import { ChatComposer } from './composer/ChatComposer'
+import type { ComposerHost, ComposerSubmitPayload } from './composer/host'
+import { composerControlNodes } from './composer/worker-controls'
 import { bindComposerHandoff } from './composer-handoff'
 import { HarnessMark } from './HarnessMark'
-import { HarnessPicker } from './HarnessPicker'
 import { JUDGE_CONTROL_ID, JudgeSetupPill } from './JudgeSetupPill'
 import { LimitCard } from './LimitCard'
 import { MessageList, resolveEmptyState } from './MessageList'
+import {
+  chosenOptions,
+  effortOn,
+  isEffort,
+  optionDescriptorsOf,
+} from './model-picker/lib/iii-models'
+import { modelOptionsForSend } from './model-picker/lib/iii-options'
+import type { ProviderOptionSelection } from './model-picker/lib/types'
+import type { HarnessChoice } from './model-picker/types'
 import { formatModelLabel } from './model-picker-presentation'
 import type { NewChatDraft } from './NewChatDialog'
 import { QuestionNotice } from './QuestionNotice'
@@ -308,7 +326,7 @@ import type { OffscreenQuestions, QuestionJumps } from './question-jump'
 import { isPersonQueuedRow } from './queued-strip'
 import { RegisteredObserverStatusProvider } from './RegisteredObserverStatus'
 import { type ReplyHarness, ReplyHarnessContext } from './reply-harness'
-import { effectiveSpeed, speedOptionsFor } from './SpeedControl'
+import { effectiveSpeed, speedOptionsFor } from './speed'
 import {
   draftWithPulledBack,
   filesWithPulledBack,
@@ -329,7 +347,7 @@ import {
   type AwaitingQuestion,
   useAwaitingQuestions,
 } from './use-awaiting-questions'
-import { useHarnessSwitch } from './use-harness-switch'
+import { type HarnessPick, useHarnessSwitch } from './use-harness-switch'
 import { useModelSwitch } from './use-model-switch'
 import {
   type KeptReason,
@@ -487,6 +505,7 @@ const JUDGE_SETUP_CONTROL: ComposerControlRegistration = {
 /** The picker's list while another harness's list is being read. */
 const NO_MODELS: ModelOption[] = []
 const NO_PROVIDERS: ProviderListEntry[] = []
+const NO_SEAT = () => {}
 
 /**
  * The Stops of each chat so far: a send compares the count before and after
@@ -599,10 +618,12 @@ export function ChatView({
     if (onboardingWizardAvailable()) requestOnboardingWizard('models')
     else handleOpenModelPicker()
   }, [handleOpenModelPicker])
-  /* An agent profile that pins the model locks the model-and-reasoning panel
-     (ChatSettingsSheet passes `modelDisabled` to the panel that carries the
- effort control, not only to the model list). */
+  /* An agent profile that pins the model locks model, effort and speed: the
+     picker opens to look, and says this. */
   const modelLocked = Boolean(conversation.agentProfile?.model)
+  const profileLock = modelLocked
+    ? `The agent profile “${conversation.agentProfile?.name}” sets the model and effort for this chat.${conversation.draft ? ' Choose another agent to change them.' : ''}`
+    : null
   const handleThinkingLevelChange = useCallback(
     (next: ThinkingLevel) => onUpdateThinkingLevel(conversation.id, next),
     [conversation.id, onUpdateThinkingLevel],
@@ -641,8 +662,8 @@ export function ChatView({
   const [asideVisible, setAsideVisible] = useState(false)
   const realBackend = backend.id === 'real'
   const chatCaps = useChatCapabilities(realBackend)
-  // The harness that runs this conversation (chat harnesses M2): its chip,
-  // its mark and the controls it takes. A side chat runs on its parent's.
+  // The harness that runs this conversation (chat harnesses M2): its model
+  // list, its mark and the controls it takes. A side chat runs on its parent's.
   const harnessUi = chatCaps.harnesses && !side && conversationsCtx !== null
   const harnessCatalog = useHarnessCatalog(harnessUi)
   const harnessId = harnessUi
@@ -1161,15 +1182,42 @@ export function ChatView({
 
   // The ACP agent's mode and other options in this chat, kept by acp-client.
   // `harnessUi` is never true in a side chat, which runs on its parent's.
+  const agentAnswers = chatCaps.optionHarnesses.includes(harnessId)
+  const keepsOptions = useKeepsOptions(harnessId, agentAnswers)
+  const agentKeepsOptions = realBackend && harnessUi && keepsOptions
+  const agentModel = effectiveModel
+    ? (parseCatalogModelKey(effectiveModel)?.id ?? effectiveModel)
+    : null
   const agentOptions = useAgentOptions({
     sessionId: conversation.id,
-    harness:
-      realBackend && harnessUi && chatCaps.optionHarnesses.includes(harnessId)
-        ? harnessId
-        : null,
+    harness: agentKeepsOptions && agentAnswers ? harnessId : null,
+    model: agentModel,
     running: streamingIndicator,
     ready: harness.state === 'ready',
   })
+
+  // For the picker only when they are the picked model's. An older worker does
+  // not say whose they are: then all of them stay in the pill.
+  const pickerAgent =
+    agentModel && agentOptions?.view.model === agentModel ? agentOptions : null
+  // Options that came with the model for new chats, or were chosen in the New
+  // chat dialog, stay with the chat; its first message brings them, also when
+  // that one has to be sent again.
+  const optionsWithAgent =
+    agentKeepsOptions &&
+    !(conversation.draft && conversation.seatedBy === 'default') &&
+    !(
+      conversation.modelOptions &&
+      conversation.hydrated !== false &&
+      !turnEstablishedFrom(conversation.messages)
+    )
+  const pickerOptions = useMemo(
+    () =>
+      optionsWithAgent
+        ? withAgentValues(modelOptions, effectiveModel, pickerAgent)
+        : modelOptions,
+    [optionsWithAgent, modelOptions, effectiveModel, pickerAgent],
+  )
 
   // Stop requested but not yet finalized server-side. Disables the stop button
   // until status-changed flips the indicator off. The ref is the dedupe guard:
@@ -1925,11 +1973,23 @@ export function ChatView({
       )
     },
   })
+  // The person's own pick, so it is saved as one, unlike a starting model.
+  const applyHarnessPick = ({ model, effort }: HarnessPick) => {
+    if (model) onUpdateModel(conversation.id, model)
+    if (model) onUpdateThinkingLevel(conversation.id, effort)
+  }
   const harnessSwitch = useHarnessSwitch({
     backend,
     sessionId: conversation.id,
     catalog: harnessCatalog,
-    onSwitched: (to) => conversationsCtx?.setHarness(conversation.id, to),
+    onSwitched: (to, pick) => {
+      conversationsCtx?.setHarness(conversation.id, to)
+      if (!pick) return
+      // The switch clears the session's model, effort and speed, but knows
+      // nothing of these; the next agent may have options of the same name.
+      conversationsCtx?.setModelOptions?.(conversation.id, undefined)
+      applyHarnessPick(pick)
+    },
     onNotice: (text) => {
       onAppendMessage(conversation.id, makeSystemNotice(text, 'warn'))
       announcer.announceAssertive(text)
@@ -1956,6 +2016,65 @@ export function ChatView({
       ? effectiveSpeed(match, speed)
       : undefined
   }, [modelOptions, effectiveModel, speed])
+
+  /* The effort a send names: the one the picker shows. A level the model does
+     not list (a profile's, or one it had before) shows as its default, and an
+     agent would fail the turn over it. Rows with the older fields only keep
+     today's request. */
+  const sendThinkingLevel = useMemo(() => {
+    const match = modelOptions.find((o) => o.id === effectiveModel)
+    return match?.optionDescriptors && thinkingLevel !== THINKING_LOWEST
+      ? effortOn(match.optionDescriptors, thinkingLevel)
+      : thinkingLevel
+  }, [modelOptions, effectiveModel, thinkingLevel])
+
+  /* All options of the model once this chat chose one; see
+     `ChatStreamOptions.modelOptions`. A model without any gets `[]`, or the
+     harness would carry the last one's over, and refuse them. A promise only
+     while the page has not read the model's list yet: what was chosen may not
+     be left out for that. */
+  const sendModelOptions = useCallback(():
+    | ProviderOptionSelection[]
+    | undefined
+    | Promise<ProviderOptionSelection[] | undefined> => {
+    // An agent that keeps its options has them already (pill-options.ts).
+    const chosen = optionsWithAgent ? undefined : conversation.modelOptions
+    if (!chosen || !effectiveModel) return undefined
+    const of = (match: ModelOption | undefined) => {
+      if (!match) return undefined
+      const offered = optionDescriptorsOf(match)
+      const list = modelOptionsForSend(
+        offered,
+        chosenOptions(match, { thinkingLevel, speed, modelOptions: chosen }),
+      )
+      // Left out means the model's own, but not where the agent profile names
+      // an effort: there the person's Default has to be said.
+      const { reasoningEffort } = conversation.agentProfile ?? {}
+      return list &&
+        reasoningEffort &&
+        offered.some(isEffort) &&
+        !list.some(({ id }) => id === 'effort')
+        ? [{ id: 'effort', value: 'default' }, ...list]
+        : list
+    }
+    const match = modelOptions.find((o) => o.id === effectiveModel)
+    // Read, and the model isn't in it: nothing more will come.
+    const read = !catalogLoading && modelOptions.length > 0
+    return match || read || !chatCaps.harnessModels
+      ? of(match)
+      : readHarnessModel(harnessId, effectiveModel).then(of)
+  }, [
+    modelOptions,
+    effectiveModel,
+    optionsWithAgent,
+    conversation.modelOptions,
+    conversation.agentProfile,
+    thinkingLevel,
+    speed,
+    chatCaps.harnessModels,
+    harnessId,
+    catalogLoading,
+  ])
 
   /* What the send path may do with an attached picture. `undefined` when the
  catalog has no row or the router said nothing — the attachment router
@@ -2232,6 +2351,32 @@ export function ChatView({
         conversationsCtx.approvalGateAvailable
       : false)
   const approvalSettings = useApprovalSettings(sessionId, approvalEnabled)
+  // An unsent chat nobody touched starts on the model set for new chats. A
+  // message sent meanwhile waits for it.
+  const askingStart = useNewChatStart({
+    chat:
+      realBackend &&
+      conversationsCtx &&
+      conversation.draft &&
+      !side &&
+      conversation.messages.length === 0 &&
+      conversation.seatedBy !== 'picked' &&
+      !conversation.agentProfile?.model
+        ? {
+            id: conversation.id,
+            projectId: conversation.noProject
+              ? NO_PROJECT
+              : (conversation.projectId ?? undefined),
+            root: conversation.workingDir ?? undefined,
+            profile: conversation.agentProfile?.id,
+            seated: conversation.seatedBy === 'default',
+          }
+        : null,
+    settings: chatSettings,
+    projects: chatProjects,
+    catalog: harnessCatalog,
+    seat: conversationsCtx?.seatNewChat ?? NO_SEAT,
+  })
 
   const handleApprovalEvent = useCallback(
     (event: ApprovalStreamEvent) => {
@@ -2707,19 +2852,36 @@ export function ChatView({
         return true
       }
       const optionsChange = optionChanges(conversationId, harnessBefore)
-      if (optionsChange) {
-        try {
-          await optionsChange
-        } catch (err) {
+      // As they are now: what is changed while this waits is for the next one.
+      const now = sideLocked ? undefined : sendModelOptions()
+      const command = parseCompactCommand(payload.text.trim())
+      // `/compact` has no use for them, in iii or as an agent's own command, so
+      // it doesn't wait: a harness keeps the last ones when a send names none.
+      const picked =
+        now instanceof Promise && command !== null ? undefined : now
+      if (now instanceof Promise) now.catch(() => {})
+      const compact = harnessSendRef.current.compact ? command : null
+      let turnOptions = picked instanceof Promise ? undefined : picked
+      if (optionsChange || picked instanceof Promise) {
+        const notSent = (why: string, err: unknown) => {
           restoreDraft(payload)
           onAppendMessage(
             conversationId,
             makeSystemNotice(
-              `the agent's option was not changed, so nothing was sent — ${errText(err)}`,
+              `${why}, so nothing was sent — ${errText(err)}`,
               'error',
             ),
           )
-          return
+        }
+        try {
+          await optionsChange
+        } catch (err) {
+          return notSent("the agent's option was not changed", err)
+        }
+        try {
+          turnOptions = await picked
+        } catch (err) {
+          return notSent("the model's options could not be read", err)
         }
         if (stopped()) return
         // The rest of this send has the model of the harness it started in.
@@ -2844,9 +3006,6 @@ export function ChatView({
       // Text after the command is one-shot guidance for the summariser.
       // `/compact` is a command only in iii; another harness that takes it
       // gets it as its turn's message, like any prompt (H21).
-      const compact = harnessSendRef.current.compact
-        ? parseCompactCommand(trimmed)
-        : null
       const isCompact = compact !== null
       const userMsg: UserMessage = {
         id: predictedUserEntryId(messageId),
@@ -3216,8 +3375,9 @@ export function ChatView({
             {
               sessionId,
               messageId,
-              thinkingLevel,
+              thinkingLevel: sendThinkingLevel,
               speed: sendSpeed,
+              modelOptions: turnOptions,
               systemPrompt,
               skills,
               ...(agentId ? { agent: agentId } : {}),
@@ -3288,8 +3448,9 @@ export function ChatView({
             signal: controller.signal,
             sessionId,
             messageId,
-            thinkingLevel,
+            thinkingLevel: sendThinkingLevel,
             speed: sendSpeed,
+            modelOptions: turnOptions,
             systemPrompt,
             skills,
             ...(agentId ? { agent: agentId } : {}),
@@ -3645,8 +3806,9 @@ export function ChatView({
       conversation.skills,
       conversation.workingDir,
       effectiveModel,
-      thinkingLevel,
       sendSpeed,
+      sendThinkingLevel,
+      sendModelOptions,
       handleThinkingLevelChange,
       effectiveSystemPrompt,
       sessionId,
@@ -4621,46 +4783,57 @@ export function ChatView({
         conversation.started === true ||
         conversation.messages.length > 0))
   const draftHarness = conversation.draft === true
-  const harnessPicker =
-    harnessUi && conversationsCtx ? (
-      <HarnessPicker
-        catalog={harnessCatalog}
-        value={harnessId}
-        locked={draftHarness && selectionLocked}
-        disabled={readOnly || harnessSwitch.pending}
-        // Idle reads isStreaming and serverWorking, not streamingIndicator,
-        // which turns false at Stop while the harness still runs the turn.
-        switchBlock={
-          draftHarness
-            ? undefined
-            : (entry) =>
-                harnessSwitchBlock(
-                  harnessCatalog,
-                  {
-                    harness: conversation.harness,
-                    legacyHarness: conversation.legacyHarness,
-                    parentId: conversation.parentId,
-                    idle: !isStreaming && !serverWorking,
-                  },
-                  entry,
-                )
-        }
-        onOpen={() => void refreshHarnessCatalog()}
-        onChange={(next) => {
-          if (draftHarness)
+  const harnessChoice: HarnessChoice | undefined =
+    harnessUi && conversationsCtx
+      ? {
+          entries: harnessCatalog.harnesses,
+          reasonFor: (entry) => {
+            if (!harnessPickable(entry))
+              return (
+                entry.detail || harnessStateLabel(entry, harnessCatalog.default)
+              )
+            if (readOnly || harnessSwitch.pending)
+              return 'This chat can’t switch now'
+            if (draftHarness)
+              return selectionLocked ? 'Fixed for this chat' : null
+            // Idle reads isStreaming and serverWorking, not streamingIndicator,
+            // which turns false at Stop while the harness still runs the turn.
+            return harnessSwitchBlock(
+              harnessCatalog,
+              {
+                harness: conversation.harness,
+                legacyHarness: conversation.legacyHarness,
+                parentId: conversation.parentId,
+                idle: !isStreaming && !serverWorking,
+              },
+              entry,
+            )
+          },
+          note: draftHarness
+            ? null
+            : 'A model of another harness continues this chat there. You are asked first.',
+          onPick: (entry, model, effort) => {
+            if (!draftHarness) {
+              void harnessSwitch.request(entry, { model, effort })
+              return { asks: true }
+            }
             conversationsCtx.setHarness(
               conversation.id,
-              next,
+              entry.id,
               // iii starts where a new chat does; another harness's list is
-              // read once it is picked, and the person chooses from it.
-              next === DEFAULT_HARNESS_ID
-                ? conversationsCtx.newChatModel()
-                : null,
+              // read once it is picked, and names its own starting model.
+              model ??
+                (entry.id === DEFAULT_HARNESS_ID
+                  ? conversationsCtx.newChatModel()
+                  : null),
+              true,
             )
-          else void harnessSwitch.request(harnessEntry(harnessCatalog, next))
-        }}
-      />
-    ) : undefined
+            applyHarnessPick({ model, effort })
+            return { asks: false }
+          },
+          onOpen: () => void refreshHarnessCatalog(),
+        }
+      : undefined
   // A started chat keeps its profile (its instructions are already in the
   // session's context, and swapping in place would not take them out).
   // Picking another one offers a new chat with it instead, which is sent a
@@ -4737,6 +4910,158 @@ export function ChatView({
         {composerControls?.agent}
       </>
     ) : undefined
+
+  /* All the composer may use of this chat (`composer/host`). */
+  const composerHost: ComposerHost = {
+    chat: {
+      sessionId: conversation.id,
+      composerId,
+      externalInput: !side,
+      harness: harnessUi ? harnessId : undefined,
+      capabilities: harnessControls,
+      blocked: harnessBlocked,
+      blockedPlaceholder: conversationsCtx
+        ? harnessComposerPlaceholder(conversationsCtx.harnessStatus)
+        : undefined,
+      idlePlaceholder:
+        side?.placeholder ??
+        idleComposerPlaceholder(
+          conversation.agentProfile,
+          conversation.messages.length > 0,
+        ),
+      inputLabel: side?.placeholder,
+      autoFocus:
+        (composerGeneration > 0 && refilled.generation === composerGeneration
+          ? refilled.hadCaret
+          : side
+            ? side.autoFocus === true
+            : focusComposerOnOpen) && !harnessBlocked,
+      compact: side?.compact,
+      showSuggestions: welcome,
+      header: side?.quote ? (
+        <QuoteChip
+          quote={side.quote}
+          onRemove={side.onRemoveQuote}
+          compact={side.compact}
+        />
+      ) : undefined,
+    },
+    draft: {
+      initialText: composerInitialText,
+      initialAttachments: composerInitialAttachments,
+      syncedAttachments: conversation.draftAttachments,
+      onTextChange: handleComposerTextChange,
+      onAttachmentsChange: handleComposerAttachmentsChange,
+    },
+    models: {
+      selected: effectiveModel ?? side?.locked?.model ?? null,
+      options: pickerOptions,
+      loading: catalogLoading,
+      providers: ownModelList ? ownModels.presentProviders : undefined,
+      openRequest: modelPickerOpenRequest,
+      locked:
+        (modelSwitch.pending && !modelSwitch.checking) ||
+        harnessSwitch.pending ||
+        (!importedAwaitingSetup && sessionHydrating),
+      fixed: side?.locked
+        ? { label: side.locked.label, hint: SIDE_CHAT_LOCK_HINT }
+        : undefined,
+      onSelect: modelSwitch.request,
+      thinkingLevel,
+      onThinkingLevelChange: handleThinkingLevelChange,
+      speed,
+      onSpeedChange: side ? undefined : handleSpeedChange,
+      // Kept by the agent: what comes back is the one option clicked.
+      modelOptions: optionsWithAgent ? undefined : conversation.modelOptions,
+      onModelOptionsChange: side
+        ? undefined
+        : optionsWithAgent
+          ? pickerAgent
+            ? (picks) => pickForAgent(pickerAgent, picks)
+            : undefined
+          : conversationsCtx
+            ? (next) => conversationsCtx.setModelOptions(conversation.id, next)
+            : undefined,
+      optionsError: pickerAgent?.error ?? null,
+      harnesses: harnessChoice,
+      lockedReason: profileLock,
+      switching: modelSwitch.checking,
+    },
+    commands: { functions: functionEntries, mentionContext },
+    files: {
+      search: searchFiles,
+      onOpenMention: workingDirEnabled ? handleOpenFileMention : undefined,
+      folder: {
+        shown: workingDirEnabled && !side,
+        pending: workingDirPending && !side,
+        value: conversation.workingDir ?? null,
+        fallback: defaultWorkingDir,
+        color: composerProjectColor,
+        noProject: workingDirNoProject,
+        worktrees: worktreeEnabled
+          ? { enabled: true, onPick: handlePickWorktree }
+          : undefined,
+        onChange: handleWorkingDirChange,
+      },
+    },
+    send: {
+      submit: handleSubmit,
+      stop: handleStop,
+      streaming: streamingIndicator,
+      stopping,
+      queueWhileStreaming: !!backend.queueMessage,
+      submitBlocked:
+        submitBlocked ||
+        modelSwitch.pending ||
+        harnessSwitch.pending ||
+        askingStart,
+      // An Enter while the transcript still loads (a side chat just
+      // opened) waits for it instead of doing nothing.
+      holdSubmit: sessionHydrating || askingStart,
+      heldSends: heldSendsRef,
+      claimDraftSend: claimComposerSend,
+    },
+    queue: backend.removeQueued
+      ? {
+          messages: queuedForEdit,
+          onEdit: queuedEdits.edit,
+          onReserve: queuedEdits.reserve,
+          onRelease: queuedEdits.release,
+          onAbandon: queuedEdits.abandon,
+        }
+      : undefined,
+    onBrowseQueued: setBrowsedQueuedId,
+    editQueuedRequest,
+    options: {
+      permissions: {
+        shown: approvalEnabled,
+        mode: approvalSettings.settings.mode,
+        loading: !approvalSettings.loaded,
+        onChange: (next) => void approvalSettings.setMode(next),
+      },
+      memory: {
+        shown:
+          !side &&
+          backend.id === 'real' &&
+          (conversationsCtx?.memoryAvailable ?? false),
+        bank: conversation.memoryBank ?? null,
+        onChange: (next) =>
+          conversationsCtx?.setMemoryBank(conversation.id, next),
+      },
+      agent: pillOptions(
+        agentOptions,
+        pickerAgent
+          ? modelOptions.find((option) => option.id === effectiveModel)
+          : undefined,
+      ),
+      agentPicker,
+    },
+    workers: {
+      actions: composerActions,
+      controls: composerControls?.footer,
+      projectControls: composerControls?.project,
+    },
+  }
 
   const view = (
     <section
@@ -5319,143 +5644,7 @@ export function ChatView({
                   }
                 />
               ) : null}
-              <Composer
-                attachmentSessionId={conversation.id}
-                projectColor={composerProjectColor}
-                key={composerGeneration}
-                model={effectiveModel ?? side?.locked?.model ?? null}
-                lockedModel={
-                  side?.locked
-                    ? { label: side.locked.label, hint: SIDE_CHAT_LOCK_HINT }
-                    : undefined
-                }
-                modelOptions={modelOptions}
-                catalogLoading={catalogLoading}
-                modelPickerOpenRequest={modelPickerOpenRequest}
-                modelLocked={
-                  modelSwitch.pending ||
-                  harnessSwitch.pending ||
-                  (!importedAwaitingSetup && (modelLocked || sessionHydrating))
-                }
-                functionEntries={functionEntries}
-                searchFiles={searchFiles}
-                mentionContext={mentionContext}
-                onOpenFileMention={
-                  workingDirEnabled ? handleOpenFileMention : undefined
-                }
-                permissionMode={approvalSettings.settings.mode}
-                permissionModeLoading={!approvalSettings.loaded}
-                showPermissionMode={approvalEnabled}
-                thinkingLevel={thinkingLevel}
-                onThinkingLevelChange={handleThinkingLevelChange}
-                speed={speed}
-                onSpeedChange={side ? undefined : handleSpeedChange}
-                onModelChange={modelSwitch.request}
-                showWorkingDir={workingDirEnabled && !side}
-                workingDirPending={workingDirPending && !side}
-                workingDir={conversation.workingDir ?? null}
-                workingDirNoProject={workingDirNoProject}
-                showMemoryBank={
-                  !side &&
-                  backend.id === 'real' &&
-                  (conversationsCtx?.memoryAvailable ?? false)
-                }
-                memoryBank={conversation.memoryBank ?? null}
-                onMemoryBankChange={(next) =>
-                  conversationsCtx?.setMemoryBank(conversation.id, next)
-                }
-                agentOptions={agentOptions}
-                workingDirLocked={false}
-                defaultWorkingDir={defaultWorkingDir}
-                onWorkingDirChange={handleWorkingDirChange}
-                worktreePicker={
-                  worktreeEnabled
-                    ? { enabled: true, onPick: handlePickWorktree }
-                    : undefined
-                }
-                onPermissionModeChange={(next) =>
-                  void approvalSettings.setMode(next)
-                }
-                initialText={composerInitialText}
-                onTextChange={handleComposerTextChange}
-                initialAttachments={composerInitialAttachments}
-                onAttachmentsChange={handleComposerAttachmentsChange}
-                syncedAttachments={conversation.draftAttachments}
-                composerActions={composerActions}
-                agentPicker={agentPicker}
-                harnessPicker={harnessPicker}
-                harnessControls={harnessControls}
-                harness={harnessUi ? harnessId : undefined}
-                modelProviders={
-                  ownModelList ? ownModels.presentProviders : undefined
-                }
-                showSuggestions={welcome}
-                composerControls={composerControls?.footer}
-                projectControls={composerControls?.project}
-                onSubmit={handleSubmit}
-                onStop={handleStop}
-                stopping={stopping}
-                queuedForEdit={backend.removeQueued ? queuedForEdit : undefined}
-                onEditQueued={
-                  backend.removeQueued ? queuedEdits.edit : undefined
-                }
-                onReserveQueued={
-                  backend.removeQueued ? queuedEdits.reserve : undefined
-                }
-                onReleaseQueued={
-                  backend.removeQueued ? queuedEdits.release : undefined
-                }
-                onAbandonQueued={
-                  backend.removeQueued ? queuedEdits.abandon : undefined
-                }
-                onBrowseChange={setBrowsedQueuedId}
-                editQueuedRequest={editQueuedRequest}
-                isStreaming={streamingIndicator}
-                queueWhileStreaming={!!backend.queueMessage}
-                blocked={harnessBlocked}
-                submitBlocked={
-                  submitBlocked || modelSwitch.pending || harnessSwitch.pending
-                }
-                // An Enter while the transcript still loads (a side chat
-                // just opened) waits for it instead of doing nothing.
-                holdSubmit={sessionHydrating}
-                heldSends={heldSendsRef}
-                claimDraftSend={claimComposerSend}
-                autoFocus={
-                  (composerGeneration > 0 &&
-                  refilled.generation === composerGeneration
-                    ? refilled.hadCaret
-                    : side
-                      ? side.autoFocus === true
-                      : focusComposerOnOpen) && !harnessBlocked
-                }
-                externalInput={!side}
-                composerId={composerId}
-                sessionId={conversation.id}
-                compact={side?.compact}
-                header={
-                  side?.quote ? (
-                    <QuoteChip
-                      quote={side.quote}
-                      onRemove={side.onRemoveQuote}
-                      compact={side.compact}
-                    />
-                  ) : undefined
-                }
-                inputLabel={side?.placeholder}
-                idlePlaceholder={
-                  side?.placeholder ??
-                  idleComposerPlaceholder(
-                    conversation.agentProfile,
-                    conversation.messages.length > 0,
-                  )
-                }
-                blockedPlaceholder={
-                  conversationsCtx
-                    ? harnessComposerPlaceholder(conversationsCtx.harnessStatus)
-                    : undefined
-                }
-              />
+              <ChatComposer key={composerGeneration} host={composerHost} />
             </div>
           </footer>
         )}

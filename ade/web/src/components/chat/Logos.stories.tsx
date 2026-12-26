@@ -15,9 +15,9 @@ import { JUDGE_OPTIONS } from '@/lib/onboarding/catalog'
 import { HarnessesSection } from '@/pages/Configuration/tabs/HarnessesSection'
 import type { ModelOption } from '@/types/chat'
 import { HarnessMark } from './HarnessMark'
-import { HarnessPicker } from './HarnessPicker'
 import { Message } from './Message'
 import { ModelPicker, ModelPickerPanel } from './ModelPicker'
+import type { HarnessChoice } from './model-picker/types'
 import { ProviderIcon } from './ProviderIcon'
 
 /*
@@ -122,6 +122,14 @@ export const PROVIDERS: readonly ProviderListEntry[] = [
   provider('no-logo', 'No logo, unknown'),
 ]
 
+/** A chat that can run in any of them. */
+const choice: HarnessChoice = {
+  entries: [...HARNESSES],
+  reasonFor: () => null,
+  note: null,
+  onPick: () => ({ asks: false }),
+  onOpen: () => {},
+}
 const catalog: HarnessCatalog = { default: 'iii', harnesses: [...HARNESSES] }
 const optionOf = (id: string): ModelOption => ({
   id: `${id}::made-up-1`,
@@ -178,11 +186,14 @@ export function LogoSheet() {
             className="grid auto-cols-fr grid-flow-col items-center"
           >
             <div className="min-w-0 p-1">
-              <HarnessPicker
-                catalog={catalog}
-                value={entry.id}
-                locked={false}
+              <ModelPicker
+                value="openai::gpt-5"
+                options={[{ id: 'openai::gpt-5', label: 'gpt-5' }]}
+                harness={entry.id}
+                choice={choice}
+                thinkingLevel="default"
                 onChange={noop}
+                onThinkingLevelChange={noop}
               />
             </div>
             <div className="min-w-0 p-1">
@@ -205,7 +216,7 @@ export function LogoSheet() {
       </Spots>
       <Spots
         title="Model services"
-        columns={['Picker', 'Reply', 'Beside its name', 'Large']}
+        columns={['Reply', 'Beside its name', 'Large']}
       >
         {PROVIDERS.map((entry) => (
           <div
@@ -213,16 +224,6 @@ export function LogoSheet() {
             data-logo-row={`provider:${entry.id}`}
             className="grid auto-cols-fr grid-flow-col items-center"
           >
-            <div className="min-w-0 p-1">
-              <ModelPicker
-                value={optionOf(entry.id).id}
-                options={[optionOf(entry.id)]}
-                providers={[entry]}
-                thinkingLevel="medium"
-                onChange={noop}
-                onThinkingLevelChange={noop}
-              />
-            </div>
             <div className="min-w-0 p-1">
               {entry.icon_svg ? (
                 <span className="text-xs text-ink-faint">
@@ -292,11 +293,12 @@ export function LogoSheet() {
           value={null}
           options={PROVIDERS.map((entry) => optionOf(entry.id))}
           providers={[...PROVIDERS]}
+          choice={choice}
           thinkingLevel="medium"
           onChange={noop}
           onThinkingLevelChange={noop}
           showReasoningEffort={false}
-          autoFocusFilter={false}
+          onClose={noop}
         />
       </section>
       <section data-logo-list="settings">

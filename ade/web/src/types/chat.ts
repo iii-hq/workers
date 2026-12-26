@@ -1,3 +1,7 @@
+import type {
+  ProviderOptionDescriptor,
+  ProviderOptionSelection,
+} from '@/components/chat/model-picker/lib/types'
 import type { SystemPromptState } from '@/components/chat/system-prompt-selection'
 import type { CompactionFacts } from '@/lib/autocompact'
 import type { MemoryNote } from '@/lib/memory-note'
@@ -31,6 +35,13 @@ export interface ModelOption {
    * and the picker shows no Speed choice.
    */
   speeds?: SpeedOption[]
+  /**
+   * Everything that can be chosen for the model, as one list. Absent from a
+   * router or worker that only sends the fields above.
+   */
+  optionDescriptors?: ReadonlyArray<ProviderOptionDescriptor>
+  /** A model its provider keeps for those who still use it: folded away. */
+  older?: boolean
 }
 
 /** One speed tier a model advertises (`router::models::list` `speeds`). */
@@ -54,6 +65,10 @@ export const DEFAULT_SPEED: SpeedLevel = SPEED_STANDARD
 
 export interface ReasoningEffortOption {
   effort: string
+  /** What the picker calls it, when not by its name: `default (medium)`. */
+  label?: string
+  /** The model runs at this level when a request names none. */
+  default?: boolean
   description?: string
   /** Shown but not selectable: the catalog could not confirm it works. */
   disabled?: boolean
@@ -596,6 +611,7 @@ export interface ConversationMetadataEdits {
   model?: ModelId | null
   thinkingLevel?: ThinkingLevel
   speed?: SpeedLevel
+  modelOptions?: ProviderOptionSelection[] | undefined
   workingDir?: string | null
   memoryBank?: string | null
   systemPrompt?: SystemPromptState
@@ -712,6 +728,12 @@ export interface Conversation {
    */
   speed?: SpeedLevel
   /**
+   * What was chosen for the model beside its effort and speed (its context
+   * window, Ultracode), persisted as session metadata `model_options`. Absent
+   * until something was: then a send names none, and the model's own stand.
+   */
+  modelOptions?: ProviderOptionSelection[]
+  /**
    * Per-session filesystem scope root. Confines this chat's shell/coder
    * operations to one project directory. Chosen explicitly (no silent default),
    * shown as a full-path banner, and re-scopable mid-conversation.
@@ -723,6 +745,12 @@ export interface Conversation {
    * picking a folder clears it.
    */
   noProject?: boolean
+  /**
+   * Who chose the model of an unsent chat: the person (`picked`: it stays), or
+   * the setting for new chats (`default`: it follows that). Local to the
+   * draft; absent is neither, the model that was used last.
+   */
+  seatedBy?: 'picked' | 'default'
   /**
    * Named memory bank for this chat (session metadata `memory_bank`). The
    * memory worker injects that bank's rules + recalled memories into every
