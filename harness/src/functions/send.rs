@@ -156,6 +156,10 @@ pub struct SendOptions {
     /// question of the agent: that takes a tap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<crate::side_chat::voice::SpokenMessage>,
+    /// Only in a side chat of another harness's conversation: the person's
+    /// yes to the provider whose model consults that conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consult: Option<crate::side_chat::consult::ConsultOptions>,
     /// Only with a `/compact` message: compact even when the conversation
     /// still fits, keeping only the last exchange verbatim. Ignored on a
     /// prompt.
@@ -937,6 +941,11 @@ async fn start_with_delivery_lock(
         .as_ref()
         .and_then(|o| o.voice.clone())
         .filter(|_| side_chat.is_some());
+    if voice.as_ref().is_some_and(|voice| voice.settles) && req.idempotency_key.is_none() {
+        return Err(HarnessError::InvalidRequest(
+            "options.voice.settles needs an idempotency_key: settling names the message".into(),
+        ));
+    }
     if let Some(session_id) = req.session_id.as_deref() {
         crate::side_chat::voice::refuse_waiting(deps, session_id, voice.as_ref())?;
     }

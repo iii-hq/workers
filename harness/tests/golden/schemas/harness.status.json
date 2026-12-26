@@ -1138,6 +1138,10 @@
           "returnable": {
             "description": "Give the message back when something waits for the person's tap: it is refused (`waits_for_person`) when something already does, and leaves the queue (`harness::on-message-returned`) when something begins to before the agent read it. For words said aloud: a \"yes\" must not reach the agent after the person tapped No.",
             "type": "boolean"
+          },
+          "settles": {
+            "description": "The person may still be speaking: until `harness::side-chat::settle` names this message, its turn only reads, asks the person nothing, and `harness::side-chat::take-back` can take it back. Needs an `idempotency_key`; a side chat of another harness's conversation only.",
+            "type": "boolean"
           }
         },
         "type": "object"
