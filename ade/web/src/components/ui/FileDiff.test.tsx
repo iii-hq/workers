@@ -13,16 +13,11 @@ const { renderedProps } = vi.hoisted(() => ({
   renderedProps: [] as Array<Record<string, unknown>>,
 }))
 
-vi.mock('@pierre/diffs', () => ({
-  DEFAULT_THEMES: { light: 'light', dark: 'dark' },
-  registerCustomCSSVariableTheme: vi.fn(),
-}))
-
 vi.mock('@pierre/diffs/react', () => ({
   EditProvider: ({ children }: { children?: React.ReactNode }) => (
     <div data-edit-provider="true">{children}</div>
   ),
-  MultiFileDiff: (props: Record<string, unknown>) => {
+  FileDiff: (props: Record<string, unknown>) => {
     renderedProps.push(props)
     return <div data-edit={String(props.edit)} />
   },
@@ -39,6 +34,9 @@ const SOURCE = readFileSync(
 const oldFile = { name: 'app.ts', contents: 'const value = 1\n' }
 const newFile = { name: 'app.ts', contents: 'const value = 2\n' }
 
+const cacheKey = (props: Record<string, unknown>) =>
+  (props.fileDiff as { cacheKey?: string }).cacheKey
+
 beforeEach(() => {
   renderedProps.length = 0
 })
@@ -54,7 +52,7 @@ function contextFixture() {
   const review = document.createElement('section')
   review.tabIndex = -1
   review.setAttribute('aria-label', 'Review pending changes')
-  const host = document.createElement('diffs-container')
+  const host = document.createElement('div')
   review.append(host)
   document.body.append(review)
   const shadow = host.attachShadow({ mode: 'open' })
@@ -255,8 +253,11 @@ describe('FileDiff', () => {
     expect(html).not.toContain('Loading inline editor')
     expect(renderedProps).toHaveLength(1)
     expect(renderedProps[0]).toMatchObject({
-      oldFile,
-      newFile,
+      fileDiff: {
+        name: 'app.ts',
+        deletionLines: [oldFile.contents],
+        additionLines: [newFile.contents],
+      },
       edit: false,
       editorOptions: undefined,
       options: {
@@ -276,11 +277,21 @@ describe('FileDiff', () => {
       />,
     )
 
-    const keys = renderedProps.map(
-      (props) => (props.newFile as { cacheKey?: string }).cacheKey,
-    )
+    const keys = renderedProps.map(cacheKey)
     expect(keys[0]).toBeDefined()
     expect(keys[0]).not.toBe(keys[1])
+
+    // Also where a file holds what could stand between two texts.
+    const sides = (before: string, after: string) => {
+      renderToStaticMarkup(
+        <FileDiff
+          oldFile={{ name: 'a', contents: before }}
+          newFile={{ name: 'n', contents: after }}
+        />,
+      )
+      return cacheKey(renderedProps[renderedProps.length - 1])
+    }
+    expect(sides('p\0n', 'c')).not.toBe(sides('p', 'n\0c'))
   })
 
   it('hands the renderer the same inputs when a parent re-renders with equal values', async () => {
@@ -300,16 +311,129 @@ describe('FileDiff', () => {
     await render(false)
     await render(false)
     const [first, second] = renderedProps
-    // Pierre memoizes the parse on these identities: equal values reuse it.
-    expect(second.oldFile).toBe(first.oldFile)
-    expect(second.newFile).toBe(first.newFile)
+    // Equal values reuse the diff there is.
+    expect(second.fileDiff).toBe(first.fileDiff)
     expect(second.options).toBe(first.options)
 
     await render(true)
     const third = renderedProps[2] as { options: Record<string, unknown> }
     expect(third.options).not.toBe(first.options)
     expect(third.options.parseDiffOptions).toEqual({ ignoreWhitespace: true })
+    // Pierre draws one key once: with the same one, hidden whitespace stayed.
+    expect(cacheKey(renderedProps[2])).not.toBe(cacheKey(first))
 
+    await act(async () => root.unmount())
+    vi.unstubAllGlobals()
+  })
+
+  it('says when too much changed to mark words, and edits such a file above its diff', () => {
+    const rewritten = (line: string) =>
+      Array.from({ length: 11_000 }, (_, i) => `${line} ${i}\n`).join('')
+    const sides = {
+      oldFile: { name: 'app.ts', contents: rewritten('old') },
+      newFile: { name: 'app.ts', contents: rewritten('new') },
+    }
+    const words = 'Too much changed to mark the changed words.'
+
+    expect(renderToStaticMarkup(<FileDiff {...sides} />)).toContain(words)
+    expect(renderedProps[0]).toMatchObject({
+      options: { lineDiffType: 'none' },
+    })
+    // Nobody asked for words, or the file is folded: nothing to explain.
+    expect(
+      renderToStaticMarkup(<FileDiff {...sides} lineDiffType="none" />),
+    ).not.toContain(words)
+    expect(
+      renderToStaticMarkup(<FileDiff {...sides} collapsed />),
+    ).not.toContain(words)
+
+    const editing = renderToStaticMarkup(<FileDiff {...sides} edit />)
+    expect(editing).toContain('Edit the file here instead.')
+    expect(editing).toContain('aria-label="Edit app.ts"')
+    expect(editing).toContain('data-edit="false"')
+    expect(editing).not.toContain('Loading inline editor')
+  })
+
+  it('compares again what was typed above a large diff, once nobody types', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    vi.useFakeTimers()
+    const host = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(host)
+    const text = (line: string) =>
+      Array.from({ length: 600 }, (_, i) => `${line} ${i}\n`).join('')
+    const onChange = vi.fn()
+    const render = (contents: string, collapsed = false) =>
+      act(async () =>
+        root.render(
+          <FileDiff
+            oldFile={{ name: 'app.ts', contents: text('old') }}
+            newFile={{ name: 'app.ts', contents }}
+            edit
+            collapsed={collapsed}
+            onChange={onChange}
+          />,
+        ),
+      )
+    await render(text('new'))
+    const editor = () => host.querySelector('textarea') as HTMLTextAreaElement
+    const shown = () =>
+      (
+        renderedProps[renderedProps.length - 1].fileDiff as {
+          additionLines: string[]
+        }
+      ).additionLines.join('')
+    // As the old file but for one line: quick to compare, were it given so.
+    const typed = `${text('old')}resolved\n`
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        'value',
+      )?.set?.call(editor(), typed)
+      editor().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(onChange).toHaveBeenCalledWith(typed)
+    expect(shown()).toBe(text('new'))
+    const before = editor()
+    await act(async () => vi.advanceTimersByTime(400))
+    expect(shown()).toBe(typed)
+    // The editor stays under the cursor.
+    expect(editor()).toBe(before)
+    expect(editor().value).toBe(typed)
+    // Folded and opened again, both go on with it.
+    await render(text('new'), true)
+    await render(text('new'))
+    expect([shown(), editor().value]).toEqual([typed, typed])
+    // Another text from outside counts more than the draft.
+    await render(text('other'))
+    expect(shown()).toBe(text('other'))
+    await act(async () => root.unmount())
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('leaves the shown diff alone when the editor writes into its own', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const root = createRoot(document.createElement('div'))
+    const render = (edit: boolean) =>
+      act(async () =>
+        root.render(
+          <FileDiff oldFile={oldFile} newFile={newFile} edit={edit} />,
+        ),
+      )
+    const last = () => renderedProps[renderedProps.length - 1]
+    await render(true)
+    await act(async () => {
+      await import('@pierre/diffs/edit')
+    })
+    expect(last().edit).toBe(true)
+    const typed = last().fileDiff as { additionLines: string[] }
+    typed.additionLines[0] = 'typed\n'
+
+    await render(false)
+    expect(last()).toMatchObject({
+      edit: false,
+      fileDiff: { additionLines: [newFile.contents] },
+    })
     await act(async () => root.unmount())
     vi.unstubAllGlobals()
   })

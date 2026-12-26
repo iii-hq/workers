@@ -40,4 +40,32 @@ export function MultiFileDiff({ newFile }: { newFile: FileContents }) {
   return <PlainFile contents={newFile.contents} />
 }
 
-export default { DEFAULT_THEMES, EditProvider, Editor, File, MultiFileDiff }
+/** Enough of a parsed diff for the stub below. */
+export function processFile(_: string, { newFile }: { newFile: FileContents }) {
+  return {
+    deletionLines: [],
+    additionLines: [newFile.contents],
+    hunks: [],
+  }
+}
+
+export const cloneFileDiffMetadata = <T,>(fileDiff: T) => fileDiff
+
+export function FileDiff({
+  fileDiff,
+}: {
+  fileDiff: { additionLines: string[] }
+}) {
+  return <PlainFile contents={fileDiff.additionLines.join('')} />
+}
+
+export default {
+  cloneFileDiffMetadata,
+  DEFAULT_THEMES,
+  EditProvider,
+  Editor,
+  File,
+  FileDiff,
+  MultiFileDiff,
+  processFile,
+}
