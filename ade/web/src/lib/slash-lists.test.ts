@@ -198,12 +198,12 @@ describe('an agent whose list is empty', () => {
     const late = agentHasCommand('acp-late', '/side')
     await vi.advanceTimersByTimeAsync(1_000)
     answer = async () => ({ commands: [{ name: 'side' }] })
-    await vi.advanceTimersByTimeAsync(1_000)
+    await vi.advanceTimersByTimeAsync(1_100)
     expect(await late).toBe(true)
 
     answer = async () => ({ commands: [] })
     const none = agentHasCommand('acp-none', '/side')
-    await vi.advanceTimersByTimeAsync(2_000)
+    await vi.advanceTimersByTimeAsync(2_100)
     expect(await none).toBe(false)
     // Then it is known, and nobody waits for it again.
     expect(await agentHasCommand('acp-none', '/side')).toBe(false)
@@ -215,8 +215,26 @@ describe('an agent whose list is empty', () => {
     const found = find('/standup', 'acp-late', [])
     await vi.advanceTimersByTimeAsync(1_000)
     answer = async () => ({ commands: [{ name: 'standup' }] })
-    await vi.advanceTimersByTimeAsync(1_000)
+    await vi.advanceTimersByTimeAsync(1_100)
     expect(await found).toBeNull()
+  })
+
+  it('keeps what it had while it starts again', async () => {
+    const { agentHasCommand } = await import('./slash-lists')
+    answer = async () => ({ commands: [{ name: 'review' }] })
+    expect(await agentHasCommand('acp-again', '/review')).toBe(true)
+    // Each time the list is old again: nothing, an error, nothing.
+    for (const next of [
+      async () => ({ commands: [] }),
+      async () => Promise.reject(new Error('down')),
+      async () => ({ commands: [] }),
+    ]) {
+      vi.setSystemTime(Date.now() + 31_000)
+      answer = next
+      void agentHasCommand('acp-again', '/side')
+      await vi.advanceTimersByTimeAsync(100)
+      expect(await agentHasCommand('acp-again', '/review')).toBe(true)
+    }
   })
 
   it('is unknown when it cannot be read, or has no such function', async () => {
@@ -245,6 +263,20 @@ it('asks when another worker has the name than a moment ago', async () => {
   now.mockReturnValue(1_031_000)
   expect(await find('/standup', undefined, [])).toEqual({
     choices: ['/notes:standup'],
+  })
+  // The same worker, whose function has another name since its update.
+  call.mockImplementation(async () => ({
+    functions: [
+      {
+        function_id: 'notes::command::daily',
+        worker_name: 'notes',
+        metadata: { command: { name: 'standup', description: 'x' } },
+      },
+    ],
+  }))
+  now.mockReturnValue(1_062_000)
+  expect(await find('/standup', undefined, [])).toMatchObject({
+    command: { functionId: 'notes::command::daily' },
   })
   now.mockRestore()
 })
