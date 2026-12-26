@@ -1437,10 +1437,11 @@ it does not know.
 | Function | Request | Response |
 |---|---|---|
 | `harness::projects::list` | `{ version: 2 }` | `{ version: 2, revision, projects }` |
-| `harness::projects::create` | `{ name, color, folders, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
-| `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, bring_existing? }` | `{ project, moved }` |
+| `harness::projects::create` | `{ name, color, folders, account?, autocompact?, skip_permissions?, worktree?, scripts?, bring_existing? }` | `{ project, moved }` |
+| `harness::projects::update` | `{ id, name?, color?, folders?, account?, autocompact?, skip_permissions?, worktree?, scripts?, bring_existing? }` | `{ project, moved }` |
 | `harness::projects::delete` | `{ id }` | `{ released }` |
 | `harness::projects::assign` | `{ session_ids, project: <id> \| "none" }` | `{ updated }` |
+| `harness::projects::confirm-scripts` | `{ project_id, scripts: [{ id, command }] }` | `{ project }` |
 
 Like every harness control-plane function these are internal: they stay
 off the default `engine::functions::list` (list them with
@@ -1480,6 +1481,44 @@ reads as `inherit`. A stored value this harness cannot read (written by hand,
 or by a later harness) is kept as written until an update sets it, but counts
 as `off`, and `list` and the writes answer it as `{ mode: "off" }` (see
 [Skipping Claude Code's permission prompts](#claude-code-accounts)).
+Its `worktree` is `{ mode: "inherit" }` (the default: the Chat settings'
+`worktrees.new_chats`), `{ mode: "on" }` or `{ mode: "off" }`: whether a new
+chat in the project gets a git worktree of its own. `base` names the branch
+it starts from (the repository's default branch when absent). `from_remote`
+says whether that branch is fetched first; a project that leaves it out
+follows the Chat settings' `worktrees.from_remote`, with `on` as with
+`inherit`. Its `scripts` are at most 50
+`{ id, name, command, icon?, on_worktree_create?, wait?, on_done? }`, written
+as a whole list; one of them can run in each new worktree (`wait` holds the
+agent until it ends) and one when the chat is done. The harness stores both
+and runs neither.
+
+**A person says yes to each script.** No script should run before a person has
+seen its command. `harness::projects::confirm-scripts { project_id, scripts: [{
+id, command, on_worktree_create?, on_done? }] }` stores that yes for the scripts
+named; the project's others keep what they have. The command and both flags (an
+absent one is `false`) have to be exactly the stored ones, or nothing is kept
+(`scripts_changed`, with the ids that differ in `scripts`; after an edit at that
+very moment, the yes to the others can stay); an unknown project is
+`not_found`. In every answer that carries a project, a script with a yes has
+`confirmed: true`, worked out as it is read; the others have no such key.
+Whoever runs a script checks it first.
+
+The yes is a digest of the command and the two flags in the private state scope
+`harness_confirmed_scripts`, not in the project's record. A new name, icon or
+place in the list keeps it. A changed command loses it, and so does a script that
+now runs by itself; a removed script or project takes it along. When dropping it
+fails (it is logged), the edit stands: that yes counts again only for the very
+script the person saw. A `confirmed` in
+`create` or `update` is ignored, so a client can send back what it got. When the
+store can't be read, nothing counts as confirmed.
+
+**Who can say yes.** Only the person's own clients, by the name their connection
+has at the engine: the ADE's pages (`browser:<8 hex digits>`) and the iii apps
+(`ide-android-…`, `ide-apple-…`, `iii-desktop-…`). Every other caller is refused
+(`person_only`): an agent's turn, an observer, any worker, and the command line
+(`iii call` connects as `iii-cli:call`). It goes by the name a connection gives
+itself, so it is a rule for clients, not a sandbox.
 
 **Descriptions.** `harness::set-description { description, title?, work_remains }` is a
 tool the model gets in every turn (with its own description, in the cached
@@ -1546,7 +1585,7 @@ wrote since is never replaced.
 **Chat settings.** `harness::chat-settings::get {}` answers `{ descriptions:
 { agent_writes }, autocompact: { mode, tokens?, instructions? },
 default_model: { model, thinking_level } | null, titles: "harness",
-claude_code: { skip_permissions } }`
+claude_code: { skip_permissions }, worktrees: { new_chats, from_remote } }`
 (`titles` is a constant, not settable: the probe that this harness names
 conversations after their first turn);
 `harness::chat-settings::set { patch }` merges the patch into the stored
@@ -1568,6 +1607,11 @@ which is not stored. A `claude_code` that is not an object, another key in it,
 or a `skip_permissions` that is not a boolean is `bad_setting`, with `field`
 naming it (`claude_code`, `claude_code.<key>` or
 `claude_code.skip_permissions`).
+
+`worktrees` is `{ new_chats, from_remote }`: whether new chats get a git
+worktree of their own in the projects that inherit it (`false` until someone
+turns it on), and whether its base branch is fetched first (`true`). It is
+stored in `harness-chat` and always in the answer, like `claude_code`.
 
 `default_model` is the model new conversations start with on this engine, for
 every device: the last one picked for a new conversation, also set from

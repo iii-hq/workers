@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::clients::session::{MetaPatch, SessionClient, SessionSummary};
+use crate::confirmed_scripts::{self, ConfirmScriptsRequest, ConfirmScriptsResponse};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::folders::SavedFolder;
@@ -32,14 +33,14 @@ pub const LIST_ID: &str = "harness::projects::list";
 pub const LIST_DESC: &str = "List the chat projects: named, coloured groups of folders, and the conversations \
      started in them (a conversation's `metadata.project_id`). Always send `{ \"version\": 2 }`; \
      it answers { version, revision, projects: [{ id, name, color, folders, account, accounts?, autocompact, \
-     skip_permissions, created_at_ms, updated_at_ms }] }; skip_permissions is { mode: \"inherit\" | \"on\" \
+     skip_permissions, worktree, scripts?, created_at_ms, updated_at_ms }] }; a script a person said yes to has confirmed: true; skip_permissions is { mode: \"inherit\" | \"on\" \
      | \"off\" }, whether the project's Claude Code conversations skip permission prompts (inherit: the \
      Chat settings' claude_code.skip_permissions; a stored mode this harness cannot read shows, and \
      counts, as off). Without `version: 2` it answers the old saved-folder \
      list, kept for apps released before projects.";
 pub const CREATE_ID: &str = "harness::projects::create";
 pub const CREATE_DESC: &str = "Internal control-plane: create a chat project { name, color, folders, account?, \
-     autocompact?, skip_permissions?, bring_existing? }; account is { mode: \"global\" } (the default) or \
+     autocompact?, skip_permissions?, worktree?, scripts?, bring_existing? }; account is { mode: \"global\" } (the default) or \
      { mode: \"pinned\", account_id } (invalid_account otherwise); autocompact is { mode: \"inherit\" } \
      (the default), { mode: \"off\" } or { mode: \"tokens\", tokens } with 20,000-2,000,000 tokens \
      (bad_setting, bad_tokens otherwise); skip_permissions is { mode: \"inherit\" } (the default: the \
@@ -49,6 +50,7 @@ pub const CREATE_DESC: &str = "Internal control-plane: create a chat project { n
      folders. Answers { project, moved }.";
 pub const UPDATE_ID: &str = "harness::projects::update";
 pub const UPDATE_DESC: &str = "Internal control-plane: change a chat project (a patch: only the fields sent change); \
+     worktree and scripts (the whole list) are checked as on create (bad_setting); \
      accounts: { <family>: { mode, account_id? } } pins it to accounts of other families than \
      Claude Code (codex, ...), and a family left out keeps its own; \
      autocompact and skip_permissions are checked as on create (bad_setting, bad_tokens); an update \
@@ -131,6 +133,16 @@ pub struct ProjectCreateRequest {
     #[serde(default)]
     #[schemars(with = "Option<Map<String, Value>>")]
     pub skip_permissions: Option<Value>,
+    /// Whether new chats get a git worktree of their own: `{mode: "inherit" |
+    /// "on" | "off", base?, from_remote?}`. Anything else is `bad_setting`.
+    #[serde(default)]
+    #[schemars(with = "Option<Map<String, Value>>")]
+    pub worktree: Option<Value>,
+    /// The whole script list, at most 50: `{id, name, command, icon?,
+    /// on_worktree_create?, wait?, on_done?}`. Anything else is `bad_setting`.
+    #[serde(default)]
+    #[schemars(with = "Option<Vec<Map<String, Value>>>")]
+    pub scripts: Option<Vec<Value>>,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -164,6 +176,16 @@ pub struct ProjectUpdateRequest {
     #[serde(default)]
     #[schemars(with = "Option<Map<String, Value>>")]
     pub skip_permissions: Option<Value>,
+    /// Whether new chats get a git worktree of their own: `{mode: "inherit" |
+    /// "on" | "off", base?, from_remote?}`. Anything else is `bad_setting`.
+    #[serde(default)]
+    #[schemars(with = "Option<Map<String, Value>>")]
+    pub worktree: Option<Value>,
+    /// The whole script list, at most 50: `{id, name, command, icon?,
+    /// on_worktree_create?, wait?, on_done?}`. Anything else is `bad_setting`.
+    #[serde(default)]
+    #[schemars(with = "Option<Vec<Map<String, Value>>>")]
+    pub scripts: Option<Vec<Value>>,
     /// Bring the conversations in the folders this call adds.
     #[serde(default)]
     pub bring_existing: Option<bool>,
@@ -270,10 +292,12 @@ pub async fn list(
     }
     let file_path = deps.cfg().await.projects_file_path.clone();
     let document = deps.projects.list(&file_path).await?;
+    let mut projects: Vec<Project> = document.projects.into_iter().map(shown).collect();
+    confirmed_scripts::mark(deps, &mut projects).await;
     Ok(ProjectsListResponse::Projects(ProjectsListV2 {
         version: 2,
         revision: document.revision,
-        projects: document.projects.into_iter().map(shown).collect(),
+        projects,
     }))
 }
 
@@ -312,6 +336,8 @@ pub async fn create(
                 account: request.account,
                 autocompact: request.autocompact,
                 skip_permissions: request.skip_permissions,
+                worktree: request.worktree,
+                scripts: request.scripts,
             },
             home.as_deref(),
         )
@@ -341,6 +367,7 @@ pub async fn update(
     let file_path = deps.cfg().await.projects_file_path.clone();
     let home = projects::home_dir();
     let before = deps.projects.list(&file_path).await?.revision;
+    let new_scripts = request.scripts.is_some();
     let written = deps
         .projects
         .update(
@@ -354,10 +381,16 @@ pub async fn update(
                 accounts: request.accounts,
                 autocompact: request.autocompact,
                 skip_permissions: request.skip_permissions,
+                worktree: request.worktree,
+                scripts: request.scripts,
             },
             home.as_deref(),
         )
         .await?;
+    // Before anything that can fail: the scripts are changed by now.
+    if new_scripts {
+        confirmed_scripts::forget_changed(deps, &written.project.id).await;
+    }
     let moved = if request.bring_existing.unwrap_or(false) && !written.added_folders.is_empty() {
         bring_existing(
             deps,
@@ -372,9 +405,19 @@ pub async fn update(
     if written.revision != before {
         emit_changed(deps, written.revision, &written.project.id, "updated").await;
     }
-    Ok(ProjectWriteResponse {
-        project: shown(written.project),
-        moved,
+    let mut project = shown(written.project);
+    confirmed_scripts::mark(deps, std::slice::from_mut(&mut project)).await;
+    Ok(ProjectWriteResponse { project, moved })
+}
+
+pub async fn confirm_scripts(
+    deps: &Deps,
+    request: ConfirmScriptsRequest,
+) -> Result<ConfirmScriptsResponse, HarnessError> {
+    let (revision, project) = confirmed_scripts::confirm(deps, request).await?;
+    emit_changed(deps, revision, &project.id, "updated").await;
+    Ok(ConfirmScriptsResponse {
+        project: shown(project),
     })
 }
 
@@ -386,6 +429,9 @@ pub async fn delete(
         (Some(id), _) => {
             let file_path = deps.cfg().await.projects_file_path.clone();
             let written = deps.projects.delete(&file_path, &id).await?;
+            if !written.project.scripts.is_empty() {
+                confirmed_scripts::forget_changed(deps, &id).await;
+            }
             let released = release(deps, &id).await?;
             emit_changed(deps, written.revision, &id, "deleted").await;
             Ok(ProjectDeleteResponse::Project(ProjectDeleted { released }))
@@ -648,6 +694,8 @@ mod tests {
             accounts: Value::Null,
             autocompact: projects::default_autocompact(),
             skip_permissions: crate::skip_permissions::default_project_setting(),
+            worktree: crate::project_worktrees::default_worktree(),
+            scripts: Vec::new(),
             created_at_ms: 1,
             updated_at_ms: 1,
             extra: Map::new(),
@@ -796,6 +844,8 @@ mod tests {
                 account: None,
                 autocompact: None,
                 skip_permissions: Some(json!({ "mode": "on" })),
+                worktree: None,
+                scripts: None,
             },
         )
         .await
@@ -810,6 +860,8 @@ mod tests {
             accounts: None,
             autocompact: None,
             skip_permissions,
+            worktree: None,
+            scripts: None,
             bring_existing: None,
         };
         let listed = |deps: &Deps| {
@@ -911,6 +963,8 @@ mod tests {
                 account: None,
                 autocompact: None,
                 skip_permissions: None,
+                worktree: None,
+                scripts: None,
             },
         )
         .await
@@ -964,6 +1018,8 @@ mod tests {
                 account: None,
                 autocompact: None,
                 skip_permissions: None,
+                worktree: None,
+                scripts: None,
             },
         )
         .await
@@ -1125,6 +1181,8 @@ mod tests {
                 account: None,
                 autocompact: None,
                 skip_permissions: None,
+                worktree: None,
+                scripts: None,
             },
         )
         .await
@@ -1144,6 +1202,8 @@ mod tests {
                 accounts: None,
                 autocompact: None,
                 skip_permissions: None,
+                worktree: None,
+                scripts: None,
                 bring_existing: Some(true),
             },
         )
@@ -1162,6 +1222,8 @@ mod tests {
                 account: None,
                 autocompact: None,
                 skip_permissions: None,
+                worktree: None,
+                scripts: None,
             },
         )
         .await
