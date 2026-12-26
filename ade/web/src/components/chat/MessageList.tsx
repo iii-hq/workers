@@ -131,7 +131,9 @@ import {
   windowedRowIndexes,
 } from './transcript-window'
 import type { TurnVisualPhase } from './turn-visual-state'
+import { usePrintChat } from './use-print-chat'
 import './chat-motion.css'
+import './print.css'
 import './tool-group.css'
 
 interface MessageListProps {
@@ -774,7 +776,10 @@ export function MessageList({
     [pinRow],
   )
   const selectedRows = useSelectedRowKeys(contentRef)
+  const printing = usePrintChat(containerRef, flatRows.length > 0)
   const pinnedRowIndexes = useMemo(() => {
+    // Paper has no view to draw around.
+    if (printing) return new Set(flatRows.keys())
     const pinned = new Set<number>()
     flatRows.forEach((flat, index) => {
       if (isLiveRow(flat)) pinned.add(index)
@@ -807,6 +812,7 @@ export function MessageList({
     }
     return pinned
   }, [
+    printing,
     flatRows,
     focusMessageId,
     rowIndexById,
@@ -1918,6 +1924,12 @@ export function MessageList({
           className="chat-message-stack mx-auto flex max-w-180 flex-col gap-y-6 @2xl:gap-y-8"
         >
           {header}
+          {printing && history?.hasMore ? (
+            <p className="hidden pb-4 font-sans text-xs text-ink-faint print:block">
+              This chat begins earlier. Its older messages weren’t loaded and
+              aren’t printed.
+            </p>
+          ) : null}
           {history && messages.length > 0 ? (
             <HistoryEdgeRow
               ref={topSentinelRef}
