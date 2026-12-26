@@ -205,6 +205,17 @@ runs:
           --assert-non-empty --assert-typed-schemas --assert-file worker-interface.json \
           --assert-observers worker-observers.json
 
+    # Warnings only: a worker that changes data without an event, or a watch
+    # that cannot be stopped or read (docs/sops/events-and-watches.md).
+    - name: Check events and watches
+      if: steps.catalog.outputs.skip != 'true'
+      env:
+        WORKER: ${{ inputs.worker }}
+      shell: bash
+      run: |
+        python3 .github/scripts/worker_events.py \
+          --worker "$WORKER" --interface worker-interface.json
+
     - name: Dump logs on failure
       if: failure() && steps.catalog.outputs.skip != 'true'
       shell: bash

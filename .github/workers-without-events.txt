@@ -1,0 +1,8 @@
+# Workers that change something and have no event, and why nobody misses one.
+#
+# Format: <worker>: <reason>, one per line. The reason says why no automation,
+# page or agent could act on the change. "Not built yet" is not a reason: leave
+# the worker out, and CI keeps warning. Rules: docs/sops/events-and-watches.md.
+
+a2ui: deprecated and no longer maintained, so nothing new builds on it
+telegram-bot: its only write registers the bot's own webhook with Telegram; messages reach people through the harness's events
