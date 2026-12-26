@@ -409,7 +409,8 @@ See `architecture/reactive-observers.md` for the full payload.
 
 ## Hooks (policy siblings only)
 
-The harness hosts six synchronous, in-path hook functions:
+The harness hosts synchronous, in-path hook functions (`harness::hooks::list` names each with what an
+observer may answer):
 `harness::hook::on-pre-turn`, `harness::hook::on-pre-generate`,
 `harness::hook::on-post-generate`, `harness::hook::on-pre-call`,
 `harness::hook::on-post-call`, and `harness::hook::on-post-turn`. A sibling

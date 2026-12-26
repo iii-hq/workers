@@ -2785,7 +2785,7 @@ consumers re-read `harness::needs-you::list`.
 
 ### Hook points
 
-Six synchronous hook points, each a private function. At each point the
+Synchronous hook points, each a private function. At each point the
 harness calls the function with the hook input and waits for the merged
 outcome. Its deliver hook runs the chain: the observers whose `sessions` and
 `functions` globs match the input and whose filters match the call, in
@@ -2819,9 +2819,16 @@ directory's search and info) knows where a call without a namespace goes. The
 baggage is set around the turn step only, so a held call released later
 reaches iii-directory as if from an older harness and gets the old output.
 
+`harness::hooks::list` (internal) answers the points in the order a turn
+reaches them, with what an observer may answer besides `continue`
+(`answers`: `deny`, `hold`, `mutate`; none for a point that is watched only),
+the default `on_error`, and the observers active now in the order they run. One
+with `static_prompt: true` only adds its `inject_prompt` to the prompt; its
+target is never called.
+
 | Function | Runs | Input adds | The harness gets back |
 |---|---|---|---|
-| `harness::hook::on-pre-turn` | First step of a turn, before any model spend. May veto. | — | `decision`, `reason?` |
+| `harness::hook::on-pre-turn` | First step of a turn, before any model spend. May veto. A refused message stays in the transcript, so the next turn opens with it too and its hook is asked again, until a compaction summarises it (`/compact` does not ask this hook). A message a running turn takes in opens no turn, so it is not checked before the model reads it. | `prompt [{ entry_id, text, attachments?, origin? }]`: the messages the turn opens with, oldest first; `attachments [{ id?, name?, mime }]` are its files and pictures without their bytes, which `session::get-attachment` reads by `id` (a picture without one is only in the message, `session::get-message`); `origin` is absent on a person's and is a note, not proof | `decision`, `reason?` |
 | `harness::hook::on-pre-generate` | After context assembly, before generation. May extend the system prompt, append messages, or veto. An observer whose contribution is static passes it as the arg `inject_prompt`; the harness appends it before context assembly to the turns its `sessions` globs and filters select (filters see the input without the assembled `system_prompt`, `messages` and `tools`), so the budget and compaction count it, and its target is not called. It joins the stable prefix ahead of the per-session runtime aid, so every session it selects shares it from the provider's prompt cache. | `generate { system_prompt, messages, model, provider, functions_generation, tools, expose }`, `parent?`, `parent_session_id?` (a sub-agent turn's parent, as on `harness::on-turn-completed`) | `decision`, `reason?`, `system_prompt?`, `append_messages?`, `annotations?` |
 | `harness::hook::on-post-generate` | After the final assistant message. Observe only. | `generated { message }` | `decision: continue` |
 | `harness::hook::on-pre-call` | After the allow/deny policy passes, before the called function runs. May deny, hold, or rewrite arguments. Never consulted for `harness::ask` and `harness::todo`, which the turn loop answers itself, nor in a turn for an id the engine answers `not_found` for in the call's namespace: that call is refused first with a `function_not_found` error result naming the closest permitted id (asked only when the registry snapshot is loaded and lists no such id in any namespace; a failed lookup lets the call go on, and so does an id another namespace registers, which gets the engine's own answer naming where it is). | `call { id, function_id, namespace, implicit_namespace, arguments, description? }` (`namespace` is the engine namespace the call runs in; `implicit_namespace` is where this id runs when a call names none; `description`: the `agent_call` wrapper's display-only description of the call, when the model gave one; absent on a direct `harness::function::call`; a released hold recovers it from the transcript) | `decision`, `reason?`, `held_by?`, `arguments?`, `annotations?` |

@@ -154,6 +154,7 @@ fn catalog_lists_all_functions_in_registration_order() {
             "harness::harnesses::list",
             "harness::harnesses::models",
             "harness::harnesses::commands",
+            "harness::hooks::list",
             "harness::turn::report",
             "harness::ask::open",
             "harness::agent-named",
@@ -390,7 +391,11 @@ fn hook_inputs_validate_against_their_published_formats() {
     let call = json!({ "id": "c_1", "function_id": "shell::run", "namespace": "laptop",
         "implicit_namespace": "default", "arguments": { "cmd": "ls" } });
     let cases: [(HookPoint, Value); 6] = [
-        (HookPoint::PreTurn, json!({})),
+        (
+            HookPoint::PreTurn,
+            json!({ "prompt": [{ "entry_id": "e_1", "text": "hi", "origin": { "notification": true },
+                "attachments": [{ "id": "a_1", "name": "a.pdf", "mime": "application/pdf" }] }] }),
+        ),
         (
             HookPoint::PreGenerate,
             json!({ "generate": {
