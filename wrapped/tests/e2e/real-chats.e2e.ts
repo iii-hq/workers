@@ -17,8 +17,8 @@ import type { Response } from '../../src/report/types.ts'
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 const YEAR = new Date().getUTCFullYear()
-/** A Tuesday or not, every day of the first weeks lies in the year. */
-const START = Date.UTC(YEAR, 0, 12, 9)
+/** Twelve days in the half of the year that isn't now, so that what happens now is on none of them. */
+const START = Date.UTC(YEAR, new Date().getUTCMonth() < 6 ? 7 : 1, 12, 9)
 const SECRET = 'a sentence that must stay where it is'
 
 const binary = (name: string) => {
@@ -69,6 +69,18 @@ const run = (name: string, command: string, args: string[], env: NodeJS.ProcessE
   children.push(child)
 }
 
+/** Gone when this returns, asked politely first. */
+const stop = (child: ChildProcess) =>
+  new Promise<void>((resolve) => {
+    if (child.exitCode !== null || child.signalCode !== null) return resolve()
+    const force = setTimeout(() => child.kill('SIGKILL'), 3_000)
+    child.once('exit', () => {
+      clearTimeout(force)
+      resolve()
+    })
+    child.kill()
+  })
+
 let iii: IIIClient
 const call = <T>(function_id: string, payload: Record<string, unknown>) =>
   iii.call({ function_id, payload, timeoutMs: 20_000 }) as Promise<T>
@@ -115,14 +127,16 @@ before(async () => {
   )
   run('session-manager', binary('SESSION_MANAGER_BIN'), ['--url', url])
   run('wrapped', process.execPath, [fileURLToPath(new URL('../../src/index.ts', import.meta.url))], { III_URL: url })
+  // The SDK leaves a mark in the home folder while it is connected.
+  process.env.HOME = home
   iii = registerWorker(url, { workerName: 'wrapped-e2e' })
   await until('the session manager', () => call('session::list', { limit: 1 }))
 })
 
 after(async () => {
   await iii?.shutdown()
-  for (const child of children) child.kill()
-  rmSync(home, { recursive: true, force: true })
+  await Promise.all(children.map(stop))
+  rmSync(home, { recursive: true, force: true, maxRetries: 5 })
 })
 
 test('counts a year of real chats', async () => {
@@ -153,8 +167,8 @@ test('counts a year of real chats', async () => {
   await reply(automation, START + 1, 'gpt-6-astra', 100)
   // A fork carries what was said before it, and only what comes after is new.
   const source = await create('Before the fork')
-  await say(source, 'msg-e2e-source', START + 3 * HOUR)
-  const { entry_id } = await reply(source, START + 3 * HOUR + 1, 'gpt-6-astra', 1)
+  await say(source, 'msg-e2e-source', Date.now() - 2_000)
+  const { entry_id } = await reply(source, Date.now() - 1_000, 'gpt-6-astra', 1)
   const fork = await call<{ session_id: string }>('session::fork', { session_id: source, entry_id, title: 'The fork' })
   await say(fork.session_id, 'msg-e2e-fork', Date.now())
   await reply(fork.session_id, Date.now(), 'gpt-6-astra', 1)
@@ -165,7 +179,7 @@ test('counts a year of real chats', async () => {
   assert.equal(unread_chats, 0)
   assert.equal(report.prompts, 27)
   assert.equal(report.settledThreads, 1)
-  assert.equal(report.daily.find(({ day }) => day === `${YEAR}-01-12`)?.prompts, 4)
+  assert.equal(report.daily.find(({ day }) => day === new Date(START).toISOString().slice(0, 10))?.prompts, 3)
   // 24 chats, 600 answers of a cent, the sub-agent, the source and the fork.
   assert.ok(Math.abs((report.spend?.totalUsd ?? 0) - 33) < 0.001, `${report.spend?.totalUsd}`)
   assert.deepEqual(

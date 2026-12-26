@@ -27,8 +27,19 @@ test('what the worker answers is what it registered', async () => {
   const answers = await Promise.all([countOf([]), countOf(contrast), countOf(madeUpYear(2026))])
   assert.ok(answers[1].report.spend?.contrast)
   for (const answer of answers) assert.ok(check(answer), JSON.stringify(check.errors))
-  // Every part the contract knows is in the full year, so none is only written down.
-  const { properties, required } = RESPONSE.properties.report as { properties: object; required: string[] }
-  const optional = Object.keys(properties).filter((name) => !required.includes(name))
-  for (const part of optional) assert.ok(part in answers[2].report, part)
+  // Every optional part the contract knows, however deep, is in one of the answers: none is only written down.
+  const unseen = new Set<string>()
+  walk(RESPONSE, answers, '', unseen)
+  assert.deepEqual([...unseen], [])
 })
+
+type Schema = { properties?: Record<string, Schema>; required?: string[]; items?: Schema }
+
+function walk(schema: Schema, values: readonly any[], path: string, unseen: Set<string>) {
+  for (const [name, inner] of Object.entries(schema.properties ?? {})) {
+    const found = values.flatMap((value) => (value?.[name] === undefined ? [] : [value[name]]))
+    if (found.length === 0) unseen.add(`${path}.${name}`)
+    else walk(inner, found, `${path}.${name}`, unseen)
+  }
+  if (schema.items) walk(schema.items, values.flat(), `${path}[]`, unseen)
+}
