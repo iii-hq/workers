@@ -52,6 +52,7 @@ pub const STORED_SIZES: &str = "session::store::stored-sizes";
 /// The most ids one [`STORED_SIZES`] call takes (as `session::sizes`); a
 /// bridge asks for a larger set page by page.
 pub const STORED_SIZES_MAX_IDS: usize = 500;
+pub const CHANGES: &str = "session::store::changes";
 pub const PUBLISH_EVENTS: &str = "session::store::publish-events";
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -240,6 +241,13 @@ pub struct StoredSizesRequest {
 pub struct StoredSizesResponse {
     /// Every asked id; one the store holds nothing for answers zeros.
     pub sizes: std::collections::BTreeMap<String, StoredSize>,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct StoredChangesRequest {
+    #[serde(default)]
+    pub since: Option<String>,
+    pub limit: usize,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -664,6 +672,25 @@ pub fn register_store_protocol(iii: &Arc<IIIClient>, state: AppState) {
         })
         .description(
             "Internal store protocol: the disk space each session takes (log length and attachment files, from a stat; never a replay).",
+        )
+        .metadata(json!({ "internal": true, "trace_hidden": true })),
+    );
+
+    let st = state.clone();
+    iii.register_function(
+        CHANGES,
+        RegisterFunction::new_async(move |req: StoredChangesRequest| {
+            let st = st.clone();
+            async move {
+                let store = fs_store(&st).await?;
+                store
+                    .changes(req.since.as_deref(), req.limit)
+                    .await
+                    .map_err(storage_err)
+            }
+        })
+        .description(
+            "Internal store protocol: the sessions that changed since a cursor (session::changes).",
         )
         .metadata(json!({ "internal": true, "trace_hidden": true })),
     );

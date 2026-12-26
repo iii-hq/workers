@@ -97,7 +97,7 @@ Streaming an assistant reply uses the same primitives: append an
 as tokens arrive — each update calls `session::on-message-updated` with an
 incremented `revision`.
 
-The full function surface (32 `session::*` functions: lifecycle,
+The full function surface (33 `session::*` functions: lifecycle,
 messages, branching/fork, attachments, archive) is documented in the spec and on each
 function's registered schema — see `iii call engine::workers::info name=session-manager`.
 
@@ -163,6 +163,33 @@ answers the count alone. A cursor carries the keys of its order as they were
 (for `size_desc`, the size read when its page was made): in `size_desc` and
 `archived_desc`, pages can skip or repeat a session whose size or archive
 date changed between calls, so dedupe by id.
+
+`session::changes { since?, limit? }` is for a client that keeps a list of
+sessions and may have missed events, because it was disconnected or asleep.
+It answers `{ cursor, reset, sessions, deleted }`: every session created or
+changed in any way since `since` (the `cursor` of an earlier answer), as it is
+now and archived ones too, and the ids of the deleted ones. `reset: true` means
+that it can't tell: no `since`, one from before a restart, more than `limit`
+changed (default and cap as `session::list`), or so long ago that more than
+1,000 other sessions changed. It never sends a part. `session::list` hands the
+first cursor along with `include_changes_cursor: true`, taken before it reads,
+so nothing falls in between:
+
+```text
+session::list { include_changes_cursor: true, … }
+                                       -> { sessions: […], changes_cursor: "….812" }
+  (disconnected, connected again)
+session::changes { since: "….812" }    -> { cursor: "….815", reset: false, sessions: [2 rows], deleted: ["s_9"] }
+```
+
+A row can arrive that the client already has, never the other way round. The
+worker keeps in memory which sessions changed, nothing more; a bridged instance
+asks its main (`session::store::changes`), and answers `reset` without a cursor
+when that one is older or can't say.
+
+It covers all sessions, also after a `session::list` that was filtered: a client
+that lists only some of them checks the rows itself and ignores ids in `deleted`
+that it doesn't know.
 
 `session::sizes { session_ids }` (at most 500) answers `{ sizes: { [id]:
 { bytes, transcript_bytes, attachment_bytes, sessions } } }` for each known

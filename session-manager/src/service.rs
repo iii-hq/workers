@@ -32,6 +32,7 @@ use crate::events::{
 };
 use crate::functions::append::{AppendRequest, AppendResponse};
 use crate::functions::append_many::{AppendManyRequest, AppendManyResponse};
+use crate::functions::changes::{ChangesRequest, ChangesResponse};
 use crate::functions::create::{CreateRequest, CreateResponse};
 use crate::functions::delete::{DeleteRequest, DeleteResponse};
 use crate::functions::delete_attachment::{DeleteAttachmentRequest, DeleteAttachmentResponse};
@@ -661,6 +662,11 @@ impl SessionService {
             self.clamp_limit(req.limit).await
         };
 
+        let changes_cursor = if req.include_changes_cursor == Some(true) {
+            self.store.changes(None, 0).await?.cursor
+        } else {
+            None
+        };
         let all = self.store.list_metas().await?;
         let forest = Forest::new(&all);
         let mut metas: Vec<&SessionMeta> = all.iter().collect();
@@ -780,9 +786,16 @@ impl SessionService {
                     .collect(),
                 next_cursor,
                 totals,
+                changes_cursor,
             },
             vec![],
         ))
+    }
+
+    /// `session::changes`: the sessions written since a cursor.
+    pub async fn changes(&self, req: ChangesRequest) -> Result<ChangesResponse, SessionError> {
+        let limit = self.clamp_limit(req.limit).await;
+        Ok(self.store.changes(req.since.as_deref(), limit).await?)
     }
 
     /// `session::sizes`: each known session's tree size.

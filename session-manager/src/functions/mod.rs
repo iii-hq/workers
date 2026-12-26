@@ -1,6 +1,6 @@
 //! The 32 `session::*` functions: 28 session operations (among them
 //! `session::read-attachment`, `session::search`, `session::archive`,
-//! `session::unarchive` and `session::sizes`) plus the four functions of the two chat
+//! `session::unarchive`, `session::changes` and `session::sizes`) plus the four functions of the two chat
 //! mention providers, `session::mention::*` (`@session`) and
 //! `session::attachments::mention::*` (`@attachment`).
 //!
@@ -15,6 +15,7 @@ pub mod append;
 pub mod append_many;
 pub mod archive;
 pub mod attachment_mention;
+pub mod changes;
 pub mod create;
 pub mod delete;
 pub mod delete_attachment;
@@ -366,6 +367,14 @@ pub fn register_all(iii: &Arc<IIIClient>, state: &AppState) {
         "Find chats by what was said in them: fuzzy search (word starts and typos match) over every session's title and user/assistant message text. Returns sessions best first, each with the title's matched ranges and, when the messages matched, a snippet of the best message (entry_id, role, text, ranges). Defaults to user sessions; kinds, roots and archived (exclude/only/any, a sub-agent of an archived conversation counting as archived) filter. `origin` (an entry-origin subset, e.g. {memory_bank}) searches only the assistant messages stamped with it and the user messages they answer, skips titles, and echoes the filter's keys as snippet.origin.",
         false,
         |d, r| async move { search::handle(&d, r).await },
+    );
+    register(
+        iii,
+        state,
+        changes::FUNCTION_ID,
+        "The sessions that changed since a client last looked, for one that missed events (it was disconnected or asleep): pass the cursor of the last answer as `since`, get the changed sessions as they are now (archived ones too), the ids of deleted ones and the next cursor. `reset: true` means it can't tell (no or an unknown cursor, a restart, too long ago, more changes than `limit`): keep the cursor and read session::list again.",
+        false,
+        |d, r| async move { changes::handle(&d, r).await },
     );
     register(
         iii,

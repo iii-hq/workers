@@ -46,7 +46,9 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+use super::changes::ChangeLog;
 use super::{CommitAppendResult, EntrySummary, SessionStore, StoreError, StoredSize};
+use crate::functions::changes::ChangesResponse;
 use crate::types::{AttachmentMeta, SessionEntry, SessionMeta};
 
 /// One JSONL line.
@@ -495,6 +497,8 @@ struct Cache {
     /// Sessions eviction leaves alone, with how many pins each holds (see
     /// `SessionStore::pin_session`).
     pinned: HashMap<String, usize>,
+    /// Which sessions were written, for `session::changes`.
+    changes: ChangeLog,
 }
 
 impl Cache {
@@ -507,6 +511,7 @@ impl Cache {
             evictions: HashMap::new(),
             rewrites: HashMap::new(),
             pinned: HashMap::new(),
+            changes: ChangeLog::new(),
         }
     }
 
@@ -554,6 +559,7 @@ impl Cache {
     /// Count a cached session again after a record was applied to it (a
     /// revision or a draft can grow it), and evict past the budget.
     fn wrote(&mut self, session_id: &str) {
+        self.changes.changed(session_id);
         if let Some(slot) = self.slots.get_mut(session_id) {
             let bytes = slot.session.live_bytes();
             self.bytes = self.bytes - slot.bytes + bytes;
@@ -565,6 +571,7 @@ impl Cache {
     /// Account for a snapshot rewrite: entries (and a meta) no longer held
     /// stop counting.
     fn rewrote(&mut self, session_id: &str) {
+        self.changes.changed(session_id);
         *self.rewrites.entry(session_id.to_string()).or_default() += 1;
         if let Some(slot) = self.slots.get_mut(session_id) {
             slot.session.recount();
@@ -1467,6 +1474,33 @@ impl SessionStore for FsStore {
         // blocking-pool threads while concurrent listings wait.
         metas.extend(self.scan_cold_metas(uncached, Self::last_meta).await?);
         Ok(metas)
+    }
+
+    async fn changes(
+        &self,
+        since: Option<&str>,
+        limit: usize,
+    ) -> Result<ChangesResponse, StoreError> {
+        let (cursor, changed) = {
+            let cache = self.lock();
+            let changed = since.and_then(|cursor| cache.changes.since(cursor));
+            (cache.changes.cursor(), changed)
+        };
+        let mut answer = ChangesResponse {
+            cursor: Some(cursor),
+            ..Default::default()
+        };
+        let Some(changed) = changed.filter(|ids| ids.len() <= limit) else {
+            answer.reset = true;
+            return Ok(answer);
+        };
+        for session_id in changed {
+            match self.get_meta(&session_id).await? {
+                Some(meta) => answer.sessions.push(meta),
+                None => answer.deleted.push(session_id),
+            }
+        }
+        Ok(answer)
     }
 
     async fn get_entry(
@@ -2998,6 +3032,55 @@ mod tests {
     /// The current meta counts toward the budget, replacing its previous
     /// size: sessions holding only a large draft still trigger eviction,
     /// both as written and as replayed.
+    /// Every write of the store is a change, whoever made it: a client asks
+    /// for all of them with one cursor.
+    #[tokio::test]
+    async fn every_write_shows_in_the_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FsStore::new(dir.path()).unwrap();
+        for id in ["s_1", "s_2"] {
+            store.put_meta(&meta(id, "t")).await.unwrap();
+        }
+        let mut cursor = store.changes(None, 10).await.unwrap().cursor;
+        macro_rules! changed {
+            ($write:expr) => {{
+                $write.await.unwrap();
+                let answer = store.changes(cursor.as_deref(), 10).await.unwrap();
+                assert!(!answer.reset);
+                assert_ne!(answer.cursor, cursor);
+                cursor = answer.cursor;
+                let ids: Vec<_> = answer.sessions.into_iter().map(|m| m.session_id).collect();
+                (ids, answer.deleted)
+            }};
+        }
+        let row = (vec!["s_1".to_string()], vec![]);
+        assert_eq!(changed!(store.put_meta(&meta("s_1", "new"))), row);
+        assert_eq!(
+            changed!(store.commit_append("s_1", &entry("e_1", None, "hi", 0), false)),
+            row
+        );
+        assert_eq!(
+            changed!(store.put_entry("s_1", &entry("e_1", None, "ho", 1))),
+            row
+        );
+        assert_eq!(changed!(store.set_active_leaf("s_1", "e_1")), row);
+        assert_eq!(changed!(store.delete_active_leaf("s_1")), row);
+        assert_eq!(changed!(store.delete_entries("s_1")), row);
+        assert_eq!(
+            changed!(store.delete_meta("s_1")),
+            (vec![], vec!["s_1".to_string()])
+        );
+        // Reading changes nothing.
+        store.list_metas().await.unwrap();
+        store.list_entries("s_2").await.unwrap();
+        let still = store.changes(cursor.as_deref(), 10).await.unwrap();
+        assert_eq!((still.cursor, still.reset), (cursor.clone(), false));
+
+        // The next process starts a new log.
+        let reopened = FsStore::new(dir.path()).unwrap();
+        assert!(reopened.changes(cursor.as_deref(), 10).await.unwrap().reset);
+    }
+
     #[tokio::test]
     async fn draft_only_sessions_count_toward_the_budget() {
         let dir = tempfile::tempdir().unwrap();
