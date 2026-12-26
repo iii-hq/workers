@@ -957,6 +957,39 @@ async fn a_widget_that_came_and_went_in_one_change_has_its_name() {
     assert_eq!(which, earlier(&mine));
 }
 
+/// Ids are of one widget in a view, and not in all of them.
+#[tokio::test]
+async fn a_widget_has_its_own_title_beside_another_of_its_id() {
+    let worker = home().await;
+    let ops = json!([
+        { "op": "add", "view": "today", "id": "x", "kind": "acme/orders" },
+        { "op": "add", "view": "night", "id": "x", "kind": "acme/lag" },
+    ]);
+    worker.does(ana(), ops).await;
+    let size = |size: &str| json!([{ "op": "resize", "view": "night", "id": "x", "size": size }]);
+    let mine = worker.does(codex(), size("L")).await;
+    worker.does(ana(), size("S")).await;
+    let why = "Ana's mac changed the size of acme's lag since, so it stays";
+    assert_eq!(told(&worker, None, codex()).await.0, why);
+    // Gone, it is not the other one either.
+    let gone = json!([{ "op": "remove", "view": "night", "id": "x" }]);
+    worker.does(ana(), gone).await;
+    let (said, _) = told(&worker, Some(&mine.change.id), codex()).await;
+    let why = "Ana's mac removed acme's lag from \"Night\" since, so that stays as it is";
+    assert_eq!(said, why);
+}
+
+#[tokio::test]
+async fn a_widget_that_was_put_there_again_was_not_removed() {
+    let worker = home().await;
+    let add = |size: &str| json!({ "op": "add", "view": "night", "id": "x", "kind": "acme/lag", "size": size });
+    let gone = json!({ "op": "remove", "view": "night", "id": "x" });
+    worker.does(codex(), json!([add("S")])).await;
+    worker.does(ana(), json!([gone, add("L")])).await;
+    let why = "Ana's mac put acme's lag in \"Night\" since, so it stays";
+    assert_eq!(told(&worker, None, codex()).await.0, why);
+}
+
 /// Nothing of an undo that is left out names an id.
 #[tokio::test]
 async fn what_was_in_a_view_that_finds_no_room_is_said_in_words() {

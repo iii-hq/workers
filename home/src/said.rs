@@ -159,10 +159,18 @@ impl Telling<'_> {
         let view = || self.view(of("view"));
         let widget = || self.widget(of("id"), of("view"), back);
         vec![match of("op") {
-            "add" => format!("{} added to {}", self.called(of("id"), op), view()),
-            "remove" => format!("{} removed from {}", self.called(of("id"), back), view()),
+            "add" => format!(
+                "{} added to {}",
+                self.called(of("id"), of("view"), op),
+                view()
+            ),
+            "remove" => format!(
+                "{} removed from {}",
+                self.called(of("id"), of("view"), back),
+                view()
+            ),
             "move" if op["to_view"].is_string() => {
-                let title = self.called(of("id"), op);
+                let title = self.called(of("id"), of("view"), op);
                 format!("{title} moved to {}", self.view(of("to_view")))
             }
             "move" => format!("the place of {}", widget()),
@@ -214,8 +222,14 @@ impl Telling<'_> {
             }
             "move_view" => ops().find(|op| same(op) && in_view(op)),
             "add_view" => None,
-            _ => {
-                let its = ops().find(|op| about(op) && in_view(op) && same(op));
+            name => {
+                // Whether it is there is what the last to put or take it says.
+                let there = ["add", "remove"];
+                let there = |op: &&Value| {
+                    let puts = op["to_view"].is_string() || there.contains(&text(op, "op"));
+                    there.contains(&name) && puts
+                };
+                let its = ops().find(|op| about(op) && in_view(op) && (same(op) || there(op)));
                 let its = its.or_else(|| ops().find(|op| about(op) && in_view(op)));
                 // It may be in another view since.
                 its.or_else(|| ops().find(about))
@@ -253,7 +267,7 @@ impl Telling<'_> {
     ) -> (&'static str, String) {
         let of = |key: &str| text(op, key);
         let view = || self.view(of("view"));
-        let title = || self.called(of("id"), op);
+        let title = || self.called(of("id"), of("view"), op);
         let widget = || match placed {
             true => format!("{} in {}", title(), view()),
             false => self.widget(of("id"), of("view"), op),
@@ -304,8 +318,11 @@ impl Telling<'_> {
 
     /// A widget by its title, and by its view when another one has the same.
     fn widget(&self, id: &str, view: &str, op: &Value) -> String {
-        let title = self.called(id, op);
-        let at = |view: &&View| view.item(id).is_some();
+        let title = self.called(id, view, op);
+        let at = |view: &&View| {
+            let at = view.item(id);
+            at.is_some_and(|at| self.titled(&view.items[at].kind) == title)
+        };
         let there = self.board.view(view).filter(at);
         let Some(there) = there.or_else(|| self.board.views.iter().find(at)) else {
             return title;
@@ -319,30 +336,37 @@ impl Telling<'_> {
         }
     }
 
-    /// The title of the widget `id`, that `op` may know the kind of.
-    fn called(&self, id: &str, op: &Value) -> String {
-        let kind = |view: &View| Some(view.items[view.item(id)?].kind.clone());
-        let there = || self.board.views.iter().find_map(kind);
-        let before = || {
-            let views = self.changes.iter().rev();
-            let mut views = views.flat_map(|change| &change.changed.views);
-            views.find_map(kind)
-        };
-        // One that came and went in one change is in no view.
-        let put = || {
-            let ops = self.changes.iter().rev();
-            let mut ops = ops.flat_map(|change| change.changed.ops.iter().chain(&change.back));
-            ops.find_map(|op| {
-                let mut put = op["items"].as_array().into_iter().flatten().chain([op]);
-                put.find_map(|put| put["kind"].as_str().filter(|_| text(put, "id") == id))
-            })
-        };
-        let put = || put().map(str::to_string);
-        let kind = op["kind"].as_str().map(str::to_string);
-        match kind.or_else(there).or_else(before).or_else(put) {
-            Some(kind) => self.titled(&kind),
+    /// The title of the widget `id` of `view`, that `op` may know the kind of.
+    /// Another view can have another widget with that id, so it is looked for in
+    /// its own first; it may be in none by now, or in another one.
+    fn called(&self, id: &str, view: &str, op: &Value) -> String {
+        let own = [view, text(op, "to_view")];
+        let kind = op["kind"].as_str();
+        let kind = kind.or_else(|| self.kind(id, |view| own.contains(&view)));
+        match kind.or_else(|| self.kind(id, |_| true)) {
+            Some(kind) => self.titled(kind),
             None => "a widget".to_string(),
         }
+    }
+
+    /// The kind of the widget `id` in the views that are `own`: on Home, else as
+    /// the changes left it, else, of one that came and went in one, as it came.
+    fn kind(&self, id: &str, own: impl Fn(&str) -> bool) -> Option<&str> {
+        let changes = || self.changes.iter().rev();
+        let changed = changes().flat_map(|change| &change.changed.views);
+        let views = self.board.views.iter().chain(changed);
+        let mut views = views.filter(|view| own(&view.id));
+        let there = views.find_map(|view| Some(view.items[view.item(id)?].kind.as_str()));
+        there.or_else(|| {
+            let mut ops =
+                changes().flat_map(|change| change.changed.ops.iter().chain(&change.back));
+            ops.find_map(|op| {
+                let view = if op["items"].is_array() { "id" } else { "view" };
+                let mut put = op["items"].as_array().into_iter().flatten().chain([op]);
+                let put = put.find(|put| text(put, "id") == id && put["kind"].is_string())?;
+                put["kind"].as_str().filter(|_| own(text(op, view)))
+            })
+        })
     }
 
     /// A kind's title, with its worker's name when another widget on Home has
