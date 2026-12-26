@@ -250,7 +250,7 @@ pub fn native_control_tools(policy: &CompiledPolicy) -> Vec<AgentFunction> {
         ),
     ]
     .into_iter()
-    .filter(|(function_id, _, _)| policy.allows(function_id))
+    .filter(|(function_id, _, _)| policy.offers(function_id))
     .map(|(function_id, description, parameters)| AgentFunction {
         name: function_id.to_string(),
         description: description.to_string(),
@@ -410,7 +410,7 @@ pub async fn invoke(
     caller_holds_session_lock: bool,
     caller: Option<CallerModel<'_>>,
 ) -> ResultData {
-    if agent_call_forbidden(function_id) || is_harness_event(function_id) {
+    if agents_never_call(function_id) {
         return call::denied_result(function_id);
     }
     // Every dispatch below is made for this session and says so.
@@ -565,6 +565,11 @@ fn is_harness_event(function_id: &str) -> bool {
             .is_some_and(|segment| segment.starts_with("on-"))
 }
 
+/// What no agent calls, whatever its policy says.
+pub(crate) fn agents_never_call(function_id: &str) -> bool {
+    agent_call_forbidden(function_id) || is_harness_event(function_id)
+}
+
 /// Agent calls carry the harness worker's authority. Private state accessors
 /// do not check their caller, so neither those nor credential-management RPCs
 /// may be reached by agents, even with `allow = ["*"]`. Namespace claims are
@@ -615,6 +620,9 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         || function_id == crate::clients::session::SET_HARNESS_FN
         || [
             "harness::state::",
+            // What a conversation asks the person about, and what the person
+            // always allows in it.
+            "harness::limits::",
             "provider::openai-codex::login::",
             "provider::openai-codex::auth::",
             "provider-openai-codex::state::",
@@ -1285,7 +1293,7 @@ async fn handle(
         standing_binding_advisory(&req, once),
         state_catchall_advisory(&req, once),
         default_deadline.and(expires_at).map(|at| {
-            default_deadline_advisory(&req, at.saturating_sub(now_ms), policy.allows(UNOBSERVE_ID))
+            default_deadline_advisory(&req, at.saturating_sub(now_ms), policy.offers(UNOBSERVE_ID))
         }),
     ]
     .into_iter()
@@ -1295,7 +1303,7 @@ async fn handle(
     Ok(ObserveResponse {
         observer_id: binding.id,
         once,
-        note: compose_note(notes, policy.allows(UNOBSERVE_ID)),
+        note: compose_note(notes, policy.offers(UNOBSERVE_ID)),
     })
 }
 
@@ -3075,6 +3083,7 @@ pub(crate) mod tests {
                 .map(|s| s.to_string())
                 .collect(),
             expose: Default::default(),
+            ..Default::default()
         }));
         let names: Vec<String> = native_control_tools(&walled)
             .into_iter()
@@ -3091,6 +3100,7 @@ pub(crate) mod tests {
                 .map(|s| s.to_string())
                 .collect(),
             expose: Default::default(),
+            ..Default::default()
         }))
     }
 
@@ -3222,6 +3232,7 @@ pub(crate) mod tests {
             allow: allow.iter().map(|s| s.to_string()).collect(),
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         }))
     }
 
@@ -3754,6 +3765,7 @@ pub(crate) mod tests {
                 allow: vec!["*".to_string()],
                 deny: vec![deny.to_string()],
                 expose: Default::default(),
+                ..Default::default()
             }));
             let result = tokio::time::timeout(
                 std::time::Duration::from_millis(100),

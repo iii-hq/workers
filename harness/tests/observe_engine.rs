@@ -226,6 +226,7 @@ fn sink_binding(id: &str, function_id: &str) -> Binding {
             allow: vec!["sink::*".into()],
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         }),
         dedup_key: Some(json!({ "function_id": function_id })),
         fires: 0,
@@ -752,6 +753,7 @@ async fn an_agent_call_and_a_binding_target_call_carry_their_session() {
         allow: vec!["demo::*".into()],
         deny: vec![],
         expose: Default::default(),
+        ..Default::default()
     };
     for session in ["s_a", "s_b"] {
         store_turn(&stack, session, None);

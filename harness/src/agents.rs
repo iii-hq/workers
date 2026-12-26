@@ -424,7 +424,7 @@ pub(crate) fn effective_contract(
     policy: &crate::policy::CompiledPolicy,
     snapshot: &crate::discovery::FunctionsSnapshot,
 ) -> Option<PreloadedContract> {
-    if !policy.allows(id) {
+    if !policy.offers(id) {
         return None;
     }
     if let Some((description, schema)) = crate::functions::observe::control_contract(id) {
@@ -482,7 +482,7 @@ async fn attach_preloaded_functions(
     let (unread, unavailable): (Vec<String>, Vec<String>) =
         unavailable.into_iter().partition(|id| failed.contains(id));
     let (denied, unknown): (Vec<&String>, Vec<&String>) =
-        unavailable.iter().partition(|id| !policy.allows(id));
+        unavailable.iter().partition(|id| !policy.offers(id));
     if !unknown.is_empty() {
         tracing::warn!(
             agent = %agent.identity.id,
@@ -538,7 +538,7 @@ pub(crate) async fn lookup_contracts(
     let mut contracts: HashMap<String, PreloadedContract> = HashMap::new();
     let mut pending: Vec<String> = Vec::new();
     for id in ids {
-        if !policy.allows(id) {
+        if !policy.offers(id) {
             continue;
         }
         match effective_contract(id, policy, &snapshot) {
@@ -563,7 +563,7 @@ pub(crate) async fn lookup_contracts(
         match response {
             Ok(response) => {
                 for contract in contracts_in_info_batch(&response) {
-                    if chunk.contains(&contract.function_id) && policy.allows(&contract.function_id)
+                    if chunk.contains(&contract.function_id) && policy.offers(&contract.function_id)
                     {
                         contracts.insert(contract.function_id.clone(), contract);
                     }
@@ -810,6 +810,7 @@ fn normalize(id: &str, wire: AgentGetWire) -> ResolvedAgent {
                 allow: p.allow.unwrap_or_else(|| vec!["*".into()]),
                 deny: p.deny,
                 expose: Default::default(),
+                ..Default::default()
             }),
         },
         prompt: wire.system_prompt,
@@ -1363,16 +1364,19 @@ mod tests {
                     allow: vec!["*".into()],
                     deny: vec![],
                     expose,
+                    ..Default::default()
                 }),
                 Some(FunctionPolicy {
                     allow: vec!["*".into()],
                     deny: vec!["harness::observe".into()],
                     expose,
+                    ..Default::default()
                 }),
                 Some(FunctionPolicy {
                     allow: vec![],
                     deny: vec![],
                     expose,
+                    ..Default::default()
                 }),
             ] {
                 let policy = CompiledPolicy::from(policy.as_ref());

@@ -588,13 +588,14 @@ async fn notify_target(deps: &Deps, binding: &Binding, event: &Value) -> Result<
     let message = AgentMessage::user_text(notification_text(binding, event));
     let entry_id = fire_entry_id(&binding.id, binding.fires);
     let child_report = crate::child_report::read_origin_report(deps, binding).await;
-    crate::functions::send::inject(
+    // Boxed: a send is a deep future inside a delivery's.
+    Box::pin(crate::functions::send::inject(
         deps,
         &session_id,
         message,
         Some(&entry_id),
         Some(&notification_origin(binding, child_report)),
-    )
+    ))
     .await
     .map(|_| ())
     .map_err(|e| e.to_string())
@@ -652,6 +653,12 @@ async fn call_target(
             Ok(turn) => turn,
             Err(e) => return (payload, Err(e.to_string())),
         };
+    let policy = turn
+        .as_ref()
+        .and_then(|record| record.options.functions.as_ref());
+    if let Err(e) = crate::limits::still_runs(policy, target, &payload) {
+        return (payload, Err(e));
+    }
     let grants = if turn.is_some() {
         match crate::filesystem_grants::roots(
             &deps.iii,
@@ -1719,6 +1726,7 @@ mod tests {
             allow: vec!["run::*".into(), "state::get".into()],
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         });
         assert!(call_allowed(&b, "run::record").is_ok());
         assert!(call_allowed(&b, "state::get").is_ok());
@@ -1747,6 +1755,7 @@ mod tests {
             allow: vec!["workflow::*".into()],
             deny: vec![],
             expose: Default::default(),
+            ..Default::default()
         });
         let err = call_allowed(&b, "workflow::start").unwrap_err();
         assert!(err.contains("skips the pre-call hook"), "got: {err}");

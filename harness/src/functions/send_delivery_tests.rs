@@ -498,6 +498,7 @@ async fn side_chat_sends_intersect_explicit_and_inherited_policies() {
         allow: vec!["*".into()],
         deny: vec!["memory::recall".into()],
         expose: crate::types::turn::ExposeMode::Native,
+        ..Default::default()
     });
     handle(&stack.deps, req).await.unwrap();
     let mut turn = crate::state::get_turn(&stack.deps.iii, "side", 1000)
@@ -547,6 +548,7 @@ async fn ordinary_sends_keep_the_explicit_function_policy() {
         allow: vec!["*".into()],
         deny: vec![],
         expose: Default::default(),
+        ..Default::default()
     };
     req.options.as_mut().unwrap().functions = Some(functions.clone());
     handle(&stack.deps, req).await.unwrap();
@@ -2190,6 +2192,7 @@ async fn a_spawned_child_inherits_its_parents_extensions_only_with_its_profile()
         allow: vec!["*".into()],
         deny: Vec::new(),
         expose: Default::default(),
+        ..Default::default()
     });
     crate::state::put_turn(&stack.deps.iii, &parent, 1000)
         .await

@@ -77,6 +77,7 @@ async fn an_unqualified_source_is_authorized_in_the_namespace_it_resolved_to() {
             allow: vec!["*".into()],
             deny: vec![deny.into()],
             expose: Default::default(),
+            ..Default::default()
         }));
         let result = invoke(
             &deps,

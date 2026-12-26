@@ -10,26 +10,26 @@ use tokio_tungstenite::tungstenite::Message as Frame;
 use crate::functions::send;
 use crate::types::turn::{ParentLink, SkillContext};
 
-pub(super) const MAIN: &str = "s_main";
+pub(crate) const MAIN: &str = "s_main";
 const TIMEOUT: u64 = 2_000;
 
 #[derive(Default)]
-pub(super) struct Data {
+pub(crate) struct Data {
     state: BTreeMap<(String, String), Value>,
-    pub(super) sessions: BTreeMap<String, Value>,
-    pub(super) entries: BTreeMap<String, Vec<Value>>,
-    pub(super) calls: Vec<(String, Value)>,
+    pub(crate) sessions: BTreeMap<String, Value>,
+    pub(crate) entries: BTreeMap<String, Vec<Value>>,
+    pub(crate) calls: Vec<(String, Value)>,
     clock: i64,
     forks: u64,
     /// What `router::models::get` lists, as `provider/id`.
-    pub(super) models: Vec<String>,
+    pub(crate) models: Vec<String>,
     /// `claude-code::permissions::check`'s answer by the command, path or
     /// address asked about; another one is `ask` with a card.
-    pub(super) allowed: BTreeMap<String, Value>,
+    pub(crate) allowed: BTreeMap<String, Value>,
 }
 
 impl Data {
-    pub(super) fn get(&self, scope: &str, key: &str) -> Value {
+    pub(crate) fn get(&self, scope: &str, key: &str) -> Value {
         self.state
             .get(&(scope.into(), key.into()))
             .cloned()
@@ -279,9 +279,9 @@ fn read_as_the_ide(p: &Value) -> Result<Value, (String, String)> {
     Ok(json!({ "content": std::fs::read_to_string(path).unwrap() }))
 }
 
-pub(super) struct Fake {
-    pub(super) deps: Deps,
-    pub(super) data: Arc<Mutex<Data>>,
+pub(crate) struct Fake {
+    pub(crate) deps: Deps,
+    pub(crate) data: Arc<Mutex<Data>>,
     server: tokio::task::JoinHandle<()>,
     _dir: tempfile::TempDir,
 }
@@ -293,11 +293,11 @@ impl Drop for Fake {
     }
 }
 
-pub(super) fn user(text: &str) -> Value {
+pub(crate) fn user(text: &str) -> Value {
     serde_json::to_value(AgentMessage::user_text(text)).unwrap()
 }
 
-pub(super) fn assistant(text: &str) -> Value {
+pub(crate) fn assistant(text: &str) -> Value {
     json!({ "role": "assistant", "content": [{ "type": "text", "text": text }],
             "stop_reason": "end", "model": "claude-opus-5-5", "provider": "anthropic",
             "timestamp": 1 })
@@ -306,7 +306,7 @@ pub(super) fn assistant(text: &str) -> Value {
 /// The conversation's last turn: a model, effort, policy, skills, folder and
 /// prompt of its own, a budget, a parent link and work in flight — what a
 /// side chat must copy and what it must not.
-pub(super) fn main_record() -> TurnRecord {
+pub(crate) fn main_record() -> TurnRecord {
     let mut record = crate::types::turn::tests::record();
     record.session_id = MAIN.into();
     record.turn_id = "t_main".into();
@@ -363,7 +363,7 @@ fn meta(id: &str, title: &str, metadata: Value, message_count: u64) -> Value {
 }
 
 impl Fake {
-    pub(super) async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let data = Arc::new(Mutex::new(Data {
@@ -459,7 +459,7 @@ impl Fake {
 
     /// The conversation: four messages, its turn record, a project, a name
     /// and a description the user wrote.
-    pub(super) async fn with_conversation() -> Self {
+    pub(crate) async fn with_conversation() -> Self {
         let fake = Self::new().await;
         {
             let mut data = fake.data.lock().unwrap();
@@ -490,27 +490,27 @@ impl Fake {
         fake
     }
 
-    pub(super) async fn put_turn(&self, record: &TurnRecord) {
+    pub(crate) async fn put_turn(&self, record: &TurnRecord) {
         crate::state::put_turn(&self.deps.iii, record, TIMEOUT)
             .await
             .unwrap();
     }
 
-    pub(super) async fn turn(&self, session_id: &str) -> Option<TurnRecord> {
+    pub(crate) async fn turn(&self, session_id: &str) -> Option<TurnRecord> {
         crate::state::get_turn(&self.deps.iii, session_id, TIMEOUT)
             .await
             .unwrap()
     }
 
-    pub(super) fn session(&self, id: &str) -> Value {
+    pub(crate) fn session(&self, id: &str) -> Value {
         self.data.lock().unwrap().sessions[id].clone()
     }
 
-    pub(super) fn state(&self, scope: &str, key: &str) -> Value {
+    pub(crate) fn state(&self, scope: &str, key: &str) -> Value {
         self.data.lock().unwrap().get(scope, key)
     }
 
-    pub(super) fn calls_to(&self, function: &str) -> Vec<Value> {
+    pub(crate) fn calls_to(&self, function: &str) -> Vec<Value> {
         self.data
             .lock()
             .unwrap()
@@ -521,7 +521,7 @@ impl Fake {
             .collect()
     }
 
-    pub(super) async fn open(&self) -> SideChatOpenResponse {
+    pub(crate) async fn open(&self) -> SideChatOpenResponse {
         open(
             &self.deps,
             SideChatOpenRequest {
@@ -534,7 +534,7 @@ impl Fake {
         .unwrap()
     }
 
-    pub(super) async fn send(
+    pub(crate) async fn send(
         &self,
         session_id: &str,
         req: Value,
@@ -545,7 +545,7 @@ impl Fake {
     }
 }
 
-pub(super) fn code(error: &HarnessError) -> Option<String> {
+pub(crate) fn code(error: &HarnessError) -> Option<String> {
     error.rejected_code()
 }
 
@@ -1526,7 +1526,7 @@ const NEEDS_YOU: &str = crate::events::ON_NEEDS_YOU_FN;
 
 impl Fake {
     /// The first event of `function_id`, once it is there.
-    async fn told(&self, function_id: &str) -> Value {
+    pub(crate) async fn told(&self, function_id: &str) -> Value {
         for _ in 0..400 {
             if let Some(event) = self.calls_to(function_id).first() {
                 return event.clone();

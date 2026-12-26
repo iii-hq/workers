@@ -438,8 +438,7 @@ fn default_functions() -> Option<FunctionPolicy> {
     Some(FunctionPolicy {
         allow: vec!["*".to_string()],
         deny: vec![],
-        expose: Default::default(),
-    })
+        expose: Default::default(), ..Default::default() })
 }
 fn default_side_chat_functions() -> Vec<String> {
     [
