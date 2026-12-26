@@ -13,6 +13,7 @@ export default defineConfig({
     'traces-stress.spec.ts',
     'transcript-window.spec.ts',
     'transcript-print.spec.ts',
+    'transcript-copy.spec.ts',
   ],
   fullyParallel: false,
   workers: 1,

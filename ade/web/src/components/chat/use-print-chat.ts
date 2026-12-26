@@ -39,10 +39,11 @@ const seenIn = (place: ParentNode, selector: string) =>
   Array.from(place.querySelectorAll(selector)).filter(isSeen)
 
 /**
- * The chat a print is for: the one used last. Null when that was a page beside
- * the chat, or when a dialog is open over it: the browser prints as it does.
+ * The chat a print or a copy of everything is for: the one used last. Null when
+ * that was a page beside the chat, or when a dialog is open over it: the browser
+ * does as it does.
  */
-function listToPrint(): Element | null {
+export function listInUse(): Element | null {
   // On a phone a side chat is in a dialog itself. A popover covers nothing.
   const dialog = seenIn(
     document,
@@ -99,7 +100,7 @@ export function usePrintChat(
     if (!mounted || !list) return
     let unmark: (() => void) | null = null
     const before = () => {
-      if (unmark || listToPrint() !== list) return
+      if (unmark || listInUse() !== list) return
       flushSync(() => setPrinting(true))
       unmark = markWay(list)
     }

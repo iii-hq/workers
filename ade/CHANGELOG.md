@@ -24,6 +24,9 @@
   the console around it: light also from the dark theme, with long code wrapped and wide tables in
   full. It is the chat you used last; a page beside it prints as before. If older messages aren't
   loaded, the first line says so.
+- **Select all, then copy, takes the whole chat.** Every loaded message lands on the clipboard, not
+  only those near the view, and nothing of the console around the chat. If older messages aren't
+  loaded, the first line says so.
 - **A chat in Claude Code, Codex or another agent takes the name its agent gives it.** The first
   words stay as its title only until then (`title_by: "client"`).
 - **A chat that only reads says so.** An investigation of Sentinel's is held to the functions it

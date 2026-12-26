@@ -131,6 +131,7 @@ import {
   windowedRowIndexes,
 } from './transcript-window'
 import type { TurnVisualPhase } from './turn-visual-state'
+import { useCopyChat } from './use-copy-chat'
 import { usePrintChat } from './use-print-chat'
 import './chat-motion.css'
 import './print.css'
@@ -777,9 +778,10 @@ export function MessageList({
   )
   const selectedRows = useSelectedRowKeys(contentRef)
   const printing = usePrintChat(containerRef, flatRows.length > 0)
+  const copying = useCopyChat(containerRef, contentRef, flatRows.length > 0)
   const pinnedRowIndexes = useMemo(() => {
-    // Paper has no view to draw around.
-    if (printing) return new Set(flatRows.keys())
+    // Paper and the clipboard have no view to draw around.
+    if (printing || copying) return new Set(flatRows.keys())
     const pinned = new Set<number>()
     flatRows.forEach((flat, index) => {
       if (isLiveRow(flat)) pinned.add(index)
@@ -813,6 +815,7 @@ export function MessageList({
     return pinned
   }, [
     printing,
+    copying,
     flatRows,
     focusMessageId,
     rowIndexById,
@@ -1928,6 +1931,12 @@ export function MessageList({
             <p className="hidden pb-4 font-sans text-xs text-ink-faint print:block">
               This chat begins earlier. Its older messages weren’t loaded and
               aren’t printed.
+            </p>
+          ) : null}
+          {copying && history?.hasMore ? (
+            <p className="pb-4 font-sans text-xs text-ink-faint">
+              This chat begins earlier. Its older messages weren’t loaded and
+              aren’t copied.
             </p>
           ) : null}
           {history && messages.length > 0 ? (
