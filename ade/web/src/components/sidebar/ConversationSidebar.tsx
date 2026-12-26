@@ -30,6 +30,8 @@ import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
+import type { OlderConversations } from '@/hooks/use-older-conversations'
+import { useUnsentRows, useUnsentTexts } from '@/hooks/use-unsent-rows'
 import type { ChatProject } from '@/lib/backend/projects'
 import { hideSideChats } from '@/lib/chat-aside'
 import { useKnownChatCapabilities } from '@/lib/chat-capabilities'
@@ -77,6 +79,10 @@ import { ArrangeMenuItems, GroupArrangeMenu } from './ArrangeMenu'
 import { ConversationFilterMenu } from './ConversationFilterMenu'
 import { ConversationGroupHeader } from './ConversationGroupHeader'
 import { ConversationRow } from './ConversationRow'
+import { OlderChats } from './OlderChats'
+import { UndoNotice } from './UndoNotice'
+import { UnsentChatRow } from './UnsentChatRow'
+import { useUndoableList } from './use-undoable-list'
 import './conversation-tree.css'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -85,6 +91,8 @@ import './conversation-tree.css'
 
 interface ConversationSidebarProps {
   conversations: Conversation[]
+  /** The chats past the end of `conversations`, read as the list is scrolled. */
+  older?: OlderConversations
   activeId: string | null
   /** Touch-sized rows and always-visible actions when the list is the whole narrow page. */
   narrow?: boolean
@@ -111,6 +119,8 @@ interface ConversationSidebarProps {
   onSelect: (id: string) => void
   onRename: (id: string, title: string) => void
   onRemove: (id: string) => void
+  /** Discard a chat that was written but never sent. */
+  onDiscardDraft?: (id: string, keyboard: boolean) => void
   /**
    * The engine's chat projects (chat-projects §1.3.1); absent on an engine
    * without them, where Project groups by folder as before.
@@ -258,6 +268,7 @@ function loadListView(): ConversationListView {
 
 export function ConversationSidebar({
   conversations,
+  older,
   activeId,
   narrow = false,
   toggleGutter = false,
@@ -269,6 +280,7 @@ export function ConversationSidebar({
   onSelect,
   onRename,
   onRemove,
+  onDiscardDraft,
   chatProjects,
   defaultFolder,
   onSaveDetails,
@@ -361,17 +373,13 @@ export function ConversationSidebar({
       return next
     })
   }, [])
-  const { pinned: savedPinned, togglePin, movePin } = usePinnedConversations()
+  const pins = usePinnedConversations()
+  const { pinned: savedPinned, movePin } = pins
 
-  const {
-    arrangement,
-    archivedChats,
-    archivedGroups,
-    toggleArchiveChat,
-    toggleArchiveGroup,
-    moveRow,
-    moveGroup,
-  } = useChatListArrangement()
+  const filing = useChatListArrangement()
+  const { arrangement, archivedChats, archivedGroups, moveRow, moveGroup } =
+    filing
+  const undoable = useUndoableList(pins, filing)
 
   /* Pinned chats, a project's chats and the projects themselves rearrange by
  drag, each within its own scope (a pin never lands among a project's chats).
@@ -578,8 +586,12 @@ export function ConversationSidebar({
     [collapsedGroups],
   )
 
-  /* A chat joins the list on its first send: an unsent "new chat" is a
- local draft with nothing to show yet. The kind filter runs on the flat
+  /* What was written and never sent leads the list, whatever it is filtered
+ or grouped by. */
+  const unsent = useUnsentRows(conversations, activeId)
+  const unsentText = useUnsentTexts(conversations, activeId)
+
+  /* A chat joins the list itself on its first send. The kind filter runs on the flat
  list before the tree is built, judging each row by its root's kind, so
  hiding a kind hides whole subtrees and search matches inside them alike. */
   const started = useMemo(
@@ -596,6 +608,12 @@ export function ConversationSidebar({
     () => new Map(conversations.map((c) => [c.id, c])),
     [conversations],
   )
+  /* Pinned chats show however old they are, so the ones past the end of the
+     list are read by themselves. */
+  useEffect(() => {
+    if (older?.hasMore)
+      older.read([...savedPinned].filter((id) => !byId.has(id)))
+  }, [older, savedPinned, byId])
   /* A row wears its kind only when the list mixes kinds; with one kind on
  show the tag would just repeat the filter. */
   const tagKinds = view.kinds.length > 1
@@ -708,8 +726,13 @@ export function ConversationSidebar({
  renders. */
   const windowed = typeof ResizeObserver !== 'undefined'
   const items = useMemo(
-    () =>
-      sections.flatMap(({ group, count, rows, hidden }) => {
+    () => [
+      ...unsent.map((draft) => ({
+        kind: 'unsent' as const,
+        key: draft.conversation.id,
+        draft,
+      })),
+      ...sections.flatMap(({ group, count, rows, hidden }) => {
         // A project folder heads its own chats; date buckets stay labels.
         const project =
           Boolean(group.chatProject) ||
@@ -772,7 +795,8 @@ export function ConversationSidebar({
             : []),
         ]
       }),
-    [sections, headers, isFolded, projectsExpanded],
+    ],
+    [unsent, sections, headers, isFolded, projectsExpanded],
   )
   const [focusedKey, setFocusedKey] = useState<string | null>(null)
   const heldIndexes = useMemo(() => {
@@ -812,7 +836,8 @@ export function ConversationSidebar({
         noProjectRowFolder(item.group, item.row, defaultFolder)
           ? 16
           : 0
-      return (narrow ? 45 : 33) + folderLine - (item?.stacked ? 1 : 0)
+      const stacked = item?.kind === 'row' && item.stacked
+      return (narrow ? 45 : 33) + folderLine - (stacked ? 1 : 0)
     },
     [items, narrow, defaultFolder],
   )
@@ -920,22 +945,14 @@ export function ConversationSidebar({
         agentSwitch={agentSwitch}
         conversations={conversations}
         finishedUnseen={finishedUnseen?.has(c.id) ?? false}
+        unsentText={unsentText.get(c.id)}
         pinned={pinned.has(c.id)}
-        onTogglePin={group.archived ? undefined : () => togglePin(c.id)}
+        onTogglePin={group.archived ? undefined : () => undoable.pin(c.id)}
         archived={depth === 0 && archivedChats.has(c.id)}
         // Under No project, a chat with a folder says which: nothing else
         // in the list shows it.
         folder={noProjectRowFolder(group, row, defaultFolder) ?? undefined}
-        onToggleArchive={
-          depth === 0
-            ? () => {
-                // An archived chat leaves Pinned too: it is out of the way.
-                if (!archivedChats.has(c.id) && pinned.has(c.id))
-                  togglePin(c.id)
-                toggleArchiveChat(c.id)
-              }
-            : undefined
-        }
+        onToggleArchive={depth === 0 ? () => undoable.archive(c.id) : undefined}
         reorder={
           depth === 0 &&
           !group.archived &&
@@ -990,7 +1007,7 @@ export function ConversationSidebar({
       ? {
           move: reorder,
           archived: archivedGroups.has(group.key),
-          onToggleArchive: () => toggleArchiveGroup(group.key),
+          onToggleArchive: () => undoable.archiveProject(group.key),
         }
       : undefined
     const harness = group.harnessId
@@ -1093,9 +1110,23 @@ export function ConversationSidebar({
       data-stacked={item.kind === 'row' && item.stacked ? '' : undefined}
       onFocusCapture={() => setFocusedKey(item.key)}
     >
-      {item.kind === 'empty' ? (
+      {item.kind === 'unsent' ? (
+        <UnsentChatRow
+          {...item.draft}
+          active={item.key === activeId}
+          projects={chatProjects}
+          onSelect={() => onSelect(item.key)}
+          onDiscard={
+            onDiscardDraft && ((keyboard) => onDiscardDraft(item.key, keyboard))
+          }
+        />
+      ) : item.kind === 'empty' ? (
         <div className={cn(uiClasses.treeItem, 'conversation-project-empty')}>
-          <span className={uiClasses.treeItemLabel}>No conversations yet</span>
+          <span className={uiClasses.treeItemLabel}>
+            {older?.hasMore
+              ? 'No recent conversations'
+              : 'No conversations yet'}
+          </span>
         </div>
       ) : item.kind === 'more' ? (
         <Pressable
@@ -1233,27 +1264,7 @@ export function ConversationSidebar({
         onDrop={onListDrop}
         className="conversation-list-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-1"
       >
-        {sections.length === 0 ? (
-          <div className="flex flex-col items-start gap-2 px-2.5 py-6 font-inter text-base text-ink-ghost sm:text-sm">
-            {started.length === 0 ? (
-              'No chats yet. Start one with New chat.'
-            ) : (
-              <>
-                {/* Every chat is hidden by the kind filter, not missing:
- say so, and put the way back one click away. */}
-                No chats match these filters.
-                <Button
-                  variant="quiet"
-                  size="sm"
-                  className="-ml-2.5"
-                  onClick={() => changeView(viewDefaults)}
-                >
-                  Clear filters
-                </Button>
-              </>
-            )}
-          </div>
-        ) : (
+        {items.length > 0 ? (
           <div
             className={cn(
               uiClasses.tree,
@@ -1279,8 +1290,45 @@ export function ConversationSidebar({
                 )
               : items.map(renderItem)}
           </div>
-        )}
+        ) : null}
+        {sections.length === 0 &&
+        (started.length > 0 || unsent.length === 0 || older?.hasMore) ? (
+          <div className="flex flex-col items-start gap-2 px-2.5 py-6 font-inter text-base text-ink-ghost sm:text-sm">
+            {started.length === 0 ? (
+              older?.hasMore ? (
+                'No recent chats.'
+              ) : (
+                'No chats yet. Start one with New chat.'
+              )
+            ) : (
+              <>
+                {/* Every chat is hidden by the kind filter, not missing:
+ say so, and put the way back one click away. */}
+                No chats match these filters.
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  className="-ml-2.5"
+                  onClick={() => changeView(viewDefaults)}
+                >
+                  Clear filters
+                </Button>
+              </>
+            )}
+          </div>
+        ) : null}
+        {older ? (
+          <OlderChats
+            older={older}
+            // Less the pinned ones: they come by themselves, to the top.
+            shown={
+              roots.filter((n) => !savedPinned.has(n.conversation.id)).length
+            }
+            scrollRef={listRef}
+          />
+        ) : null}
       </div>
+      <UndoNotice />
       {/* Claude Code accounts' week (chat-projects §4.3.3): whenever the
           list shows, on an engine with the whole feature. */}
       <UsageFooter />
