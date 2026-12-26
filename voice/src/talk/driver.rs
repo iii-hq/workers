@@ -1039,7 +1039,7 @@ impl World for Chat {
     async fn digest(&self, after: Option<&Value>) -> Result<Digest, String> {
         if let Some(own) = &self.start.own {
             return Ok(Digest {
-                text: Some(own.brief.clone()).filter(|_| after.is_none()),
+                text: after.is_none().then(|| own.brief.clone()),
                 ..Digest::default()
             });
         }

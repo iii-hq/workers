@@ -511,13 +511,7 @@ async fn what_is_always_allowed_is_counted_and_can_be_forgotten() {
 async fn a_deleted_chat_is_followed_by_another_only_when_it_is_gone() {
     let (_, engine, chats) = world();
     let first = get(&chats).await.session_id;
-    let gone = || {
-        Err(remote(
-            "session/not_found",
-            "session/not_found: it does not exist",
-        ))
-    };
-    engine.answers("session::get", gone());
+    engine.says("session::get", Value::Null);
     chats.deleted("s-1").await.unwrap();
     assert_eq!(get(&chats).await.session_id, first, "another chat's");
     // Whoever says so, it is there.
@@ -529,7 +523,7 @@ async fn a_deleted_chat_is_followed_by_another_only_when_it_is_gone() {
         chats.deleted(&first).await.unwrap();
     }
     assert_eq!(get(&chats).await.session_id, first);
-    engine.answers("session::get", gone());
+    engine.says("session::get", Value::Null);
     chats.deleted(&first).await.unwrap();
     let next = get(&chats).await.session_id;
     assert_ne!(next, first);

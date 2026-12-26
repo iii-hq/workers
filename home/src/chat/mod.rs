@@ -181,8 +181,11 @@ impl Choice {
         self.began_at = now_ms();
     }
 
-    /// `None`: it cannot be read.
+    /// `None`: there is none, or it cannot be read.
     fn read(raw: &Value) -> Result<Option<Self>, Unavailable> {
+        if raw.is_null() {
+            return Ok(None);
+        }
         if raw["v"].as_u64().is_some_and(|v| v > VERSION.into()) {
             let why = "a newer home worker wrote it: update this one";
             return Err(Unavailable::nothing_done(why));
@@ -602,9 +605,8 @@ impl Chats {
             return Ok(());
         }
         let ask = json!({ "session_id": session_id });
-        let there = self.ask("session::get", ask, LIST).await;
-        let gone = matches!(&there, Err(Error::Remote { code, message, .. })
-            if [code, message].iter().any(|said| said.contains("session/not_found")));
+        // It answers null of a session that is not there.
+        let gone = matches!(self.ask("session::get", ask, LIST).await, Ok(Value::Null));
         if gone {
             let left = Some(session_id.to_string());
             self.fresh(FreshRequest {

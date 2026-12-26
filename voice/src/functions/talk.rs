@@ -611,7 +611,7 @@ pub async fn start(state: &Arc<AppState>, req: StartRequest) -> Result<StartResp
             "pause_after_secs {idle_secs} is not between 10 and 600"
         ));
     }
-    let side_chat = Some(req.session_id.as_str()).filter(|_| own.is_none());
+    let side_chat = own.is_none().then_some(req.session_id.as_str());
     let look = look(state, &cfg, side_chat).await?;
     if let Some(problem) = look.problem() {
         return Err(problem.into());
