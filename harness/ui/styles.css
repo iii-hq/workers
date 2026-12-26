@@ -1062,6 +1062,10 @@
 [data-iii-ui="harness"] .harness-ui-ask-q[data-skipped] .harness-ui-ask-options {
   opacity: 0.45;
 }
+/* The console dims a disabled box itself: once is enough. */
+[data-iii-ui="harness"] .harness-ui-ask-q[data-skipped] .harness-ui-ask-choice {
+  opacity: 1;
+}
 [data-iii-ui="harness"] .harness-ui-ask-options {
   display: flex;
   flex-direction: column;

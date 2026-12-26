@@ -108,6 +108,8 @@ export function SpeedControl({
           id={id}
           checked={on}
           disabled={disabled}
+          // The row is dimmed already.
+          className="data-disabled:opacity-100"
           aria-description={description}
           onCheckedChange={(checked) =>
             onChange(checked ? SPEED_FAST : SPEED_STANDARD)
