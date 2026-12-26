@@ -123,20 +123,20 @@ pub async fn handle(
         filesystem_boundary,
     );
     if let Some(rec) = &record {
-        match deps
-            .hooks
-            .run_pre_call(
-                rec,
-                rec.step,
-                &req.call.id,
-                &req.call.function_id,
-                &namespace,
-                &arguments,
-                // A direct call has no `agent_call` wrapper to describe it.
-                crate::hooks::runner::CallNotes::default(),
-                None,
-            )
-            .await
+        match crate::side_chat::consult::judge::pre_call(
+            deps,
+            rec,
+            rec.step,
+            &req.call.id,
+            &req.call.function_id,
+            &namespace,
+            &arguments,
+            // A direct call has no `agent_call` wrapper to describe it.
+            crate::hooks::runner::CallNotes::default(),
+            // Nothing settles a call that no turn holds.
+            false,
+        )
+        .await
         {
             PreCallOutcome::Continue { arguments: a, .. } => {
                 arguments = crate::filesystem_scope::inject(

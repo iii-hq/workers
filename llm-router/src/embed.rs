@@ -275,7 +275,7 @@ pub(crate) fn require_local(provider: &str, locality: ProviderLocality) -> Resul
 /// Every live `provider::*` function, embed surfaces included: they are
 /// tagged internal (never agent-discovered), and the default list hides
 /// exactly those.
-async fn list_provider_functions(iii: &IIIClient) -> Result<Value, Error> {
+pub(crate) async fn list_provider_functions(iii: &IIIClient) -> Result<Value, Error> {
     iii.call(CallRequest {
         function_id: "engine::functions::list".into(),
         payload: json!({ "prefix": "provider::", "include_internal": true }),
@@ -285,8 +285,8 @@ async fn list_provider_functions(iii: &IIIClient) -> Result<Value, Error> {
     .await
 }
 
-/// The namespace `provider::<id>::embed` is called in: this worker's own.
-fn own_namespace(iii: &IIIClient) -> String {
+/// The namespace a `provider::<id>::*` function is called in: this worker's own.
+pub(crate) fn own_namespace(iii: &IIIClient) -> String {
     iii.namespace().unwrap_or_else(|| "default".into())
 }
 
@@ -453,7 +453,10 @@ fn rows_in<'a>(listed: &'a Value, namespace: &'a str) -> impl Iterator<Item = &'
 }
 
 /// `(id, surface)` of every `provider::<id>::<surface>` row in `namespace`.
-fn provider_surfaces<'a>(listed: &'a Value, namespace: &'a str) -> Vec<(&'a str, &'a str)> {
+pub(crate) fn provider_surfaces<'a>(
+    listed: &'a Value,
+    namespace: &'a str,
+) -> Vec<(&'a str, &'a str)> {
     rows_in(listed, namespace)
         .filter_map(|row| {
             row.get("function_id")?
