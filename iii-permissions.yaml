@@ -299,6 +299,12 @@ rules:
   - '!harness::projects::delete'
   - '!harness::projects::assign'
   - '!harness::projects::upsert'
+  # A project from a repository's address or from nothing, and its clone.
+  - '!harness::projects::clone'
+  - '!harness::projects::create-new'
+  - '!harness::projects::stop-clone'
+  - '!harness::projects::retry-clone'
+  - '!harness::projects::on-clone-changed'
   - '!harness::projects::on-changed'
   - '!harness::folders::upsert'
   - '!harness::folders::delete'

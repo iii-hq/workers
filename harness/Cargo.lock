@@ -692,7 +692,9 @@ dependencies = [
  "iii-worker-paths",
  "jsonschema",
  "judge-contract",
+ "libc",
  "opentelemetry_sdk",
+ "percent-encoding",
  "regex",
  "schemars",
  "serde",
@@ -705,6 +707,7 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
  "whatlang",
 ]

@@ -272,6 +272,9 @@ async fn main() -> Result<()> {
     // approval-gate's held calls in the Needs-you index: its events, and its
     // list at boot and on each engine worker change.
     harness::needs_you::approvals::register(&deps);
+    // The clones that projects wait for: the ide worker's events, and how they
+    // stand at boot and on each engine worker change.
+    harness::projects::clones::register(&deps);
 
     tokio::signal::ctrl_c().await?;
     tracing::info!("harness shutting down");

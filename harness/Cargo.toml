@@ -59,6 +59,13 @@ sha2 = "0.10"
 # mentions, quotes and URLs before detection.
 whatlang = "0.18"
 regex = "1"
+# Repository addresses, read as the ide worker reads them.
+url = "2"
+percent-encoding = "2"
+
+# Opens a file without waiting for it.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 # A whole owner, for the tests of harness::accounts::*.

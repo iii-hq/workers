@@ -1,8 +1,8 @@
 //! `harness::chat-settings::get|set|on-changed` (chat-projects §1.2.5): the
 //! Chat settings devices show, kept in the harness's configuration entries:
 //! `descriptions` and `autocompact` in its own (`configuration::get|set {id:
-//! "harness"}`), `default_model` and `claude_code` in its chat entry (`{id:
-//! "harness-chat"}`, [`crate::config::ChatEntry`]), where a harness older
+//! "harness"}`), `default_model`, `claude_code` and `projects_folder` in its
+//! chat entry (`{id: "harness-chat"}`, [`crate::config::ChatEntry`]), where a harness older
 //! than 1.15 never reads them. `set` reads the stored entries, merges the
 //! patch and writes what changed on the server, so a device never sends the
 //! whole harness configuration. The configuration change then reaches every
@@ -22,23 +22,26 @@ use crate::error::HarnessError;
 pub const GET_ID: &str = "harness::chat-settings::get";
 pub const GET_DESC: &str = "Internal control-plane: the Chat settings, { descriptions: { agent_writes }, \
      autocompact: { mode: \"off\" | \"tokens\", tokens?, instructions? }, default_model: { model: \
-     \"<provider>::<id>\", thinking_level } | null, titles: \"harness\", claude_code: { skip_permissions } \
-     }. `default_model` is the model new conversations start with on this engine (the harness does not \
+     \"<provider>::<id>\", thinking_level } | null, titles: \"harness\", claude_code: { skip_permissions }, \
+     projects_folder: \"<folder>\" | null }. `default_model` is the model new conversations start with on this engine (the harness does not \
      apply it to sends); the key is always there, null when unset. `titles` is always \"harness\": the \
      harness names a new conversation after its first turn (`title_by: \"harness\"`) unless the person \
      or the agent named it, and may replace a client's provisional title (`title_by: \"client\"`). \
      `claude_code.skip_permissions` (false by default) runs the claude-code harness's Claude Code with \
      --dangerously-skip-permissions in every project that inherits it (a project's skip_permissions \
-     { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it.";
+     { mode: \"on\" | \"off\" } overrides it); `claude_code` is always there on a harness that has it. \
+     `projects_folder` is where harness::projects::clone and create-new put new projects; null is the \
+     home folder.";
 pub const SET_ID: &str = "harness::chat-settings::set";
 pub const SET_DESC: &str = "Internal control-plane: change the Chat settings with a patch, { patch: { descriptions: \
      { agent_writes }, autocompact: { mode, tokens, instructions }, default_model: { model, thinking_level } \
-     | null, claude_code: { skip_permissions: true | false | null } } }, merged into the harness \
+     | null, claude_code: { skip_permissions: true | false | null }, projects_folder: \"<folder>\" | null } }, merged into the harness \
      configuration on the server (an autocompact field set to null is removed; default_model is replaced \
-     whole, null clears it; skip_permissions null resets it to false). Refused with `bad_setting` (an \
+     whole, null clears it; skip_permissions null resets it to false; projects_folder null is the home folder). Refused with `bad_setting` (an \
      unknown mode, `tokens` mode without tokens, a default_model whose model is not \"<provider>::<id>\" \
-     of up to 200 characters or whose thinking_level is empty or over 32 characters, or a claude_code \
-     that is not an object, holds another key or a skip_permissions that is not a boolean; \
+     of up to 200 characters or whose thinking_level is empty or over 32 characters, a claude_code \
+     that is not an object, holds another key or a skip_permissions that is not a boolean, or a \
+     projects_folder that is not an absolute path or one from `~`; \
      `details.field` names it), `bad_tokens` (outside 20,000-2,000,000) or `bad_instructions` (over 1,000 \
      characters). Answers { settings }.";
 pub const ON_CHANGED_FN: &str = "harness::chat-settings::on-changed";
@@ -68,6 +71,11 @@ pub struct ChatSettings {
     /// (D8), which reads here as the default.
     #[serde(default)]
     pub claude_code: ClaudeCodeConfig,
+    /// Where new projects go, from an address or from nothing: an absolute
+    /// folder, or one that starts with `~`. Always present: `null` is the
+    /// home folder.
+    #[schemars(required, schema_with = "Option::<String>::json_schema")]
+    pub projects_folder: Option<String>,
 }
 
 /// [`ChatSettings::titles`].
@@ -96,6 +104,7 @@ impl ChatSettings {
             default_model: cfg.default_model.clone(),
             titles: Titles::Harness,
             claude_code: cfg.claude_code.clone(),
+            projects_folder: cfg.projects_folder.clone(),
         }
     }
 
@@ -174,7 +183,7 @@ pub async fn get(
 pub struct StoredSettings {
     /// The harness entry: `descriptions`, `autocompact`.
     pub harness: Value,
-    /// The chat entry: `default_model`, `claude_code`.
+    /// The chat entry: `default_model`, `claude_code`, `projects_folder`.
     pub chat: Value,
 }
 
@@ -235,6 +244,25 @@ fn merge_claude_code(chat: &mut Map<String, Value>, value: &Value) -> Result<(),
         chat.insert("claude_code".into(), Value::Object(claude_code));
     }
     Ok(())
+}
+
+/// A `projects_folder` patch value, checked and as it is stored: an absolute
+/// folder, or one from the home folder, which stays written `~`. Whether it is
+/// there is not looked at: it is made when it is needed.
+fn validate_projects_folder(value: &Value) -> Result<String, HarnessError> {
+    let folder = value.as_str().map(str::trim);
+    folder
+        .filter(|folder| !folder.contains(char::is_control))
+        // Any home will do: only the shape is checked.
+        .filter(|folder| crate::projects::normalize_folder(folder, Some("/home")).is_ok())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            HarnessError::rejected(
+                "bad_setting",
+                "Choose a folder by its whole path, or one that starts with ~.",
+                json!({ "field": "projects_folder", "value": value }),
+            )
+        })
 }
 
 fn stored_map(stored: &Value, which: &str) -> Result<Map<String, Value>, HarnessError> {
@@ -328,10 +356,17 @@ pub fn merge_patch(stored: &StoredSettings, patch: &Value) -> Result<StoredSetti
                 chat.insert("default_model".into(), stored);
             }
             "claude_code" => merge_claude_code(&mut chat, value)?,
+            "projects_folder" if value.is_null() => {
+                chat.remove("projects_folder");
+            }
+            "projects_folder" => {
+                let folder = validate_projects_folder(value)?;
+                chat.insert("projects_folder".into(), Value::String(folder));
+            }
             other => {
                 return Err(HarnessError::InvalidRequest(format!(
                     "unknown chat setting `{other}`; this harness has: descriptions, autocompact, \
-                     default_model, claude_code"
+                     default_model, claude_code, projects_folder"
                 )));
             }
         }
@@ -384,7 +419,7 @@ pub async fn set(
         Some(Value::Null) | None => None,
         Some(value) => Some(validate_default_model(value)?),
     };
-    let claude_code = crate::config::ChatEntry::from_stored(&merged.chat).claude_code;
+    let chat = crate::config::ChatEntry::from_stored(&merged.chat);
     if merged.harness != stored.harness {
         crate::configuration::write_stored(&deps.iii, merged.harness)
             .await
@@ -403,7 +438,8 @@ pub async fn set(
             autocompact,
             default_model,
             titles: Titles::Harness,
-            claude_code,
+            claude_code: chat.claude_code,
+            projects_folder: chat.projects_folder,
         },
     })
 }
@@ -452,7 +488,7 @@ mod tests {
             serde_json::to_value(settings).unwrap(),
             json!({ "descriptions": { "agent_writes": true }, "autocompact": { "mode": "off" },
                     "default_model": null, "titles": "harness",
-                    "claude_code": { "skip_permissions": false } })
+                    "claude_code": { "skip_permissions": false }, "projects_folder": null })
         );
         let stored: WorkerConfig = serde_json::from_value(json!({})).unwrap();
         assert!(stored.descriptions.agent_writes);
@@ -969,6 +1005,55 @@ mod tests {
             "default_model": null, "titles": "harness" }))
         .unwrap();
         assert!(!old.claude_code.skip_permissions);
+    }
+
+    /// Where new projects go: kept as written in the chat entry, always in the
+    /// answer and the event, `null` for the home folder.
+    #[test]
+    fn the_projects_folder_round_trips_and_null_is_the_home_folder() {
+        for (sent, kept) in [
+            ("~/Projects", "~/Projects"),
+            (" /srv/work ", "/srv/work"),
+            ("~", "~"),
+        ] {
+            let merged = merge_chat(&Value::Null, &json!({ "projects_folder": sent })).unwrap();
+            assert_eq!(merged, json!({ "projects_folder": kept }));
+            let after = with_chat(&merged);
+            assert_eq!(after.projects_folder.as_deref(), Some(kept));
+            assert_eq!(ChatEntry::of(&after).to_json(), merged);
+            assert!(after.to_json().get("projects_folder").is_none());
+            let event = ChatSettings::changed(&WorkerConfig::default(), &after).unwrap();
+            assert_eq!(event["settings"]["projects_folder"], kept);
+            let cleared = merge_chat(&merged, &json!({ "projects_folder": null })).unwrap();
+            assert_eq!(cleared, json!({}));
+            assert_eq!(with_chat(&cleared).projects_folder, None);
+        }
+        let unset = json!(ChatSettings::of(&WorkerConfig::default()));
+        assert_eq!(unset.get("projects_folder"), Some(&Value::Null));
+        for bad in [
+            json!("work"),
+            json!(""),
+            json!("~other/x"),
+            json!(3),
+            json!(["/w"]),
+        ] {
+            let error = merge_chat(&Value::Null, &json!({ "projects_folder": bad })).unwrap_err();
+            assert_eq!(
+                error.rejected_code().as_deref(),
+                Some("bad_setting"),
+                "{bad}"
+            );
+            assert_eq!(refused_field(&error).as_deref(), Some("projects_folder"));
+        }
+        // Stored by hand or by a later harness.
+        assert_eq!(
+            with_chat(&json!({ "projects_folder": 3 })).projects_folder,
+            None
+        );
+        let old: ChatSettings = serde_json::from_value(json!({
+            "descriptions": { "agent_writes": true }, "default_model": null }))
+        .unwrap();
+        assert_eq!(old.projects_folder, None);
     }
 
     #[test]

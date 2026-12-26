@@ -14,7 +14,8 @@ use crate::functions::{
     SEND_ID, SESSION_TREE_ID, SPAWN_ID, STATUS_ID, STOP_ID, SYSTEM_PROMPT_ID, TURN_ID,
 };
 use crate::functions::{
-    agent_named, budget, chat_settings, ext_turn, folders, harnesses, projects, switch,
+    agent_named, budget, chat_settings, ext_turn, folders, harnesses, project_clones, projects,
+    switch,
 };
 use crate::functions::{
     compact::CompactRequest,
@@ -139,6 +140,18 @@ pub fn catalog() -> Vec<FunctionSpec> {
             projects::ASSIGN_ID,
         ),
         spec::<folders::FolderUpsertRequest, folders::FolderUpsertResponse>(projects::UPSERT_ID),
+        spec::<project_clones::ProjectCloneRequest, project_clones::ProjectCloneResponse>(
+            project_clones::CLONE_ID,
+        ),
+        spec::<project_clones::ProjectCreateNewRequest, project_clones::ProjectCreateNewResponse>(
+            project_clones::CREATE_NEW_ID,
+        ),
+        spec::<project_clones::ProjectCloneIdRequest, project_clones::ProjectCloneResponse>(
+            project_clones::STOP_CLONE_ID,
+        ),
+        spec::<project_clones::ProjectCloneIdRequest, project_clones::ProjectCloneResponse>(
+            project_clones::RETRY_CLONE_ID,
+        ),
         spec::<crate::context_items::ContextItemsRequest, crate::context_items::ContextItemsResponse>(
             crate::context_items::CONTEXT_ITEMS_ID,
         ),

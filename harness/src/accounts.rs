@@ -976,8 +976,9 @@ pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, Harn
     crate::functions::delete_session_tree::ensure_live(deps, session_id).await?;
     let cfg = deps.cfg().await;
     let session = deps.session().await;
-    if let Some(metadata) = session.metadata_of(session_id).await? {
-        crate::functions::send::ensure_writable(&metadata, session_id)?;
+    let metadata = session.metadata_of(session_id).await?;
+    if let Some(metadata) = &metadata {
+        crate::functions::send::ensure_writable(metadata, session_id)?;
     }
     // The turn's first step takes the same lock: the nudge lands before it reads.
     let _guard = deps.locks.guard(session_id).await;
@@ -988,6 +989,12 @@ pub async fn retry(deps: &Deps, req: RetryRequest) -> Result<RetryResponse, Harn
     // them; the account resolves anew when the turn starts (a sub-agent's
     // from its parent's current turn).
     let options = crate::functions::send::next_turn_options(deps, &cfg, &failed).await?;
+    crate::projects::clones::refuse_turn(
+        deps,
+        crate::projects::clones::member_of(metadata.as_ref()),
+        options.filesystem_root(),
+    )
+    .await?;
     let lineage = crate::functions::send::TurnLineage::continuing(&failed);
     // A sub-agent's parent heard the failure: it hears the retried end too.
     let readded = match req.report_to_parent {

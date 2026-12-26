@@ -153,6 +153,13 @@
       "descriptions": {
         "$ref": "#/definitions/DescriptionsSettings"
       },
+      "projects_folder": {
+        "description": "Where new projects go, from an address or from nothing: an absolute folder, or one that starts with `~`. Always present: `null` is the home folder.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
       "titles": {
         "allOf": [
           {
@@ -165,7 +172,8 @@
     },
     "required": [
       "default_model",
-      "descriptions"
+      "descriptions",
+      "projects_folder"
     ],
     "title": "ChatSettings",
     "type": "object"

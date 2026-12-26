@@ -3,6 +3,7 @@
 //! whose own boundary is the worker's configured roots (no approval-gate).
 use super::*;
 use crate::filesystem_scope::BoundaryMode;
+use crate::projects::repository::tests::waits_for_a_clone;
 use crate::types::turn::{CallCheckpoint, CallState, TurnRecord};
 
 const READ: &str = "coder::read-file";
@@ -776,4 +777,58 @@ async fn a_message_to_a_running_turn_leaves_its_functions_as_they_are() {
             assert_eq!(may(&next, "shell::exec"), !is_held);
         }
     }
+}
+
+fn in_folder(session: &str, root: &str) -> SendRequest {
+    let mut req = request(session, "Go on", None, None);
+    let metadata = json!({ "fs_scope": { "root": root } });
+    req.options.as_mut().unwrap().metadata = Some(metadata);
+    req
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_into_a_folder_that_is_being_cloned_is_refused_before_it_is_stored() {
+    let stack = stack().await;
+    let _project = waits_for_a_clone(&stack.deps, "/repo").await;
+    for session in ["s1", "s2"] {
+        stack.reset(session, TurnStatus::Completed).await;
+    }
+    let refused = handle(&stack.deps, in_folder("s1", "/repo/src")).await;
+    let code = refused.unwrap_err().rejected_code();
+    assert_eq!(code.as_deref(), Some("clone_unfinished"));
+    assert!(!stack.data.lock().unwrap().messages.contains_key("s1"));
+    handle(&stack.deps, in_folder("s2", "/elsewhere"))
+        .await
+        .unwrap();
+
+    // An observer's notice starts no turn there either.
+    let mut record = stored(&stack, "s1").await;
+    record.options.metadata = Some(json!({ "fs_scope": { "root": "/repo" } }));
+    put(&stack, &record).await;
+    let notice = AgentMessage::user_text("done");
+    let refused = inject(&stack.deps, "s1", notice, None, None).await;
+    let code = refused.err().unwrap().rejected_code();
+    assert_eq!(code.as_deref(), Some("clone_unfinished"));
+    assert!(!stack.data.lock().unwrap().messages.contains_key("s1"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_sub_agent_starts_in_a_folder_that_is_being_cloned() {
+    let stack = stack().await;
+    let _project = waits_for_a_clone(&stack.deps, "/repo").await;
+    stack.reset("parent", TurnStatus::Running).await;
+    let mut parent = stored(&stack, "parent").await;
+    parent.options.functions = Some(policy(&["*"], &[]));
+    parent.options.metadata = Some(json!({ "fs_scope": { "root": "/work" } }));
+    put(&stack, &parent).await;
+    let arguments =
+        json!({ "task": "read it", "model": "m", "options": { "filesystem_root": "/repo" } });
+    let deps = &stack.deps;
+    let refused =
+        crate::subagent::spawn_from_turn(deps, &parent, "call-1", &arguments, false).await;
+    let refused = refused.err().unwrap();
+    let text = crate::types::ContentBlock::join_text(&refused.content);
+    assert!(text.contains("clone_unfinished"), "{text}");
+    let data = stack.data.lock().unwrap();
+    assert!(!data.calls.iter().any(|(id, _)| id == "session::create"));
 }

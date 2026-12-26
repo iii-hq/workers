@@ -1964,3 +1964,30 @@ async fn report_to_parent_false_skips() {
     .unwrap();
     assert!(reports_of(&fake, PARENT).await.is_empty());
 }
+
+// Prevents: a turn tried again in a project whose repository is still being
+// cloned.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retry_waits_for_the_project_s_repository() {
+    use crate::projects::repository::tests::{is_cloned, waits_for_a_clone};
+    let fake = Fake::with_accounts(json!({})).await;
+    let failed = failed_turn(false);
+    crate::state::put_turn(&fake.deps.iii, &failed, TIMEOUT)
+        .await
+        .unwrap();
+    let (_dir, project) = waits_for_a_clone(&fake.deps, "/w/web").await;
+    fake.session(S, json!({ "project_id": project }));
+    let again = || {
+        let request = RetryRequest {
+            session_id: S.into(),
+            report_to_parent: None,
+        };
+        retry(&fake.deps, request)
+    };
+    let code = again().await.unwrap_err().rejected_code();
+    assert_eq!(code.as_deref(), Some("clone_unfinished"));
+    let record = crate::state::get_turn(&fake.deps.iii, S, TIMEOUT).await;
+    assert_eq!(record.unwrap().unwrap().turn_id, failed.turn_id);
+    is_cloned(&fake.deps).await;
+    again().await.unwrap();
+}

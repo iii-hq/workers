@@ -316,6 +316,7 @@ pub(crate) async fn spawn(
 
     let session = deps.session().await;
     let project = crate::functions::projects::session_project(&session, &link.session_id).await;
+    crate::projects::clones::refuse_turn(deps, project.as_deref(), Some(&cwd)).await?;
     let metadata = subagent::session_metadata_with_scope(
         subagent::child_session_metadata(
             Some(link),
