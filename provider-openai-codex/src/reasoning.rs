@@ -162,6 +162,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn no_level_asks_for_no_effort() {
+        for id in [
+            "gpt-6.3-astra",
+            "gpt-6.1-terra",
+            "gpt-6-luna",
+            "gpt-5.2",
+            "o3",
+        ] {
+            assert_eq!(reasoning_effort_for(None, id), None, "{id}");
+        }
+    }
+
+    #[test]
     fn off_maps_to_none_only_where_the_model_accepts_it() {
         assert_eq!(
             reasoning_effort_for(Some(ThinkingLevel::Off), "gpt-6-sol"),

@@ -9,7 +9,7 @@
   `reasoning_efforts`, `supports_xhigh` and `supports_thinking_off` from it
   where a provider's row leaves them open, so a Claude model behind a gateway
   that sends ids and limits only has its effort choices again. What a provider
-  reports always wins, and requests that name no level go out as before. Update
+  reports always wins. Update
   `provider-anthropic` and this worker together: an older provider ignores a
   chosen `max` without a warning, and with an older router the new provider
   sends `off` as `low` on Sonnet 5, Sonnet 5.5, Opus 5 and Haiku 5.5 when they
@@ -58,6 +58,18 @@
   the new optional `provider::<id>::check`; a provider without it is
   `supported: false`. It spends nothing unless `spend: true` asks to settle an
   `unknown` with the smallest real request.
+
+### Changed
+
+- **Default is the model's own effort** with `provider-anthropic`,
+  `provider-openai` and `provider-openai-codex`. They no longer declare
+  `default_thinking_level: minimal`, which the harness gave to every new chat
+  that named no level. Most Claude models then think at medium or high instead
+  of low, and GPT-5.5 and later at medium instead of low or not at all: better
+  answers, more tokens. Conversations that exist keep their level. To have the
+  old one, choose Low on a Claude model. On a GPT model choose Off where it can
+  be turned off, which is what `minimal` became there, else Minimal if it is
+  offered (GPT-5), else Low.
 
 ## 1.7.0
 

@@ -64,8 +64,11 @@ and costs nothing).
   chat-tuned variants take no param, pro is high-only, xhigh is gpt-5.2+).
   Responses reasoning summaries are relayed as thinking blocks. Chat
   Completions still exposes only `completion_tokens_details.reasoning_tokens`
-  as `usage.reasoning`. Luna requests with function tools on the legacy path
-  force `reasoning_effort: none`, matching that endpoint's compatibility rule.
+  as `usage.reasoning`. OpenAI's Chat Completions
+  calls functions of models from GPT-5.4 on only with `reasoning_effort: none`,
+  so a request with function tools sends that on the models that take it. At
+  another endpoint a level somebody named is kept, except on GPT-6 Sol and the
+  Luna models.
 - **Prompt caching:** automatic on OpenAI's side — no request markers.
   `prompt_cache_key` routes requests that share a prefix to one cache shard:
   a caller's `provider_options.openai.prompt_cache_key` wins, else a key
