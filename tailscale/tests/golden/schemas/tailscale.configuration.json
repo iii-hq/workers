@@ -9,6 +9,147 @@
   "response_schema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "definitions": {
+      "NodeAction": {
+        "description": "A node-wide change the guard can allow.",
+        "oneOf": [
+          {
+            "description": "`serve::reset`: remove every route on the ports the guard names.",
+            "enum": [
+              "reset"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Publishing to the internet (`share` / `serve::add` with `mode=funnel`).",
+            "enum": [
+              "funnel"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Setting or clearing the exit node in use, or offering this node as one.",
+            "enum": [
+              "exit-node"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Shields-up, which refuses every incoming connection. `prefs::set` needs `prefs` too.",
+            "enum": [
+              "shields"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Any change through `prefs::set`: host name, SSH, routes, DNS and the rest.",
+            "enum": [
+              "prefs"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "`logout`: expire the node's key and sign it out.",
+            "enum": [
+              "logout"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "`login`, and `connect`, which signs in a node that needs it.",
+            "enum": [
+              "login"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "`disconnect` (`tailscale down`).",
+            "enum": [
+              "down"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "`accounts::switch`.",
+            "enum": [
+              "account-switch"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "`update`, and turning on automatic updates.",
+            "enum": [
+              "update"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "Admin API changes that can cut this node off: to its own device (`devices::*`), suspending or deleting the user who owns it, and turning the tailnet's MagicDNS or HTTPS certificates off.",
+            "enum": [
+              "this-device"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "`cert`: write a certificate and its key.",
+            "enum": [
+              "cert"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "`file::send`: send files of this machine to a peer.",
+            "enum": [
+              "file-send"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "`file::receive`: write received files.",
+            "enum": [
+              "file-receive"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "`drive::share` and `drive::unshare`.",
+            "enum": [
+              "drive"
+            ],
+            "type": "string"
+          },
+          {
+            "description": "`bugreport`: send diagnostics about this node to Tailscale.",
+            "enum": [
+              "bugreport"
+            ],
+            "type": "string"
+          }
+        ]
+      },
+      "NodeGuard": {
+        "description": "What the worker may change on its node; everything it does not name is refused. Unknown keys are ignored, since in an allow-list a stray key can only fail to grant.",
+        "properties": {
+          "allow": {
+            "default": [],
+            "description": "Node-wide changes the worker may make.",
+            "items": {
+              "$ref": "#/definitions/NodeAction"
+            },
+            "type": "array"
+          },
+          "ports": {
+            "default": [],
+            "description": "HTTPS ports of `tailscale serve` the worker may publish on, change or remove.",
+            "items": {
+              "format": "uint16",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
       "Route": {
         "properties": {
           "host": {
@@ -81,6 +222,21 @@
         "minimum": 0.0,
         "type": "integer"
       },
+      "node_guard": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/NodeGuard"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The node guard in force (the only serve ports and node-wide changes this worker may make); `null` when nothing is guarded."
+      },
+      "node_guard_required": {
+        "description": "Whether the machine requires a guard (`III_TAILSCALE_NODE_GUARD`); the one above then holds until the worker restarts.",
+        "type": "boolean"
+      },
       "routes": {
         "description": "Active Serve and Funnel routes on this node.",
         "items": {
@@ -97,6 +253,7 @@
       "command_timeout_ms",
       "console_url",
       "default_https_port",
+      "node_guard_required",
       "routes",
       "serve_config"
     ],

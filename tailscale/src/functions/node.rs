@@ -20,6 +20,7 @@ use super::{
     strings_at,
 };
 use crate::config::{SharedConfig, WorkerConfig};
+use crate::guard::{self, NodeAction};
 
 pub const STATUS_ID: &str = "tailscale::status";
 pub const CONFIGURATION_ID: &str = "tailscale::configuration";
@@ -170,6 +171,12 @@ pub struct ConfigurationOutput {
     pub default_https_port: u16,
     /// Whether public Funnel shares are permitted by the operator.
     pub allow_funnel: bool,
+    /// The node guard in force (the only serve ports and node-wide changes this worker may
+    /// make); `null` when nothing is guarded.
+    pub node_guard: Option<guard::NodeGuard>,
+    /// Whether the machine requires a guard (`III_TAILSCALE_NODE_GUARD`); the one above then
+    /// holds until the worker restarts.
+    pub node_guard_required: bool,
     /// Per-command timeout for the Tailscale CLI.
     pub command_timeout_ms: u64,
     /// Active Serve and Funnel routes on this node.
@@ -495,6 +502,8 @@ async fn configuration(
         console_url: config.console_url.clone(),
         default_https_port: config.default_https_port,
         allow_funnel: config.allow_funnel,
+        node_guard: config.node_guard.clone(),
+        node_guard_required: guard::required(),
         command_timeout_ms: config.command_timeout_ms,
         routes: normalize_routes(&serve_config),
         serve_config,
@@ -514,6 +523,8 @@ async fn connect_output(
 }
 
 async fn connect(config: &WorkerConfig, _: EmptyInput) -> Result<ConnectOutput, String> {
+    // `tailscale up` signs in a node that needs it, as `login` does.
+    guard::allow(config, NodeAction::Login)?;
     let prefs = parse_prefs(&run_json(config, &["debug", "prefs"]).await?);
     let args = up_args(&prefs);
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -522,6 +533,7 @@ async fn connect(config: &WorkerConfig, _: EmptyInput) -> Result<ConnectOutput, 
 }
 
 async fn disconnect(config: &WorkerConfig, _: EmptyInput) -> Result<DisconnectOutput, String> {
+    guard::allow(config, NodeAction::Down)?;
     run(config, &["down"]).await?;
     disconnect_output(config).await
 }
@@ -535,11 +547,13 @@ async fn disconnect_output(config: &WorkerConfig) -> Result<DisconnectOutput, St
 }
 
 async fn login(config: &WorkerConfig, _: EmptyInput) -> Result<ConnectOutput, String> {
+    guard::allow(config, NodeAction::Login)?;
     let authorization_url = run_with_login_watch(config, &["login"], LOGIN_TIMEOUT_SECS).await?;
     connect_output(config, authorization_url).await
 }
 
 async fn logout(config: &WorkerConfig, _: EmptyInput) -> Result<DisconnectOutput, String> {
+    guard::allow(config, NodeAction::Logout)?;
     run(config, &["logout"]).await?;
     disconnect_output(config).await
 }
@@ -1043,5 +1057,24 @@ mod tests {
             Some("1.99.0")
         );
         assert!(parse_upstream("1.98.8").is_none());
+    }
+
+    #[tokio::test]
+    async fn the_node_guard_refuses_what_it_does_not_name() {
+        let config = WorkerConfig::guarded(&[], &[]);
+        let none = EmptyInput::default;
+        let error = disconnect(&config, none()).await.unwrap_err();
+        assert!(error.contains("`down`"), "{error}");
+        let error = logout(&config, none()).await.unwrap_err();
+        assert!(error.contains("`logout`"), "{error}");
+        let error = login(&config, none()).await.unwrap_err();
+        assert!(error.contains("`login`"), "{error}");
+        // `connect` signs in a node that needs it.
+        let error = connect(&config, none()).await.unwrap_err();
+        assert!(error.contains("`login`"), "{error}");
+        // What is in force can be read, whatever the CLI answers.
+        let shown = configuration(&config, none()).await.unwrap();
+        assert_eq!(shown.node_guard, config.node_guard);
+        assert_eq!(shown.node_guard_required, guard::required());
     }
 }
