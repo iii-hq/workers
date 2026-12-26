@@ -140,7 +140,8 @@ export async function readFamilies(
   )
 }
 
-/** `family` with figures read just now, where its worker reads them that often. */
+/** `family` with figures read just now, where its worker reads them that often.
+ *  Throws when the answer leaves these accounts out. */
 export async function readUsageNow(
   client: IiiClient,
   family: AccountFamily,
@@ -151,12 +152,17 @@ export async function readUsageNow(
     { timeoutMs: READ_TIMEOUT_MS },
   )
   const read = rows(record(answer).harnesses).find((h) => h.id === family.id)
-  const usage = new Map(rows(read?.accounts).map((a) => [a.id, a.usage]))
+  if (!read) throw new Error(`Nobody answered for ${family.name}.`)
+  const usage = new Map(rows(read.accounts).map((a) => [a.id, a.usage]))
   return {
     ...family,
     accounts: family.accounts.map((account) =>
       usage.has(account.id)
-        ? { ...account, usage: parseUsage(usage.get(account.id)) }
+        ? {
+            ...account,
+            // No figures now take none away: the last ones keep their age.
+            usage: parseUsage(usage.get(account.id)) ?? account.usage,
+          }
         : account,
     ),
   }

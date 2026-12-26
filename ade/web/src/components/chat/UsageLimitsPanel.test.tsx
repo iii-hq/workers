@@ -137,6 +137,28 @@ describe('usage limits', () => {
     expect(host.textContent).not.toContain('reading…')
   })
 
+  // Prevents: old figures that look new, because the harness answered without
+  // these accounts.
+  it('keeps the figures of before when the answer leaves the accounts out', async () => {
+    fresh = async () => ({ harnesses: [] })
+    await show('acp-codex')
+    await act(async () => limits.open?.())
+    expect(host.textContent).toContain('40%')
+    expect(host.textContent).toContain(
+      'Couldn’t be read just now; these are from an hour ago.',
+    )
+  })
+
+  // Prevents: known figures give way to "nobody has read its limits yet".
+  it('keeps the figures of before when there are no new ones', async () => {
+    fresh = async () => ({
+      harnesses: [{ id: 'codex', accounts: [{ id: 'main', usage: null }] }],
+    })
+    await show('acp-codex')
+    await act(async () => limits.open?.())
+    expect(accounts()[0]).toMatch(/40%.*Read an hour ago\.$/)
+  })
+
   it('has the account this chat runs on first', async () => {
     current = 'other'
     await show('acp-codex')
