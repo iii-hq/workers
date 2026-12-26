@@ -187,6 +187,8 @@ impl<'a> Follow<'a> {
             && let Err(e) = (self.note)(process)
         {
             kill_process_group(pid);
+            // Where there are no process groups, git itself.
+            let _ = child.start_kill();
             let _ = child.wait().await;
             return Err(Failure::failed(e));
         }
@@ -218,6 +220,8 @@ impl<'a> Follow<'a> {
             };
             if let Some(why) = over {
                 kill_process_group(pid);
+                // Where there are no process groups, git itself.
+                let _ = child.start_kill();
                 let _ = child.wait().await;
                 return Err(why);
             }
