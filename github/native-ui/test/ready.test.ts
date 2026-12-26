@@ -131,6 +131,19 @@ describe('a draft', () => {
     ])
   })
 
+  it('says that it does not know, when nobody said whether who was picked was asked', async () => {
+    const w = drafts()
+    w.broken[`${READY} reviewers`] = new HostError('timeout', 'gh timed out after 30000 ms')
+    await open('item', DRAFT, w)
+    await press('ready')
+    await host.toggle('by-itself')
+    await press('ready-go')
+    expect(called(host, 'github::pr::merge')).toEqual([])
+    expect(said()).toEqual([
+      '#491 is out of draft, but GitHub took too long to say whether Mira was asked, so it won’t merge by itself',
+    ])
+  })
+
   it('that is not theirs to take out has no button for it', async () => {
     const w = drafts()
     itemOf(w, 491).can.ready = false
@@ -169,6 +182,15 @@ describe('a draft', () => {
       'Address form keeps what was typed',
       'acme/shop#491 · Out of draft, Mira asked',
     ])
+  })
+
+  it('is not down as asked, one at a time, when that failed', async () => {
+    const w = drafts()
+    w.broken[`${READY} reviewers`] = new HostError('forbidden', 'Resource not accessible')
+    await open('next', { key: 'acme/shop#491' }, w)
+    await press('now-ready')
+    await press('ready-go')
+    expect(read(host, 'just-now').at(-1)).toBe('acme/shop#491 · Out of draft, Mira not asked')
   })
 })
 

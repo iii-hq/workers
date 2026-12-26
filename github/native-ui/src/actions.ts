@@ -244,13 +244,14 @@ export async function takeOut(r: Ref, who: Person[], then?: () => Promise<unknow
     const out = said.unchanged ? 'was out of draft already' : 'is out of draft'
     const they = `${names} ${who.length > 1 ? 'were' : 'was'}`
     const nor = then ? ', so it won’t merge by itself' : ''
-    if (not) toast(`${n} ${out}, but ${they} not asked${nor}: ${whyNot(not)}`, 'error')
+    if (not?.code === 'timeout') toast(`${n} ${out}, but GitHub took too long to say whether ${they} asked${nor}`)
+    else if (not) toast(`${n} ${out}, but ${they} not asked${nor}: ${whyNot(not)}`, 'error')
     else toast(`${n} ${out}${who.length ? `, and ${they} asked to look at it` : ''}`, 'success')
   }
   await itemSlot(r).load(true)
   if (failed) return null
   if (!not) await then?.()
-  return `Out of draft${who.length && !not ? `, ${names} asked` : ''}`
+  return `Out of draft${who.length && not?.code !== 'timeout' ? `, ${names} ${not ? 'not asked' : 'asked'}` : ''}`
 }
 
 export async function backToDraft(r: Ref): Promise<boolean> {

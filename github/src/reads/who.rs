@@ -29,8 +29,8 @@ pub(crate) struct Account {
     /// everybody who is signed out.
     pub key: String,
     pub token: Option<String>,
-    /// gh named the token for the host. Else it is the configured one, which is
-    /// for github.com and goes to no other.
+    /// gh named the token for the host. Else it is the configured one, which
+    /// github.com takes without asking gh.
     named: bool,
 }
 
@@ -47,10 +47,10 @@ impl Account {
     }
 }
 
-/// Without a host gh goes to the `GH_HOST` of the worker's environment.
+/// Without a host it is gh's to say where it goes: `GH_HOST`, the enterprise
+/// host that is its only login, or github.com.
 fn at_github(host: Option<&str>) -> bool {
-    let of_gh = std::env::var("GH_HOST").ok().filter(|h| !h.is_empty());
-    host.or(of_gh.as_deref()).is_none_or(|h| h == "github.com")
+    host == Some("github.com")
 }
 
 type Known<T> = LazyLock<tokio::sync::Mutex<HashMap<String, (T, Instant)>>>;
@@ -226,24 +226,25 @@ mod tests {
         let said = r#"[ "$1" = auth ] && echo gho_ana || echo "$GH_TOKEN $GH_ENTERPRISE_TOKEN""#;
         std::fs::write(&gh, format!("#!/bin/sh\n{said}\n")).unwrap();
         std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
-        for (configured, host, wants) in [
-            ("", "ghe.acme.test", "gho_ana gho_ana"),
-            ("gho_work", "ghe.acme.test", "gho_ana gho_ana"),
-            // The configured one is for github.com, and goes to no other host.
-            ("gho_work", "github.com", "gho_work"),
+        for (configured, host, wants, enterprise) in [
+            ("", Some("ghe.acme.test"), "gho_ana", true),
+            ("gho_work", Some("ghe.acme.test"), "gho_ana", true),
+            // An enterprise host is gh's only login, and nobody named it.
+            ("gho_work", None, "gho_ana", true),
+            ("gho_work", Some("github.com"), "gho_work", false),
         ] {
             let cfg = Config {
                 gh_executable: gh.to_str().unwrap().into(),
                 token: configured.into(),
                 ..Config::default()
             };
-            let ana = account_now(&cfg, Some(host)).await.unwrap();
+            let ana = account_now(&cfg, host).await.unwrap();
             let out = run(&ana.alone(&cfg), &args(["pr", "ready"]), None).await;
-            assert_eq!(
-                out.unwrap().stdout.trim(),
-                wants,
-                "{configured:?} on {host}"
-            );
+            let said = out.unwrap().stdout;
+            let (token, other) = said.trim_end_matches('\n').split_once(' ').unwrap();
+            assert_eq!(token, wants, "{configured:?} on {host:?}");
+            // Whoever runs this may have one of their own in the environment.
+            assert_eq!(other == wants, enterprise, "{configured:?} on {host:?}");
         }
     }
 
