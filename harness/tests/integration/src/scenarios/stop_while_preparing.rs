@@ -17,8 +17,9 @@ const ID: &str = "INT-066";
 const STOPPED: &str = "Water the beds.";
 const NEXT: &str = "Rake the path.";
 const REPLY: &str = "raked";
-/// Longer than the runner waits for the answer to a stop.
-const HOOK_TIMEOUT_MS: u64 = 30_000;
+const SCENARIO_MS: u64 = 60_000;
+/// Longer than the whole scenario may take: a turn that waits for its hook never ends in it.
+const HOOK_TIMEOUT_MS: u64 = 90_000;
 
 pub(super) fn scenario() -> ScenarioFixture {
     let model = Model::scripted("fixture-model");
@@ -65,7 +66,7 @@ pub(super) fn scenario() -> ScenarioFixture {
             )
             .respond(Response::text(REPLY, 12, 1)),
     )
-    .scenario_timeout_ms(60_000)
+    .scenario_timeout_ms(SCENARIO_MS)
     .verify(|run| {
         let control = &run.control;
         anyhow::ensure!(
@@ -98,9 +99,12 @@ mod tests {
         let target = fixture.scenario.target.as_ref().unwrap();
         assert_eq!(hook["target"], target.function_id);
         assert!(target.hold_response);
-        const { assert!(HOOK_TIMEOUT_MS > crate::client::DEFAULT_CALL_TIMEOUT_MS) };
+        assert_eq!(hook["args"]["timeout_ms"], HOOK_TIMEOUT_MS);
+        assert!(HOOK_TIMEOUT_MS > fixture.scenario.deadlines.scenario_ms);
         let fault = fixture.scenario.fault.as_ref().unwrap();
         assert_eq!(fault.kind, FaultKind::HarnessSigkill);
+        assert_eq!(fault.after_target_calls, 1);
+        assert_eq!(fault.restart_delay_ms, 1_500);
         assert_eq!(fixture.expected_traces(), 2);
     }
 }
