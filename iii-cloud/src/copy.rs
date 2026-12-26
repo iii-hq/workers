@@ -23,6 +23,10 @@ use crate::version::{
 pub struct HandoffChangesRequest {
     /// The hand-off's id, or the 8 characters of its marker.
     pub handoff_id: String,
+    /// Nobody asked for this, a page of the person's reads it by itself: an env file that is a pipe (1Password's, which
+    /// may ask the person first) is not opened for it, and `unhidden` names it. From anybody else it changes nothing.
+    #[serde(default)]
+    pub unasked: Option<bool>,
 }
 
 /// `iii-cloud::handoff::file` input.
@@ -144,7 +148,8 @@ async fn uncommitted(copy: &Copy) -> Option<usize> {
 /// `iii-cloud::handoff::changes`.
 pub async fn changes(ctx: &Ctx, request: HandoffChangesRequest) -> Res<HandoffChanges> {
     let copy = copy(ctx, &request.handoff_id).await?;
-    let (all, uncommitted) = tokio::join!(changes_of(pair(ctx, &copy)), uncommitted(&copy));
+    let pair = crate::pipe::for_page(ctx, request.unasked, async { pair(ctx, &copy) }).await;
+    let (all, uncommitted) = tokio::join!(changes_of(pair), uncommitted(&copy));
     let all = all?;
     Ok(HandoffChanges {
         handoff_id: copy.handoff.id,

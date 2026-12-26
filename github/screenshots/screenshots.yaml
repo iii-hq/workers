@@ -5,17 +5,18 @@
 # says what the person gets, in up to 28 letters and without a period at its
 # end.
 #
-# The iPhone's and the iPad's are still to come, and go after the Android
-# phone's and before the computer's. The first picture is the worker's cover: a
-# phone's, that can be read there.
+# The Android phone's come first, then the iPhone's, the iPad's (13-inch, on its
+# side) and the computer's. The first picture is the worker's cover: a phone's,
+# that can be read there.
 #
 # What each shows:
 #   waits    the opening, from its title: #482 in red, "Run again", 7 in 3
 #            repositories
 #   decide   #482 from its title: the description, and the three answers under it
 #   built    its first artifact: before and after, and the slider of its 3 versions
-#   line     inventory/src/sync.ts: a comment being written under a line. On a
-#            computer 3 of 5 files are read, and one comment waits to be sent
+#   line     inventory/src/sync.ts: a comment being written under a line. On the
+#            iPhone it is what was said under it, with the answer. On a computer
+#            3 of 5 files are read, and one comment waits to be sent
 #   wide     the list and #482 beside it, on an unfolded phone. On an iPad and
 #            a computer its checks are there too
 #   gallery  the same artifact, before beside after, and what was said about it
@@ -38,24 +39,24 @@
 - file: android-wide.webp
   platform: android
   caption: Side by side, unfolded
-# - file: iphone-waits.webp
-#   platform: iphone
-#   caption: What waits for you
-# - file: iphone-decide.webp
-#   platform: iphone
-#   caption: Read one, and decide
-# - file: iphone-built.webp
-#   platform: iphone
-#   caption: See what the agent built
-# - file: iphone-line.webp
-#   platform: iphone
-#   caption: Comment on the line
-# - file: ipad-wide.webp
-#   platform: ipad
-#   caption: All of it, side by side
-# - file: ipad-gallery.webp
-#   platform: ipad
-#   caption: Before and after, together
+- file: iphone-waits.webp
+  platform: iphone
+  caption: What waits for you
+- file: iphone-decide.webp
+  platform: iphone
+  caption: Read one, and decide
+- file: iphone-built.webp
+  platform: iphone
+  caption: See what the agent built
+- file: iphone-line.webp
+  platform: iphone
+  caption: Comment on the line
+- file: ipad-wide.webp
+  platform: ipad
+  caption: All of it, side by side
+- file: ipad-gallery.webp
+  platform: ipad
+  caption: Before and after, together
 - file: mac-wide.webp
   platform: mac
   caption: What waits for you

@@ -678,7 +678,7 @@ dependencies = [
 
 [[package]]
 name = "harness"
-version = "1.27.4"
+version = "1.28.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -699,6 +699,7 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "sha2 0.10.9",
+ "shell-words",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

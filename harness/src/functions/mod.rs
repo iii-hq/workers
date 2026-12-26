@@ -725,6 +725,62 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         |d, r| async move { crate::side_chat::summarize(&d, r).await },
     );
 
+    // The side chat of another harness's conversation (chat-harnesses Part 8).
+    {
+        use crate::side_chat::consult::{self, source, talk};
+        // Offered by the turn loop to such a side chat only, which answers
+        // them itself with the conversation it consults.
+        register_internal(
+            iii,
+            deps,
+            source::SEARCH_ID,
+            source::SEARCH_DESC,
+            |_d, r| async move { consult::direct_search(r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            source::READ_ID,
+            source::READ_DESC,
+            |_d, r| async move { consult::direct_read(r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            consult::CONSULT_ID,
+            consult::CONSULT_DESC,
+            |d, r| async move { consult::consult(&d, r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            talk::DIGEST_ID,
+            talk::DIGEST_DESC,
+            |d, r| async move { talk::digest(&d, r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            talk::SAID_ID,
+            talk::SAID_DESC,
+            |d, r| async move { talk::said(&d, r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            talk::SETTLE_ID,
+            talk::SETTLE_DESC,
+            |d, r| async move { talk::settle(&d, r).await },
+        );
+        register_internal(
+            iii,
+            deps,
+            talk::TAKE_BACK_ID,
+            talk::TAKE_BACK_DESC,
+            |d, r| async move { talk::take_back(&d, r).await },
+        );
+    }
+
     // Claude Code accounts in the Chat (chat-projects phase 4, D142, D133):
     // control-plane like the rest (D37). Agents are denied `harness::retry`.
     register_internal(
