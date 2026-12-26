@@ -662,7 +662,7 @@ impl Keeper {
         let most = usize::try_from(KEPT).unwrap_or(usize::MAX);
         next.changes
             .drain(..next.changes.len().saturating_sub(most));
-        next.next += 1;
+        next.next = next.next.saturating_add(1);
         next.board = board;
         if !self.write(held, next).await.map_err(unavailable)? {
             return Ok(None);
