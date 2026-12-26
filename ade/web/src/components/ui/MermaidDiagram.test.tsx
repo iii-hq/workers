@@ -135,8 +135,22 @@ describe('Mermaid in chat Markdown', () => {
 
   it('re-renders for theme changes and releases image URLs on replacement and unmount', async () => {
     await render()
+    const image = container.querySelector('img')
+    let finish!: (svg: string) => void
+    renderDiagram.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        }),
+    )
     await act(async () => applyDocumentTheme('dark'))
     expect(renderDiagram).toHaveBeenLastCalledWith(source, 'dark')
+    // The old picture holds the row's height until the new one is there, and
+    // can still be opened.
+    expect(container.querySelector('img')).toBe(image)
+    expect(revokeUrl).not.toHaveBeenCalled()
+    await act(async () => finish('<svg xmlns="http://www.w3.org/2000/svg" />'))
+    expect(container.querySelector('img')).toBe(image)
     expect(revokeUrl).toHaveBeenCalledWith('blob:diagram-1')
     expect(container.querySelector('img')?.getAttribute('src')).toBe(
       'blob:diagram-2',
