@@ -59,6 +59,7 @@ describe('isWorkerMissing', () => {
       true,
     )
     expect(isWorkerMissing(new Error('malformed document'))).toBe(false)
+    expect(isWorkerMissing({ message: 'session/not_found: gone' })).toBe(false)
   })
 })
 

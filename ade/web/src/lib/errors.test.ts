@@ -79,7 +79,7 @@ describe('errText', () => {
   })
 
   it('never yields [object Object] for an unrecognised object', () => {
-    expect(errText({ weird: true })).toBe('{"weird":true}')
+    expect(errText({ weird: true })).toBe('The call failed without saying why')
     const cyclic: Record<string, unknown> = {}
     cyclic.self = cyclic
     expect(errText(cyclic)).toBe('Unknown error')

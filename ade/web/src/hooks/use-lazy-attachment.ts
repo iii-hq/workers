@@ -20,6 +20,7 @@ import {
   loadAttachment,
   peekAttachment,
 } from '@/lib/attachments/attachment-cache'
+import { errText } from '@/lib/errors'
 
 /** Retries a click may spend after the first fetch failed. */
 export const LAZY_ATTACHMENT_RETRIES = 1
@@ -112,7 +113,7 @@ export function useLazyAttachment(
         if (started.current !== key) return
         setState({
           phase: 'failed',
-          reason: err instanceof Error ? err.message : String(err),
+          reason: errText(err),
           retryable: retries.current < LAZY_ATTACHMENT_RETRIES,
         })
       },

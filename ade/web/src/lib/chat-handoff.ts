@@ -17,6 +17,7 @@
 
 import { resolveRunParams } from '@/lib/backend/real'
 import { readAnswer } from '@/lib/chat-title'
+import { errText } from '@/lib/errors'
 import type { IiiClient } from '@/lib/iii-client'
 import type { Message, ModelId } from '@/types/chat'
 
@@ -164,9 +165,7 @@ export async function summarizeForHandoff(
       { timeoutMs: SUMMARY_TIMEOUT_MS },
     )
   } catch (err) {
-    throw new Error(
-      `The summary could not be written: ${err instanceof Error ? err.message : String(err)}`,
-    )
+    throw new Error(`The summary could not be written: ${errText(err)}`)
   }
   const read = readAnswer(answer)
   if ('error' in read) {

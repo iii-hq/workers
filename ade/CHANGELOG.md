@@ -70,6 +70,9 @@
 
 ### Fixed
 
+- **A call that fails says why.** Creating a session, compacting and other places could show
+  "[object Object]" for a failure. All of them use one helper now, which gives a plain sentence even
+  when the failure has no reason.
 - **A reply no longer loads a picture from another site by itself.** `![x](https://…)` in any text the
   ADE draws as Markdown (a reply, a tool's result, a diagnosis, a Markdown file's preview, a worker's
   page) became an `<img>`, so an agent talked into writing one sent whatever the address spelled out

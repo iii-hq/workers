@@ -7,6 +7,7 @@ import {
   DialogFooter,
   DialogTitle,
 } from '@/components/shadcn/dialog'
+import { errText } from '@/lib/errors'
 
 // viewport: phone chrome — shared modal margins, stacked actions and touch targets.
 
@@ -102,7 +103,7 @@ export function ConfirmDialog({
       (reason: unknown) => {
         busyRef.current = false
         setBusy(false)
-        setError(reason instanceof Error ? reason.message : String(reason))
+        setError(errText(reason))
       },
     )
   }

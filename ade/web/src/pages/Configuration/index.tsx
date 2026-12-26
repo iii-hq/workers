@@ -53,6 +53,7 @@ import {
   resolveConfigurationFamily,
 } from '@/lib/configuration-family'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { errText } from '@/lib/errors'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { useExtConfigForms, useUiAssetsStatus } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
@@ -429,7 +430,11 @@ export function Configuration({
             onSelectResult={selectSearchResult}
             isLoading={settingsLoading}
             isError={configurationsQuery.isError}
-            errorMessage={(configurationsQuery.error as Error | null)?.message}
+            errorMessage={
+              configurationsQuery.error
+                ? errText(configurationsQuery.error)
+                : undefined
+            }
             narrow={narrow}
             onClose={onClose}
           />
@@ -472,8 +477,9 @@ export function Configuration({
                   headerTitle="Worker settings"
                   title="Could not load worker settings"
                   description={
-                    (configurationsQuery.error as Error | null)?.message ??
-                    'The configuration worker did not return the registered workers.'
+                    configurationsQuery.error
+                      ? errText(configurationsQuery.error)
+                      : 'The configuration worker did not return the registered workers.'
                   }
                 />
               ) : selectedEntry && !hasForm(selectedEntry) ? (

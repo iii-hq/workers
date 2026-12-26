@@ -35,6 +35,7 @@ import {
 } from '@/components/chat/state'
 import { WebFunctionIdLabel, WebFunctionView } from '@/components/chat/web'
 import { normalizeRowSummary } from '@/components/function-call/row-summary'
+import { toError } from '@/lib/errors'
 import { ExtErrorChip, ScopedExtension } from '@/lib/ui-loader'
 import { type RegisteredRenderer, useExtRenderers } from '@/lib/ui-slots'
 import type { FunctionCallMessage } from '@/types/chat'
@@ -176,12 +177,7 @@ function fenceInjected(entry: RegisteredRenderer): FunctionCallRenderer {
         node = render(message)
       } catch (error) {
         console.error(`[iii-ui] renderer ${renderer.id} threw`, error)
-        return (
-          <ExtErrorChip
-            path={path}
-            error={error instanceof Error ? error : new Error(String(error))}
-          />
-        )
+        return <ExtErrorChip path={path} error={toError(error)} />
       }
       if (node == null) return null
       return (

@@ -36,6 +36,7 @@ import {
   takeArriving,
   upsertSavedEngine,
 } from './engines'
+import { errText } from './errors'
 
 export const ENGINE_CHECK_TIMEOUT_MS = 8_000
 /** How long "Connected" shows before the page reloads onto the engine. */
@@ -188,8 +189,7 @@ export async function checkEngine(
             : `${label.charAt(0).toUpperCase()}${label.slice(1)} closed the connection. If it needs an access token, check the token.`,
         }
       }
-      const detail =
-        error instanceof Error && error.message ? ` (${error.message})` : ''
+      const detail = error ? ` (${errText(error)})` : ''
       return {
         ok: false,
         reason: 'refused',

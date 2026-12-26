@@ -58,6 +58,7 @@ import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusDot } from '@/components/ui/StatusDot'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { errText } from '@/lib/errors'
 import { JsonHighlight } from '@/lib/syntax'
 import { cn } from '@/lib/utils'
 import type { FunctionCallMessage as FunctionCallMessageType } from '@/types/chat'
@@ -780,7 +781,7 @@ export function FunctionCallCard({
       // arrives), at which point this whole pending block stops rendering.
     } catch (err) {
       setSubmitting(null)
-      setSubmitError(err instanceof Error ? err.message : String(err))
+      setSubmitError(errText(err))
     }
   }
 

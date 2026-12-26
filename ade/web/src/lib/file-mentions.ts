@@ -24,6 +24,7 @@ import {
   escapeAttr,
   failureBlock,
 } from '@/lib/attachments/shared'
+import { errText } from '@/lib/errors'
 import {
   FILE_MENTION_RE,
   type FileMentionRef,
@@ -143,7 +144,7 @@ export async function expandFileMentions(
     })) as ReadFileBatchWire
     results = res?.results ?? []
   } catch (err) {
-    const reason = err instanceof Error ? err.message : String(err)
+    const reason = errText(err)
     return {
       blocks: labels.map((label) => failureBlock(label, reason)),
       attachments: [],
