@@ -69,6 +69,23 @@ test('every part of a full year is there', () => {
   )
 })
 
+test('a model without a public name is not passed over for the main model', () => {
+  const days = (count: number, from: number, model: string) =>
+    Array.from({ length: count }, (_, n) => day(`${model}-${n}`, MONDAY + (from + n) * DAY, 3, model))
+  const named = [...days(6, 10, 'claude-opus-5-6'), ...days(5, 20, 'gpt-6-astra')]
+  assert.equal(report([...days(8, 0, 'a-secret-model'), ...named]).mainModel, undefined)
+  assert.deepEqual(
+    report([...days(4, 0, 'a-secret-model'), ...named]).mainModel?.ranking.map((entry) => [
+      entry.model.name,
+      entry.days,
+    ]),
+    [
+      ['Opus 5.6', 6],
+      ['GPT-6 Astra', 5],
+    ],
+  )
+})
+
 test('the money adds up', () => {
   const { spend } = report([day('a', MONDAY, 20, 'gpt-6-astra', 2), day('b', MONDAY, 20, 'claude-secret-9', 1)])
   assert.equal(spend?.totalUsd, 60)

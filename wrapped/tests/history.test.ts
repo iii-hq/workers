@@ -21,6 +21,17 @@ test('a prompt belongs to the model that answered it', () => {
   )
 })
 
+test('a prompt nobody answered yet belongs to the chat’s last model', () => {
+  const { prompts, models } = history(chat('a', [typed(T), answered(T + 1, 'gpt-6-astra'), typed(T + 9)]))
+  assert.deepEqual(
+    prompts.map(({ family, m }) => [family, models[m!]?.name]),
+    [
+      ['gpt', 'GPT-6 Astra'],
+      ['gpt', 'GPT-6 Astra'],
+    ],
+  )
+})
+
 test('only what a person typed is a prompt', () => {
   const keys = ['ask~3Aq1', 'controller~3As1~3Aopen', 'iii-cloud-handoff-1', 'acp_task_1', 'canvas-1', 'slack-C1-1.2']
   const machines = keys.map((key, n) => ({

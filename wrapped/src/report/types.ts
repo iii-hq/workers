@@ -17,7 +17,7 @@ export interface Prompt {
   readonly at: number
   family: Family
   /** The model that answered it, in `models`. */
-  m?: number
+  m?: number | undefined
 }
 
 /** One year of a person's chats: only when things happened, and what they cost. */

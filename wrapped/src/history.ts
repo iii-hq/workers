@@ -5,7 +5,7 @@
  */
 
 import { familyOf, publicName } from './models.ts'
-import type { History, HistoryModel, Prompt } from './report/types.ts'
+import type { Family, History, HistoryModel, Prompt } from './report/types.ts'
 
 /** What `session::list` tells of a chat, as far as this worker reads it. */
 export interface Session {
@@ -92,7 +92,7 @@ export function buildHistory(chats: readonly Chat[], from: number, until: number
     if (typeof archivedAt === 'number' && archivedAt >= from && archivedAt < until && !isSubagent)
       history.settled.push(t)
 
-    const answers: { at: number; model: number | undefined }[] = []
+    const answers: { at: number; family: Family; model: number | undefined }[] = []
     let turn: { startedAt: number; endedAt: number } | null = null
     const closeTurn = () => {
       if (turn && turn.endedAt > turn.startedAt) history.turns.push([t, turn.startedAt, turn.endedAt])
@@ -109,10 +109,12 @@ export function buildHistory(chats: readonly Chat[], from: number, until: number
         closeTurn()
         // A message that waited in the queue keeps the time it was written, and
         // its turn only starts when the one before it is done.
-        const startedAt = Math.max(at, answers.at(-1)?.at ?? 0)
+        const last = answers.at(-1)
+        const startedAt = Math.max(at, last?.at ?? 0)
         turn = { startedAt, endedAt: startedAt }
         if (message.role === 'user' && !isSubagent && isTyped(entry_id)) {
-          const prompt: Prompt = { t, at, family: 'other' }
+          // Until its answer says which model it went to, that is the chat's last one.
+          const prompt: Prompt = { t, at, family: last?.family ?? 'other', m: last?.model }
           history.prompts.push(prompt)
           waiting.push(prompt)
         }
@@ -124,10 +126,10 @@ export function buildHistory(chats: readonly Chat[], from: number, until: number
       if (turn) turn.endedAt = Math.max(turn.endedAt, at)
       for (const prompt of waiting) {
         prompt.family = family
-        if (m !== undefined) prompt.m = m
+        prompt.m = m
       }
       waiting = []
-      answers.push({ at, model: m })
+      answers.push({ at, family, model: m })
       const usd = message.usage?.cost_usd
       if (typeof usd === 'number' && Number.isFinite(usd) && usd > 0)
         history.spend.push({ at, family, usd, ...(m === undefined ? {} : { m }) })

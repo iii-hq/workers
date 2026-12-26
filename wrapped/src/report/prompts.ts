@@ -7,8 +7,6 @@ export interface Task {
   readonly to: HistoryModel | undefined
 }
 
-export type ModelPrompt = Typed & { readonly model: HistoryModel }
-
 /** Average prompts on an active day, per period. */
 export function trend(periods: readonly Period[], unit: Unit): Trend | undefined {
   const round = Math.round
@@ -62,16 +60,20 @@ export function familyShares(periods: readonly Period[], unit: Unit): Report['fa
   }))
 }
 
-export function mainModel(prompts: readonly ModelPrompt[]): Report['mainModel'] {
-  const days = Array.from(
+export function mainModel(prompts: readonly Typed[]): Report['mainModel'] {
+  const tops = Array.from(
     Map.groupBy(prompts, (prompt) => prompt.day),
     ([day, list]) => {
-      const [top] = Array.from(Map.groupBy(list, (prompt) => prompt.model.name).values()).sort(
+      // Models without a public name count as one, so that none of the others takes their days.
+      const [top] = Array.from(Map.groupBy(list, (prompt) => prompt.model?.name).values()).sort(
         (a, b) => b.length - a.length,
       )
       return { day, model: top![0]!.model }
     },
   )
+  const [most] = Array.from(Map.groupBy(tops, ({ model }) => model?.name).values()).sort((a, b) => b.length - a.length)
+  if (!most?.[0]?.model) return undefined
+  const days = tops.flatMap(({ day, model }) => (model ? [{ day, model }] : []))
   const ranking = Array.from(Map.groupBy(days, (entry) => entry.model.name).values(), (list) => ({
     model: list[0]!.model,
     days: list.length,
