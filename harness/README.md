@@ -2767,6 +2767,30 @@ harness's agent ran on that account), the `harness_switch { from, to }`
 custom entry. A crash between steps leaves a chat that still sends. Callers
 give the call a timeout above the 15 s release (the ADE uses 60 s).
 
+## Chats that call other chats
+
+**Who sent a message.** An agent's `harness::send` leaves a message that knows
+its chat: `sender { kind: "session", session_id, title }` on the transcript
+entry (`session::messages` and its siblings), on the queued row
+(`harness::status` verbose, `queued[].sender`), and for a chat that sends to
+itself. `title` is the title at that moment, for a chat that is gone; show the
+live one. The field is not part of `origin`, so memory, search, titles, hand-off
+and question cards treat the message as before.
+
+The harness fills it in from the call. `harness::send` has no input for it, and
+what the request or its message says is dropped. An agent's call is stamped with
+its session and, when the agent made it in its own turn, with
+`__harness_agent_call`. Any engine client can set such stamps, and a worker picks
+its own name; so they count only when the connection the engine names as the
+caller (`caller.worker_id`) is the one that registered this harness's
+`harness::send`. Any other call, and one whose caller cannot be read, names
+nobody; so does one made for a chat through `harness::function::call` or by a
+binding. A person who edits a queued message makes it theirs: it loses its
+`sender`. The name is set for `harness::send`, not direct writes to the store:
+`session::append` keeps the `sender` it is given. **A message without a `sender`
+is therefore not proof that a person wrote it**: a call from a shell (`iii call`)
+or from another worker has none.
+
 ## Observable functions
 
 The harness hosts these functions. Every one is private: observers observe it,
@@ -3033,7 +3057,7 @@ briefly for the observer to become active, so `INVALID_ARGS`, `FORBIDDEN`,
 reads the calls of the function it observes that its session and its
 descendants make, and those of other workers, the engine and `publish` (every
 call the harness makes for a session carries `{"__harness_session": "<id>"}` as
-call metadata, so another session's own calls never reach it, though a call
+call metadata, with `"__harness_agent_call": true` when its agent made it, so another session's own calls never reach it, though a call
 another worker relays for it does, and `provider::*` is never observable; see
 architecture/observer-bindings.md § Whose calls reach a binding). The
 session's dispatch policy must allow that function, as it must allow a target

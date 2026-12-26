@@ -18,6 +18,7 @@ pub mod autocompact;
 pub mod bindings;
 pub mod budget;
 pub mod call;
+pub mod calling_chat;
 pub mod child_report;
 pub mod clients;
 pub mod compaction;

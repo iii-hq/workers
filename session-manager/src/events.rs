@@ -141,6 +141,9 @@ pub struct MessageAddedEvent {
     /// Writer-supplied correlation (e.g. `{ turn_id }`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<JsonMap>,
+    /// Who sent the message, as on `session::messages`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<crate::sender::MessageSender>,
     pub timestamp: i64,
 }
 
@@ -811,6 +814,10 @@ mod tests {
                 }),
                 custom: None,
                 origin: Some(map(json!({ "turn_id": "t_1" }))),
+                sender: Some(
+                    serde_json::from_value(json!({ "kind": "session", "session_id": "s_2" }))
+                        .unwrap(),
+                ),
                 timestamp: 2,
             }),
             session_metadata: Some(map(json!({ "owner": "u_1" }))),
