@@ -131,6 +131,9 @@ pub const EDIT_QUEUED_DESC: &str = "Internal control-plane: edit a still-parked 
 pub const MOVE_QUEUED_ID: &str = "harness::move_queued";
 pub const MOVE_QUEUED_DESC: &str = "Internal control-plane: move a still-parked queued message to another place in the queue by entry_id (the console's reorder and send next).";
 
+pub const RESUME_QUEUED_ID: &str = "harness::resume_queued";
+pub const RESUME_QUEUED_DESC: &str = "Internal control-plane: release the session's held queued messages (held since a restart); an idle session starts a turn with them. Safe to repeat.";
+
 pub const FILESYSTEM_GRANT_ID: &str = "harness::filesystem::grant";
 pub const FILESYSTEM_GRANT_DESC: &str =
     "Internal control-plane: grant a session access to an additional filesystem root.";
@@ -530,6 +533,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         MOVE_QUEUED_ID,
         MOVE_QUEUED_DESC,
         |d, r| async move { send::move_queued(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        RESUME_QUEUED_ID,
+        RESUME_QUEUED_DESC,
+        |d, r| async move { crate::held_queue::resume(&d, r).await },
     );
     // The console's ask card records (and reads back) what became of each card.
     register_internal(

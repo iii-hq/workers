@@ -190,6 +190,10 @@
             ],
             "description": "Fail-closed dispatch policy; omitted means deny all on a new session and inherit on an existing one (`{ allow: [] }` strips explicitly)."
           },
+          "hold_on_restart": {
+            "description": "Hold this message when the harness starts again while it still waits in the queue, instead of sending it then: `harness::resume_queued` or the person's next message releases it. For a client that shows held messages (`harness::status` → `queued[].held`). Only for a person's own message, not one said aloud.",
+            "type": "boolean"
+          },
           "max_cost_usd": {
             "description": "Hard USD budget for the complete root-and-subagent session tree. Every model used by the tree must advertise catalog pricing.",
             "format": "double",

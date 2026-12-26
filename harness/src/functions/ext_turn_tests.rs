@@ -5097,5 +5097,7 @@ async fn metrics_of_a_foreign_session_with_an_active_observer_are_not_complete()
     assert!(metrics_complete(&stack, "s1").await);
 }
 
+#[path = "held_queue_ext_tests.rs"]
+mod held_queue;
 #[path = "ext_turn_steer_tests.rs"]
 mod steer;

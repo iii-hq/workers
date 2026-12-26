@@ -7,6 +7,7 @@ import {
   X,
 } from '@iii-workers/icons'
 import { type DragEvent, useState } from 'react'
+import { Button } from '@/components/shadcn/button'
 import { IconButton } from '@/components/ui/IconButton'
 import { Kbd } from '@/components/ui/Kbd'
 import { cn } from '@/lib/utils'
@@ -16,6 +17,8 @@ import { cn } from '@/lib/utils'
 export interface QueuedStripRow {
   id: string
   text: string
+  /** Paused: the harness holds it since a restart. */
+  held?: boolean
 }
 
 export interface QueuedStripProps {
@@ -34,6 +37,10 @@ export interface QueuedStripProps {
   onMove: (id: string, beforeId: string | null) => void
   /** The keyboard line under the rows; `null` shows none. */
   hint: 'browse' | 'editing' | null
+  /** Send what is paused; absent where nobody may. */
+  onResume?: () => void
+  /** Resume was pressed and is not answered yet. */
+  resuming?: boolean
 }
 
 /**
@@ -53,6 +60,8 @@ export function QueuedStrip({
   onRemove,
   onMove,
   hint,
+  onResume,
+  resuming = false,
 }: QueuedStripProps) {
   const [collapsed, setCollapsed] = useState(false)
   const [dragging, setDragging] = useState<string | null>(null)
@@ -60,6 +69,8 @@ export function QueuedStrip({
   const [dropBefore, setDropBefore] = useState<string | null | undefined>(
     undefined,
   )
+
+  const paused = rows.filter((row) => row.held).length
 
   const endDrag = () => {
     setDragging(null)
@@ -103,27 +114,44 @@ export function QueuedStrip({
         <span className="text-sm text-ink-faint tabular-nums">
           {rows.length}
         </span>
-        <IconButton
-          label={collapsed ? 'Show queued messages' : 'Hide queued messages'}
-          size="sm"
-          tooltipSide="top"
-          className="ml-auto"
-          onClick={() => setCollapsed((value) => !value)}
-        >
-          <ChevronDown
-            aria-hidden
-            className={cn(
-              'size-4 transition-transform duration-(--motion-duration-control) ease-(--motion-ease-standard)',
-              !collapsed && 'rotate-180',
-            )}
-          />
-        </IconButton>
+        {paused > 0 ? (
+          <span className="shrink-0 text-sm text-ink-faint">
+            {paused === rows.length ? 'Paused' : `${paused} paused`}
+          </span>
+        ) : null}
+        <span className="ml-auto flex shrink-0 items-center gap-1">
+          {paused > 0 && onResume ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={resuming}
+              onClick={onResume}
+            >
+              Resume
+            </Button>
+          ) : null}
+          <IconButton
+            label={collapsed ? 'Show queued messages' : 'Hide queued messages'}
+            size="sm"
+            tooltipSide="top"
+            onClick={() => setCollapsed((value) => !value)}
+          >
+            <ChevronDown
+              aria-hidden
+              className={cn(
+                'size-4 transition-transform duration-(--motion-duration-control) ease-(--motion-ease-standard)',
+                !collapsed && 'rotate-180',
+              )}
+            />
+          </IconButton>
+        </span>
       </div>
       {collapsed ? null : (
         <>
           <ul className="flex flex-col gap-0.5 border-t border-edge py-1">
             {rows.map((row, index) => {
-              const movable = !draining && canMove(row.id)
+              const delivering = draining && !row.held
+              const movable = !delivering && canMove(row.id)
               const first = index === 0
               const last = index === rows.length - 1
               return (
@@ -167,7 +195,7 @@ export function QueuedStrip({
                   <span className="min-w-0 flex-1 truncate text-base text-ink sm:text-sm">
                     {row.text}
                   </span>
-                  {draining ? (
+                  {delivering ? (
                     <span className="shrink-0 pr-1.5 text-xs text-ink-faint">
                       Delivering
                     </span>
