@@ -8,6 +8,7 @@
 //! offers `voice::models::download`.
 
 use crate::config::{SttBackend, WorkerConfig};
+use crate::host_voices::HostVoice;
 use crate::memory;
 use crate::models::{self, ModelKind, ModelSpec};
 use crate::problem::{ModelOffer, Problem, WayOut};
@@ -37,7 +38,7 @@ impl From<&ModelSpec> for ModelOffer {
 }
 
 /// `Portuguese` of `pt-BR`; a tag nobody here has a name for, as it is.
-fn named(tag: &str) -> String {
+pub(crate) fn named(tag: &str) -> String {
     let id = whisper_rs::get_lang_id(&primary(tag));
     let Some(name) = id.and_then(whisper_rs::get_lang_str_full) else {
         return tag.to_string();
@@ -111,6 +112,141 @@ pub fn tag(language: Option<&str>) -> Result<Option<String>, String> {
 /// `pt` of `pt-BR`, in lower case: what the recognizers know a language by.
 pub fn primary(tag: &str) -> String {
     tag.split('-').next().unwrap_or(tag).to_ascii_lowercase()
+}
+
+/// `pt-BR` of `pt_br`, and `zh-TW` of `zh-Hant-TW`: a language and its region.
+/// `None` for a tag without one.
+pub fn with_region(asked: &str) -> Option<String> {
+    let asked = tag(Some(asked)).ok()??;
+    let is_region = |part: &&str| {
+        let all = |is: fn(&char) -> bool| part.chars().all(|c| is(&c));
+        (part.len() == 2 && all(char::is_ascii_alphabetic))
+            || (part.len() == 3 && all(char::is_ascii_digit))
+    };
+    // No region stands behind a variant (`de-1901`) or behind a letter alone
+    // (`en-u-ca-gregory`).
+    let before = |part: &&str| match part.len() {
+        1 | 5.. => false,
+        4 => !part.starts_with(|c: char| c.is_ascii_digit()),
+        _ => true,
+    };
+    let mut parts = asked.split('-').skip(1).take_while(before);
+    let region = parts.find(is_region)?;
+    Some(format!(
+        "{}-{}",
+        primary(&asked),
+        region.to_ascii_uppercase()
+    ))
+}
+
+/// Most countries a person may choose, one for each language.
+const MOST_ACCENTS: usize = 12;
+
+/// The countries as the settings keep them, or why they can't be.
+pub fn accents(asked: &[String]) -> Result<Vec<String>, String> {
+    if asked.len() > MOST_ACCENTS {
+        return Err(format!("at most {MOST_ACCENTS} countries can be chosen"));
+    }
+    let mut kept: Vec<String> = Vec::with_capacity(asked.len());
+    for it in asked {
+        let accent = with_region(it)
+            .ok_or("each one must be a language with its region, such as `pt-BR`")?;
+        if let Some(other) = kept.iter().find(|other| primary(other) == primary(&accent)) {
+            return Err(format!(
+                "{other} and {accent} are two countries of one language; choose one"
+            ));
+        }
+        kept.push(accent);
+    }
+    Ok(kept)
+}
+
+/// The country that was chosen for `language`, whatever region it came with.
+pub fn accent_for(chosen: &[String], language: Option<&str>) -> Option<String> {
+    let asked = tag(language).ok()??;
+    let of_it = |accent: &&String| primary(accent) == primary(&asked);
+    chosen.iter().find(of_it).and_then(|it| with_region(it))
+}
+
+/// Voices of macOS that a country doesn't bring: the jokes, those of long ago,
+/// and the ones that every language has under the same name. Nobody finds
+/// "Albert" where Samantha is.
+const NOT_FOR_A_COUNTRY: [&str; 27] = [
+    "Albert",
+    "Bad News",
+    "Bahh",
+    "Bells",
+    "Boing",
+    "Bubbles",
+    "Cellos",
+    "Good News",
+    "Jester",
+    "Organ",
+    "Superstar",
+    "Trinoids",
+    "Whisper",
+    "Wobble",
+    "Zarvox",
+    "Fred",
+    "Junior",
+    "Kathy",
+    "Ralph",
+    "Eddy",
+    "Flo",
+    "Grandma",
+    "Grandpa",
+    "Reed",
+    "Rocko",
+    "Sandy",
+    "Shelley",
+];
+
+/// Whether a country may bring `voice` in the place of another.
+pub fn is_for_a_country(voice: &HostVoice) -> bool {
+    let name = voice.name.split(" (").next().unwrap_or_default().trim();
+    !NOT_FOR_A_COUNTRY.contains(&name)
+}
+
+/// The voice of the computer that is from `accent`, when the one that is set is
+/// not: the best of them, as macOS names those that were downloaded. One that
+/// speaks the language stays before another that only does too.
+pub fn computers_voice(voices: &[HostVoice], set: &str, accent: &str) -> Option<String> {
+    let close = |voice: &HostVoice| closeness(&[voice.language.as_str()], accent);
+    let set = voices.iter().find(|voice| voice.id == set.trim());
+    let held = set.map_or(0, close);
+    let quality = |voice: &&HostVoice| {
+        let better = ["(Premium)", "(Enhanced)"];
+        better.iter().position(|it| voice.name.contains(it))
+    };
+    let best = |wanted: u8| {
+        let there = voices.iter().filter(|voice| close(voice) == wanted);
+        there
+            .filter(|voice| is_for_a_country(voice))
+            .min_by_key(|voice| quality(voice).unwrap_or(usize::MAX))
+    };
+    best(2)
+        .or_else(|| best(1))
+        .filter(|voice| close(voice) > held)
+        .map(|voice| voice.id.clone())
+}
+
+/// The configuration with a voice of Piper that is on the engine and from
+/// `accent`; `None` when none is, or the configured one is from there.
+pub fn from_there(cfg: &WorkerConfig, accent: &str) -> Option<WorkerConfig> {
+    let dir = cfg.models_path();
+    from_there_among(cfg, accent, |spec| spec.is_installed(&dir))
+}
+
+fn from_there_among(
+    cfg: &WorkerConfig,
+    accent: &str,
+    installed: impl Fn(&ModelSpec) -> bool,
+) -> Option<WorkerConfig> {
+    let is = |spec: &&ModelSpec| closeness(spec.languages, accent) == 2 && installed(spec);
+    let spec = voice_for(cfg, accent, &installed).filter(is)?;
+    let mut cfg = cfg.clone();
+    cfg.tts.piper.model = spec.id.to_string();
+    Some(cfg)
 }
 
 /// How well `languages` answers `tag`: 2 the same tag, 1 the same language.
@@ -409,6 +545,147 @@ mod tests {
         for bad in ["portuguese please", "p", "12", "pt--BR", "en; drop"] {
             assert!(tag(Some(bad)).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_country_is_a_language_with_its_region() {
+        for (asked, accent) in [
+            ("pt-BR", Some("pt-BR")),
+            ("PT_br", Some("pt-BR")),
+            ("zh-Hant-TW", Some("zh-TW")),
+            ("es-419", Some("es-419")),
+            ("en-u-ca-gregory", None),
+            ("en-GB-u-ca-gregory", Some("en-GB")),
+            ("en-x-us", None),
+            ("de-1901-DE", None),
+            ("sl-rozaj-SI", None),
+            ("de-DE-1901", Some("de-DE")),
+            ("pt", None),
+            ("zh-Hant", None),
+            ("nonsense", None),
+            ("", None),
+        ] {
+            assert_eq!(with_region(asked).as_deref(), accent, "{asked}");
+        }
+        let kept =
+            |asked: &[&str]| accents(&asked.iter().map(|it| it.to_string()).collect::<Vec<_>>());
+        assert_eq!(kept(&["pt_br", "en-GB"]).unwrap(), ["pt-BR", "en-GB"]);
+        assert!(kept(&[]).unwrap().is_empty());
+        assert!(kept(&["pt"]).is_err());
+        assert!(
+            kept(&["pt-BR", "PT-pt"])
+                .unwrap_err()
+                .contains("one language")
+        );
+        let many: Vec<String> = ('a'..='m').map(|c| format!("a{c}-BR")).collect();
+        assert!(accents(&many[..12]).is_ok() && accents(&many).is_err());
+    }
+
+    #[test]
+    fn the_chosen_country_is_that_of_the_text_s_own_language() {
+        let chosen = ["pt-BR".to_string(), "en-GB".into()];
+        let accent = |language| accent_for(&chosen, language);
+        for language in ["pt", "pt-PT", "pt-BR", "PT_pt"] {
+            assert_eq!(
+                accent(Some(language)).as_deref(),
+                Some("pt-BR"),
+                "{language}"
+            );
+        }
+        assert_eq!(accent(Some("en")).as_deref(), Some("en-GB"));
+        for language in [
+            None,
+            Some(""),
+            Some("auto"),
+            Some("es-MX"),
+            Some("nonsense"),
+        ] {
+            assert_eq!(accent(language), None, "{language:?}");
+        }
+        assert_eq!(accent_for(&[], Some("pt-BR")), None);
+    }
+
+    #[test]
+    fn the_computer_reads_with_a_voice_from_there() {
+        let voice = host_voice;
+        let voices = [
+            voice("joana", "pt-PT"),
+            voice("luciana", "pt-BR"),
+            voice("samantha", "en-US"),
+        ];
+        let reads = |voices: &[HostVoice], set, accent| computers_voice(voices, set, accent);
+        assert_eq!(reads(&voices, "", "pt-BR").as_deref(), Some("luciana"));
+        assert_eq!(reads(&voices, "joana", "pt-BR").as_deref(), Some("luciana"));
+        assert_eq!(reads(&voices, "luciana", "pt-BR"), None);
+        // Nobody from there: one that speaks it, but never in place of another.
+        assert_eq!(reads(&voices[..1], "", "pt-BR").as_deref(), Some("joana"));
+        assert_eq!(reads(&voices[..1], "joana", "pt-BR"), None);
+        assert_eq!(reads(&voices, "samantha", "fr-FR"), None);
+    }
+
+    fn host_voice(id: &str, language: &str) -> HostVoice {
+        HostVoice {
+            id: id.into(),
+            name: id.into(),
+            language: language.into(),
+            gender: None,
+        }
+    }
+
+    /// In the order in which `say -v ?` lists them.
+    #[test]
+    fn a_country_brings_no_joke_and_the_best_that_was_downloaded() {
+        let mut voices = [
+            ("Albert", "en-US"),
+            ("Bad News", "en-US"),
+            ("Eddy (English (US))", "en-US"),
+            ("Eddy (Spanish (Mexico))", "es-MX"),
+            ("Eddy (Portuguese (Brazil))", "pt-BR"),
+            ("Eddy (Finnish (Finland))", "fi-FI"),
+            ("Fred", "en-US"),
+            ("Luciana (Portuguese (Brazil))", "pt-BR"),
+            ("Paulina", "es-MX"),
+            ("Samantha (English (US))", "en-US"),
+        ]
+        .map(|(name, language)| host_voice(name, language))
+        .to_vec();
+        for (accent, wanted) in [
+            ("en-US", "Samantha (English (US))"),
+            ("pt-BR", "Luciana (Portuguese (Brazil))"),
+            ("es-MX", "Paulina"),
+        ] {
+            for set in ["", "Joana"] {
+                let read = computers_voice(&voices, set, accent);
+                assert_eq!(read.as_deref(), Some(wanted), "{accent}");
+            }
+        }
+        // Only one of those is there: whoever was set stays, and one of them too.
+        assert_eq!(computers_voice(&voices, "Paulina", "fi-FI"), None);
+        let eddy = "Eddy (Portuguese (Brazil))";
+        assert_eq!(computers_voice(&voices, eddy, "pt-BR"), None);
+
+        for better in ["Ava (Enhanced)", "Zoe (Premium)"] {
+            voices.push(host_voice(better, "en-US"));
+            let read = computers_voice(&voices, "", "en-US");
+            assert_eq!(read.as_deref(), Some(better));
+        }
+    }
+
+    #[test]
+    fn piper_reads_with_a_voice_from_there_when_one_is_here() {
+        let mut cfg = cfg();
+        cfg.tts.piper.model = "piper-en-us-amy-medium".into();
+        let british = models::catalog()
+            .iter()
+            .find(|spec| spec.kind == ModelKind::PiperOnnx && spec.languages.contains(&"en-GB"))
+            .expect("a British voice in the catalogue");
+        let there = from_there_among(&cfg, "en-GB", |spec| spec.id == british.id);
+        assert_eq!(there.unwrap().tts.piper.model, british.id);
+        assert!(
+            from_there_among(&cfg, "en-GB", |spec| spec.id != british.id
+                && !spec.languages.contains(&"en-GB"))
+            .is_none()
+        );
     }
 
     #[test]
