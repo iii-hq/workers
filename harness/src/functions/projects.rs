@@ -387,6 +387,10 @@ pub async fn update(
             home.as_deref(),
         )
         .await?;
+    // Before anything that can fail: the scripts are changed by now.
+    if new_scripts {
+        confirmed_scripts::forget_changed(deps, &written.project.id).await;
+    }
     let moved = if request.bring_existing.unwrap_or(false) && !written.added_folders.is_empty() {
         bring_existing(
             deps,
@@ -398,9 +402,6 @@ pub async fn update(
     } else {
         0
     };
-    if new_scripts {
-        confirmed_scripts::forget_changed(deps, &written.project).await;
-    }
     if written.revision != before {
         emit_changed(deps, written.revision, &written.project.id, "updated").await;
     }
@@ -429,7 +430,7 @@ pub async fn delete(
             let file_path = deps.cfg().await.projects_file_path.clone();
             let written = deps.projects.delete(&file_path, &id).await?;
             if !written.project.scripts.is_empty() {
-                confirmed_scripts::forget_project(deps, &id).await;
+                confirmed_scripts::forget_changed(deps, &id).await;
             }
             let released = release(deps, &id).await?;
             emit_changed(deps, written.revision, &id, "deleted").await;
