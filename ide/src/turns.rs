@@ -62,7 +62,12 @@ const HOOK_TIMEOUT_MS: u64 = 3_000;
 const TURN_TITLE_MAX_CHARS: usize = 120;
 
 pub const MAX_TURNS_PER_SESSION: usize = 40;
+/// Files one turn records. A file a call wrote is left out only once calls
+/// alone have filled this: what the workspace watch saw before (a big folder
+/// removed) doesn't keep it out. A record holds twice this at most.
 pub const MAX_FILES_PER_TURN: usize = 400;
+/// The `cause` of a change only the workspace watch saw.
+const OBSERVED: &str = "observed";
 pub const MAX_PRE_IMAGE_BYTES: usize = 64 * 1024;
 /// Bodies inflated into one `shell::turns::get` response.
 pub const MAX_RESPONSE_BODY_BYTES: usize = 1024 * 1024;
@@ -649,7 +654,8 @@ pub fn record_file(turn: &mut TurnRecord, change: FileRecord) {
         }
         return;
     }
-    if turn.files.len() >= MAX_FILES_PER_TURN {
+    let by_calls = turn.files.iter().filter(|f| f.cause != OBSERVED).count();
+    if by_calls >= MAX_FILES_PER_TURN {
         return;
     }
     turn.files.push(change);
@@ -684,7 +690,7 @@ pub fn record_observed(
         path,
         root: Some(root.to_string()),
         kind: kind.to_string(),
-        cause: "observed".to_string(),
+        cause: OBSERVED.to_string(),
         first_seen: at,
         last_seen: at,
         from: None,
@@ -1601,6 +1607,13 @@ impl TurnLog {
         self.update(session_id, |record| {
             let turn = turn_mut(record, turn_id, at);
             for (path, after_revision) in files {
+                // Only while the whole record has room: a revert removes these,
+                // and in a full one the originals of a copy may be missing.
+                if turn.files.len() >= MAX_FILES_PER_TURN
+                    && turn.files.iter().all(|f| f.path != path)
+                {
+                    continue;
+                }
                 record_file(
                     turn,
                     FileRecord {
@@ -2391,8 +2404,17 @@ impl TurnLog {
         let bodies = repo
             .bodies(&tree, &paths, u64::MAX, self.store.snapshot_max_file_bytes)
             .await;
+        // A full record may lack what put a file where a call read it (a
+        // rename in the shell), and with it the file's old place. Removing
+        // such a file would lose it, so the call's pre-image stays.
+        let full = turn.files.len() >= MAX_FILES_PER_TURN;
         for (index, rel) in rels {
+            let read_by_call = turn.files[index]
+                .before
+                .as_ref()
+                .is_some_and(|before| before.revision.is_some());
             let image = match bodies.get(&rel) {
+                Some(Body::Missing) if full && read_by_call => continue,
                 Some(Body::Bytes(bytes)) => {
                     let revision = content_revision(bytes);
                     let stored = self.store.put_blob(&revision, bytes).await;
@@ -2711,6 +2733,162 @@ mod tests {
         assert_eq!(turn.files[0].kind, "deleted");
         record_file(&mut turn, change("created", None, 4));
         assert_eq!(turn.files[0].kind, "modified");
+    }
+
+    fn edit(path: &str, at: u64) -> FileRecord {
+        FileRecord {
+            path: path.into(),
+            root: Some("/r".into()),
+            kind: "modified".into(),
+            cause: "coder::update-file".into(),
+            first_seen: at,
+            last_seen: at,
+            from: None,
+            before: None,
+            after_revision: Some(format!("sha256:{at}")),
+            agent: None,
+            after: None,
+        }
+    }
+
+    #[test]
+    fn a_big_deletion_leaves_room_for_the_edits_after_it() {
+        let mut turn = TurnRecord {
+            turn_id: "t".into(),
+            started_at: 1,
+            ended_at: None,
+            title: None,
+            snapshot: None,
+            files: Vec::new(),
+        };
+        let gone = |i: usize| format!("/r/generated/{i}.js");
+        for i in 0..(MAX_FILES_PER_TURN + 50) {
+            record_observed(&mut turn, gone(i), "/r", "deleted", 2, None);
+        }
+        assert_eq!(turn.files.len(), MAX_FILES_PER_TURN);
+
+        // A file the watch saw first stays one record, now the call's.
+        record_file(&mut turn, edit(&gone(0), 3));
+        assert_eq!(turn.files.len(), MAX_FILES_PER_TURN);
+        assert_eq!(turn.files[0].cause, "coder::update-file");
+
+        for i in 1..(MAX_FILES_PER_TURN + 50) {
+            record_file(&mut turn, edit(&format!("/r/src/{i}.rs"), 4));
+        }
+        record_observed(&mut turn, "/r/src/b.rs".into(), "/r", "created", 5, None);
+        // Every deletion is still there, and the calls' own limit holds.
+        let paths: Vec<_> = turn.files.iter().map(|f| f.path.clone()).collect();
+        let mut expected: Vec<_> = (0..MAX_FILES_PER_TURN).map(gone).collect();
+        expected.extend((1..MAX_FILES_PER_TURN).map(|i| format!("/r/src/{i}.rs")));
+        assert_eq!(paths, expected);
+    }
+
+    /// A running turn in `dir/work`, its record full of files the watch saw
+    /// go. `None` without git, which the trees around a turn need.
+    async fn full_turn(dir: &Path) -> Option<(Arc<TurnLog>, PathBuf)> {
+        let root = dir.join("work");
+        std::fs::create_dir_all(&root).unwrap();
+        if git_in(&root, &["--version"]).await.is_none() {
+            eprintln!("git is not available; skipping");
+            return None;
+        }
+        let root = std::fs::canonicalize(&root).unwrap();
+        std::fs::create_dir(root.join("old")).unwrap();
+        std::fs::write(root.join("old/b.js"), "b").unwrap();
+        std::fs::write(root.join("a.js"), "before the edit").unwrap();
+        let log = log_in(dir);
+        let root_s = root.to_string_lossy();
+        log.on_turn_started("s1", "t1").await.unwrap();
+        log.on_pre_turn(turn_hook("s1", "t1", &root_s)).await;
+        let gone = (0..MAX_FILES_PER_TURN)
+            .map(|i| (format!("{root_s}/generated/{i}.js"), "deleted"))
+            .collect();
+        log.fold_observed("s1", "t1", &root_s, gone).await;
+        let turn = log.load("s1").await.unwrap().turns[0].clone();
+        assert!(turn.snapshot.is_some_and(|s| s.before.is_some()));
+        assert_eq!(turn.files.len(), MAX_FILES_PER_TURN);
+        Some((log, root))
+    }
+
+    /// One call of the agent, with what it does on disk between its hooks.
+    async fn run_call(log: &TurnLog, root: &Path, c: HookCall, act: impl FnOnce()) {
+        let root = root.to_string_lossy();
+        log.on_pre_call(hook("s1", "t1", c.clone(), &root, false))
+            .await;
+        act();
+        log.on_post_call(hook("s1", "t1", c, &root, false)).await;
+    }
+
+    #[tokio::test]
+    async fn revert_keeps_a_file_whose_rename_a_full_record_left_out() {
+        for delete in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let Some((log, root)) = full_turn(dir.path()).await else {
+                return;
+            };
+            let (old, new) = (root.join("a.js"), root.join("a.ts"));
+            std::fs::rename(&old, &new).unwrap();
+            let seen = vec![
+                (old.to_string_lossy().into_owned(), "deleted"),
+                (new.to_string_lossy().into_owned(), "created"),
+            ];
+            log.fold_observed("s1", "t1", &root.to_string_lossy(), seen)
+                .await;
+            if delete {
+                let c = call("coder::delete-file", json!({ "paths": ["a.ts"] }));
+                run_call(&log, &root, c, || std::fs::remove_file(&new).unwrap()).await;
+            } else {
+                let c = call(
+                    "coder::update-file",
+                    json!({ "files": [{ "path": "a.ts" }] }),
+                );
+                run_call(&log, &root, c, || std::fs::write(&new, "after").unwrap()).await;
+            }
+            let turn = log.load("s1").await.unwrap().turns[0].clone();
+            assert_eq!(turn.files.len(), MAX_FILES_PER_TURN + 1);
+
+            log.revert("s1", "t1", None, &|_| Ok(())).await.unwrap();
+            assert_eq!(
+                std::fs::read_to_string(&new).ok().as_deref(),
+                Some("before the edit"),
+                "deleted by the call: {delete}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn revert_skips_a_folder_a_call_removed_in_a_full_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((log, root)) = full_turn(dir.path()).await else {
+            return;
+        };
+        let c = call("shell::fs::rm", json!({ "path": "old" }));
+        run_call(&log, &root, c, || {
+            std::fs::remove_dir_all(root.join("old")).unwrap()
+        })
+        .await;
+
+        let out = log.revert("s1", "t1", None, &|_| Ok(())).await.unwrap();
+        assert_eq!(out.results.len(), MAX_FILES_PER_TURN + 1);
+        assert_eq!(out.failed, 0);
+    }
+
+    #[tokio::test]
+    async fn a_full_record_adopts_no_project_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((log, _)) = full_turn(dir.path()).await else {
+            return;
+        };
+        let project = dir.path().join("copy");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(project.join("a.js"), "a copy").unwrap();
+        let found = log
+            .adopt_root("s1", "t1", &project.to_string_lossy())
+            .await
+            .unwrap();
+        assert_eq!(found, 1);
+        let turn = log.load("s1").await.unwrap().turns[0].clone();
+        assert_eq!(turn.files.len(), MAX_FILES_PER_TURN);
     }
 
     #[test]
