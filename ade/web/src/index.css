@@ -368,6 +368,9 @@
   --color-ok: var(--success);
   --color-ok-muted: color-mix(in oklab, var(--success) 12%, transparent);
   --color-ok-strong: color-mix(in oklab, var(--success) 70%, var(--foreground));
+  /* Work that landed (a merged pull request, a finished issue), as a mark or
+     small text: 5.5:1 on white, 6.4:1 on the dark sidebar. */
+  --color-merged: oklch(0.55 0.247 292);
   /* Skills and the agents that carry them: the seed purple, as a glyph,
      a chip tint (`bg-skill/10`) or a 12px label. */
   --color-skill: var(--skill);
@@ -711,6 +714,7 @@
   --color-ok: var(--success);
   --color-ok-muted: color-mix(in oklab, var(--success) 12%, transparent);
   --color-ok-strong: var(--success);
+  --color-merged: oklch(0.7 0.158 292);
   --color-workdir: var(--chart-2);
   --color-workdir-muted: color-mix(in oklab, var(--chart-2) 14%, transparent);
   /* Glyph tones brighten on near-black so the tint reads as strongly as

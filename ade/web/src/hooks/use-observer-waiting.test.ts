@@ -1,7 +1,14 @@
-import { describe, expect, it } from 'vitest'
+// @vitest-environment jsdom
+import { act, createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import { describe, expect, it, vi } from 'vitest'
 import { listWaitingSessions } from '@/lib/backend/observers'
 import type { Conversation } from '@/types/chat'
-import { withObserverWaiting } from './use-observer-waiting'
+import {
+  useConversationsWithWaiting,
+  waitingCopies,
+  withObserverWaiting,
+} from './use-observer-waiting'
 
 const chat = (id: string, extra: Partial<Conversation> = {}): Conversation => ({
   id,
@@ -25,6 +32,44 @@ describe('withObserverWaiting', () => {
     expect(out[0]).toBe(plain)
     expect(out[1]).not.toHaveProperty('waitingOn')
     expect(out[2].waitingOn).toBe(fresh)
+  })
+
+  it('gives a chat that waits the same copy while it and its mark are', () => {
+    const held = chat('held')
+    const waiting = new Map([['held', { observers: 1, labels: [] }]])
+    const copies = waitingCopies()
+    const pass = () =>
+      withObserverWaiting([held, chat('streams')], waiting, copies)
+    expect(pass()[0]).toBe(pass()[0])
+  })
+
+  it('keeps the copies of two lists side by side apart', () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const held = chat('held')
+    // Each list reads marks of its own.
+    const marks = [1, 2].map(
+      () => new Map([['held', { observers: 1, labels: [] }]]),
+    )
+    const rows: Conversation[][] = [[], []]
+    const List = (props: { at: number; chats: Conversation[] }) => {
+      rows[props.at].push(
+        useConversationsWithWaiting(props.chats, marks[props.at])[0],
+      )
+      return null
+    }
+    const root = createRoot(document.createElement('div'))
+    const draw = () => {
+      const chats = [held, chat('streams')]
+      const lists = [0, 1].map((at) =>
+        createElement(List, { key: at, at, chats }),
+      )
+      act(() => root.render(createElement('div', null, lists)))
+    }
+    draw()
+    draw()
+    for (const seen of rows) expect(new Set(seen).size).toBe(1)
+    act(() => root.unmount())
+    vi.unstubAllGlobals()
   })
 
   it('returns the same list when nothing changed', () => {

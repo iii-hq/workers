@@ -1,0 +1,54 @@
+/* T3 Code's thread row in the console's chat list: what no utility says.
+   The mask is from T3 Code (SidebarThreadRow.tsx at 72387102edd,
+   Copyright (c) 2026 T3 Tools Inc., MIT: see ade/NOTICE). */
+
+/* The next icon overlaps this one. The mask cuts a circle around that icon's
+   whole box out of it, in rem so the cut follows the interface font size. */
+.thread-row__earlier-provider {
+  margin-right: -0.375rem;
+  mask-image: radial-gradient(
+    circle at 1.125rem 50%,
+    transparent 0.5625rem,
+    black 0.59375rem
+  );
+}
+
+/* On the open chat's darker row the grey needs more ink to be read, and so
+   does the purple of a badge: 4.5:1 there with the pointer on it too. */
+[data-row-variant][aria-current="page"]
+  :is([data-status="waiting"], [data-linked-badge].text-ink-faint) {
+  color: var(--color-ink);
+}
+[data-row-variant][aria-current="page"] [data-linked-badge].text-merged {
+  color: color-mix(in oklab, var(--color-merged) 85%, var(--color-ink));
+}
+
+/* A badge is a line of small text and a finger needs more. What it takes
+   beside it is half the gap to its neighbour, so two never overlap. On a card
+   it stays under the letters of the title, whose tap opens the chat. */
+[data-linked-badge] {
+  position: relative;
+}
+@media (pointer: coarse) {
+  [data-row-variant] [data-linked-badge]::before {
+    position: absolute;
+    inset: -0.5rem -0.1875rem;
+    content: "";
+  }
+  /* A one-line row is a finger high, all of it. */
+  :is([data-row-variant="slim"], [data-row-variant="folder"])
+    [data-linked-badge]::before {
+    inset: -0.875rem -0.3125rem;
+  }
+}
+
+/* In a very narrow list the title needs the room more than the minutes do. */
+.conversation-list-scroll {
+  container: conversation-list / inline-size;
+}
+
+@container conversation-list (max-width: 11rem) {
+  .thread-row__duration {
+    display: none;
+  }
+}
