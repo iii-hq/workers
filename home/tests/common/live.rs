@@ -5,6 +5,7 @@
 //! `III_STATE_BIN`, else this repository's own build
 //! (`cargo build --manifest-path state/Cargo.toml --bin state`). Without one
 //! of them the test skips; `III_E2E_REQUIRE` turns the skip into a failure.
+//! Each test's engine listens on a free port, or from `III_E2E_PORT` on.
 
 use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
@@ -46,7 +47,13 @@ fn state_bin() -> Option<PathBuf> {
     built.is_file().then_some(built)
 }
 
-fn free_port() -> u16 {
+/// Of the `nth` engine: a client left by the test before would connect to an
+/// engine on the same one.
+fn port(nth: usize) -> u16 {
+    if let Ok(first) = std::env::var("III_E2E_PORT") {
+        let first: usize = first.parse().expect("III_E2E_PORT is a port");
+        return u16::try_from(first + nth).expect("a port");
+    }
     std::net::TcpListener::bind("127.0.0.1:0")
         .and_then(|listener| listener.local_addr())
         .expect("a free port")
@@ -72,8 +79,8 @@ impl Live {
             eprintln!("[skip] no iii engine (III_ENGINE_BIN) or no state worker (III_STATE_BIN)");
             return None;
         };
-        let port = free_port();
         let nth = WORLDS.fetch_add(1, Ordering::SeqCst);
+        let port = port(nth);
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("home-e2e-{}-{nth}", std::process::id()));
         std::fs::create_dir_all(dir.join("home")).expect("create the test's directory");

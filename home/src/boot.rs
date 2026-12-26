@@ -1,6 +1,6 @@
 //! Boot sequence: the functions, which answer at once, and three tasks: the
 //! keeper of the board, the reader of the widgets there are, and the observer
-//! of the engine's workers, which tells both when to look again.
+//! of the engine's functions, which tells both when to look again.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -8,21 +8,38 @@ use std::time::Duration;
 use iii_sdk::errors::Error;
 use iii_sdk::runtime::FunctionRef;
 use iii_sdk::{IIIClient, ObserverHandle, ObserverState, RegisterFunction, Source};
-use serde_json::{Value, json};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
 use crate::bus::EngineBus;
 use crate::functions::{self, Home};
 
-/// Called by the engine when a worker comes, goes or says what it registered.
-const ON_WORKERS_CHANGED_FN: &str = "engine::on-workers-changed";
+/// Called by the engine when a worker brings functions or takes them with it.
+/// (`engine::on-workers-changed` is called for each `iii call` too.)
+const ON_FUNCTIONS_CHANGED_FN: &str = "engine::on-functions-changed";
 /// What hears it here.
 const ON_ENGINE_CHANGE_FN: &str = "home::on-engine-change";
 
 /// Workers come many at a time when an engine starts.
 const SETTLE: Duration = Duration::from_secs(1);
 const RETRY: Duration = Duration::from_secs(5);
+
+/// What the engine did, without the list of functions it told: the readers ask
+/// for it when they are ready.
+#[derive(Debug, Deserialize, JsonSchema)]
+struct EngineChange {
+    /// The function of the engine that was called.
+    #[serde(rename = "function_id")]
+    _function_id: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct Heard {
+    ok: bool,
+}
 
 pub struct BootHandle {
     functions: Vec<FunctionRef>,
@@ -59,7 +76,7 @@ pub fn start(iii: Arc<IIIClient>) -> BootHandle {
             tokio::time::sleep(SETTLE).await;
         }
     });
-    tasks.spawn(observe_workers(iii));
+    tasks.spawn(observe_functions(iii));
     BootHandle {
         functions,
         _tasks: tasks,
@@ -70,33 +87,41 @@ fn register_engine_change(iii: &IIIClient, home: &Arc<Home>, changed: &Arc<Notif
     let (home, changed) = (home.clone(), changed.clone());
     iii.register_function(
         ON_ENGINE_CHANGE_FN,
-        RegisterFunction::new(move |_event: Value| {
+        RegisterFunction::new(move |_change: EngineChange| {
             home.keeper.look_again();
             changed.notify_one();
-            Ok::<_, Error>(json!({ "ok": true }))
+            Ok::<_, Error>(Heard { ok: true })
         })
         .description(
-            "Internal: reads the board and the widgets there are again when a worker of this \
-             engine comes, goes or changes.",
+            "Internal: reads the board and the widgets there are again when the functions of this \
+             engine change.",
         )
         .metadata(json!({ "internal": true })),
     )
 }
 
-/// Observes the engine's workers for as long as this one runs. The engine
+/// Observes the engine's functions for as long as this worker runs. The engine
 /// disposes the observer of a worker that was away for long, and leaves it to
-/// the worker to observe again.
-async fn observe_workers(iii: Arc<IIIClient>) {
+/// the worker to observe again. Without it the widgets of a worker that comes
+/// are found only when somebody names one, so a refusal is not the end either.
+async fn observe_functions(iii: Arc<IIIClient>) {
     loop {
-        let handle = iii.observe(Source::function(ON_WORKERS_CHANGED_FN), ON_ENGINE_CHANGE_FN);
-        while !disposed(&handle) {
+        let source = Source::function(ON_FUNCTIONS_CHANGED_FN).capture([]);
+        let handle = iii.observe(source, ON_ENGINE_CHANGE_FN);
+        while !ended(&handle) {
             tokio::time::sleep(RETRY).await;
+        }
+        if let (ObserverState::Error, Some(reason)) = (handle.state(), handle.reason()) {
+            tracing::warn!(code = %reason.code, "this engine's changes are not told: {}", reason.message);
         }
     }
 }
 
-fn disposed(handle: &ObserverHandle) -> bool {
-    handle.state() == ObserverState::Disposed
+fn ended(handle: &ObserverHandle) -> bool {
+    matches!(
+        handle.state(),
+        ObserverState::Disposed | ObserverState::Error
+    )
 }
 
 /// Resolves with the error that stopped `iii` for good: the engine refused

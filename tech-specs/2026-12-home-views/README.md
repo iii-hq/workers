@@ -180,7 +180,7 @@ else the first.
 ## 7. `home::widgets`
 
 The app's own widgets (a table in `home/src/widgets.json`, the keys of the app's `WidgetKind`) and every widget the
-engine's `<ns>::native-ui` functions declare, read again when the engine's workers change and once more when a call names a
+engine's `<ns>::native-ui` functions declare, read again when the engine's functions change and once more when a call names a
 kind nobody knows.
 
 Each has `kind, worker, title, blurb, icon, sizes, size, asks, words, say?`:
