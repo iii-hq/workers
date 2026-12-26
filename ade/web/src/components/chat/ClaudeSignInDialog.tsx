@@ -7,6 +7,7 @@ import {
   FormDialogDescription,
   FormDialogTitle,
 } from '@/components/ui/FormDialog'
+import { PrivateSentence, PrivateText } from '@/components/ui/PrivateText'
 import {
   cancelLogin,
   parseAccountsError,
@@ -47,7 +48,7 @@ type Phase =
       email: string | null
     }
   | { kind: 'done'; email: string | null; asked: string | null }
-  | { kind: 'stopped'; title: string; body: string }
+  | { kind: 'stopped'; title: string; body: string; email?: string | null }
 
 /**
  * A Claude Code account's sign-in in the ADE (claude-login-ui, §4.3.1):
@@ -179,6 +180,7 @@ export function ClaudeSignInDialog({
               Math.max(0, expiresAtMs - Date.now()) || W.DEFAULT_LINK_MS,
               email,
             ),
+            email,
           })
           break
         case 'gone':
@@ -239,18 +241,19 @@ export function ClaudeSignInDialog({
                   {`1. ${W.STEP_OPEN}`}
                 </span>
                 <p className="text-sm text-ink-faint">
-                  {W.openBody(name, phase.email)}
+                  <PrivateSentence
+                    text={W.openBody(name, phase.email)}
+                    values={[phase.email]}
+                    what="email"
+                  />
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
                   <Button
                     size="sm"
-                    nativeButton={false}
-                    render={
-                      <a
-                        href={phase.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      />
+                    // No link: a browser shows where one leads, and this
+                    // address has the email in it.
+                    onClick={() =>
+                      window.open(phase.url, '_blank', 'noopener,noreferrer')
                     }
                   >
                     {W.OPEN}
@@ -338,11 +341,17 @@ export function ClaudeSignInDialog({
           {phase.kind === 'done' ? (
             <>
               {phase.email ? (
-                <p className="text-sm text-ink">{phase.email}</p>
+                <p className="text-sm text-ink">
+                  <PrivateText value={phase.email} what="email" />
+                </p>
               ) : null}
               {W.otherPerson(phase.asked, phase.email) ? (
                 <p className="text-sm text-warn">
-                  {W.otherPerson(phase.asked, phase.email)}
+                  <PrivateSentence
+                    text={W.otherPerson(phase.asked, phase.email) ?? ''}
+                    values={[phase.asked, phase.email]}
+                    what="email"
+                  />
                 </p>
               ) : null}
               <p className="text-sm text-ink-faint">
@@ -379,7 +388,13 @@ export function ClaudeSignInDialog({
 
           {phase.kind === 'stopped' ? (
             <>
-              <p className="text-sm text-ink-faint">{phase.body}</p>
+              <p className="text-sm text-ink-faint">
+                <PrivateSentence
+                  text={phase.body}
+                  values={[phase.email]}
+                  what="email"
+                />
+              </p>
               <div className="flex items-center justify-end gap-2">
                 <Button size="lg" variant="secondary" onClick={close}>
                   {W.CLOSE}
