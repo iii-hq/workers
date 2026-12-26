@@ -10,6 +10,7 @@ async fn merged_initial_snapshot_persists_final_notification_before_cleanup() {
                 "s".into(),
                 Subscriber {
                     id: "s".into(),
+                    topic: Default::default(),
                     filter: EventFilter::default(),
                 },
             );
@@ -107,6 +108,13 @@ fn watch(id: &str) -> Watch {
         error: None,
         seen: BTreeSet::new(),
         orphaned_at: None,
+        issue: None,
+        progress: Default::default(),
+        standing: Default::default(),
+        stopped_because: None,
+        limits: Default::default(),
+        held: Vec::new(),
+        named: false,
     }
 }
 fn inbox(event: &str, body: Value) -> Inbox {
@@ -221,6 +229,7 @@ fn subscriber_filter_survives_outbox() {
     };
     let sub = Subscriber {
         id: "s".into(),
+        topic: Default::default(),
         filter: filter.clone(),
     };
     d.subscribers.insert("s".into(), sub);
@@ -332,6 +341,10 @@ pub(super) async fn service(dir: &std::path::Path) -> Service {
     let cfg = crate::config::Config {
         gh_executable: executable.display().to_string(),
         token: path.display().to_string(),
+        webhooks: WebhookConfig {
+            notifications: notifications::NotificationPolicy::default(),
+            ..Default::default()
+        },
         ..Default::default()
     };
     Service {
@@ -344,9 +357,10 @@ pub(super) async fn service(dir: &std::path::Path) -> Service {
             enabled: true,
             ..Default::default()
         },
-        store: Some(Store::open(&dir.join("store.sqlite3")).unwrap()),
+        store: Store::open(&dir.join("store.sqlite3")).unwrap().into(),
         storage_error: None,
         operations: Mutex::new(()),
+        clock: Default::default(),
         bus: None,
     }
 }

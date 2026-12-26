@@ -193,6 +193,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
 /// The GraphQL documents, for a test against GitHub's schema.
 #[doc(hidden)]
 pub fn documents() -> Vec<(&'static str, String)> {
+    use crate::webhooks::Topic;
     vec![
         ("pending", pending::about_query(2, false)),
         ("pending, nothing chosen", pending::about_query(0, true)),
@@ -213,6 +214,26 @@ pub fn documents() -> Vec<(&'static str, String)> {
         (
             "not viewed",
             crate::functions::writes::viewed_mutation(false),
+        ),
+        (
+            "watched",
+            crate::webhooks::poll::read::query(&[Topic::PullRequest; 2], true),
+        ),
+        (
+            "watched, checks",
+            crate::webhooks::poll::read::query(&[Topic::PullRequest], false),
+        ),
+        (
+            "watched, with an issue",
+            crate::webhooks::poll::read::query(&[Topic::PullRequest, Topic::Issue], true),
+        ),
+        (
+            "watched, issue",
+            crate::webhooks::poll::read::query(&[Topic::Issue], true),
+        ),
+        (
+            "watched, more checks",
+            crate::webhooks::poll::read::more_checks_query(),
         ),
         ("artifacts", artifacts::COMMITS_QUERY.into()),
         (

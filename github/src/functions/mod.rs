@@ -908,7 +908,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<info::InfoRequest, info::InfoResponse>(info::INFO_ID, info::INFO_DESC),
         spec::<crate::webhooks::WatchRequest, crate::webhooks::WatchResponse>(
             "github::pr::watch",
-            "Watch a PR via authenticated webhooks until merged/closed or an explicit expiry.",
+            crate::webhooks::WATCH_DESCRIPTION,
         ),
         spec::<crate::webhooks::UnwatchRequest, crate::webhooks::WatchResponse>(
             "github::pr::unwatch",
@@ -916,7 +916,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<crate::webhooks::WatchId, crate::webhooks::WatchResponse>(
             "github::pr::watch-status",
-            "Read persisted snapshot and health without secrets or polling GitHub.",
+            "Read persisted snapshot and health without secrets or polling GitHub. Of a watch that has ended it also says why, and in `untold` what was found and nobody was told.",
         ),
         spec::<crate::webhooks::notifications::EventDetailRequest, crate::webhooks::PrEvent>(
             "github::pr::event-detail",
@@ -925,6 +925,21 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<crate::webhooks::RecoverRequest, crate::webhooks::OperationResponse>(
             "github::pr::recover",
             "Manually reconcile watches and request bounded redelivery of failed owned-hook deliveries.",
+        ),
+        spec::<
+            crate::webhooks::issues::IssueWatchRequest,
+            crate::webhooks::issues::IssueWatchResponse,
+        >(
+            crate::webhooks::issues::WATCH_ID,
+            crate::webhooks::issues::WATCH_DESC,
+        ),
+        spec::<crate::webhooks::WatchId, crate::webhooks::issues::IssueWatchResponse>(
+            crate::webhooks::issues::UNWATCH_ID,
+            crate::webhooks::issues::UNWATCH_DESC,
+        ),
+        spec::<crate::webhooks::WatchId, crate::webhooks::issues::IssueWatchResponse>(
+            crate::webhooks::issues::STATUS_ID,
+            crate::webhooks::issues::STATUS_DESC,
         ),
         spec::<issue::ReopenRequest, TextResponse>(issue::REOPEN_ID, issue::REOPEN_DESC),
         spec::<writes::DismissRequest, TextResponse>(writes::DISMISS_ID, writes::DISMISS_DESC),

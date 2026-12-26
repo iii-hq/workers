@@ -4,7 +4,7 @@
   "description": "What a `github::pr::on-event` target receives: the full event (profile `all`), or a compact event or digest.",
   "anyOf": [
     {
-      "$ref": "#/definitions/PrEvent"
+      "$ref": "#/definitions/FullEvent"
     },
     {
       "$ref": "#/definitions/CompactEvent"
@@ -12,12 +12,23 @@
   ],
   "definitions": {
     "Category": {
-      "type": "string",
-      "enum": [
-        "ci",
-        "comments",
-        "reviews",
-        "pr"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "ci",
+            "comments",
+            "reviews",
+            "pr"
+          ]
+        },
+        {
+          "description": "What happened to a watched issue, except its comments.",
+          "type": "string",
+          "enum": [
+            "issue"
+          ]
+        }
       ]
     },
     "CiEntity": {
@@ -99,6 +110,10 @@
         },
         "name": {
           "type": "string"
+        },
+        "needs_approval": {
+          "description": "It has not failed: it waits until somebody approves the run or the deployment.",
+          "type": "boolean"
         }
       }
     },
@@ -150,7 +165,8 @@
           ]
         },
         "items": {
-          "description": "agent_actionable digest (kind = \"digest\"): ordered actionable items.",
+          "description": "What changed, oldest first, one entry each. A digest (kind = \"digest\") can have several, and more when it is delivered again.",
+          "default": [],
           "type": "array",
           "items": {
             "$ref": "#/definitions/DigestItem"
@@ -171,7 +187,7 @@
           "minimum": 0.0
         },
         "omitted_items": {
-          "description": "Items dropped because the digest reached max_items; consult event-detail/watch-status.",
+          "description": "Changes left out of `items`, as when the digest reached max_items; consult watch-status.",
           "type": "integer",
           "format": "uint",
           "minimum": 0.0
@@ -183,6 +199,17 @@
           "type": "integer",
           "format": "uint",
           "minimum": 0.0
+        },
+        "stopped_because": {
+          "description": "On the last event: why the watch ended.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StoppedBecause"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "watch_id": {
           "type": "string"
@@ -214,7 +241,7 @@
           ]
         },
         "event_id": {
-          "description": "Retrieve the original normalized event with github::pr::event-detail.",
+          "description": "This change, the same in whichever event it comes: skip one you have seen. github::pr::event-detail has the original normalized event.",
           "type": "string"
         },
         "failure": {
@@ -234,7 +261,7 @@
           ]
         },
         "kind": {
-          "description": "ci.failed, or the original kind (issue_comment:created, pull_request_review:submitted, merged...).",
+          "description": "ci.failed, ci:all_passed, pull_request:conflicting, pull_request:needs_rebase, or the original kind (issue_comment:created, pull_request_review:submitted, merged...).",
           "type": "string"
         }
       }
@@ -295,7 +322,8 @@
         }
       }
     },
-    "PrEvent": {
+    "FullEvent": {
+      "description": "What the profile `all` gets.",
       "type": "object",
       "required": [
         "attempt",
@@ -303,6 +331,7 @@
         "entity",
         "event_id",
         "final_event",
+        "items",
         "kind",
         "number",
         "repo",
@@ -345,6 +374,13 @@
         "final_event": {
           "type": "boolean"
         },
+        "items": {
+          "description": "The change this event is about, as every event lists its changes. A long text is cut here; `detail` has it whole.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/DigestItem"
+          }
+        },
         "kind": {
           "type": "string"
         },
@@ -358,6 +394,25 @@
         },
         "snapshot": {
           "$ref": "#/definitions/Snapshot"
+        },
+        "stopped_because": {
+          "description": "On the last event: why the watch ended.",
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StoppedBecause"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "topic": {
+          "description": "`issue` for a watched issue; absent for a pull request.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Topic"
+            }
+          ]
         },
         "watch_id": {
           "type": "string"
@@ -378,6 +433,13 @@
             "$ref": "#/definitions/CiEntity"
           }
         },
+        "conflicting": {
+          "description": "It cannot be merged because of conflicts. Absent while GitHub has not worked it out, as right after a push.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "head_sha": {
           "type": [
             "string",
@@ -386,6 +448,13 @@
         },
         "merged": {
           "type": "boolean"
+        },
+        "needs_rebase": {
+          "description": "The repository wants the branch up to date before a merge, and it is not.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "state": {
           "type": [
@@ -400,6 +469,61 @@
           ]
         }
       }
+    },
+    "StoppedBecause": {
+      "description": "Why a watch ended.",
+      "oneOf": [
+        {
+          "description": "Merged, or closed where that ends it.",
+          "type": "string",
+          "enum": [
+            "done"
+          ]
+        },
+        {
+          "description": "`expires_at` has passed.",
+          "type": "string",
+          "enum": [
+            "expired"
+          ]
+        },
+        {
+          "description": "Somebody called unwatch. No last event.",
+          "type": "string",
+          "enum": [
+            "unwatched"
+          ]
+        },
+        {
+          "description": "Nobody observed it for `orphan_grace_minutes`. No last event.",
+          "type": "string",
+          "enum": [
+            "no_observer"
+          ]
+        },
+        {
+          "description": "It could not be read eight times in a row.",
+          "type": "string",
+          "enum": [
+            "unreadable"
+          ]
+        },
+        {
+          "description": "Ten notifications in a row had nothing but comments and reviews. On an issue only those count in which every comment is by a bot.",
+          "type": "string",
+          "enum": [
+            "no_progress"
+          ]
+        }
+      ]
+    },
+    "Topic": {
+      "description": "What a watch follows.",
+      "type": "string",
+      "enum": [
+        "pull_request",
+        "issue"
+      ]
     }
   }
 }

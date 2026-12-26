@@ -98,11 +98,30 @@ fn gh_bin_prefers_the_configured_path() {
     assert_eq!(c.gh_bin(), "/opt/homebrew/bin/gh");
 }
 
-/// 32 curated functions + exec + api + info + 5 webhook monitoring operations + 5 writes and 10 reads of the native UI + a branch and a commit. The exact ids and order are pinned in
+/// 32 curated functions + exec + api + info + 8 watching operations + 5 writes and 10 reads of the native UI + a branch and a commit. The exact ids and order are pinned in
 /// tests/schemas.rs; this is the cheap headcount.
 #[test]
 fn catalog_covers_the_full_surface() {
-    assert_eq!(catalog().len(), 58);
+    assert_eq!(catalog().len(), 61);
+}
+
+/// Every deny goes into the policy of each chat too, and one that denies an
+/// event keeps the chat from observing it.
+#[test]
+fn no_rule_keeps_agents_from_observing_an_event() {
+    for rules in [
+        include_str!("../iii-permissions.yaml"),
+        include_str!("../../iii-permissions.yaml"),
+    ] {
+        for event in [
+            "github::on-called",
+            "github::pr::on-event",
+            "github::issue::on-event",
+        ] {
+            assert!(!rules.contains(&format!("'!{event}'")), "{event}");
+        }
+        assert!(rules.contains("'!github::on-config-change'"));
+    }
 }
 
 /// `allowed_hosts` is in force from the start, not from its first change.
