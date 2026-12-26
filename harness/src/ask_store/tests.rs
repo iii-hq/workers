@@ -2172,6 +2172,7 @@ async fn a_failed_relay_names_the_agent_when_known() {
         effort: false,
         permissions: false,
         delegation: false,
+        side_chats: false,
     };
     deps.routes.remember(
         &deps.functions().await,

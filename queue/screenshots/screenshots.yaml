@@ -5,9 +5,9 @@
 # nothing else. A caption says what the person gets, in up to 28 letters and
 # without a period at its end.
 #
-# The iPhone's and the iPad's are still to come, and go after the Android
-# phone's and before the computer's. The first picture is the worker's cover: a
-# phone's, that can be read there.
+# The Android phone's come first, then the iPhone's, the iPad's (13-inch, on its
+# side) and the computer's. The first picture is the worker's cover: a phone's,
+# that can be read there.
 #
 # Before the first one: the worker has been up for over 5 minutes, so the
 # charts are full and say "last 5 min", not "counted since". Emails still wait.
@@ -44,24 +44,24 @@
 - file: android-wide.webp
   platform: android
   caption: Side by side, unfolded
-# - file: iphone-needs.webp
-#   platform: iphone
-#   caption: What gave up, and why
-# - file: iphone-tried.webp
-#   platform: iphone
-#   caption: Try one, then all of them
-# - file: iphone-inside.webp
-#   platform: iphone
-#   caption: Look inside a message
-# - file: iphone-fix.webp
-#   platform: iphone
-#   caption: Fix it, and put it back
-# - file: ipad-desk.webp
-#   platform: ipad
-#   caption: Every queue on one scale
-# - file: ipad-wide.webp
-#   platform: ipad
-#   caption: Look inside a message
+- file: iphone-needs.webp
+  platform: iphone
+  caption: What gave up, and why
+- file: iphone-tried.webp
+  platform: iphone
+  caption: Try one, then all of them
+- file: iphone-inside.webp
+  platform: iphone
+  caption: Look inside a message
+- file: iphone-fix.webp
+  platform: iphone
+  caption: Fix it, and put it back
+- file: ipad-desk.webp
+  platform: ipad
+  caption: Every queue on one scale
+- file: ipad-wide.webp
+  platform: ipad
+  caption: Look inside a message
 - file: mac-desk.webp
   platform: mac
   caption: Every queue on one scale

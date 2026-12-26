@@ -181,12 +181,7 @@ async fn no_side_chat_stays_when_its_harness_can_not_copy_the_chat() {
     let fake = Fake::with_codex(TurnStatus::Completed).await;
     fake.data.lock().unwrap().codex["capabilities"]["fork"] = json!(false);
     let error = fake.try_open().await.unwrap_err();
-    assert_eq!(code(&error).as_deref(), Some("unsupported_by_harness"));
-    let wire: Value = serde_json::from_str(&error.to_string()).unwrap();
-    assert_eq!(
-        wire["message"],
-        "Codex can't go on from an earlier message, so its chats have no side chats yet."
-    );
+    assert_eq!(code(&error).as_deref(), Some("side_chat_unsupported"));
     assert!(fake.calls_to("session::fork").is_empty());
 
     // The transcript of a sub-agent of Codex: a copy could not be written in.
@@ -198,6 +193,20 @@ async fn no_side_chat_stays_when_its_harness_can_not_copy_the_chat() {
     let error = fake.try_open().await.unwrap_err();
     assert!(error.to_string().contains("read-only"), "{error}");
     assert!(fake.calls_to("session::fork").is_empty());
+}
+
+// Prevents: a copy where the harness says what its conversations may do, so
+// that a side chat can consult them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_harness_that_declares_both_gets_the_side_chat_that_consults() {
+    let fake = Fake::with_codex(TurnStatus::Completed).await;
+    fake.data.lock().unwrap().codex["capabilities"]["side_chats"] = json!(true);
+    let opened = fake.try_open().await.unwrap();
+    assert!(!opened.meta["metadata"][consult::SIDE_CHAT_CONSULTS].is_null());
+    assert_eq!(fake.calls_to("session::create").len(), 1);
+    for copy in ["session::fork", "acp-codex::harness::fork"] {
+        assert!(fake.calls_to(copy).is_empty(), "{copy}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -13,16 +13,19 @@
 //!   the side chat after its first message.
 //! - `close`, `keep` and `summarize`; a summary reply's entry id joins
 //!   `side_chat_summaries` when its turn completes ([`record_summary_reply`]).
-//! - A conversation another harness runs has them too, when that harness
-//!   takes a copy of a chat (`capabilities.fork`): its worker gives the copy
-//!   what it keeps for the conversation, and the agent reads the messages up
-//!   to the fork as text. The lock holds the model, effort, folder and
-//!   account of the conversation's last turn there.
 //! - A side chat may be spoken: [`voice`]. Its summary may name, for each
 //!   conclusion, the message it was said in: [`summary`].
+//! - The side chat of a conversation another harness runs is no fork when that
+//!   harness says what its conversations may do (`capabilities.side_chats`):
+//!   it is an iii session that consults it ([`consult`]). A harness that only
+//!   takes a copy of a chat (`capabilities.fork`) runs the side chat itself:
+//!   its worker gives the copy what it keeps for the conversation, and the
+//!   agent reads the messages up to the fork as text. The lock holds the
+//!   model, effort, folder and account of the conversation's last turn there.
 //! - `harness::delete-session-tree` deletes a conversation's side chats with
 //!   it, and `harness::context-items` lists them ([`side_chats_of`]).
 
+pub mod consult;
 pub mod summary;
 pub mod voice;
 
@@ -35,7 +38,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::accounts::AccountSource;
-use crate::clients::session::{LoadedEntry, MetaPatch, SessionClient, SessionSummary};
+use crate::clients::session::{
+    LoadedEntry, MetaPatch, SessionClient, SessionSummary, StoredSession,
+};
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::ext_turn::{self, ExtTurnRecord};
@@ -51,8 +56,12 @@ pub const OPEN_ID: &str = "harness::side-chat::open";
 pub const OPEN_DESC: &str = "Internal control-plane: open a side chat of a conversation, forked at one of its entries \
      (default: its last user or assistant message). The side chat runs on the conversation's \
      model, effort and account, and writes nothing into it. Refused for a side chat \
-     (`nested_side_chat`), for a conversation with no turn yet (`nothing_to_fork`) and in a \
-     harness that takes no copy of a chat (`unsupported_by_harness`).";
+     (`nested_side_chat`) and for a conversation with no turn yet (`nothing_to_fork`). A \
+     conversation another harness runs, when that harness declares `side_chats`, gets a side chat \
+     that consults it instead: an iii session with nothing copied, which looks things up in it \
+     with a model of its own (`harness::side-chat::consult`) and may do what the conversation \
+     may; when it declares only `fork`, the side chat is a fork that runs in that harness; any \
+     other harness answers `side_chat_unsupported`.";
 
 pub const CLOSE_ID: &str = "harness::side-chat::close";
 pub const CLOSE_DESC: &str = "Internal control-plane: close a side chat. One in which nothing was sent is deleted \
@@ -391,16 +400,6 @@ fn not_side_chat(session_id: &str) -> HarnessError {
     )
 }
 
-/// The conversation's harness cannot go on from an earlier message, or not
-/// do `what` there.
-fn unsupported(target: &str, harness: &str, what: &str, message: String) -> HarnessError {
-    HarnessError::rejected(
-        "unsupported_by_harness",
-        format!("{target} {message}"),
-        json!({ "harness": harness, "what": what }),
-    )
-}
-
 fn nothing_to_fork(session_id: &str) -> HarnessError {
     HarnessError::rejected(
         "nothing_to_fork",
@@ -693,21 +692,19 @@ enum Base {
 }
 
 impl Base {
-    async fn of(deps: &Deps, parent_id: &str) -> Result<Self, HarnessError> {
+    async fn of(
+        deps: &Deps,
+        parent_id: &str,
+        route: Route,
+        stored: Option<StoredSession>,
+    ) -> Result<Self, HarnessError> {
         let timeout = deps.cfg().await.session_timeout_ms;
-        let (route, stored) = resolve_route(deps, None, Some(parent_id)).await?;
         match route {
             Route::Iii => {
                 let record = crate::state::get_turn(&deps.iii, parent_id, timeout).await?;
                 let record = record.ok_or_else(|| nothing_to_fork(parent_id))?;
                 Ok(Self::Iii(Box::new(record)))
             }
-            Route::Foreign(target) if !target.fork => Err(unsupported(
-                &target.name,
-                &target.harness,
-                "fork",
-                "can't go on from an earlier message, so its chats have no side chats yet.".into(),
-            )),
             Route::Foreign(target) => {
                 // A sub-agent's transcript: its copy would take no message.
                 if let Some(stored) = &stored {
@@ -809,8 +806,14 @@ pub async fn open(
         ));
     }
     crate::functions::delete_session_tree::ensure_live(deps, parent_id).await?;
+    let (route, stored) = resolve_route(deps, None, Some(parent_id)).await?;
+    if let Route::Foreign(target) = &route
+        && (target.side_chats || !target.fork)
+    {
+        return consult::open(deps, target, &parent, req).await;
+    }
     let timeout = deps.cfg().await.session_timeout_ms;
-    let base = Base::of(deps, parent_id).await?;
+    let base = Base::of(deps, parent_id, route, stored).await?;
     let entry_id = match req
         .entry_id
         .as_deref()
@@ -1000,6 +1003,7 @@ async fn discard_untagged(deps: &Deps, session: &SessionClient, side_chat_id: &s
     }
     let _ = crate::state::delete_turn(&deps.iii, side_chat_id, timeout).await;
     let _ = delete_lock(deps, side_chat_id).await;
+    let _ = consult::delete(deps, side_chat_id).await;
 }
 
 // ── the lock on send ──
@@ -1024,12 +1028,27 @@ pub(crate) async fn prepare_send(
     req: &mut SendRequest,
     caller_holds_session_lock: bool,
 ) -> Result<Option<SideChatSend>, HarnessError> {
+    let says_it_consults = metadata.contains_key(consult::SIDE_CHAT_CONSULTS);
     let Some(parent) = side_chat_parent(metadata) else {
-        return Ok(None);
+        return match says_it_consults {
+            true => Err(consult::no_record(session_id)),
+            false => Ok(None),
+        };
     };
     let timeout = deps.cfg().await.session_timeout_ms;
+    let consults = consult::record(deps, session_id).await?;
+    if consults.is_none() && says_it_consults {
+        // Never an ordinary side chat, which nothing would judge.
+        return Err(consult::no_record(session_id));
+    }
+    let is_consult = consults.is_some();
+    if let Some(record) = consults {
+        // No fork and no lock: its model is a setting.
+        consult::prepare_send(deps, record, req).await?;
+    }
     let lock = match load_lock(deps, session_id).await? {
         Some(lock) => Some(lock),
+        None if is_consult => None,
         None => {
             let _guard = if caller_holds_session_lock {
                 None
@@ -1372,6 +1391,18 @@ pub async fn close(
 pub async fn keep(deps: &Deps, req: SideChatRequest) -> Result<SideChatKeepResponse, HarnessError> {
     let session = deps.session().await;
     let (_, parent) = side_chat(&session, &req.session_id).await?;
+    if let Some(consults) = consult::record(deps, &req.session_id).await? {
+        // On its own it would be judged by nothing.
+        return Err(HarnessError::rejected(
+            "side_chat_unsupported",
+            format!(
+                "A side chat of a {} conversation stays with it: it may do what that conversation \
+                 may.",
+                consults.name
+            ),
+            json!({ "harness": consults.harness }),
+        ));
+    }
     let parent = session.summary(&parent).await?;
     // Membership writes keep `updated_at` (D50): the kept conversation sorts
     // by its own last activity.
@@ -1435,11 +1466,11 @@ pub async fn summarize(
     }
     if let (Some(harness), true) = (&foreign, req.items) {
         // The numbers of its messages reach iii's own model only.
-        return Err(unsupported(
-            last.as_ref().map_or(harness, |last| &last.name),
-            harness,
-            "summary_items",
-            "can't name the message of each conclusion.".into(),
+        let name = last.as_ref().map_or(harness, |last| &last.name);
+        return Err(HarnessError::rejected(
+            "unsupported_by_harness",
+            format!("{name} can't name the message of each conclusion."),
+            json!({ "harness": harness, "what": "summary_items" }),
         ));
     }
     let timeout = deps.cfg().await.session_timeout_ms;

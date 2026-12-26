@@ -176,8 +176,8 @@ fails `side_chat_locked`), `harness::side-chat::close { session_id }`
 `harness::side-chat::summarize { session_id }` (a fixed summary prompt; the
 reply's entry id joins `side_chat_summaries`). Their refusals:
 `nested_side_chat`, `nothing_to_fork`, `side_chat_locked`, `side_chat_busy`,
-`not_side_chat`, `not_found`, `unsupported_by_harness` (a conversation in
-another harness that can't run a copy of a chat). Agents are denied the writes and the side-chat
+`not_side_chat`, `not_found`, `side_chat_unsupported` (a conversation in
+another harness that has none). Agents are denied the writes and the side-chat
 functions.
 
 Internal — the harness drives these; never call them directly:

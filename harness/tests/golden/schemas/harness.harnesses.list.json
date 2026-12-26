@@ -43,7 +43,7 @@
           },
           "fork": {
             "default": false,
-            "description": "A copy of one of its chats (`session::fork`) goes on in it, knowing the messages up to there: its worker answers `<namespace>::harness::fork {session_id, from_session_id}`, called before the copy's first turn, with `{status: \"forked\"}` once the copy has what the worker keeps for the original, the options picked there among it. Without it the harness has no side chats.",
+            "description": "A copy of one of its chats (`session::fork`) goes on in it, knowing the messages up to there: its worker answers `<namespace>::harness::fork {session_id, from_session_id}`, called before the copy's first turn, with `{status: \"forked\"}` once the copy has what the worker keeps for the original, the options picked there among it. A harness that does not declare `side_chats` runs its side chats in such copies.",
             "type": "boolean"
           },
           "model": {
@@ -64,6 +64,11 @@
           "retry": {
             "default": false,
             "description": "`harness::retry` re-runs the conversation's failed last turn: the worker is handed a turn with `retry: true` and no message, and continues the conversation on a newly resolved account.",
+            "type": "boolean"
+          },
+          "side_chats": {
+            "default": false,
+            "description": "Its conversations have side chats (`harness::side-chat::open`). In another harness's a side chat is an iii session that consults the conversation (chat-harnesses H34): the harness answers `<id>::permissions::check` with what the conversation may do now, and its transcript is in session-manager. One that declares only `fork` runs its side chats itself, in a copy. A client shows no side chat where neither is set.",
             "type": "boolean"
           },
           "steer": {
