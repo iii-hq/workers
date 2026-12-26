@@ -1,0 +1,40 @@
+[workspace]
+
+[package]
+name = "writing"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+description = "Short texts written by one small model: a title for any text, for every worker."
+
+[lib]
+name = "writing"
+path = "src/lib.rs"
+
+[[bin]]
+name = "writing"
+path = "src/main.rs"
+
+[dependencies]
+iii-sdk = "=0.27.0"
+iii-config-client = { path = "../crates/config-client" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+schemars = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+clap = { version = "4", features = ["derive", "env"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+anyhow = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+iii-function-titles = { path = "../crates/function-titles" }
+
+[profile.release]
+opt-level = "z"
+strip = true
+lto = "fat"
+codegen-units = 1

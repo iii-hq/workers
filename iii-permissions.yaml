@@ -215,6 +215,7 @@ rules:
   # defense-in-depth: they close the agent-callable surface so a future handler
   # change cannot inadvertently re-open the injection path.
   - '!storage::on-config-change'
+  - '!writing::on-config-change'
   - '!database::on-config-change'
   # database: the secrets::on-changed sink, connection management (rewrites
   # servers and credentials, like configuration::set; getConnection exposes
