@@ -13,10 +13,12 @@ use std::sync::{
 
 use super::{SandboxError, SealBoundary, WorkerStartSealedRequest, Workload, artifact, snapshot};
 use crate::cli::{
-    bundle_download, local_worker,
+    bundle_download, local_worker, npm_lock,
     project::{ProjectInfo, WORKER_MANIFEST},
 };
-use crate::wire::{SEALED_ENGINE_GATEWAY, SEALED_GUEST_ENV, WorkerSource};
+use crate::wire::{
+    SEALED_ENGINE_GATEWAY, SEALED_GUEST_ENV, SealMount, SealMountKind, WorkerSource,
+};
 
 pub(super) type Result<T> = std::result::Result<T, SandboxError>;
 pub(super) fn rejected() -> SandboxError {
@@ -158,7 +160,7 @@ pub(super) async fn prepare(
             fs::remove_dir_all(source_copy).map_err(io_error)?;
             None
         };
-        let argv = command(&project, &req.source, built);
+        let argv = command(&project, &req.source, built, &req.seal.mounts);
         if argv.iter().any(|s| !valid_text(s, &req.auth)) {
             return Err(rejected());
         }
@@ -243,7 +245,12 @@ pub(super) fn worker_env(
     Ok(env.into_iter().collect())
 }
 
-fn command(p: &ProjectInfo, source: &WorkerSource, built: bool) -> Vec<String> {
+pub(super) fn command(
+    p: &ProjectInfo,
+    source: &WorkerSource,
+    built: bool,
+    mounts: &[SealMount],
+) -> Vec<String> {
     if let WorkerSource::Binary { executable, .. } = source {
         return vec![format!("/workspace/{executable}")];
     }
@@ -278,7 +285,17 @@ test -d "$WS" && test -w "$WS" || exit 1
     }
     script.push_str("cd /workspace\n");
     if !built {
-        script.push_str(&format!("{}\n{}\n", p.setup_cmd, p.install_cmd));
+        let folders = mounts
+            .iter()
+            .filter(|mount| mount.read_only && mount.kind == SealMountKind::Directory)
+            .map(|mount| (mount.host_path.as_str(), mount.guest_path.as_str()));
+        let worker = match source {
+            WorkerSource::Local { host_path, .. }
+            | WorkerSource::Bundle { host_path, .. }
+            | WorkerSource::Binary { host_path, .. } => Path::new(host_path),
+        };
+        let npm_lock = npm_lock::script(&npm_lock::names(worker, folders));
+        script.push_str(&format!("{}\n{npm_lock}{}\n", p.setup_cmd, p.install_cmd));
     }
     script.push_str(&format!(
         "exec /bin/sh -c {}",

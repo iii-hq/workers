@@ -925,6 +925,54 @@ fn project(env: &[(&str, &str)]) -> ProjectInfo {
     }
 }
 
+/// A sealed start with no build installs from its copy of the worker: npm finds there each
+/// read-only folder of the seal. A start of a build does not install.
+#[test]
+fn a_sealed_start_changes_the_npm_locks_before_its_install() {
+    use crate::wire::{SealMount, SealMountKind::*};
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+    for folder in ["workers/orders", "worker-clients", "data"] {
+        std::fs::create_dir_all(path(folder)).unwrap();
+    }
+    std::fs::write(path("orders.db"), "").unwrap();
+    let mount = |name: &str, kind, read_only| SealMount {
+        host_path: path(name),
+        guest_path: format!("/{name}"),
+        kind,
+        read_only,
+    };
+    let mounts = [
+        mount("worker-clients", Directory, true),
+        mount("data", Directory, false),
+        mount("orders.db", File, true),
+    ];
+    let mut worker = project(&[]);
+    (worker.setup_cmd, worker.install_cmd) = ("echo SETUP".into(), "npm ci".into());
+    let source = WorkerSource::Local {
+        host_path: path("workers/orders"),
+        run_override: None,
+    };
+    let script = |built| {
+        let argv = super::linux::command(&worker, &source, built, &mounts);
+        argv.last().unwrap().clone()
+    };
+    let pair = ("../../worker-clients".into(), "/worker-clients".into());
+    let npm_lock = crate::cli::npm_lock::script(&[pair]);
+    let start = script(false);
+    let order = ["tar -x", "\ncd /workspace", "SETUP", &npm_lock, "npm ci"];
+    let at = order.map(|text| {
+        start
+            .find(text)
+            .unwrap_or_else(|| panic!("{text}: {start}"))
+    });
+    assert!(at.is_sorted(), "{at:?}");
+    let of_build = script(true);
+    for text in ["SETUP", "node -e", "npm ci"] {
+        assert!(!of_build.contains(text), "{text}: {of_build}");
+    }
+}
+
 /// The guest gets the `SEALED_GUEST_ENV` names of the request, and no other
 /// `III_*` name: not `III_FX` or `III_INTERFACE`, and not one from the
 /// manifest or the image either.

@@ -13,6 +13,7 @@ pub mod jail_boot;
 #[cfg(target_os = "linux")]
 pub mod jail_build;
 pub mod local_worker;
+pub(crate) mod npm_lock;
 pub(crate) mod oci_ref;
 pub(crate) mod overlay;
 pub mod project;
