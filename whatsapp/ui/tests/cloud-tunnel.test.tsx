@@ -41,7 +41,10 @@ async function render(initial = stopped, webhookReady = true) {
     if (id.endsWith('::stop')) return stops.shift() ?? (backend = stopped)
     throw new Error(`Unexpected function: ${id}`)
   })
-  const host = { iii: { call, on: () => () => {}, observe: () => () => {}, browserId: 'test' } } as unknown as Host
+  const handlers = new Set<() => void>()
+  const on = (_id: string, handler: () => void) => { handlers.add(handler); return () => { handlers.delete(handler) } }
+  const observe = vi.fn((_source: unknown, _target: string) => () => {})
+  const host = { iii: { call, on, observe, browserId: 'test' } } as unknown as Host
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -50,7 +53,8 @@ async function render(initial = stopped, webhookReady = true) {
   const unmount = () => { if (active) { act(() => root.unmount()); container.remove(); active = false } }
   mounted.push(unmount)
   return {
-    container, call, statuses, starts, stops, unmount,
+    container, call, observe, statuses, starts, stops, unmount,
+    async tunnelChanged() { await act(async () => { for (const handler of handlers) handler() }) },
     setBackend(next: CloudTunnelStatus) { backend = next },
     async setReady(next: boolean) { await act(async () => root.render(<CloudTunnel host={host} webhookReady={next} />)) },
     button(label: string) { return Array.from(container.querySelectorAll('button')).find((button) => button.textContent === label || button.getAttribute('aria-label') === label) },
@@ -142,15 +146,14 @@ describe('development webhook controls', () => {
     expect(view.button('Stop tunnel')).toBeUndefined()
   })
 
-  it('never restores a ready URL from a poll that completes during Stop', async () => {
-    vi.useFakeTimers()
+  it('never restores a ready URL from a read that completes during Stop', async () => {
     const view = await render(ready)
     const stop = deferred<CloudTunnelStatus>()
     const duringStop = deferred<CloudTunnelStatus>()
     view.stops.push(stop.promise)
     await view.click('Stop tunnel')
     view.statuses.push(duringStop.promise)
-    await act(async () => { await vi.advanceTimersByTimeAsync(4000) })
+    await view.tunnelChanged()
     await act(async () => duringStop.resolve(ready))
     expect(view.container.querySelector('input')).toBeNull()
     const afterStop = deferred<CloudTunnelStatus>()
@@ -203,11 +206,36 @@ describe('development webhook controls', () => {
     expect(view.button('Retry development tunnel')?.disabled).toBe(false)
   })
 
-  it('polls until the tunnel is ready and ignores a mutation result after unmount', async () => {
+  it('notices without an event that the tunnel is gone', async () => {
     vi.useFakeTimers()
+    const view = await render(ready)
+    expect(view.container.querySelector('input')?.value).toBe(ready.webhook_url)
+    view.setBackend({ ...ready, status: 'unavailable', error: 'The tunnel worker does not answer' })
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
+    expect(view.container.querySelector('input')).toBeNull()
+    expect(view.container.textContent).toContain('The tunnel worker does not answer')
+  })
+
+  it('gives up on a status read after 30 seconds, and goes on reading', async () => {
+    vi.useFakeTimers()
+    const view = await render(ready)
+    expect(view.call).toHaveBeenCalledWith('whatsapp::cloud::tunnel::status', {}, { timeoutMs: 30_000 })
+    const hanging = deferred<CloudTunnelStatus>()
+    view.statuses.push(hanging.promise)
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
+    await act(async () => hanging.reject(new Error('timed out')))
+    expect(view.container.textContent).toContain('timed out')
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
+    expect(view.container.textContent).not.toContain('timed out')
+    expect(view.container.querySelector('input')?.value).toBe(ready.webhook_url)
+  })
+
+  it('reads again when the tunnel changes and ignores a mutation result after unmount', async () => {
     const view = await render({ ...stopped, enabled: true, status: 'starting' })
+    expect(view.observe).toHaveBeenCalledWith(
+      { function_id: 'tunnel::on-changed', filters: { 'input.tunnel_id': { $eq: 'webhooks' } } }, expect.any(String))
     view.setBackend(ready)
-    await act(async () => { await vi.advanceTimersByTimeAsync(4000) })
+    await view.tunnelChanged()
     expect(view.container.querySelector('input')?.value).toBe(ready.webhook_url)
     const stop = deferred<CloudTunnelStatus>()
     view.stops.push(stop.promise)
