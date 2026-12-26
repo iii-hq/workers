@@ -382,6 +382,27 @@ describe('namespaced browser connection', () => {
     }
   }
 
+  it('tells who observes which state the observer gets', () => {
+    const { sdk } = fakeSdk()
+    let change = (_: string) => {}
+    const observe = vi.fn(() => ({
+      id: 'obs-1',
+      dispose: async () => {},
+      onStateChange: (listener: typeof change) => {
+        change = listener
+        return () => {}
+      },
+    }))
+    const client = wrapSdk({ ...sdk, observe } as never, BROWSER_ID)
+    const states: string[] = []
+    client.observe('session::on-created', SDK_ID, undefined, (state) =>
+      states.push(state),
+    )
+    change('active')
+    change('error')
+    expect(states).toEqual(['active', 'error'])
+  })
+
   it('hands a default observer the observed output, as it always did', async () => {
     const { sdk, functions } = fakeSdk()
     const client = wrapSdk(sdk, BROWSER_ID)

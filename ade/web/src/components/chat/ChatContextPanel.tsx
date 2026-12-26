@@ -44,6 +44,7 @@ import {
   useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
 } from 'react'
 import { observerDisplayName } from '@/components/observer-activity/model'
@@ -81,6 +82,8 @@ import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useFolderChanges } from '@/hooks/use-folder-changes'
 import { useLazyAttachment } from '@/hooks/use-lazy-attachment'
 import { useLiveAnnouncer } from '@/hooks/use-live-announcer'
+import { useLiveChecks } from '@/hooks/use-live-checks'
+import { useWatches } from '@/hooks/use-watches'
 import {
   type AutoFixSeen,
   autoFixBaseline,
@@ -111,6 +114,7 @@ import {
   githubWorkerGh,
   isDefaultBranch,
   type KanbanBoard,
+  keepUnread,
   linkSourceMessages,
   type PullRequestAction,
   type PullRequestRef,
@@ -124,6 +128,8 @@ import {
   sideChatRowMeta,
   type TicketRow,
   ticketRows,
+  withCounts,
+  withEngineChecks,
 } from '@/lib/chat-aside'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import {
@@ -137,6 +143,8 @@ import {
 import { openChatFile } from '@/lib/file-navigation'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
 import { requestPanelOpen } from '@/lib/panel-context'
+import { checksLabel } from '@/lib/pull-request-checks'
+import { watchedPullRequests } from '@/lib/pull-request-events'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
 import { shortAge } from '@/lib/short-age'
 import { requestChatMessageFocus } from '@/lib/trace-links'
@@ -145,6 +153,7 @@ import {
   useExtContextSections,
 } from '@/lib/ui-slots'
 import { cn } from '@/lib/utils'
+import { isWatchEvent } from '@/lib/watches'
 import type { Attachment, Conversation, SystemMessage } from '@/types/chat'
 import type { ContextSectionSummary } from '@/types/injectable-ui'
 import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
@@ -184,6 +193,7 @@ import {
   observerTrigger,
 } from './ObserverDetailDialog'
 import { ReorderHandle, type ReorderTarget } from './ReorderHandle'
+import { WatchRow } from './WatchRow'
 import { WorktreeOf } from './WorktreeOf'
 
 /**
@@ -613,6 +623,8 @@ export function ChatContextPanel({
   /** The repo and branch whose PRs were read: no Create PR before that. */
   const [prsReadFor, setPrsReadFor] = useState<string | null>(null)
   const [prTick, setPrTick] = useState(0)
+  /** The branch `pullRequests` was read for. */
+  const readTarget = useRef<string | null>(null)
   // biome-ignore lint/correctness/useExhaustiveDependencies: mentionedKey stands for `mentioned`; status and prTick re-read
   useEffect(() => {
     if (!active) return
@@ -631,7 +643,12 @@ export function ChatContextPanel({
           }).catch(() => null)
         : null
       if (!alive) return
-      setPullRequests(read?.rows ?? [])
+      const target = `${repo}@${branch}`
+      const sameBranch = readTarget.current === target
+      readTarget.current = target
+      // Without any answer (`gh` out of reach) the rows stay as they are.
+      if (read) setPullRequests((shown) => keepUnread(read, shown, sameBranch))
+      else if (!sameBranch) setPullRequests([])
       // Only a read that answered for the branch says it has no PR.
       setPrsReadFor(read?.branchListed ? `${repo}@${branch}` : null)
     })()
@@ -656,7 +673,8 @@ export function ChatContextPanel({
   )
   // The engine's own reading of each PR (its state and checks come from the
   // github worker, cached 120 s): listed where this tab's gh read has no row
-  // for it (no gh, or gh in the folder failed or is signed out).
+  // for it (no gh, or gh in the folder failed or is signed out), and its
+  // checks where that read got the row but no answer for them.
   const engineRows = useMemo<PullRequestRow[]>(
     () =>
       !items
@@ -676,7 +694,7 @@ export function ChatContextPanel({
                   : pr.checks === 'pending'
                     ? 'pending'
                     : null,
-            failing: pr.checks === 'failing' ? 1 : 0,
+            counts: null,
             additions: null,
             deletions: null,
             autoMerge: false,
@@ -685,9 +703,10 @@ export function ChatContextPanel({
           })),
     [items],
   )
+  const panelRef = useRef<HTMLDivElement>(null)
   const readKeys = new Set(pullRequests.map(pullRequestKey))
   const listedPrs = [
-    ...pullRequests,
+    ...withEngineChecks(pullRequests, engineRows),
     ...engineRows.filter((pr) => !readKeys.has(pullRequestKey(pr))),
   ].filter((pr) => !dismissed.has(pullRequestKey(pr)))
   /** Engine rows whose state nobody read (no github worker): no chip, no tint. */
@@ -942,6 +961,34 @@ export function ChatContextPanel({
       })
     return { rows: [...liveObservers, ...others], eventsOf, ended, live }
   }, [observerEvents, liveObservers, observers, observersListed])
+  const watches = useWatches(observerListing.rows, {
+    sessionId: conversation.id,
+    live: observerListing.live,
+    active: active && connectionState === 'connected',
+    reread: `${observerEvents.filter((event) => isWatchEvent(event.observer?.function_id)).length} ${conversation.status} ${focusTick}`,
+  })
+  useLiveChecks({
+    rows: pullRequests.filter((pr) => !dismissed.has(pullRequestKey(pr))),
+    // After a lost connection they are observed anew, and so read once.
+    watched:
+      connectionState === 'connected'
+        ? watchedPullRequests(watches.byRow.values())
+        : undefined,
+    since: `${repo}@${branch} ${conversation.status} ${focusTick}`,
+    read:
+      active && ghVia
+        ? async (pr) => {
+            const gh = await withGh()
+            return gh && ghSource(gh).checks(pr.repo, pr.number)
+          }
+        : null,
+    onCounts: (counts) => setPullRequests((rows) => withCounts(rows, counts)),
+    onSettled: () => setPrTick((tick) => tick + 1),
+    shown: () =>
+      panelRef.current?.querySelector<HTMLElement>(
+        '[data-reorder-item="prs"]',
+      ) ?? null,
+  })
   const [openObserverId, setOpenObserverId] = useState<string | null>(null)
   // The sub-agent whose chat this panel opened last: its row keeps the
   // selected wash, so the person sees which one they are looking at.
@@ -970,11 +1017,7 @@ export function ChatContextPanel({
   )
   const prRows = capRows(listedPrs, SECTION_CAP, !!expanded.prs)
   const subagentRows = capRows(subagents, SUBAGENT_CAP, !!expanded.subagents)
-  const observerRows = capRows(
-    observerListing.rows,
-    SECTION_CAP,
-    !!expanded.observers,
-  )
+  const observerRows = capRows(watches.rows, SECTION_CAP, !!expanded.observers)
   const linkRows = capRows(links, SECTION_CAP, !!expanded.links)
   const imageRows = capRows(images, IMAGE_CAP, !!expanded.images)
   const fileRows = capRows(files, SECTION_CAP, !!expanded.files)
@@ -984,7 +1027,10 @@ export function ChatContextPanel({
     !!expanded.files,
   )
   const ticketsWorked = tickets.filter((row) => row.action || row.by).length
-  const failingPrs = listedPrs.filter((pr) => pr.failing > 0).length
+  const failingPrs = listedPrs.filter((pr) => pr.checks === 'fail').length
+  const runningPrs = listedPrs.filter(
+    (pr) => pr.checks === 'pending' && !pr.checksOld,
+  )
 
   const tracking = useContextTracking({
     sessionId: conversation.id,
@@ -1369,6 +1415,15 @@ export function ChatContextPanel({
                 <StatusDot tone="alert" />
                 <span className="text-ink">{failingPrs} failing</span>
               </>
+            ) : runningPrs.length > 0 ? (
+              <>
+                <StatusDot tone="accent" pulse />
+                <span className="text-ink">
+                  {runningPrs.length === 1
+                    ? checksText(runningPrs[0])
+                    : `${runningPrs.length} pull requests running`}
+                </span>
+              </>
             ) : null
           }
         >
@@ -1388,11 +1443,14 @@ export function ChatContextPanel({
                   </>
                 }
                 title={pr.url}
-                ariaLabel={
-                  stateRead
-                    ? `#${pr.number} ${pr.title}, ${PR_STATE_LABEL[pr.state]}`
-                    : `#${pr.number} ${pr.title}`
-                }
+                ariaLabel={[
+                  `#${pr.number} ${pr.title}`,
+                  stateRead && PR_STATE_LABEL[pr.state],
+                  pr.checks &&
+                    checksText(pr).replace(/^(?!checks )/, 'checks: '),
+                ]
+                  .filter(Boolean)
+                  .join(', ')}
                 onActivate={() => openExternal(pr.url)}
                 description={
                   stateRead ? (
@@ -1790,7 +1848,7 @@ export function ChatContextPanel({
         <Section
           id="observers"
           label="Observers"
-          count={observerListing.rows.length}
+          count={watches.rows.length}
           brief={
             <span className="truncate font-mono text-ink-ghost">
               {[...new Set(observerListing.rows.map((t) => t.functionId))].join(
@@ -1800,6 +1858,17 @@ export function ChatContextPanel({
           }
         >
           {observerRows.shown.map((observer) => {
+            const watch = watches.byRow.get(observer.id)
+            if (watch)
+              return (
+                <WatchRow
+                  key={watch.key}
+                  watch={watch}
+                  open={openObserverId === observer.id}
+                  onOpen={() => setOpenObserverId(observer.id)}
+                  onTurnOff={watches.turnOff}
+                />
+              )
             const label = observerDisplayName(observer)
             const ended = observerListing.ended.has(observer.id)
             const removable = observerListing.live.has(observer.id)
@@ -1867,7 +1936,7 @@ export function ChatContextPanel({
           <ShowMore
             hidden={observerRows.hidden}
             expanded={!!expanded.observers}
-            total={observerListing.rows.length}
+            total={watches.rows.length}
             cap={SECTION_CAP}
             onToggle={() => toggle('observers')}
           />
@@ -1969,6 +2038,7 @@ export function ChatContextPanel({
   return (
     <SectionMover.Provider value={onMove}>
       <div
+        ref={panelRef}
         data-reorder-list=""
         className="@container/context flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pt-1 pb-3"
       >
@@ -2207,9 +2277,42 @@ function ticketTouchText(row: TicketRow): string {
   return row.by ?? 'mentioned'
 }
 
+/** The counts, or one word where only the state is known. */
+function checksText({ counts, checks, checksOld }: PullRequestRow): string {
+  const text = counts
+    ? checksLabel(counts)
+    : checks === 'fail'
+      ? 'checks failing'
+      : checks === 'pending'
+        ? 'checks running'
+        : 'checks passed'
+  return checksOld ? `last known: ${text}` : text
+}
+
 function PullRequestFacts({ pr }: { pr: PullRequestRow }) {
   return (
     <>
+      {/* First: the line is cut at its end, and this is what changes. */}
+      {pr.checks ? (
+        <>
+          <StatusDot
+            tone={
+              pr.checksOld
+                ? 'ghost'
+                : pr.checks === 'fail'
+                  ? 'alert'
+                  : pr.checks === 'pending'
+                    ? 'accent'
+                    : 'ok'
+            }
+            pulse={
+              !pr.checksOld &&
+              (pr.checks === 'pending' || (pr.counts?.running ?? 0) > 0)
+            }
+          />
+          <span className="text-ink tabular-nums">{checksText(pr)}</span>
+        </>
+      ) : null}
       <span className="font-mono">
         #{pr.number} · {pr.state}
         {pr.mentioned ? ' · mentioned' : ''}
@@ -2219,27 +2322,6 @@ function PullRequestFacts({ pr }: { pr: PullRequestRow }) {
           <span className={cn(deltaClassName, 'text-ok')}>+{pr.additions}</span>
           <span className={cn(deltaClassName, 'text-alert-strong')}>
             −{pr.deletions}
-          </span>
-        </>
-      ) : null}
-      {pr.checks ? (
-        <>
-          <StatusDot
-            tone={
-              pr.checks === 'fail'
-                ? 'alert'
-                : pr.checks === 'pending'
-                  ? 'accent'
-                  : 'ok'
-            }
-            pulse={pr.checks === 'pending'}
-          />
-          <span className="text-ink">
-            {pr.checks === 'fail'
-              ? `${pr.failing || 1} failing`
-              : pr.checks === 'pending'
-                ? 'checks running'
-                : 'checks passed'}
           </span>
         </>
       ) : null}

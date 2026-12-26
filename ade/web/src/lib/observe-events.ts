@@ -21,6 +21,7 @@ import {
   getIiiClient,
   type IiiClient,
   type ObserverOptions,
+  type ObserverState,
 } from '@/lib/iii-client'
 
 type ObserveClient = Pick<IiiClient, 'on' | 'observe' | 'browserId'>
@@ -49,6 +50,8 @@ export interface SubscribeOptions {
   handler?: string
   /** The observer's options (`expires_in_ms`, `metadata`). */
   observer?: ObserverOptions
+  /** Each state the observer gets: `active` once it delivers. */
+  onState?: (state: ObserverState) => void
   /** Test seam; defaults to the shared page client. */
   client?: ObserveClient
 }
@@ -83,6 +86,7 @@ export async function subscribeObserved<P = unknown>(
       },
       `${fnId}::${client.browserId}`,
       options.observer,
+      ...(options.onState ? [options.onState] : []),
     )
   } catch (error) {
     offHandler?.()
