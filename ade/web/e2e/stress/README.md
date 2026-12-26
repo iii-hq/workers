@@ -85,3 +85,19 @@ COLD_START_BASE_ADE_BIN=/path/to/old/ade COLD_START_ADE_BIN=/path/to/new/ade \
 
 `STRESS_REPEAT` (default 3) is the number of rounds and `STRESS_BASELINE=1`
 records without failing.
+
+## Workspace switching
+
+`pnpm test:workspaces` drives `/workspaces-stress.html`: the real `App` with six
+workspaces (a chat, Traces, Workers and three copies of a worker's page) over a
+made-up engine. It needs no engine, and CI runs it in the `ade-web` job.
+
+| test | what happens | what fails it |
+| --- | --- | --- |
+| coming back to … | use a page, look at another workspace, come back five times | more calls than `LIMITS`, more visits that started the page over, or something in `kept` that is gone |
+| out of sight | open every page, then an empty workspace | a timer, frame, call, observer, key or animation that goes on |
+| for a long time | 30 rounds through five workspaces | heap, DOM nodes or listeners that grew by more than `GROWTH` since round 10, each read after a garbage collection |
+
+The times until a page is drawn are printed and written to
+`target/console-stress/workspaces-*.json`, but never fail a run: compare them
+only with another run on the same machine.
