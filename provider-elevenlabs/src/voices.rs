@@ -386,10 +386,12 @@ mod tests {
         // It takes the call and says nothing.
         let mute = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let api = format!("http://{}", mute.local_addr().unwrap());
-        let http = reqwest::Client::new();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
         let asked = home_of(&http, &api, "demo", "Demo0Voice0Id0000001");
-        let home = tokio::time::timeout(HOME_TIMEOUT * 3, asked).await;
-        assert!(home.expect("in time").is_err());
+        let both = async { tokio::join!(asked, mute.accept()) };
+        let both = tokio::time::timeout(HOME_TIMEOUT * 3, both).await;
+        let (home, came) = both.expect("in time");
+        assert!(home.is_err() && came.is_ok());
     }
 
     #[test]
