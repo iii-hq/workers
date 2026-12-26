@@ -607,6 +607,8 @@ fn agent_call_forbidden(function_id: &str) -> bool {
         // permissions.
         || is_foreign_harness_control(function_id)
         || function_id == crate::functions::ext_turn::REPORT_ID
+        // It writes in a conversation as the person.
+        || function_id == crate::side_chat::consult::talk::SAID_ID
         || function_id == crate::functions::ext_turn::ASK_OPEN_ID
         || function_id == crate::functions::agent_named::ID
         // Only the worker an answer went to reports its relay; and the

@@ -49,7 +49,8 @@ pub struct SpokenMessage {
     /// refused (`waits_for_person`) when something already does, and leaves the
     /// queue (`harness::on-message-returned`) when something begins to before
     /// the agent read it. For words said aloud: a "yes" must not reach the
-    /// agent after the person tapped No.
+    /// agent after the person tapped No. In any conversation; what else is
+    /// here counts in side chats alone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub returnable: bool,
     /// The person may still be speaking: until `harness::side-chat::settle`
@@ -58,6 +59,17 @@ pub struct SpokenMessage {
     /// `idempotency_key`; a side chat of another harness's conversation only.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub settles: bool,
+}
+
+impl SpokenMessage {
+    /// What of it counts in a conversation that is no side chat: nothing,
+    /// unless it can be given back.
+    pub fn outside_side_chats(&self) -> Option<Self> {
+        self.returnable.then(|| Self {
+            returnable: true,
+            ..Self::default()
+        })
+    }
 }
 
 /// Mark a turn's options as answering words said aloud. `entry_id` is the

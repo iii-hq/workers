@@ -283,7 +283,9 @@ impl Data {
                 "functions": self.registry.iter().map(|id| json!({"function_id": id})).collect::<Vec<_>>()
             })),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
-            crate::events::ON_ASK_SETTLED_FN | crate::events::ON_TURN_COMPLETED_FN => Ok(json!({})),
+            crate::events::ON_ASK_SETTLED_FN
+            | crate::events::ON_TURN_STARTED_FN
+            | crate::events::ON_TURN_COMPLETED_FN => Ok(json!({})),
             "tmux::accounts::list" if self.tmux.is_null() => Err("function_not_found".into()),
             "tmux::accounts::list" if self.tmux == "down" => Err("tmux timed out".into()),
             "tmux::accounts::list" => Ok(self.tmux.clone()),
@@ -389,6 +391,7 @@ impl Stack {
                     // Observed, engine-dispatched events, so their calls
                     // reach this mock.
                     let settled = request["id"] == crate::events::ON_ASK_SETTLED_FN
+                        || request["id"] == crate::events::ON_TURN_STARTED_FN
                         || request["id"] == crate::events::ON_TURN_COMPLETED_FN;
                     let gate = approval_gate
                         && request["id"] == crate::hooks::HookPoint::PreCall.function_id();
@@ -5109,6 +5112,8 @@ async fn metrics_of_a_foreign_session_with_an_active_observer_are_not_complete()
     assert!(metrics_complete(&stack, "s1").await);
 }
 
+#[path = "ext_turn_aloud_tests.rs"]
+mod aloud;
 #[path = "ext_turn_limits_tests.rs"]
 mod limits;
 #[path = "ext_turn_steer_tests.rs"]

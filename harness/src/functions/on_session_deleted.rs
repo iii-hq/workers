@@ -100,6 +100,7 @@ pub async fn handle(
     // After the turn: while one can run, what judges its calls is there.
     crate::side_chat::consult::delete(deps, &event.session_id).await?;
     crate::limits::forget(deps, &event.session_id).await?;
+    crate::said::forget(deps, &event.session_id).await?;
     Ok(SessionDeletedAck {
         ok: true,
         removed: swept,

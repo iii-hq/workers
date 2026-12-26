@@ -529,6 +529,11 @@ pub async fn send(
         response.deduplicated = Some(true);
         return Ok(response);
     }
+    let voice = options.voice.as_ref();
+    let voice = voice.and_then(|voice| voice.outside_side_chats());
+    if let Some(id) = req.session_id.as_deref() {
+        crate::side_chat::voice::refuse_waiting(deps, id, voice.as_ref())?;
+    }
     let message = super::send::normalize_message(req.message)?;
     let root = |scope: Option<&Value>| {
         scope
@@ -719,13 +724,19 @@ pub async fn send(
                 channel: Some(DeliveryChannel::Direct),
                 written_at: None,
                 turn_opts: Some(opts),
-                voice: None,
+                voice,
                 queued_at: AgentMessage::now_ms(),
             };
             crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms).await?;
             deps.events
                 .emit_queued(&session_id, &row.entry_id, row.queued_at)
                 .await;
+            // It began to wait while the row was written, as in an iii turn.
+            if crate::side_chat::voice::refuse_waiting(deps, &session_id, row.voice.as_ref())
+                .is_err()
+            {
+                crate::side_chat::voice::give_back(deps, &session_id).await;
+            }
             let mut response = accepted(session_id.clone(), live_turn_id);
             response.queued = Some(true);
             (response, row.entry_id)
@@ -1100,11 +1111,12 @@ async fn steer_locked(
         return Ok(false);
     }
     let function_id = format!("{}{STEER_SUFFIX}", record.namespace);
+    let said = crate::said::before(deps, &record.session_id, message).await;
     let payload = json!({
         "session_id": record.session_id,
         "turn_id": record.turn_id,
         "harness": record.harness,
-        "message": message,
+        "message": said.as_ref().unwrap_or(message),
         "user_entry_id": entry_id,
     });
     let call = deps.iii.call(CallRequest {
@@ -1130,6 +1142,9 @@ async fn steer_locked(
     // The worker has it: an append that fails now fails the send, and the
     // message reached the agent without a transcript row.
     append_user(deps, &record.session_id, message, entry_id, None).await?;
+    if said.is_some() {
+        crate::said::told(deps, &record.session_id).await;
+    }
     tracing::info!(session_id = %record.session_id, turn_id = %record.turn_id, entry_id, "a send was taken into the running foreign turn");
     Ok(true)
 }
@@ -1281,6 +1296,7 @@ async fn launch(
             None,
             None,
             preview.as_deref(),
+            message.map(|(_, entry_id)| entry_id),
             0,
             account.as_ref(),
         )
@@ -1294,10 +1310,13 @@ async fn launch(
         "turn_id": turn_id,
         "harness": target.harness,
     });
+    let mut said = false;
     match message {
         Some((message, entry_id)) => {
-            payload["message"] = json!(message);
+            let told = crate::said::before(deps, session_id, message).await;
+            payload["message"] = json!(told.as_ref().unwrap_or(message));
             payload["user_entry_id"] = json!(entry_id);
+            said = told.is_some();
         }
         None => payload["retry"] = json!(true),
     }
@@ -1333,6 +1352,9 @@ async fn launch(
                 undelivered: true,
             }
         });
+    if said && failed.is_none() {
+        crate::said::told(deps, session_id).await;
+    }
     Ok((turn_id, failed))
 }
 
