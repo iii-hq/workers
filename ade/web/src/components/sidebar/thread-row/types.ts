@@ -29,6 +29,8 @@ export interface SidebarThreadRowProps {
   variant: SidebarThreadRowVariant
   layout: SidebarRowLayout
   project: SidebarRowProject | null
+  /** A header over the row names the project. */
+  underProject?: boolean
   providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>
   /** The machine it runs on, when the list spans several. */
   environmentLabel?: string | null

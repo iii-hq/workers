@@ -26,6 +26,8 @@
   stand greyed out behind it, from a session-manager that remembers them (`earlier_harnesses` of the
   session); from an older one only the present harness shows. A bottom line opens when there is
   something for it, such as sub-agents at work.
+  A chat without a project names its harness there instead. Where the list names none, because iii
+  runs every chat, it starts with its title, the status beside it.
   Resting the pointer on a row shows the whole title, the folder, the model, the agent and what the
   chat does. Files dropped on a row go to that chat's composer, a right-click opens its menu, and
   pin and archive are one click away while the pointer is on it. "Failed" goes once the chat was

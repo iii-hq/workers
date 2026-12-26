@@ -380,6 +380,7 @@ export function ConversationRow({
         layout={view.layout}
         touch={view.touch}
         project={project}
+        underProject={view.underProject}
         providerEntryByInstanceId={view.providers}
         isActive={active}
         isPinned={pinned}
@@ -428,6 +429,7 @@ export function ConversationRow({
             [
               status ? spokenRowStatus(status, activityLabel) : null,
               project && !view.underProject ? `in ${project.name}` : null,
+              view.harnessName ? `on ${view.harnessName}` : null,
               unsentText ? `not sent: ${unsentText}` : null,
               handedOffFrom.length > 0
                 ? `handed off from ${handedOffFrom

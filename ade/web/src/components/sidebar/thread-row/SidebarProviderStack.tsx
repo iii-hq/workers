@@ -18,6 +18,13 @@ export type SidebarProviderEntry = Pick<
   'id' | 'name' | 'mark' | 'icon_svg'
 >
 
+/** The harness that runs the thread, where the list knows it. */
+export const currentProvider = (
+  thread: SidebarThreadSummary,
+  providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>,
+) =>
+  providerEntryByInstanceId.get(resolveThreadProviderStack(thread).at(-1) ?? '')
+
 export function SidebarProviderStack({
   thread,
   providerEntryByInstanceId,
@@ -26,7 +33,7 @@ export function SidebarProviderStack({
   providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>
 }) {
   const stack = resolveThreadProviderStack(thread)
-  const current = providerEntryByInstanceId.get(stack[stack.length - 1])
+  const current = currentProvider(thread, providerEntryByInstanceId)
   if (current === undefined) return null
   return (
     <span className="inline-flex shrink-0 items-center text-ink">
