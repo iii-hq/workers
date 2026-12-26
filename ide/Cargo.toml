@@ -38,6 +38,8 @@ base64 = "0.22"
 walkdir = "2"
 globset = "0.4"
 ignore = "0.4"
+# Git's index ends in a SHA-1 of its bytes.
+sha1 = "0.10"
 sha2 = "0.10"
 portable-pty = "0.9.0"
 

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;
 #[cfg(unix)]
@@ -562,6 +562,20 @@ impl PtyManager {
         SessionsResponse {
             sessions: summaries,
         }
+    }
+
+    /// The folders terminals were opened in whose program has not ended.
+    /// [`Self::sessions`] also has those that did, for their last output.
+    pub async fn live_folders(&self) -> Vec<PathBuf> {
+        let ended = |session: &PtySession| {
+            session
+                .status
+                .lock()
+                .is_ok_and(|status| matches!(*status, SessionStatus::Exited { .. }))
+        };
+        let sessions = self.sessions.read().await;
+        let live = sessions.values().filter(|session| !ended(session));
+        live.map(|session| PathBuf::from(&session.cwd)).collect()
     }
 
     async fn session(&self, session_id: &str) -> Result<Arc<PtySession>, String> {

@@ -1,0 +1,312 @@
+//! `shell::worktree::create`.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::aside::all_back;
+use super::base::{self, Start};
+use super::fast_checkout::{CheckoutCache, Filled};
+use super::git::{At, QUICK, git, hold};
+use super::list::{Listed, cannot, drop_branch, holder, listed, real, refuse};
+use super::mark::{self, Mark};
+use crate::config::ShellConfig;
+use crate::fs::error::FsError;
+use crate::functions::workspace::{WorkspaceValidateRequest, handle_validate};
+
+pub const CREATE_FN_ID: &str = "shell::worktree::create";
+
+/// Writing the files of a very large repository, and its `post-checkout` hook.
+const CHECKOUT_LIMIT: Duration = Duration::from_secs(600);
+
+// Like every request type here, NOT `deny_unknown_fields`: the engine injects
+// `_caller_worker_id` into every call's payload.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CreateRequest {
+    /// Any folder inside the repository, or inside one of its worktrees.
+    pub path: String,
+    /// The worktree's branch. An existing branch is checked out as it is; a
+    /// new name becomes a new branch. Left out, a new `chat-<id>` branch.
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// Where a new branch starts: a branch, tag or commit. Left out, the
+    /// repository's default branch.
+    #[serde(default)]
+    pub base: Option<String>,
+    /// Fetch the base branch first and start from the remote's newest commit
+    /// (default). `false` starts from what is here.
+    #[serde(default = "yes")]
+    pub from_remote: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Serialize, JsonSchema, PartialEq, Eq)]
+pub struct CreateResponse {
+    /// The worktree's folder.
+    pub path: String,
+    /// Where to go on: the subfolder `path` was asked for, inside the
+    /// worktree. The worktree's own folder when it has no such subfolder.
+    pub folder: String,
+    pub branch: String,
+    /// `false` when the branch already had this worktree.
+    pub created: bool,
+    /// What a new branch started from, such as `origin/main`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// The commit a new branch started from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// Something the person should know, in one sentence: the remote could
+    /// not be fetched, local commits were left out, or a hook failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// `cwd`'s subfolder below the checkout it is in, looked up in `worktree`.
+fn same_subfolder(checkouts: &[Listed], cwd: &Path, worktree: &Path) -> String {
+    let below = checkouts
+        .iter()
+        .filter_map(|wt| cwd.strip_prefix(&wt.path).ok())
+        .min_by_key(|below| below.components().count());
+    let folder = below
+        .map(|below| worktree.join(below))
+        .and_then(|folder| folder.canonicalize().ok())
+        .filter(|folder| folder.is_dir() && folder.starts_with(worktree))
+        .unwrap_or_else(|| worktree.to_path_buf());
+    folder.to_string_lossy().into_owned()
+}
+
+/// `<repo>.<branch>` beside the main checkout, with `/` in the branch as `-`.
+/// A bare `<repo>.git` stands for `<repo>`.
+fn folder_for(main: &Path, branch: &str) -> PathBuf {
+    let main = main.to_string_lossy();
+    let repo = main.strip_suffix(".git").unwrap_or(&main);
+    PathBuf::from(format!("{repo}.{}", branch.replace(['/', '\\'], "-")))
+}
+
+/// Only names that stand for themselves: git expands `@{-1}` and the like
+/// into another branch's name.
+async fn plain_name(repo: At<'_>, name: &str) -> Result<String, FsError> {
+    let name = name.trim();
+    let out = git(repo, &["check-ref-format", "--branch", name], QUICK).await?;
+    if out.line() == Some(name) {
+        Ok(name.to_string())
+    } else {
+        Err(refuse(format!("{name} is not a plain branch name")))
+    }
+}
+
+/// Inside `fs.host_roots` when they are set, and never a denied folder:
+/// nothing could work in a worktree placed anywhere else.
+pub(super) fn allowed(folder: &Path, cfg: &ShellConfig) -> Result<(), FsError> {
+    let (roots, denied) =
+        crate::exec::policy::jail_inputs(cfg).map_err(|e| FsError::new("S216", e.message))?;
+    crate::fs::host::confine_path(&folder.to_string_lossy(), &roots, &denied).map(|_| ())
+}
+
+/// With `cache`, the files of the new worktree share their disk space with a
+/// checkout kept for that, where the disk can do it.
+pub async fn create(
+    req: CreateRequest,
+    cfg: Arc<ShellConfig>,
+    cache: Option<Arc<CheckoutCache>>,
+) -> Result<CreateResponse, FsError> {
+    let path = req.path.clone();
+    let cwd = handle_validate(WorkspaceValidateRequest { path }, cfg.clone()).await?;
+    let cwd = PathBuf::from(cwd.path);
+    let at = |dir| At { dir, cfg: &cfg };
+    let mut worktrees = listed(at(&cwd)).await?;
+    if all_back(at(&cwd), &worktrees).await? {
+        worktrees = listed(at(&cwd)).await?;
+    }
+    let main = worktrees
+        .first()
+        .ok_or_else(|| cannot(format!("{} is not in a git repository", cwd.display())))?;
+    // `<repo>.<branch>` beside a submodule would land in the superproject.
+    if main.path.to_string_lossy().contains("/.git/") {
+        return Err(cannot("worktrees of a submodule are not supported"));
+    }
+    let repo = at(&main.path);
+    let branch = match &req.branch {
+        Some(name) => plain_name(repo, name).await?,
+        None => format!("chat-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+    };
+    if let Some(wt) = worktrees
+        .iter()
+        .find(|wt| wt.branch.as_ref() == Some(&branch))
+    {
+        let path = wt.path.to_string_lossy().into_owned();
+        if wt.folder_gone {
+            return Err(refuse(format!(
+                "{branch} is still checked out at {path}, whose folder is gone; prune that worktree first"
+            )));
+        }
+        let _one_at_a_time = hold(&real(&wt.path)).await;
+        // A clean-up took it while this waited.
+        if !wt.path.is_dir() {
+            return Err(refuse(format!(
+                "the worktree of {branch} was just removed; ask again"
+            )));
+        }
+        mark::touch(at(&wt.path)).await;
+        return Ok(CreateResponse {
+            folder: same_subfolder(&worktrees, &cwd, &wt.path),
+            path,
+            branch,
+            created: false,
+            base: None,
+            commit: None,
+            note: None,
+        });
+    }
+    let folder = folder_for(repo.dir, &branch);
+    let _one_at_a_time = hold(&folder).await;
+    if folder.symlink_metadata().is_ok() {
+        return Err(FsError::new(
+            "S213",
+            format!("{} already exists", folder.display()),
+        ));
+    }
+    allowed(&folder, &cfg)?;
+
+    let start = if base::exists(repo, &format!("refs/heads/{branch}")).await? {
+        // An existing branch keeps its own history.
+        if req.base.is_some() {
+            return Err(refuse(format!("{branch} exists already; open it instead")));
+        }
+        None
+    } else {
+        Some(base::resolve(repo, req.base.as_deref(), req.from_remote).await?)
+    };
+    let hook_note = add(repo, &folder, &branch, start.as_ref(), cache.as_deref()).await?;
+    let made_at = start.as_ref().map(|start| start.commit.clone());
+    let made = Mark::new(branch.clone(), made_at);
+    mark::write(at(&folder), &made).await;
+    if let Some(cache) = cache {
+        // Writes a whole checkout the first time: nobody waits for it.
+        let folder = folder.clone();
+        let cfg = cfg.clone();
+        tokio::spawn(async move { cache.remember(&folder, &cfg).await });
+    }
+    let (base, commit, base_note) = match start {
+        Some(start) => (Some(start.name), Some(start.commit), start.note),
+        None => (None, None, None),
+    };
+    let notes: Vec<String> = [base_note, hook_note].into_iter().flatten().collect();
+    Ok(CreateResponse {
+        path: folder.to_string_lossy().into_owned(),
+        folder: same_subfolder(&worktrees, &cwd, &folder),
+        branch,
+        created: true,
+        base,
+        commit,
+        note: (!notes.is_empty()).then(|| notes.join(" ")),
+    })
+}
+
+const HOOK_FAILED: &str = "The repository's post-checkout hook failed.";
+
+/// `git worktree add --no-checkout` skips the hook a plain one runs.
+async fn post_checkout(folder: At<'_>) -> Result<Option<String>, FsError> {
+    let head = git(folder, &["rev-parse", "HEAD"], QUICK).await?;
+    let none = "0".repeat(40);
+    let args = [
+        "hook",
+        "run",
+        "--ignore-missing",
+        "post-checkout",
+        "--",
+        &none,
+        head.line().unwrap_or(&none),
+        "1",
+    ];
+    let hook = git(folder, &args, CHECKOUT_LIMIT).await?;
+    Ok((!hook.ok()).then(|| HOOK_FAILED.into()))
+}
+
+/// `git worktree add`. On failure nothing is left behind: no folder, no entry
+/// in git's list, no new branch. A `post-checkout` hook that failed is not a
+/// failure, since every file is there by then; it comes back as a note.
+async fn add(
+    repo: At<'_>,
+    folder: &Path,
+    branch: &str,
+    start: Option<&Start>,
+    cache: Option<&CheckoutCache>,
+) -> Result<Option<String>, FsError> {
+    let path = folder.to_string_lossy();
+    let what = match start {
+        Some(start) => vec!["-b", branch, "--", &path, &start.rev],
+        None => vec!["--", &path, branch],
+    };
+    let mut plain = [&["worktree", "add"][..], &what[..]].concat();
+    let mut refusal = None;
+    if let Some(cache) = cache {
+        let empty = [&["worktree", "add", "--no-checkout"][..], &what[..]].concat();
+        let made = git(repo, &empty, QUICK).await?;
+        if made.ok() {
+            if cache.fill(folder, repo.cfg).await == Filled::Yes {
+                return post_checkout(At {
+                    dir: folder,
+                    ..repo
+                })
+                .await;
+            }
+            // The branch stays, so the plain checkout below only opens it.
+            let args = ["worktree", "remove", "--force", "--force", "--", &path];
+            git(repo, &args, CHECKOUT_LIMIT).await?;
+            plain = vec!["worktree", "add", "--", &path, branch];
+        } else {
+            // A plain one is refused for the same reason, but would find the
+            // branch this one made and take it for somebody else's.
+            refusal = Some(made);
+        }
+    }
+    let out = match refusal {
+        Some(out) => out,
+        None => git(repo, &plain, CHECKOUT_LIMIT).await?,
+    };
+    if out.ok() {
+        return Ok(None);
+    }
+    // Somebody else made the branch or the folder in this very moment: theirs
+    // stays. Git's own words only, since a hook can print anything.
+    let refused = |what: &str| {
+        let git_said = |l: &&str| l.starts_with("fatal:") && l.contains("already exists");
+        out.stderr
+            .lines()
+            .filter(git_said)
+            .any(|l| l.contains(what))
+    };
+    if out.code.is_none() {
+        // Stopped half-way, so git could not take its own folder back.
+        let args = ["worktree", "remove", "--force", "--force", "--", &path];
+        let _ = git(repo, &args, CHECKOUT_LIMIT).await;
+    } else if !refused("") && holder(repo, branch).await?.as_deref() == Some(folder) {
+        // Git takes a worktree back itself when its checkout fails. One it
+        // still lists is whole: only the hook after the checkout failed.
+        return Ok(Some(HOOK_FAILED.into()));
+    }
+    // `-b` makes the branch before the folder. It goes only while nothing
+    // has it checked out and it still is where it was made.
+    if let Some(start) = start
+        && !refused("a branch named")
+    {
+        drop_branch(repo, branch, &start.commit).await?;
+    }
+    let detail = out.stderr.trim();
+    Err(FsError::new(
+        "S216",
+        format!("git worktree add failed: {detail}"),
+    ))
+}
+
+#[cfg(test)]
+#[path = "create_tests.rs"]
+mod tests;
