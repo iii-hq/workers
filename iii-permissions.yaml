@@ -159,6 +159,8 @@ rules:
   # reason router::complete itself is denied above), and both functions are
   # console plumbing the page calls on the person's behalf.
   - '!shell::scm::*'
+  # The console makes a new chat's worktree; an agent runs `git worktree add`.
+  - '!shell::worktree::*'
   - '!run::start'
   - '!ade::conversations::*'
   # session-manager: deny-by-default for in-run agents (integration.md §2).
@@ -998,6 +1000,7 @@ rules:
   - '!mesh::configuration-id'
   - '!*::shell::pty::*'
   - '!*::shell::scm::*'
+  - '!*::shell::worktree::*'
   - '!*::shell::ui-state::*'
   - '!*::shell::config-status'
   - '!*::shell::kill-session-jobs'

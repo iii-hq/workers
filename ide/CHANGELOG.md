@@ -4,6 +4,18 @@
 
 ### Added
 
+- **A new worktree shares its files' disk space.** On APFS, Btrfs and XFS,
+  `shell::worktree::create` clones a checkout the worker keeps for that instead
+  of writing every file again; other disks get an ordinary checkout. Up to
+  three are kept per repository, and those of a repository unused for 30 days
+  go. `worktrees.fast_checkout: false` turns it off. Ported from T3 Code (MIT).
+- **The worker makes git worktrees: `shell::worktree::create`.** The IDE page
+  used to run the git commands itself, so nothing else could make the same
+  worktree. The page now calls the function. A new branch without a start
+  point begins at the newest commit the remote has of the default branch,
+  fetched first, where it used to begin at the local branch, however old that
+  was. A remote that cannot be fetched, local commits the remote does not
+  have, and a failing `post-checkout` hook come back as a note.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When

@@ -21,6 +21,9 @@ import { basename } from './paths'
 // shell::exec_bg if worktrees carry build folders too big to delete in that.
 const TREE_TIMEOUT_MS = 120_000
 
+/** Outwaits the worker's own limits for a fetch and a checkout. */
+const CREATE_TIMEOUT_MS = 660_000
+
 /** `git status` that lists untracked files even where the repository sets
     `status.showUntrackedFiles=no` (they go with the folder all the same), and
     reads without taking index.lock, which a git writing there at that moment
@@ -356,12 +359,25 @@ export async function switchPath(host: Host, list: WorktreeList, target: Worktre
   }
 }
 
-/** `wt switch --create`: a worktree for `branch` at `<repo>.<branch>`. It
-    checks out the branch when it exists, and otherwise creates the branch
-    from `from`, or from the default branch. A branch that already has a
-    worktree just gets that worktree back. Starting from a remote branch
-    (`origin/x`) sets it as the new branch's upstream, as `git branch` does. */
-export async function createWorktree(host: Host, list: WorktreeList, branch: string, from?: string): Promise<Worktree> {
+interface CreatedWorktree {
+  path: string
+  branch: string
+  /** One sentence the person should read, such as an unreachable remote. */
+  note?: string
+}
+
+/** `wt switch --create`: a worktree for `branch` at `<repo>.<branch>`, made
+    by the worker. It checks out the branch when it exists, and otherwise
+    creates it from `from`, or from the newest commit the remote has of the
+    default branch. A branch that already has a worktree just gets that
+    worktree back. Starting from a remote branch (`origin/x`) sets it as the
+    new branch's upstream, as `git branch` does. */
+export async function createWorktree(
+  host: Host,
+  list: WorktreeList,
+  branch: string,
+  from?: string,
+): Promise<Worktree & { note?: string }> {
   const name = branch.trim()
   // A branch a stopped rebase or bisect holds has its worktree already.
   const existing = list.worktrees.find((wt) => branchOf(wt) === name)
@@ -371,47 +387,22 @@ export async function createWorktree(host: Host, list: WorktreeList, branch: str
   if (existing) return existing
   const main = list.worktrees[0]
   if (!main) throw new Error('not a git repository')
-  // `<repo>.<branch>` beside a submodule would land in the superproject.
-  if (main.submodule) throw new Error('worktrees of a submodule are not supported')
-  // It expands `@{-1}` and the like into another branch's name: take only
-  // names that stand for themselves.
-  const valid = await run(host, main.path, ['check-ref-format', '--branch', name], 'git check-ref-format')
-  if (valid.stdout.trim() !== name) throw new Error(`${name} is not a plain branch name`)
-  const path = worktreePathFor(main.path, name)
-  const taken = await workspaceValidate(host, path).then(
-    () => true,
-    () => false,
+  const made = await host.iii.call<CreatedWorktree>(
+    'shell::worktree::create',
+    // A start point the person picked is meant as it is here.
+    { path: main.path, branch: name, ...(from === undefined ? {} : { base: from, from_remote: false }) },
+    { timeoutMs: CREATE_TIMEOUT_MS },
   )
-  if (taken) throw new Error(`${path} already exists`)
-  const known = await git(host, main.path, ['rev-parse', '--verify', '--quiet', `refs/heads/${name}`])
-  // An existing branch keeps its own history: a start point only makes sense for a new one.
-  if (from !== undefined && known.exit_code === 0) throw new Error(`${name} exists already; open it instead`)
-  const start = from ?? list.defaultBranch ?? 'HEAD'
-  if (from !== undefined) {
-    const valid = await git(host, main.path, [
-      'rev-parse',
-      '--verify',
-      '--quiet',
-      '--end-of-options',
-      `${from}^{commit}`,
-    ])
-    if (from.startsWith('-') || valid.exit_code !== 0) throw new Error(`${from} is not a commit`)
+  return {
+    path: made.path,
+    branch: made.branch,
+    main: false,
+    bare: false,
+    locked: false,
+    prunable: false,
+    dirty: false,
+    ...(made.note === undefined ? {} : { note: made.note }),
   }
-  try {
-    await run(
-      host,
-      main.path,
-      known.exit_code === 0 ? ['worktree', 'add', path, name] : ['worktree', 'add', '-b', name, path, start],
-      'git worktree add',
-      TREE_TIMEOUT_MS,
-    )
-  } catch (err) {
-    // `-b` makes the branch before the folder, so a failed add leaves it
-    // behind. `-d` takes it back, and keeps one that already holds commits.
-    if (known.exit_code !== 0) await git(host, main.path, ['branch', '-d', name])
-    throw err
-  }
-  return { path, branch: name, main: false, bare: false, locked: false, prunable: false, dirty: false }
 }
 
 /** Resolves when `wt` can be removed; otherwise throws why not, in a few
