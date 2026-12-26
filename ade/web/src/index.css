@@ -378,6 +378,15 @@
      fill, a border, or body text. */
   --color-workdir: var(--chart-2);
   --color-workdir-muted: color-mix(in oklab, var(--chart-2) 12%, transparent);
+  /* The focus ring and the five chart colours, for a page's own charts too.
+     Not in the inline theme below: what stands there is a variable on the page
+     only while something of the console's happens to use it as one. */
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
   /* ── Glyph tones ──────────────────────────────────────────────────────
      Identity tints for a 16px glyph beside a label — the agent-profile
      color in the conversation tree, a folder or scope mark in a worker's
@@ -2422,20 +2431,12 @@
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
-  --color-muted-foreground: var(--muted-foreground);
   --color-accent-foreground: var(--color-accent-fg);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
   --color-destructive-ink: var(--destructive-ink);
   --color-border: var(--border);
   --color-input: var(--input);
-  --color-ring: var(--ring);
-  --color-chart-1: var(--chart-1);
-  --color-chart-2: var(--chart-2);
-  --color-chart-3: var(--chart-3);
-  --color-chart-4: var(--chart-4);
-  --color-chart-5: var(--chart-5);
-  --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar-primary: var(--sidebar-primary);
   --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);

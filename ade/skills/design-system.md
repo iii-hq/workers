@@ -383,6 +383,7 @@ with its own values as fallbacks. Section titles sit one weight step above row l
 | --- | --- | --- |
 | `Button` | One button: shadcn `components/shadcn/button.tsx`. Three action looks — `default` (solid `primary` ink), `secondary` (hairline `border` on `card`, `muted` hover; `outline` is an alias), `destructive` (solid `destructive`/alert, white label) — all `rounded-xl`, Inter `text-sm` medium, `sm`/`default`/`lg` = 28/32/36. `ghost`, `link` and `icon*` sizes are icon-only/toolbar chrome. The console-ui `Button` (`ui/Button.tsx`) is a thin wrapper: primary/wiggle→default, secondary/pill/terminal→secondary, destructive→destructive, ghost/icon→ghost; sm/md/lg→default/lg/lg | One `default` per view; never hand-roll a `bg-primary`/`bg-ink` `<button>` |
 | `IconButton` | `Button` size icon + required `label`, `tooltip` (false hides), `tooltipSide` | Never icon-only without a label |
+| `Pressable` | The control without a look (`ui/Pressable.tsx`): a real button with the shared focus ring and disabled state, for a row, a card or a chip the page paints itself | Anything that looks like a button is `Button`; never a hand-made `<button>`. A worker page reads `host.components.Pressable` and falls back: older consoles lack it |
 | `Tooltip` | `label` shorthand, or `TooltipTrigger` + `TooltipContent` (`side`, default bottom); ink pill with page-colour text, and inside it the `ink*`, `surface*`, `edge`, panel and shadcn `foreground` tokens are inverted (`INVERSE_INK` in `lib/neutral-surface`), so content written for the page — a worker's `color: var(--color-ink)` help copy — reads on the pill in both themes | Don't tooltip a bare ✕; don't set colours on tooltip content to fight the pill |
 | `DropdownMenu` + `Trigger`/`Content`/`Group`/`Item`/`Label`/`Separator`, `CheckboxItem` (toggle, `onSelect` + `preventDefault` keeps it open), `RadioGroup`/`RadioItem` (one choice), `Sub`/`SubTrigger`/`SubContent` (a setting row that pushes into a submenu) | Radix menu on `panel-raised`, `shadow-floating`; check in the left gutter, tree caret on a sub-trigger | Destructive last; no Menubar — one trigger per menu |
 
@@ -444,7 +445,7 @@ with its own values as fallbacks. Section titles sit one weight step above row l
 | `useContainerNarrow({ below })` | `{ ref, narrow }` from a ResizeObserver on the pane (default 720) |
 | `usePaneState(key, initial)` | `useState` mirrored to localStorage; key it by `paneId` |
 | `useCopyFlash(text, ms)` | `{ state: idle\|copied\|failed, copy }` |
-| `useWorkerLive({ iii, sources, fetch, handlerId })` | Fetch once, refetch on every call of the observed `sources` (`'fn::id'` or `{ function_id, args?, filters? }`); without observers, re-read on tab focus |
+| `useWorkerLive({ iii, sources, fetch, handlerId, remember?, onEvent? })` | Fetch once, refetch after calls of the observed `sources`, one read at a time (`'fn::id'` or `{ function_id, args?, filters? }`); without observers, re-read on tab focus; `remember` keeps the last answer for the next visit, `fresh: false` until it is read again |
 | `useDebounce(value, ms)` | The value once it stops changing for `ms` (remote queries) |
 | `useSplitDrag({ horizontal, begin, move, step })` | Pointer + arrow-key handlers for a `role="separator"` |
 | `formatRelative`, `formatDuration`, `formatBytes` | `42s`, `2m 05s`, `1.0 MiB` — binary units with a space |
@@ -478,6 +479,23 @@ The six hooks are `@iii-dev/console-ui/hooks`; the formatters are `@iii-dev/cons
 | Mono vs sans | Values in `font-mono`, labels in sans; never a whole panel in mono |
 | Function-call cards | `MetaRow` first, `ActionLine` per reported action, body in `fcall-chrome` (console) |
 | Theme | Read `useTheme()`; never branch on `prefers-color-scheme` yourself |
+
+## Names, keys and risk
+
+A page is used with a keyboard, heard through a screen reader and worked by agents, who find a
+control by its name.
+
+- **Every control has a name:** its words, `label` on an `IconButton`, a `<label>` or
+  `aria-label` on a field. Inside `SettingsField`, spread the props it hands to `renderControl`;
+  that is what ties the label to the control. A placeholder and a tooltip are no names.
+- **Name the thing, not only the action,** where a list repeats it: `Remove ${name}`, not five
+  times `Remove`.
+- **Use the shared part, its keyboard comes with it:** arrows, Home and End, typing to find,
+  Escape, focus that returns. A clickable `<div>` has none of it.
+- **A control that takes something away for good, sends, publishes or pays says so:**
+  `risky="Deletes the table and its rows"`, one sentence for the person, about what happens and
+  not about the button. `risky={false}` where the word sounds worse than it is ("Remove filter").
+  It marks the control and asks nothing: what needs a question still needs `ConfirmDialog`.
 
 ## Do / Don't
 

@@ -1,5 +1,6 @@
 import { Button as ButtonPrimitive } from '@base-ui/react/button'
 import { cva, type VariantProps } from 'class-variance-authority'
+import { type Risky, riskAttribute } from '@/lib/risky'
 import { cn } from '@/lib/utils'
 
 /*
@@ -90,11 +91,14 @@ function Button({
   className,
   variant = 'default',
   size = 'default',
+  risky,
   ...props
-}: ButtonPrimitive.Props & VariantProps<typeof buttonVariants>) {
+}: ButtonPrimitive.Props &
+  VariantProps<typeof buttonVariants> & { risky?: Risky }) {
   return (
     <ButtonPrimitive
       data-slot="button"
+      {...riskAttribute(risky)}
       className={cn(buttonVariants({ variant, size, className }))}
       {...props}
     />

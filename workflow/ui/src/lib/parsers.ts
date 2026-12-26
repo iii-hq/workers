@@ -14,7 +14,7 @@
  * JSON. Mirrors the worker:: / shell:: parser modules.
  */
 import { unwrapEnvelope } from '@iii-dev/console-ui/format'
-import { z } from 'zod'
+import * as z from 'zod'
 
 export { unwrapEnvelope }
 
