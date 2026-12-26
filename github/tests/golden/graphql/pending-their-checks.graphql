@@ -1,0 +1,19 @@
+query($search: String!, $after: String) {
+  search(query: $search, type: ISSUE, first: 10, after: $after) { issueCount pageInfo { endCursor } nodes { ...PullChecks ... on PullRequest { number headRefOid repository { nameWithOwner } } } }
+}
+fragment PullChecks on PullRequest { commits(last: 1) { nodes { commit { oid statusCheckRollup { ...Checks } } } } }
+fragment Checks on StatusCheckRollup {
+  contexts(first: 100) {
+    totalCount
+    checkRunCountsByState { state count }
+    statusContextCountsByState { state count }
+    nodes {
+      __typename
+      ... on CheckRun {
+        name status conclusion startedAt
+        checkSuite { workflowRun { databaseId event workflow { name } } }
+      }
+      ... on StatusContext { context state createdAt }
+    }
+  }
+}

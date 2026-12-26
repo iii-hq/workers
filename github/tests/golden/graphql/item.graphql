@@ -2,11 +2,11 @@ query($owner: String!, $name: String!, $number: Int!, $before: String) {
   viewer { ...Who url }
   rateLimit { limit remaining resetAt }
   repository(owner: $owner, name: $name) {
-    viewerPermission squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed viewerDefaultMergeMethod deleteBranchOnMerge
+    viewerPermission squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed viewerDefaultMergeMethod deleteBranchOnMerge autoMergeAllowed
     issueOrPullRequest(number: $number) {
       __typename
       ... on PullRequest {
-        ...PullCard body closedAt mergedAt mergedBy { ...Who } mergeCommit { abbreviatedOid }
+        ...PullCard ...PullRuns body closedAt mergedAt mergedBy { ...Who } mergeCommit { abbreviatedOid }
         headRefName baseRefName isCrossRepository isMergeQueueEnabled isInMergeQueue
         viewerDidAuthor viewerCanClose viewerCanReopen viewerCanEnableAutoMerge
         due: milestone { ...Progress }
@@ -53,6 +53,11 @@ query($owner: String!, $name: String!, $number: Int!, $before: String) {
     }
   }
 }
+fragment PullRuns on PullRequest { commits(last: 1) { nodes { commit { statusCheckRollup { ...Runs } } } } }
+fragment Runs on StatusCheckRollup { contexts(first: 100) { nodes {
+  ... on CheckRun { completedAt detailsUrl }
+  ... on StatusContext { targetUrl }
+} } }
 fragment Tied on PullRequest { __typename number title state repository { nameWithOwner } }
 fragment Threads on PullRequestReviewThreadConnection { nodes {
   isResolved isOutdated path line startLine originalLine diffSide
@@ -71,14 +76,17 @@ fragment Checks on StatusCheckRollup {
     nodes {
       __typename
       ... on CheckRun {
-        databaseId name status conclusion startedAt completedAt detailsUrl
+        name status conclusion startedAt
         checkSuite { workflowRun { databaseId event workflow { name } } }
       }
-      ... on StatusContext { context state targetUrl createdAt }
+      ... on StatusContext { context state createdAt }
     }
   }
 }
-fragment PullCard on PullRequest {
+fragment PullCard on PullRequest { ...PullText ...PullMerge ...PullChecks }
+fragment PullMerge on PullRequest { mergeable mergeStateStatus reviewDecision }
+fragment PullChecks on PullRequest { commits(last: 1) { nodes { commit { oid statusCheckRollup { ...Checks } } } } }
+fragment PullText on PullRequest {
   __typename number title url state isDraft createdAt updatedAt body
   repository { nameWithOwner }
   author { ...Who }
@@ -86,7 +94,6 @@ fragment PullCard on PullRequest {
   labels(first: 20) { ...Labels }
   milestone { number title }
   additions deletions changedFiles
-  mergeable mergeStateStatus reviewDecision
   autoMergeRequest { mergeMethod }
   comments(last: 1) { totalCount nodes { author { ...Who } body createdAt } }
   reviewRequests(first: 10) { nodes { requestedReviewer {
@@ -101,7 +108,6 @@ fragment PullCard on PullRequest {
   asked: timelineItems(last: 10, itemTypes: [REVIEW_REQUESTED_EVENT]) { nodes {
     ... on ReviewRequestedEvent { createdAt actor { ...Who } requestedReviewer { ... on User { login } } }
   } }
-  commits(last: 1) { nodes { commit { oid statusCheckRollup { ...Checks } } } }
 }
 fragment IssueCard on Issue {
   __typename number title url issueState: state stateReason createdAt updatedAt body

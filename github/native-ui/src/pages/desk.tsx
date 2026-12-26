@@ -2,90 +2,70 @@
 
 import {
   type Accessor,
-  Avatar,
   Button,
+  Chip,
   Column,
   createEffect,
-  createList,
   createMemo,
   createSignal,
   Divider,
   EmptyState,
   For,
-  type Hue,
   IconButton,
   iii,
   type JSX,
-  List,
   ListDetail,
-  ListRow,
-  lastPerKey,
   type NodeRef,
   Page,
   Row,
   Scroll,
-  Segmented,
   Sheet,
   Show,
   Text,
-  TextField,
   Timestamp,
-  type Tone,
 } from '@iii-dev/native-ui'
-import { cardMenu, openRepo } from '../actions'
-import { type Card, type Item, keyOf, type Person, type Ref, urlOf } from '../model/api'
-import { count, nameOf, notRead, shortRepo } from '../model/say'
-import { Gone, InFront, stillIn, useSeen } from '../seen'
-import { artifactsSlot, itemSlot, overviewSlot, usePages, useSlot } from '../store'
-import { KeptBack, LabelBadge, LateLine, LoadMore, nothingWaits, Read, Section, under, Who } from '../ui'
+import type { MenuItem } from '../actions'
+import { type Item, keyOf, type Ref } from '../model/api'
+import { count, nameOf } from '../model/say'
+import { Gone, InFront, isRead, stillIn, useSeen } from '../seen'
+import { artifactsSlot, itemSlot, overviewSlot, type Paged, useFirst, useSlot } from '../store'
+import { KeptBack, keptSaid, LabelBadge, LateLine, LoadMore, nothingWaits, Read, Section, under, Who } from '../ui'
 import { IssueFooter, IssueSide, IssueView } from './issue'
 import { itemMenu } from './item'
-import { About, type Answers, Checks, FileList, PullFooter, PullView, Size, Stands, Strip, Ties } from './pull'
+import { About, type Answers, Checks, FileList, PullFooter, PullView, Stands, Strip, Ties } from './pull'
 import { NewIssue } from './repo'
-import { itemRow, matches } from './repos'
-import { Answer, comments, Talk } from './shared'
-
-interface DeskRow {
-  key: string
-  kind: 0 | 1
-  title: string
-  detail: string
-  tone: Tone
-  who: string
-  icon: string | null
-  hue: Hue
-  on: boolean
-  at: number | null
-}
+import { Find, type Group, isOpen, type Looking, matches, Sections, Steps } from './sections'
+import { Answer, comments, ReadItem, Size, Talk } from './shared'
 
 /** Everything open costs a reading per repository. */
 const MOST = 12
 
-export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; children?: JSX.Element }) {
-  const pending = usePages()
+export function DeskPage(props: {
+  of: Paged
+  by: Looking
+  /** The buttons over the page, with what the menu has besides. */
+  actions: (own: () => MenuItem[]) => JSX.Element
+  children?: JSX.Element
+}) {
   const [every, setEvery] = createSignal(false)
-  const [query, setQuery] = createSignal('')
   const [picked, setPicked] = createSignal<Ref | null>(null)
   const [writing, setWriting] = createSignal(false)
-  const me = () => pending.value()?.viewer as Person
-  const repos = () => pending.value()?.repos ?? []
+  const value = () => props.of.value()
+  const repos = () => value()?.repos ?? []
   const mine = createMemo(() => repos().reduce((n, r) => n + r.items.length, 0))
   const all = createMemo(() => repos().reduce((n, r) => n + r.prs + r.issues, 0))
-  /** What waits is one list, the last updated first; everything open is by repository. */
-  const newest = createMemo(() =>
-    repos()
-      .flatMap((r) => r.items)
-      .filter((c) => matches(c, query(), me()))
-      .sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0)),
-  )
-  const groups = createMemo(() =>
-    repos()
-      .map((r, i) => {
-        const o = every() && i < MOST ? overviewSlot(r.repo, {}).value() : null
-        const cards = every() ? [...(o?.prs ?? []), ...(o?.issues ?? [])] : r.items
-        return { repo: r.repo, problem: r.problem, cards: cards.filter((c) => matches(c, query(), me())) }
-      })
-      .filter((g) => g.cards.length || (g.problem && !query().trim())),
+  const groups = createMemo<Group[]>(() =>
+    every()
+      ? repos().map((r, i) => {
+          const o = i < MOST ? overviewSlot(r.repo, {}).value() : null
+          const cards = [...(o?.prs ?? []), ...(o?.issues ?? [])]
+          return {
+            repo: r.repo,
+            problem: r.problem,
+            cards: cards.filter((c) => matches(c, props.by.query(), props.by.me())),
+          }
+        })
+      : props.by.groups(),
   )
   // Two at a time: twelve answers at once are too much for one step of the script.
   const turn = createMemo(() => {
@@ -95,57 +75,29 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
     })
     return Math.min(MOST, at < 0 ? MOST : at + 2)
   })
-  const flat = createMemo(() => (every() ? groups().flatMap((g) => g.cards) : newest()))
+  const flat = createMemo(() => groups().flatMap((g) => (isOpen(g.repo, props.by) ? g.cards : [])))
   // The one beside the list stays until the person moves on, also the first, which nobody picked.
-  const now = createMemo<Ref | null>((was) => (pending.value() ? (picked() ?? was ?? flat()[0] ?? null) : null))
+  // One that only this device had goes when what was read has it no more.
+  let lent = false
+  const now = createMemo<Ref | null>((was) => {
+    const p = value()
+    if (!p || picked()) return p ? picked() : null
+    if (was && !(lent && !stillIn(p, was))) {
+      if (isRead(p, was)) lent = false
+      return was
+    }
+    lent = p.kept
+    return flat()[0] ?? null
+  })
   createEffect(() => {
-    if (!pending.value()) setPicked(null)
+    if (!value()) setPicked(null)
   })
   /** What it says of the one beside the list once that left it. */
   const left = () => {
-    const [p, r] = [pending.value(), now()]
-    return !!p && !!r && !query().trim() && !every() && !stillIn(p, r)
+    const [p, r] = [value(), now()]
+    return !!p && !!r && !props.by.some() && !every() && !stillIn(p, r)
   }
   const key = () => (now() ? keyOf(now() as Ref) : '')
-  const rows = createList<DeskRow>({ key: 'key', kind: 'kind' })
-  createEffect(() => {
-    const out: DeskRow[] = []
-    const add = (c: Card, place = '') => {
-      const r = itemRow(c, me())
-      out.push({
-        key: r.key,
-        kind: 1,
-        title: r.title,
-        detail: place + r.detail,
-        tone: r.tone,
-        who: r.who,
-        icon: r.icon,
-        hue: r.hue,
-        on: r.key === key(),
-        at: r.at,
-      })
-    }
-    if (!every()) for (const c of newest()) add(c, `${shortRepo(c.repo)} · `)
-    for (const g of groups()) {
-      // One that could not be read says so, also under the list.
-      if (!every() && !g.problem) continue
-      out.push({
-        key: g.repo,
-        kind: 0,
-        title: g.repo,
-        detail: g.problem ? notRead(g.problem) : String(g.cards.length),
-        tone: g.problem ? 'warning' : 'muted',
-        who: shortRepo(g.repo),
-        icon: null,
-        hue: 'none',
-        on: false,
-        at: null,
-      })
-      if (every()) for (const c of g.cards) add(c)
-    }
-    rows.set(lastPerKey(out, 'key'))
-  })
-  const card = (k: string): Card | undefined => flat().find((c) => keyOf(c) === k)
   const step = (by: number) => {
     const list = flat()
     const at = list.findIndex((c) => keyOf(c) === key())
@@ -153,45 +105,36 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
     if (next) setPicked(next)
   }
   let answers: Answers | null = null
-  let more: NodeRef | undefined
-  const under = () =>
-    pending.value()
-      ? mine()
-        ? `${mine()} ${mine() === 1 ? 'waits' : 'wait'} for you in ${count(repos().filter((r) => r.items.length).length, 'repository', 'repositories')}`
-        : nothingWaits(pending).title
-      : undefined
+  const roomy = () => !under(1100)
   return (
     <Page
-      title="GitHub"
-      subtitle={under()}
+      title={mine() ? `${mine()}${props.of.more() ? '+' : ''} ${mine() === 1 ? 'waits' : 'wait'} for you` : 'GitHub'}
+      subtitle={
+        value()
+          ? keptSaid(props.of) ||
+            (mine()
+              ? `in ${count(repos().filter((r) => r.items.length).length, 'repository', 'repositories')}`
+              : nothingWaits(props.of).title)
+          : undefined
+      }
       actions={
         <>
-          <Button
-            testTag="go-through"
-            kind="outline"
-            small
-            visible={mine() > 0}
-            onPress={() => void iii.nav.push('next')}
-          >
-            Go through them
-          </Button>
           <Button
             testTag="new-issue"
             kind="outline"
             small
             icon="plus"
-            visible={repos().length > 0}
+            visible={roomy() && repos().length > 0}
+            enabled={!value()?.kept}
             onPress={() => setWriting(true)}
           >
             New issue
           </Button>
-          <IconButton
-            testTag="more"
-            ref={more}
-            icon="ellipsis-vertical"
-            label="More"
-            onPress={() => props.onSettings(more ?? null)}
-          />
+          {props.actions(() =>
+            roomy() || !repos().length || value()?.kept
+              ? []
+              : [['New issue', 'plus', () => setWriting(true)] as MenuItem],
+          )}
         </>
       }
       shortcuts={[
@@ -216,82 +159,40 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
         showDetail={!!now()}
         list={
           <Column weight={1}>
-            <Column gap={10} padding={[12, 16]}>
-              <Segmented
-                testTag="which"
-                options={
-                  pending.value()
-                    ? [`For you ${mine()}${pending.more() ? '+' : ''}`, `All open ${all()}`]
-                    : ['For you', 'All open']
-                }
-                selected={every() ? 1 : 0}
-                onSelect={(i: number) => setEvery(i === 1)}
+            <Show when={props.by.finding()}>
+              <Find by={props.by} />
+            </Show>
+            <Steps by={props.by} off={every()} onPick={() => setEvery(false)}>
+              <Chip
+                testTag="step-open"
+                text={`Everything open ${all()}`}
+                selected={every()}
+                onPress={() => setEvery(true)}
               />
-              <TextField
-                testTag="query"
-                leadingIcon="search"
-                placeholder="A title, a number, a person"
-                value={query()}
-                clearable
-                autocorrect={false}
-                onChange={setQuery}
-              />
-            </Column>
-            <LateLine of={pending} />
-            <KeptBack problems={pending.value()?.problems} />
-            <Read of={pending}>
-              <List
+            </Steps>
+            <LateLine of={props.of} />
+            <KeptBack problems={value()?.problems} />
+            <Read of={props.of}>
+              <Sections
                 testTag="desk-list"
-                weight={1}
-                source={rows}
-                templates={[
-                  (row) => (
-                    <ListRow
-                      title={row.title}
-                      leading={<Avatar name={row.who} shape="rounded" size={28} />}
-                      trailing={<Text role="codeSmall" tone={row.tone} text={row.detail} />}
-                      onPress={(r: DeskRow) => openRepo(r.key)}
-                    />
-                  ),
-                  (row) => (
-                    <ListRow
-                      title={row.title}
-                      subtitle={row.detail}
-                      subtitleTone={row.tone}
-                      selected={row.on}
-                      leading={<Avatar name={row.who} hue={row.hue} icon={row.icon} size={28} />}
-                      trailing={<Timestamp at={row.at} style="short" role="codeSmall" tone="muted" />}
-                      onPress={(r: DeskRow) => setPicked(card(r.key) ?? null)}
-                      onLongPress={(r: DeskRow) => {
-                        const c = card(r.key)
-                        if (c) void cardMenu(c)
-                      }}
-                    />
-                  ),
-                ]}
+                of={props.of}
+                by={props.by}
+                groups={groups()}
+                every={every()}
+                on={key()}
+                onPress={setPicked}
                 footer={
                   <Show when={!every()}>
-                    <LoadMore of={pending} />
+                    <LoadMore of={props.of} />
                   </Show>
-                }
-                empty={
-                  <EmptyState
-                    testTag="empty"
-                    icon="inbox"
-                    title={
-                      query().trim() ? 'Nothing with that' : every() ? 'Nothing is open' : nothingWaits(pending).title
-                    }
-                    description={
-                      query().trim()
-                        ? 'It looks in titles, numbers and people.'
-                        : every()
-                          ? `In the ${count(Math.min(repos().length, MOST), 'repository', 'repositories')} looked at.`
-                          : nothingWaits(pending).detail
-                    }
-                  />
                 }
               />
             </Read>
+            <Column visible={mine() > 0} padding={[8, 16, 12, 16]}>
+              <Button testTag="go-through" kind="primary" onPress={() => void iii.nav.push('next')}>
+                Go through them
+              </Button>
+            </Column>
           </Column>
         }
         detail={
@@ -305,22 +206,26 @@ export function DeskPage(props: { onSettings: (anchor: NodeRef | null) => void; 
           </Show>
         }
         emptyDetail={
-          <EmptyState
-            icon="git-pull-request"
-            title={nothingWaits(pending).title}
-            description={
-              nothingWaits(pending).sure
-                ? 'What does shows here, with what to do about it.'
-                : nothingWaits(pending).detail
-            }
-          />
+          // Before anything is read nobody knows whether something waits.
+          <Show when={props.of.value()}>
+            <EmptyState
+              testTag="none-beside"
+              icon="git-pull-request"
+              title={nothingWaits(props.of).title}
+              description={
+                nothingWaits(props.of).sure
+                  ? 'What does shows here, with what to do about it.'
+                  : nothingWaits(props.of).detail
+              }
+            />
+          </Show>
         }
       />
       <Sheet testTag="writing" open={writing()} title="New issue" onDismiss={() => setWriting(false)}>
         <Show when={writing()}>
           <NewIssue
             repo={now()?.repo ?? repos()[0]?.repo ?? ''}
-            among={pending}
+            among={props.of}
             triage
             onDone={() => setWriting(false)}
           />
@@ -347,13 +252,14 @@ function One(props: { at: Ref; left: boolean; next?: () => void; bind: (a: Answe
     </Show>
   )
   const artifacts = useSlot(() => (item.value()?.pull ? artifactsSlot(props.at) : null))
+  useFirst(() => props.at, artifacts.value)
   // Beside a list: under this the state goes over the text, as on a phone.
   const tight = () => under(1100)
   props.bind(null)
   let more: NodeRef | undefined
   return (
     <InFront.Provider value={seen}>
-      <Read of={item} on={urlOf(props.at)}>
+      <ReadItem of={item} at={props.at}>
         {(i: Accessor<Item>) => (
           <Show
             when={!tight()}
@@ -421,7 +327,7 @@ function One(props: { at: Ref; left: boolean; next?: () => void; bind: (a: Answe
             </Row>
           </Show>
         )}
-      </Read>
+      </ReadItem>
     </InFront.Provider>
   )
 }

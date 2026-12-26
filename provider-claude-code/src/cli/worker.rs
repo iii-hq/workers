@@ -91,6 +91,9 @@ pub struct Worker {
     /// since 1970): above every earlier worker's, so a `rev` never goes back
     /// for the same item across a restart (H26).
     pub(crate) bg_base: u64,
+    /// The mode each conversation's transcript last named, for
+    /// `claude-code::permissions::check`.
+    pub(crate) modes_seen: Mutex<HashMap<String, crate::cli::check::Seen>>,
     /// Tests: the engine calls made, each answered `{}` instead of sent
     /// (None: sent, to an engine that is not there).
     #[cfg(test)]
@@ -488,6 +491,9 @@ impl Worker {
                 // never bypass, its own settings, cards only the person
                 // answers (`delegated.rs`, H32).
                 delegation: true,
+                // An iii side chat of the conversation may do what it may:
+                // `claude-code::permissions::check` (`check.rs`, H38).
+                side_chats: true,
             },
         };
         serde_json::to_value(description).unwrap_or_default()
@@ -678,6 +684,7 @@ impl Worker {
             stream_on: AtomicBool::new(false),
             resumed,
             boot_error: std::sync::OnceLock::new(),
+            modes_seen: Mutex::default(),
             settings: std::sync::OnceLock::new(),
             save_pending: AtomicBool::new(false),
             saving: Mutex::new(()),
@@ -1082,6 +1089,22 @@ fn register_permissions(worker: &Arc<Worker>) {
                 }
             }),
             surface::PERMISSIONS_LIST_ID,
+        )
+        .metadata(internal()),
+    );
+    let w = worker.clone();
+    iii.register_function(
+        surface::PERMISSIONS_CHECK_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::PermissionsCheckRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not a check request: {e}")))?;
+                    crate::cli::check::answer(w, request).await
+                }
+            }),
+            surface::PERMISSIONS_CHECK_ID,
         )
         .metadata(internal()),
     );
