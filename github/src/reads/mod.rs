@@ -12,6 +12,7 @@ pub mod files;
 pub mod gh;
 pub mod item;
 mod kept;
+pub mod linked;
 pub mod media;
 pub mod overview;
 pub mod pending;
@@ -147,6 +148,13 @@ pub fn register_all(iii: &IIIClient, cell: &ConfigCell) {
         media::MEDIA_DESC,
         |c, r| async move { media::media(&c, &r).await },
     );
+    register(
+        iii,
+        cell,
+        linked::LINKED_ID,
+        linked::LINKED_DESC,
+        |c, r| async move { linked::read(&c, &r).await },
+    );
 }
 
 /// The wire surface of the reads, in registration order.
@@ -187,6 +195,10 @@ pub fn catalog() -> Vec<FunctionSpec> {
             artifacts::ARTIFACT_DESC,
         ),
         spec::<media::MediaRequest, media::MediaResponse>(media::MEDIA_ID, media::MEDIA_DESC),
+        spec::<linked::LinkedRequest, linked::LinkedResponse>(
+            linked::LINKED_ID,
+            linked::LINKED_DESC,
+        ),
     ]
 }
 
@@ -228,6 +240,8 @@ pub fn documents() -> Vec<(&'static str, String)> {
             "commit create",
             crate::functions::commits::COMMIT_MUTATION.into(),
         ),
+        ("linked items", linked::query(2)),
+        ("own host", who::HOST_QUERY.into()),
     ]
 }
 
@@ -690,6 +704,70 @@ mod demo {
                 .await
                 .contains("has not been merged")
         );
+    }
+
+    #[tokio::test]
+    async fn linked_items_answer_together() {
+        let mut day = Day::new().await;
+        let of = |kind: &str, host: &str, scope: &str, key: &str| json!({ "id": format!("{scope}#{key}"), "kind": kind, "host": host, "scope": scope, "key": key });
+        let ask = |items: Vec<Value>| asked::<linked::LinkedRequest>(json!({ "items": items }));
+        let calls = |day: &Day| {
+            let state = std::fs::read_to_string(&day.state).unwrap();
+            let state: Value = serde_json::from_str(&state).unwrap();
+            state["calls"].as_array().map_or(0, Vec::len)
+        };
+        let shop = |kind, key| of(kind, "github.com", "acme/shop", key);
+        let items = vec![
+            shop("pull_request", "482"),
+            shop("issue", "478"),
+            // A pull request at the address of an issue.
+            shop("issue", "475"),
+            shop("issue", "9999"),
+            of("issue", "github.com", "acme/gone", "1"),
+            of("issue", "github.com", "acme/shop\") { id } }", "1"),
+        ];
+        let got = linked::read(&day.cfg, &ask(items.clone())).await.unwrap();
+        let got = serde_json::to_value(got).unwrap();
+        let items_read = got["items"].as_array().unwrap();
+        let ids: Vec<_> = items_read.iter().map(|i| &i["id"]).collect();
+        assert_eq!(ids, ["acme/shop#482", "acme/shop#478", "acme/shop#475"]);
+        assert_eq!(
+            got["items"][0]["checks"],
+            json!({ "total": 5, "passed": 4, "failed": 1, "running": 0 })
+        );
+        assert_eq!(got["items"][1]["state"], json!({ "category": "open" }));
+        assert!(got["items"][1].get("checks").is_none());
+        assert_eq!(got["items"][2]["state"], json!({ "category": "merged" }));
+        assert_eq!(calls(&day), 2, "which host it is on, and all of them");
+        // Of another host nothing is asked, and its own is remembered.
+        let other = of("issue", "ghe.example.com", "acme/shop", "478");
+        let got = linked::read(&day.cfg, &ask(vec![other.clone()])).await;
+        assert!(got.unwrap().items.is_empty());
+        assert_eq!(calls(&day), 2);
+        let both = ask(vec![other, shop("issue", "478")]);
+        let got = linked::read(&day.cfg, &both).await.unwrap();
+        assert_eq!(got.items.len(), 1);
+        assert_eq!(calls(&day), 3);
+        // Twenty with each query, in the order they were asked for.
+        let many: Vec<_> = (0..45)
+            .map(|n| {
+                let mut one = shop("issue", "478");
+                one["id"] = json!(n.to_string());
+                one
+            })
+            .collect();
+        let got = linked::read(&day.cfg, &ask(many)).await.unwrap();
+        let ids: Vec<u32> = got.items.iter().map(|i| i.id.parse().unwrap()).collect();
+        assert_eq!(ids, Vec::from_iter(0..45));
+        assert_eq!(calls(&day), 6);
+        // Too many, and nobody signed in.
+        let many = ask(vec![shop("issue", "478"); 51]);
+        assert!(linked::read(&day.cfg, &many).await.is_err());
+        day.cfg.token = "nobody".into();
+        match linked::read(&day.cfg, &ask(items)).await.unwrap_err() {
+            Error::Remote { code, .. } => assert_eq!(code, "not_signed_in"),
+            other => panic!("{other}"),
+        }
     }
 
     #[tokio::test]

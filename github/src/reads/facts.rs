@@ -462,7 +462,7 @@ impl Outcome {
 
     /// The same for `checkRunCountsByState`, whose states are a status or a
     /// conclusion.
-    fn of_count(state: &str) -> Self {
+    pub(crate) fn of_count(state: &str) -> Self {
         match state {
             "IN_PROGRESS" | "QUEUED" | "PENDING" | "WAITING" | "REQUESTED" | "EXPECTED" => {
                 Self::Running
@@ -486,59 +486,68 @@ pub struct Check {
     pub link: Option<String>,
 }
 
-/// The checks of a rollup, one per name, workflow and event (the last run of
+/// The nodes of a rollup, one per name, workflow and event (the last run of
 /// each), as `gh pr checks` does.
-pub(crate) fn checks(rollup: &Value) -> Vec<Check> {
-    let mut seen: Vec<(String, Check)> = Vec::new();
+pub(crate) fn last_runs(rollup: &Value) -> Vec<&Value> {
+    let mut seen: Vec<(String, Option<&str>, &Value)> = Vec::new();
     for node in nodes(&rollup["contexts"]) {
-        let (key, check) = if node["__typename"] == "StatusContext" {
-            let name = text(&node["context"]);
-            (
-                format!("status/{name}"),
-                Check {
-                    name,
-                    workflow: None,
-                    outcome: Outcome::of_status(node["state"].as_str().unwrap_or("")),
-                    started_at: some(&node["createdAt"]),
-                    completed_at: None,
-                    run_id: None,
-                    link: some(&node["targetUrl"]),
-                },
-            )
+        let (key, at) = if node["__typename"] == "StatusContext" {
+            let key = format!("status/{}", text(&node["context"]));
+            (key, &node["createdAt"])
         } else {
             let run = &node["checkSuite"]["workflowRun"];
-            let name = text(&node["name"]);
-            let workflow = some(&run["workflow"]["name"]);
-            (
-                format!(
-                    "run/{name}/{}/{}",
-                    workflow.as_deref().unwrap_or(""),
-                    run["event"].as_str().unwrap_or("")
-                ),
-                Check {
-                    name,
-                    workflow,
-                    outcome: Outcome::of_run(
-                        node["status"].as_str().unwrap_or(""),
-                        node["conclusion"].as_str().unwrap_or(""),
-                    ),
-                    started_at: some(&node["startedAt"]),
-                    completed_at: some(&node["completedAt"]),
-                    run_id: run["databaseId"].as_u64(),
-                    link: some(&node["detailsUrl"]),
-                },
-            )
+            let key = format!(
+                "run/{}/{}/{}",
+                text(&node["name"]),
+                text(&run["workflow"]["name"]),
+                text(&run["event"])
+            );
+            (key, &node["startedAt"])
         };
-        match seen.iter_mut().find(|(k, _)| *k == key) {
+        let at = at.as_str().filter(|at| !at.is_empty());
+        match seen.iter_mut().find(|(k, _, _)| *k == key) {
             // A run that has not started has no time: it is the newer one.
-            Some((_, old)) if check.started_at.is_none() || check.started_at >= old.started_at => {
-                *old = check;
+            Some((_, before, last)) if at.is_none() || at >= *before => {
+                *before = at;
+                *last = node;
             }
             Some(_) => {}
-            None => seen.push((key, check)),
+            None => seen.push((key, at, node)),
         }
     }
-    seen.into_iter().map(|(_, check)| check).collect()
+    seen.into_iter().map(|(_, _, node)| node).collect()
+}
+
+fn check(node: &Value) -> Check {
+    if node["__typename"] == "StatusContext" {
+        return Check {
+            name: text(&node["context"]),
+            workflow: None,
+            outcome: Outcome::of_status(node["state"].as_str().unwrap_or("")),
+            started_at: some(&node["createdAt"]),
+            completed_at: None,
+            run_id: None,
+            link: some(&node["targetUrl"]),
+        };
+    }
+    let run = &node["checkSuite"]["workflowRun"];
+    Check {
+        name: text(&node["name"]),
+        workflow: some(&run["workflow"]["name"]),
+        outcome: Outcome::of_run(
+            node["status"].as_str().unwrap_or(""),
+            node["conclusion"].as_str().unwrap_or(""),
+        ),
+        started_at: some(&node["startedAt"]),
+        completed_at: some(&node["completedAt"]),
+        run_id: run["databaseId"].as_u64(),
+        link: some(&node["detailsUrl"]),
+    }
+}
+
+/// The checks of a rollup, each as its last run.
+pub(crate) fn checks(rollup: &Value) -> Vec<Check> {
+    last_runs(rollup).into_iter().map(check).collect()
 }
 
 /// [`Checks`] of a rollup (null when the commit has none). Past the hundred

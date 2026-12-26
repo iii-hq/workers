@@ -78,14 +78,25 @@ pub(crate) struct Answer {
     pub missing: Vec<(usize, Problem)>,
 }
 
-/// Run `gh api graphql` with the query and its variables on stdin, so that no
-/// value is read as a flag, a file or a number.
+/// What GitHub answers to a query, read by [`read_answer`].
 pub(crate) async fn graphql(
     cfg: &Config,
     host: Option<&str>,
     query: &str,
     variables: Value,
 ) -> Result<Answer, Error> {
+    read_answer(ask(cfg, host, query, variables).await?)
+}
+
+/// Run `gh api graphql` with the query and its variables on stdin, so that no
+/// value is read as a flag, a file or a number. The body comes as GitHub sent
+/// it, with its `errors`.
+pub(crate) async fn ask(
+    cfg: &Config,
+    host: Option<&str>,
+    query: &str,
+    variables: Value,
+) -> Result<Value, Error> {
     let mut args = args(["api", "graphql", "--input", "-"]);
     push_host(&mut args, host);
     let body = json!({ "query": query, "variables": variables }).to_string();
@@ -96,11 +107,7 @@ pub(crate) async fn graphql(
         out = run(cfg, &args, Some(body)).await?;
     }
     // gh exits 1 when the answer carries `errors`; the body is on stdout.
-    let body: Option<Value> = serde_json::from_str(out.stdout.trim()).ok();
-    match body {
-        Some(body) => read_answer(body),
-        None => Err(classify(&out)),
-    }
+    serde_json::from_str(out.stdout.trim()).map_err(|_| classify(&out))
 }
 
 /// Before a read that GitHub gave up on is asked again.
@@ -162,11 +169,18 @@ pub(crate) fn read_answer(mut body: Value) -> Result<Answer, Error> {
     })
 }
 
+/// What one of the `errors` of an answer says, in this worker's words.
+pub(crate) fn code_of(error: &Value) -> &'static str {
+    let said = |field: &str| error[field].as_str().unwrap_or_default();
+    graphql_code(said("type"), said("message"))
+}
+
 fn graphql_code(kind: &str, message: &str) -> &'static str {
     match kind {
         "INSUFFICIENT_SCOPES" => "missing_scope",
         "NOT_FOUND" => "not_found",
-        "RATE_LIMITED" => "rate_limited",
+        // It sends the one, and documents the other.
+        "RATE_LIMIT" | "RATE_LIMITED" => "rate_limited",
         "FORBIDDEN" if message.contains("SAML") => "saml",
         "FORBIDDEN" => "forbidden",
         _ => text_code(message),

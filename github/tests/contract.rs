@@ -98,11 +98,11 @@ fn gh_bin_prefers_the_configured_path() {
     assert_eq!(c.gh_bin(), "/opt/homebrew/bin/gh");
 }
 
-/// 32 curated functions + exec + api + info + 5 webhook monitoring operations + 5 writes and 10 reads of the native UI + a branch and a commit. The exact ids and order are pinned in
+/// 32 curated functions + exec + api + info + 5 webhook monitoring operations + 5 writes and 10 reads of the native UI + a branch and a commit + linked-items. The exact ids and order are pinned in
 /// tests/schemas.rs; this is the cheap headcount.
 #[test]
 fn catalog_covers_the_full_surface() {
-    assert_eq!(catalog().len(), 58);
+    assert_eq!(catalog().len(), 59);
 }
 
 /// `allowed_hosts` is in force from the start, not from its first change.

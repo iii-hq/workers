@@ -1,0 +1,20 @@
+query($o0: String!, $n0: String!, $k0: Int!, $o1: String!, $n1: String!, $k1: Int!) {
+  r0: repository(owner: $o0, name: $n0) { item: issueOrPullRequest(number: $k0) { ...Linked } }
+  r1: repository(owner: $o1, name: $n1) { item: issueOrPullRequest(number: $k1) { ...Linked } }
+}
+fragment Linked on IssueOrPullRequest {
+  ... on PullRequest {
+    title url state isDraft
+    commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) {
+      totalCount
+      checkRunCountsByState { state count }
+      statusContextCountsByState { state count }
+      nodes {
+        __typename
+        ... on CheckRun { name status conclusion startedAt checkSuite { workflowRun { event workflow { name } } } }
+        ... on StatusContext { context state createdAt }
+      }
+    } } } } }
+  }
+  ... on Issue { title url issueState: state stateReason }
+}
