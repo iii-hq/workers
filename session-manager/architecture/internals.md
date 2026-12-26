@@ -186,7 +186,36 @@ Record per line, discriminated by `type`:
   entry writes *and* updates (full snapshot at the new revision), leaf moves.
   Replay is last-wins per key (last meta, last record per entry id, last
   leaf). Streaming a long reply therefore appends one entry record per
-  update; there is **no compaction** today (see §11).
+  update; the superseded ones go when the file is trimmed.
+- **Trims.** After an append, a file holding at least 16 MiB of superseded
+  lines, and more of them than live ones, is rewritten without them in the
+  background, one file at a time. The live lines go to
+  `<encoded_session_id>.jsonl.trim` without the cache lock; lines appended
+  meanwhile are copied after them, and the file is renamed into place under
+  the lock. All but the last few lines are synced before the rename, those
+  right after it. A rewrite or a delete in between drops the copy; a failed
+  trim leaves the file as it is and is tried again 16 MiB later. A shutdown,
+  and an adapter change to another folder or to a bridge, retire the store,
+  which ends its trims. A file with a whole line the index lacks (a record of
+  another version, or a write of another process) is not trimmed until a replay
+  reads every line, and entries and the meta keep fields this version does not
+  know.
+  The new file gets the owner, group and mode of the old one; where the worker
+  may not set them, there is no trim. Access lists beyond the mode are not
+  copied.
+- **One cache per folder.** After an adapter change the old store finishes its
+  requests while a new one may be on the same folder, under another spelling of
+  its path. `FsStore::open` gives all stores of the process on one folder the
+  same cache, with its lock and its index. Every append, trim and delete is made
+  under that lock, so none works from an index that another store has made
+  stale. This does not reach another process on the same folder, nor the same
+  folder mounted twice.
+- **Leftover copies.** The first store a process opens on a folder removes the
+  `*.jsonl.trim` files a crash left there, and deleting a chat's entries or meta
+  removes its copy. Both only try: a copy that cannot be removed is logged and
+  stays, with the text in it. Where that text has to be gone, check that no such
+  file is left. A version without trims does not know them: after going back to
+  one, stop the worker and remove them by hand.
 - **Deletes rewrite or remove.** `delete_entries` / `delete_meta` rewrite
   the file from the live snapshot via tmp-file + rename; when the session
   state becomes empty the file is removed. `delete_active_leaf` appends a
@@ -504,10 +533,8 @@ III_ENGINE_WS_URL=ws://127.0.0.1:<port> cargo test --test bdd -- --tags @engine
 
 ## 11. Sharp edges and known limitations
 
-- **No JSONL compaction.** Heavy streaming appends one full entry snapshot
-  per update; files grow until the session is deleted (deletes rewrite). If
-  this bites, add compaction on load (rewrite when live records ≪ lines) —
-  the tmp+rename machinery already exists in `persist_snapshot`.
+- **A file is trimmed only after an append** (§5.2): a large one nobody
+  writes to again keeps its superseded lines until it is deleted.
 - **`session::list` is O(all sessions)** — full meta scan + in-memory sort
   per call. Fine for thousands of sessions; an index is a backend concern if
   it ever isn't.
