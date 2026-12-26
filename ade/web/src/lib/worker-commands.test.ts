@@ -10,7 +10,8 @@ const row = (worker: string, command: object, id = `${worker}::command`) => ({
   worker_name: worker,
   metadata: { internal: true, command },
 })
-const parse = (...functions: object[]) => parseWorkerCommands({ functions })
+const parse = (...functions: object[]) =>
+  parseWorkerCommands({ functions }).commands
 const none = new Set<string>()
 
 describe('parseWorkerCommands', () => {
@@ -41,7 +42,23 @@ describe('parseWorkerCommands', () => {
     for (const worker of ['a b', 'skill']) {
       expect(parse(row(worker, { name: 'x', description: 'x' }))).toEqual([])
     }
-    expect(parseWorkerCommands(null)).toEqual([])
+    expect(parseWorkerCommands(null)).toEqual({ commands: [], refused: [] })
+  })
+
+  // Prevents: a command that never shows, and an author who can't find out why.
+  it('says why it leaves one out', () => {
+    const why = (worker: string, command: unknown, id?: string) =>
+      parseWorkerCommands({ functions: [row(worker, command as object, id)] })
+        .refused
+    expect(why('kanban', { name: 'Stand up' })).toEqual([
+      expect.stringMatching(/^kanban::command is no command: `name` has to be/),
+    ])
+    expect(why('kanban', 'standup')[0]).toContain('`name`')
+    expect(why('a b', { name: 'x' }, 'c d::x')[0]).toContain('worker')
+    expect(why('skill', { name: 'x' })[0]).toContain('/skill:')
+    // A function without one is none, and nothing to talk about.
+    expect(why('kanban', undefined)).toEqual([])
+    expect(why('kanban', { name: 'standup' })).toEqual([])
   })
 
   // Prevents: a command that never shows, because its worker kept the SDK's

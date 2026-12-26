@@ -226,14 +226,18 @@ describe('a command of a worker', () => {
     expect(host.say).toHaveBeenCalledWith('kanban: done, with no answer.')
   })
 
-  // Prevents: half of a long text in the composer, sent as if it were all.
-  it('refuses an answer it cannot put into the composer whole', async () => {
+  // Prevents: half of a long text in the composer, sent as if it were all, and
+  // a broken command that looks done.
+  it('refuses an answer of another shape, or one that does not fit', async () => {
     await chat()
-    for (const [insert, why] of [
-      ['x'.repeat(20_001), '20001 characters'],
-      [7, 'no text'],
+    for (const [answer, why] of [
+      [{ insert: 'x'.repeat(20_001) }, '20001 characters'],
+      [{ insert: 7 }, '`insert` that is no text'],
+      [{ notice: ['done'] }, '`notice` that is no text'],
+      ['done', 'no object'],
+      [['done'], 'no object'],
     ] as const) {
-      call.mockResolvedValue({ insert })
+      call.mockResolvedValue(answer)
       await run('/standup Friday')
       expect(host.giveBack).toHaveBeenLastCalledWith({
         text: '/standup Friday',
