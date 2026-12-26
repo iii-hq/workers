@@ -1,3 +1,7 @@
+import { existsSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { registerWorker } from 'iii-sdk'
 import { createWrapped, type Request } from './wrapped.ts'
 
@@ -43,6 +47,42 @@ iii.registerFunction('wrapped::report', (input: Request) => wrapped(input), {
     required: ['report', 'titles', 'unread_chats'],
   },
 })
+
+const ASSETS: Readonly<Record<string, { file: string; kind: string; contentType: string }>> = {
+  'wrapped/page.js': { file: 'page.js', kind: 'script', contentType: 'text/javascript' },
+  'wrapped/styles.css': { file: 'styles.css', kind: 'style', contentType: 'text/css' },
+}
+
+/** The page lies beside the published bundle, and in `ui/dist` in a source checkout. */
+const here = dirname(fileURLToPath(import.meta.url))
+const uiDir = existsSync(join(here, 'page.js')) ? here : join(here, '..', 'ui', 'dist')
+
+iii.registerFunction(
+  'wrapped::ui-content',
+  async ({ path }: { path: string }) => {
+    const asset = Object.hasOwn(ASSETS, path) ? ASSETS[path] : undefined
+    if (!asset) throw new Error(`unknown ui asset: ${path}`)
+    return { content: await readFile(join(uiDir, asset.file), 'utf8'), content_type: asset.contentType }
+  },
+  {
+    description: 'Serve the Wrapped page.',
+    metadata: { internal: true, title: 'Serve the Wrapped page' },
+    request_format: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+    response_format: {
+      type: 'object',
+      properties: { content: { type: 'string' }, content_type: { type: 'string' } },
+      required: ['content', 'content_type'],
+    },
+  },
+)
+
+for (const [path, { kind }] of Object.entries(ASSETS)) {
+  iii
+    .observe({ function_id: 'ade::ui::asset', args: { kind, path } }, 'wrapped::ui-content')
+    .onStateChange((state, reason) => {
+      if (state === 'error') console.error(`ui asset ${path} rejected: ${reason?.code} ${reason?.message ?? ''}`)
+    })
+}
 
 console.log('wrapped worker connected')
 

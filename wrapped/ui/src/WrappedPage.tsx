@@ -1,0 +1,98 @@
+import { Button, type Host, type PageRenderProps, useTheme } from '@iii-dev/console-ui'
+import { useEffect, useState } from 'react'
+import { MIN_PROMPTS, type Response } from '../../src/report/types'
+import { StartPage } from './StartPage'
+import { WrappedStory } from './story/WrappedStory'
+
+/** A year of thousands of chats takes a while the first time. */
+const TIMEOUT_MS = 180_000
+
+type State = { is: 'reading' } | { is: 'ready'; year: Response } | { is: 'failed'; why: string }
+
+export function WrappedPage({ host, visible }: { host: Host } & Partial<PageRenderProps>) {
+  const theme = useTheme()
+  const [state, setState] = useState<State>({ is: 'reading' })
+  const [attempt, setAttempt] = useState(0)
+  const [playing, setPlaying] = useState(false)
+
+  // `attempt` counts the person's "Try again".
+  useEffect(() => {
+    let isOpen = true
+    host.iii
+      .call<Response>(
+        'wrapped::report',
+        { time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone },
+        { timeoutMs: TIMEOUT_MS },
+      )
+      .then(
+        (year) => isOpen && setState({ is: 'ready', year }),
+        (cause) => isOpen && setState({ is: 'failed', why: cause instanceof Error ? cause.message : String(cause) }),
+      )
+    return () => {
+      isOpen = false
+    }
+  }, [host, attempt])
+
+  if (playing && state.is === 'ready') {
+    return (
+      <WrappedStory
+        report={state.year.report}
+        titles={state.year.titles}
+        appearance={theme}
+        isVisible={visible !== false}
+        onClose={() => setPlaying(false)}
+      />
+    )
+  }
+  if (state.is === 'failed') {
+    return (
+      <StartPage
+        title="Your year could not be read."
+        actions={
+          <>
+            <p>{state.why}</p>
+            <Button
+              className="hz-button"
+              onClick={() => {
+                setState({ is: 'reading' })
+                setAttempt((count) => count + 1)
+              }}
+            >
+              Try again
+            </Button>
+          </>
+        }
+      />
+    )
+  }
+  if (state.is === 'ready' && state.year.report.prompts < MIN_PROMPTS) {
+    return (
+      <StartPage
+        title="Not enough prompts yet."
+        actions={
+          <p>
+            {state.year.report.prompts} of the {MIN_PROMPTS} a look back at {state.year.report.year} needs.
+          </p>
+        }
+      />
+    )
+  }
+  const unread = state.is === 'ready' ? state.year.unread_chats : 0
+  return (
+    <StartPage
+      title="Your year in iii."
+      actions={
+        <>
+          <p>
+            {unread > 0
+              ? `${unread} ${unread === 1 ? 'chat' : 'chats'} could not be read and ${unread === 1 ? 'is' : 'are'} not counted.`
+              : 'Counted where your iii runs, from times, models and costs. Never from what was said.'}
+          </p>
+          <Button className="hz-button" disabled={state.is === 'reading'} onClick={() => setPlaying(true)}>
+            {state.is === 'reading' ? 'Reading your year…' : 'Start'}
+          </Button>
+        </>
+      }
+    />
+  )
+}

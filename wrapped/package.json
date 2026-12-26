@@ -11,7 +11,8 @@
   "packageManager": "pnpm@11.13.1",
   "scripts": {
     "build": "pnpm run build:bundle",
-    "build:bundle": "node scripts/build-bundle.mjs",
+    "build:bundle": "pnpm run build:ui && node scripts/build-bundle.mjs",
+    "build:ui": "pnpm --dir .. --filter @iii-workers/wrapped-ui... install --frozen-lockfile && pnpm --dir .. --filter @iii-workers/wrapped-ui run build",
     "typecheck": "tsc",
     "test": "tsc && node --test \"tests/*.test.ts\"",
     "start": "node dist/bundle/index.mjs"

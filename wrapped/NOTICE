@@ -1,6 +1,6 @@
 Parts of this worker come from T3 Code (https://github.com/pingdotgg/t3code):
-the numbers in `src/report`, changed to read iii's chats and to compare nobody
-with other people. T3 Code is under this licence:
+the numbers in `src/report` and the story in `ui`, changed to read iii's chats
+and to compare nobody with other people. T3 Code is under this licence:
 
 MIT License
 

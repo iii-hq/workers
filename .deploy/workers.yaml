@@ -2847,6 +2847,8 @@ workers:
       - build:bundle
       include:
       - dist/bundle/index.mjs
+      - dist/bundle/page.js
+      - dist/bundle/styles.css
       - iii.worker.yaml
       - NOTICE
     publish: true

@@ -8,12 +8,26 @@ Everything is counted where your iii runs, from times, models and costs.
 `session::messages` is asked for `content: "usage"`, which leaves out what was
 said, and nothing is sent anywhere. Nobody is compared with other people.
 
-## Look at a year
+## Look at your year
 
-Add the worker, then ask for the report:
+Add the worker, then open **Wrapped** from the command palette and press
+**Start**:
 
 ```bash
 iii call compose::add worker=wrapped
+```
+
+The story plays by itself. The arrow keys, a swipe or the buttons turn a slide,
+Space pauses, and Escape goes back to the start. A slide with nothing true to
+say is left out. Point at a chart to see the numbers behind it.
+
+It ends with a card you can copy or save as a picture. The card says how much
+you prompted and which models did the work. It has no money, project, chat or
+machine name on it.
+
+## Get the numbers
+
+```bash
 iii call wrapped::report --json '{ "time_zone": "Europe/Zurich" }'
 ```
 
@@ -80,5 +94,5 @@ pnpm run build:bundle
 The tests make up a whole year in [`tests/made-up.ts`](tests/made-up.ts). Never
 put a real one there.
 
-The numbers and their rules come from [T3 Code](https://github.com/pingdotgg/t3code),
+The numbers, their rules and the drawings come from [T3 Code](https://github.com/pingdotgg/t3code),
 whose licence is in [`NOTICE`](NOTICE).

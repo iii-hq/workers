@@ -1,7 +1,11 @@
 #!/usr/bin/env node
-/** The publishable shape: one `dist/bundle/index.mjs` with the worker and its dependencies inside it. */
+/**
+ * The publishable shape: one `dist/bundle/index.mjs` with the worker and its
+ * dependencies inside it, and the page's two assets beside it. `build:bundle`
+ * builds the page into `ui/dist` first.
+ */
 
-import { readFile } from 'node:fs/promises'
+import { copyFile, readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
@@ -51,3 +55,7 @@ await build({
   plugins: [inlinePackageJson],
   logLevel: 'info',
 })
+
+for (const file of ['page.js', 'styles.css']) {
+  await copyFile(join(root, 'ui', 'dist', file), join(bundleDir, file))
+}
