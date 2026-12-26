@@ -154,7 +154,8 @@ impl New<'_> {
     pub fn broke_off(mut self, mut why: FsError) -> FsError {
         if let Err(stays) = self.undo() {
             let place = self.made.place.display();
-            why.message = format!("{} The folder {place} stays: {stays}.", why.message);
+            let message = why.message.trim_end_matches('.');
+            why.message = format!("{message}. The folder {place} stays: {stays}.");
         }
         if let Some(key) = self.key {
             key.forget();
@@ -169,8 +170,11 @@ impl New<'_> {
             return Ok(());
         }
         let readme = readme(self.name);
-        if !only_ours(&self.made, &readme) || !is_unused(&place.join(".git")) {
+        if !only_ours(&self.made, &readme) {
             return Err(io::Error::other("something else is in it by now"));
+        }
+        if !is_unused(&place.join(".git")) {
+            return Err(io::Error::other("somebody may have worked in it by now"));
         }
         take_away(place, &readme)
     }
@@ -265,6 +269,8 @@ fn is_unused(git: &Path) -> bool {
             .starts_with("[remote")
     };
     let on_a_branch = text("HEAD").is_some_and(|head| head.is_empty() || head.starts_with("ref: "));
+    // A commit can be left that no branch has any more.
+    let no_log = text("logs/HEAD").is_some_and(|log| log.is_empty());
     let no_remote = text("config").is_some_and(|config| !config.lines().any(is_remote));
     let mut refs = walkdir::WalkDir::new(git.join("refs")).into_iter();
     let no_ref = refs.all(|entry| match entry {
@@ -273,7 +279,15 @@ fn is_unused(git: &Path) -> bool {
             .io_error()
             .is_some_and(|e| e.kind() == ErrorKind::NotFound),
     });
-    on_a_branch && no_remote && no_ref && gone(&git.join("packed-refs"))
+    on_a_branch && no_log && no_remote && no_ref && gone(&git.join("packed-refs"))
+}
+
+/// Whether a killed git left a lock that the next commit would stop at.
+pub fn has_a_left_lock(git: &Path) -> bool {
+    let is_lock = |path: &Path| path.extension().is_some_and(|end| end == "lock");
+    let refs = walkdir::WalkDir::new(git.join("refs"));
+    let mut refs = refs.into_iter().flatten();
+    git.join("HEAD.lock").exists() || refs.any(|entry| is_lock(entry.path()))
 }
 
 /// Each thing by its name, so that what somebody adds meanwhile stays, and the

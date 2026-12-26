@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use super::super::guard::NO_GIT;
+use super::super::restart::REMEMBERED_MS;
 use super::super::testing::*;
 use super::*;
 
@@ -435,18 +436,21 @@ async fn the_same_key_goes_on_where_a_killed_worker_stopped() {
 async fn a_folder_that_cannot_be_finished_does_not_hold_its_key() {
     let w = world();
     w.person(PERSON);
-    let click = key(&w, "a click").await;
-    let new = begun(&w, "web", &click).await;
-    sh(&new.made.place, &["init", "-q"]);
-    let lock = new.made.place.join(".git/index.lock");
-    write(&lock, "");
-    killed(new);
-    drop(click);
-    let new = made(&w, with_key(&w, "web", "a click")).await;
-    assert_eq!(Path::new(&new.path), w.projects.join("web-2"));
-    assert!(new.commit.is_some() && lock.exists());
-    let again = made(&w, with_key(&w, "web", "a click")).await;
-    assert_eq!(again, new);
+    let locks = ["index.lock", "HEAD.lock", "refs/heads/main.lock"];
+    for (name, lock) in ["web", "app", "api"].into_iter().zip(locks) {
+        let click = key(&w, name).await;
+        let new = begun(&w, name, &click).await;
+        sh(&new.made.place, &["init", "-q"]);
+        let lock = new.made.place.join(".git").join(lock);
+        write(&lock, "");
+        killed(new);
+        drop(click);
+        let new = made(&w, with_key(&w, name, name)).await;
+        assert_eq!(Path::new(&new.path), w.projects.join(format!("{name}-2")));
+        assert!(new.commit.is_some() && lock.exists());
+        let again = made(&w, with_key(&w, name, name)).await;
+        assert_eq!(again, new);
+    }
 }
 
 /// The one before can still be ending when the next one starts. The system's
@@ -519,6 +523,7 @@ fn git_is_not_led_elsewhere_by_the_workers_environment() {
         "GIT_OBJECT_DIRECTORY",
         "GIT_ALTERNATE_OBJECT_DIRECTORIES",
         "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
     ] {
         assert!(taken.iter().any(|taken| taken == name), "{name}: {taken:?}");
     }

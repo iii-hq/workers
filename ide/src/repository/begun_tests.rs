@@ -54,9 +54,12 @@ fn a_git_folder_with_work_or_a_remote_in_it_is_used() {
     write(&stash.join("a.txt"), "b");
     sh(&stash, &["stash", "-q"]);
     sh(&stash, &["update-ref", "-d", "refs/heads/main"]);
+    let logged = new("logged");
+    commit(&logged, "a.txt", "a");
+    sh(&logged, &["update-ref", "-d", "refs/heads/main"]);
     let remote = new("remote");
     sh(&remote, &["remote", "add", "origin", "https://git.test/a"]);
-    for place in [work, packed, detached, stash, remote] {
+    for place in [work, packed, detached, stash, logged, remote] {
         assert!(!is_unused(&place.join(".git")), "{}", place.display());
     }
 }

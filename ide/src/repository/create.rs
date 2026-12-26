@@ -14,7 +14,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
-use super::begun::{Key, New, README, only_ours, readme, write_readme};
+use super::begun::{Key, New, README, has_a_left_lock, only_ours, readme, write_readme};
 use super::guard::{FORGOTTEN, person};
 use super::name::folder_name;
 use super::place::{self, Made};
@@ -228,6 +228,9 @@ async fn fill(
     if !new.goes && git(at, &HEAD, QUICK).await?.ok() {
         return Ok(answer(at, branch, None).await);
     }
+    if !new.goes && has_a_left_lock(&place.join(".git")) {
+        return Err(cannot("git was killed in it and left a lock"));
+    }
     write_readme(place, new.name)?;
     // The person can ignore such files everywhere, or refuse their line ends.
     let add = ["-c", "core.safecrlf=false", "add", "--force", "--", README];
@@ -277,7 +280,8 @@ async fn answer(at: At<'_>, asked: &str, failure: Option<CommitFailure>) -> Crea
 fn branch_in(git: &Path) -> Option<String> {
     let head = fs::read_to_string(git.join("HEAD")).ok()?;
     let branch = head.trim().strip_prefix("ref: refs/heads/")?;
-    Some(branch.into())
+    // What stands there when the refs are kept in another way.
+    (branch != ".invalid").then(|| branch.into())
 }
 
 fn commit_in(git: &Path, branch: &str) -> Option<String> {
@@ -355,6 +359,7 @@ fn asking(at: At<'_>, args: &[&str]) -> Result<Command, FsError> {
     for name in FORGOTTEN {
         command.env_remove(name);
     }
+    command.env_remove("GIT_CONFIG_COUNT");
     person(&mut command);
     if let Some(around) = at.dir.parent() {
         command.env("GIT_CEILING_DIRECTORIES", around);
