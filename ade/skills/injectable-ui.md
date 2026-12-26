@@ -14,12 +14,13 @@ never restate one). Behavior across widths and forms: `ade/design-console-ui`.
 ## How it works
 
 A worker observes `ade::ui::asset` once per asset, with args
-`{ kind: 'script' | 'style' | 'module', path }` naming the asset (`module` for
+`{ kind: 'script' | 'style' | 'module' | 'form', path }` naming the asset (`module` for
 code loaded on demand) and its content function as the target, which serves
 `{content}` for `{path}`. The ADE worker calls the content function through the
 observer, hashes and serves those bytes, then pushes changes to open tabs.
 Tabs `import()` scripts and call their default `setup(host)`; styles load as
-scoped `<link>` assets; modules load only when a script calls
+scoped `<link>` assets; a form is imported the same way as a script, but only
+when its worker's settings open; modules load only when a script calls
 `host.importModule(path)`. A new observer of a path hot-reloads it. Observing
 is deployment; disconnect is teardown.
 
@@ -300,6 +301,31 @@ the scripts that import them (`ConsoleUi` does), and retry a rejected import
 with backoff, since the registration may still be landing (the ide terminal
 does).
 
+### Settings forms loaded when opened
+
+A script whose only job is a settings form ships as a `form` asset, so no tab
+downloads it before someone opens those settings:
+
+```ts
+iii.observe(
+  { function_id: 'ade::ui::asset', args: { kind: 'form', path: 'mywork/settings.js' } },
+  'mywork::ui-content',
+)
+```
+
+- The script is the same as any other: it default-exports `setup(host)` and
+  calls `host.configForms.register('mywork', Form)`. The id is the path's first
+  segment, which is how Settings knows whose form it is before the script runs.
+- Keep pages, renderers and everything else in `page.js`: a `form` script does
+  not run in a tab whose user never opens these settings.
+- Register the form in one place: with a second registration for the same
+  worker in `page.js`, the later one wins, and which that is depends on when the
+  settings are opened.
+- A script that fails to load, or registers no form for the worker, shows
+  "Could not load this worker's settings" with a button that imports it again.
+- An ADE before this kind rejects the observer with `INVALID_ARGS`. A worker
+  that also runs there observes the same path as a `script` then.
+
 ## 2. The style asset (`ui/styles.css`)
 
 Plain CSS, **every top-level rule scoped under the worker's wrapper
@@ -454,9 +480,9 @@ reconnect.
 | | |
 |---|---|
 | Function | `ade::ui::asset`; never observe the tab-only `ade::ui::on-assets-changed` |
-| Args | `{ "kind": "script" \| "module" \| "style", "path": string }`, nothing else: `script` is ESM JS imported at mount, `module` ESM JS imported only by `host.importModule` (kind `module` in the manifest and tab pushes), `style` CSS |
+| Args | `{ "kind": "script" \| "module" \| "form" \| "style", "path": string }`, nothing else: `script` is ESM JS imported at mount, `form` ESM JS imported when the worker's settings are opened, `module` ESM JS imported only by `host.importModule` (kind `module` in the manifest and tab pushes), `style` CSS |
 | Target | the worker's content function: once the observer is active it receives `{ path }`, in a call of `ade::ui::asset` for that observer alone that the function's deliver hook hands to it |
-| Path rules | lowercase `[a-z0-9._-]` segments, no leading slash, no `.`/`..` segments, ≤ 512 chars; extension must match the kind (`.js` for scripts and modules, `.css`); **convention: first segment = worker name** — it becomes the `data-iii-ui` scope and the only human-readable attribution |
+| Path rules | lowercase `[a-z0-9._-]` segments, no leading slash, no `.`/`..` segments, ≤ 512 chars; extension must match the kind (`.js` for scripts, modules and forms, `.css`); **convention: first segment = worker name** — it becomes the `data-iii-ui` scope and the only human-readable attribution |
 | Content function | input `{ "path": string }` → output `{ "content": string, "content_type"?: string }` |
 | Size cap | 8 MiB per asset — a larger asset's observer is rejected (the driver fails first) |
 | Reload | a new observer of the same path with a changed content hash replaces the asset (the old observer is rejected as `UI_ASSET_SUPERSEDED`); unchanged content is a no-op |

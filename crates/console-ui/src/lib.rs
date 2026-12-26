@@ -106,7 +106,7 @@ pub struct UiContentResult {
     pub content_type: String,
 }
 
-/// The asset kinds the console accepts, with everything they imply.
+/// The asset kinds this builder ships, with everything they imply.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AssetKind {
     Script,

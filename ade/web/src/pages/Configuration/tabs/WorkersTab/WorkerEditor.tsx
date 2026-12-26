@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Button } from '@/components/shadcn/button'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { configurationFormFamily } from '@/lib/configuration-family'
 import {
@@ -83,6 +84,8 @@ export function WorkerEditor({
     uiAssetsStatus,
     formOverride,
   )
+  // A `form` asset is imported now, beside the value, and not before.
+  const formFile = useFormFile(formOverride?.load)
 
   // A transition can commit after an urgent close request. Give every
   // draft (including resets) an identity so the close can wait for it.
@@ -152,7 +155,8 @@ export function WorkerEditor({
   }, [closeRequested, committed, requestCloseSettings])
 
   useEffect(() => {
-    if (draft === undefined) return
+    // A form that loads on opening draws the linked field once it is there.
+    if (draft === undefined || !formOverride) return
     const focusLinkedField = () => {
       const path = fieldPathFromHash(entry.id)
       if (!path) return
@@ -167,7 +171,7 @@ export function WorkerEditor({
       window.cancelAnimationFrame(id)
       window.removeEventListener('hashchange', focusLinkedField)
     }
-  }, [draft, entry.id])
+  }, [draft, entry.id, formOverride])
 
   // Unmount cleanup: tell the shell we're no longer dirty when the
   // editor goes away (e.g. switching workers). Without this, the dirty
@@ -257,8 +261,19 @@ export function WorkerEditor({
           />
         ) : null}
         {!valueQuery.isLoading && !valueQuery.isError && draft !== undefined ? (
-          isFormOverrideLoading ? (
+          isFormOverrideLoading || formFile.state === 'loading' ? (
             <EditorLoading embedded={embedded} />
+          ) : formFile.state === 'failed' ? (
+            <EditorEmptyState
+              title="Could not load this worker's settings"
+              description="The console could not load the interface this worker ships for its settings. It may be restarting."
+              className={embedded ? 'bg-transparent py-8' : undefined}
+              action={
+                <Button type="button" size="sm" onClick={formFile.retry}>
+                  Try again
+                </Button>
+              }
+            />
           ) : formOverride ? (
             <>
               <div
@@ -320,6 +335,32 @@ export function WorkerEditor({
       </div>
     </section>
   )
+}
+
+/**
+ * Imports the script of a form nobody has opened yet. Once it has run, its own
+ * registration replaces the one that carried `load`, and there is nothing left
+ * to wait for.
+ */
+function useFormFile(load: (() => Promise<boolean>) | undefined) {
+  const [failed, setFailed] = useState<typeof load>()
+  const current = useRef(load)
+  const start = useCallback(() => {
+    current.current = load
+    if (!load) return
+    setFailed(undefined)
+    void load().then((done) => {
+      // The worker may have replaced its form meanwhile: that one's own
+      // result counts, not the end of this one.
+      if (!done && current.current === load) setFailed(() => load)
+    })
+  }, [load])
+  useEffect(start, [start])
+  if (!load) return { state: 'none' as const, retry: start }
+  return {
+    state: failed === load ? ('failed' as const) : ('loading' as const),
+    retry: start,
+  }
 }
 
 /**

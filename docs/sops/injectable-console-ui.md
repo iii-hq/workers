@@ -137,6 +137,10 @@ pub fn register(iii: &Arc<IIIClient>) {
   `dist/<name>.js`. The console serves it but never imports it at mount; the
   page calls `host.importModule<typeof import('./<name>')>(path)` and imports
   the library itself only as types (`ade/injectable-ui` › Lazy modules).
+- A worker that observes `ade::ui::asset` itself can ship a script that only
+  registers its settings form as a `form` asset, which the console imports
+  when someone opens those settings (`ade/injectable-ui` › Settings forms
+  loaded when opened). `ConsoleUi` has no method for it yet.
 - Modules come first, in every SDK. The console commits assets in the order
   their observers reach it, and every SDK sends a worker's observers to the
   engine in the order the worker created them, on the first connection and
