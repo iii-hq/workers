@@ -755,7 +755,7 @@ documentation: nothing here was tried with a real key yet.
 do something it hands the work over ("client delegation"), and iii's own loop
 does it in the side chat's session, with a model that is a setting: the
 **consulting model**, any one of the router. It also answers what is typed.
-Which one is the default is still open (choice 1).
+By default it is `gpt-6-luna`, on the key that talks (choice 1).
 
 | # | Decision | Why |
 |---|---|---|
@@ -892,7 +892,8 @@ own](https://code.claude.com/docs/en/permission-modes): deny, ask, allow, mode.
   check gets the words (`argv`), and the function runs those same words
   (`command` and `args`). An operator outside quotes is refused, with how to do it.
   When the check answers with other words (`runs`), those run and are what the
-  card shows. More than 500 words or 32 KB is a card at once.
+  card shows. More than 500 words or 32 KB is a card at once, and so is what took
+  three seconds to look at.
 - *Reads.* The commands that run as a read are a short list, each with the options
   that are known to only read (`echo`, `pwd`, `date`, `ls`, `stat`, `du`, `cat`,
   `head`, `tail`, `wc`, `sort`, `sed -n N,Mp`, `jq`, `diff`, `grep`, `rg`, `find`,
@@ -900,11 +901,17 @@ own](https://code.claude.com/docs/en/permission-modes): deny, ask, allow, mode.
 - *A read runs nothing that a file names.* A script of the project is a file like
   any other, and the side chat may have just written it. So git runs without its
   hooks, `fsmonitor`, index refresh, pager, external diff, `textconv` and gpg
-  (`check/git.rs`), and `rg` without its settings file. Git has no option against
+  (`check/git.rs`), and `rg` without its settings file. A commit is written in one of
+  git's own ways or with placeholders from a list: `%G?` in any form asks gpg. Git has no option against
   a `clean` or `process` filter, a hook in its settings, an object still to be
   fetched, or what a repository inside this one is set to: there it asks. Git
   LFS's own filter, as it installs itself, is let run. The folder of
   `core.hooksPath` is protected like `.git`.
+- *A read has a bound* (`check/cost.rs`), for nothing holds the memory of what the ide
+  runs. `jq` runs with a filter that is a way into the document and a choice of what
+  is there, on up to 1 MiB; a pattern may ask for 250 copies of a part (`{n,m}`) and
+  for no group again (`\1`). In the background, where nothing stops it, no read runs
+  without a question.
 - *A denied file* is denied to every reader: a command that names it, has it as
   the value of an option, or goes through the folder it is in; what git keeps of
   it, under any name or id. A search runs without it (`leaves_out`, put in the
@@ -1063,14 +1070,15 @@ whether its sound comes at the pace it plays (the apps drop none of it when the
 person speaks over it: ahead of its pace, what is queued would still be heard);
 the length of a session; the real count of seconds.
 
-### Open choices
+### Choices, settled on 2026-12-25
 
-| | Choice | Pick |
+| | Choice | Settled |
 |---|---|---|
-| 1 | Who consults by default: an OpenAI model on the same key, or Claude on the conversation's account? Claude keeps the account in step, costs no more and sends OpenAI less, but goes against Anthropic's page. | An OpenAI model until the person answers; the picker offers the rest. |
+| 1 | Who consults by default: an OpenAI model on the same key, or Claude on the conversation's account? Claude keeps the account in step, costs no more and sends OpenAI less, but goes against Anthropic's page. | `openai/gpt-6-luna`; the picker offers the rest. |
 | 2 | Pause after 1 minute of silence, limit of 30 minutes a talk? | Yes, both changeable. |
 | 3 | In `auto`, commands no rule allows: card, or run? | Card. |
-| 4 | In `bypassPermissions`, does the side chat run everything too? Both can then change one folder at once. | Yes, as asked; it is told not to carry on the conversation's work unasked. |
+| 4 | In `bypassPermissions`, does the side chat run everything too? Both can then change one folder at once. | Yes, as the conversation does; it is told not to carry on the conversation's work unasked. |
+| 5 | Does a talk end when the side chat's page closes? | No: it goes on, with its clock in sight, until "End", the pause or the limit. |
 
 ## Milestones
 

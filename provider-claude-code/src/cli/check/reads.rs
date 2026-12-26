@@ -11,6 +11,9 @@
 //! many, [`super::git`]): these run with the options that turn that off,
 //! [`Reading::argv`], and not as they were written.
 
+use std::sync::LazyLock;
+
+use super::cost::{are_light_patterns, is_simple_filter};
 use super::git::{ALWAYS, Named, forced};
 
 /// What a command shows of the files it names.
@@ -123,11 +126,25 @@ enum Value {
     Number,
     /// `10,20`, `10,+5`.
     Range,
-    /// How git writes a commit: `%G…` would run gpg.
+    /// What is looked for ([`are_light_patterns`]).
+    Pattern,
+    /// How git writes a commit ([`FORMAT`]).
     Format,
     /// One of these words.
     Of(&'static [&'static str]),
 }
+
+/// A text in which every `%` is of a known kind, wherever git starts to
+/// read. `%G?`, also as `%+G?` or `%-GK`, runs gpg; of `%%G?` git may read
+/// the second `%` with what follows. A wide column is as much memory.
+static FORMAT: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(concat!(
+        r"^(?:[^%]|%[-+ ]?(?:[HhTtPpDdSsefbBmn]|[ac][nNeElLdDrRtiIsh]",
+        r"|x[0-9a-fA-F]{2}|C(?:red|green|blue|reset|\([a-zA-Z0-9#, ]*\))",
+        r"|[<>]{1,2}\|?\([0-9]{1,3}(?:, ?[lm]?trunc)?\)))*$",
+    ))
+    .expect("static pattern")
+});
 
 fn digits(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit())
@@ -136,15 +153,30 @@ fn digits(s: &str) -> bool {
 impl Value {
     fn takes(self, value: &str) -> bool {
         match self {
-            Value::Text => true,
+            Value::Text | Value::Pattern => true,
             Value::Number => digits(value.strip_prefix('+').unwrap_or(value)),
             Value::Range => value.split_once(',').is_some_and(|(from, to)| {
                 digits(from) && digits(to.strip_prefix('+').unwrap_or(to))
             }),
-            Value::Format => !value.contains("%G"),
+            Value::Format => FORMAT.is_match(value) && is_known_format(value),
             Value::Of(words) => words.contains(&value),
         }
     }
+}
+
+/// Without a `%` it is a name, and one that is not git's own is a setting.
+fn is_known_format(value: &str) -> bool {
+    const OWN: [&str; 7] = [
+        "oneline",
+        "short",
+        "medium",
+        "full",
+        "fuller",
+        "reference",
+        "raw",
+    ];
+    let text = ["format:", "tformat:"].iter().any(|t| value.starts_with(t));
+    value.is_empty() || text || value.contains('%') || OWN.contains(&value)
 }
 
 struct Taken<'a> {
@@ -156,6 +188,8 @@ struct Taken<'a> {
     operands: Vec<&'a str>,
     /// Those after `--`.
     paths: Vec<&'a str>,
+    /// What its options look for.
+    patterns: Vec<&'a str>,
 }
 
 impl Taken<'_> {
@@ -185,6 +219,7 @@ fn take<'a>(args: &[&'a str], known: &Options, dashes: bool) -> Option<Taken<'a>
         said: Vec::new(),
         operands: Vec::new(),
         paths: Vec::new(),
+        patterns: Vec::new(),
     };
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -210,6 +245,8 @@ fn take<'a>(args: &[&'a str], known: &Options, dashes: bool) -> Option<Taken<'a>
                 Some(value) => {
                     let (_, takes) = known.long_valued.iter().find(|(n, _)| *n == name)?;
                     takes.takes(value).then_some(())?;
+                    out.patterns
+                        .extend((*takes == Value::Pattern).then_some(value));
                 }
                 None => known.long.contains(&name).then_some(())?,
             }
@@ -243,11 +280,19 @@ fn take<'a>(args: &[&'a str], known: &Options, dashes: bool) -> Option<Taken<'a>
                 rest
             };
             takes.takes(value).then_some(())?;
+            out.patterns
+                .extend((*takes == Value::Pattern).then_some(value));
             out.options.push(letter.to_string());
             break;
         }
     }
-    Some(out)
+    are_light_patterns(&out.patterns).then_some(out)
+}
+
+/// The words after the first, which is what is looked for.
+fn after_pattern<'a, 'w>(words: &'w [&'a str]) -> Option<&'w [&'a str]> {
+    let (pattern, rest) = words.split_first()?;
+    are_light_patterns(&[*pattern]).then_some(rest)
 }
 
 fn owned(words: &[&str]) -> Vec<String> {
@@ -445,23 +490,6 @@ fn sed(args: &[&str]) -> Option<Reading> {
     })
 }
 
-/// Words of a `jq` filter that read something else: another file, the
-/// variables of the environment.
-pub fn is_a_plain_filter(filter: &str) -> bool {
-    let word = |c: char| c.is_alphanumeric() || c == '_';
-    !filter.split(|c| !word(c)).any(|word| {
-        [
-            "import",
-            "include",
-            "env",
-            "ENV",
-            "modulemeta",
-            "get_search_list",
-        ]
-        .contains(&word)
-    })
-}
-
 fn jq(args: &[&str]) -> Option<Reading> {
     let known = Options {
         flags: "acCehjMnrRsS",
@@ -483,7 +511,7 @@ fn jq(args: &[&str]) -> Option<Reading> {
     };
     let taken = take(args, &known, false)?;
     let (filter, files) = taken.operands.split_first()?;
-    is_a_plain_filter(filter).then(|| Reading {
+    is_simple_filter(filter).then(|| Reading {
         files: owned(files),
         ..Reading::default()
     })
@@ -494,7 +522,7 @@ fn diff(args: &[&str]) -> Option<Reading> {
         flags: "abBdEiNpqrstTuwyZ",
         valued: &[
             ('C', Value::Number),
-            ('I', Value::Text),
+            ('I', Value::Pattern),
             ('U', Value::Number),
             ('W', Value::Number),
             ('x', Value::Text),
@@ -550,7 +578,7 @@ fn grep(args: &[&str]) -> Option<Reading> {
             ('B', Value::Number),
             ('C', Value::Number),
             ('m', Value::Number),
-            ('e', Value::Text),
+            ('e', Value::Pattern),
         ],
         long: &[
             "line-number",
@@ -575,7 +603,7 @@ fn grep(args: &[&str]) -> Option<Reading> {
             ("include", Value::Text),
             ("exclude", Value::Text),
             ("exclude-dir", Value::Text),
-            ("regexp", Value::Text),
+            ("regexp", Value::Pattern),
             ("max-count", Value::Number),
             ("context", Value::Number),
             ("after-context", Value::Number),
@@ -588,7 +616,7 @@ fn grep(args: &[&str]) -> Option<Reading> {
     let taken = take(args, &known, false)?;
     let mut operands = &taken.operands[..];
     if !taken.has(&["e", "regexp"]) {
-        operands = operands.split_first()?.1;
+        operands = after_pattern(operands)?;
     }
     let mut reading = Reading {
         kind: Kind::Search,
@@ -614,10 +642,10 @@ fn ripgrep(args: &[&str]) -> Option<Reading> {
             ('B', Value::Number),
             ('C', Value::Number),
             ('d', Value::Number),
-            ('e', Value::Text),
+            ('e', Value::Pattern),
             ('E', Value::Text),
             ('g', Value::Text),
-            ('j', Value::Number),
+            ('j', THREADS),
             ('m', Value::Number),
             ('M', Value::Number),
             ('r', Value::Text),
@@ -691,7 +719,7 @@ fn ripgrep(args: &[&str]) -> Option<Reading> {
     let mut operands = &taken.operands[..];
     let lists = taken.has(&["files"]);
     if !lists && !taken.has(&["e", "regexp"]) {
-        operands = operands.split_first()?.1;
+        operands = after_pattern(operands)?;
     }
     let mut reading = Reading {
         // Its settings (`RIPGREP_CONFIG_PATH`) may name a program.
@@ -710,6 +738,9 @@ fn ripgrep(args: &[&str]) -> Option<Reading> {
     Some(reading)
 }
 
+/// Each has a stack of its own.
+const THREADS: Value = Value::Of(&["0", "1", "2", "4", "8"]);
+
 const RIPGREP_VALUED: &[(&str, Value)] = &[
     ("after-context", Value::Number),
     ("before-context", Value::Number),
@@ -722,11 +753,11 @@ const RIPGREP_VALUED: &[(&str, Value)] = &[
     ("max-count", Value::Number),
     ("max-depth", Value::Number),
     ("max-filesize", Value::Text),
-    ("regexp", Value::Text),
+    ("regexp", Value::Pattern),
     ("replace", Value::Text),
     ("sort", Value::Text),
     ("sortr", Value::Text),
-    ("threads", Value::Number),
+    ("threads", THREADS),
     ("type", Value::Text),
     ("type-not", Value::Text),
 ];
@@ -812,8 +843,8 @@ const HISTORY: Options = Options {
         ("until", Value::Text),
         ("after", Value::Text),
         ("before", Value::Text),
-        ("author", Value::Text),
-        ("grep", Value::Text),
+        ("author", Value::Pattern),
+        ("grep", Value::Pattern),
         ("date", Value::Text),
         ("format", Value::Format),
         ("pretty", Value::Format),
@@ -923,7 +954,9 @@ fn git(args: &[&str]) -> Option<Reading> {
                 ],
                 ..Options::default()
             };
-            plain(&known, false)?
+            let mut git = plain(&known, false)?;
+            git.held = held(&git.words)?;
+            git
         }
         "ls-files" => {
             kind = Kind::List;
@@ -962,10 +995,7 @@ fn git(args: &[&str]) -> Option<Reading> {
         "log" | "show" | "diff" => {
             let taken = take(args, &HISTORY, true)?;
             let mut git = git(&taken, Shows::Names)?;
-            // `HEAD:src/a.ts` is what that file held, whatever else is asked.
-            let held = |word: &&str| Some(word.split_once(':')?.1.to_string());
-            git.held = taken.operands.iter().filter_map(held).collect();
-            (git.held.is_empty() || git.held.len() == git.words.len()).then_some(())?;
+            git.held = held(&git.words)?;
             let patch = taken.has(&["p", "patch", "U", "unified", "word-diff"]);
             let names_alone = taken.has(&NAMES_ALONE) || taken.has(&["no-patch"]);
             if patch || !git.held.is_empty() || (*sub != "log" && !names_alone) {
@@ -987,6 +1017,18 @@ fn git(args: &[&str]) -> Option<Reading> {
     })
 }
 
+/// The paths of `words` like `HEAD:src/a.ts`: what that file held, or its id
+/// there, whatever else is asked. None: some are, and some are not, or a
+/// second `:` (`:0:src/a.ts`) leaves in doubt where the path starts.
+fn held(words: &[String]) -> Option<Vec<String>> {
+    let held: Vec<&str> = words
+        .iter()
+        .filter_map(|word| Some(word.split_once(':')?.1))
+        .collect();
+    (held.is_empty() || held.len() == words.len()).then_some(())?;
+    (!held.iter().any(|path| path.contains(':'))).then(|| owned(&held))
+}
+
 /// Not `-O`, `-f`, `--no-index` or `--untracked`.
 const GIT_GREP: Options = Options {
     flags: "acEFGhHiIlLnoPqvwW",
@@ -994,7 +1036,7 @@ const GIT_GREP: Options = Options {
         ('A', Value::Number),
         ('B', Value::Number),
         ('C', Value::Number),
-        ('e', Value::Text),
+        ('e', Value::Pattern),
         ('m', Value::Number),
     ],
     long: &[
@@ -1034,7 +1076,7 @@ const GIT_GREP: Options = Options {
 fn search(taken: &Taken<'_>, git: &dyn Fn(&Taken<'_>, Shows) -> Option<Git>) -> Option<Git> {
     let mut git = git(taken, Shows::Contents)?;
     if !taken.has(&["e"]) {
-        (!git.words.is_empty()).then_some(())?;
+        after_pattern(&taken.operands)?;
         let pattern = git.words.remove(0);
         git.options.extend(["-e".to_string(), pattern]);
     }
@@ -1083,6 +1125,7 @@ mod tests {
             ("sort -t , --key=2 a", vec!["a"]),
             ("jq . a.json", vec!["a.json"]),
             ("jq -r '.a[] | .b' a.json", vec!["a.json"]),
+            ("jq -s length a.json b.json", vec!["a.json", "b.json"]),
             ("diff -u a b", vec!["a", "b"]),
         ] {
             assert_eq!(of(line).files, files, "{line}");
@@ -1189,6 +1232,9 @@ mod tests {
             let all: Vec<String> = git.held.iter().cloned().chain(paths).collect();
             assert_eq!((git.shows, all), (Shows::Contents, owned(&named)), "{line}");
         }
+        // The id of what it held.
+        assert_eq!(git("git rev-parse HEAD:src/a.ts").held, ["src/a.ts"]);
+        assert_eq!(git("git rev-parse HEAD @{u}").held, Vec::<String>::new());
         for (line, whole) in [
             ("git status", true),
             ("git diff", true),
@@ -1200,6 +1246,52 @@ mod tests {
             ("git show HEAD:a", false),
         ] {
             assert_eq!(git(line).whole, whole, "{line}");
+        }
+    }
+
+    // Prevents: a commit written with what gpg says of it: git runs the
+    // program that its settings name.
+    #[test]
+    fn a_commit_is_written_in_a_known_way() {
+        let log = |format: &str| reading(&["git", "log", format]).is_some();
+        for format in [
+            "",
+            "oneline",
+            "fuller",
+            "format:",
+            "%h %an %s",
+            "format:%C(auto)%h%Creset %C(bold blue)<%an>%Creset%n%+b",
+            "tformat:%<(12,trunc)%an|%>|(80)%ad%x09%aI %cr %(",
+        ] {
+            let good = !format.ends_with("%(");
+            assert_eq!(log(&format!("--format={format}")), good, "{format}");
+            assert_eq!(log(&format!("--pretty={format}")), good, "{format}");
+        }
+        for format in [
+            "mine",
+            "onelin",
+            "%G?",
+            "%GK",
+            "%+G?",
+            "%-GK",
+            "% GS",
+            "format:%h %+GG",
+            "tformat:%<(9)%G?",
+            "%<(9)%C(red)%%G?",
+            "%%G?",
+            "%-%G?",
+            "%x4G?",
+            "%C(%G?)",
+            "%",
+            "%h %",
+            "%(describe)",
+            "%(trailers:key=%G?)",
+            "%w(9,%G?)",
+            "%<(999999999)%an",
+            "\n%G?",
+        ] {
+            assert!(!log(&format!("--format={format}")), "{format}");
+            assert!(!log(&format!("--pretty={format}")), "{format}");
         }
     }
 
@@ -1255,6 +1347,8 @@ mod tests {
             "git log -L1,2:a",
             "git log -g",
             "git show HEAD:a main",
+            "git show :0:.env",
+            "git rev-parse HEAD:a main",
             "git blame --contents a b",
             "git blame a b",
             "git blame -L :f:a a",
@@ -1281,6 +1375,20 @@ mod tests {
             "jq --slurpfile a b . c",
             "jq -L a . b",
             "jq env",
+            "jq -n [range(1e9)]",
+            "grep -E (a{99}){99} a",
+            "grep -r -e a -e (a{99}){99} a",
+            "grep --regexp=(a{99}){99} a",
+            "rg (a{99}){99}",
+            "rg -e (a{99}){99}",
+            "rg --regexp (a{99}){99}",
+            "rg -j 999 x",
+            "rg --threads=999 x",
+            "diff -I (a{99}){99} a b",
+            "git grep -E (a{99}){99}",
+            "git grep -e (a{99}){99}",
+            "git log --grep=(a{99}){99}",
+            "git log --author=(a{99}){99}",
             "jq -n $ENV.HOME",
             "jq -n 'import \"a\" as $a; $a'",
             "jq",

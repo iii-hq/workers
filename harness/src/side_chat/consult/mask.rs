@@ -21,6 +21,10 @@ static SHAPES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     [
         // A key file, also one that was cut before its end.
         r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\z)",
+        // `https://token@host`, `https://user:password@host`: whoever is named
+        // there may be a token. Elsewhere (`ssh://git@host`) only a long one.
+        r#"(?i)(\bhttps?://)[^\s"'/@?\#<>]+@"#,
+        r#"(?i)(\b[a-z][a-z0-9+.\-]*://)[^\s"'/@?\#<>:]{20,}@"#,
         // `scheme://user:password@host`, `user:password@tcp(host)`.
         r#"(?i)(\b[a-z][a-z0-9+.\-]*://[^:/@\s"']*:)[^\s"'/@]+@"#,
         r#"[^\s:/@"']+:[^\s@"']+@(?:tcp|unix)\("#,
@@ -68,7 +72,7 @@ static GIVEN: LazyLock<Regex> = LazyLock::new(|| {
         r#"(?i)(?P<name>(?:"#,
         r#"\b(?:[a-z0-9]+[_\-])*(?:pg|my|db)?(?:pass|pwd|creds|credentials?)"#,
         r#"|(?-i:\b[a-z][A-Za-z0-9]*(?:Pass|Pwd|Creds|Credentials?))"#,
-        r#"|(?-i:\b(?:[A-Z][A-Z0-9]*_)+KEY)"#,
+        r#"|(?-i:\b(?:[A-Z][A-Z0-9]*_)*KEY)"#,
         r#"|[a-z0-9_\-]*(?:encryption|signing|master|stripe|session|client|service|license|shared"#,
         r#"|webhook|storage|account|deploy|ssh|aes|hmac|jwt|auth|app|bot)[_\-]?key"#,
         r#")(?:_?[0-9]+)?\\?["'`]?\]?\s*(?:=>|:=|[:=])\s*"#,
@@ -167,6 +171,8 @@ mod tests {
             ("DB_PWD=s3cr3tpass", "s3cr3tpass"),
             ("MYSQL_PWD=correcthorse mysql", "correcthorse"),
             ("STRIPE_KEY=a1b2c3d4e5f6", "a1b2c3d4e5f6"),
+            ("KEY=a1b2c3d4e5f6", "a1b2c3d4e5f6"),
+            ("export KEY=correcthorse", "correcthorse"),
             ("rk_live_a1b2c3d4e5f6", "a1b2c3d4e5f6"),
             ("rk_a1b2c3d4e5f6a7b8", "a1b2c3d4e5f6a7b8"),
             ("ENCRYPTION_KEY=0f1e2d3c4b5a", "0f1e2d3c4b5a"),
@@ -187,6 +193,22 @@ mod tests {
             ("ghp_abcdefghijklmnop1234", "abcdefghijklmnop1234"),
             ("AKIAABCDEFGHIJKLMNOP", "ABCDEFGHIJKLMNOP"),
             ("postgres://shop:pa55@db.example.com/shop", "pa55"),
+            (
+                "git clone https://a1b2c3d4@example.com/shop.git",
+                "a1b2c3d4",
+            ),
+            (
+                "origin https://correcthorse:@example.com/shop",
+                "correcthorse",
+            ),
+            (
+                "http://correcthorse:x-oauth-basic@example.com",
+                "correcthorse",
+            ),
+            (
+                "redis://a1b2c3d4e5f6a7b8c9d0e1f2@cache.example.com:6379",
+                "a1b2c3d4e5f6",
+            ),
             (
                 "https://x.example.com/a?X-Amz-Signature=deadbeef01&b=1",
                 "deadbeef01",
@@ -230,6 +252,12 @@ mod tests {
             "the key: v2-of-the-plan",
             "key: 'src/index.ts'",
             "git@github.com:acme/shop.git",
+            "ssh://git@github.com/acme/shop.git",
+            "postgres://ana@localhost/shop",
+            "https://example.com/@acme/shop?by=ana@example.com",
+            "https://example.com/a and ana@example.com",
+            "KEY: the one that opens it",
+            "const KEY = 'src'",
             "docker run -p 80:80 -u 1000:1000 x",
             "https://example.com/a?b=1",
             "src/token.rs:12",

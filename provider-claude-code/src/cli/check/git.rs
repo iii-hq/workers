@@ -19,7 +19,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// Options of git itself, before the subcommand of every read.
-pub const ALWAYS: [&str; 22] = [
+pub const ALWAYS: [&str; 30] = [
     "--no-pager",
     // The index stays as it is...
     "--no-optional-locks",
@@ -32,6 +32,16 @@ pub const ALWAYS: [&str; 22] = [
     "core.fsmonitor=false",
     "-c",
     "log.showSignature=false",
+    // A way to write a commit may ask gpg about it (`%G?`)...
+    "-c",
+    "format.pretty=medium",
+    // ...which is no program here, whatever asks for it.
+    "-c",
+    "gpg.program=/dev/null",
+    "-c",
+    "gpg.ssh.program=/dev/null",
+    "-c",
+    "gpg.x509.program=/dev/null",
     // It would show a file under the names it had.
     "-c",
     "log.follow=false",
@@ -164,14 +174,9 @@ impl Repository {
         });
         // Hooks that no folder holds.
         let hooks = self.any(|name, _| name.starts_with("hook."));
-        // Gpg checks a commit written with `%G…`, or listed by its signature.
-        let signs = matches!(sub, "log" | "show")
-            && self.any(|name, value| {
-                (name == "format.pretty" || name.starts_with("pretty.")) && value.contains("%G")
-            });
-        let signs = signs
-            || (sub == "branch"
-                && self.any(|name, value| name == "branch.sort" && value.contains("signature")));
+        // Gpg puts branches in order by their signatures.
+        let signs = sub == "branch"
+            && self.any(|name, value| name == "branch.sort" && value.contains("signature"));
         let compares = matches!(sub, "status" | "diff" | "blame" | "ls-files");
         !fetches && !hooks && !signs && !(compares && self.filters())
     }

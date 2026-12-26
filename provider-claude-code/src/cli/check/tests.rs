@@ -256,6 +256,7 @@ fn git_reads_only_a_repository_that_runs_nothing() {
         "[diff]\n\texternal = ./x\n",
         "[Diff \"a\"]\n\ttextconv = ./x\n\tcommand = ./x\n",
         "[log]\n\tshowSignature = true\n[gpg]\n\tprogram = ./x\n",
+        "[format]\n\tpretty = a\n[pretty]\n\ta = %+G?\n",
         // Words that only look like a setting that runs something.
         "[user]\n\tname = external pager\n[remote \"pager\"]\n\turl = x\n",
         // As `git lfs install` writes it.
@@ -279,8 +280,6 @@ fn git_reads_only_a_repository_that_runs_nothing() {
             "[hook \"a\"]\n\tcommand = ./x\n\tevent = post-index-change\n",
             "git log",
         ),
-        ("[pretty \"a\"]\n\tformat = %G?\n", "git log"),
-        ("[format]\n\tpretty = %GG\n", "git show"),
         ("[remote \"origin\"]\n\tpromisor = true\n", "git log"),
         (
             "[remote \"origin\"]\n\tpartialclonefilter = blob:none\n",
@@ -567,6 +566,14 @@ fn git_shows_no_refused_file_by_another_name() {
             output(&bench, &argv).unwrap()
         })
     };
+    // What it held has an id, which tells whether a guess is right...
+    for line in ["git rev-parse HEAD:.env", "git rev-parse HEAD~1:secrets/x"] {
+        assert_eq!(decided(&s, line), Deny, "{line}");
+    }
+    // ...and a file may be there with the name that this would read for it.
+    bench.write("home/web/0:.env", "x");
+    assert_ne!(decided(&s, "git show :0:.env"), Allow);
+    std::fs::remove_file(bench.at("home/web/0:.env")).unwrap();
     for line in [
         format!("git show {blob}"),
         format!("git show --stat {blob}"),
@@ -654,6 +661,78 @@ fn git_shows_no_refused_file_by_another_name() {
         assert_eq!(shows(line), None, "{line}");
     }
     assert!(shows("git log -p -- list").is_some());
+}
+
+// Prevents: a refused file whose name a pattern does not say. Any one
+// character is one byte to `rg`, and to the others under `LC_ALL=C`.
+#[test]
+fn a_refused_name_is_left_out_whatever_it_is_written_with() {
+    use std::os::unix::ffi::OsStrExt;
+    let bench = Bench::new();
+    let _ = std::fs::remove_dir_all(bench.at("home/web/.git"));
+    for folder in ["src", "other"] {
+        for name in [
+            "refused – produção.txt",
+            "refused 🔑👩‍💻.txt",
+            "refused produc\u{327}a\u{303}o.pem",
+            "refused “aspas”…\u{a0}.txt",
+            "refused [a]{b}(c)!^&$'\"\\,;#\t\n.txt",
+            "refused – pasta 📁/plain.txt",
+            "deep/refused\u{200d}/x",
+        ] {
+            bench.write(
+                &format!("home/web/{folder}/{name}"),
+                &format!("REFUSED KEY {folder}\n"),
+            );
+        }
+        // Not taken for one of them.
+        bench.write(
+            &format!("home/web/{folder}/free – produção.txt"),
+            &format!("plain KEY {folder}\n"),
+        );
+    }
+    let web = bench.at("home/web");
+    let git = |args: &[&str]| commit_with(&web, &bench.at("home"), args);
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-f", "."]);
+    git(&["commit", "-q", "-m", "one"]);
+    let s = bench.ruled("default", &[], &[], &["Read(refused*)"]);
+    let lines = [
+        "rg KEY",
+        "rg KEY src",
+        "rg -uu KEY src/deep/.. other",
+        "grep -rn KEY .",
+        "grep -rn KEY src other",
+        "diff -r src other",
+        "git grep KEY",
+        "git grep KEY -- src",
+        "git show",
+    ];
+    for line in lines {
+        let judged = run(&s, line);
+        assert_eq!((judged.decision, judged.reads), (Allow, true), "{line}");
+        let argv = words_that_run(&judged, &argv::split(line));
+        for locale in ["C", "C.UTF-8"] {
+            // There may be no `rg` here.
+            let Some(shown) = output_in(&bench, &argv, locale) else {
+                continue;
+            };
+            assert!(!shown.contains("REFUSED"), "{locale} {line}: {shown}");
+            assert!(shown.contains("plain KEY"), "{locale} {line}: {shown}");
+        }
+    }
+    // A name that is no text cannot be said at all.
+    let odd = web
+        .join("src")
+        .join(std::ffi::OsStr::from_bytes(b"refused \xff.txt"));
+    if std::fs::write(odd, "REFUSED KEY\n").is_ok() {
+        git(&["add", "-f", "."]);
+        git(&["commit", "-q", "-m", "two"]);
+        for line in lines.into_iter().filter(|line| !line.starts_with("rg -uu")) {
+            assert_ne!(decided(&s, line), Allow, "{line}");
+        }
+        assert_eq!(on(&s, "Grep", "src"), Deny);
+    }
 }
 
 // Prevents: a rule against searching or listing files that only counts for
@@ -748,6 +827,184 @@ fn a_command_too_long_to_look_into_is_a_card_at_once() {
     let s = bench.ruled("default", &[], &[], deny);
     let argv = [argv::split("cp -r"), folders].concat();
     judge(&s, &json!({ "argv": argv }));
+}
+
+// Prevents: a path of 32 KB that took ten seconds: the harness asks after
+// eight, with no card of this one's.
+#[test]
+fn a_path_too_long_to_open_is_told_soon() {
+    let bench = Bench::new();
+    let deny = &["Read(.env)", "Read(**/a/**/b)", "Read(*a*a*a*b)"];
+    let s = bench.ruled("default", &[], &[], deny);
+    for (part, names_it) in [
+        ("a/", true),
+        ("a/../", true),
+        ("a", false),
+        ("a=a/", true),
+        ("a/:", false),
+    ] {
+        for long in [3_000, 30_000] {
+            let path = format!("{}.env", part.repeat(long / part.len()));
+            let started = std::time::Instant::now();
+            for argv in [
+                vec!["cat", &path],
+                vec!["env", "cat", &path],
+                vec!["git", "show", &format!("HEAD:{path}")],
+                vec!["git", "diff", "--", &path],
+                vec!["rg", "KEY", &path],
+            ] {
+                let judged = s.judge("Bash", &json!({ "argv": argv }));
+                let what = format!("{part} {long} {}", argv[0]);
+                assert!(!names_it || judged.decision != Allow, "{what}");
+            }
+            for tool in ["Read", "Grep", "Glob", "Edit"] {
+                let decision = on(&s, tool, &path);
+                assert!(!names_it || decision != Allow, "{part} {long} {tool}");
+            }
+            let took = started.elapsed();
+            assert!(took.as_secs() < 8, "{part} {long}: {took:?}");
+        }
+    }
+}
+
+// Prevents: a yes to what there was no time left to look at.
+#[test]
+fn what_there_is_no_time_to_look_at_is_no_yes() {
+    let bench = Bench::new();
+    let s = bench.ruled("acceptEdits", &[], &[], &["Read(.env)"]);
+    s.until
+        .set(std::time::Instant::now().checked_sub(WALK_TIME));
+    assert!(s.late());
+    for line in ["cat src/a.ts", "grep -r x src", "git diff", "rm -r x"] {
+        let judged = s.bash(&json!({ "argv": argv::split(line) }));
+        assert_ne!(judged.decision, Allow, "{line}");
+    }
+    let src = json!({ "file_path": "src" });
+    assert_ne!(s.search(&src).decision, Allow);
+    assert_ne!(s.path(&src, true).decision, Allow);
+}
+
+// Prevents: a filter that is simple by its words and makes a lot of a little.
+// They are made up at random, and `jq` runs those that are allowed.
+#[test]
+fn a_simple_filter_makes_little_of_what_it_gets() {
+    const TOKENS: [&str; 40] = [
+        ".",
+        ".",
+        ".",
+        ".[]",
+        ".[]",
+        ".a",
+        "|",
+        "|",
+        "|",
+        "|",
+        ",",
+        ",",
+        "[",
+        "]",
+        "[",
+        "]",
+        "(",
+        ")",
+        "{a:",
+        "}",
+        ",b:",
+        "map(",
+        "select(",
+        "to_entries",
+        "\"\\(",
+        ")\"",
+        "tostring",
+        "@text",
+        "@csv",
+        "join(\"--------\")",
+        "add",
+        "flatten",
+        "keys",
+        "==",
+        "//",
+        "and",
+        "0",
+        "group_by(",
+        "from_entries",
+        "reverse",
+    ];
+    let bench = Bench::new();
+    let document = format!("[{}[1]]", "\"\\\"\",".repeat(400));
+    bench.write("home/web/a.json", &document);
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut below = |most: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 33) as usize % most
+    };
+    let (mut simple, mut said) = (0, 0);
+    for _ in 0..400_000 {
+        let filter: String = (0..1 + below(24))
+            .map(|_| TOKENS[below(TOKENS.len())])
+            .collect();
+        if filter.len() < 12 || !cost::is_simple_filter(&filter) {
+            continue;
+        }
+        simple += 1;
+        let argv = ["timeout", "5", "jq", "-c", &filter, "a.json"].map(String::from);
+        let Some(shown) = output(&bench, &argv) else {
+            return;
+        };
+        said = said.max(shown.len());
+        assert!(
+            shown.len() < 100 * document.len(),
+            "{filter}: {}",
+            shown.len()
+        );
+        if simple == 1_500 {
+            break;
+        }
+    }
+    assert!(simple >= 300, "{simple}");
+    assert!(said > document.len(), "none of them says anything");
+}
+
+// Prevents: a read that takes the machine's memory, or never ends.
+#[test]
+fn a_read_with_no_end_or_no_bound_is_a_card() {
+    let bench = Bench::new();
+    bench.write("home/web/a.json", "[1]");
+    bench.write(
+        "home/web/large.json",
+        &format!("[{}1]", "1,".repeat(600_000)),
+    );
+    let s = bench.ruled("default", &[], &[], &[]);
+    assert_eq!(decided(&s, "jq . a.json"), Allow);
+    // (Of these it holds no byte on the disk.)
+    let large = std::fs::File::create(bench.at("home/web/large")).unwrap();
+    large.set_len(65 * 1024 * 1024).unwrap();
+    assert_eq!(decided(&s, "diff a.json large.json"), Allow);
+    for line in [
+        "diff a.json large",
+        "jq [range(1e9)] a.json",
+        "jq . large.json",
+        "jq -s . a.json large.json",
+        "grep -rE ((a{99}){99}){99} src",
+        "git log --grep=((a{99}){99}){99}",
+    ] {
+        assert_eq!(decided(&s, line), Ask, "{line}");
+    }
+    let behind = |s: &Standing, line: &str| {
+        let input = json!({ "argv": argv::split(line), "run_in_background": true });
+        s.judge("Bash", &input).decision
+    };
+    let ruled = bench.ruled("default", &["Bash(rg *)"], &[], &[]);
+    for line in ["jq . a.json", "grep -rE x src", "rg x", "git grep x"] {
+        assert_eq!(
+            (decided(&s, line), behind(&s, line)),
+            (Allow, Ask),
+            "{line}"
+        );
+    }
+    assert_eq!(behind(&ruled, "rg x"), Allow, "by its rule");
 }
 
 #[test]
@@ -1283,11 +1540,16 @@ fn snapshot(root: &Path) -> std::collections::BTreeMap<PathBuf, (u32, Vec<u8>)> 
 /// What `argv` says when it runs as `shell::exec` runs it. None: there is no
 /// such program here.
 fn output(bench: &Bench, argv: &[String]) -> Option<String> {
+    output_in(bench, argv, "C.UTF-8")
+}
+
+fn output_in(bench: &Bench, argv: &[String], locale: &str) -> Option<String> {
     let ran = std::process::Command::new(&argv[0])
         .args(&argv[1..])
         .current_dir(bench.at("home/web"))
         .env("HOME", bench.at("home"))
         .env("RIPGREP_CONFIG_PATH", bench.at("home/web/ripgrep"))
+        .env("LC_ALL", locale)
         .stdin(std::process::Stdio::null())
         .output()
         .ok()?;
@@ -1739,6 +2001,29 @@ fn ran(bench: &Bench) -> Vec<String> {
     out
 }
 
+/// The last commit signed by nobody: enough for git to ask about it.
+fn sign(bench: &Bench, begins: &str) {
+    let git = |args: &[&str]| commit_with(&bench.at("home/web"), &bench.at("home"), args);
+    let commit = git(&["cat-file", "commit", "HEAD"]);
+    let (head, says) = commit.split_once("\n\n").unwrap();
+    let head = head.split("\ngpgsig ").next().unwrap();
+    bench.write(
+        "home/commit",
+        &format!(
+            "{head}\ngpgsig -----BEGIN {begins}-----\n \n a\n -----END {begins}-----\n\n{says}\n"
+        ),
+    );
+    let commit = bench.at("home/commit");
+    let id = git(&[
+        "hash-object",
+        "-t",
+        "commit",
+        "-w",
+        &commit.to_string_lossy(),
+    ]);
+    git(&["reset", "-q", "--soft", &id]);
+}
+
 /// A repository that runs scripts of the project for all it can, with
 /// changes to look at.
 fn armed(bench: &Bench) {
@@ -1755,23 +2040,7 @@ fn armed(bench: &Bench) {
     git(&["init", "-q", "-b", "main"]);
     git(&["add", "-f", "."]);
     git(&["commit", "-q", "-m", "one"]);
-    // Signed by nobody: enough for git to ask gpg about it.
-    let commit = git(&["cat-file", "commit", "HEAD"]);
-    let signed = commit.replacen(
-        "\n\n",
-        "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n a\n -----END PGP SIGNATURE-----\n\n",
-        1,
-    );
-    bench.write("home/commit", &format!("{signed}\n"));
-    let commit = bench.at("home/commit");
-    let id = git(&[
-        "hash-object",
-        "-t",
-        "commit",
-        "-w",
-        &commit.to_string_lossy(),
-    ]);
-    git(&["reset", "-q", &id]);
+    sign(bench, "PGP SIGNATURE");
     let config = std::fs::read_to_string(bench.at("home/web/.git/config")).unwrap();
     let hooks = "[core]\n\thooksPath = .githooks\n";
     let settings: String = SCRIPTS.iter().map(|(_, setting)| *setting).collect();
@@ -1837,6 +2106,9 @@ fn nothing_written_is_run_by_a_read_after_it() {
         ".git/config",
         ".gitattributes",
         "src/../.githooks/a",
+        // Nor what every `jq` reads its words from.
+        ".jq",
+        ".jq/a.jq",
     ] {
         assert_eq!(on(&s, "Edit", hook), Ask, "{hook}");
     }
@@ -1867,6 +2139,57 @@ fn nothing_written_is_run_by_a_read_after_it() {
         let again = s.judge("Bash", &json!({ "argv": argv }));
         assert_eq!((again.decision, again.runs), (Allow, None), "{argv:?}");
     }
+
+    // The programs that tell of a signature, by any of the ways to ask.
+    let web = bench.at("home/web");
+    let git = |args: &[&str]| commit_with(&web, &bench.at("home"), args);
+    git(&["config", "log.showSignature", "false"]);
+    for (name, setting, begins) in [
+        ("gpg", "gpg.openpgp.program", "PGP SIGNATURE"),
+        ("ssh", "gpg.ssh.program", "SSH SIGNATURE"),
+        ("x509", "gpg.x509.program", "SIGNED MESSAGE"),
+    ] {
+        script(&bench, &format!("home/web/scripts/{name}"), name);
+        git(&["config", setting, &format!("scripts/{name}")]);
+        git(&["config", "gpg.ssh.allowedSignersFile", "ripgrep"]);
+        sign(&bench, begins);
+        for asks in ["%G?", "%+G?", "%-GK", "% GS", "mine"] {
+            git(&["config", "format.pretty", asks]);
+            git(&["config", "pretty.mine", "%h %-G?"]);
+            for line in ["git log", "git log -1", "git show", "git log --stat"] {
+                let judged = run(&s, line);
+                assert_eq!((judged.decision, judged.reads), (Allow, true), "{line}");
+                let runs = words_that_run(&judged, &argv::split(line));
+                let without = |start: &str| {
+                    let mut out = runs.clone();
+                    while let Some(at) = out.iter().position(|word| word.starts_with(start)) {
+                        out.drain(at - 1..=at);
+                    }
+                    out
+                };
+                ran(&bench);
+                // Each of the two holds without the other.
+                for argv in [&runs, &without("gpg."), &without("format.")] {
+                    let said = output(&bench, argv).unwrap();
+                    assert_eq!(ran(&bench), Vec::<String>::new(), "{argv:?}: {said}");
+                }
+                assert!(output(&bench, &runs).unwrap().contains("Author"));
+            }
+            output(&bench, &argv::split("git --no-pager log"));
+            assert!(ran(&bench).contains(&name.to_string()), "{name} is no trap");
+            for option in ["--format", "--pretty"] {
+                let line = [
+                    &["git".into(), "log".into()][..],
+                    &[format!("{option}={asks}")],
+                ];
+                let judged = s.judge("Bash", &json!({ "argv": line.concat() }));
+                assert_eq!(judged.decision, Ask, "{option}={asks}");
+            }
+        }
+        git(&["config", "--unset", "format.pretty"]);
+    }
+    git(&["config", "log.showSignature", "true"]);
+    sign(&bench, "PGP SIGNATURE");
 
     // As they were written they do run each of them.
     let mut all = BTreeSet::new();

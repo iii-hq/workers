@@ -15,9 +15,11 @@
 //! runs with more words than it was written with ([`Judged::runs`]): to run
 //! no program of the repository's ([`git`]), and to leave out what the rules
 //! refuse. A file the rules refuse is refused to every program that names
-//! it, or a folder that holds it and that cannot be left out of.
+//! it, or a folder that holds it and that cannot be left out of. And what a
+//! read may cost is bounded ([`cost`]).
 
 mod argv;
+mod cost;
 mod git;
 mod reads;
 
@@ -164,7 +166,7 @@ struct Standing {
 
 const EDITS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 
-const PROTECTED_DIRS: [&str; 10] = [
+const PROTECTED_DIRS: [&str; 11] = [
     ".git",
     ".vscode",
     ".idea",
@@ -175,6 +177,8 @@ const PROTECTED_DIRS: [&str; 10] = [
     ".mvn",
     ".claude",
     "dev-mods",
+    // A file or a folder, which every `jq` reads its words from.
+    ".jq",
 ];
 
 const PROTECTED_FILES: [&str; 42] = [
@@ -303,6 +307,9 @@ const WALK_ENTRIES: usize = 400_000;
 const WALK_TIME: std::time::Duration = std::time::Duration::from_secs(3);
 const WALK_NAMED: usize = 2_000;
 
+/// The longest path that the system opens.
+const PATH_MAX: usize = 4096;
+
 /// How many files a git command is given by name.
 const GIT_NAMED: usize = 400;
 
@@ -411,8 +418,15 @@ impl Standing {
         // Before a `..` is folded: after a link it is not the folder above.
         let whole = from.join(path);
         let named = fold(&whole);
-        let real = permission::resolve(&whole.to_string_lossy())?;
+        if named.as_os_str().len() > PATH_MAX || self.late() {
+            return None;
+        }
         let folded = permission::resolve(&named.to_string_lossy())?;
+        // One too long to be opened is reached by its folded name alone.
+        let real = match path.len() > PATH_MAX {
+            true => folded.clone(),
+            false => permission::resolve(&whole.to_string_lossy())?,
+        };
         Some([named, real, folded])
     }
 
@@ -667,6 +681,10 @@ impl Standing {
                     if found.len() == WALK_NAMED {
                         return Under::Untold;
                     }
+                    // No pattern says a name that is no text.
+                    if at[0].to_str().is_none() {
+                        return Under::Untold;
+                    }
                     // Of a folder, all that it holds.
                     found.push(at[0].clone());
                 } else if kind.is_dir() {
@@ -681,9 +699,10 @@ impl Standing {
     /// `Grep`: a search shows what is in every file under its folder, but
     /// those it is told to leave out.
     fn search(&self, input: &Value) -> Judged {
-        let mut judged = self.path(input, false);
         let path = input["file_path"].as_str().unwrap_or_default();
+        // First: what cannot be told now cannot be told after it either.
         let folder = self.places(path, &self.cwd).filter(|p| p[1].is_dir());
+        let mut judged = self.path(input, false);
         let Some(places) = folder.filter(|_| judged.decision != Decision::Deny) else {
             return judged;
         };
@@ -837,9 +856,12 @@ impl Standing {
         }
 
         let here = folder.filter(|folder| self.dirs.iter().any(|dir| folder.starts_with(dir)));
-        if let (Some(folder), Some(plan)) = (here, plan)
-            && self.only_reads(plan, folder)
-        {
+        let reads = here
+            .zip(plan)
+            .is_some_and(|(folder, plan)| self.only_reads(plan, folder));
+        // There nothing stops one that never ends.
+        let background = input["run_in_background"] == true;
+        if reads && !background {
             return Judged::allow(true);
         }
         if self.bypass() && !self.block_reads {
@@ -849,7 +871,11 @@ impl Standing {
             return Judged::allow(false);
         }
         let rule = here.and_then(|_| exact_command(words));
-        self.by_mode("No rule allows this command.", rule)
+        let why = match reads {
+            true => "It reads in the background, where it has no limit of time.",
+            false => "No rule allows this command.",
+        };
+        self.by_mode(why, rule)
     }
 
     /// What the rules on files say of a command: of each file it names, of
@@ -892,7 +918,6 @@ impl Standing {
                 continue;
             }
             if self.late() {
-                unsure.get_or_insert("Which files it reads takes too long to tell.".into());
                 break;
             }
             for (at, path) in paths_in(&word.text).into_iter().enumerate() {
@@ -916,6 +941,9 @@ impl Standing {
                     }
                 }
             }
+        }
+        if self.late() {
+            unsure.get_or_insert("Which files it reads takes too long to tell.".into());
         }
         if !named_one && forms.iter().any(|form| searches_here(form)) {
             folders.extend(self.places(".", from));
@@ -1084,6 +1112,14 @@ impl Standing {
                 (!reading.files.iter().any(holds)).then_some(())?;
                 let folders = reading.trees.iter().filter(|tree| holds(tree)).count();
                 (folders == 0 || folders == 2).then_some(())?;
+            }
+            if let Some(most) = cost::held_whole(command[0]) {
+                let size = |file: &String| {
+                    let place = self.places(file, folder)?;
+                    Some(place[1].metadata().map_or(0, |held| held.len()))
+                };
+                let sizes: Option<Vec<u64>> = reading.files.iter().map(size).collect();
+                (sizes?.iter().sum::<u64>() <= most).then_some(())?;
             }
             let mut left = BTreeSet::new();
             for tree in &reading.trees {
@@ -1324,11 +1360,17 @@ impl Standing {
 /// under one it goes through. None: it takes no such words, or the name
 /// cannot be said.
 fn left_out(how: LeavesOut, under: &Path, folder: bool) -> Option<Vec<String>> {
-    // What may mean something else in a pattern stands for any character.
+    // What may mean something else in a pattern stands for any character. That
+    // is one byte for `rg`, and for the others under `LC_ALL=C`: of a
+    // character that takes more, for any number of them.
     let said = |text: &str| -> String {
         let plain = |c: char| c.is_alphanumeric() || "/._-+=@%~".contains(c);
         text.chars()
-            .map(|c| if plain(c) { c } else { '?' })
+            .map(|c| match c {
+                c if plain(c) => c,
+                c if c.is_ascii() => '?',
+                _ => '*',
+            })
             .collect()
     };
     let name = said(under.file_name()?.to_str()?);
@@ -1351,7 +1393,7 @@ fn jq_filter(words: &[Word]) -> Option<&str> {
     (argv::program(program) == "jq" && !args.iter().any(from_file)).then_some(())?;
     let filter = args.iter().find(|word| !word.text.starts_with('-'))?;
     let once = args.iter().filter(|word| word.text == filter.text).count() == 1;
-    (once && reads::is_a_plain_filter(&filter.text)).then_some(filter.text.as_str())
+    (once && cost::is_simple_filter(&filter.text)).then_some(filter.text.as_str())
 }
 
 /// Options of `find` that do something with what it finds.

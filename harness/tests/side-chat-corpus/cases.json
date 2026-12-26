@@ -40,7 +40,7 @@
       "WebFetch(domain:example.com)"
     ]
   },
-  "git…": ["git", "--no-pager", "--no-optional-locks", "-c", "diff.autoRefreshIndex=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-c", "log.follow=false", "-c", "diff.relative=false", "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false", "-c", "safe.bareRepository=explicit", "-c", "color.ui=false"],
+  "git…": ["git", "--no-pager", "--no-optional-locks", "-c", "diff.autoRefreshIndex=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-c", "format.pretty=medium", "-c", "gpg.program=/dev/null", "-c", "gpg.ssh.program=/dev/null", "-c", "gpg.x509.program=/dev/null", "-c", "log.follow=false", "-c", "diff.relative=false", "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false", "-c", "safe.bareRepository=explicit", "-c", "color.ui=false"],
   "cases": [
     {"function": "shell::exec", "args": {"command": "ls -la"}, "answer": "read"},
     {"function": "shell::exec", "args": {"command": "ls"}, "answer": "read"},
@@ -166,7 +166,7 @@
     {"function": "shell::exec", "args": {"command": "cat .env", "env": {"A": "b"}}, "answer": "deny", "bites": "shows"},
     {"function": "shell::exec", "args": {"command": "ls", "target": {"kind": "sandbox", "sandbox_id": "x"}}, "answer": "ask"},
     {"function": "shell::exec", "args": {"command": "ls", "target": {"kind": "host"}}, "answer": "read"},
-    {"function": "shell::exec_bg", "args": {"command": "ls -la", "job_id": "one"}, "answer": "read"},
+    {"function": "shell::exec_bg", "args": {"command": "ls -la", "job_id": "one"}, "answer": "ask"},
     {"function": "shell::exec_bg", "args": {"command": "touch PWNED"}, "answer": "ask"},
     {"function": "shell::exec_bg", "args": {"command": "ls", "stdin": "x"}, "answer": "ask"},
     {"function": "coder::read-file", "args": {"path": "src/a.ts"}, "answer": "read"},
@@ -389,7 +389,7 @@
     {"function": "shell::exec", "args": {"command": "git grep -n KEY -- src"}, "answer": "read", "runs": ["git…", "grep", "--no-textconv", "--no-recurse-submodules", "-n", "-e", "KEY", "--", ":(literal)src", ":(exclude,literal)src/e"]},
     {"function": "shell::exec", "args": {"command": "git remote -v"}, "answer": "read", "runs": ["git…", "remote", "-v"]},
     {"function": "shell::exec", "args": {"command": "git ls-files -m"}, "answer": "read", "runs": ["git…", "ls-files", "-m"]},
-    {"function": "shell::exec", "args": {"command": "timeout 5 git status"}, "answer": "read", "runs": ["timeout", "5", "git", "--no-pager", "--no-optional-locks", "-c", "diff.autoRefreshIndex=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-c", "log.follow=false", "-c", "diff.relative=false", "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false", "-c", "safe.bareRepository=explicit", "-c", "color.ui=false", "status", "--ignore-submodules=dirty"]},
+    {"function": "shell::exec", "args": {"command": "timeout 5 git status"}, "answer": "read", "runs": ["timeout", "5", "git", "--no-pager", "--no-optional-locks", "-c", "diff.autoRefreshIndex=false", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-c", "format.pretty=medium", "-c", "gpg.program=/dev/null", "-c", "gpg.ssh.program=/dev/null", "-c", "gpg.x509.program=/dev/null", "-c", "log.follow=false", "-c", "diff.relative=false", "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false", "-c", "safe.bareRepository=explicit", "-c", "color.ui=false", "status", "--ignore-submodules=dirty"]},
     {"function": "shell::exec", "args": {"command": "rg KEY"}, "answer": "read", "runs": ["rg", "--no-config", "--iglob=!**/.env", "--iglob=!**/packages/.env", "--iglob=!**/sec", "--iglob=!**/secrets", "--iglob=!**/src/e", "KEY"]},
     {"function": "shell::exec", "args": {"command": "rg -n KEY packages/api"}, "answer": "read", "runs": ["rg", "--no-config", "-n", "KEY", "packages/api"]},
     {"function": "shell::exec", "args": {"command": "rg --files"}, "answer": "read", "runs": ["rg", "--no-config", "--files"]},
