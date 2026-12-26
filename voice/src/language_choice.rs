@@ -123,7 +123,9 @@ pub fn with_region(asked: &str) -> Option<String> {
         (part.len() == 2 && all(char::is_ascii_alphabetic))
             || (part.len() == 3 && all(char::is_ascii_digit))
     };
-    let region = asked.split('-').skip(1).find(is_region)?;
+    // Behind a letter alone begins what is no region: `en-u-ca-gregory`.
+    let mut parts = asked.split('-').skip(1).take_while(|part| part.len() > 1);
+    let region = parts.find(is_region)?;
     Some(format!(
         "{}-{}",
         primary(&asked),
@@ -160,14 +162,62 @@ pub fn accent_for(chosen: &[String], language: Option<&str>) -> Option<String> {
     chosen.iter().find(of_it).and_then(|it| with_region(it))
 }
 
+/// Voices of macOS that a country doesn't bring: the jokes, those of long ago,
+/// and the ones that every language has under the same name. Nobody finds
+/// "Albert" where Samantha is.
+const NOT_FOR_A_COUNTRY: [&str; 27] = [
+    "Albert",
+    "Bad News",
+    "Bahh",
+    "Bells",
+    "Boing",
+    "Bubbles",
+    "Cellos",
+    "Good News",
+    "Jester",
+    "Organ",
+    "Superstar",
+    "Trinoids",
+    "Whisper",
+    "Wobble",
+    "Zarvox",
+    "Fred",
+    "Junior",
+    "Kathy",
+    "Ralph",
+    "Eddy",
+    "Flo",
+    "Grandma",
+    "Grandpa",
+    "Reed",
+    "Rocko",
+    "Sandy",
+    "Shelley",
+];
+
 /// The voice of the computer that is from `accent`, when the one that is set is
-/// not. One that speaks the language stays before another that only does too.
+/// not: the best of them, as macOS names those that were downloaded. One that
+/// speaks the language stays before another that only does too.
 pub fn computers_voice(voices: &[HostVoice], set: &str, accent: &str) -> Option<String> {
     let close = |voice: &HostVoice| closeness(&[voice.language.as_str()], accent);
     let set = voices.iter().find(|voice| voice.id == set.trim());
     let held = set.map_or(0, close);
-    let best = voices.iter().find(|voice| close(voice) == 2);
-    best.or_else(|| voices.iter().find(|voice| close(voice) == 1))
+    let fits = |voice: &&HostVoice| {
+        let name = voice.name.split(" (").next().unwrap_or_default().trim();
+        !NOT_FOR_A_COUNTRY.contains(&name)
+    };
+    let quality = |voice: &&HostVoice| {
+        let better = ["(Premium)", "(Enhanced)"];
+        better.iter().position(|it| voice.name.contains(it))
+    };
+    let best = |wanted: u8| {
+        let there = voices.iter().filter(|voice| close(voice) == wanted);
+        there
+            .filter(fits)
+            .min_by_key(|voice| quality(voice).unwrap_or(usize::MAX))
+    };
+    best(2)
+        .or_else(|| best(1))
         .filter(|voice| close(voice) > held)
         .map(|voice| voice.id.clone())
 }
@@ -496,6 +546,9 @@ mod tests {
             ("PT_br", Some("pt-BR")),
             ("zh-Hant-TW", Some("zh-TW")),
             ("es-419", Some("es-419")),
+            ("en-u-ca-gregory", None),
+            ("en-GB-u-ca-gregory", Some("en-GB")),
+            ("en-x-us", None),
             ("pt", None),
             ("zh-Hant", None),
             ("nonsense", None),
@@ -543,12 +596,7 @@ mod tests {
 
     #[test]
     fn the_computer_reads_with_a_voice_from_there() {
-        let voice = |id: &str, language: &str| HostVoice {
-            id: id.into(),
-            name: id.into(),
-            language: language.into(),
-            gender: None,
-        };
+        let voice = host_voice;
         let voices = [
             voice("joana", "pt-PT"),
             voice("luciana", "pt-BR"),
@@ -562,6 +610,54 @@ mod tests {
         assert_eq!(reads(&voices[..1], "", "pt-BR").as_deref(), Some("joana"));
         assert_eq!(reads(&voices[..1], "joana", "pt-BR"), None);
         assert_eq!(reads(&voices, "samantha", "fr-FR"), None);
+    }
+
+    fn host_voice(id: &str, language: &str) -> HostVoice {
+        HostVoice {
+            id: id.into(),
+            name: id.into(),
+            language: language.into(),
+            gender: None,
+        }
+    }
+
+    /// In the order in which `say -v ?` lists them.
+    #[test]
+    fn a_country_brings_no_joke_and_the_best_that_was_downloaded() {
+        let mut voices = [
+            ("Albert", "en-US"),
+            ("Bad News", "en-US"),
+            ("Eddy (English (US))", "en-US"),
+            ("Eddy (Spanish (Mexico))", "es-MX"),
+            ("Eddy (Portuguese (Brazil))", "pt-BR"),
+            ("Eddy (Finnish (Finland))", "fi-FI"),
+            ("Fred", "en-US"),
+            ("Luciana (Portuguese (Brazil))", "pt-BR"),
+            ("Paulina", "es-MX"),
+            ("Samantha (English (US))", "en-US"),
+        ]
+        .map(|(name, language)| host_voice(name, language))
+        .to_vec();
+        for (accent, wanted) in [
+            ("en-US", "Samantha (English (US))"),
+            ("pt-BR", "Luciana (Portuguese (Brazil))"),
+            ("es-MX", "Paulina"),
+        ] {
+            for set in ["", "Joana"] {
+                let read = computers_voice(&voices, set, accent);
+                assert_eq!(read.as_deref(), Some(wanted), "{accent}");
+            }
+        }
+        // Only one of those is there: whoever was set stays, and one of them too.
+        assert_eq!(computers_voice(&voices, "Paulina", "fi-FI"), None);
+        let eddy = "Eddy (Portuguese (Brazil))";
+        assert_eq!(computers_voice(&voices, eddy, "pt-BR"), None);
+
+        for better in ["Ava (Enhanced)", "Zoe (Premium)"] {
+            voices.push(host_voice(better, "en-US"));
+            let read = computers_voice(&voices, "", "en-US");
+            assert_eq!(read.as_deref(), Some(better));
+        }
     }
 
     #[test]

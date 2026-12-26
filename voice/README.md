@@ -151,7 +151,8 @@ iii call voice::choices::set --json '{"for": "reading", "accents": ["pt-BR"]}'
   once for a message, and once for each sentence of a talk, where short sentences
   cost almost twice as much with them. With the other models, Piper and the
   computer's own voice, the voice alone decides: Piper and the computer read with
-  one from there when it is here, unless the call names another.
+  one from there when it is here, unless the call names another. On a Mac that is
+  the best one that was downloaded, never one of its joke voices.
   `voice::choices::list` says it by option (`accents`, `countries`) and by model
   (`accent`: `asked` or `voice`).
 - **The caller says the `language`** of the text. Without one, as the ADE reads
@@ -162,6 +163,14 @@ iii call voice::choices::set --json '{"for": "reading", "accents": ["pt-BR"]}'
 - `voice::voices::list` with a region has the voices from there first, and `from`
   on each whose country is known.
 - An empty list goes back to each voice as it is.
+- **Going back to a Voice from before this one** needs the countries and the
+  summary cleared first: it refuses the settings it does not know, and does not
+  start.
+
+  ```bash
+  iii call voice::choices::set --json '{"for": "reading", "accents": [],
+    "summary": {"on": false, "model": "", "instructions": ""}}'
+  ```
 
 ### A summary before a message is read
 
@@ -171,7 +180,8 @@ first tell it as a person would:
 ```bash
 iii call voice::choices::set --json \
   '{"for": "reading", "summary": {"on": true, "model": "anthropic::<model>"}}'
-iii call voice::speech::summarize --json '{"text": "<the whole message>"}'
+iii call voice::speech::summarize --json \
+  '{"text": "<the whole message>", "agreed": ["anthropic"]}'
 ```
 
 - It is off, and nobody is chosen for you. `model` is one that llm-router lists:
@@ -185,9 +195,14 @@ iii call voice::speech::summarize --json '{"text": "<the whole message>"}'
   the call itself was wrong.
 - `instructions` is a prompt of your own, whole, in the place of Voice's; empty
   goes back to ours, which `voice::choices::list` shows in
-  `summary.default_instructions`.
-- `agreed` is as [above](#who-the-person-said-yes-to), a yes to who summarizes. A
-  step of a pipe has it done only by a model on the engine's own machine.
+  `summary.default_instructions`. Neither it nor `model` takes a `${NAME}`, also
+  not from the settings: they are shown, and go to a model.
+- **`agreed` is needed**, with the id of who summarizes: the yes of the person to
+  that one, as [below](#who-the-person-said-yes-to). Without it only a model on
+  the engine's own machine does it, and any other answers `not_agreed` with
+  nothing sent. A step of a pipe has only a model of the engine, whatever it
+  says. A summary that is remembered goes only to a call that could have asked
+  for it.
 - The app calls it once with the whole message and reads the answer. The last 32
   are kept in memory, so the same message is not paid for twice. A message under
   200 characters is read as it is.
@@ -901,7 +916,8 @@ What it sends is below, and what the engine's traces keep of it is in
   dictation that a step of `fp::pipe` or `fp::batch` opened or ends goes to a
   model on the engine's own machine only, whatever the step says.
 - **A summary sends the whole message**, with `tts.summary` on, to the chat model
-  in `tts.summary.model`, through llm-router. It is off by default. As `text`
+  in `tts.summary.model`, through llm-router. It is off by default, and a model
+  outside the engine gets it only with that provider in `agreed`. As `text`
   goes to `voice::speech::summarize` and comes back, the engine's traces keep it,
   as they keep the message in the conversation.
 - **A call's words go to the agent**, as messages of the side chat, on the model

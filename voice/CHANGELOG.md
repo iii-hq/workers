@@ -16,7 +16,11 @@
   model that the person chooses in `summary` of `voice::choices::set`, with their
   own prompt if they want. Off by default. The message comes back as it was, with
   `why`, whenever there is no summary; no other model takes the place of the one
-  that was chosen.
+  that was chosen. A model outside the engine gets it only with a yes in `agreed`.
+- **Going back to 0.3.16 or older with a country or a summary set needs both
+  cleared first** (`accents: []`, `summary: { "on": false, "model": "",
+  "instructions": "" }`): a Voice from before refuses the settings it does not
+  know and does not start.
 - **`about` on the models of ElevenLabs** in `voice::choices::list`, a few words on
   what each is for.
 - **`voice::call::stop` takes `discard`**, as `voice::dictation::stop` does, for a
@@ -119,6 +123,9 @@
 - **The clean-up works with a model that must think.** Some refuse a question
   without thinking, though their provider lists them as able to: they are asked
   once more, with little, and at once from then on.
+- **A model that will not answer leaves the dictation as it was said.** The router
+  tells a refusal as an end like any other, and its apology, or a piece cut by a
+  filter, could be taken for the clean-up.
 - **A question that nobody waits for is taken back.** Past the time of the clean-up
   llm-router went on with it, and its provider charged for an answer that nobody
   read.

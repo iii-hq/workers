@@ -127,7 +127,28 @@ pub async fn fetch_config(iii: &IIIClient) -> Result<WorkerConfig, String> {
         tracing::info!("no configuration value found; using built-in defaults");
         return Ok(WorkerConfig::default());
     }
-    WorkerConfig::from_json(&value)
+    let mut cfg = WorkerConfig::from_json(&value)?;
+    // Who summarizes is shown to whoever asks for the choices, and what it is
+    // asked goes to a model: neither may hold a variable of the engine. Voice
+    // never saves one there, and somebody else may have.
+    let summary = &mut cfg.tts.summary;
+    if !summary.model.is_empty() || !summary.instructions.is_empty() {
+        let written = stored(iii).await?;
+        let names_one = |field: &str| {
+            let written = written["tts"]["summary"][field].as_str();
+            written.is_some_and(|it| it.contains("${"))
+        };
+        for (field, value) in [
+            ("model", &mut summary.model),
+            ("instructions", &mut summary.instructions),
+        ] {
+            if names_one(field) {
+                tracing::warn!("tts.summary.{field} has a ${{NAME}} in it, and is not read");
+                value.clear();
+            }
+        }
+    }
+    Ok(cfg)
 }
 
 /// Require the assigned Voice entry and propagate missing or unreachable configuration.

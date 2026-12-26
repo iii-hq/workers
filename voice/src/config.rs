@@ -407,12 +407,13 @@ pub struct SummaryConfig {
     pub enabled: bool,
 
     /// The chat model, as `provider::model`. Empty: nobody, and messages are
-    /// read as they are; no other takes its place.
+    /// read as they are; no other takes its place. A `${NAME}` is not read:
+    /// this one is shown to who asks for the choices.
     #[serde(default)]
     pub model: String,
 
     /// What the model is asked to do, in place of the worker's own prompt.
-    /// Empty: the worker's own.
+    /// Empty: the worker's own. A `${NAME}` is not read: this goes to a model.
     #[serde(default)]
     pub instructions: String,
 
@@ -810,7 +811,7 @@ impl WorkerConfig {
     }
 
     /// Reject values that parse but cannot mean anything.
-    fn validate(self) -> Result<Self, String> {
+    fn validate(mut self) -> Result<Self, String> {
         if self.models_dir.trim().is_empty() {
             return Err("models_dir must not be empty".to_string());
         }
@@ -870,7 +871,7 @@ impl WorkerConfig {
         if self.tts.max_speak_chars == 0 {
             return Err("tts.max_speak_chars must be at least 1".to_string());
         }
-        crate::language_choice::accents(&self.tts.accents)
+        self.tts.accents = crate::language_choice::accents(&self.tts.accents)
             .map_err(|why| format!("tts.accents: {why}"))?;
         if self.tts.summary.enabled && self.tts.summary.timeout_ms < 1_000 {
             return Err("tts.summary.timeout_ms must be at least 1000".to_string());
@@ -964,6 +965,16 @@ fn expand_env(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_country_is_kept_as_it_is_compared() {
+        let read = |accents: &[&str]| {
+            WorkerConfig::from_json(&serde_json::json!({ "tts": { "accents": accents } }))
+        };
+        let cfg = read(&["pt_br", "zh-Hant-TW"]).unwrap();
+        assert_eq!(cfg.tts.accents, ["pt-BR", "zh-TW"]);
+        assert!(read(&["pt"]).is_err());
+    }
 
     #[test]
     fn an_empty_object_is_the_full_default() {

@@ -1645,6 +1645,38 @@ impl Manner {
         *self == Self::default()
     }
 
+    /// Without what `later` says something of: the last word holds.
+    pub fn give_way(&mut self, later: &Self) {
+        let summary = &mut self.summary;
+        if later.accents.is_some() {
+            self.accents = None;
+        }
+        if later.summary.on.is_some() {
+            summary.on = None;
+        }
+        if later.summary.model.is_some() {
+            summary.model = None;
+        }
+        if later.summary.instructions.is_some() {
+            summary.instructions = None;
+        }
+    }
+
+    /// What `now` says and `before` did not.
+    pub fn changed(before: &WorkerConfig, now: &WorkerConfig) -> Self {
+        let (was, is) = (&before.tts.summary, &now.tts.summary);
+        let new = |was: &String, is: &String| (was != is).then(|| is.clone());
+        let accents = &now.tts.accents;
+        Self {
+            accents: (before.tts.accents != *accents).then(|| accents.clone()),
+            summary: SummaryWish {
+                on: (was.enabled != is.enabled).then_some(is.enabled),
+                model: new(&was.model, &is.model),
+                instructions: new(&was.instructions, &is.instructions),
+            },
+        }
+    }
+
     /// Into `stored`, the raw settings. What says nothing is not kept there, so
     /// that a worker from before it reads them when all of it is off again.
     pub fn put(&self, stored: &mut Value) {

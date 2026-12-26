@@ -799,8 +799,12 @@ pub struct AccentTag {
 const ACCENTS_TIMEOUT_MS: u64 = 1_500;
 
 /// What `provider` says of `models`; `None` when it has no such function, as
-/// those of before.
-pub async fn accents(iii: &IIIClient, provider: &str, models: &[String]) -> Option<Accents> {
+/// those of before. An error is no answer.
+async fn told_accents(
+    iii: &IIIClient,
+    provider: &str,
+    models: &[String],
+) -> Result<Option<Accents>, String> {
     let function = format!("provider::{provider}::accents");
     let reply = invoke(
         iii,
@@ -809,13 +813,26 @@ pub async fn accents(iii: &IIIClient, provider: &str, models: &[String]) -> Opti
         ACCENTS_TIMEOUT_MS,
     )
     .await;
-    serde_json::from_value(reply.ok()?).ok()
+    match reply {
+        Ok(reply) => serde_json::from_value(reply)
+            .map(Some)
+            .map_err(|error| error.to_string()),
+        Err(error) if is_not_found(&error) => Ok(None),
+        Err(error) => Err(describe(&error, &function)),
+    }
+}
+
+/// The same, for a list of who reads: nothing when nobody answered.
+pub async fn accents(iii: &IIIClient, provider: &str, models: &[String]) -> Option<Accents> {
+    let told = told_accents(iii, provider, models).await;
+    told.unwrap_or_default()
 }
 
 /// What providers said of the models that read, for a while: twenty sentences
 /// ask once. A provider of before it refuses a setting it does not know, and
 /// may take the place of this one, so it is forgotten whenever somebody comes
-/// or leaves.
+/// or leaves. Only an answer is kept: who took too long is asked again by the
+/// next sentence, and what it said before holds meanwhile.
 #[derive(Debug, Default)]
 pub struct Told(Mutex<Kept>);
 
@@ -828,6 +845,11 @@ struct Kept {
 }
 
 const TOLD_FRESH: Duration = Duration::from_secs(600);
+/// That it has no such function: a provider that just came may still be telling
+/// the engine of its functions.
+const NOTHING_FRESH: Duration = Duration::from_secs(30);
+/// How often it is asked when somebody comes or leaves meanwhile.
+const TRIES: usize = 3;
 
 impl Told {
     fn kept(&self) -> MutexGuard<'_, Kept> {
@@ -848,26 +870,59 @@ impl Told {
         else {
             return false;
         };
-        let (turn, known) = {
-            let kept = self.kept();
-            let known = kept.known.get(asked);
-            let known = known.filter(|(at, _)| at.elapsed() < TOLD_FRESH);
-            (kept.turn, known.map(|(_, said)| said.clone()))
-        };
-        let said = match known {
-            Some(said) => said,
-            None => {
-                let said = accents(iii, provider, &[model.to_string()]).await;
-                let mut kept = self.kept();
-                if kept.turn == turn {
-                    let now = Instant::now();
-                    kept.known.insert(asked.to_string(), (now, said.clone()));
-                }
-                said
-            }
-        };
+        let said = self.said(iii, asked, (provider, model)).await;
         said.is_some_and(|it| {
             it.told.iter().any(|told| told == model) && it.accents.iter().any(|to| to.tag == accent)
+        })
+    }
+
+    async fn said(
+        &self,
+        iii: &IIIClient,
+        asked: &str,
+        (provider, model): (&str, &str),
+    ) -> Option<Accents> {
+        for _ in 0..TRIES {
+            let (turn, before) = {
+                let kept = self.kept();
+                (kept.turn, kept.known.get(asked).cloned())
+            };
+            if let Some((at, said)) = before {
+                let fresh = said.as_ref().map_or(NOTHING_FRESH, |_| TOLD_FRESH);
+                if at.elapsed() < fresh {
+                    return said;
+                }
+            }
+            let answer = told_accents(iii, provider, &[model.to_string()]).await;
+            if let Some(said) = self.hears(asked, turn, answer) {
+                return said;
+            }
+        }
+        None
+    }
+
+    /// What holds after the `answer` to a question of `turn`; `None` when it may
+    /// be of who was there before.
+    fn hears(
+        &self,
+        asked: &str,
+        turn: u64,
+        answer: Result<Option<Accents>, String>,
+    ) -> Option<Option<Accents>> {
+        let mut kept = self.kept();
+        if kept.turn != turn {
+            return None;
+        }
+        Some(match answer {
+            Ok(said) => {
+                let now = Instant::now();
+                kept.known.insert(asked.to_string(), (now, said.clone()));
+                said
+            }
+            Err(error) => {
+                tracing::warn!(model = asked, %error, "nobody said which countries it reads with");
+                kept.known.get(asked).and_then(|(_, said)| said.clone())
+            }
         })
     }
 }
@@ -939,6 +994,31 @@ pub async fn problem(iii: &IIIClient, modality: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::problem::WayOut::{self, Again, Choose, Install, Key};
+
+    #[test]
+    fn a_provider_that_fails_once_keeps_its_countries() {
+        let (told, model) = (Told::default(), "demoai::reader-3");
+        let countries = Accents {
+            accents: vec![AccentTag {
+                tag: "pt-BR".into(),
+            }],
+            told: vec!["reader-3".into()],
+        };
+        let late = || Err("it took too long".to_string());
+        assert_eq!(told.hears(model, 0, late()), Some(None));
+        assert!(told.kept().known.is_empty(), "no answer is none");
+        let answer = Ok(Some(countries.clone()));
+        let known = Some(Some(countries));
+        assert_eq!(told.hears(model, 0, answer.clone()), known);
+        assert_eq!(told.hears(model, 0, late()), known);
+
+        // Another may be in its place.
+        told.forget();
+        assert_eq!(told.hears(model, 0, answer.clone()), None);
+        assert_eq!(told.hears(model, 1, late()), Some(None));
+        assert_eq!(told.hears(model, 1, Ok(None)), Some(None));
+        assert_eq!(told.kept().known.len(), 1, "it has no such function");
+    }
 
     #[test]
     fn speak_sends_language_and_speed_when_asked() {

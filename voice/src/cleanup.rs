@@ -214,6 +214,26 @@ impl Leave {
         false
     }
 
+    /// Whether a message may go to `who`, and what `who` made of one come back
+    /// to who asks.
+    pub(crate) async fn lets_have(&self, who: &Tidier) -> Result<(), Problem> {
+        // Nothing leaves, whoever calls.
+        if who.local {
+            return Ok(());
+        }
+        if self.is_by_a_step().await {
+            return Err(Problem::message_stays_on_the_engine());
+        }
+        if !self.agreed.to(&who.id) {
+            let service = Service {
+                name: who.name.clone(),
+                ..Service::of(&who.id)
+            };
+            return Err(Problem::not_agreed_to_summarize(service));
+        }
+        Ok(())
+    }
+
     /// The same, without waiting for an answer.
     fn is_known_to_be_no_step(&self) -> bool {
         let known = |step: &ByAStep| step.clone().now_or_never();
@@ -297,42 +317,57 @@ async fn answer(
     asked: &Asked,
     question: Question<'_>,
     remaining: Duration,
-) -> Result<(String, String), String> {
+) -> Result<(String, String), NoAnswer> {
     let started = std::time::Instant::now();
     let must_think = || MUST_THINK.lock().unwrap_or_else(PoisonError::into_inner);
     let name = asked.name();
     if must_think().contains(&name) {
-        let answered = answer_with(iii, asked, &question, remaining, true).await;
-        return answered.map_err(|refused| refused.why);
+        return answer_with(iii, asked, &question, remaining, true).await;
     }
     let refused = match answer_with(iii, asked, &question, remaining, false).await {
         Ok(answered) => return Ok(answered),
         Err(refused) => refused,
     };
     let left = remaining.saturating_sub(started.elapsed());
-    if !refused.must_think || left.is_zero() {
-        return Err(refused.why);
+    if !refused.must_think {
+        return Err(refused);
+    }
+    if left.is_zero() {
+        return Err(NoAnswer::late(refused.why));
     }
     tracing::info!(model = %asked.model, "it does not answer without thinking; asking again");
     let answered = answer_with(iii, asked, &question, left, true).await;
     if answered.is_ok() {
         must_think().insert(name);
     }
-    answered.map_err(|refused| refused.why)
+    answered
 }
 
 /// Why there is no answer.
-struct NoAnswer {
-    why: String,
+#[derive(Default)]
+pub(crate) struct NoAnswer {
+    pub why: String,
+    /// The time was over.
+    pub late: bool,
     /// The model does not answer with thinking turned off.
     must_think: bool,
+}
+
+impl NoAnswer {
+    pub fn late(why: String) -> Self {
+        Self {
+            why,
+            late: true,
+            ..Self::default()
+        }
+    }
 }
 
 impl From<String> for NoAnswer {
     fn from(why: String) -> Self {
         Self {
             why,
-            must_think: false,
+            ..Self::default()
         }
     }
 }
@@ -418,13 +453,18 @@ async fn answer_with(
     }
     let reply = reply.map_err(|e| NoAnswer {
         must_think: matches!(&e, Error::Remote { message, .. } if is_of_thinking_off(message)),
+        late: matches!(e, Error::Timeout),
         why: failed(&e),
     })?;
     let message = &reply["message"];
     if let Some(why) = provider_error(message) {
         let said = message["error_message"].as_str().unwrap_or_default();
         let must_think = message["stop_reason"] == "error" && is_of_thinking_off(said);
-        return Err(NoAnswer { why, must_think });
+        return Err(NoAnswer {
+            why,
+            must_think,
+            ..NoAnswer::default()
+        });
     }
     let text = extract_text(&content_text(message.get("content")));
     let model = match (message["provider"].as_str(), message["model"].as_str()) {
@@ -449,29 +489,15 @@ impl Chosen {
         let who = who.filter(|it| !it.id.is_empty()).ok_or_else(|| {
             format!("nobody can tell whose model {pinned} is; name it as provider::model")
         })?;
-        let chosen = |local_only| Self {
+        leave.lets_have(&who).await?;
+        Ok(Self {
             asked: Asked {
                 model: who.model(),
                 provider: Some(who.id.clone()),
-                local_only,
+                local_only: who.local,
             },
-            who: who.clone(),
-        };
-        // Nothing leaves, whoever calls.
-        if who.local {
-            return Ok(chosen(true));
-        }
-        if leave.is_by_a_step().await {
-            return Err(Problem::message_stays_on_the_engine().into());
-        }
-        if !leave.agreed.to(&who.id) {
-            let service = Service {
-                name: who.name,
-                ..Service::of(&who.id)
-            };
-            return Err(Problem::not_agreed_to_summarize(service).into());
-        }
-        Ok(chosen(false))
+            who,
+        })
     }
 
     pub async fn answer(
@@ -479,11 +505,11 @@ impl Chosen {
         iii: &IIIClient,
         question: Question<'_>,
         remaining: Duration,
-    ) -> Result<(String, String), String> {
+    ) -> Result<(String, String), NoAnswer> {
         let (text, model) = answer(iii, &self.asked, question, remaining).await?;
         // Another one's words are not what the person chose.
         if model.split_once("::").map(|(id, _)| id) != Some(self.who.id.as_str()) {
-            return Err(format!("the router asked {model} in its place"));
+            return Err(format!("the router asked {model} in its place").into());
         }
         Ok((text, model))
     }
@@ -521,7 +547,8 @@ pub async fn polish(
         text: raw,
         max_output_tokens: max_output_tokens(raw),
     };
-    let (text, model) = answer(iii, &asked, question, remaining).await?;
+    let answered = answer(iii, &asked, question, remaining).await;
+    let (text, model) = answered.map_err(|none| none.why)?;
     let text = accept(raw, &text, hints).ok_or_else(|| {
         "the model's reply does not look like a clean-up of the transcript".to_string()
     })?;
@@ -661,9 +688,26 @@ fn failed(err: &Error) -> String {
     }
 }
 
+/// How providers name a model that would not answer, or whose answer was taken
+/// away half way. The router calls that an end like any other, and the text
+/// beside it is an apology or a piece.
+const WOULD_NOT: [&str; 7] = [
+    "refusal",
+    "content_filter",
+    "safety",
+    "prohibited_content",
+    "blocklist",
+    "recitation",
+    "spii",
+];
+
 /// Why a reply is not a whole one, if it is not. The provider's message is
 /// left out: it may repeat the transcript too.
 fn provider_error(message: &Value) -> Option<String> {
+    let native = message["native_stop_reason"].as_str().unwrap_or_default();
+    if WOULD_NOT.iter().any(|it| native.eq_ignore_ascii_case(it)) {
+        return Some("the model would not answer".into());
+    }
     let kind = || message["error_kind"].as_str().unwrap_or("unknown");
     match message["stop_reason"].as_str()? {
         "error" => Some(format!("router::complete: provider error {}", kind())),
@@ -686,6 +730,23 @@ fn describe(err: &Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_apology_is_no_answer() {
+        let message = |native: Value| {
+            json!({ "stop_reason": "end", "native_stop_reason": native,
+                    "content": [{ "type": "text", "text": "I can't help with that." }] })
+        };
+        for native in ["refusal", "content_filter", "SAFETY"] {
+            assert!(
+                provider_error(&message(json!(native))).is_some(),
+                "{native}"
+            );
+        }
+        for native in [json!("end_turn"), json!("stop"), Value::Null] {
+            assert_eq!(provider_error(&message(native)), None);
+        }
+    }
 
     #[test]
     fn only_a_refusal_of_thinking_off_is_asked_again() {

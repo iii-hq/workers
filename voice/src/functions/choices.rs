@@ -250,12 +250,7 @@ pub(super) async fn facts(state: &AppState, cfg: &WorkerConfig) -> Facts {
     );
     let pinned = &cfg.stt.cleanup.model;
     let tidies = Tidier::among(iii, listed.as_deref().unwrap_or_default(), pinned);
-    let summarizes = async {
-        match cfg.tts.summary.model.trim() {
-            "" => None,
-            pinned => Tidier::among(iii, listed.as_deref().unwrap_or_default(), pinned).await,
-        }
-    };
+    let summarizes = summarizes(state, cfg, listed.as_deref());
     let accents = in_time(accents(
         iii,
         &functions,
@@ -690,6 +685,7 @@ pub async fn set(state: &AppState, mut req: SetRequest) -> Result<SetResponse, S
         pick,
         choice,
         wish,
+        made_over: cfg.clone(),
     };
     let _deciding = state.desk.deciding.lock().await;
     let comes_already = !coming.is_empty() && state.desk.join(&decision, &coming);
@@ -698,6 +694,9 @@ pub async fn set(state: &AppState, mut req: SetRequest) -> Result<SetResponse, S
     }
     if works_now {
         let cfg = decision.apply(state).await?;
+        if decision.wish.manner.summary.model.is_some() {
+            facts.summarizes = summarizes(state, &cfg, None).await;
+        }
         if !coming.is_empty() && !comes_already {
             decision.bring(state, coming, total);
         }
@@ -727,12 +726,38 @@ async fn set_manner(
     if req.model.is_some() || req.voice.is_some() {
         return Err("`model` and `voice` need the `option` they are of".into());
     }
+    // A choice whose download ends now is kept first, and this after it.
+    let _deciding = state.desk.deciding.lock().await;
     let cfg = write(state, |stored, _| manner.put(stored)).await?;
+    if let Some(it) = locked(&state.desk.on_the_way).get_mut(&Side::Reading) {
+        it.decision.wish.manner.give_way(&manner);
+    }
     // The other screens show it too.
     say_options(&state.emitter).await;
     let facts = facts(state, &cfg).await;
     let choices = report(state, &cfg, &facts, Side::Reading);
     Ok(SetResponse::of(Side::Reading, true, choices))
+}
+
+/// Who summarizes with `cfg`, among the providers that are `listed` or, without
+/// a list, that the router has now.
+async fn summarizes(
+    state: &AppState,
+    cfg: &WorkerConfig,
+    listed: Option<&[router::RouterProvider]>,
+) -> Option<Tidier> {
+    let pinned = cfg.tts.summary.model.trim();
+    if pinned.is_empty() {
+        return None;
+    }
+    let iii = &state.iii;
+    match listed {
+        Some(listed) => Tidier::among(iii, listed, pinned).await,
+        None => {
+            let listed = in_time(router::providers(iii)).await.unwrap_or_default();
+            Tidier::among(iii, &listed, pinned).await
+        }
+    }
 }
 
 const NOT_AN_OPTION: &str = "`option` is not one of voice::choices::list";
@@ -830,12 +855,17 @@ struct Decision {
     pick: Pick,
     choice: Choice,
     wish: Wish,
+    /// The settings that were on the screen then.
+    made_over: Arc<WorkerConfig>,
 }
 
 impl Decision {
     async fn apply(&self, state: &AppState) -> Result<Arc<WorkerConfig>, String> {
         let cfg = write(state, |stored, cfg| {
-            choices::apply(stored, cfg, self.side, &self.pick, &self.choice, &self.wish);
+            // What the settings page changed meanwhile was said later.
+            let mut wish = self.wish.clone();
+            wish.manner.give_way(&Manner::changed(&self.made_over, cfg));
+            choices::apply(stored, cfg, self.side, &self.pick, &self.choice, &wish);
         })
         .await?;
         // What the one before kept in memory has no use now.

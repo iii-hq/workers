@@ -12,7 +12,8 @@ use crate::summary::{self, Key, Refused, Said};
 
 pub const ID: &str = "voice::speech::summarize";
 pub const DESC: &str = "Say a whole message in a few sentences with the chat model the person chose \
-    (voice::choices::set, `summary`), to read it aloud in its place. It never fails because of the model: then \
+    (voice::choices::set, `summary`), to read it aloud in its place. A model outside the engine gets it only \
+    with the person's yes to its provider in `agreed`. It never fails because of the model: then \
     summarized is false, text is what came, and why, error and problem say what happened. Off until it is turned on. \
     The model's provider may charge; the last messages are kept in memory, and cost nothing again.";
 
@@ -24,9 +25,10 @@ pub struct Request {
     /// itself decides.
     #[serde(default)]
     pub language: Option<String>,
-    /// Who the person said yes to, as in `voice::speak`: the message goes to no
-    /// other service, and comes back as it is with `not_agreed` and that
-    /// service. `[]`: nobody. Absent, nothing is refused.
+    /// Who the person said yes to: the message goes to no other service, and
+    /// comes back as it is with `not_agreed` and that service. Absent is nobody,
+    /// unlike in `voice::speak`: only a model on the engine's own machine
+    /// summarizes then.
     #[serde(default)]
     pub agreed: Option<Vec<String>>,
 }
@@ -167,14 +169,18 @@ pub async fn handle(state: &AppState, req: Request) -> Result<Response, String> 
         model: set.model.trim().to_string(),
         language: chosen.or(language),
     };
-    let summaries = &state.desk.summaries;
-    if let Some(said) = summaries.of(&key) {
-        return Ok(Response::of(said));
-    }
     let leave = Leave {
-        agreed: req.agreed.into(),
+        agreed: Some(req.agreed.unwrap_or_default()).into(),
         by_a_step: vec![step],
     };
+    let summaries = &state.desk.summaries;
+    if let Some(said) = summaries.of(&key) {
+        // Only for who could have asked for it.
+        return Ok(match leave.lets_have(&said.who).await {
+            Ok(()) => Response::of(said),
+            Err(no) => Response::refused(key.text, Refused::Failed(no.into())),
+        });
+    }
     let started = std::time::Instant::now();
     match summary::summarize(&state.iii, set, &key, &leave).await {
         Ok(said) => {

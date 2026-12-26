@@ -47,10 +47,18 @@ fn hears(events: &str, event: &Value) -> bool {
     is("$eq").unwrap_or(true) && !is("$ne").unwrap_or(false)
 }
 
+/// What `${SECRET}` stands for on this engine.
+pub const SECRET: &str = "demo-9f3c";
+
 impl Bus {
     pub fn answer(&self, function_id: &str, answer: Value) {
         let mut answers = self.answers.lock().unwrap();
         answers.insert(function_id.to_string(), answer);
+    }
+
+    /// Nobody has `function_id` any more.
+    pub fn is_gone(&self, function_id: &str) {
+        self.answers.lock().unwrap().remove(function_id);
     }
 
     /// From now on it takes this long to answer `function_id`.
@@ -163,6 +171,11 @@ impl Bus {
         let mut configuration = self.configuration.lock().unwrap();
         let mut lost_the_schema = self.lost_the_schema.lock().unwrap();
         match function_id {
+            // As the engine: with its variables in their places, unless asked raw.
+            "configuration::get" if data["raw"] != true => {
+                let read = configuration.to_string().replace("${SECRET}", SECRET);
+                Ok(json!({ "value": serde_json::from_str::<Value>(&read).unwrap() }))
+            }
             "configuration::get" => Ok(json!({ "value": *configuration })),
             "configuration::ensure" => {
                 *lost_the_schema = false;

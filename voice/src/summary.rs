@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use iii_sdk::IIIClient;
 
-use crate::cleanup::{Chosen, Leave, Question, Tidier};
+use crate::cleanup::{Chosen, Leave, NoAnswer, Question, Tidier};
 use crate::config::SummaryConfig;
 use crate::speech_text::streaming_text;
 
@@ -126,8 +126,6 @@ fn spoken(answer: &str) -> String {
     streaming_text(answer, true)
 }
 
-const MOMENT: Duration = Duration::from_millis(50);
-
 /// `key.text` as a person would tell it.
 pub async fn summarize(
     iii: &IIIClient,
@@ -147,14 +145,13 @@ pub async fn summarize(
         };
         let left = budget.saturating_sub(started.elapsed());
         let (answer, model) = chosen.answer(iii, question, left).await?;
-        Ok::<_, String>((spoken(&answer), model, chosen.who))
+        Ok::<_, NoAnswer>((spoken(&answer), model, chosen.who))
     };
     let (text, model, who) = match tokio::time::timeout(budget, asking).await {
         Ok(Ok(answered)) => answered,
         // The call's own limit is the same, and may come a moment before.
-        Ok(Err(_)) if started.elapsed() + MOMENT >= budget => return Err(Refused::TimedOut),
-        Ok(Err(why)) => return Err(Refused::Failed(why)),
-        Err(_) => return Err(Refused::TimedOut),
+        Ok(Err(NoAnswer { late: true, .. })) | Err(_) => return Err(Refused::TimedOut),
+        Ok(Err(none)) => return Err(Refused::Failed(none.why)),
     };
     if !text.chars().any(char::is_alphanumeric) {
         return Err(Refused::Empty);
