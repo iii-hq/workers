@@ -75,6 +75,9 @@ impl Address {
             return Err(refuse(FOLDER));
         }
         if let Some((scheme, rest)) = text.split_once("://") {
+            if reads_a_login_as_a_host(rest) {
+                return Err(refuse(NONE));
+            }
             return match lower(scheme).as_str() {
                 "https" => Self::https(rest),
                 "ssh" => Self::ssh(rest),
@@ -182,8 +185,9 @@ impl Address {
             || path.is_empty()
             || path.starts_with('-')
             || hidden.iter().any(|code| lower(path).contains(code))
-            // As in a login that ended up here.
-            || (path.contains('@') && path.contains(':'))
+            // As in a login that ended up here. No path of a repository on the
+            // web has an `@`.
+            || (path.contains('@') && (form == Form::Https || path.contains(':')))
         {
             return Err(refuse(NONE));
         }
@@ -216,6 +220,15 @@ impl Address {
     }
 }
 
+/// In `user:12/34@host/…` the name and the digits would be a host and its port,
+/// and the rest of the login a path that is shown.
+fn reads_a_login_as_a_host(rest: &str) -> bool {
+    let end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
+    let (host, after) = rest.split_at(end);
+    let is_plain = host.contains('.') && !host.contains(':');
+    !is_plain && !host.contains('@') && after.contains('@')
+}
+
 fn lower(text: &str) -> String {
     text.to_ascii_lowercase()
 }
@@ -238,6 +251,10 @@ mod tests {
             ),
             (
                 "https://github.com/acme/web/pull/7#note",
+                "https://github.com/acme/web",
+            ),
+            (
+                "https://github.com/acme/web/blob/main/@types/a.ts",
                 "https://github.com/acme/web",
             ),
             (
@@ -294,6 +311,14 @@ mod tests {
         // Or it is refused, and not repeated.
         for text in [
             "octocat:hunter2@github.com/acme/web",
+            // The digits read like a port.
+            "https://octocat:123/hunter2@github.com/acme/web",
+            "https://octocat:123/a/hunter2@github.com/acme/web",
+            "https://octocat:123/a#hunter2@github.com/acme/web",
+            "https://octocat:123?hunter2@github.com/acme/web",
+            "https://octocat:443\\hunter2@github.com/acme/web",
+            "https://hunter2/a#b@github.com/acme/web",
+            "ssh://octocat:123/hunter2@github.com/acme/web",
             "octocat:hunter2@github.com:acme/web",
             "octocat@github.com/acme/hunter2",
             "https:octocat:hunter2@github.com/acme/web",
