@@ -33,10 +33,13 @@
   stand greyed out behind it, from a session-manager that remembers them (`earlier_harnesses` of the
   session); from an older one only the present harness shows. A bottom line opens when there is
   something for it, such as sub-agents at work.
+  A chat without a project names its harness there instead. Where the list names none, because iii
+  runs every chat, it starts with its title, the status beside it.
   Resting the pointer on a row shows the whole title, the folder, the model, the agent and what the
   chat does. Files dropped on a row go to that chat's composer, a right-click opens its menu, and
   pin and archive are one click away while the pointer is on it. "Failed" goes once the chat was
-  opened, as "Done" does.
+  opened, as "Done" does. A row of one line has archive and the menu, which pins, unpins and discards
+  a draft there, so that a click on its middle always opens the chat.
   Under a project's header the project is not repeated; sub-agents keep one line. "Rows" in the
   list's view options goes back to one line per chat ("Compact"). The words replace the dot glyph.
 - **A chat's row shows its pull requests and issues.** A badge for the pull requests and one for the

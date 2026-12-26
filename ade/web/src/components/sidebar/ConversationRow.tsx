@@ -9,10 +9,10 @@ import {
   Pin,
   PinOff,
   Trash2,
+  X,
 } from '@iii-workers/icons'
 import type { CSSProperties, DragEvent } from 'react'
-import { type ComponentProps, use, useRef, useState } from 'react'
-import { ConversationDetailsDialog } from '@/components/chat/ConversationDetailsDialog'
+import { useRef, useState } from 'react'
 import { ProjectDot } from '@/components/projects/ProjectDot'
 import {
   DropdownMenu,
@@ -40,6 +40,7 @@ import { rowActivity, rowActivityLabel } from '@/lib/chat-row-activity'
 import { rowStatus, spokenRowStatus } from '@/lib/chat-row-status'
 import type { ConversationDetailsDraft } from '@/lib/conversation-details'
 import { CONVERSATION_KIND_TAGS } from '@/lib/conversation-view'
+import { cn } from '@/lib/utils'
 import type { Conversation, ConversationKind } from '@/types/chat'
 import { ArrangeMenuItems } from './ArrangeMenu'
 import {
@@ -47,7 +48,7 @@ import {
   type ConversationRowView,
   conversationThread,
 } from './conversation-thread'
-import { ListedConversations } from './listed-conversations'
+import { RowDetailsDialog } from './RowDetailsDialog'
 import { SidebarThreadRow } from './thread-row/SidebarThreadRow'
 
 interface ConversationRowProps {
@@ -189,9 +190,12 @@ export function ConversationRow({
         : undefined
 
   /* Pin and archive are hover shortcuts for a pointer; touch reaches them
-     through the menu. A pinned chat's pin stands beside its title instead. */
+     through the menu. A pinned chat's pin stands beside its title instead. On
+     one line the title keeps its half of a narrow list, where a careless click
+     lands, so pinning is only in the menu there. */
+  const card = view.variant === 'card'
   const pinShortcut =
-    onTogglePin && !pinned ? (
+    card && onTogglePin && !pinned ? (
       <Tooltip>
         <TooltipTrigger
           render={
@@ -326,6 +330,14 @@ export function ConversationRow({
             archivedWith={archivedWith}
           />
           <DropdownMenuSeparator className="my-1.5" />
+          {!card && unsentText && onDiscardDraft ? (
+            <ChatMenuItem
+              onClick={(event) => onDiscardDraft(event.detail === 0)}
+            >
+              <X aria-hidden />
+              Discard draft
+            </ChatMenuItem>
+          ) : null}
           <ChatMenuItem variant="destructive" onClick={onRemove}>
             <Trash2 aria-hidden />
             Delete
@@ -335,7 +347,6 @@ export function ConversationRow({
     </span>
   )
 
-  const card = view.variant === 'card'
   const caret = hasChildren ? (
     <Pressable
       className={uiClasses.treeItemCaret}
@@ -353,7 +364,8 @@ export function ConversationRow({
   ) : caretColumn && !card && !view.touch ? (
     <span
       aria-hidden
-      className={uiClasses.treeItemCaret}
+      // The controls need its room; what it lines up is hidden then.
+      className={cn(uiClasses.treeItemCaret, 'group-hover/sidebar-row:hidden')}
       data-caret-placeholder=""
     />
   ) : null
@@ -371,6 +383,7 @@ export function ConversationRow({
         layout={view.layout}
         touch={view.touch}
         project={project}
+        underProject={view.underProject}
         providerEntryByInstanceId={view.providers}
         isActive={active}
         isPinned={pinned}
@@ -422,6 +435,7 @@ export function ConversationRow({
             [
               status ? spokenRowStatus(status, activityLabel) : null,
               project && !view.underProject ? `in ${project.name}` : null,
+              view.harnessName ? `on ${view.harnessName}` : null,
               view.badges?.label || null,
               unsentText ? `not sent: ${unsentText}` : null,
               handedOffFrom.length > 0
@@ -475,17 +489,5 @@ export function ConversationRow({
         />
       ) : null}
     </div>
-  )
-}
-
-/** Reads the whole list only while it is in use (`ListedConversations`). */
-function RowDetailsDialog(
-  props: ComponentProps<typeof ConversationDetailsDialog>,
-) {
-  return (
-    <ConversationDetailsDialog
-      {...props}
-      conversations={use(ListedConversations)}
-    />
   )
 }

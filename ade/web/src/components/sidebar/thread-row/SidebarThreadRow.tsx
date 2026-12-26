@@ -26,6 +26,7 @@ import { SidebarThreadTooltip } from './SidebarThreadTooltip'
 import { sidebarRowContent } from './sidebarRowContent'
 import {
   CARD_GAP_PX,
+  namesHarness,
   resolveSidebarRowShape,
   sidebarRowItemFlexClassName,
 } from './sidebarRowLines'
@@ -109,6 +110,8 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
           { id: 'title', form: null },
           titleStretches,
         ),
+        // Beside a status in words it is the title that gives way.
+        variant === 'folder-multiline' && 'min-w-0',
         shouldRecede ? 'font-normal' : 'font-medium',
         titleWraps ? 'line-clamp-2 break-words whitespace-normal' : 'truncate',
         'group-hover/sidebar-row:text-ink group-focus-visible/sidebar-row:text-ink',
@@ -153,7 +156,10 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
       <SquarePen aria-hidden className="size-4" />
     </CompactIcon>
   ) : null
-  const pinIndicator = !isPinned ? null : props.onUnpin ? (
+  // Only a mark on one line, where the middle of the row belongs to its title:
+  // Unpin is in the menu.
+  const canUnpin = variant === 'card' && props.onUnpin !== undefined
+  const pinIndicator = !isPinned ? null : canUnpin ? (
     <RowButton
       name={`unpin ${thread.title}`}
       label="Unpin"
@@ -184,14 +190,13 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
     !layout.hidden.some((token) => token.id === id)
   const slotTime =
     layout.top.at(-1)?.id === 'time' ? layout.top.at(-1) : undefined
-  // One-line rows always show it there. A hidden time leaves the status in the corner, so a status
-  // never goes missing.
-  const slot =
-    variant !== 'card' ||
-    slotTime !== undefined ||
-    (topStatus && !shows('time'))
-      ? time
-      : null
+  // One-line rows and those under a project always show it there. A hidden time leaves the status in
+  // the corner, so a status never goes missing.
+  const ownsTime =
+    variant === 'folder-multiline'
+      ? props.underProject || shows('time')
+      : variant !== 'card' || slotTime !== undefined
+  const slot = ownsTime || (topStatus && !shows('time')) ? time : null
   const statusSlot = <SidebarStatusSlot row={props}>{slot}</SidebarStatusSlot>
 
   const metaLine =
@@ -252,9 +257,11 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
       </span>
     ) : null
 
-  // The pin sits after a leading project icon, where it sat before the line could be arranged.
+  // The pin sits after a leading project icon, where it sat before the line could be arranged, or
+  // after the harness that stands in for one.
   const topTokens = (lines.top ?? []).filter((token) => token !== slotTime)
-  const leadingTopTokens = topTokens[0]?.id === 'projectIcon' ? 1 : 0
+  const leadingTopTokens =
+    topTokens[0]?.id === 'projectIcon' || topTokens.some(namesHarness) ? 1 : 0
 
   return (
     // The files' target is the whole place in the list, the gap to the next card included.
@@ -363,14 +370,23 @@ export function SidebarThreadRow(props: SidebarThreadRowProps) {
                   : 'contents'
               }
             >
-              {variant === 'slim' ? projectIcon : null}
-              {draftIndicator}
-              {title}
-              {variant === 'folder-multiline' && lines.middle
-                ? items(lines.middle)
-                : null}
-              {pinIndicator}
-              {props.tag}
+              {/* Clipped, as on a card: the status slot keeps its room. */}
+              <div
+                className={
+                  variant === 'folder-multiline'
+                    ? 'flex min-w-0 flex-1 items-center gap-2.5 overflow-x-clip'
+                    : 'contents'
+                }
+              >
+                {variant === 'slim' ? projectIcon : null}
+                {draftIndicator}
+                {title}
+                {variant === 'folder-multiline' && lines.middle
+                  ? items(lines.middle)
+                  : null}
+                {pinIndicator}
+                {props.tag}
+              </div>
               {variant === 'folder-multiline' || !shows('terminals')
                 ? null
                 : props.terminals}

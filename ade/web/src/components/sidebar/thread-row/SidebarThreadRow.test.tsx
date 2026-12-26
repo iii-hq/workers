@@ -89,6 +89,53 @@ describe('what stands on a card', () => {
   })
 })
 
+describe('a card without a project, on one line', () => {
+  const loose = { variant: 'folder-multiline', project: null } as const
+  const failed = sample({ runtime: runtime('failed') })
+
+  it('cuts its title beside a status, never the status', () => {
+    draw({ ...loose, thread: failed })
+    expect(line('title')).toBe('Port the parserFailed')
+    const status = host.querySelector('[data-status]')
+    // The title and the marks are clipped together, the status beside them.
+    const clipped = host.querySelector('[data-row-title]')?.parentElement
+    expect(clipped?.className).toContain('overflow-x-clip')
+    expect(clipped?.contains(status)).toBe(false)
+    const title = host.querySelector('[data-row-title]')?.className
+    expect(title).toContain('min-w-0')
+    expect(title).not.toContain('min-w-12')
+  })
+
+  it('has every mark of a card on that line', () => {
+    draw({
+      ...loose,
+      unsentDraft: 'and then',
+      isPinned: true,
+      tag: <i>job</i>,
+      caret: <b>v</b>,
+    })
+    expect(line('title')).toBe('Port the parserjob5mv')
+    expect(host.querySelectorAll('[data-row-line]')).toHaveLength(1)
+    expect(
+      host.querySelectorAll(
+        '[aria-label="Unsent draft"], [aria-label="Pinned"]',
+      ),
+    ).toHaveLength(2)
+    expect(marks('title')).toEqual(['openai'])
+  })
+
+  it('hides the time where the layout does, but no status', () => {
+    const layout = hide('time')
+    draw({ ...loose, layout })
+    expect(line('title')).toBe('Port the parser')
+    draw({ ...loose, layout, thread: failed })
+    expect(line('title')).toBe('Port the parserFailed')
+    // Under a project's header it always shows.
+    draw({ ...loose, layout, underProject: true })
+    expect(line('title')).toBe('Port the parser5m')
+  })
+})
+
 describe('a title that may wrap', () => {
   const wrap = (keepLines: ('middle' | 'bottom')[] = []) => ({
     ...resolveSidebarRowLayout({
