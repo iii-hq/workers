@@ -582,7 +582,7 @@ def main(argv: list[str] | None = None) -> int:
         by_language = {lang: [] for lang in by_language}
         provider_contract, changed_crates = [], []
         integration_changed = llm_router_integration = False
-        native_ui = traces_ui = native_ui_docs = ade_web = False
+        native_ui = traces_ui = native_ui_docs = ade_web = ade_lists = False
 
     payload = {
         "changed_workers": changed,

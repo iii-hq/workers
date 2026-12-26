@@ -66,7 +66,8 @@ already running, which could be another checkout's. To look at it by hand, use
 Wait for a state, not for a time: `atRest` (`transcript-page.ts`) returns once
 the list has stopped moving, `wheel` once the browser has scrolled. A failed test
 leaves a trace in `target/console-lists/results/`. CI runs them for every pull
-request that changes `ade/web`.
+request that changes `ade/web`, once it is
+ready for review.
 
 ## Cold start
 

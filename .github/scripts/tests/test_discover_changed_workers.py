@@ -430,8 +430,14 @@ def test_a_draft_selects_no_heavy_job(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     monkeypatch.chdir(SCRIPTS.parents[1])
-    # ci.yml turns every suite on; a worker and a crate fill the matrices.
-    files = [".github/workflows/ci.yml", "harness/src/main.rs", "crates/llama-native/src/lib.rs"]
+    # ci.yml turns every suite on; a worker and a crate fill the matrices, and
+    # only the console's own sources turn its lists on.
+    files = [
+        ".github/workflows/ci.yml",
+        "harness/src/main.rs",
+        "crates/llama-native/src/lib.rs",
+        "ade/web/src/App.tsx",
+    ]
     monkeypatch.setattr(discover, "changed_files", lambda base, head: files)
 
     def outputs(*args: str) -> dict[str, object]:
@@ -445,5 +451,5 @@ def test_a_draft_selects_no_heavy_job(
     light = {"changed_workers", "source_changed"}
     assert "harness" in draft["changed_workers"]
     assert {key: draft[key] for key in light} == {key: ready[key] for key in light}
-    assert ready["rust"] and ready["crates"] and ready["integration_changed"]
+    assert ready["rust"] and ready["crates"] and ready["integration_changed"] and ready["ade_lists"]
     assert not any(value for key, value in draft.items() if key not in light | {"any"})
