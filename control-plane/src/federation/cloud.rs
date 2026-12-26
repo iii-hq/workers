@@ -164,6 +164,8 @@ pub struct Live {
     /// The head of the pull request that brought `sha`, when GitHub made that commit.
     pub pull_head: Option<String>,
     pub commits: Vec<Commit>,
+    /// The ones it put live, newest first. `None`: not known, or a worker of before it said so.
+    pub brought: Option<Vec<Commit>>,
     /// Which of the commits made here it runs. `None`: not known.
     pub made: Option<MadeHere>,
 }

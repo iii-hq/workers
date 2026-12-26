@@ -10,6 +10,7 @@ pub mod alerts;
 pub mod api;
 pub mod auto;
 pub mod bounded;
+pub(crate) mod brought;
 pub mod changes;
 pub mod check;
 pub mod cloud;

@@ -594,6 +594,193 @@ async fn a_squash_made_by_github_is_told_with_the_head_of_its_pull_request() {
     assert_eq!((made.live, not_live), (vec![mine], expected));
 }
 
+/// What the folder is told that deployment `number` of `sha` put live, when iii cloud answers `listed` of the others.
+async fn brought(r: &Repo, number: u32, sha: &str, listed: Value) -> Option<Vec<String>> {
+    let env = environment(
+        "prod",
+        true,
+        Some("main"),
+        deployment(number, Some(sha), "ready"),
+    );
+    let server = cloud(vec![project(
+        SHOP,
+        "Shop",
+        Some("ada/hello-iii"),
+        vec![env],
+    )])
+    .await;
+    let route = format!("/api/v1/teams/{ACME}/environments/prod/deployments");
+    Mock::given(method("GET"))
+        .and(path(route))
+        .respond_with(ResponseTemplate::new(200).set_body_json(listed))
+        .expect(0..=1)
+        .mount(&server)
+        .await;
+    let h = signed_in(&server);
+    gh(&h, "echo '[]'");
+    let mut told = vec![];
+    // The answer of a deployment stays: iii cloud is asked once.
+    for _ in 0..2 {
+        h.ctx.linked.forget();
+        let got = ask(&h.ctx, &[&r.checkout], &[]).await;
+        let env = got.folders[0].projects[0].environments[0].clone();
+        let all = env.current.unwrap().brought;
+        told.push(all.map(|all| all.into_iter().map(|c| c.message).collect::<Vec<_>>()));
+    }
+    assert_eq!(told[0], told[1]);
+    told.pop().unwrap()
+}
+
+/// D-320: "what went live with the last deployment?" was answered with the last ten commits that it runs: what was live
+/// for days, and what that deployment had just taken out.
+#[tokio::test]
+async fn a_deployment_says_what_it_put_live_and_nothing_that_was_there() {
+    let r = repo();
+    let dir = &r.checkout;
+    let list = |all: &[(u32, &str, &str)]| {
+        let one = |(n, sha, status): &(u32, &str, &str)| deployment(*n, Some(sha), status);
+        json!({ "deployments": all.iter().map(one).collect::<Vec<_>>(), "next_cursor": null })
+    };
+    let some = |all: &[&str]| Some(all.iter().map(|one| (*one).to_owned()).collect::<Vec<_>>());
+    let first = head(dir);
+    commit(dir, "cart", "Add the cart");
+    let gifts = commit(dir, "gifts", "Add gifts");
+    git(dir, &["rm", "-q", "gifts"]);
+    git(dir, &["commit", "-m", "Remove gifts"]);
+    let without = head(dir);
+
+    // One by one. A deployment that never served is not what was live before.
+    let all = [
+        (9, &*without, "ready"),
+        (8, &*without, "failed"),
+        (7, &*gifts, "ready"),
+        (6, &*first, "ready"),
+    ];
+    assert_eq!(
+        brought(&r, 9, &without, list(&all)).await,
+        some(&["Remove gifts"])
+    );
+    assert_eq!(
+        brought(&r, 7, &gifts, list(&all)).await,
+        some(&["Add gifts", "Add the cart"]),
+        "not what came after it"
+    );
+    // Together: what took the other out comes first.
+    let all = [(9, &*without, "ready"), (6, &*first, "ready")];
+    let three = ["Remove gifts", "Add gifts", "Add the cart"];
+    assert_eq!(brought(&r, 9, &without, list(&all)).await, some(&three));
+    // The first of all put everything there; an earlier one put back, nothing.
+    let all = [(1, &*gifts, "ready")];
+    let whole = ["Add gifts", "Add the cart", "first"];
+    assert_eq!(brought(&r, 1, &gifts, list(&all)).await, some(&whole));
+    let all = [(10, &*gifts, "ready"), (9, &*without, "ready")];
+    assert_eq!(brought(&r, 10, &gifts, list(&all)).await, some(&[]));
+
+    // What can't be proved is not known.
+    let mut more = list(&[(9, &without, "ready")]);
+    more["next_cursor"] = json!("older");
+    let mut by_ci = list(&[(9, &without, "ready"), (8, &gifts, "ready")]);
+    by_ci["deployments"][1]["commit"] = Value::Null;
+    let elsewhere = list(&[(9, &without, "ready"), (8, &"e".repeat(40), "ready")]);
+    for listed in [more, by_ci, elsewhere, json!({})] {
+        assert_eq!(
+            brought(&r, 9, &without, listed.clone()).await,
+            None,
+            "{listed}"
+        );
+    }
+}
+
+/// D-320, with pull requests: a merge says the commits it brought and not itself; a squash is one commit, and the ones it
+/// was made of are not news when the branch that has them is merged later.
+#[tokio::test]
+async fn what_a_pull_request_put_live_is_said_once_merged_or_squashed() {
+    let r = repo();
+    let dir = &r.checkout;
+    let of = |before: &str, live: &str| json!({ "deployments": [deployment(5, Some(live), "ready"), deployment(4, Some(before), "ready")] });
+    let some = |all: &[&str]| Some(all.iter().map(|one| (*one).to_owned()).collect::<Vec<_>>());
+    let first = head(dir);
+    git(dir, &["checkout", "-q", "-b", "work"]);
+    commit(dir, "price", "Say the price");
+    commit(dir, "price", "Say the price better");
+    let begun = head(dir);
+
+    git(dir, &["checkout", "-q", "main"]);
+    git(
+        dir,
+        &[
+            "merge",
+            "--no-ff",
+            "-m",
+            "Merge pull request #2 from ada/work",
+            "work",
+        ],
+    );
+    let merged = head(dir);
+    let two = ["Say the price better", "Say the price"];
+    assert_eq!(
+        brought(&r, 5, &merged, of(&first, &merged)).await,
+        some(&two)
+    );
+
+    git(dir, &["reset", "-q", "--hard", &first]);
+    git(dir, &["merge", "--squash", "work"]);
+    git(dir, &["commit", "-m", "Say the price (#2)"]);
+    let squashed = head(dir);
+    let one = ["Say the price (#2)"];
+    assert_eq!(
+        brought(&r, 5, &squashed, of(&first, &squashed)).await,
+        some(&one)
+    );
+
+    // The branch goes on: one that stays, and one that is there and is taken out.
+    git(dir, &["checkout", "-q", "work"]);
+    commit(dir, "hours", "Say the hours");
+    commit(dir, "gifts", "Add gifts");
+    git(dir, &["rm", "-q", "gifts"]);
+    git(dir, &["commit", "-m", "Remove gifts"]);
+    git(dir, &["checkout", "-q", "main"]);
+    git(
+        dir,
+        &[
+            "merge",
+            "--no-ff",
+            "-m",
+            "Merge pull request #3 from ada/work",
+            "work",
+        ],
+    );
+    let again = head(dir);
+    let three = ["Remove gifts", "Add gifts", "Say the hours"];
+    assert_eq!(
+        brought(&r, 5, &again, of(&squashed, &again)).await,
+        some(&three)
+    );
+
+    // Nothing is left of what this one brought: it is said all the same, for it is no proof that it was live.
+    git(dir, &["checkout", "-q", "-b", "gone", &begun]);
+    commit(dir, "gifts", "Try gifts");
+    git(dir, &["rm", "-q", "gifts"]);
+    git(dir, &["commit", "-m", "No gifts"]);
+    git(dir, &["checkout", "-q", "main"]);
+    git(
+        dir,
+        &[
+            "merge",
+            "--no-ff",
+            "-m",
+            "Merge pull request #4 from ada/gone",
+            "gone",
+        ],
+    );
+    let nothing = head(dir);
+    let two = ["No gifts", "Try gifts"];
+    assert_eq!(
+        brought(&r, 5, &nothing, of(&again, &nothing)).await,
+        some(&two)
+    );
+}
+
 /// D-237: the person's commits went live as one of GitHub's, and another deployment came after it. They are not news.
 #[tokio::test]
 async fn commits_that_went_live_before_the_last_squash_are_not_counted() {
@@ -686,6 +873,14 @@ async fn the_commits_that_are_not_live_are_named_with_no_secret() {
             name.starts_with("Take") && !name.contains("hunter2"),
             "{name}"
         );
+    }
+    // What is live is said to others too.
+    let live = commit(&r.checkout, "b", "Put hunter2-and-more back");
+    let listed = json!({ "deployments": [deployment(4, Some(&served), "ready")] });
+    let all = brought(&r, 5, &live, listed).await.unwrap();
+    assert_eq!(all.len(), 2);
+    for name in all {
+        assert!(!name.contains("hunter2"), "{name}");
     }
 }
 
@@ -1179,14 +1374,18 @@ async fn iii_cloud_is_still_read_once_its_functions_answer() {
     }
     assert_eq!(over, "function");
 
-    let boards = server.received_requests().await.unwrap().len();
+    // The deployments have no function here: whoever asks for them goes on by HTTP, in its own time.
+    let by_http = async || {
+        let all = server.received_requests().await.unwrap();
+        let boards = all
+            .iter()
+            .filter(|r| !r.url.path().ends_with("/deployments"));
+        boards.count()
+    };
+    let boards = by_http().await;
     h.ctx.linked.forget();
     let next = ask(&h.ctx, &[&r.checkout], &[]).await;
     assert_eq!(next.account, AccountState::Connected);
     assert_eq!(ids(&next.folders[0]), ids(&first.folders[0]));
-    assert_eq!(
-        server.received_requests().await.unwrap().len(),
-        boards,
-        "the functions answered"
-    );
+    assert_eq!(by_http().await, boards, "the functions answered");
 }

@@ -688,7 +688,9 @@ impl Link {
             "health": "healthy", "url": "https://shop.example",
             "current": { "id": "d", "number": 41, "sha": "aaa",
                 "finished_at": "2026-12-22T09:00:00Z",
-                "commits": [{ "sha": "aaa", "message": "Fix login\n\nSENTINEL_BODY" }] },
+                "commits": [{ "sha": "aaa", "message": "Fix login\n\nSENTINEL_BODY" },
+                    { "sha": "old", "message": "Add cart" }],
+                "brought": [{ "sha": "aaa", "message": "Fix login\n\nSENTINEL_BODY" }] },
             "latest": { "id": "d2", "number": 42, "status": "failed", "stage": "build",
                 "sha": "bbb", "reason": "SENTINEL_LOG error: DATABASE_URL is not set",
                 "log": ["SENTINEL_LOG"] },
@@ -832,7 +834,7 @@ async fn a_message_knows_what_is_live_and_never_guesses_it() {
     let context = w.thread(&id).await["context"].clone();
     let production = &context["cloud"][0];
     assert_eq!(production["live"]["deployment"], 41, "{context}");
-    assert_eq!(production["live"]["changes"], json!(["Fix login"]));
+    assert_eq!(production["live"]["new_in_it"], json!(["Fix login"]));
     assert_eq!(production["last_failed"], json!({ "deployment": 42 }));
     assert_eq!(production["not_live"], json!(["Add coupons"]));
     let live = |id: &str| {
@@ -1092,7 +1094,7 @@ async fn a_draft_says_what_is_known_to_be_live_when_nobody_can_tell_what_was_ask
         let request = w.sends(sent).await[sent - 1]["message"].clone();
         (id, request.as_str().unwrap().to_owned())
     };
-    let says_live = "says only what is live now (the deployment, and its newest change, the first of the list, by its \
+    let says_live = "says only what is live now (the deployment, and its newest_change, by its \
                      title as it is written, which may say that something was taken out), and asks whether that is \
                      what they mean. It says neither that what was asked is in it or is not, nor that you can't \
                      confirm it";
@@ -1129,8 +1131,7 @@ async fn a_draft_says_what_is_known_to_be_live_when_nobody_can_tell_what_was_ask
     for action in ["draft", "agent_reply"] {
         let (_, request) = asked(action, Value::Null).await;
         one_of_them(&request, says_live, "unknown");
-        let live =
-            r#""live":{"at":"2026-12-22T09:00:00Z","changes":["Fix login"],"deployment":41}"#;
+        let live = r#""live":{"at":"2026-12-22T09:00:00Z","deployment":41,"new_in_it":["Fix login"],"new_in_it_count":1,"newest_change":"Fix login"}"#;
         assert!(request.contains(live), "{request}");
     }
     link.said.lock().unwrap().1["latest"] = json!({ "id": "d3", "number": 43, "sha": "bbb",

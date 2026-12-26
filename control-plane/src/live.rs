@@ -293,9 +293,16 @@ pub(crate) fn for_message(status: &Status, base: Option<&str>) -> Option<Vec<Val
                     "production": e.production,
                     "url": e.url,
                     "health": e.health,
-                    "live": e.current.as_ref().map(|d| json!({
-                        "deployment": d.number, "at": d.finished_at, "changes": subjects(&d.commits),
-                    })),
+                    "live": e.current.as_ref().map(|d| {
+                        // What it runs from before is not what it put live (D-320).
+                        let new = d.brought.as_deref();
+                        let all = new.into_iter().chain([&d.commits[..]]).flat_map(subjects);
+                        json!({
+                            "deployment": d.number, "at": d.finished_at,
+                            "newest_change": all.into_iter().next(),
+                            "new_in_it": new.map(subjects), "new_in_it_count": new.map(<[_]>::len),
+                        })
+                    }),
                     "moving": e.latest.as_ref().filter(|d| is_moving(d))
                         .map(|d| json!({ "deployment": d.number, "stage": d.stage })),
                     "last_failed": e.latest.as_ref().filter(|d| d.status == "failed").map(|d| json!({ "deployment": d.number })),
@@ -828,7 +835,8 @@ mod tests {
                       "current": { "id": "d41", "number": 41, "sha": "squash", "pull_head": "head",
                         "finished_at": "2026-12-22T09:00:00Z", "commits": [
                           { "sha": "squash", "message": "Fix login (#7)\n\nTOKEN=secret" },
-                          { "sha": "older", "message": "Add cart" } ] },
+                          { "sha": "older", "message": "Add cart" } ],
+                        "brought": [{ "sha": "squash", "message": "Fix login (#7)\n\nTOKEN=secret" }] },
                       "latest": { "id": "d42", "number": 42, "status": "failed", "stage": "build",
                                   "reason": "error: TOKEN=secret" },
                       "not_live": { "served": "squash", "count": 1, "on_github": 0,
@@ -846,7 +854,8 @@ mod tests {
                 "project": "Shop", "environment": "production", "production": true,
                 "url": "https://shop.example", "health": "healthy",
                 "live": { "deployment": 41, "at": "2026-12-22T09:00:00Z",
-                          "changes": ["Fix login (#7)", "Add cart"] },
+                          "newest_change": "Fix login (#7)",
+                          "new_in_it": ["Fix login (#7)"], "new_in_it_count": 1 },
                 "moving": null, "last_failed": { "deployment": 42 },
                 "not_live": ["Add coupons"], "not_live_count": 1,
                 "read_at": "2026-12-22T10:00:00Z",
@@ -858,6 +867,37 @@ mod tests {
         assert!(!cloud.to_string().contains("secret"), "{cloud}");
         let nothing = status(json!({ "account": "connected", "folders": [{ "folder": "/a" }] }));
         assert_eq!(for_message(&nothing, None), None);
+    }
+
+    /// D-320: what went live with the last deployment was answered with the last ten commits that it runs.
+    #[test]
+    fn what_a_deployment_put_live_is_not_what_it_runs() {
+        let live = |brought: Value| {
+            let mut shop = json!({ "id": "d41", "number": 41, "commits": [
+                { "sha": "merge", "message": "Merge pull request #7" }, { "sha": "older", "message": "Add cart" } ] });
+            shop["brought"] = brought;
+            let folders = json!([{ "folder": "/a", "projects": [{ "id": "shop", "name": "Shop",
+                "environments": [{ "id": "e1", "name": "production", "production": true, "current": shop }] }] }]);
+            let status = status(json!({ "account": "connected", "folders": folders }));
+            let live = json!(for_message(&status, None).unwrap())[0]["live"].clone();
+            ["newest_change", "new_in_it", "new_in_it_count"].map(|key| live[key].clone())
+        };
+        let two = json!([{ "sha": "b", "message": "Remove gifts" }, { "sha": "a", "message": "Add gifts" }]);
+        assert_eq!(
+            live(two),
+            [
+                json!("Remove gifts"),
+                json!(["Remove gifts", "Add gifts"]),
+                json!(2)
+            ]
+        );
+        // Not known is never filled in with what it runs, and none is not the same.
+        let newest = json!("Merge pull request #7");
+        assert_eq!(
+            live(Value::Null),
+            [newest.clone(), Value::Null, Value::Null]
+        );
+        assert_eq!(live(json!([])), [newest, json!([]), json!(0)]);
     }
 
     #[test]

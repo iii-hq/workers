@@ -943,8 +943,9 @@ about it says that it will be checked.";
 
 /// How to read what iii cloud runs (6.5.1), when the machine has its worker.
 const CLOUD_RULES: &str = "What iii cloud runs of the project is in cloud, as of read_at: live is \
-what people use now, moving is on its way, last_failed did not go live, and not_live are changes \
-that are not up yet. In changes, live names the deployment that has that work, and false says it is \
+what people use now, and new_in_it is all that this deployment put live, null when that is not \
+known. moving is on its way, last_failed did not go live, and not_live are changes that are not up \
+yet. In changes, live names the deployment that has that work, and false says it is \
 not up. Say that something is live, or that it is not, only when one of these says so. Do not say why a \
 deployment failed. When none of them says it of what was asked, you do not know it: never guess.";
 
@@ -955,10 +956,9 @@ fn cloud_rules(context: &Value) -> String {
     let mut environments = context["cloud"].as_array().into_iter().flatten();
     let unknown = match environments.any(|e| e["live"].is_object()) {
         true => {
-            "To that the reply says only what is live now (the deployment, and its newest change, the \
-             first of the list, by its title as it is written, which may say that something was taken \
-             out), and asks whether that is what they mean. It says neither that what was asked is in \
-             it or is not, nor that you can't confirm it."
+            "To that the reply says only what is live now (the deployment, and its newest_change, by its \
+             title as it is written, which may say that something was taken out), and asks whether \
+             that is what they mean. It says neither that what was asked is in it or is not, nor that you can't confirm it."
         }
         false => "To that the reply says that it will be checked.",
     };

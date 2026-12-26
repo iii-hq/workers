@@ -1193,12 +1193,18 @@ fn says_away(
     says.join(" ")
 }
 
-/// Takes out of the names of the commits that are not live what this machine knows for a secret: agents read them too.
+/// Takes out of the names of the commits, live or not, what this machine knows for a secret: agents read them too, and
+/// say them to others.
 pub(crate) fn hide_secrets(ctx: &Ctx, folders: &mut [FolderStatus]) {
     for folder in folders {
         let all = folder.projects.iter_mut().flat_map(|p| &mut p.environments);
-        for away in all.filter_map(|env| env.not_live.as_mut()) {
-            away.commits = shown(ctx, &folder.folder, std::mem::take(&mut away.commits));
+        for env in all {
+            let live = env.current.iter_mut();
+            let live = live.flat_map(|d| [Some(&mut d.commits), d.brought.as_mut()]);
+            let away = env.not_live.iter_mut().map(|away| Some(&mut away.commits));
+            for commits in live.chain(away).flatten() {
+                *commits = shown(ctx, &folder.folder, std::mem::take(commits));
+            }
         }
     }
 }

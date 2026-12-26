@@ -766,6 +766,17 @@
       },
       "LiveDeployment": {
         "properties": {
+          "brought": {
+            "default": null,
+            "description": "The ones it put live: what was live before it did not have them. Newest first, at most 50, with no merge commit. Null when that is not known.",
+            "items": {
+              "$ref": "#/definitions/CommitLine"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "commits": {
             "description": "The last 10 commits it serves, newest first, as the folder's git has them.",
             "items": {

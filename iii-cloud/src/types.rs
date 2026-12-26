@@ -342,6 +342,10 @@ pub struct LiveDeployment {
     pub pull_head: Option<String>,
     /// The last 10 commits it serves, newest first, as the folder's git has them.
     pub commits: Vec<CommitLine>,
+    /// The ones it put live: what was live before it did not have them. Newest first, at most 50, with no merge commit.
+    /// Null when that is not known.
+    #[serde(default)]
+    pub brought: Option<Vec<CommitLine>>,
     /// Of production: which of the folder's `commits` it runs. Null when the folder does not have
     /// what is live, or its git did not answer.
     #[serde(default)]

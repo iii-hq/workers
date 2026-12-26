@@ -491,6 +491,7 @@ fn environment(e: &Value) -> Option<LinkedEnvironment> {
                 finished_at: text(d, "finished_at"),
                 pull_head: None,
                 commits: vec![],
+                brought: None,
                 made: None,
             })
         }),
@@ -846,6 +847,18 @@ async fn compare(
                         .await
                         .flatten();
                 }
+                // The last, for it asks iii cloud: once for each deployment, whose answer stays the same.
+                let key = format!("brought\n{}\n{}", local.root.display(), current.id);
+                let (asks, root) = (ctx.clone(), local.root.clone());
+                let (team, id) = (project.team_id.clone(), env.id.clone());
+                let number = u64::from(current.number);
+                let brought = once(ctx, key, until, async move {
+                    let before = crate::brought::before(&asks, &team, &id, number).await?;
+                    let all = crate::brought::commits(&root, &before, &served, &up).await?;
+                    serde_json::to_string(&all).ok()
+                });
+                let brought = brought.await;
+                current.brought = brought.and_then(|all| serde_json::from_str(&all).ok());
             }
         }
     }
