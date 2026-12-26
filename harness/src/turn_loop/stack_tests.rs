@@ -1511,6 +1511,154 @@ async fn a_released_call_held_again_stops_claiming_to_run_tools() {
     );
 }
 
+const WHY: &str = "It goes to a customer";
+
+/// The reply of [`hold_reply`], whose agent asks for a person.
+fn asking_reply() -> Value {
+    let mut reply = hold_reply()["message"].clone();
+    reply["content"][0]["arguments"]["needs_human"] = json!(WHY);
+    reply
+}
+
+fn ran(calls: &[(String, Value)]) -> bool {
+    calls.iter().any(|(f, _)| f == "test::hold")
+}
+
+fn told_nobody_was_asked(calls: &[(String, Value)]) -> bool {
+    calls.iter().any(|(f, data)| {
+        f == "session::append" && data.to_string().contains("nothing here could ask one")
+    })
+}
+
+/// A call the agent wants a person for is refused where nobody can be asked:
+/// without approval-gate, and with one that does not know the field.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_asks_for_a_person_is_refused_where_nobody_can_be_asked() {
+    for hooks in [
+        json!({}),
+        json!({"harness::hook::on-pre-call": {"decision": "continue", "target": "approval::gate"}}),
+    ] {
+        let (result, calls, turn) = generate_observed(asking_reply(), hooks.clone()).await;
+        assert_eq!(result.unwrap().next_step, Some(2), "{hooks}: {turn}");
+        assert!(!ran(&calls), "{hooks}: {calls:?}");
+        assert!(told_nobody_was_asked(&calls), "{hooks}: {calls:?}");
+    }
+}
+
+/// A control the harness answers itself, before any hook, is refused when the
+/// agent wants a person for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_control_that_asks_for_a_person_is_refused() {
+    for control in [
+        crate::agent_extend::EXTEND_ID,
+        crate::description::SET_DESCRIPTION_ID,
+        crate::todo::TODO_ID,
+    ] {
+        let mut reply = asking_reply();
+        reply["content"][0]["arguments"]["function"] = json!(control);
+        let hooks = json!({"harness::hook::on-pre-call": {
+            "decision": "hold", "held_by": "approval::gate", "target": "approval::gate"}});
+        let (_, calls, turn) = generate_observed(reply, hooks).await;
+        assert!(told_nobody_was_asked(&calls), "{control}: {calls:?}");
+        assert_eq!(turn["calls"]["call_hold"]["state"], "done", "{control}");
+    }
+}
+
+/// So is reading the source of a side chat, which the harness answers too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_side_chats_source_that_asks_for_a_person_is_refused() {
+    use crate::side_chat::consult::source;
+    for tool in [source::SEARCH_ID, source::READ_ID] {
+        let mut reply = asking_reply();
+        reply["content"][0]["arguments"]["function"] = json!(tool);
+        let hooks = json!({"harness::hook::on-pre-call": {
+            "decision": "hold", "held_by": "approval::gate", "target": "approval::gate"},
+            "context::count-tokens": {"tokens": 12}});
+        let side_chat = |deps: Deps| async move {
+            deps.consults.remember(
+                serde_json::from_value(json!({
+                    "session_id": "s", "conversation_id": "c_main",
+                    "harness": "claude-code", "name": "Claude Code", "created_at_ms": 1,
+                }))
+                .unwrap(),
+            );
+            step_one(deps).await
+        };
+        let (_, calls, turn) =
+            run_on_fake_engine(json!({}), json!([]), Some(reply), hooks, side_chat).await;
+        assert!(told_nobody_was_asked(&calls), "{tool}: {calls:?}");
+        assert_eq!(turn["calls"]["call_hold"]["state"], "done", "{tool}");
+    }
+}
+
+/// approval-gate sees the reason, and the waiting call keeps it until a person
+/// answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_asks_for_a_person_waits_with_its_reason() {
+    let hooks = json!({"harness::hook::on-pre-call": {
+        "decision": "hold", "held_by": "approval::gate", "target": "approval::gate"}});
+    let (result, calls, turn) = generate_observed(asking_reply(), hooks).await;
+    assert_eq!(result.unwrap().status, TurnStatus::AwaitingFunctions);
+    let hook = calls
+        .iter()
+        .find(|(f, _)| f == "harness::hook::on-pre-call")
+        .expect("the hook ran");
+    assert_eq!(hook.1["call"]["needs_human"], WHY);
+    assert_eq!(hook.1["call"]["arguments"], json!({}));
+    assert_eq!(turn["calls"]["call_hold"]["needs_human"], WHY, "{turn}");
+}
+
+/// Only the person's own answer on the approval counts as the answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_persons_answer_on_the_approval_counts() {
+    for (holder, runs) in [("approval::gate", true), ("test::gate", false)] {
+        let mut held = held_call();
+        held["held_by"] = json!(holder);
+        held["needs_human"] = json!(WHY);
+        let (result, calls, _) = release(json!({"call_hold": held}), json!({})).await;
+        assert!(result.unwrap().turn_resumed, "{holder}");
+        assert_eq!(ran(&calls), runs, "{holder}: {calls:?}");
+        assert_eq!(told_nobody_was_asked(&calls), !runs, "{holder}: {calls:?}");
+    }
+}
+
+/// The person allowed the call and answers a question about a folder after it:
+/// they are not asked about the call again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_who_allowed_the_call_is_not_asked_about_it_again() {
+    let mut held = held_call();
+    held["held_by"] = json!("approval::gate");
+    held["needs_human"] = json!(WHY);
+    let folder = json!({"harness::hook::on-post-call": {
+        "decision": "hold", "held_by": "approval::filesystem-access-watch"}});
+    // Two releases in one future overflow the stack in a debug build.
+    let (_, _, turn) = Box::pin(release(json!({"call_hold": held}), folder)).await;
+    let again = turn["calls"]["call_hold"].clone();
+    assert_eq!(again["state"], "pending", "{turn}");
+    assert!(again["needs_human"].is_null(), "{turn}");
+    let (_, calls, _) = Box::pin(release(json!({"call_hold": again}), json!({}))).await;
+    assert!(ran(&calls), "{calls:?}");
+}
+
+/// The model is offered the field only where approval-gate could ask.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ask_for_a_person_is_offered_only_beside_a_gate() {
+    for (target, offered) in [("approval::gate", true), ("test::gate", false)] {
+        let hooks =
+            json!({"harness::hook::on-pre-call": {"decision": "continue", "target": target}});
+        let (_, calls, _) = generate_observed(hold_reply()["message"].clone(), hooks).await;
+        let (_, chat) = calls
+            .iter()
+            .find(|(f, _)| f == "router::chat")
+            .expect("the model is asked");
+        assert_eq!(
+            chat.to_string().contains("needs_human"),
+            offered,
+            "{target}"
+        );
+    }
+}
+
 /// A person approved the call for one namespace: the release must run it there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_released_call_runs_in_the_namespace_it_was_held_for() {

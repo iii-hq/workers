@@ -105,6 +105,9 @@ adapt to).
    glob (seed entries are documented as "ids / globs"); `approved_always`
    entries match by equality only, since an approval prompt stores the held
    call's id as it arrived.
+   When the hook input carries `call.needs_human`, the agent's own ask for a
+   person, whatever would continue here or below holds instead
+   (`ladder::decide`); nothing else changes.
 5. Config rules fallback: `allow` → continue; `deny` → deny with the permissions
    envelope reason.
 6. No rule matched: without `policy` configured, or with a `rules` list

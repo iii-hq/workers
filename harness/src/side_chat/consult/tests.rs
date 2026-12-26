@@ -7,7 +7,7 @@ use std::time::Duration;
 use super::judge::{HOLDER, pre_call};
 use super::*;
 use crate::ask_store::{self, AskState};
-use crate::hooks::runner::PreCallOutcome;
+use crate::hooks::runner::{CallNotes, PreCallOutcome};
 use crate::side_chat::tests::{Fake, MAIN, assistant, code, main_record, user};
 use crate::side_chat::{SIDE_CHAT_FROM, SideChatRequest, open as open_side_chat};
 use crate::types::turn::{CallCheckpoint, CallState, TurnRecord, TurnStatus};
@@ -81,7 +81,15 @@ async fn running(fake: &Fake, sid: &str) -> TurnRecord {
 async fn judged(fake: &Fake, record: &TurnRecord, function: &str, args: Value) -> PreCallOutcome {
     let namespace = crate::clients::engine::resolve_namespace(function, None);
     pre_call(
-        &fake.deps, record, 1, "fc_1", function, &namespace, &args, None, true,
+        &fake.deps,
+        record,
+        1,
+        "fc_1",
+        function,
+        &namespace,
+        &args,
+        CallNotes::default(),
+        true,
     )
     .await
 }
@@ -325,6 +333,31 @@ async fn a_call_does_what_the_conversation_may_do() {
         other => panic!("{other:?}"),
     }
     assert_eq!(cards(&fake).await.len(), 1);
+}
+
+// Prevents: the judgement before the hooks losing that the agent asked for a
+// person, so that a call it lets through would run without one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_the_judge_lets_through_does_not_run_without_the_person_the_agent_asked_for() {
+    let fake = claude_code(true).await;
+    let sid = consulting(&fake).await;
+    let turn = running(&fake, &sid).await;
+    let (args, function) = (json!({}), "engine::workers::list");
+    let namespace = crate::clients::engine::resolve_namespace(function, None);
+    let notes = CallNotes {
+        needs_human: Some("It goes to a customer"),
+        ..CallNotes::default()
+    };
+    assert!(runs(&judged(&fake, &turn, function, args.clone()).await));
+    let asked = pre_call(
+        &fake.deps, &turn, 1, "fc_1", function, &namespace, &args, notes, true,
+    )
+    .await;
+    // No approval-gate runs on this engine, so nobody could be asked.
+    match asked {
+        PreCallOutcome::Deny(reason) => assert_eq!(reason, crate::hooks::runner::NOBODY_ASKED),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -760,7 +793,15 @@ async fn always_on_one_machine_is_not_always_on_another() {
     let call = async |turn: &TurnRecord, machine: &str, may_ask: bool| {
         let (args, function) = (json!({}), "kanban::ticket::list");
         pre_call(
-            &fake.deps, turn, 1, "fc_1", function, machine, &args, None, may_ask,
+            &fake.deps,
+            turn,
+            1,
+            "fc_1",
+            function,
+            machine,
+            &args,
+            CallNotes::default(),
+            may_ask,
         )
         .await
     };

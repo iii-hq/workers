@@ -33,6 +33,8 @@ export type StreamEvent =
       functionCallId?: string
       /** iii session_id owning this call — needed to resolve approval. */
       sessionId?: string
+      /** Why the agent asked for a person to allow this call, in its words. */
+      needsHuman?: string
       /**
        * Present when the pending approval is a filesystem-access request
        * (`PendingApprovalRecord.kind === 'filesystem_access'`) rather than a

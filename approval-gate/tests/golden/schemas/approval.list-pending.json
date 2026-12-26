@@ -88,7 +88,7 @@
           },
           "arguments_excerpt": {
             "default": null,
-            "description": "Redacted — safe to forward to notification channels."
+            "description": "Redacted — safe to forward to notification channels (`needs_human` is the agent's own text and is not redacted)."
           },
           "assistant_excerpt": {
             "description": "First text block of the assistant message that contained this function_call. Best-effort; not derivable from the `pre_call` `HookInput` in v1, so always omitted today.",
@@ -126,6 +126,13 @@
           },
           "namespace": {
             "description": "Engine namespace the held call targets. Absent from an older harness.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "needs_human": {
+            "description": "Why the agent asked for a person to allow this one call, in its own words: one line, clipped, empty when it gave none. Absent when it did not ask.",
             "type": [
               "string",
               "null"

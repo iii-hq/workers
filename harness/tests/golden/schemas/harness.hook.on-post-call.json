@@ -114,6 +114,13 @@
           "namespace": {
             "description": "The engine namespace the call runs in.",
             "type": "string"
+          },
+          "needs_human": {
+            "description": "on-pre-call only: the agent asks for a person to allow this one call, and why. It waits for their answer, whatever else would let it run; where nobody can be asked, it is refused.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -239,6 +246,13 @@
           "namespace": {
             "description": "The engine namespace the call runs in.",
             "type": "string"
+          },
+          "needs_human": {
+            "description": "on-pre-call only: the agent asks for a person to allow this one call, and why. It waits for their answer, whatever else would let it run; where nobody can be asked, it is refused.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

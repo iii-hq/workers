@@ -33,6 +33,10 @@
 //!      For `approval::evaluate` a policy `allow` is a hold: a probe's
 //!      arguments are not the call's, which the policy may judge
 //!
+//!   9. a call that all of this allows, but that the agent itself wants a
+//!      person for (`needs_human`) → hold, in every mode and past every
+//!      grant: the agent asks about this one call
+//!
 //! Inline rules are the operator's explicit lines; the policy decides the
 //! rest. `never` and `always_ask` are the deployment's floor under both, and
 //! under every mode. No writes happen here: holding is the gate's job.
@@ -53,6 +57,8 @@ pub struct CallView<'a> {
     pub namespace: Option<&'a str>,
     pub implicit_namespace: Option<&'a str>,
     pub arguments: &'a Value,
+    /// The agent asks for a person to allow this one call.
+    pub needs_human: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -122,9 +128,27 @@ pub enum HoldCause {
     PersonAllowed,
     /// A sub-agent in another harness: the person approves each one.
     ForeignSpawn,
+    /// The agent asked for a person to allow this one call.
+    AgentAsked,
 }
 
 pub async fn decide(
+    cfg: &WorkerConfig,
+    settings: &ApprovalSettings,
+    call: &CallView<'_>,
+    policy_client: &dyn PolicyClient,
+    asker: Asker,
+) -> Outcome {
+    match decide_by_settings(cfg, settings, call, policy_client, asker).await {
+        // Only an allow changes, so asking never gets a call denied and never
+        // makes the gate looser.
+        Outcome::Allow if call.needs_human => Outcome::Hold(HoldCause::AgentAsked),
+        outcome => outcome,
+    }
+}
+
+/// Steps 1 to 8: what the deployment and the person's settings decide.
+async fn decide_by_settings(
     cfg: &WorkerConfig,
     settings: &ApprovalSettings,
     call: &CallView<'_>,
@@ -484,6 +508,7 @@ pub(crate) mod tests {
             namespace,
             implicit_namespace: namespace,
             arguments: &args,
+            needs_human: false,
         };
         decide(cfg, s, &call, p, Asker::Gate).await
     }
@@ -495,6 +520,70 @@ pub(crate) mod tests {
             never: never.iter().map(|p| (*p).to_string()).collect(),
             always_ask: always_ask.iter().map(|p| (*p).to_string()).collect(),
             ..config(vec![json!("*")], Some("p::check"))
+        }
+    }
+
+    /// [`run`] for a call the agent asks a person about.
+    async fn run_asking(cfg: &WorkerConfig, s: &ApprovalSettings, p: &FakePolicy) -> Outcome {
+        let args: Value = serde_json::from_str(ARGS).unwrap();
+        let call = CallView {
+            session_id: "s_1",
+            function_id: "mail::send",
+            namespace: Some("laptop"),
+            implicit_namespace: Some("laptop"),
+            arguments: &args,
+            needs_human: true,
+        };
+        decide(cfg, s, &call, p, Asker::Gate).await
+    }
+
+    /// The agent's ask holds the call, whatever rule, grant, trust entry, mode
+    /// or policy allows it.
+    #[tokio::test]
+    async fn a_call_the_agent_asks_a_person_about_holds_whatever_allows_it() {
+        let p = FakePolicy::replying(json!({ "decision": "allow" }));
+        for mode in MODES {
+            let mut s = settings(mode, &["mail::send"]);
+            s.always_allow.clone_from(&s.approved_always);
+            for cfg in [
+                config(vec![json!("*")], None),
+                config(vec![], Some("p::check")),
+                floored(&[], &["mail::*"]),
+            ] {
+                assert_eq!(
+                    run(&cfg, &s, "mail::send", &p).await,
+                    Outcome::Allow,
+                    "{mode:?}"
+                );
+                assert_eq!(
+                    run_asking(&cfg, &s, &p).await,
+                    Outcome::Hold(HoldCause::AgentAsked),
+                    "{mode:?}"
+                );
+            }
+        }
+    }
+
+    /// Asking turns only an allow into a question. It never gets a call denied
+    /// that would have run.
+    #[tokio::test]
+    async fn asking_a_person_changes_only_an_allow() {
+        let p = FakePolicy::replying(json!({ "decision": "deny" }));
+        for mode in MODES {
+            let s = settings(mode, &[]);
+            for cfg in [
+                floored(&["mail::*"], &[]),
+                floored(&[], &["mail::*"]),
+                config(vec![json!("!mail::*")], None),
+                config(vec![], Some("p::check")),
+                config(vec![], None),
+            ] {
+                let expected = match run(&cfg, &s, "mail::send", &p).await {
+                    Outcome::Allow => Outcome::Hold(HoldCause::AgentAsked),
+                    outcome => outcome,
+                };
+                assert_eq!(run_asking(&cfg, &s, &p).await, expected, "{mode:?}");
+            }
         }
     }
 
@@ -882,6 +971,7 @@ pub(crate) mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments: &args,
+            needs_human: false,
         };
         let out = tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -1121,6 +1211,7 @@ pub(crate) mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments: &json!({}),
+            needs_human: false,
         };
         assert!(matches!(
             decide(&cfg, &settings, &call, &p, Asker::Probe).await,
@@ -1147,6 +1238,7 @@ pub(crate) mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments: &probe_args,
+            needs_human: false,
         };
         let mut on_arguments = config(
             vec![
@@ -1203,6 +1295,7 @@ pub(crate) mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments: &args,
+            needs_human: false,
         };
         let allow = FakePolicy::replying(json!({ "decision": "allow" }));
         assert_eq!(
@@ -1272,6 +1365,7 @@ pub(crate) mod tests {
             namespace: None,
             implicit_namespace: None,
             arguments: &args,
+            needs_human: false,
         };
         decide(cfg, s, &call, p, asker).await
     }

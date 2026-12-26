@@ -95,6 +95,7 @@ pub async fn handle(deps: &Deps, input: HookInput) -> Result<HookOutput, Approva
         namespace: call.namespace.as_deref(),
         implicit_namespace: call.implicit_namespace.as_deref(),
         arguments: &call.arguments,
+        needs_human: call.needs_human.is_some(),
     };
     let mut asker = Asker::Gate;
     if cfg.policy.is_some() {
@@ -304,6 +305,7 @@ async fn hold(
         namespace: call.namespace.clone(),
         implicit_namespace: call.implicit_namespace.clone(),
         arguments_excerpt: redact(&call.arguments),
+        needs_human: call.needs_human.as_deref().map(on_the_card),
         pending_at,
         session_title,
         session_description,
@@ -334,6 +336,25 @@ async fn hold(
             HookOutput::Hold
         }
     }
+}
+
+/// The most of the agent's reason a pending record keeps, in characters.
+const REASON_LEN_CAP: usize = 300;
+
+/// The agent's reason as a card shows it: one line, at most
+/// [`REASON_LEN_CAP`] characters, without the marks that turn the direction
+/// of the text around them. Empty when the agent gave none.
+fn on_the_card(reason: &str) -> String {
+    let words = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line: String = words
+        .chars()
+        .filter(|c| !crate::policy::is_format_control(*c) && !c.is_control())
+        .collect();
+    if line.chars().count() <= REASON_LEN_CAP {
+        return line;
+    }
+    let kept: String = line.chars().take(REASON_LEN_CAP - 1).collect();
+    format!("{}…", kept.trim_end())
 }
 
 /// Whether `record` is a `function` record a person approved for this very
@@ -681,6 +702,43 @@ mod tests {
         .await;
     }
 
+    // The call waits in mode full too, its record has the reason, and the
+    // person is asked once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_call_the_agent_asks_a_person_about_waits_with_its_reason() {
+        with_stack(BootOpts::allow(), |stack| async move {
+            let mut input = hook_input("mail::send");
+            assert_eq!(
+                handle(&stack.deps, input.clone()).await.unwrap(),
+                HookOutput::Continue
+            );
+            input.call.as_mut().unwrap().needs_human = Some("It goes\n to a customer".into());
+            assert_eq!(
+                handle(&stack.deps, input.clone()).await.unwrap(),
+                HookOutput::Hold
+            );
+            let mut record = state_get(&stack.iii, PENDING_SCOPE, "s_1/c_1").await;
+            assert_eq!(record["needs_human"], json!("It goes to a customer"));
+            record["approved"] = json!(true);
+            state_set(&stack.iii, PENDING_SCOPE, "s_1/c_1", record).await;
+            assert_eq!(
+                handle(&stack.deps, input).await.unwrap(),
+                HookOutput::Continue
+            );
+        })
+        .await;
+    }
+
+    #[test]
+    fn a_long_reason_is_clipped_between_characters() {
+        let clipped = on_the_card(&"ü".repeat(REASON_LEN_CAP + 1));
+        assert_eq!(clipped.chars().count(), REASON_LEN_CAP);
+        assert!(clipped.ends_with('…'));
+        let whole = "ü".repeat(REASON_LEN_CAP);
+        assert_eq!(on_the_card(&whole), whole);
+        assert_eq!(on_the_card("to \u{202E}Anna\u{1b}[2J"), "to Anna[2J");
+    }
+
     // Prevents: a deployment's policy function allowing a sub-agent in
     // another harness that the person never approved, or asked again (and
     // refusing) once the person did.
@@ -803,6 +861,7 @@ mod tests {
             implicit_namespace: None,
             // As the hold redacts `hook_input`'s arguments.
             arguments_excerpt: json!({ "cmd": "ls", "api_key": "<redacted>" }),
+            needs_human: None,
             pending_at: 100,
             session_title: None,
             session_description: None,

@@ -275,6 +275,13 @@ describe('directCallEnvelope', () => {
     })
   })
 
+  // A function may have an argument of that name. The harness records a call
+  // that asks for a person as `agent_call`, unless a thinking block follows it.
+  it('leaves a call with a `needs_human` beside its payload whole', () => {
+    const args = { needs_human: 'its own', payload: { x: 1 } }
+    expect(directCallEnvelope(read, args)).toBeNull()
+  })
+
   // The harness refused these calls: they show as the model wrote them.
   it('leaves a call whose payload is no object the harness ran', () => {
     for (const payload of [
