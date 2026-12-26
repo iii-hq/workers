@@ -108,11 +108,54 @@ const TITLES: [(&str, &str); 66] = [
     ),
 ];
 
+/// The functions that only read, whatever they are asked: `read_only` of their
+/// metadata, for a policy or a tool list that must not go by the name, and for
+/// a live binding of `a2ui`, which may query them. `tests/titles.rs` holds them
+/// to `iii-permissions.yaml`.
+const READS: [&str; 32] = [
+    "github::info",
+    "github::issue::list",
+    "github::issue::view",
+    "github::item",
+    "github::pending",
+    "github::pr::artifact",
+    "github::pr::artifact-media",
+    "github::pr::artifacts",
+    "github::pr::attention",
+    "github::pr::checks",
+    "github::pr::diff",
+    "github::pr::event-detail",
+    "github::pr::files",
+    "github::pr::list",
+    "github::pr::view",
+    "github::pr::watch-status",
+    "github::release::list",
+    "github::release::view",
+    "github::repo::choices",
+    "github::repo::list",
+    "github::repo::overview",
+    "github::repo::recent",
+    "github::repo::view",
+    "github::run::failed-log",
+    "github::run::list",
+    "github::run::view",
+    "github::search::code",
+    "github::search::issues",
+    "github::search::prs",
+    "github::search::repos",
+    "github::setup::webhooks-status",
+    "github::workflow::list",
+];
+
 /// The metadata `function_id` registers with. `tests/titles.rs` fails for one
 /// that has no title here.
 pub(crate) fn metadata(function_id: &str) -> Value {
-    match TITLES.iter().find(|(id, _)| *id == function_id) {
-        Some((_, title)) => json!({ "title": title }),
-        None => json!({}),
+    let mut metadata = json!({});
+    if let Some((_, title)) = TITLES.iter().find(|(id, _)| *id == function_id) {
+        metadata["title"] = json!(title);
     }
+    if READS.contains(&function_id) {
+        metadata["read_only"] = json!(true);
+    }
+    metadata
 }
