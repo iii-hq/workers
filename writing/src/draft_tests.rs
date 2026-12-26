@@ -1,0 +1,113 @@
+use serde_json::json;
+
+use super::*;
+use crate::fake_router::{Fake, says};
+use crate::router::FUNCTIONS_ID;
+
+fn commit_kind() -> Value {
+    json!([{ "function_id": "shell::scm::commit-message", "worker_name": "ide", "metadata": {
+        "writing_kind": {
+            "id": "commit",
+            "label": "Commit message",
+            "instructions": "An imperative summary",
+            "template": "KIND TEMPLATE",
+            "max_chars": 20,
+            "max_input_chars": 1000,
+        },
+    } }])
+}
+
+async fn draft(
+    router: &Fake,
+    config: Value,
+    call: Value,
+) -> Result<(DraftResponse, Value), WritingError> {
+    let config = WritingConfig::from_json(&config).unwrap();
+    let request = parse(call)?;
+    let written = write(router, &Registry::default(), &config, &request, 7).await?;
+    let asked = router.asked.lock().unwrap()[0].clone();
+    Ok((written, asked))
+}
+
+#[tokio::test]
+async fn a_kind_brings_its_rules_and_limits() {
+    let mut router = Fake::new([says("<draft>Fix the login redirect loop</draft>")]);
+    router.functions = commit_kind();
+    let call = json!({ "kind": "commit", "text": "+".repeat(5_000) });
+    let (written, asked) = draft(&router, json!({}), call).await.unwrap();
+    assert_eq!(written.text, "Fix the login…");
+    assert_eq!(written.model, "codex::codex/gpt-6-luna");
+    let system = asked["system_prompt"].as_str().unwrap();
+    assert!(system.contains("Commit message.") && system.contains("An imperative summary"));
+    assert!(system.ends_with("KIND TEMPLATE"));
+    let material = asked["messages"][0]["content"][0]["text"].as_str().unwrap();
+    assert!(material.chars().count() < 1_100);
+}
+
+#[tokio::test]
+async fn the_persons_settings_win_over_the_kind() {
+    let mut router = Fake::new([says("<draft>Fix the login redirect loop</draft>")]);
+    router.functions = commit_kind();
+    let config = json!({ "kinds": { "commit": {
+        "model": "claude::claude-haiku-5-5", "template": "OWN TEMPLATE", "max_chars": 200,
+    } } });
+    let call = json!({ "kind": "commit", "text": "diff" });
+    let (written, asked) = draft(&router, config, call).await.unwrap();
+    assert_eq!(written.text, "Fix the login redirect loop");
+    assert_eq!(written.model, "claude::claude-haiku-5-5");
+    let system = asked["system_prompt"].as_str().unwrap();
+    assert!(system.contains("OWN TEMPLATE") && !system.contains("KIND TEMPLATE"));
+}
+
+#[tokio::test]
+async fn a_kind_nobody_brings_needs_instructions() {
+    let router = Fake::new([says("<draft>Hi</draft>")]);
+    let call = json!({ "kind": "greeting", "text": "say hi", "instructions": "Be brief" });
+    let (written, asked) = draft(&router, json!({}), call).await.unwrap();
+    assert_eq!(written.text, "Hi");
+    let system = asked["system_prompt"].as_str().unwrap();
+    assert!(system.contains("greeting") && system.ends_with("Be brief"));
+
+    let mut router = Fake::new([]);
+    let call = json!({ "kind": "greeting", "text": "say hi", "instructions": " " });
+    let error = draft(&router, json!({}), call.clone()).await.unwrap_err();
+    assert_eq!(error.code(), "writing/unknown_kind");
+    // It may run: the engine only didn't say so.
+    router.down = vec![FUNCTIONS_ID];
+    let error = draft(&router, json!({}), call).await.unwrap_err();
+    assert_eq!(error.code(), "writing/no_model");
+    // Instructions don't stand in for the rules such a kind may have.
+    let call = json!({ "kind": "commit", "text": "diff", "instructions": "Be brief" });
+    let error = draft(&router, json!({}), call).await.unwrap_err();
+    assert_eq!(error.code(), "writing/no_model");
+    assert!(router.asked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_answer_without_a_draft_is_a_bad_one() {
+    let mut router = Fake::new([says("secret text"), says("secret text")]);
+    router.functions = commit_kind();
+    let call = json!({ "kind": "commit", "text": "diff" });
+    let error = draft(&router, json!({}), call).await.unwrap_err();
+    assert_eq!(error.code(), "writing/bad_answer");
+    assert!(!format!("{error:?}").contains("secret"), "{error:?}");
+}
+
+#[test]
+fn a_wrong_call_is_named_as_one() {
+    for payload in [
+        json!({ "kind": "commit" }),
+        json!({ "kind": "commit", "text": " " }),
+        json!({ "kind": "Commit!", "text": "x" }),
+        json!({ "kind": "commit", "text": "x", "change": "shorter" }),
+        json!({ "kind": "commit", "text": "x", "change": "again", "previous": " " }),
+        json!({ "kind": "commit", "text": "x", "previous": "y", "change": "secret text" }),
+        json!({ "kind": "commit", "text": "x", "scope": "secret text" }),
+    ] {
+        let error = parse(payload.clone()).unwrap_err();
+        assert_eq!(error.code(), "writing/invalid_request", "{payload}");
+        assert!(!format!("{error:?}").contains("secret"), "{error:?}");
+    }
+    let whole = json!({ "kind": "commit", "text": "x", "previous": "y", "change": "again" });
+    assert_eq!(parse(whole).unwrap().change, Some(Change::Again));
+}

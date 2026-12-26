@@ -210,6 +210,8 @@ Some workers have harness-level e2e beyond unit tests:
 | `storage-e2e.yml` | `storage` |
 | `rbac-proxy-e2e.yml` | `rbac-proxy` |
 | `mesh-e2e.yml` | `mesh` (deprecated, manual runs only), with real `rbac-proxy`, `harness`, `fp`, `state`, `queue` and `session-manager` binaries from the CI cache |
+| `writing-e2e.yml` | `writing`, with real `state`, `llm-router` and `provider-openai` binaries and a made-up model server |
+| `writing-prompts.yml` | The prompts of `writing` with a real model, every Monday and on demand; not on pull requests |
 
 The suites with live models
 ([`harness-e2e.yml`](../../.github/workflows/harness-e2e.yml): the harness `pr`
