@@ -671,10 +671,12 @@ fn ensure_origin_permission(
 
 fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
+    let client = iii.clone();
     iii.register_function(
         SESSIONS_START_ID,
         RegisterFunction::new_async(move |req: sessions::StartInput| {
             let sx = sx.clone();
+            let iii = client.clone();
             async move {
                 let incognito = req.incognito.unwrap_or(false);
                 let proxy = {
@@ -691,6 +693,8 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                     )
                     .map_err(handler_err)?
                 };
+                let conversation_id =
+                    crate::conversation::shown_in(&iii, req.conversation_id.as_deref()).await;
                 let (session, error, timed_out) = sx
                     .open(OpenRequest {
                         url: req.url,
@@ -698,6 +702,7 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         read_only: req.read_only.unwrap_or(false),
                         incognito,
                         ttl_ms: req.ttl_ms,
+                        conversation_id,
                         proxy,
                     })
                     .await
@@ -715,6 +720,7 @@ fn register_sessions_start(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         &session.id,
                         &SessionStartedEvent {
                             session_id: session.id.clone(),
+                            conversation_id: session.tab.conversation_id.clone(),
                             url: url.clone(),
                             headless: session.headless,
                             preview: req.preview.unwrap_or(true),
@@ -783,6 +789,7 @@ fn register_sessions_list(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         let favicon = tab.favicon();
                         sessions::SessionInfo {
                             session_id: tab.id.clone(),
+                            conversation_id: tab.conversation_id.clone(),
                             url: tab.url(),
                             title: (!title.is_empty()).then_some(title),
                             favicon: (!favicon.is_empty()).then_some(favicon),
@@ -831,10 +838,12 @@ fn register_sessions_stop(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
 
 fn register_sessions_attach(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
     let sx = sessions.clone();
+    let client = iii.clone();
     iii.register_function(
         SESSIONS_ATTACH_ID,
         RegisterFunction::new_async(move |req: attach::AttachInput| {
             let sx = sx.clone();
+            let iii = client.clone();
             async move {
                 let cfg = sx.config.load_full();
                 if !cfg.allow_attach {
@@ -847,12 +856,15 @@ fn register_sessions_attach(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                 if let Some(url) = &req.url {
                     sessions::check_scheme(&cfg, url).map_err(handler_err)?;
                 }
+                let conversation_id =
+                    crate::conversation::shown_in(&iii, req.conversation_id.as_deref()).await;
                 let session = sx
                     .attach(
                         req.cdp_url,
                         req.url,
                         req.adopt_url_substring,
                         req.read_only.unwrap_or(false),
+                        conversation_id,
                     )
                     .await
                     .map_err(handler_err)?;
@@ -873,6 +885,7 @@ fn register_sessions_attach(iii: &Arc<IIIClient>, sessions: &Arc<Sessions>) {
                         &session.id,
                         &SessionStartedEvent {
                             session_id: session.id.clone(),
+                            conversation_id: session.tab.conversation_id.clone(),
                             url: url.clone(),
                             headless: session.headless,
                             preview: true,

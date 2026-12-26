@@ -98,6 +98,8 @@ export const WIRE = {
 /** `SessionInfo` (browser/src/functions/sessions.rs). */
 export interface SessionInfo {
   session_id: string
+  /** The chat the tab was opened from; absent when none did. Shown, never enforced. */
+  conversation_id?: string
   url: string
   title?: string
   headless?: boolean
