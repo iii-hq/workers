@@ -1,0 +1,143 @@
+/**
+ * When things happened in the chats of one year: times, models and costs, never
+ * a word of what was said. `session::messages` with `content: "usage"` leaves
+ * the text out before it reaches this worker.
+ */
+
+import { familyOf, publicName } from './models.ts'
+import type { History, HistoryModel, Prompt } from './report/types.ts'
+
+/** What `session::list` tells of a chat, as far as this worker reads it. */
+export interface Session {
+  session_id: string
+  kind?: string
+  created_at: number
+  updated_at: number
+  title?: string
+  metadata?: Record<string, unknown> | null
+}
+
+/** One entry of `session::messages`, without its content. */
+export interface Entry {
+  entry_id: string
+  message?: {
+    role: string
+    timestamp: number
+    model?: string
+    provider?: string
+    usage?: { cost_usd?: number | null } | null
+  } | null
+}
+
+export interface Chat {
+  session: Session
+  entries: readonly Entry[]
+}
+
+/** A chat is opened a moment before its first message is stored. */
+const SLACK_MS = 5_000
+const DAY_MS = 86_400_000
+
+/**
+ * Whether a person typed the message. Their clients send every message with a
+ * key, and its entry is named after that. An agent, an observer or a script
+ * sends none, and the answer to a card names the card.
+ */
+const isTyped = (entryId: string) => entryId.startsWith('e_idem_') && !/^e_idem_ask(?:-expiry)?~3a/i.test(entryId)
+
+const parentOf = ({ metadata }: Session): string | null => {
+  const parent = metadata?.parent_session_id
+  return typeof parent === 'string' && parent !== '' ? parent : null
+}
+
+/** Chats of people, touched in the year: no test runs and no automations. */
+export const isOfYear = (session: Session, from: number, until: number) =>
+  (session.kind ?? 'user') === 'user' && session.updated_at >= from && session.created_at < until
+
+export function buildHistory(chats: readonly Chat[], from: number, until: number): History {
+  const threads: string[] = []
+  const models: HistoryModel[] = []
+  const modelIndexes = new Map<string, number>()
+  const model = (id: string | undefined, provider: string | undefined) => {
+    const name = id ? publicName(id) : null
+    if (name === null) return undefined
+    const known = modelIndexes.get(name)
+    if (known !== undefined) return known
+    modelIndexes.set(name, models.length)
+    return models.push({ name, family: familyOf(id ?? '', provider) }) - 1
+  }
+  const history: History = {
+    threads,
+    models,
+    prompts: [],
+    settled: [],
+    turns: [],
+    tasks: [],
+    spend: [],
+  }
+  /** The models a chat used, by when: who handed a task on. */
+  const used = new Map<string, { at: number; model: number | undefined }[]>()
+  const started: { session: Session; to: number | undefined }[] = []
+
+  for (const { session, entries } of chats) {
+    const t = threads.push(session.session_id) - 1
+    const isSubagent = parentOf(session) !== null
+    const isSideChat = typeof session.metadata?.side_chat_of === 'string'
+    const archivedAt = session.metadata?.archived_at
+    if (typeof archivedAt === 'number' && archivedAt >= from && archivedAt < until && !isSubagent)
+      history.settled.push(t)
+
+    const answers: { at: number; model: number | undefined }[] = []
+    let turn: { startedAt: number; endedAt: number } | null = null
+    const closeTurn = () => {
+      if (turn && turn.endedAt > turn.startedAt) history.turns.push([t, turn.startedAt, turn.endedAt])
+      turn = null
+    }
+    /** Waiting for an answer that says which model they went to. */
+    let waiting: Prompt[] = []
+    for (const { entry_id, message } of entries) {
+      if (!message) continue
+      const at = message.timestamp
+      // A fork copies the messages before it, and an import brings those of
+      // another tool. Both keep their times.
+      if (at < session.created_at - SLACK_MS || at < from || at >= until) continue
+      if (message.role === 'user') {
+        closeTurn()
+        turn = { startedAt: at, endedAt: at }
+        if (!isSubagent && isTyped(entry_id)) {
+          const prompt: Prompt = { t, at, family: 'other' }
+          history.prompts.push(prompt)
+          waiting.push(prompt)
+        }
+        continue
+      }
+      if (message.role !== 'assistant') continue
+      const m = model(message.model, message.provider)
+      const family = familyOf(message.model ?? '', message.provider)
+      if (turn) turn.endedAt = Math.max(turn.endedAt, at)
+      for (const prompt of waiting) {
+        prompt.family = family
+        if (m !== undefined) prompt.m = m
+      }
+      waiting = []
+      answers.push({ at, model: m })
+      const usd = message.usage?.cost_usd
+      if (typeof usd === 'number' && Number.isFinite(usd) && usd > 0)
+        history.spend.push({ day: Math.floor(at / DAY_MS) * DAY_MS, family, usd, ...(m === undefined ? {} : { m }) })
+    }
+    closeTurn()
+    used.set(session.session_id, answers)
+    if (isSubagent && !isSideChat && answers.length > 0) started.push({ session, to: answers[0]?.model })
+  }
+
+  for (const { session, to } of started) {
+    const before = (used.get(parentOf(session) ?? '') ?? []).filter(({ at }) => at <= session.created_at)
+    const giver = before.at(-1)?.model
+    history.tasks.push({
+      ...(giver === undefined ? {} : { from: giver }),
+      ...(to === undefined ? {} : { to }),
+    })
+  }
+  history.prompts.sort((a, b) => a.at - b.at)
+  return history
+}

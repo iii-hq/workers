@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { buildHistory, type Chat } from '../src/history.ts'
+import { buildReport } from '../src/report/report.ts'
+import { yearBounds } from '../src/year.ts'
+import { answered, at, chat, DAY, HOUR, MINUTE, madeUpYear, typed } from './made-up.ts'
+
+const report = (chats: Chat[], timeZone = 'UTC') => {
+  const { from, until } = yearBounds(2026, timeZone)
+  return buildReport(buildHistory(chats, from, until), 2026, timeZone)
+}
+const MONDAY = at('2026-05-04T10:00:00Z')
+/** `count` prompts, ten minutes apart, each answered after five. */
+const day = (id: string, start: number, count: number, model?: string, usd?: number) =>
+  chat(
+    id,
+    Array.from({ length: count }, (_, n) => [
+      typed(start + n * 10 * MINUTE),
+      answered(start + (n * 10 + 5) * MINUTE, model, usd),
+    ]).flat(),
+  )
+
+test('a year without chats has nothing to tell', () => {
+  assert.deepEqual(report([]), {
+    year: 2026,
+    unit: 'day',
+    since: null,
+    prompts: 0,
+    settledThreads: 0,
+    daily: [],
+    peakAgents: 0,
+    title: 'regular',
+    titleValue: 0,
+  })
+})
+
+test('a handful of prompts is counted and not interpreted', () => {
+  const few = report([day('a', MONDAY, 19)])
+  assert.equal(few.prompts, 19)
+  assert.deepEqual([few.peak, few.hours, few.spend, few.longestThread], [undefined, undefined, undefined, undefined])
+})
+
+test('every part of a full year is there', () => {
+  const full = report(madeUpYear(2026))
+  for (const part of [
+    'families',
+    'mainModel',
+    'handoffs',
+    'promptsPerDay',
+    'hours',
+    'peak',
+    'longestThread',
+    'away',
+    'workday',
+    'spend',
+  ] as const)
+    assert.ok(full[part], part)
+  assert.equal(full.unit, 'month')
+  assert.equal(full.longestThread?.threadId, 'made-up-long')
+  assert.equal(full.longestThread?.prompts, 171)
+  assert.equal(full.peak?.spans.length, full.peakAgents)
+  assert.equal(
+    full.daily.reduce((sum, { prompts }) => sum + prompts, 0),
+    full.prompts,
+  )
+  assert.equal(
+    full.hours?.prompts.reduce((sum, count) => sum + count, 0),
+    full.prompts,
+  )
+})
+
+test('the money adds up', () => {
+  const { spend } = report([day('a', MONDAY, 20, 'gpt-6-astra', 2), day('b', MONDAY, 20, 'claude-secret-9', 1)])
+  assert.equal(spend?.totalUsd, 60)
+  assert.deepEqual(spend?.models, [{ model: { name: 'GPT-6 Astra', family: 'gpt' }, usd: 40 }])
+  assert.equal(spend?.restUsd, 20)
+  assert.deepEqual(spend?.peakDay, { day: '2026-05-04', usd: 60 })
+})
+
+test('a late night belongs to the evening before, on the person’s clock', () => {
+  const night = at('2026-05-05T00:30:00Z')
+  assert.deepEqual(report([day('a', night, 1)]).daily, [{ day: '2026-05-04', prompts: 1 }])
+  assert.deepEqual(report([day('a', night, 1)], 'Asia/Tokyo').daily, [{ day: '2026-05-05', prompts: 1 }])
+  assert.deepEqual(report([day('a', at('2026-01-01T02:00:00Z'), 1)]).daily, [{ day: '2026-01-01', prompts: 1 }])
+})
+
+test('a paste that arrives as many messages is one prompt', () => {
+  const pasted = Array.from({ length: 5 }, (_, n) => typed(MONDAY + n * 500))
+  assert.equal(report([chat('a', [...pasted, answered(MONDAY + MINUTE)])]).prompts, 1)
+})
+
+test('the break in which agents worked most', () => {
+  const evening = at('2026-05-04T21:00:00Z')
+  const nights = Array.from({ length: 4 }, (_, n) =>
+    chat(`night-${n}`, [typed(evening + n * MINUTE), answered(evening + 2.9 * HOUR)]),
+  )
+  const { away } = report([...nights, day('b', evening + 9 * HOUR, 20)])
+  assert.equal(away?.startedAt, evening + 3 * MINUTE)
+  assert.equal(away?.endedAt, evening + 9 * HOUR)
+  assert.equal(away?.spans.length, 4)
+  assert.ok(away && away.agentHours > 11 && away.agentHours < 12)
+})
+
+test('the title comes from what stands out most', () => {
+  const quiet = Array.from({ length: 12 }, (_, n) => day(`d${n}`, MONDAY + n * DAY, 5))
+  assert.equal(report(quiet).title, 'regular')
+  const early = Array.from({ length: 12 }, (_, n) => day(`d${n}`, MONDAY + n * DAY - 4 * HOUR, 5))
+  assert.equal(report(early).title, 'openingShift')
+  const late = Array.from({ length: 12 }, (_, n) => day(`d${n}`, MONDAY + n * DAY + 15 * HOUR, 5))
+  assert.equal(report(late).title, 'nightShift')
+  const crowd = Array.from({ length: 14 }, (_, n) => day(`d${n}`, MONDAY + n, 5))
+  assert.equal(report(crowd).title, 'airTrafficController')
+  const three = ['gpt-6-astra', 'claude-opus-5-6', 'gemini-3.8-flash']
+  const free = Array.from({ length: 12 }, (_, n) => day(`d${n}`, MONDAY + n * DAY, 5, three[n % 3]))
+  assert.equal(report(free).title, 'freeAgent')
+})
