@@ -81,6 +81,9 @@ pub struct ListOutput {
 async fn list(store: &ThemeStore, input: ListInput) -> Result<ListOutput, Refused> {
     no_others(&input.others, "`id`")?;
     let themes = store.load().await?;
+    if let Some(id) = &input.id {
+        is_there(&themes, id)?;
+    }
     let own = BUILT_IN.iter().map(|id| Listed {
         id: id.to_string(),
         name: id.to_string(),
@@ -166,9 +169,14 @@ pub struct AgentSetOutput {
     pub note: String,
 }
 
-/// Is `id` a theme that can be shown?
-async fn known(store: &ThemeStore, id: &str) -> Result<bool, Refused> {
-    Ok(BUILT_IN.contains(&id) || store.load().await?.iter().any(|theme| theme.id == id))
+/// Refuses an `id` that is neither one of iii's own themes nor an added one.
+fn is_there(themes: &[Theme], id: &str) -> Result<(), Refused> {
+    if BUILT_IN.contains(&id) || themes.iter().any(|theme| theme.id == id) {
+        return Ok(());
+    }
+    Err(Refused::Invalid(
+        "there is no theme with this id; ade::themes::list without `id` has them".into(),
+    ))
 }
 
 async fn set(
@@ -189,12 +197,11 @@ async fn set(
         dark: input.dark.map(agent_side).transpose()?,
     };
     let changes = offer.name.is_some() || offer.light.is_some() || offer.dark.is_some();
+    // iii's own need no look at the file, so a broken one doesn't refuse them.
     if let (Some(id), false) = (&input.id, changes)
-        && !known(store, id).await?
+        && !BUILT_IN.contains(&id.as_str())
     {
-        return Err(Refused::Invalid(
-            "there is no theme with this id; ade::themes::list has them".into(),
-        ));
+        is_there(&store.load().await?, id)?;
     }
     let _turn = showing.turn.lock().await;
     showing.room().map_err(|wait| {
@@ -453,7 +460,7 @@ mod tests {
     use super::*;
 
     struct Bench {
-        _dir: tempfile::TempDir,
+        dir: tempfile::TempDir,
         store: ThemeStore,
         showing: Showing,
     }
@@ -463,7 +470,7 @@ mod tests {
         let place = Arc::new(WorkspaceStore::new(dir.path().into()));
         Bench {
             store: ThemeStore::new(place),
-            _dir: dir,
+            dir,
             showing: Showing::new(),
         }
     }
@@ -593,6 +600,17 @@ mod tests {
         assert_eq!(two.unwrap().adjusted, ["two"]);
     }
 
+    #[tokio::test]
+    async fn iiis_own_look_is_not_refused_over_a_broken_file() {
+        let bench = bench();
+        std::fs::write(bench.dir.path().join("themes.json"), "{ not json").unwrap();
+        assert!(bench.set(show("iii")).await.is_ok());
+        assert!(matches!(
+            bench.set(show("gone")).await,
+            Err(Refused::Unavailable(_))
+        ));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_loop_can_not_make_the_screen_flicker() {
         let bench = bench();
@@ -689,6 +707,18 @@ mod tests {
         let last = all.themes.last().unwrap();
         assert_eq!((last.made_by, last.can_change), ("person", false));
         assert_eq!(all.theme, None);
+
+        // iii's own keep their colours in the console; one that is nowhere is said.
+        let of = |id: &str| ListInput {
+            id: Some(id.into()),
+            ..ListInput::default()
+        };
+        let own = list(&bench.store, of(BUILT_IN[0])).await.unwrap();
+        assert_eq!(own.theme, None);
+        assert!(matches!(
+            list(&bench.store, of("gone")).await,
+            Err(Refused::Invalid(_))
+        ));
     }
 
     #[test]
