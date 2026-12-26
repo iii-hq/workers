@@ -79,21 +79,29 @@ pub enum Mark {
 }
 
 /// Nothing, `null` and `false` leave the decision to the deployment, so a
-/// worker cannot free its own functions; any other value but [`EACH_TIME`]
-/// counts as `true`.
+/// worker cannot free its own functions. A value nobody knows, a misspelled
+/// [`EACH_TIME`] say, counts as the stricter mark.
 fn mark_of(info: &Value) -> Mark {
     match info
         .get("metadata")
         .and_then(|metadata| metadata.get(NEEDS_HUMAN))
     {
         None | Some(Value::Null | Value::Bool(false)) => Mark::None,
-        Some(value) if value == EACH_TIME => Mark::EachTime {
-            description: info
-                .get("description")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-        },
-        Some(_) => Mark::NeedsHuman,
+        Some(Value::Bool(true)) => Mark::NeedsHuman,
+        Some(value) => {
+            if value != EACH_TIME {
+                tracing::warn!(
+                    function_id = %info["function_id"],
+                    "`metadata.needs_human` is neither true, false nor \"each_time\"; taking it as \"each_time\""
+                );
+            }
+            Mark::EachTime {
+                description: info
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            }
+        }
     }
 }
 
@@ -578,14 +586,15 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    /// A mark that is not a plain yes or no counts as a yes.
+    /// A mark that is not a plain yes or no counts as the stricter yes.
     #[test]
     fn only_a_missing_or_false_mark_needs_no_person() {
         for (mark, needs) in [
             (json!(true), Mark::NeedsHuman),
-            (json!("maybe"), Mark::NeedsHuman),
-            (json!(0), Mark::NeedsHuman),
             (json!("each_time"), Mark::EachTime { description: None }),
+            (json!("each-time"), Mark::EachTime { description: None }),
+            (json!("maybe"), Mark::EachTime { description: None }),
+            (json!(0), Mark::EachTime { description: None }),
             (json!(false), Mark::None),
             (Value::Null, Mark::None),
         ] {

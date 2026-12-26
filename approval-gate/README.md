@@ -328,8 +328,9 @@ in; when it cannot read it, the call holds.
   to read. For what can't be undone.
 - **`needs_human: false` changes nothing.** A worker can ask for a person, but
   cannot free its own functions from a question this deployment asks. A
-  function without a mark is decided as before. Any value other than `false`,
-  `null` and `"each_time"` counts as `true`.
+  function without a mark is decided as before.
+- **A value the gate doesn't know counts as `"each_time"`,** so a misspelled one
+  is the stricter one. The gate logs it.
 - **You have the last word.** `always_ask` makes a function ask whatever its
   worker says, and `needs_no_human` ignores the mark. That allows nothing by
   itself: mode, grants, `rules` and `policy` still decide.
