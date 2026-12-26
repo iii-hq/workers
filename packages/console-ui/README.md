@@ -214,7 +214,10 @@ polling), `useDebounce`, `useSplitDrag` (pointer + arrow keys for a
 the agent marks: `AgentSymbol` (one mark per harness `icon` token with a
 Lucide-shaped `size`/`strokeWidth`/`className` API), `AGENT_SYMBOL_OPTIONS`
 (the pickable tokens with labels) and `agentSymbolKey`. A profile keeps the
-same face in the composer, the chat, the sidebar and the Directory.
+same face in the composer, the chat, the sidebar and the Directory. A fourth,
+`@iii-dev/console-ui/page-from-module`, bundles `pageFromModule`: a page's
+`render` whose body is a `module` asset that loads when the page first opens
+(`ade/injectable-ui` › Pages that load when opened).
 
 For absolute timestamps, subscribe once in the component that renders them.
 The snapshot changes when someone edits General → Appearance on this engine.
@@ -307,13 +310,15 @@ await buildWorkerUi({ scope: 'state' })
 segment of the asset path, normally the worker name. The driver bundles
 `page.tsx` + `styles.css` into `dist/` (`--watch` rebuilds on change,
 unminified), keeps the six import-map specifiers external (only the exact
-`@iii-dev/console-ui` root — `/format` and `/hooks` bundle), and after each
+`@iii-dev/console-ui` root — `/format`, `/hooks` and `/page-from-module`
+bundle), and after each
 build fails on an unscoped selector, an unprefixed `@keyframes`, `@font-face`,
 an asset over 8 MiB or a `var(--color-…)` token the console does not define,
 then lints the source against the design rules below.
 
 Options: `entryPoints` (default `['page.tsx', 'styles.css']`), `outdir`
-(`'dist'`), `root` (`process.cwd()`; pass `import.meta.dirname` when invoked
+(`'dist'`), `pageModules` (page bodies that load when they are opened, each
+with the modules it may share with the script), `root` (`process.cwd()`; pass `import.meta.dirname` when invoked
 from elsewhere), `keyframePrefixes` (`[scope, `${scope}-ui`]`),
 `allowUnscopedSelectors` (selector prefixes that are global on purpose, e.g. a
 portal root), `strictTokens` (default `true`; `false` warns instead), `lint`

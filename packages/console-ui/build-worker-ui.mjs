@@ -9,17 +9,21 @@
  * "Invalid hook call"). Everything else, including this package's own
  * `/format` and `/hooks` subpaths, is bundled in. After every build the
  * output is checked: each sheet must be scoped to the worker, no asset may
- * pass the console's 8 MiB cap, and an unknown design token fails the build.
+ * pass the console's 8 MiB cap, an unknown design token fails the build, and a
+ * page's body (`pageModules`) must stay out of the startup script.
  * A non-watch build then lints the SOURCE against the design rules
  * (lint-worker-ui.mjs): errors fail, warnings print.
  * `--watch` pairs with the worker's III_<NAME>_UI_WATCH poller.
  */
 
-import { readFileSync, statSync } from 'node:fs'
+import { readFileSync, statSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import esbuild from 'esbuild'
 import { formatLint, lintWorkerUi } from './lint-worker-ui.mjs'
+import { sharedModuleProblems, stampPageModules } from './page-modules.mjs'
 import { tokenNames } from './token-names.mjs'
+
+export { sharedModuleProblems, stampPageModules }
 
 const ASSET_CAP = 8 * 1024 * 1024
 const TOKEN_PREFIX = /^--(color|shadow|radius|motion|font|spacing|ease)-/
@@ -154,6 +158,7 @@ export function checkTokens(files, { strict = false, known = tokenNames } = {}) 
 export async function buildWorkerUi({
   scope,
   entryPoints = ['page.tsx', 'styles.css'],
+  pageModules = {},
   outdir = 'dist',
   root = process.cwd(),
   watch = process.argv.includes('--watch'),
@@ -177,7 +182,12 @@ export async function buildWorkerUi({
       build.onEnd((result) => {
         if (result.errors.length) return
         const files = Object.keys(result.metafile.outputs).map((f) => [f, readFileSync(resolve(root, f), 'utf8')])
+        const { outputs } = result.metafile
+        const { stamped, problems } = stampPageModules(files, { scope, outputs, pageModules })
+        for (const [file, text] of stamped) writeFileSync(resolve(root, file), text)
+        problems.push(...sharedModuleProblems(files, { scope, outputs, pageModules }))
         try {
+          if (problems.length) throw new Error(`[worker-ui] ${problems.join('\n')}`)
           for (const [file, text] of files) {
             if (statSync(resolve(root, file)).size >= ASSET_CAP) throw new Error(`[worker-ui] ${file} exceeds the console's 8 MiB asset cap`)
             if (file.endsWith('.css')) assertScoped(text, { scope, keyframePrefixes, allowUnscopedSelectors, file })
@@ -196,7 +206,7 @@ export async function buildWorkerUi({
     },
   }
   const options = {
-    entryPoints,
+    entryPoints: [...entryPoints, ...Object.keys(pageModules)],
     outdir,
     absWorkingDir: root,
     bundle: true,

@@ -13,7 +13,9 @@
  *   grid, row inspector, and a read-only SQL editor (shared Monaco). Reads
  *   the live database over `database::query`/`database::listDatabases`.
  *   Registered with the host's render props so the page follows the pane
- *   (side, per-tab state, the standard close affordance).
+ *   (side, per-tab state, the standard close affordance). Its body is a
+ *   `module` asset (page-body.tsx) that loads when the page first opens:
+ *   nothing in this script may import it, except as a type.
  * - src/configuration/ — the deliberate form for the `database` entry in
  *   global Settings.
  *
@@ -22,9 +24,10 @@
  */
 
 import type { Host } from '@iii-dev/console-ui'
+import { pageFromModule } from '@iii-dev/console-ui/page-from-module'
+import { Database } from '@iii-workers/icons'
 import { DatabaseConfigForm } from './src/configuration'
 import { createDatabaseCallRenderer } from './src/function-call-message'
-import { DatabasePage } from './src/page'
 import { registerDatabasePalette } from './src/palette'
 
 export default function setup(host: Host) {
@@ -35,7 +38,12 @@ export default function setup(host: Host) {
     id: 'database',
     title: 'database',
     configurationId: 'database',
-    render: (props) => <DatabasePage host={host} {...props} />,
+    render: pageFromModule<typeof import('./page-body')>(host, 'database/page-body.js', {
+      title: 'Database',
+      icon: <Database size={16} />,
+      className: 'db-ui-shell',
+      headerClassName: 'db-ui-header',
+    }),
   })
 
   host.configForms.register('database', (props) => (
