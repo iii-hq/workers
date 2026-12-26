@@ -429,7 +429,7 @@ async fn a_call_is_handed_the_chat_whole_and_as_it_was_chosen() {
             "conversation": {
                 "send": chat.send,
                 "brief": "Home, revision 3.",
-                "about": "what Home shows, and the titles of the chats that work or wait for you",
+                "about": "what Home shows and the titles of the chats that work or wait for you",
                 "name": "Home",
                 "harness_name": "Claude Code",
             },

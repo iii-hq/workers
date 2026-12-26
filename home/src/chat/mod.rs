@@ -74,7 +74,7 @@ const CALLS: [(&str, &str, &str); 2] = [
 ];
 /// What the voice is told before the first word, as the person is asked about
 /// it: the text of `home::look`.
-const TOLD: &str = "what Home shows, and the titles of the chats that work or wait for you";
+const TOLD: &str = "what Home shows and the titles of the chats that work or wait for you";
 
 /// Of the stored record.
 const VERSION: u32 = 1;

@@ -460,6 +460,17 @@ side chat since this change (`conversation`).
   silence is billed. 30 minutes at most, a tap for more. One call at a time on an engine.
 - **H66** Home moves meanwhile by its own events. Nothing of the call is needed for that.
 
+### What was tried
+
+On an engine 0.28.1 with approval-gate, stand-ins for the models, Claude Code 2.1.358 and codex-acp 2.13.0, on no account:
+the text reaching each of the three, and "Now" reaching iii; a view made by the chat and undone by it, with its name on
+it, by all three; `set` refused to a worker, to `iii call`, to the chat, and to the chat through `fp::pipe`; a card with
+"always here", one without, and none after a yes for good; Act at "never" holding the next message; the same conversation
+sent to with Chats' `allow: ["*"]`; the chat deleted and followed by another; each command of the text judged as the
+function it names; what was said aloud reaching Claude Code and Codex once; a spoken "Allow once" leaving the card open;
+`home::chat::talk` with no voice worker and with this one, whose `options` took the answer. **Not tried**: a call with
+GPT-Live, and any of the agents on an account.
+
 ### What stays possible
 
 - Everything under "What it does not hold" of Part 9: what a script does that a yes let run, what the person's own rules
