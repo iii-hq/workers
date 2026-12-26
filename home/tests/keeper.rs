@@ -190,12 +190,37 @@ async fn a_restarted_worker_tells_what_is_on_the_disk() {
     store.fails([Fault::None, Fault::Unflushed, Fault::Unflushed]);
     let refused = worker.apply(add("tmux"), "b").await;
     assert_eq!(code(refused), refusal::STATE_UNAVAILABLE);
+    // Devices keep their own copy meanwhile, with what they changed.
     let restarted = Worker::on(&store);
-    assert_eq!(restarted.shows().await, ["Today: chat tmux"], "to look at");
-    restarted.keeper.refresh().await.unwrap_err();
-    assert!(restarted.wire.told().is_empty());
+    let refused = restarted.keeper.stored().await;
+    assert_eq!(code(refused), refusal::STATE_UNAVAILABLE);
     restarted.keeper.refresh().await.unwrap();
     assert_eq!(restarted.wire.told(), [restarted.board().await.rev]);
+    store.goes_away();
+    store.comes_back(false);
+    assert_eq!(
+        Worker::on(&store).shows().await,
+        ["Today: chat tmux"],
+        "it is on the disk"
+    );
+}
+
+#[tokio::test]
+async fn what_another_worker_wrote_is_told_when_it_is_on_the_disk() {
+    let store = Arc::new(Store::default());
+    let (one, two) = (Worker::on(&store), Worker::on(&store));
+    let first = one.apply(today(), "").await.unwrap().rev;
+    one.wire.told();
+    two.board().await;
+    store.fails([Fault::None].into_iter().chain([Fault::Unflushed; 2]));
+    let refused = two.apply(add("tmux"), "a").await;
+    assert_eq!(code(refused), refusal::STATE_UNAVAILABLE);
+    one.keeper.refresh().await.unwrap_err();
+    assert_eq!(one.shows().await, ["Today: chat"]);
+    assert!(one.wire.told().is_empty());
+    one.keeper.refresh().await.unwrap();
+    assert_eq!(one.shows().await, ["Today: chat tmux"]);
+    assert_eq!(one.wire.told(), [first + 1]);
 }
 
 #[tokio::test]
@@ -237,6 +262,17 @@ async fn a_change_that_is_never_read_holds_the_others_for_a_minute() {
     two.keeper.refresh().await.unwrap();
     // Devices ask for the board, as one is missing.
     assert_eq!(two.wire.told(), [first + 2]);
+}
+
+#[tokio::test]
+async fn a_write_nobody_heard_of_can_be_undone() {
+    let store = Arc::new(Store::default());
+    let worker = Worker::on(&store);
+    worker.apply(today(), "a").await.unwrap();
+    store.fails([Fault::None, Fault::Unheard]);
+    worker.apply(add("tmux"), "b").await.unwrap_err();
+    worker.undo(Some("b")).await.unwrap();
+    assert_eq!(worker.shows().await, ["Today: chat"]);
 }
 
 #[tokio::test]
