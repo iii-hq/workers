@@ -38,7 +38,7 @@ impl From<&ModelSpec> for ModelOffer {
 }
 
 /// `Portuguese` of `pt-BR`; a tag nobody here has a name for, as it is.
-fn named(tag: &str) -> String {
+pub(crate) fn named(tag: &str) -> String {
     let id = whisper_rs::get_lang_id(&primary(tag));
     let Some(name) = id.and_then(whisper_rs::get_lang_str_full) else {
         return tag.to_string();
