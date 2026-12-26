@@ -65,7 +65,6 @@ const ENVELOPE_KEYS: ReadonlySet<string> = new Set([
   'description',
   'payload',
   'namespace',
-  'needs_human',
 ])
 
 /**
@@ -88,8 +87,8 @@ const DEGRADED_MARKERS = ['_partial', '_raw', '_invalid'] as const
  * payload}`), and the harness runs it as it would the wrapper. The harness
  * now records such a call as `agent_call`; transcripts written before keep
  * the raw form. The arguments are an envelope when their keys are some of
- * `description`, `payload`, `namespace` and `needs_human`, `payload` among
- * them, and the payload is an object or strict JSON text holding one object and nothing
+ * `description`, `payload` and `namespace`, `payload` among them, and the
+ * payload is an object or strict JSON text holding one object and nothing
  * else, with no `_partial`, `_raw` or `_invalid` mark: what the harness
  * dispatched (it never routed the `namespace`). The harness refused any
  * other payload, so that call shows as written. The harness's own functions,
