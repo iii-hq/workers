@@ -253,7 +253,13 @@ async fn in_time<T: Default>(work: impl Future<Output = T>) -> T {
     tokio::time::timeout(LOOK, work).await.unwrap_or_default()
 }
 
-pub(super) async fn facts(state: &AppState, cfg: &WorkerConfig) -> Facts {
+/// On the heap: it asks a dozen places at once, and whoever awaits it would
+/// carry all of that on the stack, twice.
+pub(super) fn facts<'a>(state: &'a AppState, cfg: &'a WorkerConfig) -> BoxFuture<'a, Facts> {
+    Box::pin(look(state, cfg))
+}
+
+async fn look(state: &AppState, cfg: &WorkerConfig) -> Facts {
     let iii = &state.iii;
     // One that comes while this looks may be missed here, so it is told.
     let turn = {
