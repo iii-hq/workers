@@ -791,7 +791,13 @@ fn direct_call_envelope(id: &str, function_id: &str, arguments: &Value) -> Optio
         envelope.insert("namespace".to_string(), Value::String(namespace));
     }
     if let Some(reason) = call.needs_human {
-        envelope.insert("needs_human".to_string(), Value::String(reason));
+        // An empty text would read as no ask.
+        let ask = if reason.is_empty() {
+            Value::Bool(true)
+        } else {
+            Value::String(reason)
+        };
+        envelope.insert("needs_human".to_string(), ask);
     }
     envelope.insert("payload".to_string(), Value::Object(payload));
     Some(Value::Object(envelope))
@@ -810,7 +816,7 @@ pub fn find_asks_in_payloads(
             continue;
         };
         let contract = contract(call).unwrap_or_default();
-        if !contract["properties"]["needs_human"].is_null() {
+        if declares(&contract, &contract, "needs_human", &mut Vec::new()) {
             continue;
         }
         if contract["additionalProperties"] == false
@@ -821,6 +827,29 @@ pub fn find_asks_in_payloads(
         // Beside the arguments it stands where it belongs, and wins.
         call.needs_human.get_or_insert(reason);
     }
+}
+
+/// Whether the object `schema` describes has the property `name`, declared by
+/// itself, by a part it is composed of or by a definition in `root` it refers to.
+/// `seen` are the references followed already.
+fn declares<'a>(root: &'a Value, schema: &'a Value, name: &str, seen: &mut Vec<&'a str>) -> bool {
+    if !schema["properties"][name].is_null() {
+        return true;
+    }
+    if let Some(reference) = schema["$ref"].as_str()
+        && !seen.contains(&reference)
+    {
+        seen.push(reference);
+        let target = reference.strip_prefix('#').and_then(|at| root.pointer(at));
+        if target.is_some_and(|target| declares(root, target, name, seen)) {
+            return true;
+        }
+    }
+    ["allOf", "anyOf", "oneOf"]
+        .iter()
+        .filter_map(|key| schema[*key].as_array())
+        .flatten()
+        .any(|part| declares(root, part, name, seen))
 }
 
 /// Native tool name to the `(namespace, id)` it calls, for every tool not
@@ -1558,10 +1587,27 @@ mod tests {
             found(Some(json!({ "properties": { "to": {} } }))),
             (Some("why".into()), whole.clone())
         );
-        assert_eq!(
-            found(Some(json!({ "properties": { "needs_human": {} } }))),
-            (None, whole.clone())
-        );
+        let own = json!({ "properties": { "needs_human": {} } });
+        for declared in [
+            own.clone(),
+            json!({ "allOf": [{ "properties": { "to": {} } }, own] }),
+            json!({ "oneOf": [{ "anyOf": [own] }] }),
+            json!({ "$ref": "#/definitions/Send", "definitions": { "Send": own } }),
+            json!({ "allOf": [{ "$ref": "#/$defs/a" }],
+                "$defs": { "a": { "anyOf": [{ "$ref": "#/$defs/a" }, { "$ref": "#/$defs/b" }] }, "b": own } }),
+        ] {
+            assert_eq!(
+                found(Some(declared.clone())),
+                (None, whole.clone()),
+                "{declared}"
+            );
+        }
+        for undeclared in [
+            json!({ "$ref": "#/definitions/None" }),
+            json!({ "$ref": "#", "properties": { "to": own } }),
+        ] {
+            assert_eq!(found(Some(undeclared)), (Some("why".into()), whole.clone()));
+        }
         assert_eq!(found(None), (Some("why".into()), whole));
 
         // Written twice: the target gets neither copy.
@@ -1596,9 +1642,22 @@ mod tests {
     #[test]
     fn a_direct_call_keeps_its_ask_in_the_record() {
         let strict = json!({ "properties": { "to": {} }, "additionalProperties": false });
-        for args in [
-            json!({ "needs_human": "It costs money", "payload": { "to": "a" } }),
-            json!({ "needs_human": "It costs money", "to": "a" }),
+        for (args, reason) in [
+            (
+                json!({ "needs_human": "It costs money", "payload": { "to": "a" } }),
+                "It costs money",
+            ),
+            (
+                json!({ "needs_human": "It costs money", "to": "a" }),
+                "It costs money",
+            ),
+            // Asks without a reason.
+            (json!({ "needs_human": true, "payload": { "to": "a" } }), ""),
+            (
+                json!({ "needs_human": ["x"], "payload": { "to": "a" } }),
+                "",
+            ),
+            (json!({ "needs_human": true, "to": "a" }), ""),
         ] {
             let content = vec![ContentBlock::FunctionCall {
                 id: "fc_1".into(),
@@ -1609,7 +1668,7 @@ mod tests {
             for blocks in [content, recorded] {
                 let mut calls = plan_calls(&assistant_with(blocks), ExposeMode::AgentCall);
                 find_asks_in_payloads(&mut calls, |_| Some(strict.clone()));
-                assert_eq!(calls[0].needs_human.as_deref(), Some("It costs money"));
+                assert_eq!(calls[0].needs_human.as_deref(), Some(reason));
                 assert_eq!(calls[0].arguments, json!({ "to": "a" }));
             }
         }
