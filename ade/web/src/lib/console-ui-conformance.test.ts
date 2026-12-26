@@ -228,6 +228,7 @@ import { TerminalStream } from '@/components/ui/TerminalStream'
 import { StatusBar, Toolbar } from '@/components/ui/Toolbar'
 import { Wordmark } from '@/components/ui/Wordmark'
 import { components } from '@/lib/console-api'
+import { InertMarkdown } from '@/lib/inert-markdown'
 import { Markdown } from '@/lib/markdown'
 import { CodeHighlight, JsonHighlight } from '@/lib/syntax'
 import { WorkerConfigurationDialog } from '@/pages/Workers/components/WorkerConfigurationDialog'
@@ -303,6 +304,7 @@ const conformance: {
   IconButton: typeof ConsoleUi.IconButton
   ImageThumbnailButton: typeof ConsoleUi.ImageThumbnailButton
   ImageViewer: typeof ConsoleUi.ImageViewer
+  InertMarkdown: typeof ConsoleUi.InertMarkdown
   Input: typeof ConsoleUi.Input
   JsonHighlight: typeof ConsoleUi.JsonHighlight
   List: typeof ConsoleUi.List
@@ -488,6 +490,7 @@ const conformance: {
   IconButton,
   ImageThumbnailButton,
   ImageViewer,
+  InertMarkdown,
   Input,
   JsonHighlight,
   List,

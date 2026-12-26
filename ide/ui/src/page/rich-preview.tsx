@@ -1,6 +1,12 @@
-import { Markdown } from '@iii-dev/console-ui'
+import { ErrorBoundary, Markdown } from '@iii-dev/console-ui'
+import { FileWarning } from '@iii-workers/icons'
 import type React from 'react'
+import { DelimitedPreview } from './DelimitedPreview'
 import { ImagePreview } from './image-preview'
+import { NotebookPreview } from './NotebookPreview'
+import { PreviewNotice } from './PreviewNotice'
+import type { PreviewFile } from './preview-state'
+import { asImage } from './saved-drawings'
 
 export function isRichPreviewPath(path: string): boolean {
   const lower = path.toLowerCase()
@@ -9,8 +15,23 @@ export function isRichPreviewPath(path: string): boolean {
     lower.endsWith('.htm') ||
     lower.endsWith('.svg') ||
     lower.endsWith('.md') ||
-    lower.endsWith('.markdown')
+    lower.endsWith('.markdown') ||
+    opensAsPreview(lower)
   )
+}
+
+/** Files whose text says little to a person: they open as their preview, and
+    the source is one click away. */
+export function opensAsPreview(path: string): boolean {
+  return isDelimitedPath(path) || isNotebookPath(path)
+}
+
+function isDelimitedPath(path: string): boolean {
+  return /\.(?:csv|tsv)$/i.test(path)
+}
+
+function isNotebookPath(path: string): boolean {
+  return /\.ipynb$/i.test(path)
 }
 
 export function isHtmlPath(path: string): boolean {
@@ -43,14 +64,17 @@ export function htmlPreviewLimits(contents: string): string | null {
   return null
 }
 
-export function richPreviewNode(path: string, contents: string): React.ReactNode | null {
+export function richPreviewNode(file: PreviewFile): React.ReactNode | null {
+  const { path, contents } = file
   const lower = path.toLowerCase()
+  if (isDelimitedPath(lower)) return <DelimitedPreview {...file} />
+  if (isNotebookPath(lower)) return <NotebookPreview {...file} />
   if (isHtmlPath(lower)) {
     const limits = htmlPreviewLimits(contents)
     return (
       <div className="shui-html-preview">
         {limits !== null ? (
-          <p className="shui-html-preview-note" role="note">
+          <p className="shui-preview-note" role="note">
             {limits}
           </p>
         ) : null}
@@ -59,7 +83,7 @@ export function richPreviewNode(path: string, contents: string): React.ReactNode
     )
   }
   if (lower.endsWith('.svg')) {
-    const src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(contents)}`
+    const src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(asImage(contents))}`
     return <ImagePreview src={src} name={path} inline />
   }
   if (lower.endsWith('.md') || lower.endsWith('.markdown')) {
@@ -70,4 +94,27 @@ export function richPreviewNode(path: string, contents: string): React.ReactNode
     )
   }
   return null
+}
+
+const Body = (file: PreviewFile) => richPreviewNode(file)
+
+/** A file's preview. A file can hold something that breaks its preview, which
+    then costs only the preview: never the page around it. */
+export function RichPreview(file: PreviewFile) {
+  return (
+    <ErrorBoundary
+      fallback={() => (
+        <PreviewNotice
+          Icon={FileWarning}
+          tone="warn"
+          title="This preview failed"
+          path={file.path}
+          detail="Something in the file is more than its preview can show. The text itself is still there."
+          onShowSource={file.onShowSource}
+        />
+      )}
+    >
+      <Body {...file} />
+    </ErrorBoundary>
+  )
 }
